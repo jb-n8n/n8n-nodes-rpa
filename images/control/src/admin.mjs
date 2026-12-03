@@ -63,9 +63,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const iso = (d) => (d === null || d === undefined ? null : d.toISOString());
 
 /** A request whose body or path is wrong: 400 invalid_message naming the field. */
-class BadRequest extends Error {
+export class BadRequest extends Error {
   constructor(field, message) {
     super(message);
+    this.name = 'BadRequest';
     this.field = field;
   }
 }
@@ -96,7 +97,7 @@ function names(body, field) {
 }
 
 /** Runs fn(client) in a transaction; a result with `error` rolls back. */
-async function inTransaction(pool, fn) {
+export async function inTransaction(pool, fn) {
   const client = await pool.connect();
   let broken = false;
   try {
@@ -126,6 +127,164 @@ function authorization(req) {
   }
   return count === 1 ? value : undefined;
 }
+
+// ---- The actions: one implementation for the admin API (and so the `control` command line, which calls it) and the
+// console's pages. Each takes the database handle and the parts it needs, writes its change and its audit event in one
+// transaction, does what follows the commit (a dropped connection, ended channels), and returns plain objects: an
+// { error } (not_found, invalid_state) for a refused change, which rolled back and left no event.
+
+/** Who makes a change: the audit event's fields that name them, and the created_by value of what they make. */
+export const ADMIN_KEY_ACTOR = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), createdBy: 'admin-key' });
+
+/** A signed-in console user as the one who makes a change: actor user:<subject>, the user, and via: console. */
+export function consoleActor(user) {
+  return Object.freeze({
+    fields: Object.freeze({ actor: `user:${user.subject}`, user: { subject: user.subject, name: user.name, role: user.role }, via: 'console' }),
+    createdBy: `user:${user.subject}`.slice(0, 256),
+  });
+}
+
+/**
+ * A guard run first inside the change's transaction (the console's check that a form is sent once): an error code to
+ * refuse the change with, or undefined.
+ * @typedef {(client: { query: Function }) => Promise<string | undefined>} Guard
+ */
+
+/**
+ * Makes an enrollment token (tokens.mjs: the limits) and records token.create. The token itself is the result's
+ * non-enumerable `token`, for the caller to show once. Throws TokenRequestError for a wrong request.
+ * @param {{ db: any, log: any }} deps
+ * @param {{ pool: string, uses?: number, hours?: number }} request
+ * @param {ReturnType<typeof consoleActor>} by
+ * @param {{ guard?: Guard }} [options]
+ */
+export async function makeToken({ db, log }, request, by, { guard } = {}) {
+  const made = await inTransaction(db, async (client) => {
+    const refused = await guard?.(client);
+    if (refused) return { error: refused };
+    const token = await createToken(client, { pool: request.pool, uses: request.uses, hours: request.hours, createdBy: by.createdBy });
+    await recordEvent(client, 'token.create', { ...by.fields, token: { id: token.id, pool: token.pool, uses: token.uses, expiresAt: token.expiresAt } });
+    return token;
+  });
+  if (made.error) return made;
+  log.info('enrollment token made', { tokenId: made.id, pool: made.pool, uses: made.uses });
+  return made;
+}
+
+/** Ends a token at once (once: a repeat changes nothing and writes no event). { error: not_found } or { id, pool, changed }. */
+export async function revokeToken({ db }, id, by) {
+  if (!UUID.test(id)) return { error: 'not_found' };
+  return inTransaction(db, async (client) => {
+    const token = await endToken(client, id);
+    if (token === undefined) return { error: 'not_found' };
+    if (token.changed) await recordEvent(client, 'token.revoke', { ...by.fields, token: { id: token.id, pool: token.pool } });
+    return token;
+  });
+}
+
+/** The machine actions and which status each applies to. */
+export const MACHINE_ACTIONS = ACTIONS;
+
+/**
+ * Approves, releases or revokes a machine by name (compared without ASCII case) and records machine.<action>. Release
+ * and revoke then drop the machine's connection (revoke sends `revoked` first). { error: not_found | invalid_state } or
+ * { machine: { machineId, name, pool, status }, from }.
+ * @param {{ db: any, registry: { dropMachine: Function }, log: any }} deps
+ * @param {'approve' | 'release' | 'revoke'} action
+ */
+export async function changeMachine({ db, registry, log }, name, action, by) {
+  const rule = ACTIONS[action];
+  if (rule === undefined || !matchesFormat('name', name)) return { error: 'not_found' };
+  const result = await inTransaction(db, async (client) => {
+    const found = await client.query(`SELECT id, name, pool, status, public_key FROM machines WHERE ${foldSql('name')} = $1 FOR UPDATE`, [foldName(name)]);
+    const row = found.rows[0];
+    if (row === undefined) return { error: 'not_found' };
+    if (!rule.from(row.status)) return { error: 'invalid_state', current: row.status };
+    await client.query('UPDATE machines SET status = $2 WHERE id = $1', [row.id, rule.to]);
+    if (action === 'revoke') await client.query('INSERT INTO revoked_keys (public_key) VALUES ($1) ON CONFLICT DO NOTHING', [row.public_key]);
+    const machine = { machineId: row.id, name: row.name, pool: row.pool, status: rule.to };
+    await recordEvent(client, `machine.${action}`, { ...by.fields, from: row.status, machine: { id: machine.machineId, name: machine.name, pool: machine.pool, status: machine.status } });
+    return { machine, from: row.status };
+  });
+  if (result.error) return result;
+  // The row is committed first; then the connection is dropped (the machine leg refuses the next one by the row).
+  if (rule.drop) {
+    try {
+      await registry.dropMachine(result.machine.machineId, rule.drop);
+    } catch (err) {
+      log.warn('could not drop the connection of a machine', { machineId: result.machine.machineId, error: err });
+    }
+  }
+  log.info(`machine ${action}`, { machineId: result.machine.machineId, pool: result.machine.pool });
+  return result;
+}
+
+/**
+ * Makes a client key: the name, its pools and queues (at least one, MAX_KEY_SCOPE each) and an optional expiry in the
+ * future, checked here (BadRequest names the field); records client-key.create. The key, bound to the first public
+ * host (rpa_ck_…@host), is the result's non-enumerable `clientKey`, for the caller to show once.
+ * @param {{ db: any, config: { publicHosts: readonly string[] }, log: any, now?: () => number }} deps
+ * @param {{ name?: unknown, pools?: unknown, queues?: unknown, expiresAt?: unknown }} request
+ * @param {{ guard?: Guard }} [options]
+ */
+export async function makeClientKey({ db, config, log, now = Date.now }, request, by, { guard } = {}) {
+  if (!matchesFormat('name', request.name)) throw new BadRequest('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
+  const pools = names(request, 'pools');
+  const queues = names(request, 'queues');
+  if (pools.length + queues.length === 0) throw new BadRequest('pools', 'A client key reaches at least one pool or queue: give pools, queues or both.');
+  let expiresAt = null;
+  if (request.expiresAt !== undefined) {
+    if (!matchesFormat('time', request.expiresAt) || Date.parse(request.expiresAt) <= now()) {
+      throw new BadRequest('expiresAt', 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.');
+    }
+    expiresAt = request.expiresAt;
+  }
+  const { secret, hash } = issueSecret('clientKey');
+  const made = await inTransaction(db, async (client) => {
+    const refused = await guard?.(client);
+    if (refused) return { error: refused };
+    const r = await client.query(
+      'INSERT INTO client_keys (hash, name, pools, queues, expires_at, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, expires_at',
+      [hash, request.name, pools, queues, expiresAt, by.createdBy],
+    );
+    const key = { id: r.rows[0].id, name: request.name, pools, queues, expiresAt: iso(r.rows[0].expires_at) };
+    await recordEvent(client, 'client-key.create', { ...by.fields, clientKey: key });
+    return key;
+  });
+  if (made.error) return made;
+  log.info('client key made', { clientKeyId: made.id, pools: pools.length, queues: queues.length });
+  return Object.defineProperty(made, 'clientKey', { value: `${secret}@${config.publicHosts[0]}`, enumerable: false });
+}
+
+/**
+ * Revokes a client key (once: a repeat answers the same and changes nothing), then ends its waiting connects and open
+ * channels on this replica. { error: not_found } or { key: { id, name, revokedAt }, ended }.
+ * @param {{ db: any, workerLeg: { endKey: (keyId: string) => number }, log: any }} deps
+ */
+export async function revokeClientKey({ db, workerLeg, log }, id, by) {
+  if (!UUID.test(id)) return { error: 'not_found' };
+  const result = await inTransaction(db, async (client) => {
+    const found = await client.query('SELECT id, name, revoked_at FROM client_keys WHERE id = $1 FOR UPDATE', [id]);
+    const row = found.rows[0];
+    if (row === undefined) return { error: 'not_found' };
+    if (row.revoked_at !== null) return { key: { id: row.id, name: row.name, revokedAt: iso(row.revoked_at) } };
+    const done = await client.query('UPDATE client_keys SET revoked_at = now() WHERE id = $1 RETURNING revoked_at', [row.id]);
+    await recordEvent(client, 'client-key.revoke', { ...by.fields, clientKey: { id: row.id, name: row.name } });
+    return { key: { id: row.id, name: row.name, revokedAt: iso(done.rows[0].revoked_at) } };
+  });
+  if (result.error) return result;
+  // Committed first; then the connections of this key on this replica end (a repeat ends any that are left).
+  let ended = 0;
+  try {
+    ended = workerLeg.endKey(result.key.id);
+  } catch (err) {
+    log.warn('could not end the connections of a client key', { clientKeyId: result.key.id, error: err });
+  }
+  log.info('client key revoked', { clientKeyId: result.key.id, ended });
+  return { key: result.key, ended };
+}
+
+const ERROR_STATUS = Object.freeze({ not_found: 404, invalid_state: 409 });
 
 /**
  * Registers the admin API on the admin listener.
@@ -181,27 +340,16 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     'POST',
     '/v1/admin/tokens',
     guarded('tokens.create', withBody(async (body, ctx) => {
-      const made = await inTransaction(pool, async (client) => {
-        const token = await createToken(client, { pool: body.pool, uses: body.uses, hours: body.hours, createdBy: 'admin-key' });
-        await recordEvent(client, 'token.create', { actor: 'admin-key', token: { id: token.id, pool: token.pool, uses: token.uses, expiresAt: token.expiresAt } });
-        return token;
-      });
-      log.info('enrollment token made', { tokenId: made.id, pool: made.pool, uses: made.uses });
+      const made = await makeToken({ db: pool, log }, { pool: body.pool, uses: body.uses, hours: body.hours }, ADMIN_KEY_ACTOR);
       return ctx.json(201, { ...made, token: made.token });
     })),
   );
   const TOKEN_REVOKE = /^([^/]+)\/revoke$/;
   admin.route('POST', { prefix: '/v1/admin/tokens/' }, guarded('tokens.revoke', async (req, res, ctx) => {
     const m = TOKEN_REVOKE.exec(ctx.path.slice('/v1/admin/tokens/'.length));
-    if (!m || !UUID.test(m[1])) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
-    const result = await inTransaction(pool, async (client) => {
-      const token = await endToken(client, m[1]);
-      if (token === undefined) return { error: 'not_found', status: 404 };
-      if (token.changed) await recordEvent(client, 'token.revoke', { actor: 'admin-key', token: { id: token.id, pool: token.pool } });
-      return { token };
-    });
-    if (result.error) return ctx.error(result.status, result.error, ADMIN_MESSAGES[result.error]);
-    return ctx.json(200, { id: result.token.id, pool: result.token.pool, ended: true });
+    const result = m ? await revokeToken({ db: pool }, m[1], ADMIN_KEY_ACTOR) : { error: 'not_found' };
+    if (result.error) return ctx.error(ERROR_STATUS[result.error], result.error, ADMIN_MESSAGES[result.error]);
+    return ctx.json(200, { id: result.id, pool: result.pool, ended: true });
   }));
 
   // ---- machines
@@ -217,30 +365,8 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   const machineAction = (ctx) => MACHINE_ACTION.exec(ctx.path.slice('/v1/admin/machines/'.length));
   admin.route('POST', { prefix: '/v1/admin/machines/' }, guarded((ctx) => `machines.${machineAction(ctx)?.[2] ?? 'unknown'}`, async (req, res, ctx) => {
     const m = machineAction(ctx);
-    if (!m || !matchesFormat('name', m[1])) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
-    const [, name, action] = m;
-    const rule = ACTIONS[action];
-    const result = await inTransaction(pool, async (client) => {
-      const found = await client.query(`SELECT id, name, pool, status, public_key FROM machines WHERE ${foldSql('name')} = $1 FOR UPDATE`, [foldName(name)]);
-      const row = found.rows[0];
-      if (row === undefined) return { error: 'not_found', status: 404 };
-      if (!rule.from(row.status)) return { error: 'invalid_state', status: 409 };
-      await client.query('UPDATE machines SET status = $2 WHERE id = $1', [row.id, rule.to]);
-      if (action === 'revoke') await client.query('INSERT INTO revoked_keys (public_key) VALUES ($1) ON CONFLICT DO NOTHING', [row.public_key]);
-      const machine = { machineId: row.id, name: row.name, pool: row.pool, status: rule.to };
-      await recordEvent(client, `machine.${action}`, { actor: 'admin-key', from: row.status, machine: { id: machine.machineId, name: machine.name, pool: machine.pool, status: machine.status } });
-      return { machine };
-    });
-    if (result.error) return ctx.error(result.status, result.error, ADMIN_MESSAGES[result.error]);
-    // The row is committed first; then the connection is dropped (the machine leg refuses the next one by the row).
-    if (rule.drop) {
-      try {
-        await registry.dropMachine(result.machine.machineId, rule.drop);
-      } catch (err) {
-        log.warn('could not drop the connection of a machine', { machineId: result.machine.machineId, error: err });
-      }
-    }
-    log.info(`machine ${action}`, { machineId: result.machine.machineId, pool: result.machine.pool });
+    const result = m ? await changeMachine({ db: pool, registry, log }, m[1], m[2], ADMIN_KEY_ACTOR) : { error: 'not_found' };
+    if (result.error) return ctx.error(ERROR_STATUS[result.error], result.error, ADMIN_MESSAGES[result.error]);
     return ctx.json(200, result.machine);
   }));
 
@@ -257,58 +383,16 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     'POST',
     '/v1/admin/client-keys',
     guarded('client-keys.create', withBody(async (body, ctx) => {
-      if (!matchesFormat('name', body.name)) throw new BadRequest('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
-      const pools = names(body, 'pools');
-      const queues = names(body, 'queues');
-      if (pools.length + queues.length === 0) throw new BadRequest('pools', 'A client key reaches at least one pool or queue: give pools, queues or both.');
-      let expiresAt = null;
-      if (body.expiresAt !== undefined) {
-        if (!matchesFormat('time', body.expiresAt) || Date.parse(body.expiresAt) <= now()) {
-          throw new BadRequest('expiresAt', 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.');
-        }
-        expiresAt = body.expiresAt;
-      }
-      const { secret, hash } = issueSecret('clientKey');
-      const rows = await inTransaction(pool, async (client) => {
-        const r = await client.query(
-          'INSERT INTO client_keys (hash, name, pools, queues, expires_at, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, expires_at',
-          [hash, body.name, pools, queues, expiresAt, 'admin-key'],
-        );
-        await recordEvent(client, 'client-key.create', {
-          actor: 'admin-key', clientKey: { id: r.rows[0].id, name: body.name, pools, queues, expiresAt: iso(r.rows[0].expires_at) },
-        });
-        return r.rows;
-      });
-      log.info('client key made', { clientKeyId: rows[0].id, pools: pools.length, queues: queues.length });
-      return ctx.json(201, {
-        id: rows[0].id, name: body.name, pools, queues, expiresAt: iso(rows[0].expires_at),
-        clientKey: `${secret}@${config.publicHosts[0]}`,
-      });
+      const made = await makeClientKey({ db: pool, config, log, now }, body, ADMIN_KEY_ACTOR);
+      return ctx.json(201, { ...made, clientKey: made.clientKey });
     })),
   );
 
   const KEY_REVOKE = /^([^/]+)\/revoke$/;
   admin.route('POST', { prefix: '/v1/admin/client-keys/' }, guarded('client-keys.revoke', async (req, res, ctx) => {
     const m = KEY_REVOKE.exec(ctx.path.slice('/v1/admin/client-keys/'.length));
-    if (!m || !UUID.test(m[1])) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
-    const result = await inTransaction(pool, async (client) => {
-      const found = await client.query('SELECT id, name, revoked_at FROM client_keys WHERE id = $1 FOR UPDATE', [m[1]]);
-      const row = found.rows[0];
-      if (row === undefined) return { error: 'not_found', status: 404 };
-      if (row.revoked_at !== null) return { key: { id: row.id, name: row.name, revokedAt: iso(row.revoked_at) } };
-      const done = await client.query('UPDATE client_keys SET revoked_at = now() WHERE id = $1 RETURNING revoked_at', [row.id]);
-      await recordEvent(client, 'client-key.revoke', { actor: 'admin-key', clientKey: { id: row.id, name: row.name } });
-      return { key: { id: row.id, name: row.name, revokedAt: iso(done.rows[0].revoked_at) } };
-    });
-    if (result.error) return ctx.error(result.status, result.error, ADMIN_MESSAGES[result.error]);
-    // Committed first; then the connections of this key on this replica end (a repeat ends any that are left).
-    let ended = 0;
-    try {
-      ended = workerLeg.endKey(result.key.id);
-    } catch (err) {
-      log.warn('could not end the connections of a client key', { clientKeyId: result.key.id, error: err });
-    }
-    log.info('client key revoked', { clientKeyId: result.key.id, ended });
+    const result = m ? await revokeClientKey({ db: pool, workerLeg, log }, m[1], ADMIN_KEY_ACTOR) : { error: 'not_found' };
+    if (result.error) return ctx.error(ERROR_STATUS[result.error], result.error, ADMIN_MESSAGES[result.error]);
     return ctx.json(200, result.key);
   }));
 
