@@ -296,14 +296,15 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 {{- end -}}
 
 {{/*
-RPA Control's checks, in the order an operator fills the values: the image and its one replica, the one address, the
-secrets (always existing Secrets mounted as files), the TLS choice, then the NetworkPolicy peers and the scraping.
+RPA Control's checks, in the order an operator fills the values: the image and its replicas (1 or 2), the one address,
+the secrets (always existing Secrets mounted as files), the TLS choice, then the NetworkPolicy peers, the scraping, the
+console, and last that two replicas run behind the NetworkPolicy (so the checks of the earlier values speak first).
 */}}
 {{- define "rpa-browser.validateControl" -}}
 {{- $c := .Values.control -}}
 {{- $_ := include "rpa-browser.controlImage" . -}}
-{{- if ne (int $c.replicas) 1 -}}
-{{- fail "control.replicas must be 1: two replicas need leadership between them (a lease in the database), which a later release adds" -}}
+{{- if not (has (int $c.replicas) (list 1 2)) -}}
+{{- fail "control.replicas must be 1 or 2: one replica leads at a time and the other stands by to take over, so a third adds no capacity, only another replica answering 503 not_leader" -}}
 {{- end -}}
 {{- if gt (len (include "rpa-browser.fullname" .)) 47 -}}
 {{- fail "control.enabled needs a release name (or fullnameOverride) of at most 47 characters: RPA Control's objects add -control-migrate to it" -}}
@@ -384,5 +385,8 @@ secrets (always existing Secrets mounted as files), the TLS choice, then the Net
 {{- end -}}
 {{- else if or $c.console.clientId $c.console.clientSecret.existingSecret $c.console.url $c.console.rolesClaim $c.console.roleMap $c.console.caConfigMap.name -}}
 {{- fail "control.console.issuer is required with the other control.console values: the console is off without it" -}}
+{{- end -}}
+{{- if and (eq (int $c.replicas) 2) (not .Values.networkPolicy.enabled) -}}
+{{- fail "control.replicas 2 needs networkPolicy.enabled: the replica that does not lead passes admin requests (the control commands, the console) on to the leader's admin listener, which the chart puts on the pod's address only behind its NetworkPolicy (without it, on the loopback, where the other replica cannot reach it)" -}}
 {{- end -}}
 {{- end -}}

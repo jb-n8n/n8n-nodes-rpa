@@ -128,10 +128,8 @@ describe('RPA: Approved steps', () => {
     expect(t.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
     expect(byName(t, 'About this workflow').parameters.content).toContain('**This workflow can be called by: workflows in the same project.**');
   });
-  it('the setup command writes it as the template has it, and keeps a caller list a person set, never "any workflow" of its own', () => {
-    expect(approvedStepsSettings(undefined)).toMatchObject({ callerPolicy: 'workflowsFromSameOwner', availableInMCP: false });
-    expect(approvedStepsSettings({ callerPolicy: 'workflowsFromAList', callerIds: 'w-1,w-2', availableInMCP: true })).toMatchObject({ callerPolicy: 'workflowsFromAList', callerIds: 'w-1,w-2', availableInMCP: false });
-    expect(approvedStepsSettings({ timezone: 'Europe/Berlin' })).toMatchObject({ callerPolicy: 'workflowsFromSameOwner' });
+  it('the setup command makes it with the template\'s settings, never "any workflow" (an update keeps the settings in n8n: setup/sync.mts)', () => {
+    expect(approvedStepsSettings()).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
   });
   it('only reads: it lists the tables, reads rows, and makes, writes and deletes nothing', () => {
     const tables = t.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable');

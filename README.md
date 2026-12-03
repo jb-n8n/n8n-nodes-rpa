@@ -187,6 +187,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |
 | [Security](docs/reference/security.md) | What a run may do, signing, approval, agents, secrets |
+| [AI data](docs/reference/ai-data.md) | What the node sends to a chat model, when, and how to limit it |
 | [Operator guide](docs/reference/operator.md) | Installing the node, the browser service, queue mode |
 | [Desktop support](docs/reference/desktop-support.md) | What the Windows runner can and cannot do with WinForms, Win32, WPF and WebView2 controls |
 | [Compatibility](docs/reference/compatibility.md) | The n8n versions, browser image and Windows package each version works with |

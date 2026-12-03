@@ -25,7 +25,11 @@
     {
       "parameters": {
         "operation": "screenshot",
-        "url": "https://example.com"
+        "url": "https://example.com",
+        "shippedWorkflow": {
+          "id": "example-hello-world",
+          "version": "0.2.0"
+        }
       },
       "id": "5a1b2c3d-4e5f-4a60-8b70-000000000503",
       "name": "Screenshot example.com",
@@ -39,7 +43,11 @@
         "url": "http://sandbox:8080/public/table",
         "shape": "table",
         "table": { "locator": { "findBy": "css", "css": "table.results" } },
-        "options": { "allowPrivateNetwork": true }
+        "options": { "allowPrivateNetwork": true },
+        "shippedWorkflow": {
+          "id": "example-hello-world",
+          "version": "0.2.0"
+        }
       },
       "id": "5a1b2c3d-4e5f-4a60-8b70-000000000504",
       "name": "Extract the sandbox table",

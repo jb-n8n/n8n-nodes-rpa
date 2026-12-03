@@ -122,7 +122,7 @@ run "only_443_reaches_the_service_listener_and_nothing_reaches_the_admin_listene
     error_message = "Only the service listener is a port of the task."
   }
   assert {
-    condition     = toset([for m in regexall("resource \"aws_vpc_security_group_ingress_rule\" \"([a-z0-9_]+)\"", join("\n", [file("${path.module}/network.tf"), file("${path.module}/database.tf")])) : m[0]]) == toset(["lb_from_machines", "lb_from_n8n", "task_from_lb", "task_admin", "db_from_task", "db_from_admin"])
+    condition     = toset([for m in regexall("resource \"aws_vpc_security_group_ingress_rule\" \"([a-z0-9_]+)\"", join("\n", [file("${path.module}/network.tf"), file("${path.module}/database.tf")])) : m[0]]) == toset(["lb_from_machines", "lb_from_n8n", "task_from_lb", "task_admin", "task_admin_hop", "db_from_task", "db_from_admin"])
     error_message = "network.tf and database.tf may declare only these ingress rules."
   }
   assert {
@@ -201,12 +201,104 @@ run "one_replica_and_the_old_task_stops_first" {
 
   assert {
     condition     = aws_ecs_service.this.desired_count == 1 && aws_ecs_service.this.deployment_minimum_healthy_percent == 0 && aws_ecs_service.this.deployment_maximum_percent == 100
-    error_message = "One replica; a deployment never runs two at once."
+    error_message = "One replica by default; a deployment never runs two at once."
+  }
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.task_admin_hop) == 0 && length(aws_vpc_security_group_egress_rule.task_admin_hop) == 0
+    error_message = "One replica: no rule between tasks."
   }
   assert {
     condition     = aws_ecs_task_definition.this.requires_compatibilities == toset(["FARGATE"]) && aws_ecs_service.this.launch_type == "FARGATE"
     error_message = "Fargate only: on EC2, docker inspect would show the entry shell's secrets."
   }
+}
+
+run "two_replicas_one_task_at_a_time_and_the_admin_hop_between_the_tasks_only" {
+  command = plan
+
+  variables {
+    desired_count            = 2
+    admin_security_group_ids = ["sg-0eeeeeeeeeeeeeeee"]
+    admin_key_secret_arn     = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-admin-AbCdEf"
+    admin_key_expires        = "2027-01-31T00:00:00Z"
+  }
+
+  assert {
+    condition     = aws_ecs_service.this.desired_count == 2 && aws_ecs_service.this.deployment_minimum_healthy_percent == 50 && aws_ecs_service.this.deployment_maximum_percent == 100
+    error_message = "Two replicas: a deployment replaces one task at a time, never both down (50 %) and never a third (100 %)."
+  }
+  assert {
+    condition = (
+      aws_lb_target_group.this.health_check[0].path == "/healthz" && aws_lb_target_group.this.health_check[0].matcher == "200" &&
+      aws_lb_target_group.this.health_check[0].port == "traffic-port"
+    )
+    error_message = "The load balancer checks /healthz on the service listener, which both replicas answer: the one that does not lead stays a healthy target."
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.task_admin_hop[0].security_group_id == "sg-0bbbbbbbbbbbbbbbb" &&
+      aws_vpc_security_group_ingress_rule.task_admin_hop[0].referenced_security_group_id == "sg-0bbbbbbbbbbbbbbbb" &&
+      aws_vpc_security_group_ingress_rule.task_admin_hop[0].from_port == 8081 && aws_vpc_security_group_ingress_rule.task_admin_hop[0].to_port == 8081 &&
+      aws_vpc_security_group_egress_rule.task_admin_hop[0].security_group_id == "sg-0bbbbbbbbbbbbbbbb" &&
+      aws_vpc_security_group_egress_rule.task_admin_hop[0].referenced_security_group_id == "sg-0bbbbbbbbbbbbbbbb" &&
+      aws_vpc_security_group_egress_rule.task_admin_hop[0].from_port == 8081 && aws_vpc_security_group_egress_rule.task_admin_hop[0].to_port == 8081
+    )
+    error_message = "The tasks reach each other's admin listener (8081) and no other port of each other, for the admin hop to the leader."
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.task_from_lb.from_port == 8080 && aws_lb_target_group.this.port == 8080 &&
+      length(aws_vpc_security_group_ingress_rule.task_admin) == 1
+    )
+    error_message = "The admin listener is still reached by the admin security groups only, never through the load balancer."
+  }
+}
+
+run "two_replicas_without_admin_hosts_open_nothing_between_the_tasks" {
+  command = plan
+
+  variables {
+    desired_count = 2
+  }
+
+  assert {
+    condition = (
+      length(aws_vpc_security_group_ingress_rule.task_admin_hop) == 0 && length(aws_vpc_security_group_egress_rule.task_admin_hop) == 0 &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_ADMIN_LISTEN", value = "127.0.0.1:8081" })
+    )
+    error_message = "Without admin_security_group_ids the admin listener stays on the task's loopback and no rule opens it between the tasks."
+  }
+}
+
+run "two_replicas_behind_an_application_load_balancer_balance_round_robin" {
+  command = plan
+
+  variables {
+    desired_count = 2
+    load_balancer = {
+      type            = "application"
+      subnet_ids      = ["subnet-0bbbbbbbbbbbbbbb1"]
+      allowed_cidrs   = ["198.51.100.0/24"]
+      certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef"
+    }
+    tls_certificate_secret_arn = null
+    tls_key_secret_arn         = null
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this.load_balancing_algorithm_type == "round_robin" && aws_lb_target_group.this.health_check[0].path == "/healthz"
+    error_message = "Round robin, never least outstanding requests: the replica that does not lead holds no request and would get every one."
+  }
+}
+
+run "refuses_three_replicas" {
+  command = plan
+
+  variables {
+    desired_count = 3
+  }
+
+  expect_failures = [var.desired_count]
 }
 
 run "tls_at_an_application_load_balancer" {

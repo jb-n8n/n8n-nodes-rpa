@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "### RPA: Coding agent access (grey: leave as is)\nThe one RPA workflow a coding agent sees through the **n8n MCP** (Available in MCP is on here and off on the approval workflows). The agent starts it with `execute_workflow` (trigger **Agent request**, webhook data `{ body: { action, name, document, startUrl } }`) and reads the one item of **Result** with `get_workflow_execution`. Actions:\n- **try**: the step document up to the first step a try may not run, once, every write blocked; nothing goes to approval\n- **approve**: the import of the steps at the next version, handed to **RPA: Approve by email** (approval by email) without waiting, only when it signs for the Site Login they were imported with; one open approval a bot\n- **status**, **list**, **steps**: what `playwright_steps` holds, as **RPA: Approved steps** returns it, the signature checked with **Check Only**\n- **doctor**: what is set up and what is missing\n\n**Nothing here signs.** Its only Sign Steps node, **Check the active version**, has Check Only on: keep it on. The address of **Agent request** answers only a header whose random value the setup command made and nobody keeps.\n\n**npx n8n-nodes-rpa setup** makes and updates this workflow, its credentials and **Set by setup**, and picks **RPA: Approved steps** on **Rows of the bot**, **Approved rows** and **Every row**. **Try steps** and **Import for approval** sign in at most 10 times an hour per account (Options → Sign-Ins Per Hour). For another site, a copy needs its own webhook path and that site's Site Login on Try steps, Import for approval and Check the active version.",
+        "content": "### RPA: Coding agent access (grey: leave as is)\nThe one RPA workflow a coding agent sees through the **n8n MCP** (Available in MCP is on here and off on the approval workflows). The agent starts it with `execute_workflow` (trigger **Agent request**, webhook data `{ body: { action, name, document, startUrl } }`) and reads the one item of **Result** with `get_workflow_execution`. Actions:\n- **try**: the step document up to the first step a try may not run, once, every write blocked; nothing goes to approval\n- **approve**: the import of the steps at the next version, handed to **RPA: Approve by email** (approval by email) without waiting, only when it signs for the Site Login they were imported with; one open approval a bot\n- **status**, **list**, **steps**: what `playwright_steps` holds, as **RPA: Approved steps** returns it, the signature checked with **Check Only**\n- **doctor**: what is set up and what is missing\n\n**Nothing here signs.** Its only Sign Steps node, **Check the active version**, has Check Only on: keep it on. The address of **Agent request** answers only a header whose random value the setup command made and nobody keeps.\n\n**npx n8n-nodes-rpa setup** makes and updates this workflow, its credentials and **Set by setup**, and picks **RPA: Approved steps** on **Rows of the bot**, **Approved rows** and **Every row**, and in Options → Approved Steps Workflow on **Import for approval**. **Try steps** and **Import for approval** sign in at most 10 times an hour per account (Options → Sign-Ins Per Hour). For another site, a copy needs its own webhook path and that site's Site Login on Try steps, Import for approval and Check the active version.",
         "height": 620,
         "width": 500,
         "color": 7
@@ -292,6 +292,10 @@
           "tryOnly": true,
           "signInsPerHour": 10,
           "saveTrace": "never"
+        },
+        "shippedWorkflow": {
+          "id": "coding-agent-access",
+          "version": "0.2.0"
         }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000016",
@@ -557,6 +561,10 @@
           "version": "={{ $('Approval facts').first().json.version }}",
           "signInsPerHour": 10,
           "saveTrace": "never"
+        },
+        "shippedWorkflow": {
+          "id": "coding-agent-access",
+          "version": "0.2.0"
         }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000027",
@@ -852,7 +860,11 @@
       "parameters": {
         "operation": "signSteps",
         "approverAllowlist": "not used with Check Only",
-        "checkOnly": true
+        "checkOnly": true,
+        "shippedWorkflow": {
+          "id": "coding-agent-access",
+          "version": "0.2.0"
+        }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000039",
       "name": "Check the active version",

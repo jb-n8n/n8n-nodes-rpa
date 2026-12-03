@@ -84,6 +84,55 @@ describe('run variables in the system prompt', () => {
   });
 });
 
+describe('the node\'s settings in the system prompt', () => {
+  it('a Goal, ID Pattern and required fields that hold a secret of the run show [secret]; a Goal without one goes as written', async () => {
+    const { ctx, state } = await signedIn();
+    try {
+      const model = fakeModel([done('not_found', 'none')]);
+      await loop(ctx, state, model, {
+        goal: `Read every notice; the site password is ${SECRETS.password}`,
+        output: { idPattern: `N26-\\d{4}|${SECRETS.password}`, requiredFields: ['title', `x_${SECRETS.password}`] },
+      });
+      const sys = modelMessageText(model.invocations[0][0]);
+      expect(sys).not.toContain(SECRETS.password);
+      expect(sys).toContain('Goal: Read every notice; the site password is [secret]');
+      expect(sys).toContain('match the regular expression N26-\\d{4}|[secret].');
+      expect(sys).toContain('Each row also needs: title, x_[secret].');
+
+      const plain = fakeModel([done('not_found', 'none')]);
+      await loop(ctx, state, plain);
+      expect(modelMessageText(plain.invocations[0][0])).toContain(`Goal: ${GOAL}\n`);
+    } finally { await session.close(); }
+  });
+  it('a file task\'s checks that hold a secret of the run show [secret]', async () => {
+    const { ctx, state } = await signedIn();
+    try {
+      const model = fakeModel([done('not_found', 'none')]);
+      await loop(ctx, state, model, { download: { check: { columns: [`c_${SECRETS.password}`], minRows: 1 } } });
+      const sys = modelMessageText(model.invocations[0][0]);
+      expect(sys).not.toContain(SECRETS.password);
+      expect(sys).toContain('c_[secret]');
+    } finally { await session.close(); }
+  });
+});
+
+describe('addresses in tool errors', () => {
+  it('a tool error that quotes an address reaches the model as origin and path, without query or fragment', async () => {
+    const { ctx, state } = await signedIn();
+    try {
+      ctx.page.goBack = () => Promise.reject(new Error('page.goBack: net::ERR_ABORTED at https://site.example/path?token=abc#frag'));
+      const model = fakeModel([use('back'), done('not_found', 'none')]);
+      const res = await loop(ctx, state, model);
+      const err = model.texts[1];
+      expect(err).toMatch(/^ERROR: back failed/);
+      expect(err).toContain('at https://site.example/path');
+      expect(err).not.toContain('token=abc');
+      expect(err).not.toContain('#frag');
+      expect(res.actions[0]?.note).toBe('back failed: page.goBack: net::ERR_ABORTED at https://site.example/path');
+    } finally { await session.close(); }
+  });
+});
+
 describe('runAgentLoop', () => {
   it('executes one tool call per turn until done, with untrusted page content and the goal in the prompt', async () => {
     const { ctx, state } = await signedIn();

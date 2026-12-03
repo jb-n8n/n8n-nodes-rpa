@@ -56,6 +56,7 @@ const SETS = [
     networkPolicy: true, podMonitor: false, cilium: false, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
     image: 'ghcr.io/example/rpa-browser:1.63.0',
     control: {
+      replicas: 2,
       tls: 'pod', image: 'ghcr.io/example/rpa-control:0.3.0', publicHosts: 'rpa.example.com',
       databaseSecret: { name: 'rpa-control-db-app', key: 'url' }, databaseCa: { name: 'rpa-control-db-ca', key: 'ca.crt' },
       migrateSecret: { name: 'rpa-control-db-owner', key: 'url' },
@@ -82,6 +83,7 @@ const SETS = [
     networkPolicy: true, podMonitor: false, cilium: false, min: 2, max: 10, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
     image: 'ghcr.io/example/rpa-browser:1.63.0',
     control: {
+      replicas: 1,
       tls: 'proxy', image: 'ghcr.io/example/rpa-control@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       publicHosts: 'rpa.example.com,rpa.example.com:8443',
       databaseSecret: { name: 'rpa-control-db', key: 'database-url' }, databaseCa: null, migrateSecret: null,
@@ -502,10 +504,26 @@ function controlChecks(set, all, t) {
     return { kind: volume.secret ? 'Secret' : 'ConfigMap', name: source.secretName ?? source.name, key: item.key, mode: source.defaultMode };
   };
 
-  t('control: one replica, never two at once (no leadership between replicas yet)', () => {
+  t(`control: ${c.replicas} replica(s); a rollout never takes every one down at once`, () => {
     const d = deployment();
-    assert.equal(d.spec.replicas, 1);
-    assert.deepEqual(d.spec.strategy, { type: 'Recreate' }, 'the old pod stops before the new one starts');
+    assert.equal(d.spec.replicas, c.replicas);
+    if (c.replicas === 1) {
+      assert.deepEqual(d.spec.strategy, { type: 'Recreate' }, 'one replica: the old pod stops before the new one starts');
+      assert.equal(pod().affinity, undefined, 'one replica: no affinity of the chart');
+    } else {
+      assert.equal(c.replicas, 2, 'the chart allows 1 or 2');
+      // One pod at a time: never both down (maxUnavailable 1 of 2) and never a third (maxSurge 0).
+      assert.deepEqual(d.spec.strategy, { type: 'RollingUpdate', rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } });
+      // Soft: the pods prefer two nodes, and a cluster of one node still runs both.
+      assert.deepEqual(pod().affinity, {
+        podAntiAffinity: {
+          preferredDuringSchedulingIgnoredDuringExecution: [
+            { weight: 100, podAffinityTerm: { topologyKey: 'kubernetes.io/hostname', labelSelector: { matchLabels: d.spec.selector.matchLabels } } },
+          ],
+        },
+      });
+      assert.equal(env(container()).RPA_CONTROL_ADMIN_LISTEN.value, String(ADMIN_PORT), 'two replicas: the admin listener on the pod, so the other replica can pass admin requests on');
+    }
     assert.equal(d.spec.template.spec.containers[0].image, c.image);
     for (const kind of ['HorizontalPodAutoscaler', 'ScaledObject']) assert.ok(!control.some((o) => o.kind === kind), `no ${kind} for RPA Control`);
   });
@@ -632,6 +650,8 @@ function controlChecks(set, all, t) {
   t('control: probes on /healthz of the service listener, over HTTPS when the pod serves TLS', () => {
     const ctr = container();
     const scheme = c.tls === 'pod' ? 'HTTPS' : 'HTTP';
+    // Readiness too is /healthz, true on the replica that does not lead: a readiness true on the leader only would keep
+    // the other out of a rollout's count, and a rolling update would never complete.
     for (const probe of [ctr.readinessProbe, ctr.livenessProbe]) assert.deepEqual(probe.httpGet, { path: '/healthz', port: 'service', scheme });
     assert.deepEqual(ctr.ports, [{ name: 'service', containerPort: SERVICE_PORT, protocol: 'TCP' }, { name: 'admin', containerPort: ADMIN_PORT, protocol: 'TCP' }]);
   });
@@ -641,6 +661,9 @@ function controlChecks(set, all, t) {
     assert.equal(svc.spec.type, c.serviceType);
     assert.deepEqual(svc.spec.ports, [{ name: 'service', port: c.servicePort, targetPort: 'service', protocol: 'TCP' }]);
     assert.deepEqual(svc.spec.selector, deployment().spec.selector.matchLabels);
+    // Every replica is an endpoint, picked per connection: sticking a client to one could hold it on the one that does
+    // not lead.
+    assert.equal(svc.spec.sessionAffinity, undefined, 'no session affinity');
     if (c.serviceType === 'LoadBalancer') {
       assert.equal(svc.spec.externalTrafficPolicy, 'Local', "the machines' own addresses reach the per-address limits");
       assert.deepEqual(svc.spec.loadBalancerSourceRanges, ['198.51.100.0/24']);
@@ -707,7 +730,8 @@ function controlChecks(set, all, t) {
 
   t('control: a disruption budget, and the ServiceMonitor on the admin listener', () => {
     const pdb = named('PodDisruptionBudget', base);
-    assert.equal(pdb.spec.maxUnavailable, 1, 'one replica: a node drain may still move it');
+    // One pod at a time: with one replica a node drain may still move it; with two, one is always up.
+    assert.equal(pdb.spec.maxUnavailable, 1);
     assert.deepEqual(pdb.spec.selector.matchLabels, deployment().spec.selector.matchLabels);
     const monitors = ofKind(control, 'ServiceMonitor');
     if (!c.serviceMonitor) {
@@ -732,6 +756,9 @@ function controlChecks(set, all, t) {
     assert.equal(migrate.metadata.name, `${base}-migrate`);
     assert.equal(migrate.metadata.annotations['helm.sh/hook'], 'pre-install,pre-upgrade');
     assert.equal(migrate.metadata.annotations['helm.sh/hook-delete-policy'], 'before-hook-creation,hook-succeeded');
+    // One run per install or upgrade, whatever control.replicas: the replicas only check the schema.
+    assert.equal(migrate.spec.parallelism ?? 1, 1);
+    assert.equal(migrate.spec.completions ?? 1, 1);
     const spec = migrate.spec.template.spec;
     assert.equal(spec.restartPolicy, 'Never');
     const [ctr] = spec.containers;

@@ -9,6 +9,7 @@ import { pdfProperties } from './pdf.js';
 import { RUNS_ON_PROPERTY, RUNS_ON_PROPERTY_V2, runStepsProperties, SHARE_ACROSS_WORKERS_PROPERTY, SHARE_ACROSS_WORKERS_V1_PROPERTY } from './runSteps.js';
 import { screenshotProperties } from './screenshot.js';
 import { signStepsProperties } from './signSteps.js';
+import { SHIPPED_WORKFLOW_PARAMETER } from '../shipped-workflows.js';
 
 /** Quick operations, in menu order; merge order = menu order. */
 export const QUICK_OPERATION_OPTIONS: INodePropertyOptions[] = [
@@ -91,7 +92,21 @@ export const OPERATIONS: INodeProperties = {
 const SUBTITLE_NAMES = Object.fromEntries(OPERATION_OPTIONS.map((o) => [String(o.value), o.name]));
 export const SUBTITLE = `={{ (${JSON.stringify(SUBTITLE_NAMES)})[$parameter["operation"]] }}`;
 
+/**
+ * The stamp of a workflow the package ships ({ id, version }, shipped-workflows.ts): the build writes it on every RPA node
+ * of those workflows, and the setup command reads it to bring them up to date after an upgrade. The node never reads it,
+ * and n8n never shows a hidden field. It is declared because n8n's editor saves only the parameters a node declares
+ * (getNodeParameters in serializeNode, n8n 2.45 and 2.49): an undeclared one would be gone after the first save. No
+ * displayOptions, so every operation and version keeps it; its default (empty) is left out of a saved node.
+ */
+export const SHIPPED_WORKFLOW_PROPERTY: INodeProperties = {
+  displayName: 'Shipped Workflow',
+  name: SHIPPED_WORKFLOW_PARAMETER,
+  type: 'hidden',
+  default: {},
+};
+
 export const properties: INodeProperties[] = [
   OPERATIONS, RUNS_ON_PROPERTY, RUNS_ON_PROPERTY_V2, URL_PROPERTY, ...QUICK_PROPERTIES, ...runStepsProperties, ...signStepsProperties, ...importStepsProperties,
-  SHARE_ACROSS_WORKERS_V1_PROPERTY, SHARE_ACROSS_WORKERS_PROPERTY, optionsProperty,
+  SHARE_ACROSS_WORKERS_V1_PROPERTY, SHARE_ACROSS_WORKERS_PROPERTY, optionsProperty, SHIPPED_WORKFLOW_PROPERTY,
 ];

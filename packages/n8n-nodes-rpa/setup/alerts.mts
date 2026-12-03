@@ -3,7 +3,8 @@
 // there it sets only the address, and fills an empty credential slot; everything else stays as the operator left it
 // (retentionDays, a Send alert replaced by another node). The credentials it puts in place are ones the project already
 // uses with the shipped workflows: the SMTP account on the mail nodes of RPA: Approve by email, and the project's only
-// RPA Control credential on List machines. It makes no credential, and reads no secret.
+// RPA Control credential on List machines. It makes no credential, and reads no secret. One an older version shipped is
+// first brought up to this version (sync.mts), as every setup run does; one somebody changed is asked about first.
 import { readFileSync } from 'node:fs';
 import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
@@ -13,6 +14,7 @@ import { clean } from './n8n-api.mjs';
 import type { Inputs } from './options.mjs';
 import { ownerProject, personalProject, projectCredentials, type Ref } from './ownership.mjs';
 import { settingsWith } from './template.mjs';
+import { findShipped, syncShipped } from './sync.mjs';
 
 export const OPERATIONS_NAME = SHIPPED_WORKFLOWS.operations.name;
 export const ALERT_NODE = 'Send alert';
@@ -75,8 +77,10 @@ export async function setupAlerts(inputs: Inputs, check: () => Promise<void>): P
   const mine = (w: any) => w?.isArchived !== true && home !== undefined && ownerProject(w, 'workflow') === home;
   const owned = (c: any) => home !== undefined && ownerProject(c, 'credential') === home;
 
+  // Brought up to this version first when an older version shipped it; then found by its stamp, else by its name.
+  await syncShipped({ client, workflows: workflows.items, home }, ['operations']);
   let old: any;
-  const named = workflows.items.filter((w) => mine(w) && w?.name === OPERATIONS_NAME).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
+  const named = (await findShipped(client, workflows.items, home, 'operations')).sort((a: any, b: any) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
   for (const w of named) {
     const r = await client.api('GET', `/workflows/${encodeURIComponent(String(w.id))}`);
     if (r.status === 200 && r.json?.isArchived !== true && Array.isArray(r.json?.nodes)) {

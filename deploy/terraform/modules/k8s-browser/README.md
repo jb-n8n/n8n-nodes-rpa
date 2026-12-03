@@ -117,6 +117,9 @@ signs every delivery, and where the collector is (the NetworkPolicy's egress, on
     }
 ```
 
+Two replicas, of which one leads and the other takes over, are `replicas = 2` in `control` (1 by default; 2 needs
+`network_policy_enabled`; more are refused): [Two replicas](../../../../docs/install/rpa-control-kubernetes.md#8-two-replicas).
+
 The variable's description lists every field. What to create first, the TLS choices, audit delivery, the admin commands and upgrades:
 [RPA Control on Kubernetes and Amazon ECS](../../../../docs/install/rpa-control-kubernetes.md).
 

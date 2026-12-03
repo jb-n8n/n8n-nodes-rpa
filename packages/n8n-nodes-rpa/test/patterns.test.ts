@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { LOG_FAILED_ROW, LOG_RUN_ROW, STOP_MESSAGE } from '../nodes/Playwright/import/workflow.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
-import { builderOf, buildPattern, readPatterns } from '../scripts/build-patterns.mjs';
+import { builderOf, patternJson, readPatterns } from '../scripts/build-patterns.mjs';
 import { EXIT } from '../setup/envelope.mjs';
 import { BOT_NAME, BOT_TOKEN, codeFor, PATTERNS, workflowFor, workflowNew } from '../setup/patterns.mjs';
 import { WORKFLOW_NEW_USAGE } from '../setup/options.mjs';
@@ -83,8 +83,8 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
     // The bot's name is in one place only: the line workflow new writes it into.
     expect(code.split(BOT_TOKEN)).toHaveLength(2);
     expect(code).toContain(`const BOT = '${BOT_TOKEN}';`);
-    // With a name in, it builds the same workflow with that name.
-    expect(buildPattern(codeFor(PATTERNS.find((p) => p.name === name)!, BOT))).toEqual(flowOf(name));
+    // With a name in, it builds the same workflow with that name (and the pattern's stamp, which its JSON carries).
+    expect(patternJson(name, codeFor(PATTERNS.find((p) => p.name === name)!, BOT))).toEqual(flowOf(name));
   });
 
   it.each(NAMES)('%s imports as a well-formed workflow', (name) => {

@@ -3344,22 +3344,26 @@ describe('RPA: Approved steps: made, published and picked where it is called, on
     expect(again.out).toContain(`reused   workflow "${READER_NAME}" (id ${reader.id})`);
   });
 
-  it('one that differs is brought up to its template in place and published; who may call it, as a person set it, stays', async () => {
+  it('one it has is used as it is, never written over: changed in n8n and unpublished, it is only published again; who may call it stays', async () => {
     const fake = await n8n();
     expect((await run(setup(fake.url), ENV)).code).toBe(0);
     const reader = readerOf(fake.state.workflows);
     reader.nodes = reader.nodes.filter((n: any) => n.name !== 'Rows');
-    reader.settings = { ...(reader.settings as object), callerPolicy: 'workflowsFromAList', callerIds: 'w-bot-1, w-bot-2', availableInMCP: true };
+    reader.settings = { ...(reader.settings as object), callerPolicy: 'workflowsFromAList', callerIds: 'w-bot-1, w-bot-2' };
     reader.active = false;
+    const nodes = structuredClone(reader.nodes);
     const r = await run(setup(fake.url), ENV);
     expect(r.code, r.out).toBe(0);
     const after = readerOf(fake.state.workflows);
     expect(after.id).toBe(reader.id);
     expect(fake.state.workflows.filter((w) => w.name === READER_NAME)).toHaveLength(1);
-    expect(after.nodes).toEqual(READER_TEMPLATE().nodes);
+    // Bringing it up to date is the shipped workflows' sync (setup/sync.mts: sync.test.ts), which asks first for one changed.
+    expect(after.nodes).toEqual(nodes);
+    expect(fake.state.requests.some((q) => q.method === 'PUT' && q.path === `/api/v1/workflows/${reader.id}`)).toBe(false);
     expect(after.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: 'w-bot-1, w-bot-2' });
     expect(after.active).toBe(true);
-    expect(r.out).toContain(`updated  workflow "${READER_NAME}" (id ${reader.id})`);
+    expect(r.out).toContain(`reused   workflow "${READER_NAME}" (id ${reader.id}): RPA: Approved steps, not published: publishing it`);
+    expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId.value).toBe(reader.id);
   });
 
   it('one of another project is never used: this project gets its own', async () => {

@@ -275,7 +275,9 @@ changed without a moment where one replica refuses what the other accepts:
 
 1. Make a new key (below) and add it as the second line of the file (the Secret or `control-secrets/admin_key`); set
    `RPA_CONTROL_ADMIN_KEY_EXPIRES` to its end if it moves. Restart the replicas one after the other.
-2. Remove the old key's line and restart the replicas one after the other again.
+2. Remove the old key's line and restart the replicas one after the other again. Each `key.use` audit event names the
+   `fingerprint` of the line it used, so the audit shows when the old line is no longer used
+   ([audit events](../../docs/reference/audit-events.md)).
 
 `RPA_CONTROL_ADMIN_KEY_EXPIRES` holds for both keys. The `control` commands read the same file: they send its first key,
 and the second only when the first is refused as unauthorized.
@@ -348,7 +350,9 @@ vanished). `src/leader.mjs` has the details.
   refused by the database. Neither the replicas' clocks nor their difference matter otherwise.
 - **Health and routing.** Both replicas answer `/healthz` (use it for liveness and readiness on both). On the service
   listener the one that does not lead answers every other request and WebSocket upgrade (machine leg, worker leg, data
-  channels, enrollment, the machine list) with `503`, `Retry-After: 1` and the error `not_leader`. Machines and n8n's
+  channels, enrollment, the machine list) with `503`, `Retry-After: 1` and the error `not_leader`; a replica that loses
+  the lease while it handles a request answers the same, possibly after it read the request, and has spent and kept
+  nothing. Machines and n8n's
   workers back off and retry, so a load balancer or a Kubernetes Service in front of both replicas brings them to the
   leader.
 - **The admin listener on either replica.** The replica that does not lead passes every admin request but `/healthz`
@@ -363,7 +367,8 @@ vanished). `src/leader.mjs` has the details.
   nothing for, an envelope that is not valid, was seen before, is for another leader's term, or whose time is more
   than 30 s off its own clock; it logs a warning (with the reason only, at most once a minute) to check that the
   replicas' clocks agree (NTP) and that they use one database. A request passed on that reaches a replica that does not
-  lead is answered `503 not_leader`, never passed on again. The replicas must reach each other's admin port (the
+  lead is answered `503 not_leader`, possibly after that replica read it, with nothing run for it, and is never passed
+  on again. The replicas must reach each other's admin port (the
   chart's NetworkPolicy allows it between RPA Control's own pods). An admin listener on the loopback only
   (`RPA_CONTROL_ADMIN_LISTEN=127.0.0.1:8081`, the default) cannot be reached from the other replica: then the replica
   that does not lead answers `503 not_leader`, says once a minute in its log that it cannot pass admin requests on, and
@@ -388,7 +393,9 @@ vanished). `src/leader.mjs` has the details.
 What works today: the lease, the fence and the takeover, and with them the machine legs, the worker legs, enrollment,
 the admin API on either replica and audit delivery moving to the new leader, and a run in progress on a resumable
 data channel: RPA Control keeps its record of the channel in the `channels` table, and the new leader routes the resume
-by it. Not yet: the compose profile runs one replica.
+by it. The chart (`control.replicas: 2`) and the ECS module (`desired_count = 2`) run two replicas; the compose profile
+runs one. How to run two, what the balancer in front must do and how long a failover takes:
+[Two replicas](../../docs/install/rpa-control-kubernetes.md#8-two-replicas).
 
 ## Migrations
 

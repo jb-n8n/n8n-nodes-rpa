@@ -46,7 +46,11 @@
     {
       "parameters": {
         "operation": "screenshot",
-        "url": "={{ $('Site to check').item.json.url }}"
+        "url": "={{ $('Site to check').item.json.url }}",
+        "shippedWorkflow": {
+          "id": "example-connection-check",
+          "version": "0.2.0"
+        }
       },
       "id": "0c0e1d2a-3b4c-4d5e-8f60-000000000004",
       "name": "Screenshot the site",

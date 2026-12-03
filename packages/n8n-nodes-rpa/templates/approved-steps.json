@@ -140,6 +140,22 @@
       "position": [1320, 0],
       "alwaysOutputData": true,
       "notes": "One item per row; one empty item when there is none, as a Data Table read gives."
+    },
+    {
+      "parameters": {
+        "content": "### RPA workflow\nShipped with the RPA node: workflow `approved-steps`, version `0.2.0`. After an upgrade, `npx n8n-nodes-rpa setup` brings this workflow up to date. Leave this note as it is.",
+        "height": 160,
+        "width": 380,
+        "color": 7
+      },
+      "id": "rpa-workflow-approved-steps",
+      "name": "RPA workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -960
+      ]
     }
   ],
   "connections": {

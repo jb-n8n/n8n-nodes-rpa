@@ -6,7 +6,7 @@ import { beginSignIn, findUsernamePage, submitPasswordPage, submitTotp, submitUs
 import { DETECTED_PREFIX } from '../classify/classify.js';
 import { candidatesOf } from '../steps/locator.js';
 import { poll } from '../steps/poll.js';
-import { isLoginPage } from '../steps/urls.js';
+import { isLoginPage, shownMessage } from '../steps/urls.js';
 import { FILE_CHECK_FAILED_PREFIX, isEmptyFile, type DownloadTemplate } from '../steps/file-check.js';
 import { runSteps, type StepContext } from '../steps/run.js';
 import { pageText } from '../steps/page-evaluate.js';
@@ -395,20 +395,24 @@ export class AgentTools {
     return r.ok ? { ok: true } : { ok: false, message: r.failure.message };
   }
 
-  /** Records a refusal or failure; `details` is page-derived and goes inside page_content. */
+  /**
+   * Records a refusal or failure; `details` is page-derived and goes inside page_content. Both are masked, and an
+   * address in them goes as origin and path, as in every step failure message (shownMessage): a browser error can
+   * quote a full address, query and fragment included.
+   */
   private async refuse(toolName: string, url: string, message: string, details?: string, step?: Step): Promise<ToolOutcome> {
     // A fatal policy violation (pushed by a handler or the session) has stopped the run; say so, so the model does not retry.
     if (this.ctx.violations.some((v) => v.fatal)) message += '; the run was stopped by a policy violation';
-    const status = neutralize(this.masker.mask(message));
-    const detail = details ? neutralize(this.masker.mask(details.split('\n')[0])).slice(0, 300) : '';
-    const note = neutralize(this.masker.mask(detail ? `${message}: ${detail}` : message)).slice(0, 300);
+    const status = neutralize(shownMessage(message, this.masker));
+    const detail = details ? neutralize(shownMessage(details.split('\n')[0], this.masker)).slice(0, 300) : '';
+    const note = neutralize(shownMessage(detail ? `${message}: ${detail}` : message, this.masker)).slice(0, 300);
     this.actions.push({ tool: toolName.slice(0, MAX_TOOL_NAME), ok: false, url, note, ...(step ? { step } : {}) });
     return { text: `ERROR: ${status}${await this.pageBlock(detail ? `Details: ${detail}` : undefined)}`, error: true };
   }
 
   private async success(action: AgentAction, message: string, pageData?: string): Promise<ToolOutcome> {
     this.actions.push({ ...action, ...(this.startState ? { pageState: this.startState } : {}) });
-    return { text: `OK: ${message}${await this.pageBlock(pageData ? this.masker.mask(pageData) : undefined)}`, error: false };
+    return { text: `OK: ${message}${await this.pageBlock(pageData ? shownMessage(pageData, this.masker) : undefined)}`, error: false };
   }
 
   private async click(args: Record<string, unknown>, url: string): Promise<ToolOutcome> {

@@ -1,10 +1,12 @@
-# RPA Control beside the browser service: TLS in the pod behind a LoadBalancer Service, the migration Job, the admin
-# key, a ServiceMonitor admitted by the admin NetworkPolicy, audit delivery to a collector with a private CA.
+# RPA Control beside the browser service, as two replicas: TLS in the pod behind a LoadBalancer Service, the migration
+# Job, the admin key, a ServiceMonitor admitted by the admin NetworkPolicy, audit delivery to a collector with a private
+# CA.
 namespace         = "rpa"
 token_secret_name = "rpa-browser-token"
 image             = { repository = "ghcr.io/example/rpa-browser", tag = "1.63.0" }
 n8n_pod_selector  = { "app.kubernetes.io/component" = "worker" }
 control = {
+  replicas        = 2
   image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
   public_hosts    = ["rpa.example.com"]
   tls_secret_name = "rpa-control-tls"

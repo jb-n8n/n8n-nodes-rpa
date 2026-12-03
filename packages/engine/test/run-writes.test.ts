@@ -254,6 +254,7 @@ describe('Fill and Submit write window', () => {
     try {
       await s.page.goto(`${portal.url}/public/form`);
       s.writeWindow?.open();
+      // A refused navigation with no frame ends the session, so the session may close while the page is still evaluating.
       await s.page.evaluate(() => {
         const f = document.createElement('form');
         f.method = 'post';
@@ -261,7 +262,7 @@ describe('Fill and Submit write window', () => {
         f.target = '_blank';
         document.body.append(f);
         f.submit();
-      });
+      }).catch(() => undefined);
       await expect.poll(() => frameless.length).toBeGreaterThan(0);
       expect(frameless[0]).toBe(true);
       await s.idle();

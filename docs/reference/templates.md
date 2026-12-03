@@ -20,6 +20,10 @@ Workflows imported from 0.2.0 or earlier keep the numbered names they had until 
 renames the import form and **RPA: Coding agent access** itself, and everything that finds one of these workflows by its
 name accepts the old name too ([Changelog](../../CHANGELOG.md)).
 
+Each workflow carries a version stamp: a hidden parameter on its RPA nodes, or a grey note named **RPA workflow** when it
+has none. After an upgrade, `npx n8n-nodes-rpa setup` brings the workflows you imported up to date
+([Upgrade the node](operator.md#upgrade-the-node)).
+
 The import form and **RPA: Approve by email** create the two Data Tables when they are missing, first, before anything
 reads or writes them. The scheduled bot example and the workflow the import form hands over create only the run log,
 `playwright_runs`: they get approved steps from **RPA: Approved steps**, which reads `playwright_steps` and creates
@@ -462,8 +466,9 @@ bot's name, and `want`, and returns one item per row, with no more than that cal
 | `status` | the same | the same, and on the newest `active` row also `steps`, `signature` and `approvedBy`, which the agent entry checks |
 | `list` | every row of every name | `name`, `version`, `status`, `expiresAt`, no steps |
 
-Any other `want` returns no row. The setup command makes it in its project, brings it up to this version's template on
-every run, publishes it, and picks it where it is called: on the import form's **Import steps** (**Options → Approved
+Any other `want` returns no row. The setup command makes it in its project when the project has none, publishes it,
+and brings it up to date after an upgrade as it does the other shipped workflows (asking first when it was changed in
+n8n). It picks it where it is called: on the import form's **Import steps** (**Options → Approved
 Steps Workflow**, which the workflow the form hands over calls), and on **RPA: Coding agent access**: its three reads
 and its **Import for approval**. Every Import Steps node it sets up that writes a bot names it, so no bot is handed
 over with its call unpicked; one you picked there yourself stays.

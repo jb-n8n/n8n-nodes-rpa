@@ -410,6 +410,10 @@
             ]
           },
           "maxSeconds": 60
+        },
+        "shippedWorkflow": {
+          "id": "one-time-sign-in-code",
+          "version": "0.2.0"
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-00000000060c",
