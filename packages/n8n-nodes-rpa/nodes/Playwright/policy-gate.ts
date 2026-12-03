@@ -1,9 +1,10 @@
 import { NodeOperationError, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import { browserConfig, type CredentialData } from './config.js';
+import { controlAddress, type RpaControlEndpoint } from './control.js';
 import type { NodeContext } from './context.js';
 import { nodeOutputs } from './description/io.js';
 import { errorJson } from './errors.js';
-import { checkBrowserEndpoint, checkDirectRunner, POLICY_INVALID, readInstancePolicy, type PolicyState } from './policy.js';
+import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, POLICY_INVALID, readInstancePolicy, type PolicyState } from './policy.js';
 
 /**
  * The instance policy (policy.ts) in a node run: read once per node execution, before its first item, and the same for
@@ -89,4 +90,9 @@ export async function allowedBrowser<T extends CredentialData>(ctx: object, data
 /** Refuses a direct desktop runner when the policy turns them off (desktop.direct: false), before its credential is read. */
 export async function allowedDirectRunner(ctx: object): Promise<void> {
   checkDirectRunner(await executionPolicy(ctx));
+}
+
+/** Refuses an RPA Control address the policy's services.control does not list (InstancePolicyError), before anything connects. */
+export async function allowedControl(ctx: object, data: CredentialData, endpoint: RpaControlEndpoint): Promise<void> {
+  checkControlAddress(await executionPolicy(ctx), controlAddress(data, endpoint));
 }
