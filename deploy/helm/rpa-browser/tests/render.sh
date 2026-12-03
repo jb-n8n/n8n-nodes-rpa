@@ -4,9 +4,10 @@
 #   2. helm template with each value set, validated by kubeconform -strict (Kubernetes schemas plus the CRD catalog for
 #      KEDA ScaledObject, CiliumNetworkPolicy and PodMonitor)
 #   3. renders that must fail, each with its message (no token secret, a token value, bad selectors or CIDRs, RPA Control's
-#      secrets, replicas, TLS mode and NetworkPolicy peers, ...)
+#      secrets, replicas (1 or 2, and 2 only behind the NetworkPolicy), TLS mode and NetworkPolicy peers, ...)
 #   4. assert.mjs: policy facts on the rendered objects (metadata address, ingress, drain, scalers, token, ports, and with
-#      control.enabled RPA Control's secrets as files, one replica, probes, Services, NetworkPolicies, migration Job)
+#      control.enabled RPA Control's secrets as files, one and two replicas (rollout, anti-affinity, budget), probes,
+#      Services, NetworkPolicies, migration Job)
 # Needs helm (3.x or 4.x), kubeconform and node; kubeconform downloads schemas, so it needs the network (cached after).
 set -euo pipefail
 
@@ -108,15 +109,20 @@ must_fail 'autoscaling.min above autoscaling.max' 'autoscaling.min .* above auto
   --set autoscaling.min=5 --set autoscaling.max=3
 must_fail 'KEDA with the metrics port closed by the NetworkPolicy' 'metrics.from' "${BASE[@]}" --set metrics.from=null
 
-# RPA Control (control.enabled): the same rule for every secret (an existing Secret, mounted as a file), one replica,
-# the one address, and a NetworkPolicy per listener.
+# RPA Control (control.enabled): the same rule for every secret (an existing Secret, mounted as a file), one or two
+# replicas, the one address, and a NetworkPolicy per listener.
 CONTROL=(-f "$HERE/values/control-pod.yaml")
 PROXY=(-f "$HERE/values/control-proxy.yaml")
 must_fail 'control: no image repository' 'control.image.repository is required' "${CONTROL[@]}" --set control.image.repository=
 must_fail 'control: neither image tag nor digest' 'control.image.tag or control.image.digest' "${CONTROL[@]}" --set control.image.tag=
-must_fail 'control: two replicas before leadership exists' 'control.replicas' "${CONTROL[@]}" --set control.replicas=2
-must_fail 'control: two replicas past the schema (the template refuses it too)' 'control.replicas must be 1' "${CONTROL[@]}" \
-  --skip-schema-validation --set control.replicas=2
+must_fail 'control: three replicas (one leads; a third adds no capacity)' 'control.replicas' "${CONTROL[@]}" --set control.replicas=3
+must_fail 'control: three replicas past the schema (the template refuses it too)' 'control.replicas must be 1 or 2' "${CONTROL[@]}" \
+  --skip-schema-validation --set control.replicas=3
+must_fail 'control: no replica' 'control.replicas' "${CONTROL[@]}" --set control.replicas=0
+must_fail 'control: two replicas without the NetworkPolicy (the admin listener would stay on the loopback, out of the hop)' \
+  'control.replicas 2 needs networkPolicy.enabled' "${CONTROL[@]}" --set networkPolicy.enabled=false --set control.serviceMonitor.enabled=false \
+  --set control.console.issuer= --set control.console.clientId= --set control.console.clientSecret.existingSecret= --set control.console.url= \
+  --set control.console.caConfigMap.name=
 must_fail 'control: no public host' 'control.publicHosts is required' "${CONTROL[@]}" --set control.publicHosts=null
 must_fail 'control: a URL as a public host' 'publicHosts' "${CONTROL[@]}" --set 'control.publicHosts={https://rpa.example.com}'
 must_fail 'control: no database URL secret' 'control.database.urlSecret.name is required' "${CONTROL[@]}" --set control.database.urlSecret.name=
@@ -190,7 +196,8 @@ echo "ok: spreadAcrossNodes off renders none, and your own constraints replace i
 # Without the NetworkPolicy the admin listener stays on the pod's loopback, and no admin Service points at it.
 NO_CONSOLE=(--set control.console.issuer= --set control.console.clientId= --set control.console.clientSecret.existingSecret= --set control.console.url=
   --set control.console.caConfigMap.name=)
-helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" "${NO_CONSOLE[@]}" --set networkPolicy.enabled=false --set control.serviceMonitor.enabled=false >"$WORK/control-nonp.yaml"
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" "${NO_CONSOLE[@]}" --set networkPolicy.enabled=false --set control.serviceMonitor.enabled=false \
+  --set control.replicas=1 >"$WORK/control-nonp.yaml"
 grep -q 'value: "127.0.0.1:8081"' "$WORK/control-nonp.yaml" && ! grep -q 'name: rpa-control-admin$' "$WORK/control-nonp.yaml" \
   || { echo "render.sh: without the NetworkPolicy the admin listener must stay on 127.0.0.1 with no admin Service" >&2; exit 1; }
 ! grep -q 'kind: NetworkPolicy' "$WORK/control-nonp.yaml" || { echo "render.sh: networkPolicy.enabled=false must render no NetworkPolicy" >&2; exit 1; }

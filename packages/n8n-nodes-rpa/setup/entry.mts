@@ -16,10 +16,12 @@ import { CREDENTIALS, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import type { Client } from './n8n-api.mjs';
 import { clean } from './n8n-api.mjs';
-import { detail, redactor, Stop } from './io.mjs';
+import { detail, redactor, say, Stop } from './io.mjs';
 import { BROWSER, SIGNING, VERIFY } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
 import { codeWorkflowOn, codeWorkflowValue, NODE, settingsWith } from './template.mjs';
+import { differenceLines, judge, keptNodes, nameAndId, type Verdict, type Workflow } from './sync.mjs';
+import { stampOf } from '../nodes/Playwright/shipped-workflows.js';
 
 export const ENTRY_NAME = SHIPPED_WORKFLOWS.codingAgentAccess.name;
 /** The entry's name up to 0.2.0: still found, and given ENTRY_NAME when this command writes the entry. */
@@ -58,6 +60,44 @@ const nodeIn = (w: any, name: string) => (Array.isArray(w?.nodes) ? w.nodes.find
 const refOf = (c: any): Ref | undefined => (c && c.id !== undefined && c.id !== null && String(c.id) !== '' ? { id: String(c.id), name: String(c.name ?? '') } : undefined);
 /** A workflow this command made as the entry: its name and its trigger. */
 const isEntry = (w: any) => isEntryName(w?.name) && /\.webhook$/.test(String(nodeIn(w, ENTRY_NODE.trigger)?.type));
+/** The entry under another name: its stamp and its trigger. */
+const isRenamedEntry = (w: any) => !isEntryName(w?.name) && stampOf(w)?.id === SHIPPED_WORKFLOWS.codingAgentAccess.id && /\.webhook$/.test(String(nodeIn(w, ENTRY_NODE.trigger)?.type));
+
+/**
+ * The entry's nodes as `template` has them, with what a person or this command set kept from `old`: what keptNodes keeps
+ * (credentials, Set by setup, the workflow on Send for approval and whether it is on), the trigger's address, and every
+ * parameter and option on Try steps and Import for approval but the template's wiring (ENTRY_WIRING). What else differs
+ * from what the entry's version shipped was changed in n8n (sync.mts judge).
+ */
+export function entryKept(template: Workflow, old: Workflow): Record<string, any>[] {
+  return keptNodes(template, old, SHIPPED_WORKFLOWS.codingAgentAccess.id).map((n) => {
+    const o = nodeIn(old, n.name);
+    if (!o || o.type !== n.type) return n;
+    if (n.name === ENTRY_NODE.trigger && o.parameters?.path !== undefined) n.parameters.path = o.parameters.path;
+    if (n.name === ENTRY_NODE.tryNode || n.name === ENTRY_NODE.importNode) {
+      const op = o.parameters && typeof o.parameters === 'object' ? o.parameters : {};
+      for (const [key, value] of Object.entries(op)) if (!wired(ENTRY_WIRING.parameters, key)) n.parameters[key] = structuredClone(value);
+      const options = { ...n.parameters.options };
+      for (const [key, value] of Object.entries(op.options && typeof op.options === 'object' ? op.options : {})) if (!wired(ENTRY_WIRING.options, key)) options[key] = structuredClone(value);
+      n.parameters.options = options;
+    }
+    return n;
+  });
+}
+
+/**
+ * What the run says before it brings an entry that was changed in n8n up to date: what differs, and that this command
+ * puts its template back on every run (it owns the entry, whose wiring keeps a coding agent's writes blocked). Empty for
+ * an entry that holds what its version shipped.
+ */
+export function entryEditedLines(old: Workflow, verdict: Verdict): string[] {
+  if (verdict.state === 'shipped' || verdict.state === 'newer' || !verdict.edits) return [];
+  return [
+    `The agent entry ${nameAndId(old)} was changed in n8n since RPA ${verdict.version} made it:`,
+    ...differenceLines(verdict.edits),
+    "This run puts this version's nodes and wiring back, as it does on every run: the setup command keeps the agent entry as its template has it, with what you set on Try steps and Import for approval, its credentials and its address. Make your own changes in a copy (npx n8n-nodes-rpa workflow copy-entry).",
+  ];
+}
 
 /**
  * What the setup command found about approval by email, as Set by setup holds it: with the Site Login the
@@ -320,7 +360,8 @@ export async function setupEntry(c: {
 }> {
   const { client, home } = c;
   const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
-  const listed = c.workflows.filter((w) => mine(w) && isEntryName(w?.name)).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
+  const newest = (a: any, b: any) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''));
+  const listed = c.workflows.filter((w) => mine(w) && isEntryName(w?.name)).sort(newest);
   let old: any;
   for (const w of listed) {
     const r = await client.api('GET', `/workflows/${encodeURIComponent(String(w.id))}`);
@@ -329,6 +370,25 @@ export async function setupEntry(c: {
       break;
     }
   }
+  // None of its names: the entry renamed in n8n, by its stamp (a copy for another Site Login has one too, so only when
+  // the project has exactly one).
+  if (!old) {
+    const stamped = c.workflows.filter((w) => mine(w) && isRenamedEntry(w));
+    if (stamped.length === 1) {
+      const r = await client.api('GET', `/workflows/${encodeURIComponent(String(stamped[0].id))}`);
+      if (r.status === 200 && isRenamedEntry(r.json) && r.json.isArchived !== true) old = r.json;
+    }
+  }
+  const template = loadEntryTemplate();
+  const verdict = old ? judge(old, SHIPPED_WORKFLOWS.codingAgentAccess.id, entryKept, template) : undefined;
+  // Made by a later version than this command's: left as it is.
+  if (old && verdict?.state === 'newer') {
+    return {
+      id: String(old.id), name: String(old.name), made: false, changed: false, changes: [], kept: [],
+      note: `  The agent entry ${nameAndId(old)} is of RPA ${verdict.version}, later than this command's: it was not changed.`,
+    };
+  }
+  const edited = old && verdict ? entryEditedLines(old, verdict) : [];
   // The header: the one on the entry's trigger when this project owns it, else a new one with a random value.
   const onTrigger = refOf(nodeIn(old, ENTRY_NODE.trigger)?.credentials?.[ENTRY_HEADER.type]);
   const ours = onTrigger && c.credentials.find((x) => String(x?.id) === onTrigger.id && x?.type === ENTRY_HEADER.type && (!home || ownerProject(x, 'credential') === home));
@@ -358,19 +418,19 @@ export async function setupEntry(c: {
     ...(formRedis && formSharesRedis ? { redis: formRedis } : {}),
     ...(c.codeWorkflow ? { namedCodeWorkflow: c.codeWorkflow } : {}),
   });
-  const template = loadEntryTemplate();
   const settings = entrySettings(old?.settings ?? template.settings);
   // Only an entry that was there has options a person set.
   const kept = old ? keptLooser(nodes, { allowPrivateNetwork: c.allowPrivateNetwork }) : [];
   const note = tie ? approvalTie(tie) : undefined;
   // An entry of its name up to 0.2.0 gets this version's name in the same write that brings it up to date, or in a
   // write of its own; never when the project has another workflow of that name.
-  const renamedFrom = old && old.name !== ENTRY_NAME && !c.workflows.some((x) => mine(x) && x?.name === ENTRY_NAME) ? String(old.name) : undefined;
+  const renamedFrom = old && old.name === OLD_ENTRY_NAME && !c.workflows.some((x) => mine(x) && x?.name === ENTRY_NAME) ? String(old.name) : undefined;
   const holds = !!old && entryHolds(old, nodes, template.connections, settings);
   if (old && holds && !renamedFrom) {
     detail(`reused   workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
     return { id: String(old.id), name: String(old.name), made: false, changed: false, changes: [], kept, ...(note ? { note } : {}) };
   }
+  for (const line of edited) say(line);
   let w: any;
   if (old) {
     const name = renamedFrom ? ENTRY_NAME : old.name;

@@ -10,8 +10,10 @@
 # and nothing is printed. Fargate only: on an EC2 host, whoever runs docker inspect reads a container's configured
 # environment, secrets included.
 #
-# One replica. Two need leadership between the replicas, which a later release adds: a deployment stops the old task
-# before the new one starts (minimum healthy 0 %, maximum 100 %), so two never serve at once.
+# One or two tasks (desired_count). With two, one leads (a lease row in the database) and the other answers the service
+# listener with 503 not_leader until it takes over; the machines and n8n retry and reach the leader. Both answer
+# /healthz, so both stay healthy targets. Each task's migrate container runs before it serves; with two, the second
+# finds every migration applied (the runner serialises them with a row lock and applies each once).
 
 locals {
   container_name = "rpa-control"
@@ -195,9 +197,11 @@ resource "aws_ecs_service" "this" {
   cluster         = var.cluster_arn
   task_definition = aws_ecs_task_definition.this.arn
   launch_type     = "FARGATE"
-  # One replica until leadership between replicas exists. The old task stops before the new one starts.
-  desired_count                      = 1
-  deployment_minimum_healthy_percent = 0
+  # One task: the old task stops before the new one starts (0 %, 100 %). Two: one task at a time, so a deployment never
+  # takes both down (50 %) and never runs a third (100 %); the task that stops gives up the lease and the other leads
+  # within 3 s.
+  desired_count                      = var.desired_count
+  deployment_minimum_healthy_percent = var.desired_count == 2 ? 50 : 0
   deployment_maximum_percent         = 100
   health_check_grace_period_seconds  = 60
   enable_execute_command             = false

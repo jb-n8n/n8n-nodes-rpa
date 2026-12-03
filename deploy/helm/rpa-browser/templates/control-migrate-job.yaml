@@ -3,7 +3,8 @@
 {{- $c := .Values.control }}
 # The migration step (entrypoint.sh migrate) before every install and upgrade, with the owner role: the service runs as
 # the runtime role and refuses a schema that does not match its build. Every migration keeps the previous release
-# working, so the old pod runs on until the new one replaces it. Only this Job mounts the owner role's URL.
+# working, so the old pod runs on until the new one replaces it. Only this Job mounts the owner role's URL. It runs once
+# per install or upgrade whatever control.replicas is: the replicas only check the schema.
 apiVersion: batch/v1
 kind: Job
 metadata:

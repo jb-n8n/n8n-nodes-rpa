@@ -48,10 +48,10 @@ that is not what you want.
 {{- if .Values.control.enabled }}
 {{- $c := .Values.control }}
 
-RPA Control is installed as {{ include "rpa-browser.controlName" . }} in {{ .Release.Namespace }} (one replica).
+RPA Control is installed as {{ include "rpa-browser.controlName" . }} in {{ .Release.Namespace }} ({{ if eq (int $c.replicas) 2 }}two replicas, one leads{{ else }}one replica{{ end }}).
 The one address: https://{{ first $c.publicHosts }}. The machines' -ControlUrl and the RPA Control credential's URL in n8n
 are this address, and it must reach {{ if eq $c.tls.mode "pod" }}the Service {{ include "rpa-browser.controlName" . }} on 443 (TLS in the pod){{ else }}your proxy, which forwards to {{ include "rpa-browser.controlName" . }}:80 (TLS at the proxy){{ end }}.
-Admin commands run in the pod, on its loopback:
+Admin commands run in the pod, on its loopback{{ if eq (int $c.replicas) 2 }} (in either pod: the one that does not lead passes them on){{ end }}:
   kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "rpa-browser.controlName" . }} -- /opt/rpa-control/entrypoint.sh control machines
 {{- if not $c.adminKey.existingSecret }}
 They need the admin key: set control.adminKey.existingSecret and control.adminKey.expires, then upgrade.

@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { toLocator } from '../nodes/Playwright/operations/quick.js';
-import { COLOUR, NODE_TYPE, STICKY, byName, load, loadInN8n, sticky, targets } from './template-harness.js';
+import { COLOUR, NODE_TYPE, STICKY, byName, load, loadInN8n, stamp, sticky, targets } from './template-harness.js';
 
 describe('example-hello-world.json', () => {
   const t = load('example-hello-world.json');
@@ -22,7 +22,7 @@ describe('example-hello-world.json', () => {
   it('screenshots a public site with private networks off', () => {
     const n = byName(t, 'Screenshot example.com');
     expect(n.type).toBe(NODE_TYPE);
-    expect(n.parameters).toEqual({ operation: 'screenshot', url: 'https://example.com' });
+    expect(n.parameters).toEqual({ operation: 'screenshot', url: 'https://example.com', ...stamp('helloWorld') });
   });
   it('extracts the sandbox table by CSS with Allow Private Network on, and only there', () => {
     const n = byName(t, 'Extract the sandbox table');
@@ -33,7 +33,8 @@ describe('example-hello-world.json', () => {
     const tableParam = n.parameters.table as { locator: Parameters<typeof toLocator>[0] };
     expect(toLocator(tableParam.locator, 'Table')).toEqual({ css: 'table.results' });
     expect(Object.keys(n.parameters.options as object)).toEqual(['allowPrivateNetwork']);
-    expect(Object.keys(n.parameters).sort()).toEqual(['operation', 'options', 'shape', 'table', 'url']);
+    expect(Object.keys(n.parameters).sort()).toEqual(['operation', 'options', 'shape', 'shippedWorkflow', 'table', 'url']);
+    expect(n.parameters).toMatchObject(stamp('helloWorld'));
   });
   it('has a green sticky that starts with the credential instruction and explains the private-network switch', () => {
     const s = byName(t, 'Before you click Execute');
@@ -74,7 +75,7 @@ describe('example-connection-check.json (the first-day connection check)', () =>
     const n = byName(t, 'Screenshot the site');
     expect(n.type).toBe(NODE_TYPE);
     expect(n.typeVersion).toBe(2);
-    expect(n.parameters).toEqual({ operation: 'screenshot', url: "={{ $('Site to check').item.json.url }}" });
+    expect(n.parameters).toEqual({ operation: 'screenshot', url: "={{ $('Site to check').item.json.url }}", ...stamp('connectionCheck') });
     expect(loadInN8n(n).parameters).toMatchObject({ operation: 'screenshot' });
   });
   it('has a green sticky: pick the credential, replace the URL with your login page, run it, see the screenshot', () => {

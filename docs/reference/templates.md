@@ -19,6 +19,10 @@ Workflows imported from 0.2.0 or earlier keep the numbered names they had until 
 renames the import form and **RPA: Coding agent access** itself, and everything that finds one of these workflows by its
 name accepts the old name too ([Changelog](../../CHANGELOG.md)).
 
+Each workflow carries a version stamp: a hidden parameter on its RPA nodes, or a grey note named **RPA workflow** when it
+has none. After an upgrade, `npx n8n-nodes-rpa setup` brings the workflows you imported up to date
+([Upgrade the node](operator.md#upgrade-the-node)).
+
 The import form, **RPA: Approve by email**, the scheduled bot example and the workflow the import form hands over create
 the two Data Tables when they are missing, first, before anything reads or writes them.
 

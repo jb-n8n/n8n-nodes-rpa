@@ -12,16 +12,28 @@ metadata:
   labels:
     {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
 spec:
-  # One replica: two need leadership between them (a lease in the database), which a later release adds.
+  # 1 or 2 (rpa-browser.validateControl). With 2, one leads (a lease row in the database, images/control/src/leader.mjs)
+  # and the other answers the service listener with 503 not_leader until it takes over; clients retry and reach the
+  # leader. A third would add no capacity, so the chart refuses it.
   replicas: {{ $c.replicas }}
   revisionHistoryLimit: 5
   selector:
     matchLabels:
       {{- include "rpa-browser.controlSelectorLabels" . | nindent 6 }}
-  # The old pod stops before the new one starts, so two replicas never serve at once. The machines connect again (with
-  # backoff, within a minute); a run in flight on the old pod ends as when a connection drops.
+  {{- if eq (int $c.replicas) 2 }}
+  # Two: one pod at a time, never both down (maxUnavailable 1) and never a third (maxSurge 0). A pod that stops gives up
+  # the lease first and the other leads at its next try (within 3 s); runs on a resumable data channel go on.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- else }}
+  # One: the old pod stops before the new one starts. The machines connect again (with backoff, within a minute); a run
+  # in flight on the old pod ends as when a connection drops.
   strategy:
     type: Recreate
+  {{- end }}
   template:
     metadata:
       labels:
@@ -149,7 +161,10 @@ spec:
             {{- end }}
           # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. The kubelet
           # does not check the certificate over HTTPS. Liveness waits a minute: a database outage alone is better
-          # served by readiness than by restarts.
+          # served by readiness than by restarts. Readiness is /healthz on both replicas, also on the one that does not
+          # lead, on purpose: a readiness true only on the leader would leave the other never ready, and a rolling
+          # update (which waits for each new pod to be ready) would never complete. The follower stays an endpoint of
+          # the Service and answers 503 not_leader; clients retry.
           readinessProbe:
             httpGet:
               path: /healthz
@@ -298,8 +313,20 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with $c.affinity }}
+      {{- if $c.affinity }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml $c.affinity | nindent 8 }}
+      {{- else if eq (int $c.replicas) 2 }}
+      # Soft: the two pods prefer different nodes, so losing a node leaves the other to lead; a cluster with one node
+      # still runs both.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "rpa-browser.controlSelectorLabels" . | nindent 20 }}
       {{- end }}
 {{- end }}
