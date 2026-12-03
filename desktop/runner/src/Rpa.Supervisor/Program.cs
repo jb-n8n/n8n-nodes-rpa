@@ -1,7 +1,5 @@
-using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.ServiceProcess;
-using System.Text;
 using Rpa.Supervisor.Core;
 using Rpa.Supervisor.Core.Control;
 
@@ -104,7 +102,7 @@ internal static class Program
             using (var http = new HttpMessageInvoker(handler))
                 answer = Enrollment.EnrollAsync(http, service, token, name, key, log, CancellationToken.None).GetAwaiter().GetResult();
 
-            WriteProtected(ConnectionFilePath, ConnectionFile.Write(new ConnectionSettings(service, answer.MachineId, keyName)));
+            ProtectedFile.Write(ConnectionFilePath, ConnectionFile.Write(new ConnectionSettings(service, answer.MachineId, keyName)));
             File.WriteAllText(SupervisorService.InstallFilePath, InstallFile.WithOutbound(File.ReadAllText(SupervisorService.InstallFilePath)));
             Console.WriteLine($"This machine is enrolled with RPA Control as {answer.Name} in pool {answer.Pool} (machine id {answer.MachineId}).");
             if (!Enrollment.IsActive(answer))
@@ -127,22 +125,6 @@ internal static class Program
     /// <summary>%ProgramData%\RPA Runner\connection.json.</summary>
     internal static string ConnectionFilePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", ConnectionFile.FileName);
-
-    // Written whole to a file beside it that only SYSTEM and Administrators may open (owned by Administrators, nothing
-    // inherited), then moved over the old one, which keeps that access list.
-    private static void WriteProtected(string path, string text)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var security = new FileSecurity();
-        security.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)");
-        var temporary = path + ".new";
-        using (var stream = new FileInfo(temporary).Create(FileMode.Create, FileSystemRights.Write, FileShare.None, 4096, FileOptions.None, security))
-        {
-            var bytes = new UTF8Encoding(false).GetBytes(text);
-            stream.Write(bytes, 0, bytes.Length);
-        }
-        File.Move(temporary, path, overwrite: true);
-    }
 
     private sealed class NoLog : ISupervisorLog
     {
