@@ -350,7 +350,10 @@ async function withLanes(fn) {
     await migrate(pool, { log: () => {} });
     const one = await lookupClientKey(pool, (await createClientKey(pool, { name: 'one', audit: true, actor: 'test' })).secret);
     const two = await lookupClientKey(pool, (await createClientKey(pool, { name: 'two', audit: true, actor: 'test' })).secret);
-    const state = { now: Date.parse('2026-12-03T10:00:00.000Z'), answer: () => undefined, posts: [], delivered: [] };
+    // The delivery's clock starts a minute after the database's: an event is stored due at the database's now(), so a
+    // clock behind it would find nothing due.
+    const { rows: [{ start }] } = await pool.query("SELECT now() + interval '1 minute' AS start");
+    const state = { now: new Date(start).getTime(), answer: () => undefined, posts: [], delivered: [] };
     const audit = createAudit({
       pool, log: memoryLog().log, now: () => state.now, random: () => 0,
       settings: { endpoint: { url: 'https://siem.example.com/c', host: 'siem.example.com', hmacKey: 'k'.repeat(32) }, retentionDays: 30 },

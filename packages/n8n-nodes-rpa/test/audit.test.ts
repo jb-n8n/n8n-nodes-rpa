@@ -413,7 +413,7 @@ describe('audit: the instance policy', () => {
     policy.audit.hmacKeyFile = KEY_FILE;
     expect((await read(policy)).state).toBe('valid');
     // The example through RPA Control, with an audit key for its address in place.
-    const through = /```json\n([\s\S]*?)^```/m.exec(page.slice(page.indexOf('**Through RPA Control.**')))?.[1];
+    const through = /```jsonc\n([\s\S]*?)^```/m.exec(page.slice(page.indexOf('**Through RPA Control.**')))?.[1];
     expect(through).toBeDefined();
     const viaControl = JSON.parse(through!) as { audit: { url: string; clientKeyFile: string } };
     viaControl.audit.clientKeyFile = keyFile('page-audit-key', `rpa_ck_${'Q'.repeat(43)}@${new URL(viaControl.audit.url).host}`);

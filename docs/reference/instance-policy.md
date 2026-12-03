@@ -368,7 +368,7 @@ fields, the delivery and how to check the signature). Three keys, and nothing el
 **Through RPA Control.** With `clientKeyFile` in place of `hmacKeyFile`, the events go to RPA Control, which keeps them
 in its database until its own audit delivery has delivered them ([Through RPA Control](audit-events.md#through-rpa-control)):
 
-```json
+```jsonc
 {
   "version": 1,
   "audit": {
