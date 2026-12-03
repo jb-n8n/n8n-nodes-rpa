@@ -375,8 +375,9 @@ export class RunnerClient {
     return this.call(method, params, params.timeoutMs + CALL_MARGIN_MS);
   }
 
-  hello(): Promise<HelloResult> {
-    return this.call('hello', {});
+  /** hello, waiting `waitMs` for the answer (default DEFAULT_CALL_MS). */
+  hello(waitMs = DEFAULT_CALL_MS): Promise<HelloResult> {
+    return this.call('hello', {}, waitMs);
   }
 
   /** Renews the run's lease every third of `leaseMs` until stopped or until a heartbeat fails. */
