@@ -1,6 +1,6 @@
 import type { ChatImage } from '../agent/model.js';
 import type { Snapshot, SnapshotElement, SnapshotOptions } from '../agent/snapshot.js';
-import { RUNNER_TOO_OLD_FOR_CLIPBOARD } from '../messages.js';
+import { RUNNER_TOO_OLD_FOR_CLIPBOARD, RUNNER_TOO_OLD_FOR_TABLE } from '../messages.js';
 import { hidesValue } from '../secrets/credential-field.js';
 import { createMasker, maskClipped, type Masker } from '../secrets/mask.js';
 import { poll } from '../steps/poll.js';
@@ -171,6 +171,11 @@ export interface DesktopSurface extends Surface {
    * read output. A runner older than the method fails with RUNNER_TOO_OLD_FOR_CLIPBOARD; every failure is recorded.
    */
   readClipboard(): Promise<string>;
+  /**
+   * Every row of the grid or list `target` resolves to (the runner's table.read), unmasked: the caller masks it. A
+   * runner older than the method fails with RUNNER_TOO_OLD_FOR_TABLE; every failure is recorded.
+   */
+  readTable(target: RunnerTarget, maxRows: number, timeoutMs: number): Promise<{ columns: string[]; rows: string[][]; hiddenColumns?: number[] }>;
 }
 
 /** A runner answered "method not found" to a method this run needs: the runner must be updated. */
@@ -365,6 +370,15 @@ export function createDesktopSurface(client: RunnerClient, runId: string, app: D
       const text = typeof r?.text === 'string' ? r.text : '';
       if (text && !clipboard.includes(text)) clipboard.push(text);
       return text;
+    },
+    async readTable(target, maxRows, timeoutMs) {
+      try {
+        return await call('table.read', { target, maxRows, timeoutMs });
+      } catch (err) {
+        const e = err instanceof RunnerError && err.code === METHOD_NOT_FOUND ? new RunnerTooOldError(err.code, RUNNER_TOO_OLD_FOR_TABLE) : err;
+        record(e);
+        throw e;
+      }
     },
     async refreshWindow() {
       try {

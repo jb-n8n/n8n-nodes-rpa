@@ -33,6 +33,7 @@ describe('desktop step sets: parsing', () => {
       { intent: 'Search', key: { key: 'Enter', target: uia('txtSearch') }, when: { visible: uia('txtSearch') } },
       { intent: 'Wait for results', waitFor: { target: uia('gridResults', 'DataGrid'), state: 'visible' }, timeoutMs: 5000 },
       { intent: 'Read the count', read: { target: uia('lblCount', 'Text'), as: 'count' }, expect: { visible: uia('gridResults', 'DataGrid') } },
+      { intent: 'Read every order', readTable: { target: uia('gridResults', 'DataGrid'), as: 'orders', maxRows: 2000 } },
       { intent: 'Save as', fill: { field: uia('1001'), value: '{{$exportDir}}\\orders.csv' } },
       { intent: 'Post', click: uia('btnPost', 'Button'), write: true },
       { intent: 'Save shortcut', key: { key: 'Ctrl+S' }, write: true },
@@ -99,6 +100,18 @@ describe('desktop step sets: parsing', () => {
     expect(desktopIssues(desktop([{ intent: 'x', click: uia('a'), extra: 1 }]))).toEqual(['steps[0] has unknown key "extra"']);
     expect(desktopIssues(desktop([{ intent: 'x', select: { field: uia('a'), value: 'Open' } }]))).toEqual(['steps[0].select has unknown key "value"', 'steps[0].select.option must be a non-empty string']);
     expect(desktopIssues(desktop([{ intent: 'x', expectFile: { pattern: '(' } }]))).toEqual(['steps[0].expectFile.pattern is not a valid regex']);
+    // readTable: a target and a name, an optional maxRows of 1 to 10000, nothing else (no column choice, never a write).
+    const grid = uia('gridResults', 'DataGrid');
+    expect(desktopIssues(desktop([{ intent: 'x', readTable: { target: grid, as: 'orders' } }]))).toEqual([]);
+    expect(desktopIssues(desktop([{ intent: 'x', readTable: { target: grid, as: 'orders', maxRows: 1 } }, { intent: 'y', readTable: { target: grid, as: 'all', maxRows: 10_000 } }]))).toEqual([]);
+    for (const maxRows of [0, 10_001, 2.5, '100', null]) {
+      expect(desktopIssues(desktop([{ intent: 'x', readTable: { target: grid, as: 'orders', maxRows } }])), String(maxRows)).toEqual(['steps[0].readTable.maxRows must be an integer between 1 and 10000']);
+    }
+    expect(desktopIssues(desktop([{ intent: 'x', readTable: { as: 'orders' } }]))[0]).toMatch(/^steps\[0\]\.readTable\.target /);
+    expect(desktopIssues(desktop([{ intent: 'x', readTable: { target: grid } }]))).toEqual(['steps[0].readTable.as must be a name of letters, digits and underscores (at most 64)']);
+    expect(desktopIssues(desktop([{ intent: 'x', readTable: { target: grid, as: 'orders', columns: ['Order'] } }]))).toEqual(['steps[0].readTable has unknown key "columns"']);
+    expect(desktopIssues(desktop([{ intent: 'x', readTable: { target: grid, as: 'orders' }, write: true }]))).toEqual(['steps[0].write is only allowed on click, doubleClick, fill, select, check and key steps']);
+    expect(desktopIssues(desktop([{ intent: 'x', readTable: [] }]))).toEqual(['steps[0].readTable must be an object']);
   });
 
   it('key chords have one spelling (Ctrl, Alt, Shift in that order, uppercase letters, no Win); read names are unique; expectFile is capped', () => {
@@ -111,6 +124,11 @@ describe('desktop step sets: parsing', () => {
     expect(desktopIssues(desktop([
       { intent: 'a', read: { target: uia('a'), as: 'total' } }, { intent: 'b', read: { target: uia('b'), as: 'total' } },
     ]))).toEqual(['steps[1].read.as "total" is already used by an earlier read step']);
+    // A table's name shares the read names: one name, one output.
+    expect(desktopIssues(desktop([
+      { intent: 'a', read: { target: uia('a'), as: 'orders' } }, { intent: 'b', readTable: { target: uia('g', 'DataGrid'), as: 'orders' } },
+      { intent: 'c', readTable: { target: uia('h', 'DataGrid'), as: 'orders' } },
+    ]))).toEqual(['steps[1].readTable.as "orders" is already used by an earlier read step', 'steps[2].readTable.as "orders" is already used by an earlier read step']);
     expect(desktopIssues(desktop([{ intent: 'x', expectFile: { pattern: 'a', maxBytes: 36 * 1024 * 1024 + 1 } }]))).toEqual([
       'steps[0].expectFile.maxBytes must be at most 37748736 (the most the desktop runner sends; its policy maxFileBytes, 20 MiB by default, is the effective limit)',
     ]);

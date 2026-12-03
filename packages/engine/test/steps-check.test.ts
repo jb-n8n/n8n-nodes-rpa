@@ -136,6 +136,14 @@ describe('the step schema agrees with the parsers', () => {
       ['nested fallbacks', desktop({ intent: 'x', click: { ...uia('A'), fallbacks: [{ ...uia('B'), fallbacks: [] }] } })],
       ['an expectFile maxBytes over the runner ceiling', desktop({ intent: 'x', expectFile: { pattern: 'a', maxBytes: 36 * 1024 * 1024 + 1 } })],
       ['a select without an option', desktop({ intent: 'x', select: { field: uia('A') } })],
+      ['a readTable without a name', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid') } })],
+      ['a readTable without a target', desktop({ intent: 'x', readTable: { as: 'rows' } })],
+      ['a readTable of the clipboard', desktop({ intent: 'x', readTable: { clipboard: true, as: 'rows' } })],
+      ['a readTable maxRows of 0', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows', maxRows: 0 } })],
+      ['a readTable maxRows over 10000', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows', maxRows: 10_001 } })],
+      ['a readTable maxRows that is not whole', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows', maxRows: 2.5 } })],
+      ['a readTable with a column choice', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows', columns: ['Name'] } })],
+      ['write on a readTable', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows' }, write: true })],
     ];
     for (const [what, doc] of invalid) {
       expect(parses(doc), `parser refuses ${what}`).toBe(false);
@@ -151,6 +159,8 @@ describe('the step schema agrees with the parsers', () => {
       { intent: 'g', read: { target: uia('Total'), as: 'total' }, write: false },
       { intent: 'h', key: { key: 'Ctrl+Shift+S', target: uia('Grid') } },
       { intent: 'i', expectFile: { pattern: '\\.csv$', mime: ['text/csv'], maxBytes: 1000, check: { minRows: 1 } } },
+      { intent: 'j', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows' }, write: false },
+      { intent: 'k', readTable: { target: { ...uia('List', 'List'), fallbacks: [uia('Table', 'Table')] }, as: 'vendors', maxRows: 10_000 }, timeoutMs: 120_000 },
     );
     expect(parses(valid)).toBe(true);
     expect(validate(valid), ajv.errorsText(validate.errors)).toBe(true);

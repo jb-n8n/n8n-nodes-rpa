@@ -517,7 +517,9 @@ results as CSV (a Save dialog). **Copy** (automation id `btnCopyDetail`) puts th
 clipboard. The data is fixed, so tests can assert exact rows. v2 is the same app after an
 "upgrade": Search is now **Find** (automation id `btnFind`), Export moved from **File** to a new **Reports** menu
 (**Export line items...**), and a confirmation dialog comes before the Save dialog. Choose the default at build time
-(`-p:ErpDemoUi=v2`) or at run time (`ErpDemo.exe --ui v2`).
+(`-p:ErpDemoUi=v2`) or at run time (`ErpDemo.exe --ui v2`). `ErpDemo.exe --vendors` opens the vendor list instead,
+without a sign-in: a Win32 list view in details view (automation id `lstVendors`) of 300 fixed vendors, for
+`table.read`.
 
 ## Building and testing
 
@@ -631,14 +633,14 @@ JSON-RPC 2.0 over WebSocket, one request per message, `Authorization: Bearer <to
 otherwise). Methods: `hello`, `run.begin` (`{ runId, leaseMs }`, 5000 to 600000), `run.heartbeat`, `run.end` (`{ runId }`, or with
 `reserveFor` and `reserveMs` up to 30000: until then `run.begin` is busy for every other run id, so a repair's proof
 takes the runner next),
-`app.launch`, `snapshot`, `isVisible`, `resolve`, `act`, `windows`, `file.retrieve`, `screenshot`, `clipboard.read`, `look`. One run at a time; a lease that
+`app.launch`, `snapshot`, `isVisible`, `resolve`, `act`, `windows`, `file.retrieve`, `screenshot`, `clipboard.read`, `look`, `table.read`. One run at a time; a lease that
 expires ends the run as `run.end` does (its apps closed, its export directory deleted). Requests on one connection
 are handled concurrently, so a `run.heartbeat` is answered while an `act` or `file.retrieve` is still running. The lease is also renewed when
 any request for the run finishes, and never expires while one is in progress.
 
 Error codes: -32001 `runner_busy`, -32002 `desktop_unavailable`, -32003 `policy_refused`, -32004 `not_found`,
--32005 `not_unique`, -32006 `expected_file_missing`, -32007 `timeout`, -32008 `no_run`; `error.data.name` carries the
-name. Messages never contain typed values.
+-32005 `not_unique`, -32006 `expected_file_missing`, -32007 `timeout`, -32008 `no_run`, -32009 `limit` (`table.read`
+only); `error.data.name` carries the name. Messages never contain typed values.
 
 `resolve` and `act` look for their target every 200 ms until one candidate matches exactly one visible element or
 `timeoutMs` runs out. A primary target that matched more than one element on every look for 3 seconds is answered
@@ -701,3 +703,22 @@ not answer) is a `timeout` that is not retried, and while that read still waits,
 `timeout` at once rather than another waiting thread. The runner reads it on a short-lived STA thread in its own session and never logs the text or puts it in an error (the
 log records `clipboard.read chars=<n>`). A runner older than the method answers -32601. The protocol stays version 1:
 the method and the policy fields are additions.
+
+`table.read { runId, target, maxRows, timeoutMs? }` returns `{ columns, rows }`: the column headers (`""` for one without
+text; none when the control shows none) and every row of the grid, table or list in details view that `target`
+resolves to, each row one text per cell (its Value, else its Name). It reads through UI Automation patterns only (Grid,
+Table, GridItem, Scroll): no input, no selection, no focus. A row is known by its GridItem row, never by its text:
+reading starts at the first row, and a control that virtualizes its rows is scrolled one view at a time (through the
+Scroll pattern of the element or of the nearest ancestor that scrolls it) until every row was read; the scroll position
+is put back however the read ends. A row seen on two pages must show the same text; another text, a gap, a first row
+that is not row 0 or a row count that changed means the list changed while it was read, and the read starts again from
+the top until `timeoutMs` (default 10000), then `timeout`. `maxRows` is 1 to 10000. More rows than `maxRows` (at once
+when the control states more), more than 200 columns or more than 8 MiB of cell text (UTF-8) end the read with -32009
+`limit` and a `limit: …` sentence that says what was reached, the row count the control states when it states one,
+and what to do (raise `maxRows`, or narrow the list with the app's own search or filter first). An element without the
+Grid pattern, or a control that does not number its rows, is `invalid params` (`the element does not …`); a password
+or credential-like element is `policy_refused`. The rule a `read` keeps holds for every cell too: a cell whose element
+is a password field or has a credential-like name or automation id, and every cell of a column whose header text or
+header element is credential-like, comes back as an empty text (never its length), and the answer adds
+`hiddenColumns`, the columns (from 0) in which that happened; the header text itself is returned. The log records
+`table.read candidate=<n> rows=<n> columns=<n> hiddenColumns=<n>`, never a cell. A runner older than the method answers -32601. The protocol stays version 1.

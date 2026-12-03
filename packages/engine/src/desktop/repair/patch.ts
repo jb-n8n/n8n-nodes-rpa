@@ -74,6 +74,7 @@ export function retargetStep(step: DesktopStep, part: FailedPart, loc: DesktopLo
     if (!('target' in next.read)) throw new PatchError('a clipboard read has no locator to replace');
     next.read.target = loc;
   }
+  else if ('readTable' in next) next.readTable.target = loc;
   else if ('key' in next) {
     if (!next.key.target) throw new PatchError('a key step without a target has no locator to replace');
     next.key.target = loc;
@@ -91,6 +92,7 @@ export function desktopIntent(step: DesktopStep, controlName: string, mask: (s: 
   if ('check' in step) return `${step.check.checked === false ? 'Uncheck' : 'Check'} ${name}`;
   if ('waitFor' in step) return `Wait for ${name}`;
   if ('read' in step) return `Read ${name} as ${oneLine(step.read.as)}`;
+  if ('readTable' in step) return `Read every row of ${name} as ${oneLine(step.readTable.as)}`;
   if ('key' in step) return step.key.target ? `Press ${oneLine(step.key.key)} in ${name}` : `Press ${oneLine(step.key.key)}`;
   return step.intent;
 }

@@ -279,6 +279,81 @@ public sealed class FakeDesktop : IDesktop
         // As the Windows driver: at most maxChars + 1 characters, so the caller can tell the text is longer.
         return ClipboardText is null || ClipboardText.Length <= maxChars ? ClipboardText : ClipboardText[..(maxChars + 1)];
     }
+
+    /// <summary>The grids elements open as (by element id); an element without one holds no rows.</summary>
+    public Dictionary<string, FakeGrid> Grids { get; } = [];
+
+    public IUiGrid? OpenGrid(IUiNode element) => Grids.TryGetValue(element.Id, out var g) ? g : null;
+}
+
+/// <summary>
+/// A grid that virtualizes its rows as WPF's DataGrid does: it holds only <see cref="View"/> rows from <see cref="Top"/>
+/// in its tree, and one scroll moves <see cref="Step"/> rows (fewer than the view: pages overlap). Without
+/// <see cref="Scrolls"/> it holds every row and does not scroll (a Win32 list view, a WinForms DataGridView).
+/// </summary>
+public sealed class FakeGrid : IUiGrid
+{
+    private int? _saved;
+
+    public FakeGrid(int rows, int columns = 3, string prefix = "")
+    {
+        Headers = Enumerable.Range(0, columns).Select(c => $"Column {c}").ToList();
+        for (var r = 0; r < rows; r++) Rows.Add(Enumerable.Range(0, columns).Select(c => $"{prefix}r{r}c{c}").ToArray());
+    }
+
+    public List<string[]> Rows { get; } = [];
+    public IReadOnlyList<string> Headers { get; set; }
+    /// <summary>The header elements (none by default: a grid whose headers are text only).</summary>
+    public IReadOnlyList<IUiNode?> HeaderElements { get; set; } = [];
+    /// <summary>The element of a cell, by row and column (the others have none): a password field, a credential-like id.</summary>
+    public Dictionary<(int Row, int Column), FakeNode> CellNodes { get; } = [];
+    /// <summary>Whether it states its row count (UI Automation's Grid.RowCount); <see cref="StatedCount"/> overrides it.</summary>
+    public bool StatesCount { get; set; } = true;
+    public int? StatedCount { get; set; }
+    public int? RowCount => StatedCount ?? (StatesCount ? Rows.Count : null);
+    public bool Scrolls { get; set; } = true;
+    public int View { get; set; } = 13;
+    public int Step { get; set; } = 11;
+    public int Top { get; set; }
+    /// <summary>Rows carry no index (no GridItem on their cells).</summary>
+    public bool Unnumbered { get; set; }
+    /// <summary>Runs after every scroll down (the app changes its rows meanwhile).</summary>
+    public Action<FakeGrid>? OnScroll { get; set; }
+    /// <summary>How many times it scrolled down.</summary>
+    public int ScrolledDown { get; private set; }
+    public int Restores { get; private set; }
+
+    public IReadOnlyList<GridRow> RowsInView()
+    {
+        var first = Scrolls ? Top : 0;
+        var count = Scrolls ? Math.Min(View, Math.Max(0, Rows.Count - first)) : Rows.Count;
+        return Enumerable.Range(first, count).Select(i => new GridRow(Unnumbered ? null : i, Rows[i], null,
+            Enumerable.Range(0, Rows[i].Length).Select(c => CellNodes.TryGetValue((i, c), out var n) ? (IUiNode?)n : null).ToList())).ToList();
+    }
+
+    public void ScrollToTop()
+    {
+        if (!Scrolls) return;
+        _saved ??= Top;
+        Top = 0;
+    }
+
+    public bool ScrollDown()
+    {
+        if (!Scrolls || Top + View >= Rows.Count) return false;
+        _saved ??= Top;
+        Top = Math.Min(Top + Step, Rows.Count - View);
+        ScrolledDown++;
+        OnScroll?.Invoke(this);
+        return true;
+    }
+
+    public void Restore()
+    {
+        if (_saved is int s) Top = s;
+        _saved = null;
+        Restores++;
+    }
 }
 
 /// <summary>Processes by id with fixed names; Start hands out new ids.</summary>

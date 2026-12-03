@@ -123,10 +123,20 @@ function maskedLocator(loc: Locator, masker: Masker): Locator {
   return walk(loc) as Locator;
 }
 
+/** A readTable step's note when the runner returned cells empty: which columns (from 0), never a value. */
+function hiddenColumnsNote(columns: readonly number[]): string {
+  return `hiddenColumns ${columns.join(', ')}: cells of password or credential-like fields there came back empty`;
+}
+
 /** The log entry's `output` for a step that produced one: read values, or the binary name (never the bytes). */
 function logOutput(state: RunState, verb: AnyVerb, outputsBefore: number, downloadsBefore: number): StepLogEntry['output'] | undefined {
   // A desktop expectFile returns its file the way a download does.
   if ((verb === 'download' || verb === 'expectFile') && state.downloads.length > downloadsBefore) return { binary: state.downloads[state.downloads.length - 1].binaryName };
+  // A table's counts only: its cells go to the run outputs, never to the log.
+  if (verb === 'readTable' && state.outputs.length > outputsBefore) {
+    const t = state.outputs[state.outputs.length - 1].table;
+    return t ? { table: { rows: t.rowCount, columns: t.columns.length, ...(t.hiddenColumns ? { hiddenColumns: [...t.hiddenColumns] } : {}) } } : undefined;
+  }
   if ((verb === 'screenshot' || verb === 'pdf' || verb === 'read') && state.outputs.length > outputsBefore) {
     const o = state.outputs[state.outputs.length - 1];
     return {
@@ -272,7 +282,8 @@ export async function runSteps(
       if (live.expect) await surface.checkExpect(live.expect, timeout);
       if (step.checkpoint && !opts.nested) state.lastCheckpoint = i;
       const output = logOutput(state, verb, outputsBefore, downloadsBefore);
-      log('ok', Date.now() - t0, { ...(typeof candidate === 'number' ? { candidate } : {}), ...(output ? { output } : {}) });
+      const note = output?.table?.hiddenColumns ? hiddenColumnsNote(output.table.hiddenColumns) : undefined;
+      log('ok', Date.now() - t0, { ...(typeof candidate === 'number' ? { candidate } : {}), ...(output ? { output } : {}), ...(note ? { note } : {}) });
       await endHook(true);
     } catch (err) {
       lastError = err;

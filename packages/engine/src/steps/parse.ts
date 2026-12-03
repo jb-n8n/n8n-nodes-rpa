@@ -6,7 +6,7 @@ import {
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { secretFillVariables } from '../secrets/secret-fills.js';
 import { browserKeyProblem } from './browser-keys.js';
-import { COND_TEXT_KEYS, DESKTOP_WRITE_VERBS, isText, MAX_UIA_TEXT, READ_NAME, reservedSpans, stepChordProblem, WINDOW_KEYS } from './desktop-vocabulary.js';
+import { COND_TEXT_KEYS, DESKTOP_WRITE_VERBS, isText, MAX_TABLE_ROWS, MAX_UIA_TEXT, READ_NAME, reservedSpans, stepChordProblem, WINDOW_KEYS } from './desktop-vocabulary.js';
 
 export class ScriptShapeError extends Error {
   constructor(public readonly issues: string[]) {
@@ -804,6 +804,13 @@ function checkDesktopStep(s: unknown, path: string, issues: string[]) {
       if (typeof v.as !== 'string' || !READ_NAME.test(v.as)) issues.push(`${p}.as must be a name of letters, digits and underscores (at most 64)`);
       break;
     }
+    case 'readTable':
+      if (!isObj(v)) { issues.push(`${p} must be an object`); break; }
+      checkKeys(v, ['target', 'as', 'maxRows'], p, issues);
+      checkDesktopLocator(v.target, `${p}.target`, issues);
+      if (typeof v.as !== 'string' || !READ_NAME.test(v.as)) issues.push(`${p}.as must be a name of letters, digits and underscores (at most 64)`);
+      if (v.maxRows !== undefined && !isInt(v.maxRows, 1, MAX_TABLE_ROWS)) issues.push(`${p}.maxRows must be an integer between 1 and ${MAX_TABLE_ROWS}`);
+      break;
     case 'key':
       if (!isObj(v)) { issues.push(`${p} must be an object`); break; }
       checkKeys(v, ['key', 'target'], p, issues);
@@ -865,12 +872,13 @@ export function parseDesktopScript(input: unknown): DesktopScript {
   else {
     if (doc.steps.length > 200) issues.push('steps has more than 200 steps');
     doc.steps.forEach((s, i) => checkDesktopStep(s, `steps[${i}]`, issues));
-    // A read's `as` names its text in the run outputs: two reads with one name would overwrite each other.
+    // A read's or a readTable's `as` names its output in the run outputs: one name, one output.
     const seen = new Set<string>();
     doc.steps.forEach((s, i) => {
-      const as = isObj(s) && isObj(s.read) && typeof s.read.as === 'string' ? s.read.as : undefined;
-      if (as === undefined) return;
-      if (seen.has(as)) issues.push(`steps[${i}].read.as "${as}" is already used by an earlier read step`);
+      const verb = isObj(s) ? (['read', 'readTable'] as const).find((k) => isObj(s[k])) : undefined;
+      const as = verb && isObj(s) && isObj(s[verb]) && typeof (s[verb] as Record<string, unknown>).as === 'string' ? (s[verb] as Record<string, unknown>).as as string : undefined;
+      if (verb === undefined || as === undefined) return;
+      if (seen.has(as)) issues.push(`steps[${i}].${verb}.as "${as}" is already used by an earlier read step`);
       seen.add(as);
     });
   }

@@ -677,6 +677,7 @@ export function reviewSteps(
       ...stepVariables(own).map((v) => (secret(v) ? `secret variable ${v}` : `variable ${v}${o.startValues?.[v] !== undefined ? `, starts as ${o.startValues[v]}` : ''}`)),
       ...(s.expectFile || s.download ? ['returns a file'] : []),
       ...(s.read && asJson(s.read).as ? [`gives its text to n8n as ${String(asJson(s.read).as)}`] : []),
+      ...(s.readTable && asJson(s.readTable).as ? [`gives every row to n8n as ${String(asJson(s.readTable).as)}`] : []),
       ...(s.signIn ? ['signs in with the RPA Site Login'] : []),
       // Last, so that an item made before this mark existed differs only by its absence (signSteps sameReviewStep).
       ...((m) => (m ? [m] : []))(positionMark(asJson(own), o.desktop)),
