@@ -151,8 +151,13 @@ describe('the backup and restore page', () => {
     expect(start).toBeGreaterThan(-1);
     const steps = doc.backup.slice(start).split('\n## ')[0].match(/^\d+\. /gm) ?? [];
     expect(steps.length).toBeGreaterThanOrEqual(6);
-    // The console has no action that ends every session: the step names the SQL, as the console page does.
-    expect(flat(doc.backup.slice(start))).toContain('The console has no action for that: run `DELETE FROM sessions`');
+    // The step names the SQL that ends every console session at once, as the console page does.
+    expect(flat(doc.backup.slice(start))).toContain('runs `DELETE FROM sessions` in RPA Control\'s database, as its owner or runtime role, and every console session ends at once');
+  });
+
+  it("says where n8n's instance id lives, which a key-pair approval names", () => {
+    expect(text).toContain("n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so restoring n8n's database keeps it.");
+    expect(text).toContain('every key-pair approval refuses with `bind_mismatch`, and each bot must be approved again.');
   });
 });
 

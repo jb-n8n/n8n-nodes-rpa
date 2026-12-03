@@ -57,7 +57,9 @@ backups. With RPA Redis, the breakers live in Redis and are not part of n8n's ba
 Restore the database with the same `N8N_ENCRYPTION_KEY`. Without it n8n cannot read any credential, and the security
 reference's [If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed) applies. Restore
 n8n as the same instance: a key-pair approval names n8n's instance id, and Run Steps refuses it on an n8n with another
-instance id (`bind_mismatch`).
+instance id (`bind_mismatch`). n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so
+restoring n8n's database keeps it. With a new database and no `N8N_INSTANCE_ID`, n8n sets its id again, and it can
+differ from the old one: then every key-pair approval refuses with `bind_mismatch`, and each bot must be approved again.
 
 ### After a restore to an earlier point
 
@@ -206,9 +208,9 @@ events your SIEM received after the backup tell you what changed: `machine.revok
    `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <address>`, with a new token of its pool
    ([The rpa command](../install/windows.md#5-the-rpa-command)); it makes a new key. When it answers `name_taken`, the
    restored database still holds that name with an older key: `control release <name>` first.
-7. If the restore came within 30 minutes of the backup, sign everyone out of the console. The console has no action
-   for that: run `DELETE FROM sessions` in RPA Control's database
-   ([What the roles may do](../install/rpa-control-console.md#what-the-roles-may-do)).
+7. If the restore came within 30 minutes of the backup, sign everyone out of the console: a database administrator runs
+   `DELETE FROM sessions` in RPA Control's database, as its owner or runtime role, and every console session ends at
+   once ([What the roles may do](../install/rpa-control-console.md#what-the-roles-may-do)).
 8. Check that the machines are back (`control machines`) and that the audit backlog goes down (`control audit`).
 
 Every command runs as `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>` in the compose
