@@ -5,7 +5,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { blockedActionAddress, type ErrorCode } from 'n8n-rpa-engine';
-import { CONTROL_OUTCOME_UNKNOWN } from '../../engine/src/desktop/control-client.js';
+import { CONTROL_OUTCOME_UNKNOWN, controlOutcomeUnknown } from '../../engine/src/desktop/control-client.js';
 import {
   CAUSES, CHECKED_NOT_RUN, CODE_REFUSED_GUIDANCE, CONFIG_GUIDANCE, DECIDED_BY, decidedByFor, decisionFor, ERRORS_DOCS, errorCatalogue, GUIDANCE, guidanceFor,
   LOCK_LOST_GUIDANCE, LOGIN_PAGE_GUIDANCE, MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE, OUTCOME_UNKNOWN_WORDS, VALUE_NOT_TAKEN_GUIDANCE,
@@ -132,7 +132,7 @@ describe('the error catalogue', () => {
       ['busy', 'No pool "erp" was free in RPA Control within the wait of 300 s (no_free_machine). Gave up after 1 attempt: the wait for a free machine (300 s) was over.', NO_FREE_MACHINE_GUIDANCE, 'agent'],
       ['runner_unavailable', 'RPA Control says the machine "win-01" was revoked (machine_revoked): an administrator must enroll it again, or choose another machine or pool.', MACHINE_REVOKED_GUIDANCE, 'person'],
       ['runner_unavailable', 'RPA Control refused the connection (lock_lost, HTTP 409).', LOCK_LOST_GUIDANCE, 'person'],
-      ['runner_unavailable', `the desktop runner did not answer act in time (${CONTROL_OUTCOME_UNKNOWN})`, OUTCOME_UNKNOWN_GUIDANCE, 'person'],
+      ['runner_unavailable', `Step 3 (Sign in): the desktop runner did not answer act within 13 s (${controlOutcomeUnknown('win-01')})`, OUTCOME_UNKNOWN_GUIDANCE, 'person'],
     ];
     for (const [code, message, fix, who] of rows) {
       expect(guidanceFor(code, message), message).toBe(fix);

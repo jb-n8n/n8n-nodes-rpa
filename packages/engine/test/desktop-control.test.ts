@@ -13,8 +13,8 @@ import { inspect } from 'node:util';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { connectRunner } from '../src/desktop/client.js';
 import {
-  CONTROL_OUTCOME_UNKNOWN, CONTROL_READY_GRACE_MS, CONTROL_TARGET_INVALID, CONTROL_URL_INVALID, CONTROL_URL_TRAILING_DOT, ControlConnectError, ControlTransport,
-  type ControlClock, type ControlEndpoint,
+  controlAddressWithoutTls, CONTROL_FIRST_HELLO_MS, controlMachineNotReady, CONTROL_NOTHING_RAN, CONTROL_OUTCOME_UNKNOWN, controlOutcomeUnknown, CONTROL_READY_GRACE_MS,
+  CONTROL_TARGET_INVALID, CONTROL_URL_INVALID, CONTROL_URL_TRAILING_DOT, ControlConnectError, ControlTransport, type ControlClock, type ControlEndpoint,
 } from '../src/desktop/control-client.js';
 import {
   CONTROL_BOT_NAME_REFUSED, CONTROL_ERRORS, CONTROL_LIMITS, controlErrorAnswer, controlReadyMessage, parseRunMetadata, type ControlRunMode,
@@ -390,7 +390,8 @@ describe('a desktop run through RPA Control', () => {
     };
     const r = failed(await run({ control: endpoint(control) }));
     expect(r).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true, machine: 'win-01' });
-    expect(r.message).toContain(CONTROL_OUTCOME_UNKNOWN);
+    expect(r.message).toContain(controlOutcomeUnknown('win-01'));
+    expect(controlOutcomeUnknown('win-01')).toBe('the connection through RPA Control to machine "win-01" ended or stopped answering during the run, so its outcome is unknown; it is not run again by itself');
     expect(control.requests).toHaveLength(1);
     expect(control.channels).toHaveLength(1);
   });
@@ -406,6 +407,89 @@ describe('a desktop run through RPA Control', () => {
     expect(r.message).toContain(CONTROL_OUTCOME_UNKNOWN);
     expect(control.requests).toHaveLength(1);
   }, 20_000);
+
+  /**
+   * The machine's runner answers hello only when the test releases it (`asked` resolves when hello arrived). The waits
+   * that matter are the engine's own timers: the test moves fake time over them instead of sleeping, and turns real
+   * timers back on before the run goes on.
+   */
+  function holdHello(runner: FakeRunner) {
+    const r = runner as unknown as { answer(method: string, params: Record<string, unknown>): Promise<unknown> };
+    const answer = r.answer.bind(r);
+    let release = () => undefined as void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let arrived = () => undefined as void;
+    const asked = new Promise<void>((resolve) => { arrived = resolve; });
+    r.answer = async (method, params) => {
+      if (method === 'hello') { arrived(); await released; }
+      return answer(method, params);
+    };
+    return { asked, release };
+  }
+
+  it('waits for the first hello after ready while the machine signs its bot user in: an answer after 45 s runs', async () => {
+    const { control, runners } = await service(['win-01']);
+    const hello = holdHello(runners[0]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let pending: Promise<DesktopTaskResult>;
+    try {
+      pending = run({ control: endpoint(control), budgetMs: 300_000 }, { controlClock: manualClock(0).clock });
+      await hello.asked;
+      await vi.advanceTimersByTimeAsync(45_000);
+      hello.release();
+    } finally {
+      vi.useRealTimers();
+    }
+    const r = await pending;
+    if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
+    expect(r.machine).toBe('win-01');
+    expect(CONTROL_FIRST_HELLO_MS).toBe(120_000);
+  });
+
+  it('a machine whose runner never answers the first hello fails at 120 s: it did not get ready, and nothing ran', async () => {
+    const { control, runners } = await service(['win-01']);
+    const hello = holdHello(runners[0]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let pending: Promise<DesktopTaskResult>;
+    let settled = false;
+    try {
+      pending = run({ control: endpoint(control), budgetMs: 300_000 }, { controlClock: manualClock(0).clock });
+      void pending.then(() => { settled = true; });
+      await hello.asked;
+      await vi.advanceTimersByTimeAsync(CONTROL_FIRST_HELLO_MS - 1_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    const r = failed(await pending);
+    expect(r).toMatchObject({ code: 'runner_unavailable', machine: 'win-01' });
+    expect(r.outcomeUnknown).toBeUndefined();
+    expect(r.message).toBe(`${controlMachineNotReady('win-01', 120)} (${CONTROL_NOTHING_RAN})`);
+    expect(controlMachineNotReady('win-01', 120)).toBe(
+      'Machine "win-01" did not get ready within 120 s: its desktop runner did not answer through RPA Control. The machine signs its bot user in and starts the runner first; check that it can, on the machine itself.',
+    );
+    expect(runners[0].methods()).toEqual(['hello']);
+  });
+
+  it('never waits for the first hello past the run\'s time', async () => {
+    const { control, runners } = await service(['win-01']);
+    const hello = holdHello(runners[0]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let pending: Promise<DesktopTaskResult>;
+    try {
+      pending = run({ control: endpoint(control), budgetMs: 40_000 }, { controlClock: manualClock(0).clock });
+      await hello.asked;
+      await vi.advanceTimersByTimeAsync(41_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    // The wait for hello and the run's time end together: whichever is said first, the run ended at its time.
+    const r = failed(await pending);
+    expect(['runner_unavailable', 'incomplete']).toContain(r.code);
+    expect(r.message).toMatch(/within 40 s|budget of 40000 ms ran out/);
+    expect(runners[0].methods()).toEqual(['hello']);
+  });
 
   it('backs off from 503 not_leader: a Retry-After longer than the backoff decides the wait, then connects', async () => {
     const { control } = await service(['win-01'], { notLeaderTimes: 2 });
@@ -517,6 +601,23 @@ function framesOf(u: Upgrade): Frames {
   return got;
 }
 const closeSent = (got: Frames) => got.find((f) => f.opcode === OPCODE.close)?.payload;
+const SCRIPTED_HELLO = { protocol: 1, runner: { version: '0.0.0-scripted', os: 'Windows Server 2022 (scripted)', session: { interactive: true, locked: false } } };
+/**
+ * The machine's runner after `ready`: answers hello, and at the first call of `at` (hello or run.begin) does `end`
+ * instead of answering it.
+ */
+function runnerUntil(u: Upgrade, at: 'hello' | 'run.begin', end: (u: Upgrade) => void): void {
+  const reader = new FrameReader(true, 1 << 20);
+  let ended = false;
+  u.socket.on('data', (c: Buffer) => {
+    for (const f of reader.push(c)) {
+      if (ended || f.opcode !== OPCODE.text) continue;
+      const q = JSON.parse(f.payload.toString('utf8')) as { id: number; method: string };
+      if (q.method === at) { ended = true; end(u); continue; }
+      if (q.method === 'hello') send(u, OPCODE.text, JSON.stringify({ jsonrpc: '2.0', id: q.id, result: SCRIPTED_HELLO }));
+    }
+  });
+}
 const transportFor = (s: { url: string; ca: string; clientKey: string }, clock: ControlClock, more: Partial<ControlEndpoint> = {}) => new ControlTransport(endpoint(s, more), { hash: 'a'.repeat(64) }, clock);
 const openError = (t: ControlTransport, timeoutMs = 60_000) => t.open({ timeoutMs }).then(() => { throw new Error('expected a refusal'); }, (e: unknown) => e as ControlConnectError);
 /** Resolves when the other end of a server socket is gone: its FIN, a reset, or the close. */
@@ -658,14 +759,15 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(JSON.stringify(r)).not.toContain(KEY_B);
   });
 
-  it('masks a machine name RPA Control sends that equals the client key', async () => {
+  it('masks a machine name RPA Control sends that equals the client key, in the facts and in the message that names it', async () => {
     const s = await scripted((u) => {
       accept(u);
       send(u, OPCODE.text, controlReadyMessage({ machine: KEY_B, channel: CHANNEL }));
-      u.socket.once('data', () => send(u, OPCODE.close, closeFrame(1000)));
+      runnerUntil(u, 'run.begin', (x) => send(x, OPCODE.close, closeFrame(1000)));
     });
     const r = failed(await run({ control: endpoint(s, { clientKey: KEY_B }) }));
     expect(r).toMatchObject({ machine: '[secret]', channel: CHANNEL, outcomeUnknown: true });
+    expect(r.message).toContain(controlOutcomeUnknown('[secret]'));
     expect(JSON.stringify(r)).not.toContain(KEY_B);
   });
 
@@ -679,29 +781,37 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(err.detail.config).toBe(true);
   });
 
-  it('after ready, a broken connection and closes 1000, 1011 and 1012 each end the run once with an unknown outcome', async () => {
-    const rows: [string, (u: Upgrade) => void][] = [
-      ['the connection breaks without a close frame', (u) => u.socket.destroy()],
-      ['close 1000', (u) => send(u, OPCODE.close, closeFrame(1000))],
-      ['close 1011', (u) => send(u, OPCODE.close, closeFrame(1011))],
-      ['close 1012', (u) => send(u, OPCODE.close, closeFrame(1012))],
-    ];
+  const ENDS: [string, (u: Upgrade) => void][] = [
+    ['the connection breaks without a close frame', (u) => u.socket.destroy()],
+    ['close 1000', (u) => send(u, OPCODE.close, closeFrame(1000))],
+    ['close 1011', (u) => send(u, OPCODE.close, closeFrame(1011))],
+    ['close 1012', (u) => send(u, OPCODE.close, closeFrame(1012))],
+    ['a frame that breaks the rules', (u) => u.socket.write(frame(0x3, Buffer.from('x'), true))],
+  ];
+
+  it('once run.begin was sent, a broken connection, closes 1000, 1011 and 1012 and a broken frame each end the run once with an unknown outcome that names the machine', async () => {
     const got: unknown[] = [];
-    for (const [name, end] of rows) {
-      // The end comes once the worker sent its first call through the machine.
-      const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); u.socket.once('data', () => end(u)); });
+    for (const [name, end] of ENDS) {
+      const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); runnerUntil(u, 'run.begin', end); });
       const r = failed(await run({ control: endpoint(s) }));
-      got.push({ name, code: r.code, outcomeUnknown: r.outcomeUnknown, said: r.message.includes(CONTROL_OUTCOME_UNKNOWN), machine: r.machine, upgrades: s.upgrades.length });
+      got.push({ name, code: r.code, outcomeUnknown: r.outcomeUnknown, said: r.message.includes(controlOutcomeUnknown('win-01')), machine: r.machine, upgrades: s.upgrades.length });
     }
-    expect(got).toEqual(rows.map(([name]) => ({ name, code: 'runner_unavailable', outcomeUnknown: true, said: true, machine: 'win-01', upgrades: 1 })));
+    expect(got).toEqual(ENDS.map(([name]) => ({ name, code: 'runner_unavailable', outcomeUnknown: true, said: true, machine: 'win-01', upgrades: 1 })));
   });
 
-  it('treats a frame that breaks the rules after ready as an unknown outcome too', async () => {
-    const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); u.socket.write(frame(0x3, Buffer.from('x'), true)); });
-    const r = failed(await run({ control: endpoint(s) }));
-    expect(r.outcomeUnknown).toBe(true);
-    expect(r.message).toContain(CONTROL_OUTCOME_UNKNOWN);
-    expect(s.upgrades).toHaveLength(1);
+  it('before run.begin was sent, the same ends say that nothing ran, and the outcome is not unknown', async () => {
+    const got: unknown[] = [];
+    for (const [name, end] of ENDS) {
+      // The end comes at the worker's first call through the machine: hello.
+      const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); runnerUntil(u, 'hello', end); });
+      const r = failed(await run({ control: endpoint(s) }));
+      got.push({
+        name, code: r.code, outcomeUnknown: r.outcomeUnknown, nothingRan: r.message.includes(`(${CONTROL_NOTHING_RAN})`), unknown: r.message.includes(CONTROL_OUTCOME_UNKNOWN),
+        machine: r.machine, upgrades: s.upgrades.length,
+      });
+    }
+    expect(got).toEqual(ENDS.map(([name]) => ({ name, code: 'runner_unavailable', outcomeUnknown: undefined, nothingRan: true, unknown: false, machine: 'win-01', upgrades: 1 })));
+    expect(CONTROL_NOTHING_RAN).toBe('no step was sent to the machine, so nothing ran');
   });
 
   it('decides a known close code without a reason as its row: the engine code, controlError, one connection', async () => {
@@ -758,12 +868,14 @@ describe('the worker leg against a scripted RPA Control', () => {
     }
   });
 
-  it('ends a connection that floods pings after ready, holding at most one answer: the outcome is unknown', async () => {
+  it('ends a connection that floods pings after ready, holding at most one answer: run.begin was not sent, so nothing ran', async () => {
     const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); flood(u); });
     const writes = workerWrites(s.port);
     try {
       const r = failed(await run({ control: endpoint(s) }));
-      expect(r).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true });
+      expect(r).toMatchObject({ code: 'runner_unavailable' });
+      expect(r.outcomeUnknown).toBeUndefined();
+      expect(r.message).toContain(CONTROL_NOTHING_RAN);
       expect(s.upgrades).toHaveLength(1);
       // The upgrade request and at least one pong were seen (hello too, unless the flood ended the connection while the
       // bytes that came with ready were read), and none left 64 KiB unsent.
@@ -884,6 +996,39 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(err.message).toContain('No machine was ready');
     expect(s.upgrades).toHaveLength(1);
     expect(live(timers)).toEqual([]);
+  });
+
+  it('stops at once, as a configuration error, at an address that answers without TLS (a plain listener)', async () => {
+    let connections = 0;
+    const sockets = new Set<Socket>();
+    const plain = createNetServer((sock) => {
+      connections++;
+      sockets.add(sock);
+      sock.on('error', () => undefined);
+      sock.once('data', () => sock.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'));
+    });
+    await new Promise<void>((resolve) => plain.listen(0, '127.0.0.1', resolve));
+    track({ close: () => new Promise<void>((resolve) => { for (const c of sockets) c.destroy(); plain.close(() => resolve()); }) });
+    const url = `https://localhost:${(plain.address() as { port: number }).port}`;
+    const t = transportFor({ url, ca: selfSignedCert('localhost').cert, clientKey: KEY_A }, manualClock(0.5).clock);
+    const err = await openError(t);
+    expect(err).toMatchObject({ action: 'stop', detail: { config: true } });
+    expect(err.message).toBe(controlAddressWithoutTls(url, 'ERR_SSL_WRONG_VERSION_NUMBER'));
+    expect(err.message).toBe(
+      `RPA Control at ${url}: the address answers without TLS (ERR_SSL_WRONG_VERSION_NUMBER). Put the https:// address of the TLS front in front of RPA Control in the RPA Control credential, not the address of its plain listener.`,
+    );
+    expect(t.attempts).toBe(1);
+    expect(connections).toBe(1);
+    const r = failed(await run({ control: endpoint({ url, ca: selfSignedCert('localhost').cert, clientKey: KEY_A }) }));
+    expect(r).toMatchObject({ code: 'runner_unavailable', configError: true });
+  });
+
+  it('retries a host name that does not resolve within the wait, and the last message says it did not resolve', async () => {
+    const t = transportFor({ url: 'https://rpa-control.invalid', ca: selfSignedCert('localhost').cert, clientKey: KEY_A }, manualClock(0.5).clock, { waitMs: 2_000 });
+    const err = await openError(t);
+    expect(err.action).toBe('stop');
+    expect(err.message).toMatch(/^Could not connect to RPA Control at https:\/\/rpa-control\.invalid:443: the name rpa-control\.invalid did not resolve \((ENOTFOUND|EAI_AGAIN)\)\. Gave up after 3 attempts: the wait for a free machine \(2 s\) was over\.$/);
+    expect(t.attempts).toBe(3);
   });
 
   it('never sends the client key to a service whose certificate the credential does not trust, and does not retry', async () => {

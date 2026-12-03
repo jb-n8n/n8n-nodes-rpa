@@ -175,12 +175,12 @@ export const ACTION_ADDRESS_GUIDANCE =
 export const MESSAGE_SAYS = 'The message says what to do: it names the credential or the desktop runner policy to change.';
 
 /**
- * The engine's words when the connection through RPA Control ended during a run (a copy of the end of the engine's
+ * The engine's words when the connection through RPA Control ended during a run (a copy of words of the engine's
  * CONTROL_OUTCOME_UNKNOWN; error-catalogue.test.ts pins it). This module may not load the engine.
  */
 export const OUTCOME_UNKNOWN_WORDS = 'so its outcome is unknown';
 export const OUTCOME_UNKNOWN_GUIDANCE =
-  "The connection through RPA Control ended while the steps ran, so they may have run in part or in full on the machine the item names. Check that machine's app before you run these steps again: n8n does not run them again by itself.";
+  "The connection through RPA Control ended while the steps ran, so they may have run in part or in full on the machine the message names. Check that machine's app before you run these steps again: n8n does not run them again by itself.";
 export const NO_FREE_MACHINE_GUIDANCE =
   'No machine this run may use was free within Wait for a Free Machine, so nothing ran. Run it later; if it keeps happening, ask for a longer Wait for a Free Machine (at most 3,600 seconds) or more machines in the pool.';
 export const MACHINE_REVOKED_GUIDANCE =
