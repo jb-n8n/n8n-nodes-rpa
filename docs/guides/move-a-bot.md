@@ -102,9 +102,30 @@ Zip the project folder (the one with `project.json`), or pick one `.xaml` workfl
   Outlook or SMTP mail, Delay and Invoke Workflow File become n8n nodes, with notes for what to fill in.
 - Retry Scope, Try Catch, Check App State, Element Exists, While, Flowchart and State Machine: the UI activities inside
   are imported in order, and the report says what the block did that the steps do not (a retry, a loop, a decision).
+- Orchestrator queue activities become the RPA node's work queue operations on RPA Control
+  ([Work queues](../reference/operations.md#work-queues)), wired in the flow with the **RPA Control** credential to
+  pick. Values UiPath set with an expression go in the node's notes, to set by hand:
+
+  | UiPath activity | In the generated workflow |
+  | --- | --- |
+  | Add Queue Item | **Add Queue Items**: the queue, the reference (an item whose reference the queue holds already is skipped, never added twice), the priority (High 100, Normal 50, Low 0) and Defer Date as **Defer Until**. The item information's names become the payload; a value only where UiPath gave a plain one, never under a name that reads like a password or a secret. The due date is dropped and reported: an RPA Control item has none. |
+  | Bulk Add Queue Items | **Add Queue Items**, one queue item per input item: give it one item per row. |
+  | Get Transaction Item | **Get Next Queue Item**: claims one item with its lock token. A workflow usually starts with the **RPA Queue Trigger** instead, one execution per item. |
+  | Set Transaction Status | **Complete Queue Item**: Successful is **Done**, Failed with a business exception **Business Failure**, Failed with an application exception (UiPath's default) **System Failure**. A status or kind set by an expression becomes a **System Failure** with **A Write May Have Gone Out** on: the item goes to review, never runs twice, until you set the outcome. |
+  | Postpone Transaction Item | **Defer Queue Item**: gives the claimed item back until **Defer Until**, without counting the attempt. Do not complete the item after it. The due date is dropped and reported. |
+  | Set Transaction Progress | Dropped: RPA Control keeps no progress text. |
+  | Add Transaction Item | Not translated: it adds and starts an item in one call. Add it, then claim it. |
+  | Get Queue Items | Not translated: a workflow does not list a queue's items. See them in RPA Control. |
+  | Delete Queue Items | Not translated: only an RPA Control admin deletes items. |
+  | Wait Queue Item | Not translated: start the workflow with the **RPA Queue Trigger**. |
+
+  A Set Transaction Status in a Catch branch is not imported, like the rest of the branch, so a failed run stops without
+  completing its item, which goes to review when its lock runs out. To send failures back, connect **Run steps**'
+  error output to a **Complete Queue Item** set to **System Failure**. The `queue-work-items` pattern shows the whole
+  shape ([Workflow patterns](../../AGENTS.md#workflow-patterns)).
 
 **What is left out, and reported:** the browser's Get Text and Extract Data (write an `extract` step), Orchestrator
-assets and queues, Catch branches, wildcard and fuzzy selectors, image and computer-vision targets, Java apps, Citrix
+assets, Catch branches, wildcard and fuzzy selectors, image and computer-vision targets, Java apps, Citrix
 and Remote Desktop windows, and SAP GUI for Windows. A UiPath project gives one step list per sequence, named
 `<name>-1`, `<name>-2`. In the workflow it hands over, each RPA node has the name of its step list.
 

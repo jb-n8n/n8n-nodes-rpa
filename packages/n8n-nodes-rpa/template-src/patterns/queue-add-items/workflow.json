@@ -1,0 +1,163 @@
+{
+  "name": "RPA bot: __BOT_NAME__, add to queue",
+  "nodes": [
+    {
+      "id": "f2e59264-89cd-41b2-9b48-23bfcc6b646b",
+      "name": "Fill in",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -500
+      ],
+      "parameters": {
+        "content": "### Fill in\n- **On a schedule**: when the work is read.\n- **Get work** (the person): the table with one row per unit of work, then turn it on. Or put their own node in its place.\n- **Add queue items**: the queue, the same as on the bot's queue-work-items workflow; the RPA Control credential; the reference, each row's own key (an invoice number, a case id); the payload, what the bot needs from the row.\nNever a secret in a payload: RPA Control stores it and shows it to its admins.\nRunning it twice adds nothing twice: a row whose reference the queue holds already is skipped. A row without a reference is added every time.",
+        "color": 4,
+        "width": 520,
+        "height": 380
+      }
+    },
+    {
+      "id": "d4909586-bc43-4a1e-8b9b-5f35ba1c369d",
+      "name": "Run the bot",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "bc3e06c6-a16a-4aef-86e1-b1bce4f99300",
+      "name": "Get work",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        96
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "returnAll": true
+      },
+      "disabled": true,
+      "notes": "One item per unit of work, each with its own reference column. Off until the person picks the table and turns it on."
+    },
+    {
+      "id": "fdcee7e8-942e-4016-af44-75b018fe83c9",
+      "name": "Add queue items",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        448,
+        96
+      ],
+      "parameters": {
+        "operation": "addQueueItems",
+        "queue": "",
+        "reference": "={{ $json.reference }}",
+        "payload": "={{ $json }}",
+        "shippedWorkflow": {
+          "id": "pattern-queue-add-items",
+          "version": "0.2.0"
+        }
+      },
+      "credentials": {},
+      "notes": "One queue item per row for __BOT_NAME__. A row whose reference the queue holds already comes out with added false and the id of that item: skipped, never added twice.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "52d828e3-07a0-4324-a733-34972422a79a",
+      "name": "On a schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        192
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "notes": "Every day at 6:00. Set the time the bot should run, then publish the workflow."
+    },
+    {
+      "id": "12eb4c38-1738-4971-b939-da575291a0b7",
+      "name": "Stop and Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        672,
+        96
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Add queue items did not add ' + $input.all().length + ' of the rows. The first: ' + $json.error + ' Running the workflow again is safe: a row whose reference the queue holds already is skipped, not added twice.' }}"
+      },
+      "notes": "Ends a run with rows not added as failed, so it shows in Executions and an Error Workflow runs."
+    }
+  ],
+  "connections": {
+    "Run the bot": {
+      "main": [
+        [
+          {
+            "node": "Get work",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get work": {
+      "main": [
+        [
+          {
+            "node": "Add queue items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add queue items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On a schedule": {
+      "main": [
+        [
+          {
+            "node": "Get work",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

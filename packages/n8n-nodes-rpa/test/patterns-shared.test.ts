@@ -9,23 +9,31 @@ const FIX = 'edit template-src/patterns/shared.js (the run log\'s expressions: n
 const EXPRESSIONS = { LOG_RUN_ROW, LOG_FAILED_ROW, STOP_MESSAGE };
 const blocks = readShared(EXPRESSIONS);
 const patterns = readPatterns();
+/** The shared blocks a pattern marks, in its order. */
+const blocksOf = (code: string): string[] => [...code.matchAll(/^\/\/ \[shared: ([^\]\n]+)\]$/gm)].map((m) => m[1]);
+/** The patterns that hold only some of the blocks. */
+const USES: Record<string, string[]> = { 'queue-add-items': ['triggers'], 'queue-work-items': ['active steps'] };
 
 /** The three expressions a shared block defines, as its code makes them (expr() adds the =). */
 const definedBy = (block: string): string[] =>
   new Function('expr', `${block}\nreturn [LOG_RUN_ROW, LOG_FAILED_ROW, STOP_MESSAGE];`)((s: string) => `=${s}`) as string[];
 
 describe('the patterns\' shared blocks', () => {
-  it('are the triggers and tables, and the run log, with the run log\'s expressions of import/workflow.ts', () => {
-    expect([...blocks.keys()]).toEqual(['triggers, tables and active steps', 'run log']);
+  it('are the triggers, the run log\'s table, the active steps and the run log, with the run log\'s expressions of import/workflow.ts', () => {
+    expect([...blocks.keys()]).toEqual(['triggers', 'run log table', 'active steps', 'run log']);
     expect(RUN_LOG_EXPRESSIONS).toEqual(Object.keys(EXPRESSIONS));
     const runLog = blocks.get('run log')!;
     for (const [name, value] of Object.entries(EXPRESSIONS)) expect(runLog).toContain(`const ${name} = expr(\`${value.slice(1)}\`);`);
     expect([...blocks.values()].join('\n')).not.toMatch(/\$\{(?:LOG_RUN_ROW|LOG_FAILED_ROW|STOP_MESSAGE)\}/);
   });
 
-  it.each(patterns.map((p) => [p.name, p.code] as const))('%s holds every shared block as shared.js has it', (name, code) => {
+  it.each(patterns.map((p) => [p.name, p.code] as const))('%s holds the shared blocks it uses as shared.js has them', (name, code) => {
     expect(withShared(code, blocks), `template-src/patterns/${name}/workflow.js differs from shared.js: ${FIX}`).toBe(code);
-    for (const block of blocks.values()) expect(code).toContain(block);
+    // A bot on a schedule holds every block; the queue patterns only those they use: the triggers to add work on a
+    // schedule, and the approved steps of the bot that works the queue (RPA Control keeps each item's outcome, so it
+    // keeps no run log).
+    expect(blocksOf(code), name).toEqual(USES[name] ?? [...blocks.keys()]);
+    for (const block of blocksOf(code)) expect(code).toContain(blocks.get(block)!);
   });
 
   it('a block a pattern changed by hand is written over; an unknown or unclosed block is an error', () => {

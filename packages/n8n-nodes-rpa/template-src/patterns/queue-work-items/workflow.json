@@ -1,0 +1,379 @@
+{
+  "name": "RPA bot: __BOT_NAME__",
+  "nodes": [
+    {
+      "id": "b6f91b6c-71de-4b49-ad9d-79cee539d102",
+      "name": "Fill in",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -480
+      ],
+      "parameters": {
+        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every RPA node here). Items at Once: how many items run at the same time.\n- **Get active steps**: RPA: Approved steps, picked from the list.\n- **Run steps**: the pool of Windows machines in RPA Control, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nNever turn off Require Signed Steps: the bot runs only what a person approved.",
+        "color": 4,
+        "width": 600,
+        "height": 440
+      }
+    },
+    {
+      "id": "e27a6659-8736-4463-b694-6915f93e464b",
+      "name": "Every item reaches Complete",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        640,
+        -480
+      ],
+      "parameters": {
+        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every failure after the claim. By default a run that says nothing was written sends the item back to run again. If your steps write (save, send, submit) before they can fail, turn on **A Write May Have Gone Out**: the item then goes to review, where a person decides, instead of a second run that could write twice.\n- **Complete business failure** is final: the item is never tried again.",
+        "color": 7,
+        "width": 600,
+        "height": 440
+      }
+    },
+    {
+      "id": "582bfb12-ebfd-4f58-a8aa-609962ed0eeb",
+      "name": "RPA Queue Trigger",
+      "type": "n8n-nodes-rpa.rpaQueueTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        224
+      ],
+      "parameters": {
+        "queue": "",
+        "itemsAtOnce": 1
+      },
+      "credentials": {},
+      "notes": "Claims one item of the queue per execution. Items at Once: how many run at the same time, often the machines of the pool."
+    },
+    {
+      "id": "26117443-e94d-4e82-8992-33b79e0b3981",
+      "name": "Get active steps",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        224,
+        224
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "__BOT_NAME__",
+            "want": "active"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "notes": "The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.",
+      "executeOnce": true
+    },
+    {
+      "id": "f3f148af-d56a-4fab-9c9e-098a5eb53a46",
+      "name": "Extend lock",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        448,
+        224
+      ],
+      "parameters": {
+        "operation": "extendQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "lockSeconds": 3600,
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items",
+          "version": "0.2.0"
+        }
+      },
+      "credentials": {},
+      "notes": "One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.",
+      "notesInFlow": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "9b842946-32de-4870-a10c-bbb83cce8986",
+      "name": "Run steps",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        672,
+        144
+      ],
+      "parameters": {
+        "operation": "runSteps",
+        "runsOn": "desktop",
+        "desktopConnection": "control",
+        "controlTarget": "pool",
+        "pool": "",
+        "steps": "={{ $('Get active steps').first().json.steps ?? '' }}",
+        "requireSignedSteps": true,
+        "signature": "={{ $('Get active steps').first().json.signature }}",
+        "approvedBy": "={{ $('Get active steps').first().json.approvedBy }}",
+        "aiRepair": false,
+        "options": {
+          "name": "__BOT_NAME__",
+          "expectedVersion": "={{ $('Get active steps').first().json.version }}"
+        },
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items",
+          "version": "0.2.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Runs the approved desktop steps of the bot on a free machine of the pool, with the item's payload in Options → Variables. Data: what the steps read. error: a failed run, with details.nothingWritten when nothing was written.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "0b6cdd57-07ac-4b0d-a046-f82937a7ac59",
+      "name": "Complete system failure",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        896,
+        416
+      ],
+      "parameters": {
+        "operation": "completeQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "outcome": "system",
+        "errorText": "={{ $json.error ?? '' }}",
+        "submitted": "={{ $json.details?.nothingWritten !== true }}",
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items",
+          "version": "0.2.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Nothing written: the item runs again. If your steps write before they can fail, turn on A Write May Have Gone Out: the item goes to review instead of a second run.",
+      "notesInFlow": true
+    },
+    {
+      "id": "a3c1a4c0-8116-483b-b619-ed1f5aba07fc",
+      "name": "Refused by a business rule?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        96
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "business-rule",
+              "leftValue": "={{ false }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when what the steps read says the item breaks a business rule (an amount over a limit, a closed account): a business failure, never tried again. False until a person writes the rule."
+    },
+    {
+      "id": "8a3b26ae-0ada-4080-ad25-1f9f27b7b666",
+      "name": "Complete business failure",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ],
+      "parameters": {
+        "operation": "completeQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "outcome": "business",
+        "errorText": "A business rule refused the item.",
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items",
+          "version": "0.2.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Records the item as a business failure: final, never tried again."
+    },
+    {
+      "id": "588e5b4f-dcd8-439d-b97c-1f8dd2992e5e",
+      "name": "Complete done",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        192
+      ],
+      "parameters": {
+        "operation": "completeQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "outcome": "done",
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items",
+          "version": "0.2.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Records the item as done in RPA Control."
+    },
+    {
+      "id": "7294d600-773b-4c9f-a320-2f8bb680a512",
+      "name": "Stop and Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        416
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Queue item ' + $json.id + ' failed. RPA Control recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Control.' }}"
+      },
+      "notes": "Ends a failed item's execution as failed, so it shows in Executions and an Error Workflow runs."
+    }
+  ],
+  "connections": {
+    "RPA Queue Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get active steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get active steps": {
+      "main": [
+        [
+          {
+            "node": "Extend lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extend lock": {
+      "main": [
+        [
+          {
+            "node": "Run steps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete system failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run steps": {
+      "main": [
+        [
+          {
+            "node": "Refused by a business rule?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete system failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete system failure": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refused by a business rule?": {
+      "main": [
+        [
+          {
+            "node": "Complete business failure",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
