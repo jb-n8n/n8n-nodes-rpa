@@ -3,15 +3,16 @@
 // sends heartbeats, opens a data channel when the service sends `open` (signing the open's nonce), and answers the
 // JSON-RPC that comes through it with an in-process runner that, like the real one, holds one run at a time and
 // refuses run.begin as busy while it does. connect() makes one attempt; start() keeps the machine connected, backing
-// off and stopping as the protocol's reconnect table says. Zero dependencies.
+// off, waiting and parking as the protocol's reconnect table says (nothing RPA Control sends stops it for good).
+// Zero dependencies.
 
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { ControlProtocolError } from './errors.mjs';
-import { CONTROL_ERRORS, CONTROL_LIMITS, CONTROL_PATHS } from './limits.mjs';
+import { CONTROL_ERRORS, CONTROL_LIMITS, CONTROL_PATHS, MACHINE_CLOSES } from './limits.mjs';
 import {
   audienceOf, dataAuthorization, dataPath, message, parseErrorAnswer, parseServiceMessage, publicKeyText, reconnectAction,
-  reconnectDelayMs, secretHash, signedText, signText,
+  reconnectDelayMs, retryAfterSeconds, secretHash, signedText, signText,
 } from './messages.mjs';
 import { openWebSocket, UpgradeRefusedError } from './ws.mjs';
 
@@ -137,27 +138,82 @@ export class InProcessRunner {
 
 // ---- the machine
 
-/** Why the machine leg ended before the welcome: the close code and reason, or the HTTP status and error code. */
+/**
+ * Why the machine leg ended before the welcome: the close code and reason, or the HTTP status and error code.
+ * `sentByMachine`: the machine closed it itself (no input to what it does next).
+ */
 export class MachineRefusedError extends Error {
-  /** `authSent`: the machine had sent its auth on that connection (a close then may say revoked or released). */
-  constructor({ code, reason, status, retryAfterSeconds, authSent = false }) {
-    super(status === undefined ? `the service closed the machine leg: ${code} ${reason}` : `the service refused the machine leg: HTTP ${status} ${reason ?? ''}`);
+  /**
+   * `authSent`: the machine had sent its auth on that connection (a close then may say revoked or released).
+   * `revoked`: RPA Control sent `revoked` after the auth, and the machine closed the leg on it.
+   */
+  constructor({ code, reason, status, retryAfterSeconds, authSent = false, sentByMachine = false, revoked = false }) {
+    super(status === undefined
+      ? `${sentByMachine ? 'the machine' : 'the service'} closed the machine leg: ${code} ${reason}`
+      : `the service refused the machine leg: HTTP ${status} ${reason ?? ''}`);
     this.name = 'MachineRefusedError';
     this.code = code;
     this.reason = reason;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
     this.authSent = authSent;
+    this.sentByMachine = sentByMachine;
+    this.revoked = revoked;
   }
 }
 
 const INVALID = CONTROL_ERRORS.invalid_message.close;
+/** The window of maxChannelAttemptsPerMinute. */
+const CHANNEL_WINDOW_MS = 60_000;
+
+/**
+ * The machine's clock: `now` is monotonic (milliseconds that never go back when the wall clock is set), and the timers
+ * the machine waits with. Tests pass a fake one.
+ */
+export const SYSTEM_CLOCK = Object.freeze({
+  now: () => performance.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle),
+});
+
+/**
+ * Which `open`s a machine acts on: not one for a channel id among the last `remembered` it acted on (across machine
+ * legs and minutes), and at most `perMinute` in any CHANNEL_WINDOW_MS, on the monotonic `now`.
+ */
+export class ChannelGate {
+  #ids = [];
+  #attempts = [];
+
+  constructor({ remembered = CONTROL_LIMITS.rememberedChannelIds, perMinute = CONTROL_LIMITS.maxChannelAttemptsPerMinute, now = SYSTEM_CLOCK.now } = {}) {
+    this.remembered = remembered;
+    this.perMinute = perMinute;
+    this.now = now;
+  }
+
+  /** Whether an open for this channel id may be acted on; when it may, it counts as tried. */
+  mayAttempt(channel) {
+    const now = this.now();
+    this.#attempts = this.#attempts.filter((at) => now - at < CHANNEL_WINDOW_MS);
+    if (this.#ids.includes(channel) || this.#attempts.length >= this.perMinute) return false;
+    this.#attempts.push(now);
+    this.#ids.push(channel);
+    if (this.#ids.length > this.remembered) this.#ids.shift();
+    return true;
+  }
+}
 
 /**
  * A machine. `machineId` is the id RPA Control gave at enrollment (set it after enrolling with enrollBody). Events:
  * welcome, heartbeat (the message sent), open, channel (opened), channelClosed, channelError, resume (ignored in
- * version 1), revoked, close ({ code, reason, authSent }), reconnecting ({ action, delayMs, attempt }), stopped
- * ({ reason }). It opens at most one data channel per `open` and at most maxChannelAttempts a minute.
+ * version 1), revoked, close ({ code, reason, authSent, stableFor, sentByMachine }), reconnecting ({ action, delayMs,
+ * attempt }), parked ({ code, at, nextAt }), unparked, stopped ({ reason }, only after close()). It opens at most one
+ * data channel per `open`, as its ChannelGate allows. Its service URL's path is replaced by the protocol's /v1 paths:
+ * RPA Control is served at the root of its host. `random` replaces Math.random for its waits, and `clock` its
+ * monotonic clock and timers (SYSTEM_CLOCK; tests pass a fake one).
+ *
+ * Nothing RPA Control sends stops it for good: told it is revoked or released after its auth, it is parked (keeps its
+ * key and enrollment, says so in `parked`, and asks again after parkedRetryMs plus a random part, for as long as the
+ * answer repeats) and goes back to normal on its next welcome.
  */
 export class FakeMachine extends EventEmitter {
   /** Heartbeats sent. */
@@ -165,28 +221,35 @@ export class FakeMachine extends EventEmitter {
   /** The data channel the machine holds. */
   channel;
   connected = false;
-  /** Set when the machine stops connecting: revoked, released, or close() was called. */
+  /** Set when the machine stops connecting: only close() stops it. */
   stopped;
+  /**
+   * Set while the machine is parked: the code it was told (machine_revoked, machine_released, or the close code), when
+   * (clock.now()), and when it asks next.
+   */
+  parked;
   #leg;
   #dataConn;
   #opening = false;
-  #interval;
+  #heartbeatTimer;
   #gapTimer;
   #silenceTimer;
+  #welcomeTimer;
   #reconnectTimer;
-  #lastHeartbeat = 0;
+  #lastHeartbeat;
   #baseUrl;
   #audience;
   /** When the current leg was welcomed (for stableAfterMs). */
   #welcomedAt;
-  /** The channel ids an open was acted on for, and when (at most maxChannelAttempts a minute). */
-  #channelAttempts = [];
+  #gate;
 
   constructor({
     machineId, privateKey, version = '0.3.0', mode = 'unattended', session = 'active', policyHash, features,
     heartbeatMs = CONTROL_LIMITS.heartbeatIntervalMs, minHeartbeatGapMs = CONTROL_LIMITS.minHeartbeatGapMs,
-    silenceMs = CONTROL_LIMITS.silenceTimeoutMs, stableAfterMs = CONTROL_LIMITS.stableAfterMs, maxChannelAttempts = 10,
-    runner, tls = {}, reconnectDelay,
+    silenceMs = CONTROL_LIMITS.silenceTimeoutMs, stableAfterMs = CONTROL_LIMITS.stableAfterMs,
+    welcomeTimeoutMs = CONTROL_LIMITS.welcomeTimeoutMs, connectTimeoutMs = CONTROL_LIMITS.connectTimeoutMs,
+    maxStartDelayMs = CONTROL_LIMITS.maxStartDelayMs, maxChannelAttempts = CONTROL_LIMITS.maxChannelAttemptsPerMinute,
+    runner, tls = {}, reconnectDelay, random = Math.random, clock = {},
   } = {}) {
     super();
     this.machineId = machineId;
@@ -200,12 +263,18 @@ export class FakeMachine extends EventEmitter {
     this.minHeartbeatGapMs = minHeartbeatGapMs;
     this.silenceMs = silenceMs;
     this.stableAfterMs = stableAfterMs;
+    this.welcomeTimeoutMs = welcomeTimeoutMs;
+    this.connectTimeoutMs = connectTimeoutMs;
+    this.maxStartDelayMs = maxStartDelayMs;
     this.maxChannelAttempts = maxChannelAttempts;
+    this.random = random;
+    this.clock = { ...SYSTEM_CLOCK, ...clock };
+    this.#gate = new ChannelGate({ perMinute: maxChannelAttempts, now: () => this.clock.now() });
     this.runner = runner instanceof InProcessRunner ? runner : new InProcessRunner(runner);
     this.runner.onChange = () => this.#heartbeatSoon();
     this.tls = tls;
     /** (action, attempt, retryAfterSeconds) => ms: the wait before the next attempt (tests make it short). */
-    this.reconnectDelay = reconnectDelay ?? ((action, attempt, retryAfterSeconds) => reconnectDelayMs({ action, attempt, retryAfterSeconds, random: Math.random() }));
+    this.reconnectDelay = reconnectDelay ?? ((action, attempt, retryAfterSeconds) => reconnectDelayMs({ action, attempt, retryAfterSeconds, random: this.random() }));
   }
 
   /** A software P-256 key pair. */
@@ -230,21 +299,28 @@ export class FakeMachine extends EventEmitter {
   }
 
   /**
-   * One attempt: opens the machine leg at `baseUrl` (http(s) or ws(s), no path), answers the challenge, and resolves
-   * with the welcome. Rejects with MachineRefusedError when the service refuses or closes first.
+   * One attempt: opens the machine leg at `baseUrl` (http(s) or ws(s); any path is replaced by /v1/machine), answers
+   * the challenge, and resolves with the welcome. Until the welcome it reads messages of at most
+   * maxPreAuthMessageBytes. Rejects with MachineRefusedError when the service refuses or closes first, or the machine
+   * closes the leg itself (no welcome within welcomeTimeoutMs, a message it cannot take).
    */
   connect(baseUrl) {
     this.#baseUrl = baseUrl;
     this.#audience = audienceOf(baseUrl);
     return new Promise((resolve, reject) => {
-      openWebSocket(new URL(CONTROL_PATHS.machine, baseUrl).href, { tls: this.tls, maxMessageBytes: CONTROL_LIMITS.maxControlMessageBytes }).then(
+      openWebSocket(new URL(CONTROL_PATHS.machine, baseUrl).href, {
+        tls: this.tls, maxMessageBytes: CONTROL_LIMITS.maxPreAuthMessageBytes, handshakeTimeoutMs: this.connectTimeoutMs,
+      }).then(
         ({ conn }) => this.#run(conn, resolve, reject),
         (e) => reject(e instanceof UpgradeRefusedError ? refusal(e) : e),
       );
     });
   }
 
-  /** Keeps the machine connected until it is revoked or released, or close() is called. */
+  /**
+   * Keeps the machine connected until close() is called. The first attempt waits a random time up to maxStartDelayMs,
+   * so machines that start together (a power cut ends) do not dial together.
+   */
   start(baseUrl) {
     this.stopped = undefined;
     let attempt = 0;
@@ -252,17 +328,20 @@ export class FakeMachine extends EventEmitter {
       if (this.stopped) return;
       // The backoff starts again only after a leg that stayed authenticated for stableAfterMs.
       if (refused.stableFor !== undefined && refused.stableFor >= this.stableAfterMs) attempt = 0;
-      const action = reconnectAction({
+      // A revoked message after the auth parks the machine (it then closes the leg itself). Otherwise a close the
+      // machine sent itself is never an input: it backs off and connects again.
+      const action = refused.revoked ? 'parked' : refused.sentByMachine ? reconnectAction({ side: 'machine' }) : reconnectAction({
         side: 'machine', code: refused.reason || undefined, closeCode: refused.code, status: refused.status, authSent: refused.authSent === true,
       });
-      if (action === 'stop') {
-        this.#stop(refused.reason || (refused.status !== undefined ? `HTTP ${refused.status}` : `close ${refused.code}`));
-        return;
-      }
       const delayMs = this.reconnectDelay(action, attempt, refused.retryAfterSeconds);
+      if (action === 'parked') {
+        const at = this.clock.now();
+        this.parked = { code: refused.revoked ? 'machine_revoked' : refused.reason || `close ${refused.code}`, at, nextAt: at + delayMs };
+        this.emit('parked', this.parked);
+      }
       this.emit('reconnecting', { action, delayMs, attempt });
       attempt++;
-      this.#reconnectTimer = setTimeout(go, delayMs);
+      this.#reconnectTimer = this.clock.setTimeout(go, delayMs);
     };
     const go = () => {
       if (this.stopped) return;
@@ -273,12 +352,14 @@ export class FakeMachine extends EventEmitter {
         (e) => next(e instanceof MachineRefusedError ? e : { code: 1006, reason: undefined }),
       );
     };
-    go();
+    const first = Math.floor(this.random() * this.maxStartDelayMs);
+    if (first > 0) this.#reconnectTimer = this.clock.setTimeout(go, first);
+    else go();
   }
 
   #stop(reason) {
     this.stopped = { reason };
-    clearTimeout(this.#reconnectTimer);
+    this.clock.clearTimeout(this.#reconnectTimer);
     this.emit('stopped', this.stopped);
   }
 
@@ -286,15 +367,26 @@ export class FakeMachine extends EventEmitter {
     this.#leg = conn;
     // connecting -> challenged (auth sent) -> welcomed
     let state = 'connecting';
+    let revoked = false;
+    const { clock } = this;
     const fail = () => conn.close(INVALID, 'invalid_message');
     const resetSilence = () => {
-      clearTimeout(this.#silenceTimer);
-      this.#silenceTimer = setTimeout(() => conn.close(1001, ''), this.silenceMs);
-      this.#silenceTimer.unref?.();
+      clock.clearTimeout(this.#silenceTimer);
+      this.#silenceTimer = clock.setTimeout(() => conn.close(MACHINE_CLOSES.silence, ''), this.silenceMs);
+      this.#silenceTimer?.unref?.();
     };
     resetSilence();
+    // A leg that is never welcomed ends: pings and messages do not extend this.
+    clock.clearTimeout(this.#welcomeTimer);
+    this.#welcomeTimer = clock.setTimeout(() => conn.close(MACHINE_CLOSES.welcomeTimeout, ''), this.welcomeTimeoutMs);
+    this.#welcomeTimer?.unref?.();
     conn.on('ping', resetSilence);
     conn.on('pong', resetSilence);
+    // The control connection carries text only: a binary message breaks the protocol.
+    conn.on('binary', () => {
+      resetSilence();
+      fail();
+    });
     this.#welcomedAt = undefined;
     conn.on('text', (text) => {
       resetSilence();
@@ -308,15 +400,24 @@ export class FakeMachine extends EventEmitter {
         return;
       }
       switch (m.type) {
-        case 'challenge':
+        case 'challenge': {
           // One challenge per connection, before the auth.
           if (state !== 'connecting') {
             fail();
             return;
           }
+          let signature;
+          try {
+            signature = signText(this.privateKey, signedText('machine', { audience: this.#audience, machineId: this.machineId, nonce: m.nonce }));
+          } catch {
+            // The key cannot sign: nothing the service could fix, so the leg ends and the machine backs off.
+            conn.close(MACHINE_CLOSES.signingFailed, '');
+            return;
+          }
           state = 'challenged';
-          conn.sendText(message.auth(this.machineId, signText(this.privateKey, signedText('machine', { audience: this.#audience, machineId: this.machineId, nonce: m.nonce }))));
+          conn.sendText(message.auth(this.machineId, signature));
           return;
+        }
         case 'welcome':
           // Counts only after the auth was sent, once, and for this machine.
           if (state !== 'challenged') return;
@@ -325,18 +426,24 @@ export class FakeMachine extends EventEmitter {
             return;
           }
           state = 'welcomed';
-          this.#welcomedAt = Date.now();
+          clock.clearTimeout(this.#welcomeTimer);
+          // After authentication a control message may be up to maxControlMessageBytes.
+          conn.maxMessageBytes = CONTROL_LIMITS.maxControlMessageBytes;
+          this.#welcomedAt = clock.now();
           this.connected = true;
+          // A welcome ends a parked state: the machine is back to normal by itself.
+          if (this.parked) {
+            this.parked = undefined;
+            this.emit('unparked');
+          }
           this.emit('welcome', m);
           resolve(m);
           this.#heartbeat();
-          this.#interval = setInterval(() => this.#heartbeat(), this.heartbeatMs);
-          this.#interval.unref?.();
           return;
         case 'open':
           // Acted on only when welcomed and holding no channel, once per channel id, and at most maxChannelAttempts a
           // minute; otherwise ignored (the service times the open out).
-          if (state !== 'welcomed' || this.channel !== undefined || this.#opening || !this.#mayAttempt(m.channel)) return;
+          if (state !== 'welcomed' || this.channel !== undefined || this.#opening || !this.#gate.mayAttempt(m.channel)) return;
           this.emit('open', m.channel);
           this.#openChannel(m.channel, m.nonce).catch((e) => this.emit('channelError', e));
           return;
@@ -345,60 +452,67 @@ export class FakeMachine extends EventEmitter {
           this.emit('resume', m.channel);
           return;
         case 'revoked':
-          // Only after the auth on this connection: before it, anyone on the path could say so.
+          // Only after the auth on this connection: before it, anyone on the path could say so. Even then it only
+          // parks the machine: in version 1 nothing RPA Control sends is authenticated beyond TLS.
           if (state === 'connecting') return;
+          revoked = true;
           this.emit('revoked');
-          this.#stop('machine_revoked');
-          conn.close(1000, '');
+          conn.close(MACHINE_CLOSES.afterRevoked, '');
           return;
         default:
       }
     });
     conn.on('close', (info) => {
-      clearInterval(this.#interval);
-      clearTimeout(this.#gapTimer);
-      clearTimeout(this.#silenceTimer);
+      this.#clearLegTimers();
       this.connected = false;
       // Every data channel closes with the machine leg.
       this.#dataConn?.destroy();
       const authSent = state !== 'connecting';
-      const stableFor = this.#welcomedAt === undefined ? undefined : Date.now() - this.#welcomedAt;
-      this.emit('close', { ...info, authSent, stableFor });
-      if (state !== 'welcomed') reject(new MachineRefusedError({ ...info, authSent }));
+      const sentByMachine = conn.initiatedClose;
+      const stableFor = this.#welcomedAt === undefined ? undefined : clock.now() - this.#welcomedAt;
+      this.emit('close', { ...info, authSent, stableFor, sentByMachine, revoked });
+      if (state !== 'welcomed') reject(new MachineRefusedError({ ...info, authSent, sentByMachine, revoked }));
     });
     conn.start();
   }
 
-  /** Whether an open for this channel id may be acted on: a new id, and fewer than maxChannelAttempts this minute. */
-  #mayAttempt(channel) {
-    const now = Date.now();
-    this.#channelAttempts = this.#channelAttempts.filter((a) => now - a.at < 60_000);
-    if (this.#channelAttempts.some((a) => a.channel === channel) || this.#channelAttempts.length >= this.maxChannelAttempts) return false;
-    this.#channelAttempts.push({ channel, at: now });
-    return true;
+  #clearLegTimers() {
+    const { clock } = this;
+    clock.clearTimeout(this.#heartbeatTimer);
+    clock.clearTimeout(this.#gapTimer);
+    this.#gapTimer = undefined;
+    clock.clearTimeout(this.#silenceTimer);
+    clock.clearTimeout(this.#welcomeTimer);
   }
 
-  /** A heartbeat at once on a change, but not sooner than minHeartbeatGapMs after the last one. */
+  /** A heartbeat at once on a change, but not sooner than minHeartbeatGapMs after the last one (on the monotonic clock). */
   #heartbeatSoon() {
     if (!this.connected || this.#gapTimer) return;
-    const wait = this.#lastHeartbeat + this.minHeartbeatGapMs - Date.now();
+    const wait = this.#lastHeartbeat === undefined ? 0 : this.#lastHeartbeat + this.minHeartbeatGapMs - this.clock.now();
     if (wait <= 0) {
       this.#heartbeat();
       return;
     }
-    this.#gapTimer = setTimeout(() => {
+    this.#gapTimer = this.clock.setTimeout(() => {
       this.#gapTimer = undefined;
       this.#heartbeat();
     }, wait);
-    this.#gapTimer.unref?.();
+    this.#gapTimer?.unref?.();
   }
 
+  /** Sends a heartbeat now, and times the next one heartbeatMs after it (never a fixed interval, which could come too soon). */
   #heartbeat() {
     if (!this.connected || this.#leg?.closed) return;
+    const { clock } = this;
+    clock.clearTimeout(this.#gapTimer);
+    this.#gapTimer = undefined;
     const hb = { version: this.version, mode: this.mode, session: this.session, busy: this.runner.holding, channel: this.channel, policyHash: this.policyHash, features: this.features };
     this.#leg.sendText(message.heartbeat(hb));
-    this.#lastHeartbeat = Date.now();
+    this.#lastHeartbeat = clock.now();
     this.heartbeats++;
+    clock.clearTimeout(this.#heartbeatTimer);
+    this.#heartbeatTimer = clock.setTimeout(() => this.#heartbeat(), this.heartbeatMs);
+    this.#heartbeatTimer?.unref?.();
     this.emit('heartbeat', hb);
   }
 
@@ -411,6 +525,8 @@ export class FakeMachine extends EventEmitter {
         headers: { Authorization: dataAuthorization(this.machineId, signature) },
         tls: this.tls,
         maxMessageBytes: CONTROL_LIMITS.maxDataMessageBytes,
+        // A refusal that never ends must not keep #opening set: every later open would be ignored.
+        handshakeTimeoutMs: this.connectTimeoutMs,
       }));
     } finally {
       this.#opening = false;
@@ -441,11 +557,10 @@ export class FakeMachine extends EventEmitter {
   /** Ends the machine leg and any data channel, and stops connecting. */
   close() {
     if (!this.stopped) this.#stop('closed');
-    clearInterval(this.#interval);
-    clearTimeout(this.#gapTimer);
-    clearTimeout(this.#silenceTimer);
+    this.#clearLegTimers();
     this.#dataConn?.destroy();
-    this.#leg?.destroy();
+    // A machine that shuts down says so; the close is sent and the socket ended (destroyed within a second).
+    this.#leg?.close(MACHINE_CLOSES.shutdown, '');
     this.connected = false;
   }
 }
@@ -458,8 +573,7 @@ function refusal(e) {
   } catch {
     // A proxy's page: the status alone decides.
   }
-  // Whole seconds only (an HTTP date or anything else is ignored); reconnectDelayMs caps it at maxRetryAfterSeconds.
-  const retryAfter = String(e.headers?.['retry-after'] ?? '').trim();
-  const seconds = /^[0-9]{1,15}$/.test(retryAfter) ? Number(retryAfter) : undefined;
-  return new MachineRefusedError({ status: e.status, reason: code, retryAfterSeconds: seconds });
+  // Whole seconds only, read as at most maxRetryAfterSeconds; an HTTP date, anything else, or two headers count as none.
+  const seconds = retryAfterSeconds(e.headerValues('retry-after'));
+  return new MachineRefusedError({ status: e.status, reason: code, retryAfterSeconds: seconds ?? undefined });
 }

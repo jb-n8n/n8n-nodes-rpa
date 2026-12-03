@@ -283,8 +283,11 @@ public sealed class ControlWebSocket : IControlSocket
 /// Opens WebSockets to RPA Control through an HttpMessageHandler (HTTP/1.1 upgrade): its proxy and TLS settings apply.
 /// It enforces its own rules, for every caller: https or wss only (plain http and ws only when AllowPlainLoopback is
 /// set, which only tests do, and only to a loopback address); no header name or value with CR, LF or NUL; the upgrade
-/// carries no credential of its own. A refusal reads at most MaxControlMessageBytes of the body to find RPA Control's
-/// error code, and keeps nothing else of it.
+/// carries no credential of its own. A refusal reads at most MaxRefusalBodyBytes of the body to find RPA Control's
+/// error code, and keeps nothing else of it; a longer body is not an error body. A refusal whose body breaks off (the
+/// connection fails before the body ends) is no answer: it throws IOException, not ControlRefusedException. The
+/// caller's token bounds the whole handshake, the refusal's body included (the connector cancels it after
+/// ConnectTimeoutMs from the dial).
 /// </summary>
 public sealed class ControlWebSocketFactory : IControlSocketFactory
 {
@@ -370,7 +373,7 @@ public sealed class ControlWebSocketFactory : IControlSocketFactory
     private static async Task<ControlRefusedException> RefusalAsync(HttpResponseMessage response, CancellationToken ct)
     {
         string? code = null;
-        if (await ReadBoundedAsync(response.Content, ControlProtocol.MaxControlMessageBytes, ct) is { } body)
+        if (await ReadBoundedAsync(response.Content, ControlProtocol.MaxRefusalBodyBytes, ct) is { } body)
         {
             try
             {
@@ -381,14 +384,13 @@ public sealed class ControlWebSocketFactory : IControlSocketFactory
                 // Not RPA Control's error body (a proxy's page): the status alone decides.
             }
         }
-        // One Retry-After header, in whole seconds; anything else is ignored.
-        var retryAfter = response.Headers.NonValidated.TryGetValues("Retry-After", out var values) && values.Count == 1
-            ? Backoff.ReadRetryAfter(values.ToString())
-            : null;
-        return new ControlRefusedException((int)response.StatusCode, code, retryAfter);
+        // Every Retry-After header: one in whole seconds counts; two or more, or any other form, count as none.
+        IReadOnlyList<string> retryAfterValues = response.Headers.NonValidated.TryGetValues("Retry-After", out var values) ? values.ToArray() : [];
+        return new ControlRefusedException((int)response.StatusCode, code, ControlReconnect.RetryAfterSeconds(retryAfterValues));
     }
 
-    // The body, or null when it is longer than max or cannot be read.
+    // The body, or null when it is longer than max (not an error body of the protocol). A body that breaks off throws
+    // IOException: the refusal is no answer.
     private static async Task<byte[]?> ReadBoundedAsync(HttpContent content, int max, CancellationToken ct)
     {
         try
@@ -406,7 +408,7 @@ public sealed class ControlWebSocketFactory : IControlSocketFactory
         }
         catch (Exception e) when (e is IOException or HttpRequestException)
         {
-            return null;
+            throw new IOException("the refusal ended before its body did", e);
         }
     }
 }

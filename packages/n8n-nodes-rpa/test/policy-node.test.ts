@@ -1,0 +1,295 @@
+// The instance policy in the node: through the node's own execute() and credential tests, with the engine replaced.
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo, type Server } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ICredentialsDecrypted, ICredentialTestFunctions, IDataObject, IExecuteFunctions, INodeExecutionData } from 'n8n-workflow';
+import * as real from 'n8n-rpa-engine';
+import type { TaskInput, TaskResult } from 'n8n-rpa-engine';
+import { FakeRunner } from '../../engine/test/fake-runner.js';
+import { browserTestResult, desktopRunnerTestResult } from '../nodes/Playwright/credential-tests.js';
+import type { NodeContext } from '../nodes/Playwright/context.js';
+import type { Engine } from '../nodes/Playwright/engine.js';
+import { Playwright } from '../nodes/Playwright/Playwright.node.js';
+import { readInstancePolicy } from '../nodes/Playwright/policy.js';
+import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
+import { harness, type HarnessOptions } from './harness.js';
+import { okResult, PNG, quickParams } from './quick-fixtures.js';
+
+/** The engine the node loads (loadEngine): the reader fingerprints keys with it, and the operations run with it. */
+const loaded = vi.hoisted(() => ({ engine: undefined as unknown }));
+vi.mock('../nodes/Playwright/engine.js', () => ({ loadEngine: async () => loaded.engine }));
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const json = (v: unknown) => JSON.stringify(v);
+const node = new Playwright();
+const exec = (ctx: NodeContext) => node.execute.call(ctx as unknown as IExecuteFunctions);
+const failure = (ctx: NodeContext) => exec(ctx).then(() => undefined, (e: unknown) => e as Error);
+const details = (item: INodeExecutionData) => item.json.details as IDataObject;
+
+/** An engine whose browser runs are scripted, and whose import entry points count their calls and never run. */
+function engineFor(run: (input: TaskInput, call: number) => TaskResult | Promise<TaskResult> = () => scriptOk()) {
+  const tries = vi.fn(async () => {
+    throw new Error('not used');
+  });
+  const adoptions = vi.fn(async () => {
+    throw new Error('not used');
+  });
+  const desktopRuns = vi.fn(async () => {
+    throw new Error('not used');
+  });
+  const engine = Object.assign(fakeEngine(run), { tryDraft: tries, adoptDraft: adoptions, runDesktopTask: desktopRuns });
+  loaded.engine = engine;
+  return { engine, tries, adoptions, desktopRuns };
+}
+
+const LISTED = { mode: 'playwright', wsUrl: 'ws://browser:3000/' };
+const UNLISTED = { mode: 'playwright', wsUrl: 'wss://browser.other.example:3000/' };
+const ONLY_LISTED = json({ version: 1, services: { browser: [{ url: 'ws://browser:3000' }] } });
+const STEPS = { name: 'items', version: 1, startUrl: 'https://example.com/list', steps: [{ intent: 'Open', goto: 'https://example.com/list' }] };
+const RUN_STEPS = { operation: 'runSteps', steps: STEPS, startUrl: 'https://example.com/list', requireSignedSteps: false, aiRepair: false, goal: '', options: { saveTrace: 'never' } };
+const IMPORT = {
+  operation: 'importSteps', source: 'steps', inputFrom: 'text', sourceText: json({ name: 'orders', startUrl: 'https://example.com/login', steps: [{ intent: 'Open', goto: 'https://example.com/orders' }] }),
+  stepsName: 'orders', startUrl: '', aiRepair: false, goal: '', idPattern: '', options: { saveTrace: 'never' },
+};
+const ctxOf = (params: Record<string, unknown>, o: Partial<HarnessOptions> = {}) => harness({ params, continueOnFail: true, ...o });
+
+const dir = mkdtempSync(join(tmpdir(), 'rpa-policy-node-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+beforeEach(() => {
+  vi.unstubAllEnvs();
+  engineFor();
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe('instance policy: the node', () => {
+  it('stops every operation before any item runs when the policy is set but invalid', async () => {
+    vi.stubEnv('RPA_POLICY', '{"version":1,"version":1}');
+    const { engine, tries, desktopRuns } = engineFor();
+    for (const params of [quickParams('screenshot'), RUN_STEPS, IMPORT, { operation: 'signSteps' }]) {
+      const error = await failure(harness({ params, items: [{ json: {} }, { json: {} }] }));
+      expect(error?.message, String(params.operation)).toBe(
+        'policy_invalid: The instance policy in RPA_POLICY is not valid: the key "version" appears twice at the top level (line 1, column 14). Nothing runs until it is fixed.',
+      );
+    }
+    expect(engine.calls).toHaveLength(0);
+    expect(tries).not.toHaveBeenCalled();
+    expect(desktopRuns).not.toHaveBeenCalled();
+  });
+
+  it('under continue-on-fail gives every input item a policy_invalid error item on the Data output', async () => {
+    vi.stubEnv('RPA_POLICY', '{"version":1,"version":1}');
+    const { engine } = engineFor();
+    const out = await exec(ctxOf({ ...RUN_STEPS, aiRepair: true }, { items: [{ json: {} }, { json: {} }] }));
+    expect(out).toHaveLength(2);
+    expect(out[1]).toEqual([]);
+    expect(out[0].map((i) => i.pairedItem)).toEqual([[{ item: 0 }], [{ item: 1 }]]);
+    expect(out[0][0].json.error).toMatch(/^policy_invalid: The instance policy in RPA_POLICY is not valid/);
+    expect(details(out[0][0])).toMatchObject({ code: 'policy_invalid', policyHash: sha256('{"version":1,"version":1}') });
+    expect(engine.calls).toHaveLength(0);
+  });
+
+  it('refuses an unlisted RPA Browser in every operation that opens one, before the browser is reached', async () => {
+    vi.stubEnv('RPA_POLICY', ONLY_LISTED);
+    const refusal = "instance policy: the RPA Browser credential's address wss://browser.other.example:3000 is not one of the services.browser addresses";
+    const { engine, tries, adoptions } = engineFor();
+    const credentials = { playwrightBrowserApi: UNLISTED };
+    const [shot] = await exec(ctxOf(quickParams('screenshot'), { credentials }));
+    expect(shot[0].json.message).toContain(refusal);
+    const [run] = await exec(ctxOf(RUN_STEPS, { credentials }));
+    expect(run[0].json.message).toContain(refusal);
+    const [imported] = await exec(ctxOf(IMPORT, { credentials }));
+    expect(imported[0].json.message).toContain(refusal);
+    const [tried] = await exec(ctxOf({ ...IMPORT, options: { tryOnly: true, saveTrace: 'never' } }, { credentials }));
+    expect((tried[0].json.refused as IDataObject).message).toContain(refusal);
+    expect(engine.calls).toHaveLength(0);
+    expect(tries).not.toHaveBeenCalled();
+    expect(adoptions).not.toHaveBeenCalled();
+    // The listed browser is reached.
+    await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(1);
+  });
+
+  it('refuses a direct desktop runner with desktop.direct false before its credential is read', async () => {
+    vi.stubEnv('RPA_POLICY', json({ version: 1, desktop: { direct: false } }));
+    const { desktopRuns } = engineFor();
+    const desktop = { surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ controlType: 'Button', automationId: 'ok' }] } } }] };
+    const ctx = ctxOf({ ...RUN_STEPS, steps: desktop, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: { connectionLine: 'not read' } } });
+    const read = vi.spyOn(ctx, 'getCredentials');
+    const [items] = await exec(ctx);
+    expect(items[0].json.message).toContain('instance policy: direct desktop runners are turned off on this n8n instance');
+    expect(read).not.toHaveBeenCalledWith('rpaDesktopRunnerApi', expect.anything());
+    expect(desktopRuns).not.toHaveBeenCalled();
+  });
+
+  it('puts the policy hash on Run Steps Data items and on every error item, on no other item, and nowhere without a policy', async () => {
+    const text = json({ version: 1 });
+    const credentials = { playwrightBrowserApi: LISTED };
+    const runSteps = async (result: TaskResult) => {
+      engineFor(() => result);
+      return (await exec(ctxOf(RUN_STEPS, { credentials })))[0][0].json;
+    };
+    const screenshot = async () => {
+      engineFor(() => okResult({ outputs: [{ index: 1, verb: 'screenshot', binary: { name: 'screenshot_1', fileName: 'screenshot_1.png', mimeType: 'image/png', data: PNG } }] }) as never);
+      return (await exec(ctxOf(quickParams('screenshot'), { credentials })))[0][0].json;
+    };
+    expect(await runSteps(scriptOk())).not.toHaveProperty('policyHash');
+    expect(details({ json: await runSteps(taskFail('site_down', 'down')) })).not.toHaveProperty('policyHash');
+    vi.stubEnv('RPA_POLICY', text);
+    expect((await runSteps(scriptOk())).policyHash).toBe(sha256(text));
+    const failed = await runSteps(taskFail('site_down', 'down'));
+    expect(Object.keys(failed).sort()).toEqual(['details', 'error', 'message']);
+    expect(details({ json: failed }).policyHash).toBe(sha256(text));
+    const shot = await screenshot();
+    expect(shot.error).toBeUndefined();
+    expect(shot).not.toHaveProperty('policyHash');
+  });
+
+  it('reads the policy once per node execution for every item, and again on the next execution', async () => {
+    const file = join(dir, 'policy.json');
+    const first = json({ version: 1 });
+    writeFileSync(file, first);
+    vi.stubEnv('RPA_POLICY_FILE', file);
+    const { engine } = engineFor((_, call) => {
+      // Changed while the first item runs: the rest of this execution keeps what it read.
+      if (call === 0) writeFileSync(file, '{"version":1,"services":{"browser":[]}}');
+      return scriptOk();
+    });
+    const [items] = await exec(ctxOf(RUN_STEPS, { items: [{ json: {} }, { json: {} }], credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(2);
+    expect(items.map((i) => i.json.policyHash)).toEqual([sha256(first), sha256(first)]);
+    // The next execution reads the file again: no browser is allowed now.
+    const [next] = await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(next[0].json.message).toContain('instance policy:');
+    expect(details(next[0]).policyHash).toBe(sha256('{"version":1,"services":{"browser":[]}}'));
+    expect(engine.calls).toHaveLength(2);
+  });
+});
+
+describe('instance policy: no value from the file reaches a message, an item or the console', () => {
+  const MARKER = 'S3cr3t-Value-0042';
+  const pem = (body: string) => `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----\n`;
+  const service = (entry: unknown) => json({ version: 1, services: { browser: [entry] } });
+  const INVALID: [string, string][] = [
+    ['unknown key', json({ version: 1, x: MARKER })],
+    ['version', json({ version: MARKER })],
+    ['desktop.direct', json({ version: 1, desktop: { direct: MARKER } })],
+    ['trusted key text', json({ version: 1, signing: { trustedKeys: [MARKER] } })],
+    ['trusted key PEM', json({ version: 1, signing: { trustedKeys: [pem(`MCowBQYDK2VwAyEA${MARKER}`)] } })],
+    ['private key', json({ version: 1, signing: { trustedKeys: [`-----BEGIN PRIVATE KEY-----\n${MARKER}\n-----END PRIVATE KEY-----`] } })],
+    ['url user', service({ url: `wss://u:${MARKER}@b.example.com` })],
+    ['url query', service({ url: `wss://b.example.com/?t=${MARKER}` })],
+    ['url fragment', service({ url: `wss://b.example.com/#${MARKER}` })],
+    ['url path', service({ url: `wss://b.example.com/${MARKER}` })],
+    ['url star', service({ url: `wss://*.${MARKER}.example.com` })],
+    ['url space', service({ url: `wss://${MARKER}.example.com ` })],
+    ['url scheme', service({ url: `ftp://${MARKER}.example.com` })],
+    ['not a url', service({ url: `${MARKER} x` })],
+    ['fingerprint', service({ url: 'wss://b.example.com', fingerprints: [MARKER] })],
+    ['fingerprint without TLS', service({ url: `ws://${MARKER}.example.com`, fingerprints: ['ab'.repeat(32)] })],
+    ['duplicate address', json({ version: 1, services: { browser: [{ url: `wss://${MARKER}.example.com` }, { url: `wss://${MARKER}.example.com:443` }] } })],
+    ['duplicate key', `{"version":1,"desktop":{"direct":"${MARKER}","direct":"${MARKER}"}}`],
+    ['bad escape', `{"version":1,"x":"${MARKER}\\q"}`],
+    ['control character', `{"version":1,"x":"${MARKER}\u0001"}`],
+    ['open text', `{"version":1,"x":"${MARKER}`],
+    ['trailing text', `{"version":1} ${MARKER}`],
+    ['unexpected character', `{"version":${MARKER}}`],
+    ['byte order mark', `﻿{"version":1,"x":"${MARKER}"}`],
+    ['too large', `{"version":1,"x":"${MARKER.repeat(20_000)}"}`],
+  ];
+
+  it.each(INVALID)('%s', async (_, text) => {
+    const writes = [
+      ...(['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m)),
+      vi.spyOn(process.stdout, 'write'), vi.spyOn(process.stderr, 'write'),
+    ];
+    const state = await readInstancePolicy({ env: { RPA_POLICY: text } });
+    expect(state.state).toBe('invalid');
+    expect(json(state)).not.toContain(MARKER);
+    vi.stubEnv('RPA_POLICY', text);
+    const error = await failure(harness({ params: quickParams('screenshot') }));
+    expect(error?.message).toMatch(/^policy_invalid: /);
+    expect(error?.message).not.toContain(MARKER);
+    expect(json(await exec(ctxOf(quickParams('screenshot'))))).not.toContain(MARKER);
+    for (const write of writes) expect(write).not.toHaveBeenCalled();
+  });
+});
+
+describe('instance policy: credential tests', () => {
+  const policy = (text?: string) => () => readInstancePolicy({ env: text === undefined ? {} : { RPA_POLICY: text } });
+  let server: Server | undefined;
+  afterEach(async () => {
+    await new Promise((resolve) => (server ? server.close(resolve) : resolve(undefined)));
+    server = undefined;
+  });
+  /** A local stand-in for a browser service that counts connections and closes each at once. */
+  async function standIn(): Promise<{ url: string; connections: () => number }> {
+    let n = 0;
+    server = createServer((socket) => {
+      n++;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    return { url: `ws://127.0.0.1:${(server!.address() as AddressInfo).port}/`, connections: () => n };
+  }
+  /** A browser engine whose openSession only counts its calls. */
+  const stubBrowser = () => {
+    const openSession = vi.fn(async () => ({ close: async () => undefined }));
+    return { openSession, engine: { openSession, createMasker: real.createMasker, PLAYWRIGHT_VERSION: real.PLAYWRIGHT_VERSION } as unknown as Pick<Engine, 'openSession' | 'createMasker' | 'PLAYWRIGHT_VERSION'> };
+  };
+
+  it('the RPA Browser test does not connect to an address the policy does not list', async () => {
+    const browser = await standIn();
+    const refused = await browserTestResult({ mode: 'playwright', wsUrl: browser.url, token: 'stored-token' }, real, 1500, policy(ONLY_LISTED));
+    expect(refused.status).toBe('Error');
+    expect(refused.message).toContain(`instance policy: the RPA Browser credential's address ${browser.url.slice(0, -1)} is not one of the services.browser addresses`);
+    expect(browser.connections()).toBe(0);
+    // Without a policy the same test connects, as it always has.
+    await browserTestResult({ mode: 'playwright', wsUrl: browser.url, token: 'stored-token' }, real, 1500, policy());
+    expect(browser.connections()).toBeGreaterThan(0);
+  });
+
+  it('the RPA Browser test refuses a query, Local Browser and an invalid policy before it opens anything', async () => {
+    const { engine, openSession } = stubBrowser();
+    const query = await browserTestResult({ mode: 'playwright', wsUrl: 'ws://browser:3000/?launch-options={}' }, engine, 1500, policy(ONLY_LISTED));
+    expect(query.message).toContain("instance policy: the RPA Browser credential's Endpoint URL holds a query (?) or a fragment (#)");
+    const local = await browserTestResult({ mode: 'local' }, engine, 1500, policy(ONLY_LISTED));
+    expect(local.message).toContain('instance policy: the RPA Browser credential uses Local Browser');
+    const invalid = await browserTestResult({ mode: 'playwright', wsUrl: 'ws://browser:3000/' }, engine, 1500, policy('{"version":2}'));
+    expect(invalid).toEqual({ status: 'Error', message: 'policy_invalid: The instance policy in RPA_POLICY is not valid: "version" must be the number 1. Nothing runs until it is fixed.' });
+    expect(openSession).not.toHaveBeenCalled();
+    expect(await browserTestResult({ mode: 'local' }, engine, 1500, policy())).toMatchObject({ status: 'OK' });
+    expect(await browserTestResult({ mode: 'playwright', wsUrl: 'ws://browser:3000/' }, engine, 1500, policy(ONLY_LISTED))).toMatchObject({ status: 'OK' });
+    expect(openSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('the RPA Desktop Runner test does not connect when desktop.direct is false or the policy is invalid', async () => {
+    const runner = await FakeRunner.start();
+    try {
+      const off = await desktopRunnerTestResult(runner.endpoint, real, policy(json({ version: 1, desktop: { direct: false } })));
+      expect(off).toEqual({ status: 'Error', message: expect.stringContaining('instance policy: direct desktop runners are turned off') });
+      const invalid = await desktopRunnerTestResult(runner.endpoint, real, policy('{"version":2}'));
+      expect(invalid.message).toMatch(/^policy_invalid: /);
+      expect(runner.tcpConnections).toBe(0);
+      expect(await desktopRunnerTestResult(runner.endpoint, real, policy())).toMatchObject({ status: 'OK' });
+      expect(runner.tcpConnections).toBe(1);
+    } finally {
+      await runner.close();
+    }
+  });
+
+  it("the node's Test buttons read the instance policy of the n8n process", async () => {
+    vi.stubEnv('RPA_POLICY', '{"version":2}');
+    loaded.engine = { ...stubBrowser().engine, probeRunner: vi.fn(), runnerConnected: real.runnerConnected };
+    const test = node.methods.credentialTest;
+    const call = (method: keyof typeof test, data: IDataObject) => test[method].call({} as ICredentialTestFunctions, { data } as unknown as ICredentialsDecrypted);
+    expect((await call('browserTest', { mode: 'local' })).message).toMatch(/^policy_invalid: /);
+    expect((await call('desktopRunnerTest', { url: 'wss://runner.example.com:8765', token: 't', fingerprint: 'ab'.repeat(32) })).message).toMatch(/^policy_invalid: /);
+    expect((loaded.engine as { probeRunner: ReturnType<typeof vi.fn> }).probeRunner).not.toHaveBeenCalled();
+  });
+});

@@ -1,0 +1,622 @@
+import { createHash } from 'node:crypto';
+import { constants as fsConstants, promises as fsp, type Stats } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
+import type { BrowserEndpoint, TrustedKeys } from 'n8n-rpa-engine';
+import { ConfigError } from './config.js';
+import { loadEngine, type Engine } from './engine.js';
+
+/**
+ * The instance policy: a JSON file the operator of an n8n instance controls, outside the reach of workflow editors, that
+ * says which approval keys are trusted and which services a bot may use. It only tightens what the node does.
+ *
+ * Where it comes from: `RPA_POLICY_FILE` (an absolute path) or `RPA_POLICY` (the JSON itself), never both. Neither set
+ * is the state `unset`; set to anything that is not a valid policy is `invalid`, and nothing runs on it.
+ *
+ * How it is read: every time an RPA node runs (once per node execution, before its first item), the file is opened
+ * again and its bytes are read. A change takes effect on the next node run without a restart; a node run already going
+ * keeps the policy it started with. No modification time is trusted: an edit that keeps the time and size is still seen.
+ * Symbolic links are followed (Kubernetes mounts a ConfigMap or Secret through them); the file must be a regular file
+ * of at most MAX_POLICY_BYTES. Who may write the file and the directories on its path is the operator's job.
+ *
+ * The bytes must be strict JSON (RFC 8259) in UTF-8: no byte order mark, no duplicate key in any object, nothing after
+ * the top-level object but whitespace. A key this version does not know is refused, so a policy written for a newer
+ * version never runs looser here.
+ *
+ * The policy hash is the SHA-256 (64 lowercase hex digits) of exactly those bytes: the file as stored, or the UTF-8 bytes
+ * of `RPA_POLICY`. Two workers with the same bytes report the same hash; any changed byte, whitespace included, changes it.
+ *
+ * Nothing here logs. A reason names the source (the variable, the file's path), a position, a key's name or a field's
+ * path, never a value from the policy.
+ */
+export const POLICY_FILE_ENV = 'RPA_POLICY_FILE';
+export const POLICY_ENV = 'RPA_POLICY';
+/** The error code of a policy that is set but cannot be used. */
+export const POLICY_INVALID = 'policy_invalid';
+/** The only policy format version. */
+export const POLICY_VERSION = 1;
+/** The largest policy, in bytes: room for 1,024 trusted keys written as PEM. */
+export const MAX_POLICY_BYTES = 262_144;
+/** At most this many entries in services.browser and in services.control. */
+export const MAX_SERVICES = 64;
+/** At most this many certificate fingerprints per service. */
+export const MAX_SERVICE_FINGERPRINTS = 16;
+/** The longest service address. */
+export const MAX_SERVICE_URL = 2048;
+/** JSON nested deeper than this is refused before it is walked. */
+export const MAX_POLICY_DEPTH = 16;
+const SERVICE_SCHEMES = ['ws:', 'wss:', 'http:', 'https:'];
+
+/** A service the node may connect to: its address as scheme://host[:port], and the certificates it must pin. */
+export interface AllowedService {
+  /** `scheme://host[:port]` as the URL parser writes it (host in lowercase, a default port left out). */
+  origin: string;
+  /** SHA-256 certificate fingerprints, 64 lowercase hex digits each; empty when any certificate (or none) may be pinned. */
+  fingerprints: readonly string[];
+}
+
+/** A valid policy, read. An absent rule is the node's own behaviour. */
+export interface InstancePolicy {
+  version: typeof POLICY_VERSION;
+  /** signing.trustedKeys as fingerprints (keyFingerprintOf, 64 lowercase hex). Empty only when the key is left out: every key of the verify credential. */
+  trustedKeys: readonly string[];
+  /** services.browser and services.control; an absent list allows any address, an empty one none. */
+  services: { browser?: readonly AllowedService[]; control?: readonly AllowedService[] };
+  /** desktop.direct: false turns direct desktop runners (RPA Desktop Runner) off. Default true. */
+  desktopDirect: boolean;
+}
+
+export type PolicySource = { kind: 'file'; path: string } | { kind: 'inline' };
+/**
+ * The three states the node tells apart:
+ * - unset: neither variable is set; later rules decide what that allows (a secret may require a policy);
+ * - valid: the policy and the hash of its bytes;
+ * - invalid: set but not usable. `reason` is a sentence an operator can act on; `hash` is there when bytes were read.
+ */
+export type PolicyState =
+  | { state: 'unset' }
+  | { state: 'valid'; policy: InstancePolicy; hash: string; source: PolicySource }
+  | { state: 'invalid'; reason: string; source: PolicySource; hash?: string };
+
+/** A policy that is set but not valid, or a policy that is needed and missing. Nothing may run on it. */
+export class PolicyInvalidError extends ConfigError {
+  readonly code = POLICY_INVALID;
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`${POLICY_INVALID}: ${reason}`);
+    this.name = 'PolicyInvalidError';
+    this.reason = reason;
+  }
+}
+
+/** A refusal by a valid policy. The message starts with "instance policy: " and names the rule. */
+export class InstancePolicyError extends ConfigError {
+  constructor(rule: string) {
+    super(`instance policy: ${rule}`);
+    this.name = 'InstancePolicyError';
+  }
+}
+
+/** The signing core's functions the reader uses for a trusted key written as a public key. */
+export type PolicyEngine = Pick<Engine, 'keyFingerprintOf' | 'KeyInputError' | 'MAX_TRUSTED_KEYS'>;
+export interface ReadPolicyOptions {
+  /** The environment to read the two variables from. Default: process.env. */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** Default: the engine the node loads. */
+  engine?: PolicyEngine;
+}
+
+const where = (source: PolicySource): string => (source.kind === 'file' ? `in ${source.path} (${POLICY_FILE_ENV})` : `in ${POLICY_ENV}`);
+const invalidState = (source: PolicySource, problem: string, hash?: string): PolicyState => ({
+  state: 'invalid', source, reason: `The instance policy ${where(source)} is not valid: ${problem}. Nothing runs until it is fixed.`, ...(hash ? { hash } : {}),
+});
+const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+
+/** The last bytes parsed and their result, so a node run with an unchanged policy does no parsing or key arithmetic. */
+let memo: { hash: string; result: Parsed } | undefined;
+
+/**
+ * Reads the instance policy as it is now. Never throws and never logs: every failure is the state `invalid`.
+ */
+export async function readInstancePolicy(opts: ReadPolicyOptions = {}): Promise<PolicyState> {
+  const env = opts.env ?? process.env;
+  const file = env[POLICY_FILE_ENV];
+  const inline = env[POLICY_ENV];
+  if (file === undefined && inline === undefined) return { state: 'unset' };
+  const source: PolicySource = file !== undefined ? { kind: 'file', path: file } : { kind: 'inline' };
+  if (file !== undefined && inline !== undefined) return invalidState(source, `both ${POLICY_FILE_ENV} and ${POLICY_ENV} are set: set only one`);
+  try {
+    let bytes: Uint8Array;
+    if (file !== undefined) {
+      if (file === '') return invalidState(source, `${POLICY_FILE_ENV} is set but empty: set it to the policy file's absolute path, or remove it`);
+      if (!isAbsolute(file)) return invalidState(source, `${POLICY_FILE_ENV} must be an absolute path`);
+      const read = await readPolicyFile(file);
+      if (typeof read === 'string') return invalidState(source, read);
+      bytes = read;
+    } else {
+      bytes = Buffer.from(inline ?? '', 'utf8');
+      if (bytes.length > MAX_POLICY_BYTES) return invalidState(source, tooLarge());
+    }
+    const hash = sha256(bytes);
+    const result = memo?.hash === hash ? memo.result : await parseInstancePolicy(bytes, opts.engine ?? (await loadEngine()));
+    memo = { hash, result };
+    return result.ok ? { state: 'valid', policy: result.policy, hash, source } : invalidState(source, result.problem, hash);
+  } catch {
+    // Only a fault of this code or of the engine's loading lands here: still no policy to run on.
+    return invalidState(source, 'it could not be read');
+  }
+}
+
+const tooLarge = () => `it is larger than ${MAX_POLICY_BYTES.toLocaleString('en-US')} bytes`;
+
+/** The file's bytes, or why they cannot be used. O_NONBLOCK: opening a FIFO does not wait for a writer. */
+async function readPolicyFile(path: string): Promise<Uint8Array | string> {
+  let handle: FileHandle;
+  try {
+    handle = await fsp.open(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    return openProblem((error as NodeJS.ErrnoException).code);
+  }
+  try {
+    let stat: Stats;
+    try {
+      stat = await handle.stat();
+    } catch (error) {
+      return `the file could not be read (${(error as NodeJS.ErrnoException).code ?? 'error'})`;
+    }
+    if (!stat.isFile()) return 'it is not a regular file';
+    if (stat.size > MAX_POLICY_BYTES) return tooLarge();
+    // One byte more than allowed, so a file that grew after the stat is still caught.
+    const buffer = Buffer.alloc(MAX_POLICY_BYTES + 1);
+    let total = 0;
+    try {
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        if (total > MAX_POLICY_BYTES) return tooLarge();
+      }
+    } catch (error) {
+      return `the file could not be read (${(error as NodeJS.ErrnoException).code ?? 'error'})`;
+    }
+    return buffer.subarray(0, total);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+function openProblem(code: string | undefined): string {
+  if (code === 'ENOENT') return 'there is no file at that path';
+  if (code === 'EACCES' || code === 'EPERM') return 'n8n may not read the file (check its permissions for the user n8n runs as)';
+  if (code === 'ELOOP') return 'its symbolic links form a loop';
+  if (code === 'ENOTDIR') return 'a part of the path is not a directory';
+  if (code === 'EISDIR') return 'it is not a regular file';
+  return `the file could not be opened (${code ?? 'error'})`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Strict JSON (RFC 8259): objects as Maps, so a key such as __proto__ is only a key, and a duplicate key is refused.
+
+type Json = null | boolean | number | string | Json[] | JsonObject;
+type JsonObject = Map<string, Json>;
+const isJsonObject = (v: Json | undefined): v is JsonObject => v instanceof Map;
+
+class JsonFailure extends Error {}
+
+/** A key's name as a reason shows it: quoted and escaped, cut after 64 characters. */
+const shownKey = (key: string): string => JSON.stringify(key.length > 64 ? `${key.slice(0, 64)}…` : key);
+const inPlace = (path: string): string => (path ? `in ${path}` : 'at the top level');
+/** A key as one segment of a path in a reason: a plain name as it is, anything else as shownKey writes it. */
+const segment = (key: string): string => (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) ? key : shownKey(key));
+
+function parseStrictJson(text: string): Json {
+  let i = 0;
+  const position = (at: number): string => {
+    let line = 1;
+    let column = 1;
+    for (let k = 0; k < at && k < text.length; k++) {
+      if (text[k] === '\n') {
+        line++;
+        column = 1;
+      } else column++;
+    }
+    return `line ${line}, column ${column}`;
+  };
+  const fail = (what: string, at = i): never => {
+    throw new JsonFailure(`it is not valid JSON: ${what} at ${position(at)}`);
+  };
+  const ws = () => {
+    while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r')) i++;
+  };
+  const string = (): string => {
+    i++; // the opening quote
+    let out = '';
+    for (;;) {
+      if (i >= text.length) fail('a text that is not closed');
+      const c = text.charCodeAt(i);
+      if (c === 0x22) {
+        i++;
+        return out;
+      }
+      if (c < 0x20) fail('a control character inside a text (write it as an escape such as \\n)');
+      if (c !== 0x5c) {
+        out += text[i++];
+        continue;
+      }
+      const e = text[i + 1];
+      const simple: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+      if (e !== undefined && e in simple) {
+        out += simple[e];
+        i += 2;
+      } else if (e === 'u' && /^[0-9A-Fa-f]{4}$/.test(text.slice(i + 2, i + 6))) {
+        out += String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16));
+        i += 6;
+      } else fail('an escape that JSON does not have');
+    }
+  };
+  const value = (path: string, depth: number): Json => {
+    if (depth > MAX_POLICY_DEPTH) fail(`objects or lists nested more than ${MAX_POLICY_DEPTH} deep`);
+    ws();
+    const c = text[i];
+    if (c === '{') {
+      i++;
+      const obj: JsonObject = new Map();
+      ws();
+      if (text[i] === '}') {
+        i++;
+        return obj;
+      }
+      for (;;) {
+        ws();
+        if (text[i] !== '"') fail('a key in double quotes expected');
+        const keyAt = i;
+        const key = string();
+        if (obj.has(key)) throw new JsonFailure(`the key ${shownKey(key)} appears twice ${inPlace(path)} (${position(keyAt)})`);
+        ws();
+        if (text[i] !== ':') fail('":" expected after a key');
+        i++;
+        obj.set(key, value(path ? `${path}.${segment(key)}` : segment(key), depth + 1));
+        ws();
+        if (text[i] === ',') {
+          i++;
+          continue;
+        }
+        if (text[i] === '}') {
+          i++;
+          return obj;
+        }
+        fail('"," or "}" expected');
+      }
+    }
+    if (c === '[') {
+      i++;
+      const list: Json[] = [];
+      ws();
+      if (text[i] === ']') {
+        i++;
+        return list;
+      }
+      for (;;) {
+        list.push(value(`${path}[${list.length}]`, depth + 1));
+        ws();
+        if (text[i] === ',') {
+          i++;
+          continue;
+        }
+        if (text[i] === ']') {
+          i++;
+          return list;
+        }
+        fail('"," or "]" expected');
+      }
+    }
+    if (c === '"') return string();
+    const number = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(text.slice(i, i + 400));
+    if (number) {
+      i += number[0].length;
+      return Number(number[0]);
+    }
+    for (const [word, v] of [['true', true], ['false', false], ['null', null]] as const) {
+      if (text.startsWith(word, i)) {
+        i += word.length;
+        return v;
+      }
+    }
+    return i >= text.length ? fail('the text ends where a value is expected') : fail('an unexpected character');
+  };
+  ws();
+  if (i >= text.length) throw new JsonFailure('it is empty');
+  const result = value('', 1);
+  ws();
+  if (i < text.length) fail('more text after the policy object');
+  return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The schema
+
+type Parsed = { ok: true; policy: InstancePolicy } | { ok: false; problem: string };
+
+class SchemaFailure extends Error {}
+const refuse = (problem: string): never => {
+  throw new SchemaFailure(problem);
+};
+
+const TOP_KEYS = ['version', 'signing', 'services', 'desktop'] as const;
+const SIGNING_KEYS = ['trustedKeys'] as const;
+const SERVICES_KEYS = ['browser', 'control'] as const;
+const SERVICE_KEYS = ['url', 'fingerprints'] as const;
+const DESKTOP_KEYS = ['direct'] as const;
+
+function objectAt(v: Json | undefined, path: string, known: readonly string[]): JsonObject {
+  if (!isJsonObject(v)) return refuse(path ? `${path} must be an object ({ ... })` : 'it must be one JSON object ({ ... })');
+  for (const key of v.keys()) {
+    if (!known.includes(key)) {
+      refuse(`unknown key ${shownKey(key)} ${inPlace(path)}: this version of the RPA node knows ${known.map((k) => `"${k}"`).join(', ')} there`);
+    }
+  }
+  return v;
+}
+function listAt(v: Json, path: string, max: number): Json[] {
+  if (!Array.isArray(v)) return refuse(`${path} must be a list ([ ... ])`);
+  if (v.length > max) refuse(`${path} has more than ${max.toLocaleString('en-US')} entries`);
+  return v;
+}
+function textAt(v: Json, path: string): string {
+  if (typeof v !== 'string') return refuse(`${path} must be text in double quotes`);
+  return v;
+}
+
+const HEX64 = /^[0-9A-Fa-f]{64}$/;
+const PAIRS = /^(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/;
+
+function trustedKey(v: Json, path: string, engine: PolicyEngine): string {
+  const text = textAt(v, path);
+  if (text.includes('PRIVATE KEY')) {
+    return refuse(`${path} is a private key, which must never be in this file: remove it, and replace that key pair, since its private key is no longer secret`);
+  }
+  if (HEX64.test(text)) return text.toLowerCase();
+  if (text.includes('-----BEGIN')) {
+    let fingerprint: string | undefined;
+    let problem: string | undefined;
+    try {
+      // The signing core's own parser: one PEM block, an Ed25519 key, a valid point of large order.
+      fingerprint = engine.keyFingerprintOf(text);
+    } catch (error) {
+      problem = error instanceof engine.KeyInputError ? error.message : 'it could not be read as a public key';
+    }
+    if (fingerprint !== undefined) return fingerprint;
+    return refuse(`${path} is not a usable public key: ${problem}`);
+  }
+  return refuse(`${path} is neither a key fingerprint (64 hexadecimal digits) nor an Ed25519 public key (-----BEGIN PUBLIC KEY-----)`);
+}
+
+function certificateFingerprint(v: Json, path: string): string {
+  const text = textAt(v, path);
+  if (HEX64.test(text) || PAIRS.test(text)) return text.replace(/:/g, '').toLowerCase();
+  return refuse(`${path} must be a SHA-256 certificate fingerprint: 64 hexadecimal digits, with or without a colon between pairs`);
+}
+
+/** The origin of a service address, or why it is refused (the address itself is never repeated). */
+function serviceOrigin(text: string): { origin: string } | { problem: string } {
+  if (text.length > MAX_SERVICE_URL) return { problem: `it is longer than ${MAX_SERVICE_URL} characters` };
+  if (/^\s|\s$/.test(text)) return { problem: 'it must not start or end with white space' };
+  if (!URL.canParse(text)) return { problem: 'it is not a URL such as wss://browser.example.com:3000' };
+  const u = new URL(text);
+  if (!SERVICE_SCHEMES.includes(u.protocol)) return { problem: 'it must start with ws://, wss://, http:// or https://' };
+  if (!/^[a-z][a-z0-9+.-]*:\/\/[^/?#\\]/i.test(text) || !u.hostname || u.hostname.endsWith('.')) return { problem: 'it must name a host' };
+  if (u.hostname.includes('*')) return { problem: 'a host cannot hold *: list each address' };
+  if (u.username || u.password || /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(text)) return { problem: 'it must not hold a user name or password' };
+  if (text.includes('?') || text.includes('#')) return { problem: 'it must not hold a query (?) or a fragment (#)' };
+  if (u.pathname !== '/' || /^[a-z][a-z0-9+.-]*:\/\/[^/]*\/./i.test(text)) return { problem: 'it must be only a scheme, a host and a port, without a path' };
+  return { origin: `${u.protocol}//${u.host}` };
+}
+
+function services(v: Json, path: string): AllowedService[] {
+  const out: AllowedService[] = [];
+  const firstAt = new Map<string, number>();
+  listAt(v, path, MAX_SERVICES).forEach((entry, n) => {
+    const at = `${path}[${n}]`;
+    const o = objectAt(entry, at, SERVICE_KEYS);
+    const url = o.get('url');
+    if (url === undefined) refuse(`${at} has no "url"`);
+    const found = serviceOrigin(textAt(url as Json, `${at}.url`));
+    if ('problem' in found) return refuse(`${at}.url is not an address the node can use: ${found.problem}`);
+    const before = firstAt.get(found.origin);
+    if (before !== undefined) refuse(`${at} names the same address as ${path}[${before}]`);
+    firstAt.set(found.origin, n);
+    const fingerprints: string[] = [];
+    const listed = o.get('fingerprints');
+    if (listed !== undefined) {
+      const list = listAt(listed, `${at}.fingerprints`, MAX_SERVICE_FINGERPRINTS);
+      if (list.length === 0) refuse(`${at}.fingerprints is empty: list at least one fingerprint, or leave the key out`);
+      if (!found.origin.startsWith('wss:') && !found.origin.startsWith('https:')) refuse(`${at}.fingerprints need a wss:// or https:// address: a certificate is pinned only over TLS`);
+      list.forEach((f, k) => {
+        const fp = certificateFingerprint(f, `${at}.fingerprints[${k}]`);
+        if (fingerprints.includes(fp)) refuse(`${at}.fingerprints[${k}] repeats ${at}.fingerprints[${fingerprints.indexOf(fp)}]`);
+        fingerprints.push(fp);
+      });
+    }
+    out.push({ origin: found.origin, fingerprints });
+  });
+  return out;
+}
+
+function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
+  const top = objectAt(root, '', TOP_KEYS);
+  const version = top.get('version');
+  if (version === undefined) refuse(`"version" is missing: start the object with "version": ${POLICY_VERSION}`);
+  if (version !== POLICY_VERSION) refuse(`"version" must be the number ${POLICY_VERSION}`);
+
+  const trustedKeys: string[] = [];
+  const signing = top.get('signing');
+  if (signing !== undefined) {
+    const s = objectAt(signing, 'signing', SIGNING_KEYS);
+    const keys = s.get('trustedKeys');
+    if (keys !== undefined) {
+      const list = listAt(keys, 'signing.trustedKeys', engine.MAX_TRUSTED_KEYS);
+      if (list.length === 0) refuse('signing.trustedKeys is empty: list at least one key, or leave the key out to accept every key of the credential that checks approvals');
+      list.forEach((k, n) => {
+        const fp = trustedKey(k, `signing.trustedKeys[${n}]`, engine);
+        const before = trustedKeys.indexOf(fp);
+        if (before >= 0) refuse(`signing.trustedKeys[${n}] names the same key as signing.trustedKeys[${before}]`);
+        trustedKeys.push(fp);
+      });
+    }
+  }
+
+  const allowed: InstancePolicy['services'] = {};
+  const svc = top.get('services');
+  if (svc !== undefined) {
+    const s = objectAt(svc, 'services', SERVICES_KEYS);
+    for (const kind of SERVICES_KEYS) {
+      const list = s.get(kind);
+      if (list !== undefined) allowed[kind] = services(list, `services.${kind}`);
+    }
+  }
+
+  let desktopDirect = true;
+  const desktop = top.get('desktop');
+  if (desktop !== undefined) {
+    const d = objectAt(desktop, 'desktop', DESKTOP_KEYS);
+    const direct = d.get('direct');
+    if (direct !== undefined) {
+      if (typeof direct !== 'boolean') refuse('desktop.direct must be true or false');
+      desktopDirect = direct as boolean;
+    }
+  }
+  // Frozen all the way down: the reader remembers this object and hands the same one to every node run.
+  const frozen = (list: readonly AllowedService[] | undefined) => list && Object.freeze(list.map((e) => Object.freeze({ origin: e.origin, fingerprints: Object.freeze([...e.fingerprints]) })));
+  const lists: InstancePolicy['services'] = Object.freeze({
+    ...(allowed.browser ? { browser: frozen(allowed.browser) } : {}),
+    ...(allowed.control ? { control: frozen(allowed.control) } : {}),
+  });
+  return Object.freeze({ version: POLICY_VERSION, trustedKeys: Object.freeze(trustedKeys), services: lists, desktopDirect });
+}
+
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * Policy bytes → the policy, or the problem (a phrase without any value from the bytes). For the reader, and for a
+ * command that writes a policy and wants to check it first.
+ */
+export async function parseInstancePolicy(bytes: Uint8Array, engine: PolicyEngine): Promise<Parsed> {
+  if (bytes.length > MAX_POLICY_BYTES) return { ok: false, problem: tooLarge() };
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return { ok: false, problem: 'it starts with a byte order mark: save it as UTF-8 without one' };
+  if ((bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe)) return { ok: false, problem: 'it is UTF-16: save it as UTF-8' };
+  let text: string;
+  try {
+    text = UTF8.decode(bytes);
+  } catch {
+    return { ok: false, problem: 'it is not UTF-8 text' };
+  }
+  let problem: string;
+  try {
+    return { ok: true, policy: policyFrom(parseStrictJson(text), engine) };
+  } catch (error) {
+    // Anything else is a fault of this code: still no policy to run on.
+    problem = error instanceof JsonFailure || error instanceof SchemaFailure ? error.message : 'it could not be read';
+  }
+  return { ok: false, problem };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What the rules give the node
+
+/** Throws PolicyInvalidError for an invalid policy: no rule answers on it. */
+function usable(state: PolicyState): Exclude<PolicyState, { state: 'invalid' }> {
+  if (state.state === 'invalid') throw new PolicyInvalidError(state.reason);
+  return state;
+}
+
+/** The hash to send as X-RPA-Policy-Hash and to put in outputs and audit events: only for a valid policy. */
+export function policyHashOf(state: PolicyState): string | undefined {
+  return state.state === 'valid' ? state.hash : undefined;
+}
+
+/**
+ * What verification takes as `trusted`: the fingerprints of signing.trustedKeys when the policy lists any, else
+ * 'any-candidate' (no policy, or one that lists none: every key of the verify credential counts).
+ */
+export function trustedKeysFor(state: PolicyState): TrustedKeys {
+  const s = usable(state);
+  return s.state === 'valid' && s.policy.trustedKeys.length ? [...s.policy.trustedKeys] : 'any-candidate';
+}
+
+/**
+ * For what needs a readable policy (a secret with Require Instance Policy on, a service that requires one): the valid
+ * policy, or PolicyInvalidError when there is none or it is invalid. `what` starts the sentence ("This Site Login").
+ */
+export function requirePolicy(state: PolicyState, what: string): Extract<PolicyState, { state: 'valid' }> {
+  const s = usable(state);
+  if (s.state === 'unset') {
+    throw new PolicyInvalidError(`${what} requires an instance policy, and this n8n process has none (${POLICY_FILE_ENV} and ${POLICY_ENV} are not set). Nothing ran.`);
+  }
+  return s;
+}
+
+const originOf = (url: string | undefined): string | undefined => {
+  const u = url !== undefined && URL.canParse(url.trim()) ? new URL(url.trim()) : undefined;
+  return u && u.hostname ? `${u.protocol}//${u.host}` : undefined;
+};
+const normalFingerprint = (value: string | undefined): string | undefined => {
+  const hex = (value ?? '').replace(/[\s:]/g, '').toLowerCase();
+  return /^[0-9a-f]{64}$/.test(hex) ? hex : undefined;
+};
+
+function checkService(list: readonly AllowedService[] | undefined, kind: 'browser' | 'control', credential: string, url: string | undefined, pinned: string | undefined): void {
+  if (!list) return;
+  const origin = originOf(url);
+  const entry = origin === undefined ? undefined : list.find((s) => s.origin === origin);
+  if (!entry) {
+    throw new InstancePolicyError(
+      `the ${credential} credential's address${origin ? ` ${origin}` : ''} is not one of the services.${kind} addresses this n8n instance allows. Use an ${credential} credential for an allowed address, or ask the n8n administrator.`,
+    );
+  }
+  const fingerprint = normalFingerprint(pinned);
+  if (entry.fingerprints.length && (fingerprint === undefined || !entry.fingerprints.includes(fingerprint))) {
+    throw new InstancePolicyError(
+      `the ${credential} credential must pin one of the certificate fingerprints services.${kind} lists for ${entry.origin}, and it ${fingerprint ? 'pins another' : 'pins none'}.`,
+    );
+  }
+}
+
+/**
+ * Refuses a browser endpoint the policy does not list (InstancePolicyError), before anything connects. With
+ * services.browser set, Local Browser (a browser inside n8n's own container) is refused: it is not a listed service.
+ */
+export function checkBrowserEndpoint(state: PolicyState, endpoint: BrowserEndpoint): void {
+  const s = usable(state);
+  if (s.state !== 'valid' || !s.policy.services.browser) return;
+  if (endpoint.mode === 'local') {
+    throw new InstancePolicyError(
+      'the RPA Browser credential uses Local Browser, and this n8n instance allows only the browser services its policy lists (services.browser). Use an RPA Browser credential for one of them.',
+    );
+  }
+  // A query or fragment can carry options a browser server reads (launch options with a proxy, for one): only the address counts.
+  if (/[?#]/.test(endpoint.wsUrl ?? '')) {
+    throw new InstancePolicyError(
+      "the RPA Browser credential's Endpoint URL holds a query (?) or a fragment (#), and with services.browser set it may hold only a scheme, a host, a port and a path. Remove them; the token goes in the Token field.",
+    );
+  }
+  checkService(s.policy.services.browser, 'browser', 'RPA Browser', endpoint.wsUrl, endpoint.fingerprint);
+}
+
+/**
+ * Refuses an RPA Control address the policy does not list, before anything connects. `caFingerprint`: the SHA-256 of
+ * the CA certificate the credential pins for a private chain, if any.
+ */
+export function checkControlAddress(state: PolicyState, address: { url: string; caFingerprint?: string }): void {
+  const s = usable(state);
+  if (s.state !== 'valid') return;
+  checkService(s.policy.services.control, 'control', 'RPA Control', address.url, address.caFingerprint);
+}
+
+export const DIRECT_RUNNER_OFF =
+  'direct desktop runners are turned off on this n8n instance (desktop.direct is false), so the RPA Desktop Runner credential is not used. Ask the n8n administrator how desktop steps run here.';
+
+/** Refuses a direct desktop runner (RPA Desktop Runner) when desktop.direct is false, before anything connects. */
+export function checkDirectRunner(state: PolicyState): void {
+  const s = usable(state);
+  if (s.state === 'valid' && !s.policy.desktopDirect) throw new InstancePolicyError(DIRECT_RUNNER_OFF);
+}
