@@ -218,8 +218,8 @@ key or address. `src/machines-route.mjs`; the protocol document has the answer.
 ### Work queues
 
 `POST /v1/queues/<queue>/items` (add), `/v1/queues/<queue>/next` (claim, or peek) and `/v1/items/<id>/complete`,
-`/extend` and `/defer` on the service listener, with a client key that names the queue
-([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
+`/extend` and `/defer` on the service listener, with a client key that names the queue (an audit key, which only posts
+audit events, is refused 403 `forbidden` by name) ([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
 replica that leads. A waiting claim holds no database connection: it waits in memory and is tried again when an item
 of its queue may be ready. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
 `queue.item.review`, an alert), deferred items whose time came to `new`, and deletes `done` and `failed` items older

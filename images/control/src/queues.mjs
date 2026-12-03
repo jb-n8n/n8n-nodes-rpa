@@ -11,7 +11,8 @@
 //   POST /v1/admin/items/<id>/resolve  { to: new | done | failed }      decides an item in review
 //
 // Who may: a client key reaches the queues its list names (names compared without ASCII case), and nothing else. The
-// key is looked up before anything else of the request is read (401 unauthorized). A queue the key does not name and a
+// key is looked up before anything else of the request is read (401 unauthorized). An audit key, which only posts
+// audit events, is refused by name right after (403 forbidden), whatever its lists hold. A queue the key does not name and a
 // queue that does not exist get the same 403 forbidden; on the item routes, an item of a queue the key does not name
 // gets 409 lock_lost, as an unknown id does, so nothing tells a caller which items exist.
 //
@@ -55,6 +56,7 @@ export const ADMIN_PAGE = 100;
 export const QUEUE_MESSAGES = Object.freeze({
   unauthorized: 'The client key is not valid.',
   forbidden: 'The client key does not reach this queue, or there is no such queue.',
+  audit_key: 'This client key is an audit key: it only posts audit events.',
   lock_lost: 'The lock token is not this item\'s, there is no such item, or its lock ran out.',
   rate_limited: `This client key has ${QUEUE_NEXT.maxWaitingClaims} claims waiting already.`,
   too_large: 'The request body is larger than this route accepts.',
@@ -180,6 +182,8 @@ export function createQueues({ pool, writes, log, lookupClientKey, audit, leadin
       throw new Refused(500, 'internal_error', QUEUE_MESSAGES.internal_error);
     }
     if (!client) throw new Refused(401, 'unauthorized', QUEUE_MESSAGES.unauthorized);
+    // Refused by name, not left to an empty queue list (false where the database has no audit keys).
+    if (client.audit === true) throw new Refused(403, 'forbidden', QUEUE_MESSAGES.audit_key);
     return client;
   }
 

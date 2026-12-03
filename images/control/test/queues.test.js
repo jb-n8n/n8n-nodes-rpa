@@ -10,6 +10,7 @@ import { createClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { issueSecret } from '../src/secrets.mjs';
+import { createQueues, QUEUE_MESSAGES } from '../src/queues.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
@@ -422,4 +423,44 @@ test('no audit event or log line holds a payload, a result or an error text', { 
     for (const r of outbox.rows) assert.doesNotMatch(r.text, new RegExp(marker));
     assert.doesNotMatch(mem.text(), new RegExp(marker));
   });
+});
+
+// ---- without a database
+
+test('an audit key is refused 403 by name on every queue route, before its path or body is read', async () => {
+  const untouched = { query: () => assert.fail('no database read'), connect: () => assert.fail('no database write') };
+  const looked = [];
+  const queues = createQueues({
+    pool: untouched, writes: untouched, log: memoryLog().log, audit: { emit: () => assert.fail('no event') }, sweepMs: 0,
+    // Its lists name a queue all the same: the refusal is by kind, not by an empty list.
+    lookupClientKey: async (k) => {
+      looked.push(k);
+      return { id: '00000000-0000-4000-8000-000000000001', name: 'audit', pools: [], queues: ['invoices'], audit: true };
+    },
+  });
+  const secret = issueSecret('clientKey').secret;
+  const cases = [
+    [queues.queueRoute, '/v1/queues/invoices/items'],
+    [queues.queueRoute, '/v1/queues/invoices/next'],
+    [queues.itemRoute, '/v1/items/1/complete'],
+    [queues.itemRoute, '/v1/items/1/extend'],
+    [queues.itemRoute, '/v1/items/1/defer'],
+  ];
+  try {
+    for (const [handler, path] of cases) {
+      // A request whose body cannot be read: reading it would throw.
+      const req = { headers: { authorization: `Bearer ${secret}` }, on: () => assert.fail('body read'), once: () => assert.fail('body read') };
+      const answers = [];
+      await handler(req, { headersSent: false, destroyed: false, once: () => assert.fail('waited') }, {
+        path,
+        error: (status, code, message) => answers.push({ status, code, message }),
+        json: () => assert.fail('answered 200'),
+      });
+      assert.deepEqual(answers, [{ status: 403, code: 'forbidden', message: QUEUE_MESSAGES.audit_key }], path);
+    }
+    assert.equal(QUEUE_MESSAGES.audit_key, 'This client key is an audit key: it only posts audit events.');
+    assert.equal(looked.length, cases.length);
+  } finally {
+    await queues.close();
+  }
 });
