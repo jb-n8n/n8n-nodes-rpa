@@ -3,11 +3,12 @@
 import type { DownloadTemplate, FileCheck, OutputSpec, SecretTargets, TrustInput } from 'n8n-rpa-engine';
 import { ConfigError, CREDENTIALS, secretTargetsConfig, secretVariablesConfig, VARIABLE_NAME } from '../config.js';
 import type { NodeContext } from '../context.js';
+import { WAIT_FOR_MACHINE_DEFAULT_S, WAIT_FOR_MACHINE_MAX_S } from '../description/runSteps.js';
 import type { Engine } from '../engine.js';
 import { codeWorkflowOptions } from './codeWorkflow.js';
 import {
   asBoolean, asNumber, asString, clamp, credentialId, errorMessage, field, isExpressionText, isObject, literalBoolean, literalString, rawParameter, readCommonOptions,
-  rowCheckPatterns, rowChecks, splitList, type CommonOptions,
+  rowCheckPatterns, rowChecks, runsOn, splitList, type CommonOptions,
 } from './common.js';
 
 export const EXPECTED_VERSION_WHOLE = 'Expected Version must be a whole number';
@@ -211,6 +212,38 @@ export function readRunStepsParams(ctx: NodeContext, i: number): RunStepsParams 
     ...codeWorkflowOptions(ctx, opt),
     common,
   };
+}
+
+/** How desktop steps reach a Windows machine: directly (RPA Desktop Runner), or through RPA Control to a pool or a machine. */
+export type DesktopConnection =
+  | { kind: 'direct' }
+  | { kind: 'control'; target: { pool: string } | { machine: string }; waitMs: number };
+
+export const DESKTOP_CONNECTION_UNKNOWN = 'Desktop Connection must be Direct or Through RPA Control.';
+export const CONTROL_TARGET_UNKNOWN = 'Machine or Pool must be A Pool or One Machine.';
+export const CONTROL_TARGET_EMPTY = (label: string) => `${label} is empty: type the name RPA Control knows it by.`;
+export const WAIT_FOR_MACHINE_INVALID = `Wait for a Free Machine must be a whole number of seconds from 0 to ${WAIT_FOR_MACHINE_MAX_S.toLocaleString('en-US')}.`;
+
+/**
+ * Desktop Connection and, Through RPA Control, Machine or Pool with its name and Wait for a Free Machine. A field that is
+ * not saved has its default (Direct; A Pool; 300 s), so a node saved before these fields runs directly as it did. A
+ * browser hides the fields, and n8n drops their values: then the run is direct. Everything but the wait is typed in, and
+ * an expression is refused by name before anything is read or sent; the names are the same for every item.
+ */
+export function readDesktopConnection(ctx: NodeContext, i: number): DesktopConnection {
+  if (runsOn(ctx) === 'browser') return { kind: 'direct' };
+  const connection = literalString(ctx, 'desktopConnection', 'Desktop Connection') || 'direct';
+  if (connection === 'direct') return { kind: 'direct' };
+  if (connection !== 'control') throw new ConfigError(DESKTOP_CONNECTION_UNKNOWN);
+  const kind = literalString(ctx, 'controlTarget', 'Machine or Pool') || 'pool';
+  if (kind !== 'pool' && kind !== 'machine') throw new ConfigError(CONTROL_TARGET_UNKNOWN);
+  const label = kind === 'pool' ? 'Pool Name' : 'Machine Name';
+  const name = literalString(ctx, kind, label).trim();
+  if (!name) throw new ConfigError(CONTROL_TARGET_EMPTY(label));
+  const wait = ctx.getNodeParameter('waitForMachine', i, WAIT_FOR_MACHINE_DEFAULT_S);
+  const seconds = typeof wait === 'number' ? wait : typeof wait === 'string' && /^\d+$/.test(wait.trim()) ? Number(wait) : Number.NaN;
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > WAIT_FOR_MACHINE_MAX_S) throw new ConfigError(WAIT_FOR_MACHINE_INVALID);
+  return { kind: 'control', target: kind === 'pool' ? { pool: name } : { machine: name }, waitMs: seconds * 1000 };
 }
 
 export interface Identity { name: string | null; version: number | null; hash: string }

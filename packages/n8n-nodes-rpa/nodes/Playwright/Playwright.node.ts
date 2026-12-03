@@ -59,12 +59,13 @@ export class Playwright implements INodeType {
       // Version 2 hides it while Share Login Breaker Across Workers is off. In version 1 that field is never shown and
       // always on (description/runSteps.ts), so a version 1 node shows and keeps it as before.
       { name: 'playwrightRedisApi', displayName: 'RPA Redis', required: false, testedBy: 'guardRedisTest', displayOptions: { show: { operation: ['runSteps', 'importSteps'] }, hide: { runsOn: ['desktop'], shareAcrossWorkers: [false] } } },
-      // Desktop steps (surface "desktop") run on a desktop runner; Run Steps refuses them without this credential.
-      { name: 'rpaDesktopRunnerApi', displayName: 'RPA Desktop Runner', required: false, testedBy: 'desktopRunnerTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'] } } },
+      // Desktop steps (surface "desktop") run on a desktop runner; Run Steps refuses them without this credential. Hidden
+      // when Desktop Connection is Through RPA Control (its default, Direct, keeps it on a node saved before that field).
+      { name: 'rpaDesktopRunnerApi', displayName: 'RPA Desktop Runner', required: false, testedBy: 'desktopRunnerTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } } },
       // Desktop steps through RPA Control, the service the Windows machines dial out to, instead of a Desktop Runner reached
-      // directly. Hidden by A browser. Only `hide` narrows it, so a node saved before a field that hides it keeps the
-      // credential; the operations that only talk to RPA Control join `show`.
-      { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'] } } },
+      // directly: shown when Desktop Connection is Through RPA Control, hidden by A browser. Only `hide` narrows it; the
+      // operations that only talk to RPA Control join `show` (Desktop Connection is a Run Steps field, so it hides nothing there).
+      { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } } },
       // Secret run variables, browser and desktop runs alike (operations/runSteps.ts withSecretVariables).
       { name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables', required: false, testedBy: 'secretVariablesTest', displayOptions: { show: { operation: ['runSteps'] } } },
       // Import Steps never reads these two: it copies their id and name into the Run steps of the workflow file it makes,

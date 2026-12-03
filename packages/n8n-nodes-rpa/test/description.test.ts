@@ -125,7 +125,7 @@ describe('Run Steps and Sign Steps fields', () => {
     if (!p) throw new Error(`no property "${name}"`);
     return p;
   };
-  it('Run Steps shows Steps, Start URL, Require Signed Steps, Signature, Approved By and AI Repair; Goal only with AI Repair on', () => {
+  it('Run Steps shows Desktop Connection (version 1), Steps, Start URL, Require Signed Steps, Signature, Approved By and AI Repair; Goal only with AI Repair on', () => {
     // As n8n shows a Run Steps node of each version with nothing else set: the Parameters tab, then the Settings tab.
     const shown = (typeVersion: number, settings: boolean) => {
       const nodeTypes = { getByName: () => node, getByNameAndVersion: () => node, getKnownTypes: () => ({}) } as unknown as INodeTypes;
@@ -137,7 +137,7 @@ describe('Run Steps and Sign Steps fields', () => {
         .filter((p) => !p.displayOptions?.show?.aiRepair)
         .map((p) => p.name);
     };
-    expect(shown(1, false)).toEqual(['runsOn', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
+    expect(shown(1, false)).toEqual(['runsOn', 'desktopConnection', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
     expect(shown(1, true)).toEqual([]);
     // Version 2: Signature and Approved By, which the import sets, are on the node's Settings tab; the Redis switch is new.
     expect(shown(2, false)).toEqual(['runsOn', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
@@ -345,6 +345,63 @@ describe('dynamic inputs and outputs', () => {
 
     expect(await run(false, false)).toHaveLength(1);
     expect(engine.calls).toEqual([]);
+  });
+});
+
+describe('Desktop Connection: how desktop steps reach a Windows machine', () => {
+  const field = (name: string) => {
+    const p = d.properties.find((x) => x.name === name);
+    if (!p) throw new Error(`no property "${name}"`);
+    return p;
+  };
+  /** What n8n shows of a Run Steps node with these parameters (its defaults filled in): the Parameters tab and the slots. */
+  const view = (parameters: INodeParameters, typeVersion = 2) => {
+    const nodeTypes = { getByName: () => node, getByNameAndVersion: () => node, getKnownTypes: () => ({}) } as unknown as INodeTypes;
+    const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0] as [number, number], parameters: { operation: 'runSteps', ...parameters } };
+    const loaded = new Workflow({ nodes: [n], connections: {}, active: false, nodeTypes }).getNode('RPA')!;
+    return {
+      fields: d.properties
+        .filter((p) => p.name !== 'operation' && p.type !== 'notice' && p.type !== 'hidden' && !p.isNodeSetting)
+        .filter((p) => NodeHelpers.displayParameter(loaded.parameters, p, loaded, d))
+        .map((p) => p.name),
+      slots: (d.credentials ?? []).filter((c) => NodeHelpers.displayParameter(loaded.parameters, c, loaded, d)).map((c) => String(c.displayName)),
+    };
+  };
+  const CONTROL_FIELDS = ['controlTarget', 'pool', 'machine', 'waitForMachine'];
+
+  it('Direct is the default and Through RPA Control the other choice, typed in, never an expression', () => {
+    expect(field('desktopConnection')).toMatchObject({ displayName: 'Desktop Connection', type: 'options', default: 'direct', noDataExpression: true });
+    expect((field('desktopConnection').options as INodePropertyOptions[]).map((o) => [o.name, o.value])).toEqual([['Direct', 'direct'], ['Through RPA Control', 'control']]);
+  });
+
+  it('Machine or Pool and the name are typed in; Wait for a Free Machine is 300 seconds unless set, at most 3,600', () => {
+    expect(field('controlTarget')).toMatchObject({ displayName: 'Machine or Pool', type: 'options', default: 'pool', noDataExpression: true });
+    expect((field('controlTarget').options as INodePropertyOptions[]).map((o) => [o.name, o.value])).toEqual([['A Pool', 'pool'], ['One Machine', 'machine']]);
+    expect(field('pool')).toMatchObject({ displayName: 'Pool Name', type: 'string', default: '', required: true, noDataExpression: true });
+    expect(field('machine')).toMatchObject({ displayName: 'Machine Name', type: 'string', default: '', required: true, noDataExpression: true });
+    expect(field('waitForMachine')).toMatchObject({ displayName: 'Wait for a Free Machine (Seconds)', type: 'number', default: 300, typeOptions: { minValue: 0, maxValue: 3600, numberPrecision: 0 } });
+    expect(field('waitForMachine').description).toBe(
+      'How long the run waits when every machine it may use is busy, at most 3,600 seconds. If none is free by then, nothing runs and the item fails with no_free_machine. The steps still get Options → Max Seconds after the wait, within 10 minutes in all.',
+    );
+  });
+
+  it('shows on Run Steps unless Runs On is A browser; Machine or Pool and the wait only Through RPA Control', () => {
+    expect(view({ runsOn: 'browser' }).fields).not.toContain('desktopConnection');
+    expect(view({}, 1).fields.slice(0, 2)).toEqual(['runsOn', 'desktopConnection']);
+    const direct = view({ runsOn: 'desktop' }).fields;
+    expect(direct.slice(0, 2)).toEqual(['runsOn', 'desktopConnection']);
+    expect(direct.filter((f) => CONTROL_FIELDS.includes(f))).toEqual([]);
+    expect(view({ runsOn: 'desktop', desktopConnection: 'control' }).fields.slice(0, 5)).toEqual(['runsOn', 'desktopConnection', 'controlTarget', 'pool', 'waitForMachine']);
+    expect(view({ runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'machine' }).fields.slice(0, 5)).toEqual(['runsOn', 'desktopConnection', 'controlTarget', 'machine', 'waitForMachine']);
+    // A browser hides the connection, and with it everything that hangs on it.
+    expect(view({ runsOn: 'browser', desktopConnection: 'control' }).fields.filter((f) => f === 'desktopConnection' || CONTROL_FIELDS.includes(f))).toEqual([]);
+  });
+
+  it('Direct shows the RPA Desktop Runner slot, Through RPA Control the RPA Control slot', () => {
+    expect(view({ runsOn: 'desktop' }).slots).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables']);
+    expect(view({ runsOn: 'desktop', desktopConnection: 'control' }).slots).toEqual(['RPA Step Signing', 'RPA Control', 'RPA Secret Variables']);
+    expect(view({ runsOn: 'browserAndDesktop', desktopConnection: 'control' }).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Control', 'RPA Secret Variables']);
+    expect(view({}, 1).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables']);
   });
 });
 

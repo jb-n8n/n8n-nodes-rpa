@@ -60,7 +60,7 @@ services:
       # The exports folder: files a workflow writes with Write File to Disk under /home/node/.n8n-files land in this
       # folder of your checkout (RPA_EXPORTS_DIR in .env, default ./exports). n8n writes as the image's user, uid 1000.
       - ${RPA_EXPORTS_DIR:-./exports}:/home/node/.n8n-files
-    networks: [browser, mail]
+    networks: [browser, mail, control]
     <<: *hardened
 
   browser:
@@ -92,6 +92,78 @@ services:
       BROWSER_UPSTREAM_PORT: "3001"
     networks: [browser]
     # No published port: n8n reaches it on the compose network. docker-compose.dev.yml publishes it on 127.0.0.1.
+
+  # The `desktop` profile adds exactly these two services, for desktop bots through RPA Control (docs/guides/desktop-bot.md):
+  #   docker compose --profile desktop up -d
+  # Without the profile neither starts. The browser service above and RPA Control are separate containers on separate
+  # networks: a page that took over the browser cannot reach RPA Control or its database.
+  control:
+    # The RPA Control image (images/control). Its settings are the RPA_CONTROL_* variables of images/control/README.md,
+    # and only those. No secret is in this file or in the environment: the database password is a file in
+    # RPA_CONTROL_SECRETS_DIR (see .env.example), mounted read-only; the service refuses a secret in the environment.
+    profiles: [desktop]
+    build:
+      context: images/control
+    image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-control:local
+    restart: unless-stopped
+    # migrate-and-serve applies the schema, then serves. One database role does both here (a single-host stack): for
+    # production use the Helm chart or give the migration step its own role (images/control/README.md: Database roles).
+    command: ["migrate-and-serve"]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    pids_limit: 256
+    environment:
+      # The host names machines dial: where RPA_CONTROL_PORT is published (the next setting in .env.example).
+      RPA_CONTROL_PUBLIC_HOSTS: ${RPA_CONTROL_PUBLIC_HOSTS:-localhost:${RPA_CONTROL_PORT:-8090}}
+      RPA_CONTROL_DATABASE_URL: postgres://rpa_control@control-db:5432/rpa_control
+      RPA_CONTROL_DATABASE_PASSWORD_FILE: /run/secrets/rpa-control/database_password
+      # The service listener, the one that is published. The admin listener stays on the container's own loopback
+      # (127.0.0.1:8081, the default): it is on no network and published nowhere, so n8n's Code nodes cannot reach it;
+      # reach it with `docker compose exec control ...`.
+      RPA_CONTROL_SERVICE_LISTEN: "8090"
+    volumes:
+      - type: bind
+        source: ${RPA_CONTROL_SECRETS_DIR:-./control-secrets}
+        target: /run/secrets/rpa-control
+        read_only: true
+        bind:
+          create_host_path: false # a missing folder stops the start with a clear error instead of an empty password
+    ports:
+      # The service listener for machines and n8n's workers: RPA_CONTROL_PORT (default 8090), on this computer only.
+      # RPA_CONTROL_BIND_ADDRESS in .env publishes it on another address of this computer, for the Windows machines.
+      - "${RPA_CONTROL_BIND_ADDRESS:-127.0.0.1}:${RPA_CONTROL_PORT:-8090}:8090"
+    depends_on:
+      control-db: { condition: service_healthy }
+    networks: [control, control-db]
+
+  control-db:
+    # RPA Control's own Postgres 16, in a named volume: not n8n's database, on a network only RPA Control is on.
+    profiles: [desktop]
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    restart: unless-stopped
+    user: "70:70" # the image's postgres user, so the entrypoint needs no capabilities to switch to it
+    environment:
+      POSTGRES_USER: rpa_control
+      POSTGRES_DB: rpa_control
+      POSTGRES_PASSWORD_FILE: /run/secrets/rpa-control/database_password
+    volumes:
+      - control_db_data:/var/lib/postgresql/data
+      - type: bind
+        source: ${RPA_CONTROL_SECRETS_DIR:-./control-secrets}
+        target: /run/secrets/rpa-control
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rpa_control -d rpa_control"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [control-db]
+    <<: *hardened
 
   sandbox:
     build:
@@ -127,8 +199,11 @@ networks:
   browser: {} # n8n, the browser service, sandbox: n8n drives the browser, the browser opens the sandbox
   mail: {} # n8n, mailpit: the browser is not on this network
   sample-mail: {} # sandbox, mailpit: the sample site's code mails. Not n8n, not the browser
+  control: {} # n8n and RPA Control (desktop profile): n8n's workers reach the service listener; not the browser
+  control-db: {} # RPA Control and its database (desktop profile): nothing else
 
 volumes:
   n8n_data: {}
   sandbox_state: {}
+  control_db_data: {} # RPA Control's database (desktop profile): machine enrollments and queues, so protect it like n8n_data
   mailpit_data: {} # Mailpit's mail: approval emails hold approval links, so treat it like n8n_data

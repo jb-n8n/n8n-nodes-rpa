@@ -24,7 +24,6 @@ test('admin routes are 404 on the service listener, and service routes 404 on th
   await withControl(async ({ control, service, admin }) => {
     control.admin.route('GET', '/v1/admin/machines', (req, res, ctx) => ctx.json(200, { machines: [] }));
     control.service.route('POST', '/v1/enroll', (req, res, ctx) => ctx.json(200, { ok: true }));
-    control.service.upgrade('/v1/machine', (req, socket) => socket.end('HTTP/1.1 101 Switching Protocols\r\n\r\n'));
 
     assert.equal((await get(admin, '/v1/admin/machines')).status, 200);
     assert.equal((await get(admin, '/metrics')).status, 200);
@@ -38,7 +37,7 @@ test('admin routes are 404 on the service listener, and service routes 404 on th
     for (const path of ['/v1/enroll', '/v1/connect', '/v1/queues/q/items', '/v1/audit']) {
       assert.equal((await get(admin, path, { method: 'POST', body: '{}' })).status, 404, `${path} on the admin listener`);
     }
-    assert.match((await raw(service, upgradeRequest('/v1/machine'))).data, /^HTTP\/1\.1 101 /);
+    assert.match((await raw(service, upgradeRequest('/v1/machine'), { waitMs: 300 })).data, /^HTTP\/1\.1 101 /);
     assert.match((await raw(admin, upgradeRequest('/v1/machine'))).data, /^HTTP\/1\.1 404 [^]*"error":"not_found"/);
   });
 });
@@ -87,7 +86,6 @@ test('a 404 or 405 closes the connection without reading the body it declared', 
 
 test('upgrades: an unknown path is 404, a method other than GET is 405, both closed', async () => {
   await withControl(async ({ control, service }) => {
-    control.service.upgrade('/v1/machine', (req, socket) => socket.end('HTTP/1.1 101 Switching Protocols\r\n\r\n'));
     const unknown = await raw(service, upgradeRequest('/v1/elsewhere'));
     assert.match(unknown.data, /^HTTP\/1\.1 404 /);
     assert.equal(unknown.closedBy, 'server');
@@ -162,7 +160,6 @@ test('every answer of both listeners carries Cache-Control: no-store, refusals a
       control.admin.route('GET', '/v1/admin/fails', () => {
         throw new Error('fails');
       });
-      control.service.upgrade('/v1/machine', (req, socket) => socket.end('HTTP/1.1 101 Switching Protocols\r\n\r\n'));
       const close = 'Host: x\r\nConnection: close\r\n';
       const fields = Array.from({ length: 100 }, (_, i) => `X-F${i}: v\r\n`).join('');
       const cases = [
@@ -201,7 +198,6 @@ test('every answer of both listeners carries Cache-Control: no-store, refusals a
 
 test('limits: a head over 16 KiB or with more than 100 fields is 431 and closed', async () => {
   await withControl(async ({ control, service }) => {
-    control.service.upgrade('/v1/machine', (req, socket) => socket.end('HTTP/1.1 101 Switching Protocols\r\n\r\n'));
     const big = await raw(service, `GET /healthz HTTP/1.1\r\nHost: x\r\nX-Big: ${'a'.repeat(17 * 1024)}\r\n\r\n`);
     assert.match(big.data, /^HTTP\/1\.1 431 /);
     assert.equal(big.closedBy, 'server');
