@@ -20,7 +20,7 @@ import { refuseUpgrade } from './http.mjs';
 import { audienceOfHost } from './machine-leg.mjs';
 
 /** Close codes the relay ends a side with. */
-const CLOSE = Object.freeze({ normal: 1000, goingAway: 1001, protocolError: 1002, tooBig: 1009 });
+export const CLOSE = Object.freeze({ normal: 1000, goingAway: 1001, protocolError: 1002, tooBig: 1009 });
 /** The longest frame header: 2 bytes, 8 of length, 4 of mask. */
 const MAX_HEADER = 14;
 /**
@@ -250,16 +250,17 @@ export function answerPing(socket, payload) {
  * Joins a waiting worker to a machine's data channel: sends the worker `ready` (one text message), then relays frames
  * both ways. When either side closes, breaks the frame rules or drops, both sides are closed (the other with 1001 and
  * an empty reason) and onEnd({ runnerBusy }) is called once: runnerBusy when the worker closed with runner_busy's close
- * code. Returns { close(code) }, which ends the channel from the service's side.
+ * code. Returns { close(code, { reason, machineCode }) }, which ends the channel from the service's side: the worker is
+ * closed with the code and the reason, the machine with machineCode (default: the code).
  */
 export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMessageBytes = CONTROL_LIMITS.maxDataMessageBytes }) {
   let ended = false;
   const relays = [];
-  const end = ({ workerClose, machineClose, runnerBusy = false }) => {
+  const end = ({ workerClose, workerReason = '', machineClose, runnerBusy = false }) => {
     if (ended) return;
     ended = true;
     for (const r of relays) r.stop();
-    writeClose(worker, workerClose);
+    writeClose(worker, workerClose, workerReason);
     writeClose(machine, machineClose);
     onEnd({ runnerBusy });
   };
@@ -285,7 +286,7 @@ export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMes
   side(worker, machine, true, undefined);
   side(machine, worker, false, machineHead);
   return {
-    close: (code = CLOSE.goingAway) => end({ workerClose: code, machineClose: code }),
+    close: (code = CLOSE.goingAway, { reason = '', machineCode = code } = {}) => end({ workerClose: code, workerReason: reason, machineClose: machineCode }),
   };
 }
 

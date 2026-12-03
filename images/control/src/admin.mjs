@@ -8,6 +8,7 @@
 //   POST /v1/admin/machines/<name>/revoke          -> revoked (its key is never accepted again), connection dropped
 //   GET  /v1/admin/client-keys                     the client keys (never a key or hash)
 //   POST /v1/admin/client-keys                     { name, pools, queues, expiresAt? } -> 201, the key shown this once
+//   POST /v1/admin/client-keys/<id>/revoke        sets revoked_at once; ends the key's waiting connects and open channels here
 //   GET  /v1/admin/queues, POST /v1/admin/queues   the work queues; { name } makes one
 //
 // Authentication: `Authorization: Bearer rpa_ak_…`, the break-glass admin key. It is off unless
@@ -18,6 +19,10 @@
 // Revoke and release mark the row (and, for revoke, list the key in revoked_keys) and commit first; then they ask the
 // machine registry to drop the machine's connection (revoke sends `revoked` first; release closes with its code). They promise nothing about the machine's own state: nothing RPA
 // Control sends stops a machine for good, and the next connection of a revoked or released machine is refused.
+//
+// Revoking a client key sets revoked_at (once: a second call answers the same and changes nothing) and commits; then the
+// worker leg ends that key's waiting connects and open channels on this replica with the close code and reason of
+// `unauthorized`. The lookup ignores a revoked key, so the next connect is refused as for an unknown key.
 //
 // A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
 // first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
@@ -120,9 +125,10 @@ function authorization(req) {
  * @param {{ route: Function }} admin the admin listener (http.mjs)
  * @param {{ pool: any, config: { publicHosts: readonly string[], adminKey?: { hash: string, expiresAt: string } },
  *   log: { warn: Function, info: Function }, registry: ReturnType<typeof import('./registry.mjs').createRegistry>,
- *   now?: () => number }} options registry: the machine leg's registry, which lists machines and drops their legs
+ *   workerLeg: { endKey: (keyId: string) => number }, now?: () => number }} options registry: the machine leg's registry,
+ *   which lists machines and drops their legs; workerLeg: ends a revoked client key's connections
  */
-export function adminRoutes(admin, { pool, config, log, registry, now = Date.now }) {
+export function adminRoutes(admin, { pool, config, log, registry, workerLeg, now = Date.now }) {
   const keyConfig = config.adminKey;
 
   function authorized(req) {
@@ -248,6 +254,31 @@ export function adminRoutes(admin, { pool, config, log, registry, now = Date.now
       });
     })),
   );
+
+  const KEY_REVOKE = /^([^/]+)\/revoke$/;
+  admin.route('POST', { prefix: '/v1/admin/client-keys/' }, guarded('client-keys.revoke', async (req, res, ctx) => {
+    const m = KEY_REVOKE.exec(ctx.path.slice('/v1/admin/client-keys/'.length));
+    if (!m || !UUID.test(m[1])) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
+    const result = await inTransaction(pool, async (client) => {
+      const found = await client.query('SELECT id, name, revoked_at FROM client_keys WHERE id = $1 FOR UPDATE', [m[1]]);
+      const row = found.rows[0];
+      if (row === undefined) return { error: 'not_found', status: 404 };
+      if (row.revoked_at !== null) return { key: { id: row.id, name: row.name, revokedAt: iso(row.revoked_at) } };
+      const done = await client.query('UPDATE client_keys SET revoked_at = now() WHERE id = $1 RETURNING revoked_at', [row.id]);
+      await recordEvent(client, 'client-key.revoke', { actor: 'admin-key', clientKey: { id: row.id, name: row.name } });
+      return { key: { id: row.id, name: row.name, revokedAt: iso(done.rows[0].revoked_at) } };
+    });
+    if (result.error) return ctx.error(result.status, result.error, ADMIN_MESSAGES[result.error]);
+    // Committed first; then the connections of this key on this replica end (a repeat ends any that are left).
+    let ended = 0;
+    try {
+      ended = workerLeg.endKey(result.key.id);
+    } catch (err) {
+      log.warn('could not end the connections of a client key', { clientKeyId: result.key.id, error: err });
+    }
+    log.info('client key revoked', { clientKeyId: result.key.id, ended });
+    return ctx.json(200, result.key);
+  }));
 
   // ---- queues
   admin.route('GET', '/v1/admin/queues', guarded('queues.list', async (req, res, ctx) => {

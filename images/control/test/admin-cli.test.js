@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { secretHash } from '../protocol/messages.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { adminOrigin, runAdminCli } from '../src/admin-cli.mjs';
 import { TEST_PASSWORD } from './service-helpers.js';
@@ -112,4 +113,38 @@ test('the admin listener is reached on the loopback when it listens on every add
 test('the image entrypoint runs the command line for `control`', () => {
   const entrypoint = readFileSync(new URL('../entrypoint.sh', import.meta.url), 'utf8');
   assert.match(entrypoint, /^ {2}control\)\n(?: {4}#.*\n)* {4}shift\n {4}exec node --disable-sigusr1 "\$APP\/src\/admin-cli\.mjs" "\$@"\n {4};;$/m);
+});
+
+const KEY_ID = '11111111-1111-4111-8111-111111111111';
+
+test('key list and key revoke: the admin API paths; a key id, never a key or a hash, is shown', async () => {
+  const listed = await cli(['key', 'list'], {
+    answer: () => ({ status: 200, body: { clientKeys: [
+      { id: KEY_ID, name: 'n8n-prod', pools: ['finance'], queues: [], createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, revokedAt: null, createdBy: 'admin-key' },
+      { id: '22222222-2222-4222-8222-222222222222', name: 'old', pools: ['hr'], queues: ['q'], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: '2026-12-02T00:00:00.000Z', createdBy: 'admin-key' },
+    ] } }),
+  });
+  assert.equal(listed.code, 0);
+  assert.deepEqual(listed.sent.map((q) => [q.method, q.url]), [['GET', 'http://127.0.0.1:8081/v1/admin/client-keys']]);
+  assert.match(listed.out, new RegExp(`^${KEY_ID}  n8n-prod  pools finance  queues -  active$`, 'm'));
+  assert.match(listed.out, /revoked 2026-12-02T00:00:00.000Z/);
+  const revoked = await cli(['key', 'revoke', KEY_ID.toUpperCase()], { answer: () => ({ status: 200, body: { id: KEY_ID, name: 'n8n-prod', revokedAt: '2026-12-02T00:00:00.000Z' } }) });
+  assert.equal(revoked.code, 0);
+  assert.deepEqual(revoked.sent.map((q) => [q.method, q.url, q.body]), [['POST', `http://127.0.0.1:8081/v1/admin/client-keys/${KEY_ID}/revoke`, undefined]]);
+  assert.match(revoked.out, /is revoked since 2026-12-02T00:00:00.000Z/);
+  for (const shown of [listed.out + listed.err, revoked.out + revoked.err]) {
+    for (const s of [ADMIN_KEY, CLIENT_KEY]) assert.ok(!shown.includes(s) && !shown.includes(secretHash(s)));
+  }
+  const missing = await cli(['key', 'revoke', KEY_ID], { answer: () => ({ status: 404, body: { error: 'not_found', message: 'There is no such item.' } }) });
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /not_found/);
+});
+
+test('key revoke refuses a key, a name or a malformed id before anything is sent', async () => {
+  for (const argv of [['key', 'revoke'], ['key', 'revoke', 'n8n-prod'], ['key', 'revoke', '../tokens'], ['key', 'revoke', CLIENT_KEY], ['key', 'revoke', KEY_ID, KEY_ID], ['key', 'list', 'extra']]) {
+    const r = await cli(argv);
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.deepEqual(r.sent, []);
+    assert.ok(!(r.out + r.err).includes(CLIENT_KEY));
+  }
 });

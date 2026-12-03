@@ -189,7 +189,6 @@ export function createControl({
   const registry = createRegistry({ pool, log });
   const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts });
   service.upgrade('/v1/machine', machineLeg.upgrade);
-  adminRoutes(admin, { pool, config, log, registry });
   metrics.provide({ machinesConnected: () => registry.size });
   closers.push(() => registry.close(), () => machineLeg.close());
   // The worker leg and the data channels.
@@ -197,6 +196,7 @@ export function createControl({
     registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key),
   });
   service.upgrade('/v1/connect', workerLeg.connect);
+  adminRoutes(admin, { pool, config, log, registry, workerLeg });
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting });
   closers.push(() => workerLeg.close());

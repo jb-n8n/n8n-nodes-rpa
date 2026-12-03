@@ -1,5 +1,5 @@
 // `npx n8n-nodes-rpa control …`: an RPA Control admin's commands, through RPA Control's admin API (its admin listener):
-// enrollment tokens, the machines (list, approve, release, revoke) and client keys for n8n. A person runs them.
+// enrollment tokens, the machines (list, approve, release, revoke) and client keys for n8n (create, list, revoke). A person runs them.
 //
 // The admin key comes from a file (--admin-key-file) or standard input (--admin-key-stdin), never from the command line:
 // any argument that looks like one of RPA Control's secrets (rpa_ak_, rpa_ck_, rpa_et_, rpa_cs_, rpa_ch_) is refused
@@ -16,6 +16,7 @@ const DEFAULT_ADMIN_URL = 'http://127.0.0.1:8081';
 const SECRET_ON_ARGV = /rpa_(?:ak|ck|et|cs|ch)_/;
 const ADMIN_KEY = /^rpa_ak_[A-Za-z0-9_-]{43}$/;
 const BOUND_CLIENT_KEY = /^rpa_ck_[A-Za-z0-9_-]{43}@[a-z0-9.-]+(?::[0-9]{1,5})?$/;
+const KEY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const TIMEOUT_MS = 30_000;
@@ -180,7 +181,28 @@ async function perform(command: string, origin: string, key: string, sub: string
   }
 
   if (sub === 'key') {
-    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key command is: npx n8n-nodes-rpa control key create --pools <p,…>.', CONTROL_USAGE);
+    if (args[0] === 'list' && args.length === 1) {
+      const r = await call(origin, key, 'GET', '/v1/admin/client-keys');
+      if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.clientKeys)) return refused(command, origin, r);
+      // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
+      const clientKeys = (r.json.clientKeys as Json[]).map((k) => ({ id: k.id, name: k.name, pools: k.pools, queues: k.queues, createdAt: k.createdAt, expiresAt: k.expiresAt, revokedAt: k.revokedAt }));
+      const rows = clientKeys.map((k) => [k.id, k.name, `pools ${(k.pools ?? []).join(',') || '-'}`, `queues ${(k.queues ?? []).join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].map((v) => printable(String(v))));
+      const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
+      const text = rows.length === 0 ? 'No client key has been made yet.' : rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
+      return { env: { ok: true, command, data: { clientKeys } }, text };
+    }
+    if (args[0] === 'revoke') {
+      const id = args[1];
+      if (args.length !== 2 || !KEY_ID.test(id)) return usageError(command, 'Give the id of one client key, as control key list shows it: npx n8n-nodes-rpa control key revoke <id>.', CONTROL_USAGE);
+      const r = await call(origin, key, 'POST', `/v1/admin/client-keys/${id.toLowerCase()}/revoke`);
+      if ('unreachable' in r || r.status !== 200 || typeof r.json?.revokedAt !== 'string') return refused(command, origin, r);
+      const k = r.json;
+      return {
+        env: { ok: true, command, data: { id: k.id, name: k.name, revokedAt: k.revokedAt } },
+        text: `Client key ${printable(String(k.name))} (${printable(String(k.id))}) is revoked since ${printable(k.revokedAt)}. Workers that use it are refused from now on, and its connections on the replica that answered were ended.`,
+      };
+    }
+    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create --pools <p,…>, control key list, control key revoke <id>.', CONTROL_USAGE);
     const pools = nameList(values.pools);
     const queues = nameList(values.queues);
     if (!pools || !queues) return usageError(command, '--pools and --queues take names separated by commas.', CONTROL_USAGE);
@@ -208,7 +230,7 @@ async function perform(command: string, origin: string, key: string, sub: string
     return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: k.pools, queues: k.queues, expiresAt: k.expiresAt, clientKey } }, text };
   }
 
-  return usageError(command, 'Unknown control command: token, machines, approve, release, revoke or key create.', CONTROL_USAGE);
+  return usageError(command, 'Unknown control command: token, machines, approve, release, revoke, key create, key list or key revoke.', CONTROL_USAGE);
 }
 
 /** `control` with its arguments (after `control`). */
@@ -223,7 +245,7 @@ export async function controlCommand(argv: string[]): Promise<Outcome> {
   const [sub, ...args] = positionals;
   const command = sub === 'key' ? `${COMMAND} key ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
   if (values.help) return usageAnswer(COMMAND, CONTROL_USAGE);
-  if (!sub) return usageError(COMMAND, 'Say which control command: token, machines, approve, release, revoke or key create.', CONTROL_USAGE);
+  if (!sub) return usageError(COMMAND, 'Say which control command: token, machines, approve, release, revoke, key create, key list or key revoke.', CONTROL_USAGE);
   const origin = adminOrigin(values['admin-url'] ?? DEFAULT_ADMIN_URL);
   if (!origin) return usageError(command, '--admin-url must be https://…, or http:// to this computer (localhost, 127.0.0.1), without a user name or password: the admin key is sent to it.', CONTROL_USAGE);
   const key = await adminKey(command, values);
