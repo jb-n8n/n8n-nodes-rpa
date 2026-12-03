@@ -162,7 +162,7 @@ test('audit outbox: uniqueness per source, instance and sequence; event shape an
   });
 });
 
-test('audit outbox: only delivery bookkeeping changes, and only a finished row is deleted', { skip: dbSkip }, async () => {
+test('audit outbox: only delivery bookkeeping changes, and only a delivered row is deleted', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
     const ins = async (n) => (await q(OUTBOX, ['s', I1, n, '{"type":"t"}'])).rows[0].seq;
     const seq = await ins(1);
@@ -185,8 +185,9 @@ test('audit outbox: only delivery bookkeeping changes, and only a finished row i
     assert.equal((await q('DELETE FROM audit_outbox WHERE seq = $1', [seq])).rowCount, 1);
     const seq2 = await ins(2);
     await guarded(q, 'DELETE FROM audit_outbox WHERE seq = $1', [seq2], null);
+    // An event given up after its days of retries (abandoned) is kept for good: it never reached the receiver.
     await q('UPDATE audit_outbox SET abandoned_at = now() WHERE seq = $1', [seq2]);
-    assert.equal((await q('DELETE FROM audit_outbox WHERE seq = $1', [seq2])).rowCount, 1);
+    await guarded(q, 'DELETE FROM audit_outbox WHERE seq = $1', [seq2], /undelivered audit event cannot be deleted/);
   });
 });
 
