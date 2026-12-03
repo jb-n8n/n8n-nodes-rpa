@@ -81,7 +81,7 @@ internal sealed class WindowsProxy : IProxyMachine
             _ => new Win32Exception(error).Message.TrimEnd('.'),
         };
         return new ControlRouteException(ControlRouteProblem.Settings,
-            $"The PAC file {InstallProxy.Display(pac)} given at enrollment could not be used for {target.Authority} (WinHTTP error {error}, {name}). Check that this machine can fetch it, or enroll again with the proxy's address in -Proxy.");
+            $"The PAC file {InstallProxy.Display(pac)} set for this machine could not be used for {target.Authority} (WinHTTP error {error}, {name}). Check that this machine can fetch it, or give the proxy's address in -Proxy (on a machine that is enrolled, with rpa set-route).");
     }
 
     private static void Free(ProxyInfo info)
@@ -167,7 +167,7 @@ internal static class MachineSecret
         }
         catch (FormatException)
         {
-            throw new InvalidDataException("The proxy credential in connection.json is not one: enroll again with -Proxy and its credentials.");
+            throw new InvalidDataException("The proxy credential in connection.json is not one: give it again with rpa set-route -Proxy and its credentials.");
         }
         try
         {
@@ -175,7 +175,7 @@ internal static class MachineSecret
         }
         catch (Win32Exception e)
         {
-            throw new InvalidDataException($"The proxy credential in connection.json could not be unprotected on this machine ({e.Message.TrimEnd('.')}): enroll again with -Proxy and its credentials.");
+            throw new InvalidDataException($"The proxy credential in connection.json could not be unprotected on this machine ({e.Message.TrimEnd('.')}): give it again with rpa set-route -Proxy and its credentials.");
         }
     }
 

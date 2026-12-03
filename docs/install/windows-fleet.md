@@ -140,7 +140,7 @@ task that runs once at startup), so that each machine enrolls with a key of its 
 Push the MSI of the new version with the same command line. Windows Installer replaces the version installed (the MSI
 keeps the same upgrade code across versions), and the installer upgrades RPA in place: the enrollment, the machine
 key, the bot user and the data stay, and the token, `CONTROL_URL`, `MACHINENAME` and the route of section 7 are not
-used (the log says so). An older MSI than the one installed is refused.
+used (the log says so); `rpa set-route` changes the route. An older MSI than the one installed is refused.
 
 When an upgrade fails, `msiexec` ends with 1603 and Windows Installer puts the earlier version back, registered as
 before. The installer puts back what it changed: the enrollment, the machine key, the bot user, the data, the service
@@ -160,7 +160,8 @@ directly is refused: switch it with `rpa enroll` first ([section 5 of the Window
 The properties give what `-Proxy`, `-ProxyCredential` and `-ControlCa` give the installer by hand; the
 [proxy guide](windows-proxy.md) has the rules, what the machine says, and what to do when it is refused. The install
 checks the route before its first step, so a proxy or a CA that would fail refuses the install before anything
-changes. An upgrade keeps the route of the enrollment; to change it, enroll the machine again with `rpa enroll`.
+changes. An upgrade keeps the machine's route; to change it, run `rpa set-route` on the machine
+([Changing the route](windows-proxy.md#6-changing-the-route)), which needs no token.
 
 - **Proxy**: without `PROXY`, the machine takes its WinHTTP proxy (`netsh winhttp show proxy`), else goes directly.
   With `PROXYUSER` and `PROXYPASSWORD`, they go to the proxy as the proxy guide's table says, and the machine keeps
