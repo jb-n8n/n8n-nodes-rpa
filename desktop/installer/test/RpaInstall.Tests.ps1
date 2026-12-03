@@ -1835,9 +1835,11 @@ Describe 'Get-RpaInstallPlan' {
       @{ Why = 'a person signing the bot user in'; Change = @{ Unattended = $false; UnattendedGiven = $true; UserPassword = (New-Object Security.SecureString) }; Upgrade = $false; Expected = 'A machine that dials out to RPA Control runs unattended (-Unattended, Windows Server 2019 or later): the RPA Supervisor holds the connection and signs the bot user in for each run.' }
       @{ Why = '-WithBrowser'; Change = @{ WithBrowser = $true }; Upgrade = $false; Expected = '-WithBrowser is for a machine n8n connects to: through RPA Control n8n reaches the runner only. Leave out -WithBrowser.' }
       @{ Why = 'an install that is there'; Change = @{}; Upgrade = $true; Expected = 'RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl https://rpa.example.com (rpa.cmd in the install folder; it reads the token from its input).' }
+      @{ Why = 'an install that dials out already, with -ControlUrl and a route'; Change = @{ Proxy = 'http://proxy.example.com:3128' }; Upgrade = $true; Outbound = $true; Expected = 'This machine is enrolled with RPA Control already, and an upgrade keeps its enrollment and its route. Upgrade it without -ControlUrl, the enrollment token, -Name, -Proxy, its credentials and -ControlCa; to change how it reaches RPA Control, run rpa set-route (rpa.cmd in the install folder), which needs no token.' }
     ) {
       $facts = New-TestFacts
       if ($Upgrade) { $facts = New-UnattendedFacts @{ InstalledBrowser = $false; InstalledBrowserPort = $null } }
+      if ($Outbound) { $facts.InstalledConnection = 'outbound' }
       $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters $Change) -Facts $facts
       $plan.Refusals | Should -BeExactly @($Expected)
       $plan.Steps.Count | Should -Be 0
@@ -1948,9 +1950,9 @@ Describe 'Get-RpaInstallPlan' {
     }
 
     It 'refuses an address that did not answer through -Proxy or with -ControlCa, and says what to check' {
-      $problem = "The proxy proxy.example.com:3128 given at enrollment asks for a user name and password (HTTP 407), and did not take this machine's account."
+      $problem = "The proxy proxy.example.com:3128 asks for a user name and password (HTTP 407), and did not take this machine's account."
       $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ Proxy = 'http://proxy.example.com:3128'; ControlCa = 'C:\ca.pem' }) -Facts (New-TestFacts @{ ControlProblem = $problem })
-      $plan.Refusals | Should -BeExactly @("RPA Control could not be reached at https://rpa.example.com (The proxy proxy.example.com:3128 given at enrollment asks for a user name and password (HTTP 407), and did not take this machine's account). Check -Proxy and its credentials, that the proxy lets this machine reach port 443 there, and -ControlCa.")
+      $plan.Refusals | Should -BeExactly @("RPA Control could not be reached at https://rpa.example.com (The proxy proxy.example.com:3128 asks for a user name and password (HTTP 407), and did not take this machine's account). Check -Proxy and its credentials, that the proxy lets this machine reach port 443 there, and -ControlCa.")
     }
 
     It 'never says the proxy''s password' {
@@ -6522,7 +6524,7 @@ public static class Program {
     if (System.Console.In.ReadLine() != null) System.Console.WriteLine("more on the input");
     foreach (string arg in args) if (arg.Contains("echo")) { System.Console.Error.WriteLine("The proxy did not take " + user + " and " + password + "."); return 1; }
     foreach (string arg in args) if (arg.Contains("settings")) { System.Console.Error.WriteLine("The certificate in the CA file is not a root CA."); return 2; }
-    foreach (string arg in args) if (arg.Contains("down")) { System.Console.Error.WriteLine("The proxy proxy.example.com:3128 given at enrollment could not be reached."); return 1; }
+    foreach (string arg in args) if (arg.Contains("down")) { System.Console.Error.WriteLine("The proxy proxy.example.com:3128 could not be reached."); return 1; }
     return 0;
   }
 }
@@ -6552,7 +6554,7 @@ public static class Program {
   It 'checks RPA Control by the same route before the install: <Why>' -Skip:($env:OS -ne 'Windows_NT') -ForEach @(
     @{ Why = 'it answered'; Url = 'https://rpa.example.com'; Problem = $null; Settings = $null }
     @{ Why = 'the program refused the settings'; Url = 'https://settings.example.com'; Problem = $null; Settings = 'The certificate in the CA file is not a root CA.' }
-    @{ Why = 'the proxy could not be reached'; Url = 'https://down.example.com'; Problem = 'The proxy proxy.example.com:3128 given at enrollment could not be reached'; Settings = $null }
+    @{ Why = 'the proxy could not be reached'; Url = 'https://down.example.com'; Problem = 'The proxy proxy.example.com:3128 could not be reached'; Settings = $null }
     @{ Why = 'the program repeated the credentials'; Url = 'https://echo.example.com'; Problem = 'The proxy did not take <hidden> and <hidden>'; Settings = $null }
   ) {
     $check = InModuleScope RpaInstall -Parameters @{ Exe = $script:RouteExe; Url = $Url; Credential = $script:ProxyCredential } { Get-RpaControlProblem $Url $Exe 'http://proxy.example.com:3128' $Credential 'C:\ca.pem' }

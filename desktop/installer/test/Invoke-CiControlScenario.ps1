@@ -172,7 +172,7 @@ $line | & dotnet $Scenario --describe-input
   Write-SecretFile "$Work\enrollment-token" ('rpa_et_' + ('A' * 43))
   foreach ($case in @(
       @{ What = 'without the proxy''s credentials'; Arguments = @('-ControlCa', "$Work\ca.cer"); Expected = '*HTTP 407*' }
-      @{ What = 'with another CA pinned'; Arguments = @('-ProxyCredentialFile', "$Work\proxy-credential", '-ControlCa', "$Work\other-ca.pem"); Expected = '*pinned at enrollment*' }
+      @{ What = 'with another CA pinned'; Arguments = @('-ProxyCredentialFile', "$Work\proxy-credential", '-ControlCa', "$Work\other-ca.pem"); Expected = '*pinned for this machine*' }
     )) {
     $global:LASTEXITCODE = 0
     $arguments = $case.Arguments
@@ -222,13 +222,13 @@ $line | & dotnet $Scenario --describe-input
   Wait-Online $OutboundName
   Assert-LoopbackOnly 'install with -ControlUrl'
   # The route: through the proxy, signed in, the CA pinned, said by rpa status and the supervisor's log, and taken.
-  $viaProxy = "through the proxy $proxyAddress given at enrollment, with the user name and password given then"
+  $viaProxy = "through the proxy $proxyAddress set for this machine, with the user name and password set with it"
   $status = @(& (Join-Path $Install 'rpa.cmd') status 2>&1 | ForEach-Object { "$_" })
   $status | ForEach-Object { Write-Host "  status | $_" }
   Assert ($status -contains "The connection to RPA Control goes $viaProxy.") 'rpa status says the connection goes through the proxy given at the install, signed in'
-  Assert (@($status | Where-Object { $_ -like "RPA Control's certificate must chain to the CA pinned at enrollment (SHA-256 *); the Windows trust store is not used." }).Count -eq 1) 'rpa status says the certificate must chain to the pinned CA'
+  Assert (@($status | Where-Object { $_ -like "RPA Control's certificate must chain to the CA pinned for this machine (SHA-256 *); the Windows trust store is not used." }).Count -eq 1) 'rpa status says the certificate must chain to the pinned CA'
   $supervisorLog = [string](Get-Content -Raw -LiteralPath (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue)
-  Assert ($supervisorLog.Contains("goes $viaProxy.") -and $supervisorLog.Contains('must chain to the CA pinned at enrollment')) "the supervisor's log names the route and the pinned CA"
+  Assert ($supervisorLog.Contains("goes $viaProxy.") -and $supervisorLog.Contains('must chain to the CA pinned for this machine')) "the supervisor's log names the route and the pinned CA"
   $tunnels = @(Get-ProxyLines | Where-Object { $_ -eq "CONNECT ${public}: tunnel" }).Count
   Assert ($tunnels -ge 3) "the proxy carried the reach check, the enrollment and the supervisor's machine leg ($tunnels tunnels)"
   $connectionText = [IO.File]::ReadAllText((Join-Path $data 'connection.json'))
@@ -258,7 +258,11 @@ $line | & dotnet $Scenario --describe-input
   # The proxy's password changes, as a company changes it. First a wrong one: RPA Control is not reached by that
   # route, nothing is written, the supervisor is not restarted and the machine stays online.
   $newPassword = New-Secret
-  Write-SecretFile "$Work\proxy-credential-wrong" "rpa-ci-proxy`r`n$(New-Secret)`r`n"
+  $wrongPassword = New-Secret
+  # Both go to rpa set-route in -ProxyCredentialFile: planted values, for the check of PowerShell's logs afterwards.
+  Add-Planted 'the proxy''s new password in rpa set-route -ProxyCredentialFile' $newPassword
+  Add-Planted 'a wrong proxy password in rpa set-route -ProxyCredentialFile' $wrongPassword
+  Write-SecretFile "$Work\proxy-credential-wrong" "rpa-ci-proxy`r`n$wrongPassword`r`n"
   Write-SecretFile "$Work\proxy-credential-new" "rpa-ci-proxy`r`n$newPassword`r`n"
   $supervisorProcess = (Get-CimInstance Win32_Service -Filter "Name = 'RPA Supervisor'").ProcessId
   # The machine pins the test CA: rpa set-route without -ControlCa is refused before anything is read or checked.

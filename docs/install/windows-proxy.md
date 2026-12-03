@@ -14,7 +14,8 @@ to `rpa enroll`. To change them on an enrolled machine, run `rpa set-route` with
 
 The first of these that applies:
 
-1. **The proxy given at enrollment** with `-Proxy`: its address, or the URL of its PAC file.
+1. **The proxy set for this machine** with `-Proxy`, at enrollment or with `rpa set-route`: its address, or the URL
+   of its PAC file.
 2. **The machine's WinHTTP proxy**, as `netsh winhttp show proxy` prints it (not a user's Internet Options), with its
    bypass list. It is read again for each connection, so a change applies to the next one.
 3. **Directly.**
@@ -90,8 +91,8 @@ CA is in the trusted roots: pin RPA Control's CA where that must not happen.
 machine goes now, and the rule for RPA Control's certificate, for example:
 
 ```text
-The connection to RPA Control goes through the proxy proxy.example.com:3128 given at enrollment, with the user name and password given then.
-RPA Control's certificate must chain to the CA pinned at enrollment (SHA-256 <fingerprint>); the Windows trust store is not used.
+The connection to RPA Control goes through the proxy proxy.example.com:3128 set for this machine, with the user name and password set with it.
+RPA Control's certificate must chain to the CA pinned for this machine (SHA-256 <fingerprint>); the Windows trust store is not used.
 ```
 
 `supervisor.log` says the same when the RPA Supervisor connects, and again when the route changes (a PAC file's answer
@@ -109,12 +110,12 @@ install or `rpa enroll`, which changed nothing, by running it again with the set
 | What you see | What to do |
 |---|---|
 | `... asks for a user name and password (HTTP 407), and did not take this machine's account.` | Give the proxy's user name and password (`-ProxyCredentialFile` or `-ProxyCredential`) with `-Proxy`. |
-| `... did not take the user name and password given at enrollment (HTTP 407).` | Give the right ones. |
+| `... did not take the user name and password set for this machine (HTTP 407).` | Give the right ones. |
 | `... asks for sign-in (HTTP 407), and no credential was sent to it: credentials are sent only to a proxy given by its address ...` | The proxy is named by a PAC file fetched over `http://`. Give `-Proxy` the proxy's address, or the PAC file's `https://` URL. |
 | `... asks for sign-in (HTTP 407), and did not take ... A user name and password go in Basic, in clear, only to a proxy given by its address ...` | The proxy asks for Basic, and comes from the WinHTTP settings or a PAC file. Give `-Proxy http://host:port` and its user name and password. |
 | `-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http ...` | As above: the proxy's address, or the PAC file's `https://` URL. |
-| `RPA Control's certificate was refused (...): only a certificate that chains to the CA pinned at enrollment ...` | A proxy inspects TLS: put RPA Control's host on its bypass list. Or RPA Control's certificate comes from another CA: give `-ControlCa` and that CA. |
-| `The PAC file ... given at enrollment could not be used for ...` or `... names no proxy this machine can use for ...` | Check that this machine can fetch the file (the WinHTTP error is named), or give `-Proxy` the proxy's address. |
+| `RPA Control's certificate was refused (...): only a certificate that chains to the CA pinned for this machine ...` | A proxy inspects TLS: put RPA Control's host on its bypass list. Or RPA Control's certificate comes from another CA: give `-ControlCa` and that CA. |
+| `The PAC file ... set for this machine could not be used for ...` or `... names no proxy this machine can use for ...` | Check that this machine can fetch the file (the WinHTTP error is named), or give `-Proxy` the proxy's address. |
 | `... could not be reached (...). Check its address and that this machine can reach it.` | The proxy's address or port is wrong, or the network does not let the machine reach it. |
 | `... refused to open a connection to RPA Control (HTTP <status>).` | The proxy does not let the machine reach RPA Control's host and port: ask its administrator to allow them. |
 | `-Proxy, its credentials or -ControlCa cannot be used: ...` | The installer's check refused a setting (a CA file that is not a root CA, for example): the reason follows. |
@@ -130,9 +131,10 @@ RPA Control knows nothing of them. The proxy is what you give now: without `-Pro
 settings or directly. A pinned CA must be given again or replaced, never left out: on a machine that pins one, give
 `-ControlCa` with the CA to pin (the same file keeps the pin, another file replaces it); without it, `rpa set-route`
 refuses before it reads anything, and nothing changes. It never stops pinning: for that, release the name
-(`control release <name>`) and enroll the machine again without `-ControlCa`. The command says each change. It first asks RPA Control's `/healthz` by the new route. When that fails,
-nothing is written, and the machine keeps its route and its connection. Otherwise it writes `connection.json` and
-restarts the RPA Supervisor, which connects by the new route. The machine keeps its key, its name and its machine id.
+(`control release <name>`) and enroll the machine again without `-ControlCa`. The command says each change. It
+first asks RPA Control's `/healthz` by the new route. When that fails, nothing is written, and the machine keeps its
+route and its connection. Otherwise it writes `connection.json` and restarts the RPA Supervisor, which connects by the
+new route. The machine keeps its key, its name and its machine id.
 
 ```powershell
 & "C:\Program Files\RPA Runner\rpa.cmd" set-route -Proxy http://proxy.example.com:3128 -ProxyCredentialFile .\proxy.txt -ControlCa .\rpa-ca.cer
