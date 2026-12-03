@@ -10,7 +10,10 @@
 #                     [-Address <name or address>] [-WithBrowser | -NoBrowser] [-AutoSignIn | -Unattended [-IdleSeconds 15]]
 #                     [-Force]
 #
-# The first form makes a machine that dials out to RPA Control, the second one that n8n connects to.
+#   .\Install-Rpa.ps1 -FromMsi
+#
+# The first form makes a machine that dials out to RPA Control, the second one that n8n connects to. The third is what
+# the MSI runs (rpa-windows-x64.msi, its custom action as SYSTEM): the first form, with every setting from the MSI.
 # The programs run inside the signed-in session of one Windows user, the bot user, started by scheduled tasks at that
 # user's logon. Someone signs the bot user in (by hand, or Windows with -AutoSignIn), or, with -Unattended, the service
 # RPA Supervisor does it for each run.
@@ -95,6 +98,15 @@
 #                  -UserPassword, is refused and says the ways out (a new password, -RemoveData, or -Unattended:$false).
 #   -Force         Do not ask (about -AutoSignIn, -Unattended, the browser added or removed, or another -User than the
 #                  one of the install), and upgrade even while the runner is running (a run in progress fails).
+#   -FromMsi       Read the MSI's properties from the input, one text the MSI's custom action writes there (NAME=value,
+#                  joined by ;): CONTROL_URL, MACHINENAME, BOTUSER, SIGNINMODE (unattended, the default; autosignin;
+#                  signedin), WITHBROWSER (0 or 1), and the hidden ENROLLMENT_TOKEN and BOTPASSWORD, which no MSI log
+#                  shows and which reach this script on its input only, never as an argument. They stand for
+#                  -ControlUrl, -Name, -User, the sign-in mode, -WithBrowser, -EnrollmentToken and -UserPassword, with
+#                  -Force (nobody answers a question under msiexec /qn). Without BOTUSER an upgrade keeps the user of the
+#                  install. An upgrade of a machine that dials out keeps its connection, and uses neither CONTROL_URL nor
+#                  the token; an install that n8n connects to is refused (Get-Rpa.ps1 upgrades it). No other parameter
+#                  goes with -FromMsi.
 #
 # Unpack the package on a local drive where only you or administrators can change it, for example under your own
 # profile or under C:\Program Files: when it starts, the installer finds the real location of the package and reads
@@ -144,7 +156,8 @@ param(
   [Security.SecureString]$EnrollmentToken,
   [string]$EnrollmentTokenFile,
   [string]$Name,
-  [switch]$Force
+  [switch]$Force,
+  [switch]$FromMsi
 )
 $ErrorActionPreference = 'Stop'
 
@@ -314,11 +327,48 @@ $package = $check.Package
 
 Import-Module (Join-Path $package 'RpaInstall.psd1') -Force
 
+$unattendedGiven = $PSBoundParameters.ContainsKey('Unattended')
+# The MSI's properties, from the input, as the parameters above (Get-RpaMsiParameters). The token and the password stay
+# SecureStrings; what is said here names neither.
+if ($FromMsi) {
+  $others = @($PSBoundParameters.Keys | Where-Object { $_ -ne 'FromMsi' })
+  if ($others.Count -gt 0) {
+    Write-Host ('-FromMsi takes every setting from the MSI: leave out -{0}.' -f ($others -join ', -'))
+    Write-Host 'Nothing was changed.'
+    exit 1
+  }
+  try {
+    $reader = New-Object IO.StreamReader ([Console]::OpenStandardInput()), (New-Object Text.UTF8Encoding $false)
+    try { $msi = Read-RpaMsiInput $reader } finally { $reader.Dispose() }
+    $mapped = Get-RpaMsiParameters -Properties $msi -Install (Read-RpaInstallFile (Get-RpaLayout).InstallFile)
+  } catch {
+    Write-Host $_.Exception.Message
+    Write-Host 'Nothing was changed.'
+    exit 1
+  }
+  $given = @{ $true = 'given'; $false = 'not given' }
+  Write-Host ('From the MSI: CONTROL_URL {0}, MACHINENAME {1}, BOTUSER {2}, SIGNINMODE {3}, WITHBROWSER {4}, ENROLLMENT_TOKEN {5}, BOTPASSWORD {6}.' -f
+    $(if ($msi.CONTROL_URL) { $msi.CONTROL_URL } else { 'not given' }), $(if ($msi.MACHINENAME) { $msi.MACHINENAME } else { 'not given' }),
+    $(if ($msi.BOTUSER) { $msi.BOTUSER } else { 'not given' }), $(if ($msi.SIGNINMODE) { $msi.SIGNINMODE } else { 'not given' }),
+    $(if ($msi.WITHBROWSER) { $msi.WITHBROWSER } else { 'not given' }), $given[$null -ne $msi.ENROLLMENT_TOKEN], $given[$null -ne $msi.BOTPASSWORD])
+  foreach ($note in $mapped.Notes) { Write-Host $note }
+  if ($mapped.Refusals.Count -gt 0) {
+    foreach ($refusal in $mapped.Refusals) { Write-Host $refusal }
+    Write-Host 'Nothing was changed.'
+    exit 1
+  }
+  $from = $mapped.Parameters
+  $User = $from.User; $UserPassword = $from.UserPassword; $ControlUrl = $from.ControlUrl; $EnrollmentToken = $from.EnrollmentToken
+  $Name = $from.Name; $Unattended = [switch]$from.Unattended; $unattendedGiven = $from.UnattendedGiven
+  $AutoSignIn = [switch]$from.AutoSignIn; $WithBrowser = [switch]$from.WithBrowser; $Force = [switch]$from.Force
+  $msi = $null; $from = $null
+}
+
 $parameters = @{
   User = $User; UserPassword = $UserPassword; RunnerPort = $RunnerPort; BrowserPort = $BrowserPort
   AllowFrom = $AllowFrom; AllowFromAnyAddress = [bool]$AllowFromAnyAddress; IncludePublicNetwork = [bool]$IncludePublicNetwork; Address = $Address;
   NoBrowser = [bool]$NoBrowser; WithBrowser = [bool]$WithBrowser; NoFirewall = [bool]$NoFirewall; AutoSignIn = [bool]$AutoSignIn; Unattended = [bool]$Unattended
-  UnattendedGiven = $PSBoundParameters.ContainsKey('Unattended'); IdleSeconds = $IdleSeconds; IdleSecondsGiven = $PSBoundParameters.ContainsKey('IdleSeconds'); Force = [bool]$Force
+  UnattendedGiven = $unattendedGiven; IdleSeconds = $IdleSeconds; IdleSecondsGiven = $PSBoundParameters.ContainsKey('IdleSeconds'); Force = [bool]$Force
   ControlUrl = $ControlUrl; EnrollmentToken = $EnrollmentToken; EnrollmentTokenFile = $EnrollmentTokenFile; Name = $Name
 }
 $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (Get-RpaMachineFacts -Parameters $parameters -SourceDir $package)

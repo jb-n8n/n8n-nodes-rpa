@@ -89,6 +89,97 @@ function Read-RpaEnrollmentTokenFile([string]$Path) {
   $secure
 }
 
+# The MSI's properties (msi\Rpa.wxs in the source tree), in the order its deferred action hands them to
+# Install-Rpa.ps1 -FromMsi on the input: NAME=value for each, joined by ;. The hidden ones come last, the password at
+# the very end, so that a value of any text needs no escaping: each value runs up to ;<the next name>=, the last to
+# the end. PROXY and CONTROL_CA join this list when Install-Rpa.ps1 takes -Proxy and -ControlCa (a test holds the two
+# together).
+$script:MsiProperties = @('CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'ENROLLMENT_TOKEN', 'BOTPASSWORD')
+# Hidden in the MSI (MsiHiddenProperties): no MSI log shows them, and here they are SecureStrings.
+$script:MsiHiddenProperties = @('ENROLLMENT_TOKEN', 'BOTPASSWORD')
+
+# The MSI's properties from -Reader (the installer's input, which the MSI's action writes), as a hashtable by name:
+# text for each property, a SecureString or nothing for a hidden one. Input in another form, or over 64 KiB, is
+# refused without showing any of it. The text goes through no command and no pipeline (PowerShell's module logging
+# records both): the reader is the only argument, and every step is a method call.
+function Read-RpaMsiInput([IO.TextReader]$Reader) {
+  $form = 'The MSI handed its properties to the installer in a form this installer does not read. Install the MSI that came with this package.'
+  $text = $Reader.ReadToEnd()
+  if ($text.Length -gt 65536) { $text = $null; throw 'The MSI handed over more than 64 KiB of properties.' }
+  if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+  $names = $script:MsiProperties
+  $result = @{}
+  $at = 0
+  for ($i = 0; $i -lt $names.Count; $i++) {
+    $prefix = $names[$i] + '='
+    if ($i -gt 0) { $prefix = ';' + $prefix }
+    if ($text.Length -lt $at + $prefix.Length -or [string]::CompareOrdinal($text, $at, $prefix, 0, $prefix.Length) -ne 0) { $text = $null; throw $form }
+    $start = $at + $prefix.Length
+    if ($i -eq $names.Count - 1) { $end = $text.Length }
+    else {
+      $end = $text.IndexOf(';' + $names[$i + 1] + '=', $start, [StringComparison]::Ordinal)
+      if ($end -lt 0) { $text = $null; throw $form }
+    }
+    if ($script:MsiHiddenProperties -contains $names[$i]) {
+      $secure = $null
+      if ($end -gt $start) {
+        $secure = New-Object Security.SecureString
+        for ($k = $start; $k -lt $end; $k++) { $secure.AppendChar($text[$k]) }
+        $secure.MakeReadOnly()
+      }
+      $result[$names[$i]] = $secure
+    } else { $result[$names[$i]] = $text.Substring($start, $end - $start) }
+    $at = $end
+  }
+  $text = $null
+  $result
+}
+
+# Install-Rpa.ps1's parameters from the MSI's properties (-Properties, what Read-RpaMsiInput returns) and the install
+# that is there (-Install, install.json as an object, or nothing). Returns Parameters (User, UserPassword, ControlUrl,
+# EnrollmentToken, Name, Unattended, UnattendedGiven, AutoSignIn, WithBrowser, Force), Refusals and Notes. The MSI
+# installs machines that dial out to RPA Control only. A first install enrolls with CONTROL_URL and ENROLLMENT_TOKEN;
+# an upgrade of such a machine keeps its connection, user and data, and uses neither. Nobody answers a question
+# under msiexec /qn, so Force is always on. SIGNINMODE is unattended unless it says otherwise.
+function Get-RpaMsiParameters([hashtable]$Properties, $Install) {
+  $refusals = New-Object Collections.Generic.List[string]
+  $notes = New-Object Collections.Generic.List[string]
+  $parameters = @{
+    User = 'rpa-runner'; UserPassword = $Properties.BOTPASSWORD; ControlUrl = ''; EnrollmentToken = $null; Name = ''
+    Unattended = $true; UnattendedGiven = $true; AutoSignIn = $false; WithBrowser = $false; Force = $true
+  }
+  $user = ([string]$Properties.BOTUSER).Trim()
+  if ($user) { $parameters.User = $user }
+  elseif ($Install -and [string]$Install.user) { $parameters.User = [string]$Install.user }
+  $mode = ([string]$Properties.SIGNINMODE).Trim()
+  switch ($mode) {
+    '' { }
+    'unattended' { }
+    'autosignin' { $parameters.Unattended = $false; $parameters.AutoSignIn = $true }
+    'signedin' { $parameters.Unattended = $false }
+    default { $refusals.Add(('SIGNINMODE={0} is not a sign-in mode: unattended (the default), autosignin or signedin.' -f $mode)) }
+  }
+  $browser = ([string]$Properties.WITHBROWSER).Trim()
+  if ($browser -eq '1') { $parameters.WithBrowser = $true }
+  elseif ($browser -and $browser -ne '0') { $refusals.Add(('WITHBROWSER={0} is not 0 or 1.' -f $browser)) }
+  $url = ([string]$Properties.CONTROL_URL).Trim()
+  $name = ([string]$Properties.MACHINENAME).Trim()
+  if ($Install) {
+    if ([string]$Install.connection -ne 'outbound') {
+      $refusals.Add('RPA is installed on this machine, and n8n connects to it directly. The MSI installs and upgrades only machines that dial out to RPA Control: switch this one with rpa enroll first, or upgrade it with Get-Rpa.ps1.')
+    } elseif ($url -or $name -or $null -ne $Properties.ENROLLMENT_TOKEN) {
+      $notes.Add('This machine is enrolled with RPA Control already, and the upgrade keeps that: CONTROL_URL, MACHINENAME and ENROLLMENT_TOKEN are not used, and the token keeps its uses.')
+    }
+  } elseif (-not $url) {
+    $refusals.Add('The MSI installs a machine that dials out to RPA Control: give CONTROL_URL (its https address) and ENROLLMENT_TOKEN. To install a machine that n8n connects to, use Get-Rpa.ps1.')
+  } else {
+    $parameters.ControlUrl = $url
+    $parameters.EnrollmentToken = $Properties.ENROLLMENT_TOKEN
+    $parameters.Name = $name
+  }
+  @{ Parameters = $parameters; Refusals = $refusals.ToArray(); Notes = $notes.ToArray() }
+}
+
 # The refusal for something found in the data directory that the installer will not use, or nothing. -State is what
 # Get-RpaPathState returns. A link is refused always, and so is a file with more than one name: the installer gives
 # what it finds under these names its own owner and access rules, and a second name for another file would hand that

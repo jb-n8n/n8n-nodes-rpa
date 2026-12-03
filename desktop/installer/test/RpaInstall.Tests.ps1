@@ -5925,9 +5925,10 @@ Describe 'Get-Rpa.ps1' {
     @([regex]::Matches($source, 'Invoke-WebRequest -UseBasicParsing -Uri \(Get-RpaDownloadUrl \$Version ')).Count | Should -Be 4
   }
 
+  # Except -FromMsi, which only the MSI's custom action gives.
   It 'takes the parameters of Install-Rpa.ps1, with their types and checks, and three of its own' {
     $own = [Management.Automation.Language.Parser]::ParseFile($script:GetRpa, [ref]$null, [ref]$null).ParamBlock.Parameters
-    $installer = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir 'Install-Rpa.ps1'), [ref]$null, [ref]$null).ParamBlock.Parameters
+    $installer = @([Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir 'Install-Rpa.ps1'), [ref]$null, [ref]$null).ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ne 'FromMsi' })
     $texts = @($own | ForEach-Object { $_.Extent.Text })
     foreach ($parameter in $installer) { $texts | Should -Contain $parameter.Extent.Text }
     @($own | ForEach-Object { $_.Name.VariablePath.UserPath } | Where-Object { @($installer | ForEach-Object { $_.Name.VariablePath.UserPath }) -notcontains $_ }) | Should -BeExactly @('Zip', 'BrowserZip', 'RequireAttestation')
@@ -6564,8 +6565,9 @@ public static class Program {
       $browser | Should -Match ('\| Node\.js \| {0} \|' -f [regex]::Escape($Matches[1]))
       $playwright = (Get-Content -Raw -LiteralPath (Join-Path $repo 'images/browser/server/package.json') | ConvertFrom-Json).dependencies.playwright
       $browser | Should -Match ('\| Playwright \(`playwright`, `playwright-core`\) \| {0} \|' -f [regex]::Escape($playwright))
-      # The test projects and the sample apps (desktop/samples) are not in the package.
-      $references = @(Get-ChildItem -LiteralPath (Join-Path $repo 'desktop') -Recurse -Filter '*.csproj' | Where-Object { $_.FullName -notmatch '[\\/](test|samples)[\\/]' } |
+      # The test projects and the sample apps (desktop/samples) are not in the package, and the MSI's custom action
+      # (installer/msi) has a section of its own (RpaInstall.Msi.Tests.ps1).
+      $references = @(Get-ChildItem -LiteralPath (Join-Path $repo 'desktop') -Recurse -Filter '*.csproj' | Where-Object { $_.FullName -notmatch '[\\/](test|samples)[\\/]|[\\/]installer[\\/]msi[\\/]' } |
           ForEach-Object { [regex]::Matches((Get-Content -Raw -LiteralPath $_.FullName), '<PackageReference Include="([^"]+)" Version="([^"]+)"') })
       $references.Count | Should -BeGreaterThan 0
       foreach ($reference in $references) {
