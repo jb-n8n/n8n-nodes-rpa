@@ -137,3 +137,20 @@ test('the section names the feature token, the header, the fields and the query 
   }
   assert.ok(resume.includes(`GET /v1/connect?${k.query.resume}=<channel id>`));
 });
+
+test("the window is the runner's hold on the run, never a time counted from the drop", () => {
+  // The runner's lease counts from the last message of the run it answered, and nothing reaches it while the channel
+  // is down: a window counted from the drop would outlive the run.
+  const prose = resume.replace(/\s+/g, ' ');
+  const sentences = prose.split(/(?<=[.:;])\s/);
+  const fromDrop = sentences.filter((s) => /\bcount/i.test(s) && /\bdrop\b/i.test(s) && /\bfrom\b/i.test(s) && !/\bnot\b/i.test(s));
+  assert.deepEqual(fromDrop, [], 'a sentence counts the window from the drop');
+  assert.match(prose, /counted on its monotonic clock from the last message of the run it handed to the runner or received from it/);
+  assert.match(prose, /The machine decides\./);
+  assert.match(prose, /renew the lease only then: they do not hold the lease while the channel is down/);
+  // The race that remains, as the runner answers it.
+  assert.match(prose, /JSON-RPC error -32008 `no_run`/);
+  const rows = subsection(resume, 'What happens at each drop').split('\n').filter((l) => l.startsWith('| Just as the runner'));
+  assert.equal(rows.length, 1);
+  assert.match(rows[0], /`no_run`/);
+});

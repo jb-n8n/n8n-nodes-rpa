@@ -50,9 +50,13 @@ export const RESUME_LIMITS = Object.freeze({
   ackAfterBytes: 1_048_576,
   /** ... and otherwise within this long. */
   ackDelayMs: 1_000,
-  /** The resume window before run.begin names a lease (and RPA Control's default lease). */
+  /**
+   * The window is the runner's hold on the run, not a time from the drop: the run's lease counted from the last
+   * message of the run delivered to the runner or answered by it (the machine decides, by its run watch). Before
+   * run.begin names a lease, the window ends this long after open (also the default lease through RPA Control).
+   */
   defaultResumeWindowMs: 60_000,
-  /** The runner's longest lease: the longest window, and the longest RPA Control keeps a dropped channel's record. */
+  /** The runner's longest lease (so the longest window), and the longest RPA Control keeps a dropped channel's record. */
   maxResumeWindowMs: 600_000,
   /** The engine's resume attempts back off with full jitter from this ... */
   resumeBackoffInitialMs: 500,

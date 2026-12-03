@@ -76,9 +76,13 @@ public static class ResumableFrames
     /// AckDelayMs.</summary>
     public const int AckAfterBytes = 1_048_576;
     public const int AckDelayMs = 1_000;
-    /// <summary>The resume window before run.begin names a lease (and the default lease through RPA Control).</summary>
+    /// <summary>The window is the runner's hold on the run, not a time from the drop: the run's lease counted from the
+    /// last message of the run delivered to the runner or answered by it, as RunWatch counts it (the machine decides).
+    /// Before run.begin names a lease, the window ends this long after open (also the default lease through RPA
+    /// Control).</summary>
     public const int DefaultResumeWindowMs = 60_000;
-    /// <summary>The runner's longest lease: the longest window.</summary>
+    /// <summary>The runner's longest lease (so the longest window), and the longest RPA Control keeps a dropped channel's
+    /// record.</summary>
     public const int MaxResumeWindowMs = 600_000;
     /// <summary>The engine's resume attempts back off with full jitter between these.</summary>
     public const int ResumeBackoffInitialMs = 500;

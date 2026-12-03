@@ -780,7 +780,8 @@ The worker resumes; the machine never starts a resume.
    connecting again itself, after a failover). When the machine has not opened the channel within 10 seconds of
    `resume`, or the record's time runs out first, RPA Control closes the worker's connection with 4440 and reason
    `channel_unknown`. After a drop, RPA Control keeps the record until the machine's heartbeat no longer names the
-   channel, and at most 600 seconds; until then it does not offer the machine to another run.
+   channel, which is what normally ends it (the machine stops naming it when its window ends), and in any case for at
+   most 600 seconds; until then it does not offer the machine to another run.
 3. **The machine opens the channel again.** A machine acts on `resume` only for a channel it holds for resume (with its
    connection open or dropped) and within its window; any other `resume` it ignores. It opens `GET /v1/data/<channel
    id>` exactly as after `open`: signed with purpose `data` over the nonce of the `resume`, within 10 seconds, accepted
@@ -806,16 +807,45 @@ The worker resumes; the machine never starts a resume.
 
 **A step never runs twice because of a resume.** The machine hands each `seq` to the runner once and the worker each
 answer to its JSON-RPC client once, and neither side sends a request again at the JSON-RPC level. The runner sees one
-connection, the worker's request ids go on counting, and the run's lease heartbeats go on (those numbered while the
-channel was down are delivered after the resume).
+connection and the worker's request ids go on counting. The run's lease heartbeats numbered while the channel was down
+are delivered after the resume and renew the lease only then: they do not hold the lease while the channel is down
+(see the window, below).
 
-**The window.** Each side keeps a dropped channel for resume for the run's lease (`leaseMs` of `run.begin`, 5 to 600
-seconds; 60 seconds by default through RPA Control), counted on its own monotonic clock from the moment it saw the
-drop, and for 60 seconds before `run.begin` names a lease. While it waits, the machine keeps its connection to the
-runner and its hold on the bot user's session: it does not sign the user out. When the window passes, the worker stops
-trying and the run ends as it does today, outcome unknown, with whether a write went out; the machine closes its
-connection to the runner, ends the channel and no longer names it in its heartbeat, and the runner frees the run as it
-does when a worker goes away.
+**The window.** A dropped channel can resume only while the runner still holds its run, and the runner's lease does
+not count from the drop. The runner renews the lease (`leaseMs` of `run.begin`, 5 to 600 seconds; 60 seconds by
+default through RPA Control) whenever it ends a request for the run, and never lets the run go while it is still
+handling one, so the lease counts from the last message of the run the runner answered. While the channel is down
+nothing reaches the runner, and the lease runs out as if the worker had gone.
+
+The machine decides. It keeps a dropped channel for resume while its own count says the runner still holds the run:
+the lease, counted on its monotonic clock from the last message of the run it handed to the runner or received from it
+(the RPA Supervisor's run watch, which already keeps a machine from being offered while the runner holds a run), and,
+before `run.begin` names a lease, until 60 seconds after `open`. While it waits it keeps its connection to the runner
+and its hold on the bot user's session: it does not sign the user out. The worker counts the same lease from the later
+of the last message it sent that the machine acknowledged and the last message it received, so its window ends no
+later than the machine's, except by the time one message takes from the machine to the worker. A worker that resumes
+after the machine's window ended gets `resume_lost` (the machine still remembers the channel) or `channel_unknown` (it
+does not), never a run the runner has let go.
+
+When the window passes, the worker stops trying and the run ends as it does today, outcome unknown, with whether a
+write went out; the machine closes its connection to the runner, ends the channel and no longer names it in its
+heartbeat. The runner has let the run go by then, or does so when its own lease runs out.
+
+The machine's count and the runner's are close but not the same: the machine counts a request from the moment it
+hands it over and an answer from the moment it reads it, the runner from the moment it ends the request. Two cases
+follow:
+
+- An action longer than the lease, still running when the channel drops: the runner holds the run until the action
+  ends, but the machine's count can run out first. The machine then ends the channel and closes its connection to the
+  runner, which cancels what is in flight, and the run's outcome is unknown, as today. (An answer that comes first
+  renews both counts.)
+- A resume the machine accepts in the moment between the end of the runner's lease and the end of its own count (the
+  time an answer takes from the runner to the machine on the same computer) succeeds as a channel, but the runner has
+  already ended the run as on `run.end`: it closed the apps the run started, deleted the run's export folder and
+  released its lock. The worker's next request for the run (often a lease heartbeat sent again) is answered with the
+  runner's JSON-RPC error -32008 `no_run` ("no active run with that id"), and the run ends as it does today when the
+  runner no longer has a run: failed as `runner_unavailable`, saying the runner no longer has the run, its outcome
+  unknown, with whether a write went out.
 
 During a rolling upgrade, a resume that reaches a replica without the feature is refused with `400` `invalid_message`
 (as that replica refuses every `resume`), and the run ends as it does when the window passes.
@@ -834,6 +864,7 @@ During a rolling upgrade, a resume that reaches a replica without the feature is
 | After `end` | Does not resume. | Closes its connection to the runner. | Done. |
 | After either side gave up resume | Does not resume; the run ends as today. | Ends the channel at the drop. | Outcome unknown, as today. |
 | The window passes | Stops trying; the run ends as today. | Closes its connection to the runner. | Outcome unknown, as today. |
+| Just as the runner's lease runs out | Its resume succeeds, but its next request is answered with the runner's error `no_run`; the run ends as today. | Accepted the resume before its own count of the lease ended. | Outcome unknown, as today. |
 | The RPA Control replica is lost | Resumes through the replica that leads next (`not_leader` and broken connections are retried). | Its machine leg connects again; it acts on the new leader's `resume`. | The run goes on. |
 | The machine's service restarts | Gets `channel_unknown`: no machine answers the `resume`. | Holds nothing after a restart. | Outcome unknown, as today. |
 | The worker's process restarts | Nothing resumes the channel. | Waits out its window. | Outcome unknown, as today. |
@@ -861,7 +892,7 @@ not know `channel_unknown` reads the close code 4440 by its class, as a 4xx, and
 | What one side keeps for the other, per channel | 80 MiB | `maxUnackedBytesPerChannel` |
 | The engine's budget per process: kept frames plus bytes queued on its sockets | 256 MiB | `engineBudgetBytes` |
 | An ack is due at once from this much received and not acknowledged; else within | 1 MiB; 1 s | `ackAfterBytes`, `ackDelayMs` |
-| The window before `run.begin` names a lease; the longest window and record (the runner's longest lease) | 60 s; 600 s | `defaultResumeWindowMs`, `maxResumeWindowMs` |
+| Before `run.begin` names a lease, the window ends this long after `open`; the runner's longest lease, and the longest RPA Control keeps a dropped channel's record | 60 s; 600 s | `defaultResumeWindowMs`, `maxResumeWindowMs` |
 | A worker's resume attempts back off (full jitter): first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
 
 ### Shared cases
