@@ -216,7 +216,7 @@ $addresses = @([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterface
 $listening = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object { $_.Port })
 
 $services = @(@{
-    # The runner writes its failures to its output (runner.out.log), and to logs\runner-<date>.log.
+    # The runner writes its failures to its output (runner.out.log), and to logs\runner.log.
     Name = 'Runner'; Kind = 'runner'; For = 'the setup command or the RPA Desktop Runner credential'; Port = [int]$install.runnerPort; Path = '/rpa/v1'; Log = Join-Path $logDir 'runner.out.log'
     Fingerprint = Get-RunnerFingerprint (Join-Path $logDir 'runner.out.log'); Token = Join-Path $dataDir 'token'
   })

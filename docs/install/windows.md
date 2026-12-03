@@ -269,10 +269,10 @@ the RPA Desktop Runner credential (new fingerprint, same token).
 | `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <https address>` | Asks for an enrollment token without showing it, and switches an install with `-Unattended` to dial out to RPA Control (it refuses any other install before it asks). It removes the inbound firewall rules, and the RPA Supervisor then listens on 127.0.0.1 only (`-KeepInbound` keeps both). |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" set-password` | Asks for a new password of the bot user without showing it (or reads it from the input), has Windows check it once, and stores it for the RPA Supervisor or automatic sign-in. A wrong one is not stored or tried again. [New passwords](windows-domain.md#4-a-new-password). |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" policy apply <file>` | Applies a policy change file. The tool copies the file into `policy-changes\`, shows what it changes, and asks `Apply these changes? [y/N]`. |
+| `& "C:\Program Files\RPA Runner\rpa.cmd" diag [<folder>]` | Writes one zip for support into the current folder (or the one given, never RPA's own folders) and changes nothing else. It holds the logs (current and rotated); `install.json`, `connection.json`, `policy.json` and the supervisor's state with only named fields that hold no secret (no proxy password, no app arguments, no proxy path or query); the service and tasks; the package, Windows and WebView2 versions; the sessions (who is signed in on the console); the WinHTTP proxy; and the last enrollment or connection error. Log text goes through RPA Control's redaction (`rpa_..._` secrets, `Bearer` and `Basic` values, a URL's password and query), and this machine's tokens are taken out wherever they are. No passwords, tokens or keys. |
 
 Do administrator work from an administrator's own session (a second Remote Desktop session on Windows Server, or a
-remote shell), not with "Run as administrator" on the bot user's desktop, which the bots' programs share. Where your
-shell cannot answer the policy tool's question, it writes nothing: run it in an administrator's desktop session.
+remote shell), not with "Run as administrator" on the bot user's desktop. The policy tool writes nothing where it cannot ask.
 
 ## 6. Connect n8n
 
@@ -441,9 +441,9 @@ characters long, with no spaces: the runner and the browser refuse to start with
 
 ## 11. When something fails
 
-Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\ProgramData\RPA Runner\logs`
-(`runner-<date>.log`, `runner.out.log`, `browser.err.log`, `start-runner.log`) and, for the supervisor, in
-`C:\ProgramData\RPA Runner\supervisor\supervisor.log`.
+Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs: `C:\ProgramData\RPA Runner\logs` (`runner.log`,
+`runner.out.log`, `browser.err.log`, `start-runner.log`), `supervisor\supervisor.log` there and the install folder's
+`install.log`. Each rotates at 50 MiB (output logs also at each start), keeping `.1.log` and `.2.log`: under 1 GB in all.
 
 | What you see | What it means | What to do |
 |---|---|---|
@@ -475,9 +475,9 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | `... can be changed by <account>. Unpack the package in a folder only you or administrators can change, and run it from there.` | The package folder is not protected. | Use `Get-Rpa.ps1`, which unpacks under `C:\Program Files`. |
 | The script `cannot be loaded because running scripts is disabled on this system` | The execution policy. | Run `Set-ExecutionPolicy -Scope Process Bypass -Force` in that window first. |
 
-Every error code a run can fail with is in [Errors](../reference/errors.md). Report a problem on
-[GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues) without tokens, passwords or host names, and security
-issues as [`SECURITY.md`](../../SECURITY.md) describes.
+Every error code a run can fail with is in [Errors](../reference/errors.md). For support, send the zip of `rpa diag`
+(section 5). Report a problem on [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues) without tokens,
+passwords or host names (not that zip: it names hosts and users), and security issues as [`SECURITY.md`](../../SECURITY.md) describes.
 
 ## 12. Download and check by hand
 
