@@ -18,9 +18,10 @@
 // a clean stop, so a start that ends in any unforeseen way is not taken for success. SIGUSR1 opens no inspector: the start
 // script runs Node with --disable-sigusr1 (Node 22.14 or later).
 //
-// Leadership (leader.mjs): of two replicas one leads; the other answers /healthz and /metrics and everything else
-// with 503 not_leader. start() keeps the lease on a connection of its own and hands the service the leader's checked
-// writes; a replica that stops leading closes every connection at once.
+// Leadership (leader.mjs): of two replicas one leads; the other answers /healthz and /metrics, passes every other
+// admin request on to the leader (admin-forward.mjs), and answers everything else with 503 not_leader. start() keeps
+// the lease on a connection of its own, writes this replica's admin address with it, and hands the service the
+// leader's checked writes; a replica that stops leading closes every connection at once.
 //
 // The stop, in order (close()): /healthz fails at once; the heartbeats not yet written are written and the lease is
 // given up (the other replica takes over at its next try); the listeners take no new connections and requests in progress
@@ -39,7 +40,9 @@ import pg from 'pg';
 import { ConfigError, loadConfig } from './config.mjs';
 import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
-import { adminRoutes } from './admin.mjs';
+import { adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
+import { advertisedAdminAddress, createAdminForwarding } from './admin-forward.mjs';
+import { consoleRoutes } from './console/console.mjs';
 import { createAudit } from './audit.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
@@ -171,7 +174,9 @@ const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONT
  *   connections still open; closePool: close() ends the pool last (start() owns its pool; tests pass their own);
  *   deliverAudit: listen() starts the delivery of the audit outbox when an audit address is set (tests drive it);
  *   leader: this replica's leadership (leader.mjs createLeader, which start passes; started by its owner). Without one
- *   the control is a replica on its own that always leads (soleReplica), as the tests of single parts run it.
+ *   the control is a replica on its own that always leads (soleReplica), as the tests of single parts run it;
+ *   forward: options of the admin forwarding (admin-forward.mjs: now, timeoutMs, acceptTarget; tests on one host pass
+ *   their own)
  */
 export function createControl({
   config,
@@ -185,13 +190,17 @@ export function createControl({
   closePool = false,
   deliverAudit = true,
   leader = soleReplica(pool),
+  forward = {},
 }) {
   // Every write the service makes goes through the leader's check (leader.mjs); reads, health, metrics and the
   // events of what this process saw (audit.mjs) use the pool.
   const writes = leader.fenced;
   const proxies = proxyList(config.trustedProxies);
   const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls, leading: leader.isLeader });
-  const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader });
+  // A replica that does not lead passes admin requests on to the one that leads (admin-forward.mjs).
+  const forwarding = createAdminForwarding({ pool, writes, log, leader, maxBodyBytes: MAX_ADMIN_BODY_BYTES, ...forward });
+  const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding });
+  forwarding.attach(admin);
   const health = createHealth({ pool, ...healthOptions });
   const metrics = createMetrics({ pool, ...metricsOptions });
   metrics.provide({ leader: () => leader.isLeader() });
@@ -232,13 +241,20 @@ export function createControl({
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
+  // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
+  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit });
+  if (consoleUi) closers.push(() => consoleUi.close());
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
   closers.push(() => workerLeg.close());
   // A replica that stops leading closes every connection at once (close code 1012, reason not_leader): machines and
   // workers connect again and reach the replica that leads.
   leader.subscribe((change) => {
-    if (change.leading) return;
+    if (change.leading) {
+      // The key the replicas prove forwarded callers' addresses with: made by the first leader that needs it.
+      forwarding.ensureKey().catch((err) => log.warn('could not make the key for passing admin requests on', { error: err }));
+      return;
+    }
     workerLeg.endAll();
     machineLeg.close().catch((err) => log.error('could not close the machine legs', { error: err }));
   });
@@ -355,11 +371,14 @@ export async function start(config, { log = createLogger(), listen, startTimeout
     );
     // The lease is kept on a connection of its own, so a pool busy with the service's queries cannot delay a renewal.
     leasePool = createPool({ connectionString: config.database.connectionString, poolMax: 1 }, { log, timeouts });
-    const leader = createLeader({ pool, leasePool, log });
+    // Where the other replica reaches this one's admin listener, written with the lease once the listeners listen.
+    let adminAddress = null;
+    const leader = createLeader({ pool, leasePool, log, adminAddress: () => adminAddress });
     const control = createControl({ config, pool, log, closePool: true, leader });
     // The first of the closers to run (the last registered): the lease was given up at the start of the stop.
     control.onClose(() => leasePool.end());
     await control.listen(listen);
+    adminAddress = await advertisedAdminAddress(control.admin.server.address(), pool);
     // One round at once (leading or not is then known), then on its own.
     await leader.start();
     log.info('started', {
@@ -372,6 +391,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       schema: schema.current,
       leader: leader.isLeader(),
       replica: leader.holder,
+      adminAddress,
     });
     return control;
   } catch (err) {

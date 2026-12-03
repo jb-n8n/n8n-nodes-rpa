@@ -47,6 +47,9 @@ const FIELDS: Record<string, { typed?: true; secret?: true; need?: Need; how: st
   allowedSubmits: { need: 'forms', how: 'The forms the approved steps submit, as METHOD host/path, one per line (each submit step). Everything else stays read-only.' },
   approversMayAllowRequests: { how: 'Leave it off (the default): a request the approver ticks must then be listed in Forms It May Submit too.' },
   readPosts: { how: 'Only for a site that posts to read data (SAP, for example): those POST requests as POST host/path, one per line. Usually empty.' },
+  requireInstancePolicy: {
+    how: "The owner's choice: on, the sign-in is used only on an n8n process that runs under the instance policy (RPA_POLICY_FILE). Off (the default) when the instance has none.",
+  },
 };
 
 export interface SheetField {

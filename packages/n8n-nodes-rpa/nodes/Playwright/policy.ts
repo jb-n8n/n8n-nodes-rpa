@@ -653,6 +653,15 @@ export function policyHashOf(state: PolicyState): string | undefined {
 }
 
 /**
+ * A browser endpoint with the hash of a valid policy (sent to a Browser Server as X-RPA-Policy-Hash); as it is without
+ * one. The hash says which policy the node runs under; it is not a secret and authenticates nobody.
+ */
+export function withPolicyHash(endpoint: BrowserEndpoint, state: PolicyState): BrowserEndpoint {
+  const policyHash = policyHashOf(state);
+  return policyHash === undefined ? endpoint : { ...endpoint, policyHash };
+}
+
+/**
  * What verification takes as `trusted`: the fingerprints of signing.trustedKeys when the policy lists any, else
  * 'any-candidate' (no policy, or one that lists none: every key of the verify credential counts).
  */
