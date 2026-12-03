@@ -411,7 +411,7 @@ jobs:
       - name: Start the runner and drive the WPF and WebView2 sample apps
         id: samples
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 35
         run: |
           $data = Join-Path $env:ProgramData 'RPA Runner'
           $policyFile = Join-Path $data 'policy.json'
@@ -442,8 +442,10 @@ jobs:
             if ($line.Line -notmatch 'fingerprint ((?:[0-9A-F]{2}:){31}[0-9A-F]{2})$') { throw "unexpected start line: $($line.Line)" }
             $fingerprint = $Matches[1]
             $failed = 0
+            # TEMPORARY (branch only, removed before review): five rounds of both samples, to measure whether a probe varies.
+            foreach ($round in 1..5) {
             foreach ($sample in @(@('wpf', $wpf), @('webview2', $web))) {
-              $dir = "$env:OUT\samples\$($sample[0])"
+              $dir = "$env:OUT\samples\$($sample[0])" + $(if ($round -gt 1) { "-$round" } else { '' })
               New-Item -ItemType Directory -Force $dir | Out-Null
               Write-Host "::group::sample scenario $($sample[0])"
               dotnet desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
@@ -452,6 +454,8 @@ jobs:
               if ($LASTEXITCODE) { $failed++ }
               Write-Host '::endgroup::'
               if (Test-Path "$dir\findings-$($sample[0]).md") { Get-Content "$dir\findings-$($sample[0]).md" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+              Write-Host "ROUND $round $($sample[0]) exit $LASTEXITCODE"
+            }
             }
             if ($p.HasExited) { Write-Host "::error::the runner exited during the scenarios (code $($p.ExitCode))"; $failed++ }
             $hello = Get-Content -Raw "$env:OUT\samples\wpf\hello.json" -ErrorAction SilentlyContinue | ConvertFrom-Json
