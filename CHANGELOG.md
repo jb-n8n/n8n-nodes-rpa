@@ -4,14 +4,464 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 [Semantic Versioning](https://semver.org/); until 1.0, a minor version may change behavior. The node is released with
 `v<version>` tags, the image with `browser-v<version>` tags, the Windows package with `desktop-v<version>` tags.
 
-## Unreleased
+## 0.3.0 (unreleased)
 
-### Fixed
+The node `n8n-nodes-rpa` 0.3.0, the images `ghcr.io/jb-n8n/rpa-browser:0.3.0` (Playwright 1.63.0) and, new,
+`ghcr.io/jb-n8n/rpa-control:0.3.0`, and the Windows package: the GitHub Release `desktop-v0.3.0` with
+`rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip`, `Get-Rpa.ps1` and, new, `rpa-windows-x64.msi`. 0.3 adds RPA
+Control, the service your Windows machines dial out to, so that n8n runs desktop bots on machines it never connects
+to; work queues in RPA Control, with the RPA Queue Trigger and a review state for items that failed after a write;
+approvals signed with key pairs, given in one n8n project and run in another; an instance policy for the whole n8n;
+audit events to your SIEM; desktop steps that read a whole grid or act on the row where a column holds a value; and
+what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0, read
+[Upgrading from 0.2.0](#upgrading-from-020) first.
 
-- **Two runs at once with a corrected Site Login password try one login between them, also without RPA Redis.** After
-  the corrected password failed too, a run that had started before that failure could still read the older breaker
-  from its own copy of the workflow's static data, put it back in place of the newer one and try the same password a
-  second time. The newer breaker now wins.
+- **The Windows package, its MSI and the programs and scripts in them are not code-signed.** Each release file has its
+  SHA-256 on the GitHub release, and a build attestation: check them as the
+  [Windows guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows.md#12-download-and-check-by-hand)
+  and the [fleet guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md#1-the-install-command)
+  show. Started by hand, the MSI shows as from an unknown publisher; a group policy that sets PowerShell's execution
+  policy makes its install fail; AppLocker and App Control allow it by file hash or path, with new rules for each
+  release ([Application control](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md#8-application-control-and-checking-the-package)).
+- **Tested on n8n 2.45.3**, the oldest n8n it supports, **and n8n 2.49.9**, n8n's stable release on 2026-12-02: on
+  every pull request that changes what the check builds or runs, and every night, a job installs the package into that
+  n8n, checks that it loaded the node and every credential, runs the setup command, imports the shipped workflows and
+  runs the Hello world example. n8n's beta (2.50.5 that day) runs the same check and may fail: it is not supported
+  yet. Supported: self-hosted n8n 2.45 or later in the 2.x line; not n8n 3, not n8n Cloud ([Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md)). The
+  Windows package and the MSI are built, installed and driven in CI on GitHub's hosted `windows-latest` image (Windows
+  build 10.0.26100).
+- **Not in 0.3, or not yet:**
+  - Citrix and other remote displays, Java apps and on-screen text recognition have no equivalent, and a bot runs on
+    the desktop of a bot user of its own, not in a person's session
+    ([Desktop support](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/desktop-support.md#not-supported)).
+    The recorder is verified on WinForms and Win32 apps; the runner drives WPF and WebView2 apps with the gaps that
+    page lists. Desktop steps have no loops, right-click, scroll, drag, hover or screenshot step, and drive one app per
+    run.
+  - Windows 10 and 11 have no unattended sign-in, and so no RPA Control: bots run there with automatic sign-in or with a
+    person who signs the bot user in.
+  - A run of Run Steps lasts at most 10 minutes, the wait for a free machine included, and no setting raises it. A work
+    queue's lock (3,600 s), attempts (3) and retention (30 days) have no setting either.
+  - The compose stack does not offer the console. The Amazon ECS module has no console settings (the Helm chart and
+    the `k8s-browser` module have them) and cannot set `RPA_CONTROL_TLS_POST_QUANTUM=require` (the chart can).
+  - RPA Control runs as one replica or two, and only one serves at a time: a second adds availability, not capacity.
+    The chart brings no database: bring your own PostgreSQL.
+  - A Windows machine on the 0.2 package does not connect through RPA Control; n8n keeps reaching it directly.
+  - Signatures are not post-quantum: approvals are Ed25519, a machine's identity is ECDSA P-256
+    ([Post-quantum cryptography](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#post-quantum-cryptography)).
+  - The capacity page measured 1,000 simulated machines on one host, not real Windows machines on their own
+    addresses, and not more than 1,000.
+
+### Added
+
+#### RPA Control
+
+- **RPA Control, the service your Windows machines dial out to.** Machines enroll in pools and keep one outbound
+  `https://` connection to it, so a Windows machine needs no inbound port. n8n asks RPA Control for a free machine of a
+  pool, or for one machine by name, and the run goes through it. The machines, n8n and RPA Control use one address,
+  `https://host[:port]`, with a certificate both trust; RPA Control serves TLS itself (`RPA_CONTROL_TLS_CERT_FILE`,
+  `RPA_CONTROL_TLS_KEY_FILE`) or sits behind a TLS proxy. Guides:
+  [Desktop bots through RPA Control](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/rpa-control.md)
+  (the compose stack, from nothing to a first run) and
+  [RPA Control on Kubernetes and Amazon ECS](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/rpa-control-kubernetes.md);
+  the protocol, `rpa-control/1`, is in the
+  [protocol reference](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/rpa-control-protocol.md).
+- **Enrollment tokens**: an admin makes a token for one pool, with 1 to 500 uses and a life of 1 to 168 hours (24 by
+  default). A machine enrolls with it once, then proves itself with its own key, which the RPA Supervisor keeps in the
+  Windows machine key store, not exportable. With `RPA_CONTROL_APPROVE_NEW_MACHINES=1` a new machine waits until an
+  admin approves it. A machine name is taken once, without regard to ASCII case, and a machine key belongs to one name:
+  it is refused under any other, and a revoked key is never accepted again.
+- **Revoke or release a machine**: `control revoke <name>` refuses it for good and keeps its name taken;
+  `control release <name>` frees the name for a new install.
+- **Client keys for n8n**: `control key create --pools <a,b>` (and `--queues <a,b>` for work queues) makes a key, shown
+  once, bound to RPA Control's address and limited to those pools and queues; `control key create --audit` makes an
+  audit key, which only posts the RPA node's audit events. `control key rotate <id>` adds a second value, so n8n moves
+  to a new one with no downtime, and `control key revoke` ends a value or the key, and its connections at once. One
+  client key holds at most 100 data channels, 100 waiting connects and 100 waiting queue claims at once.
+- **Its own PostgreSQL database**, with numbered migrations that `entrypoint.sh migrate` runs with the database's owner
+  role, while RPA Control runs with a role of its own and refuses a schema older than its build, or a newer one unless
+  `RPA_CONTROL_ALLOW_NEWER_SCHEMA` allows a rollback by one release
+  ([Backup and restore](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/backup-and-restore.md)).
+- **Two replicas with a leader**: one of two replicas on one database leads by a lease in the database, renewed every
+  3 s and taken over 10 s after the last renewal. The other answers `503 not_leader` to everything but `/healthz` and
+  `/metrics`, and passes admin requests and the console on to the leader. A leader that cannot renew for 7 s stops
+  leading, so two never lead at once, and the machines find the new leader within seconds (`control.failover`).
+- **A run goes on after a dropped connection**: a desktop run through RPA Control resumes its data channel after a
+  dropped connection or the loss of the leading replica, within the run's lease (60 s by default), and no step runs
+  twice. Otherwise a drop after the steps were sent ends the item with `outcomeUnknown`.
+- **Health, metrics and settings**: `GET /healthz` on both listeners, and Prometheus metrics at `/metrics` on the admin
+  listener (`127.0.0.1:8081` unless `RPA_CONTROL_ADMIN_LISTEN` says otherwise). Settings are `RPA_CONTROL_*`
+  environment variables; every secret comes from a file (`…_FILE`), and a secret given as a value is refused at start.
+- **The admin commands**: `control` in the image and `npx n8n-nodes-rpa control …` from another computer: `token`,
+  `token list`, `token revoke`, `machines`, `approve`, `release`, `revoke`, `key create`, `key list`, `key rotate`,
+  `key revoke`, `queue create`, `item resolve` and `audit`, each with `--json`. They read the break-glass admin key
+  from a file (`RPA_CONTROL_ADMIN_KEY_FILE`, its expiry in `RPA_CONTROL_ADMIN_KEY_EXPIRES`), never from the command
+  line.
+- **Measured under load**: one RPA Control of two replicas held 1,000 simulated machines and 100 runs at once on a
+  4-CPU, 16 GB host, at about 68 KiB of memory per connected machine. After the leader was killed, the other replica
+  led after 8 s, every machine was back within 12.9 s, and all 100 runs in flight finished with every step done once.
+  One measured run, not a bound ([Capacity](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/capacity.md)).
+
+#### Desktop runs through RPA Control
+
+- **Run Steps runs desktop steps through RPA Control**: **Desktop Connection** → **Through RPA Control**, then
+  **Machine or Pool** (**A Pool** with **Pool Name**, or **One Machine** with **Machine Name**, typed in, never an
+  expression) and **Wait for a Free Machine (Seconds)** (300 by default, at most 3,600). The new **RPA Control**
+  credential holds the address, the client key and an optional CA certificate, and sends the key only to the address it
+  is bound to. With no free machine in time the item fails `busy` (`no_free_machine`), naming the pool or machine; a
+  data item says which `machine` ran it. **Direct**, with the RPA Desktop Runner credential, stays the default.
+- **List Machines**, a new operation: one item per machine of the client key's pools, with its name, pool, status,
+  whether it is online and busy, its version, when it was last seen and its runner policy's hash.
+- **`npx n8n-nodes-rpa setup --control <url> --control-key-file <file>`** makes the RPA Control credential and tests it
+  (`--control-ca-file` for a certificate from your own CA).
+- **`npx n8n-nodes-rpa machines migrate`** finds every Run Steps node that reaches a machine directly and, with
+  `--apply`, switches it to the same machine through RPA Control. You name each runner credential's machine with
+  `--machine "<credential>=<machine>"`; the command checks the name against the machines RPA Control lists, never
+  guesses one, switches a workflow whole or not at all, and only reads without `--apply`. With several RPA Control
+  credentials in a project, `--control-credential` names one
+  ([Moving from a direct runner](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operations.md#moving-from-a-direct-runner)).
+- **The node waits while the replicas change over**: List Machines, the credential's test and a run's channel ask
+  again when the replica that answered does not lead.
+
+#### Work queues
+
+- **Work queues in RPA Control**: named lists of items, each with a payload, that bots work one at a time, each item
+  under a lock that runs out. `control queue create <name>` makes a queue, and a client key reaches only the queues it
+  names. An item is tried at most 3 times, a lock lasts at most 3,600 s, and done and failed items are deleted after 30
+  days. A payload or a result holds at most 256 KiB, an error text is cut at 8,192 characters, and no log line, metric
+  or audit event holds any of them. The guide
+  [Many items and long work](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/long-work.md) says when to
+  use a plain loop, One Session for All Items or a queue, and what each does when an item fails.
+- **Six queue operations** on the RPA node, with the RPA Control credential and no browser: **Add Queue Items** (one per
+  input item, sent 100 at a time; an item whose **Reference** the queue holds already is not added again and comes out
+  with `added: false`; **Priority** 0 to 100, **Defer Until** up to 30 days ahead), **Get Next Queue Item** (up to 50 at
+  once), **Complete Queue Item** (**Done**, **Business Failure** or **System Failure**), **Extend Queue Item Lock**,
+  **Defer Queue Item** (the attempt is given back) and **List Review Items**. **Lock Time (Seconds)** is 30 to 3,600,
+  900 by default. An add or a defer whose answer was lost, and a complete or an extend after 3 tries, fail
+  `outcome_unknown`; an item RPA Control no longer holds for the workflow fails `lock_lost`
+  ([Work queues](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operations.md#work-queues)).
+- **The RPA Queue Trigger**, a new trigger node: it starts the workflow once for each item of a queue, with **Items at
+  Once** (1 to 100, 1 by default) at the same time, and waits for items by asking RPA Control, each request waiting up
+  to 25 s. It runs on n8n's main process. A test run in the editor shows the next item without claiming it. One client
+  key serves about 100 published triggers.
+- **A review state for items that failed after a write**: a System Failure with **A Write May Have Gone Out** on puts
+  the item in `review`, and so does a lock that runs out before a result; RPA Control never tries such an item again by
+  itself. The switch is on unless the incoming item is a Run Steps error item with `details.nothingWritten: true`,
+  which Run Steps sets only when it knows nothing was written (a refusal before the run, or a failure before any write
+  left). Any other System Failure goes back to the queue while it has attempts left.
+- **Deciding an item in review**: on the console's **Queues** page (**Resolve**, the `admin` role only), with
+  `control item resolve <id> --to new|done|failed`, or through the admin API, each recorded as `queue.item.resolve`.
+  `new` runs the item again, so a write that went out may be made twice. **List Review Items** lists the oldest 100
+  items in review of the client key's queues, never a payload, a result or an error text.
+- **Review alerts**: the 5-minute check of **RPA: Operations** mails each item that goes to review once, with its queue,
+  id, reference, attempt and reason and the two ways to decide it, and RPA Control writes the audit event
+  `queue.item.review` with `alert: true`. RPA Control also records `queue.item.failed` and `queue.peek`, and counts
+  items by queue and status in `rpa_control_queue_items`.
+- **Workflow patterns** `queue-add-items` (adds one item per row of a table, with the row's reference) and
+  `queue-work-items` (the RPA Queue Trigger, Run Steps through RPA Control, and Complete Queue Item for every item) for
+  `workflow new`.
+- **UiPath imports bring queue activities over**: Add Queue Item and Bulk Add Queue Items become Add Queue Items, Get
+  Transaction Item Get Next Queue Item, Set Transaction Status Complete Queue Item, Postpone Transaction Item Defer
+  Queue Item. A status set by an expression becomes a System Failure with A Write May Have Gone Out on; activities
+  with no equivalent are reported, not guessed
+  ([From UiPath](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/move-a-bot.md#from-uipath)).
+
+#### The admin console
+
+- **A web console for administrators**, at `/console` on RPA Control's admin listener, with single sign-on through
+  your identity provider (OpenID Connect, the authorization code flow with PKCE): RPA Control has no users or
+  passwords of its own. Its pages are **Machines**, **Enrollment tokens**, **Client keys**, **Queues** and
+  **Sessions**. The provider gives each person a role: `viewer` sees every page and changes nothing, `operator` also
+  approves and releases machines, `admin` also revokes machines, makes and ends enrollment tokens and client keys, adds
+  and ends a key's values, resolves work queue items in review and ends a person's sessions. **Queues** shows each
+  queue's items by status and how long its oldest ready item has waited, and its items in review, never a payload, a
+  result, an error text or a lock token
+  ([The RPA Control console](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/rpa-control-console.md)).
+- **It is off until you set** `RPA_CONTROL_OIDC_ISSUER`, `RPA_CONTROL_OIDC_CLIENT_ID`,
+  `RPA_CONTROL_OIDC_CLIENT_SECRET_FILE` and `RPA_CONTROL_CONSOLE_URL` (`control.console` on the Helm chart and in the
+  `k8s-browser` module); `RPA_CONTROL_OIDC_ROLES_CLAIM` and `RPA_CONTROL_OIDC_ROLE_MAP` map the provider's claims to
+  roles. A session ends after 30 minutes without a request or 8 hours after sign-in. A new token or key is shown once,
+  on the page that made it, and sending the same form again makes nothing. Sign-in, a refused sign-in, sign-out, a
+  refused request and ended sessions are audit events, and each action through the console names the person
+  (`via: "console"`).
+
+#### Deploying RPA Control
+
+- **The Helm chart installs RPA Control** beside the browser service: `control.enabled` in `deploy/helm/rpa-browser`
+  (off by default) adds one replica, or two with `control.replicas: 2` and `networkPolicy.enabled`, with Services,
+  NetworkPolicies, the migration Job, a PodDisruptionBudget, an optional Ingress and ServiceMonitor. TLS ends in the
+  pod (`control.tls.mode: pod`) or at your ingress (`proxy`). Every secret comes from a Secret of yours, as a file.
+- **Terraform**: the `k8s-browser` module takes `control`, and the new `aws-ecs-control` module runs RPA Control on
+  Amazon ECS (Fargate) as one task or two, behind a network or an application load balancer, with a database of yours
+  or an RDS PostgreSQL it creates. Every secret is a Secrets Manager ARN, and the admin listener is never behind the
+  load balancer
+  ([module README](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/deploy/terraform/modules/aws-ecs-control/README.md)).
+- **On ECS the migration is a one-off task of its own** (`<name>-migrate`), the only task whose execution role reads the
+  database owner's secret: the service's tasks run as the runtime role and never name it. With `migrate_on_apply`
+  (the default), `terraform apply` runs it before the service takes a new image, which needs the AWS CLI where
+  Terraform runs; with `false`, run the module's `migrate_command` output yourself.
+- **Upgrade and roll back**: the migration runs before the new version starts; with two replicas the pods or tasks are
+  replaced one at a time while the other leads. Migrations only add, so the previous release runs again with
+  `control.database.allowNewerSchema: true`.
+- **The compose stack's `desktop` profile**: `docker compose --profile desktop up --build -d` adds RPA Control and its
+  PostgreSQL, published on port 443 (`RPA_CONTROL_PORT`) for the name in `RPA_CONTROL_HOST`, with its secret files in
+  `control-secrets/`.
+
+#### Windows machines
+
+- **Install a machine that dials out**: `Get-Rpa.ps1` or `Install-Rpa.ps1` with `-ControlUrl <https address>` and
+  `-EnrollmentTokenFile <file>` (or `-EnrollmentToken` as a SecureString) installs RPA unattended, without the browser
+  and with no inbound firewall rule, and enrolls the machine (`-Name` for another name than the computer's). It checks
+  that it reaches RPA Control before it changes anything.
+- **`rpa enroll -ControlUrl <url>`** switches a machine installed with `-Unattended` to dial out: it reads the token
+  from the input, removes the inbound firewall rules and restarts the RPA Supervisor, which then listens on 127.0.0.1
+  only (`-KeepInbound` keeps both). `rpa status` shows the RPA Control address, the machine id, the route and how
+  RPA Control's certificate is checked.
+- **The MSI for fleet installs**, `rpa-windows-x64.msi`: `msiexec /i rpa-windows-x64.msi /qn CONTROL_URL=…
+  ENROLLMENT_TOKEN=…` installs RPA unattended and enrolls the machine with no question asked, for a management tool or
+  a script that runs as SYSTEM. Its properties are `CONTROL_URL`, `ENROLLMENT_TOKEN`, `MACHINENAME`, `BOTUSER`,
+  `BOTPASSWORD`, `CONTROL_CA`, `PROXY`, `PROXYUSER` and `PROXYPASSWORD` (`SIGNINMODE` and `WITHBROWSER` take only their
+  defaults). Windows Installer writes `**********` in place of the secrets in its logs; the `msiexec` command line
+  itself still holds them. A failed first install leaves nothing on the machine (RPA Control may need
+  `control release <name>`), a failed upgrade puts the earlier version back, and an older MSI is refused
+  ([Installing RPA on many Windows machines](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md)).
+- **An outbound proxy**: `-Proxy <address or PAC URL>` on the installers, `rpa enroll` and `rpa set-route` (`PROXY` on
+  the MSI), else the machine's WinHTTP proxy, else directly. The proxy's user name and password come from a file
+  (`-ProxyCredentialFile`) or a prompt (`-ProxyCredential`), never inside `-Proxy`, and the machine keeps them
+  encrypted for itself. Without them, a proxy that asks gets the machine's account; a proxy named by a PAC file fetched
+  over `http://` gets nothing. `rpa status` and the RPA Supervisor's log show the route
+  ([Windows machines behind a proxy](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-proxy.md)).
+- **A pinned CA**: with `-ControlCa <file>` (`CONTROL_CA`, a full path), a root CA in PEM or DER, the machine accepts
+  only an RPA Control certificate that chains to that CA, so a proxy that inspects TLS is refused. Without it, the
+  Windows trust store decides.
+- **The files the installers read**, the enrollment token file, the CA and the proxy credential file, must be on a
+  local drive in a folder only administrators can change: one that another user could change or replace is refused
+  before it is read, and nothing changes. This holds for `Get-Rpa.ps1`, `Install-Rpa.ps1`, `rpa enroll`,
+  `rpa set-route` and the MSI.
+- **`rpa set-route`** changes an enrolled machine's proxy, proxy credentials or pinned CA with no token and without
+  enrolling again: the machine keeps its key, name and id. RPA Control must answer by the new route first, else nothing
+  changes; then the RPA Supervisor restarts on it. The proxy given replaces the one kept. A pinned CA is never dropped:
+  on a machine that pins one, give `-ControlCa` again (the same file, or another to replace it), or the command refuses
+  and changes nothing.
+- **Domain bot users**: `-User 'DOMAIN\name'` (`BOTUSER` on the MSI) runs the bots as an existing domain user. The
+  install creates or changes no domain account and grants only what the bots need (Remote Desktop Users, the data
+  folder, the tasks), and the uninstall takes back what it granted
+  ([Domain bot users](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-domain.md)).
+- **`rpa set-password`** stores the bot user's new password after your directory changed it: it reads the password
+  from the input, has Windows check it once, and stores nothing Windows refused. A scheduled job can pipe it in from
+  your vault through `cmd`, as the domain guide shows.
+- **`rpa diag [<folder or .zip file>]`** writes one zip for support: the logs, the install, connection and policy
+  files, the service, tasks, versions, sessions and proxy settings, with tokens, passwords and keys taken out.
+- **The logs rotate**: `runner.log`, `supervisor\supervisor.log`, `start-runner.log`, `start-browser.log` and
+  `install.log` move aside at 50 MiB, and the output logs at each start; two older files are kept (`.1.log`, `.2.log`).
+- **The installers keep their secrets out of PowerShell's logs**: the enrollment token, the bot user's password and the
+  proxy's address, user name and password are not in module or script block logging or transcription, with the
+  logging policies of Windows PowerShell and PowerShell 7 on, for the script install and the MSI.
+- **Upgrade and uninstall through RPA Control**: an upgrade with `Get-Rpa.ps1` or the MSI keeps the enrollment, the
+  machine key, the bot user and the route. An uninstall stops the machine connecting and keeps
+  `C:\ProgramData\RPA Runner` and the machine key, unused. After `msiexec /x`, installing again under the same name
+  takes `control release <name>`, a new token and `BOTPASSWORD`: the uninstall removed the stored password.
+
+#### Desktop steps
+
+- **`readTable`** returns every row of a grid, a table or a list in details view, in Data `tables.<as>` (`columns`,
+  `rows`, `rowCount`). The runner scrolls a list that shows only part of its rows, such as a virtualizing WPF
+  `DataGrid`, reads each row by its place, and puts the scroll position back; it sends no input. `maxRows` is 1 to
+  10,000 (5,000 by default); more rows, more than 200 columns or more than 8 MiB of cell text fail the step with a
+  `limit:` sentence. Cells of password and credential-like fields or columns come back empty, and `hiddenColumns` names
+  those columns. A UiPath Extract Table Data on one desktop table, grid or list is imported as a `readTable` step
+  ([Steps](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/steps.md#desktop-steps)).
+- **Row targets**: in a grid, a table or a list in details view, the target of `click`, `doubleClick`, `fill`, `check`
+  or `read` may name its row by one column's value, `{ "row": { "column", "equals", "cell"? } }`. The runner reads the
+  list whole (at most 5,000 rows) and acts on the one row whose cell holds exactly `equals`: no row fails `not_found`,
+  several fail `incomplete` with their count and act on none, and a password or credential-like column fails
+  `policy_violation` before any row is read. `equals` may be a `{{var.name}}`, whose value is in no message and no
+  log. AI repair never changes a row step
+  ([Rows and grids](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/desktop-support.md#rows-and-grids)).
+- **Both need the Windows package 0.3.0.** On an older runner a step set with a `readTable` step or a row target fails
+  `runner_unavailable` before the run starts, so no step of it runs: "these steps hold a readTable step, which needs the
+  Windows package 0.3.0 or later on the runner's machine" (or "a row target"). The 0.3 runner refuses a condition key it
+  does not know as `invalid params` (`target.path[i] has the unknown key "…"`), where a 0.2 runner ignored it.
+- **One Session for All Items** on Run Steps, for desktop steps: every input item runs in one session on one machine,
+  with one sign-in and one start of the app, then the steps once per item with that item's **Options → Variables**.
+  Everything else must be the same for every item, or nothing runs. The session stops at the first failed item; the
+  items after it fail with the new code `not_started` and `details.nothingWritten: true`, so they can run again. One
+  limit of at most 10 minutes covers the session. Not with AI Repair or `expectFile`
+  ([One Session for All Items](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/desktop-bot.md#one-session-for-all-items)).
+- **Failure evidence**: a failed desktop step returns, with the failed item, a picture of the app's windows
+  (`screenshot`, at most 1,280 pixels on its longer side) and the list of its controls as text (`controls`), with the
+  masking of AI repair's screenshots: black boxes over password and credential-like fields, the controls the run typed
+  into and every value it masks; without them all covered, the list only. The first 10 failed items of a node run
+  carry it, when n8n keeps the failed item (On Error set to continue). Everything else the app shows is visible to
+  whoever can read the execution; the instance policy's `desktop.evidence: "off"` turns it off
+  ([Failure evidence](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/errors.md#failure-evidence-of-a-desktop-run)).
+- **WPF and WebView2 apps are tested** beside WinForms and Win32: CI drives a WPF and a WebView2 sample app through the
+  runner and pins which controls work. The gaps, as
+  [Desktop support](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/desktop-support.md) states them:
+  a plain locator in a WPF `DataGrid` or a web table finds only the rows in view (`readTable` and row targets reach the
+  others); a WPF grid cell cannot be read by its own text; text on a web page without an id is found only by a text
+  the bot knows; and the first step in a WebView2 window needs a long timeout (60 s) while the page's tree is built.
+
+#### Approvals signed with key pairs
+
+- **Key-pair approvals**: Sign Steps signs with an Ed25519 private key in **RPA Step Signing** (new **Key Type**:
+  **Ed25519** or **HMAC (0.2)**), and Run Steps checks with the public keys of the new **RPA Step Verification**
+  credential and n8n's instance id, so the workflows that run bots hold no key that can approve. An approval names the
+  steps, their name, version and start site, the RPA Site Login, the n8n instance, the approver, when it was approved
+  and when it ends (3,660 days, or the instance policy's `maxApprovalDays`), and the approver's choice of **AI Repair**
+  and **Pictures**. A refusal is `script_untrusted` with its reason (`key_untrusted`, `statement_expired`,
+  `version_revoked`, …). **Revoked Versions** on RPA Step Verification stops the versions of a bot below the one it
+  names. Its **Legacy HMAC Key** holds a 0.2 key so that 0.2 approvals keep running; while it is filled, whoever can use
+  the credential can also approve in the 0.2 format
+  ([Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#signing-and-approval)).
+- **`npx n8n-nodes-rpa keys`**: `keys rotate --out <file>` makes a new key pair into a file only you can read;
+  `keys trust`, `keys retire` and `keys revoke <fingerprint>` change the instance policy's trusted keys, and never
+  remove the last one. No command prints a private key. To rotate: put the new private key in RPA Step Signing and its
+  public key in RPA Step Verification, trust it, approve the bots again, then retire the old key, or revoke it at once
+  if it leaked.
+- **Re-sign approvals**, a page of **RPA: Approve by email**: it lists the active approvals made with the 0.2 HMAC key,
+  and those made on another n8n instance with the same key pair, and once a person confirms, signs them again with the
+  key pair: the same steps, version and approver. A 0.2 one gets AI Repair allowed and Pictures not; one from another
+  instance keeps its choices. Each is an audit event (`bot.sign`, `bot.rebind`)
+  ([Re-sign approvals](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/templates.md#re-sign-approvals)).
+- **RPA: Approved steps**, a new shipped workflow and the one way a bot reads what was approved. The workflow the import
+  form hands over, the scheduled bot example, RPA: Coding agent access, RPA: One-time sign-in code and the workflow
+  patterns call it instead of reading `playwright_steps` themselves (**Import Steps → Options → Approved Steps
+  Workflow** picks it). So the approvals and the signing key can stay in one n8n project while the bots run in
+  another, which you let in by each workflow's id. The setup command makes it, publishes it and picks it
+  ([RPA: Approved steps](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/templates.md#rpa-approved-steps)).
+- **`npx n8n-nodes-rpa check layout`** reads n8n through its public API and says whether the people who edit bots can
+  approve them and whether each bot can get its approved steps, one sentence per finding with the one thing to do. It
+  changes nothing and prints no secret. `--fix` lists its changes, asks once (type `CHANGE`), then puts RPA Step
+  Verification in place of RPA Step Signing on Run Steps nodes and lets in each workflow that calls RPA: Approved steps
+  ([Check your layout](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#check-your-layout)).
+- **`npx n8n-nodes-rpa setup --profile enterprise`** sets up that layout on a new n8n with an API key: the projects
+  **RPA approvals** (the import form, RPA Step Signing, RPA: Approved steps) and **RPA bots** (the other credentials,
+  with Require Instance Policy on for the secret ones, and the agent entry), lets the agent entry read approved steps,
+  writes an instance policy that trusts this run's key and requires approvals (`signing.required`) to
+  `RPA_POLICY_FILE` when no file is there, and ends with what is left for you to do, **RPA: Operations** in each
+  project among it.
+- **The step editor**: the review page and the change page of the import form link each step list to a page where the
+  reviewer corrects, removes or moves steps and sees at once whether they are valid. It is a static page that holds no
+  data, credential or key and signs nothing; the steps travel in the link's fragment. Edited steps come back only as a
+  new import: **Edited steps (JSON)** on the review page checks and tries them again.
+
+#### Instance policy
+
+- **An instance policy** for the whole n8n (`RPA_POLICY_FILE` or `RPA_POLICY`, on every n8n process), which workflow
+  editors cannot change and which only makes the node stricter: `signing.trustedKeys` (only approvals signed with these
+  keys run), `signing.required` (nothing that no approval covers may write: Run Steps with Require Signed Steps off or
+  Allow Unsigned Writes on, and Fill and Submit Form, are refused, and no AI repair starts in a desktop app),
+  `services.browser` and `services.control` (the only browser services and RPA Control addresses the node may use;
+  Local Browser is then refused), `desktop.direct: false` (no direct desktop runners), `desktop.evidence: "off"` (no
+  failure evidence), `acceptHmacUntil` and `maxApprovalDays` (end 0.2 approvals, or key-pair approvals, sooner), `audit`
+  and `ai`. A policy that is not valid stops every RPA operation on that process with `policy_invalid`, saying what is
+  wrong and where; a key this version does not know makes it invalid
+  ([Instance policy](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/instance-policy.md)).
+- **Require Instance Policy** on the RPA Site Login and RPA Secret Variables credentials (off by default): turned on,
+  the credential refuses to be used on an n8n process without a valid policy. The browser service
+  (`BROWSER_GATE_REQUIRE_POLICY=1`, `requirePolicy` on the chart, `require_policy` in the browser modules) and RPA
+  Control (`RPA_CONTROL_REQUIRE_POLICY=1`) can refuse a caller that sends no policy hash. Run Steps' items carry the
+  policy's hash (`policyHash`).
+
+#### Audit events to your SIEM
+
+- **RPA Control sends audit events** to an `https://` address of yours (`RPA_CONTROL_AUDIT_URL`, `control.audit.url`
+  on the chart, `audit_url` in the ECS module): machines enrolled, approved, released and revoked, a cloned machine
+  refused (`machine.duplicate`), tokens and client keys made, rotated and ended, each use of the admin key, machines
+  connecting and leaving, two events per run, work queue items that fail, go to review or are resolved, console
+  sign-ins and takeovers. Each delivery is JSON lines signed with an HMAC key of yours (`X-RPA-Signature`), at least
+  once and in order per source; an event is written in the same transaction as the change and retried for up to 7 days
+  ([Audit events](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/audit-events.md)).
+- **The RPA node sends its own audit events** to the receiver in the instance policy's `audit.url`, signed the same way
+  (`audit.hmacKeyFile`), or through RPA Control (below): approvals, rejections and re-signings, imports, runs, the
+  quick operations' items and refusals by the policy; the `keys` commands send theirs too. With `audit.required`
+  (`approvals`, `runs` or `all`), an approval or a run does not happen unless its event was accepted within 5 s.
+- **The node's events through RPA Control, with an audit key**: with `audit.clientKeyFile` in place of
+  `audit.hmacKeyFile`, the node posts its events to RPA Control (`POST /v1/audit`), which stores them and delivers them
+  with its own. An audit key (`control key create --audit`, or **Audit key** on the console) posts audit events and
+  nothing else, and a key for pools or queues is refused there. While 100,000 events of one key wait for delivery,
+  RPA Control refuses its next request with `429`, and the node keeps the events in memory and tries again
+  ([Through RPA Control](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/audit-events.md#through-rpa-control)).
+- **An Authorization value for the collector**: RPA Control sends the value in `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE`
+  as the `Authorization` header of each delivery (`control.audit.authorizationSecret` on the chart,
+  `audit_authorization_secret_arn` in the ECS module).
+
+#### Post-quantum key exchange
+
+- **Hybrid ML-KEM key exchange where both ends have it**: a TLS 1.3 key exchange that combines ML-KEM with a classical
+  one, whose keys stay secret as long as either holds. RPA Control offers `X25519MLKEM768` first, and so does n8n on
+  Node.js 22.20 or later (24.5 or later on Node.js 24). `RPA_CONTROL_TLS_POST_QUANTUM` is `prefer` (the default: a
+  client without a hybrid group gets a classical one) or `require` (the service listener accepts only TLS 1.3 with
+  `X25519MLKEM768`, `SecP256r1MLKEM768` or `SecP384r1MLKEM1024` and refuses every other client; it needs RPA Control to
+  serve TLS itself). The chart's `control.tls.postQuantum` sets it. With `require`, the kubelet's HTTPS request may
+  offer no hybrid group, so the probes run `node /opt/rpa-control/healthcheck.mjs --admin-listener` instead, which asks
+  the same `/healthz` on the admin listener, over plain HTTP on the container's loopback: the probe makes no TLS
+  connection and turns off no certificate check. Signatures are not post-quantum in this version
+  ([Post-quantum cryptography](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#post-quantum-cryptography)).
+- **The RPA Control credential's test names the key exchange** of the connection that carried the client key:
+  `Key exchange: X25519MLKEM768 (post-quantum).` or `Key exchange: X25519 (not post-quantum).`; on Node.js 22, which
+  names classical groups only, `Key exchange: not named by this Node.js version (…)`.
+- **The `aws-ecs-control` module**: with an application load balancer, `load_balancer.ssl_policy` defaults to
+  `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09` (TLS 1.3 and 1.2, the hybrid groups on TLS 1.3). With `rds`, the
+  database is PostgreSQL 18 by default (`rds.engine_version`), with a parameter group whose `ssl_groups` puts
+  `X25519MLKEM768` first; with `"16"` or `"17"` the module makes no parameter group and that link stays classical
+  ([module README](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/deploy/terraform/modules/aws-ecs-control/README.md#post-quantum-key-exchange)).
+- **Windows machines** use Windows' own TLS, which has the hybrid groups on Windows 11 24H2 or later and Windows Server
+  2025, off by default. The fleet guide says how to turn them on with the **ECC Curve Order** group policy; the
+  installer, the MSI and `rpa set-route` never change it. `rpa status` says
+  `Post-quantum key exchange (Windows TLS): on (x25519_mlkem768 first)` or `off, or this Windows build does not have it`
+  ([Post-quantum key exchange](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md#post-quantum-key-exchange)).
+
+#### AI data
+
+- **[What the node sends to an AI model](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/ai-data.md)**,
+  a page for security and privacy reviewers: every action that calls a chat model, what each call holds, what is never
+  sent, which setting wins, and what is recorded. Only AI repair (in Run Steps and in Import Steps' test run) and a
+  browser first run with empty steps call a model.
+- **The instance policy's `ai`**: `"off"` (no AI repair for any bot on the instance; the steps still run, and a first
+  run with empty steps is refused), `"text"` (desktop repair from the text view only, never a screenshot) or `"on"`
+  (the default). A run takes the strictest of the policy, the node and the approval.
+- **More is masked in what a model is sent**: a secret the run knows shows as `[secret]` in the Goal and the other task
+  fields too, and an address in an error the model reads is cut to its origin and path.
+- **A desktop repair says where it stopped**: the Repaired Steps item carries `stopReason`, `stoppedAtStep` and
+  `stopLine`, and the approval email says where the repair stopped.
+
+#### Setup, operations and compatibility
+
+- **Setup brings the shipped workflows up to date**: each one carries a version stamp, and after an upgrade
+  `npx n8n-nodes-rpa setup` updates every shipped workflow your project has, keeping its name, id, settings and
+  credentials, and makes RPA: Approved steps when the project has none. A copy nobody changed is updated without a
+  question; for a changed copy it names the nodes that differ and asks first, and without a terminal it keeps it
+  ([Upgrade the node](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md#upgrade-the-node)).
+- **RPA: Operations**, a new shipped workflow, set up with `npx n8n-nodes-rpa setup --alerts <address>`, which uses
+  the SMTP account of RPA: Approve by email: a daily clean-up of the two Data Tables (run rows older than
+  `retentionDays`, 90 by default, and rejected or superseded step rows below a name's highest approved version, never
+  an `active`, `pending`, `failed` or `expired` row); a check every 5 minutes that mails when a machine is offline for
+  over 5 minutes, runs an older version, waits for approval or holds another runner policy than its pool, when a bot's
+  active version is below its highest approved one, and when a work queue item goes to review; and a mail when a bot
+  workflow fails (its error code, never its message) once it is that workflow's Error Workflow
+  ([RPA: Operations](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/templates.md#rpa-operations)).
+- **RPA: Coding agent access's `doctor` reports the RPA node's version**, so a coding agent runs the `n8n-nodes-rpa`
+  command at that version, and the id of RPA: Approved steps, which `workflow new` tells an agent to use: the n8n MCP's
+  workflow search may not list it.
+- **The RPA Site Login's Username, Password and TOTP Secret can come from n8n's external secrets**
+  (`{{ $secrets.<store>.<name> }}`). It needs n8n's External Secrets (Enterprise plan); n8n's Engine v2 does not
+  support it yet, and it was not tried against a licensed n8n with a real store
+  ([Secrets from an external secrets store](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#secrets-from-an-external-secrets-store)).
+- **RPA Redis through Redis Sentinel**: **Connection Type** → **Redis Sentinel**. A master is used only when more than
+  half of the listed sentinels name it, and writes wait for a replica unless **Allow Writes Without a Replica** is on
+  ([Redis Sentinel](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md#redis-sentinel)).
+- **A 0.3 node runs bots on 0.3 and 0.2 Windows machines**: a runner older than 0.2.0, one that reports no version, or
+  one of another protocol is refused with `runner_unavailable` before any step runs, saying which side to upgrade
+  ([Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md)).
+- **New pages**: [Threat model](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/threat-model.md),
+  [Backup and restore](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/backup-and-restore.md),
+  [Capacity](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/capacity.md),
+  [Desktop support](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/desktop-support.md),
+  [Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md),
+  [What the node sends to an AI model](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/ai-data.md),
+  [Many items and long work](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/long-work.md) and
+  [Installing and upgrading with no internet access](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/offline-mirror.md).
 
 ### Changed
 
@@ -28,12 +478,155 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   | RPA: 0 Connection check | RPA example: Connection check | `example-connection-check.json` |
   | RPA: Hello world | RPA example: Hello world | `example-hello-world.json` |
 
-  The setup command finds the import form and the agent entry under either name, and when you run it after the upgrade
-  it gives them their new names in place (the same workflow, id, address and settings), saying so in one line. It never
-  makes a second one beside an old-named one. The workflows you imported yourself (approval by email, the one-time
-  sign-in code and the examples) keep their old names: you may rename them in n8n, and nothing breaks if you don't,
-  because every lookup by name accepts both. Form and webhook addresses, node names, credential types and Data Tables
-  do not change.
+  The setup command finds the import form and the agent entry under either name and, run after the upgrade, gives them
+  their new names in place (the same workflow, id, address and settings). The workflows you imported yourself keep
+  their old names: every lookup by name accepts both. Form and webhook addresses, node names, credential types and Data
+  Tables do not change.
+- **The node needs n8n 2.45 or later, in the 2.x line**: its peer dependency is `n8n-workflow >=2.45.0 <3.0.0` (was
+  `*`), optional, so npm never installs it. The deployment runbooks and examples say 2.45 (they said 2.41), and the
+  EKS example's default n8n image is 2.45.3.
+- **Show the Model Screenshots is off by default** (it was on): desktop AI repair reads the text view of the app's
+  controls only, unless the node's **Options → Show the Model Screenshots** is on, the instance policy's `ai` is not
+  `"text"` or `"off"` and, for a key-pair approval, the approver allowed **Pictures**.
+- **A desktop step succeeds only when the control shows the change**: `check`, `fill` and `select` read the control
+  back and otherwise fail `drift_detected` with a sentence that says what the control shows, and a password field must
+  show as many characters as were typed. A step that reported a success it did not have now fails. `read` returns
+  `on`, `off` or `indeterminate` for a check box (it returned its label), the selected item of a combo box or list
+  (a WPF combo box returned an empty text), and a slider's or spinner's number.
+- **More controls count as writes on the desktop**: the runner, the recorder and AI repair read write and destructive
+  words in English, German, French, Spanish and Japanese from one list, with more English words (such as add, upload,
+  import and accept). A control so named is taken for a write: AI repair does not click it, also on a 0.2 machine run
+  by a 0.3 node, and a repair's proof stops there. A desktop repair or import that waited for approval before the
+  upgrade is refused by Sign Steps, which says to import or repair it again.
+- **The setup command makes key pairs and never prints a private key**: a new install gets an Ed25519 key pair in RPA
+  Step Signing and its public key in RPA Step Verification, and `--show-signing-key` prints the public key of a key
+  pair the run makes. `--replace-signing-key` makes a new key pair after you type `REPLACE`; on a 0.2 layout it first
+  asks for the 0.2 key, hidden, as the Legacy HMAC Key of the RPA Step Verification it makes, and with an API key puts
+  RPA Step Verification in place of RPA Step Signing on every Run Steps node, replacing no key while one cannot be
+  moved. An HMAC key you have stays as it is until you replace it.
+- **The approval asks the approver about AI Repair and Pictures** (AI Repair ticked, Pictures not), which a key-pair
+  approval signs with the steps, and **RPA: Approve by email** has the **Re-sign approvals** page.
+- **The `rpa-browser` Helm chart runs two pods by default** (`replicas: 2`, `autoscaling.min: 2`; both were 1), spread
+  over nodes (`spreadAcrossNodes: true`). The `k8s-browser` Terraform module still defaults to one.
+- **The Windows logs rotate under fixed names**: `runner.log` in place of a daily `runner-<date>.log`, and each log
+  keeps two older files.
+- **Adopting an imported bot waits for a fresh one-time code window only when its run typed a code**, so it is up to
+  30 s faster otherwise.
+- **The Windows package ships System.Drawing.Common 8.0.34** (was 8.0.10).
+- **The compose stack runs Mailpit 1.34** (was 1.32); n8n stays at 2.45.3.
+- **RPA example: Scheduled bot with self-repair** comes with an empty address on its alert node (it held
+  `ops@example.com`).
+- **The sample site** (repository only) uses neutral names for its accounts and its notices page, so a bot recorded on
+  the 0.2.0 sample site meets a changed page.
+
+### Fixed
+
+- **Two runs at once with a corrected Site Login password try one login between them, also without RPA Redis.** After
+  the corrected password failed too, a run that had started before that failure could still read the older breaker
+  from its own copy of the workflow's static data, put it back in place of the newer one and try the same password a
+  second time. The newer breaker now wins.
+- **A run cancelled during sign-in, or over its time budget, ends**, also over a remote browser connection that went
+  silent: each part of closing the session gets 5 s. A download that runs out of time says
+  `download did not finish within N ms` (it said "canceled"), a screenshot Chromium could not capture is tried once
+  more within the step's time, and an overlay that could not be dismissed fails its step, naming the overlay, instead
+  of stopping the n8n process.
+- **The approval emails and the review page list an inserted step as added**, not as a run of changed steps that each
+  took a neighbour's place; a step list too long to line up is compared in place, and says so.
+- **`workflow new --pattern one-bot-schedule` and `bot-with-repair`** list the One-Time Code Workflow among the
+  settings to fill.
+- **A Windows install whose enrollment or first install failed can be run again**: the undo signs the user it created
+  out before it removes its data, and lists what it could not remove with the command that does.
+- **A WebView2 date field whose parts were just filled is never read with its old value**: `read` waits up to 1.5 s for
+  the field's value to match its parts, then fails `drift_detected` (`the field's value and its parts disagree, so the
+  value was not returned`), and a snapshot leaves such a value out.
+
+### Security
+
+- **When a browser session does not close cleanly, the redirect guard keeps refusing the requests it holds** instead
+  of letting them through.
+- **The desktop runner refuses to start when its policy lists a helper program in a folder that someone other than
+  administrators can change**, naming the program and who can change the folder. `RpaPolicy.exe check` runs the same
+  checks, and an upgrade refuses such a policy before it changes anything. A helper counts as the run's own only while
+  it descends from a process the run started, and a started process's id only while it still belongs to that process.
+- **The desktop runner refuses a token shorter than 32 characters.** The installer writes 48.
+- **Sign Steps refuses a key-pair approval of a start URL that is not written plainly**: an international host must be
+  written in its `xn--` form.
+- **The `n8n-nodes-rpa` command opens an input file once and checks and reads it through that handle**, so a file put in
+  its place meanwhile is never the one read, and a named pipe is refused without waiting for a writer.
+
+### Upgrading from 0.2.0
+
+Nothing stored is renamed: the node type `playwright`, the credential types and their fields, the Data Tables
+`playwright_steps` and `playwright_runs`, and the approvals of 0.2.0 (`pw-steps/2`) are read as before. The node stays
+at version 2. In this order:
+
+1. **Check n8n's version**: 2.45 or later, in the 2.x line
+   ([Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md)).
+2. **Upgrade the node in n8n first**, the way you installed it
+   ([Upgrade the node](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md#upgrade-the-node)).
+   On the compose stack, keep `.env`, update the repository and run `docker compose up --build -d`, which builds the
+   browser of this version too. Elsewhere, move the browser service to `rpa-browser:0.3.0` with the node: its
+   Playwright is still 1.63.0, and `BROWSER_GATE_REQUIRE_POLICY` needs it. The Windows machines follow later (step 7):
+   a 0.3 node runs bots on 0.2 machines, which n8n keeps reaching directly.
+3. **Run the setup command once**, with the options you set it up with: `npx n8n-nodes-rpa@0.3.0 setup`, or in the
+   compose stack
+   `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup` (with no
+   internet access, the installed package's `setup.mjs`, not `npx`). It gives the import form and **RPA: Coding agent
+   access** their new names, brings every shipped workflow your project has up to date (it asks before it changes one
+   somebody changed in n8n, and without a terminal keeps it), and makes and publishes **RPA: Approved steps**, which it
+   picks on the import form and the agent entry. Workflows you imported yourself keep their 0.2.0 names until you
+   rename them, and nothing breaks if you don't (see [Changed](#changed)). For **RPA: Operations**, run
+   `setup --alerts <address>` afterwards, on its own: it takes no other setup option but how to reach n8n.
+4. **Move to key-pair approvals**, as
+   [From 0.2 to key-pair approvals](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#from-02-to-key-pair-approvals)
+   says. Until then your 0.2.0 approvals keep running, with a hint that names their last day: 2027-06-30, or an
+   earlier `acceptHmacUntil` in the instance policy. From the next day they are refused. The steps, numbered as on
+   that page:
+   0. Have the 0.2 signing key at hand: step 1 overwrites it in RPA Step Signing, and nothing can show it again. Use
+      your copy from 0.2.0's `setup --show-signing-key`; without one, on a self-hosted n8n,
+      `n8n export:credentials --id=<the id of RPA Step Signing> --decrypted --output=<file>` gives it as `secretKey`,
+      where n8n runs, as n8n's user. Delete that file afterwards. Without the key, the bots approved in 0.2 must be
+      approved again.
+   1. Run `npx n8n-nodes-rpa setup --replace-signing-key` at a terminal, with an API key. Before you type `REPLACE`,
+      it says what the replacement loses and lists every Run Steps node that holds RPA Step Signing. It asks for the
+      0.2 key and checks it against your 0.2 approvals (with the API key scopes `dataTable:list` and
+      `dataTableRow:read`), then writes RPA Step Verification with the new public key and the 0.2 key as its **Legacy
+      HMAC Key**, puts it in place of RPA Step Signing on those nodes, and only then writes the key pair. When a node
+      cannot be moved, the key is not replaced: the run names the node and what it changed already. Archived
+      workflows are not looked at. Through n8n's command line, without an API key, it stops before it changes
+      anything when a Run Steps node holds the key.
+   2. Only when you went on without the key, or RPA Step Verification was there already: paste the 0.2 key as its
+      **Legacy HMAC Key**.
+   3. Run `npx n8n-nodes-rpa check layout --fix`, so that no Run Steps node holds RPA Step Signing and every bot that
+      calls RPA: Approved steps may call it, and act on what else it finds.
+   4. When the instance policy lists trusted keys, add the new one: `npx n8n-nodes-rpa keys trust <fingerprint>`.
+   5. Set up **RPA: Approve by email**.
+   6. Re-sign the 0.2 approvals on its **Re-sign approvals** page, after reading the list.
+   7. Empty the Legacy HMAC Key. Bots approved only in the 0.2 format then stop until they are approved again.
+5. **Bots handed over by the 0.2.0 import form read `playwright_steps` themselves.** In one project, where the setup
+   command puts everything, that keeps working. Hand a bot over again from the import form (or pick **RPA: Approved
+   steps** on a copy of the new workflow's **Get active steps**) before you move it to another project.
+6. **Desktop bots**: steps that reported a success they did not have now fail, a `read` of a check box returns `on` or
+   `off`, more controls count as writes, and desktop AI repair sends no screenshot unless you turn on **Show the Model
+   Screenshots** (see [Changed](#changed)). Run the desktop bots once after the upgrade, and import or repair again a
+   desktop import or repair that was waiting for approval.
+7. **Upgrade the Windows machines one by one**, when it suits you, with the new release's `Get-Rpa.ps1` and the same
+   `-User` and ports as the first install
+   ([Upgrade and uninstall](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows.md#9-upgrade-and-uninstall)).
+   The upgrade first runs the new runner's policy check, and refuses, changing nothing, when a `helperProcesses`
+   pattern points into a folder that someone other than administrators can change: move such a program first. A runner
+   token you wrote yourself needs at least 32 characters. Until a machine runs 0.3.0, a step set with a `readTable`
+   step or a row target fails `runner_unavailable` on it before the run starts.
+8. **Move a machine to RPA Control when you choose**: Direct keeps working. Upgrade the machine to 0.3, run
+   `rpa enroll -ControlUrl <url>` on it (only an install made with `-Unattended`), then
+   `npx n8n-nodes-rpa machines migrate … --machine "<credential>=<machine>"`, and the same with `--apply`
+   ([Moving from a direct runner](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operations.md#moving-from-a-direct-runner)).
+9. **The `rpa-browser` Helm chart now runs two pods**, which doubles the browser's resource requests. Set `replicas: 1`
+   and `autoscaling.min: 1` to keep one.
+10. **A log shipper that reads `runner-<date>.log`** on the Windows machines reads `runner.log` now.
+11. **An instance policy is optional.** Once `RPA_POLICY_FILE` or `RPA_POLICY` is set, on every n8n process, it must be
+    valid, or no RPA operation runs there. With `services.browser` set, **Local Browser** is refused and an Endpoint
+    URL may hold no `?` or `#`.
 
 ## 0.2.0 (2026-12-01)
 
