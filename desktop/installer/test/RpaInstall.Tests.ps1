@@ -4964,21 +4964,43 @@ public static class Program {
       @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
     }
 
-    # As an operator pipes it from a file or a variable: a byte order mark first (as UTF-8, or as UTF-16 written by
-    # Windows PowerShell's Out-File) and a line end (CRLF) after, through rpa.cmd and so Windows PowerShell, as typed.
+    # As an operator pipes it from a file or a variable: a byte order mark first (UTF-8, or UTF-16 as Windows
+    # PowerShell's Out-File writes it) and a line end (CRLF) after, through rpa.cmd and so Windows PowerShell as it is
+    # started there, or to rpa.ps1 itself. The exact bytes are written to the program's input (a pipe from this
+    # PowerShell would recode them in its own encoding first).
     It 'hands a token piped <How> to RpaSupervisor.exe without the byte order mark and the line end' -ForEach @(
-      @{ How = 'through rpa.cmd'; Through = 'cmd'; Before = ''; After = '' }
-      @{ How = 'through rpa.cmd after a byte order mark, with white space after'; Through = 'cmd'; Before = [string][char]0xFEFF; After = ' ' }
-      @{ How = 'to rpa.ps1 after a byte order mark'; Through = 'shell'; Before = [string][char]0xFEFF; After = '' }
+      @{ How = 'through rpa.cmd'; Through = 'cmd'; Bom = 'none'; After = '' }
+      @{ How = 'through rpa.cmd after a UTF-8 byte order mark, with white space after'; Through = 'cmd'; Bom = 'utf-8'; After = ' ' }
+      @{ How = 'through rpa.cmd in UTF-16 after its byte order mark'; Through = 'cmd'; Bom = 'utf-16'; After = '' }
+      @{ How = 'to rpa.ps1 after a UTF-8 byte order mark'; Through = 'shell'; Bom = 'utf-8'; After = '' }
     ) {
-      # The pipe from this PowerShell sends UTF-8 (a byte order mark as its bytes EF BB BF) and a line end after it.
-      $OutputEncoding = New-Object Text.UTF8Encoding $false
-      $line = $Before + $script:Token + $After
-      if ($Through -eq 'cmd') { $output = @($line | & $script:RpaCmd enroll -ControlUrl 'https://rpa.example.com' -KeepInbound) }
-      else { $output = @($line | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -KeepInbound) }
-      $LASTEXITCODE | Should -Be 0
+      $text = $script:Token + $After + "`r`n"
+      $bytes = switch ($Bom) {
+        'none' { [Text.Encoding]::ASCII.GetBytes($text) }
+        'utf-8' { [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes($text) }
+        'utf-16' { [byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes($text) }
+      }
+      $bytes = [byte[]]$bytes
+      $start = New-Object Diagnostics.ProcessStartInfo
+      if ($Through -eq 'cmd') {
+        $start.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+        $start.Arguments = '/d /s /c ""{0}" enroll -ControlUrl https://rpa.example.com -KeepInbound"' -f $script:RpaCmd
+      } else {
+        $start.FileName = $script:Shell
+        $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" enroll -ControlUrl https://rpa.example.com -KeepInbound' -f $script:RpaScript
+      }
+      $start.UseShellExecute = $false
+      $start.RedirectStandardInput = $true
+      $start.RedirectStandardOutput = $true
+      $process = [Diagnostics.Process]::Start($start)
+      $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+      $process.StandardInput.Close()
+      $said = $process.StandardOutput.ReadToEnd()
+      $process.WaitForExit()
+      $output = @($said -split "`r?`n" | Where-Object { $_ })
+      $process.ExitCode | Should -Be 0
       $output | Should -Contain 'token on the input'
-      ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:Token))
+      $said | Should -Not -Match ([regex]::Escape($script:Token))
     }
 
     It 'keeps the inbound rules when the enrollment is refused, and says so by its exit code' {
