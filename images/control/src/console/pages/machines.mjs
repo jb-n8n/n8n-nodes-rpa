@@ -39,6 +39,8 @@ export function machineState(m) {
   if (m.status === 'released') return { word: 'Released', tone: 'wait' };
   if (m.status === 'pending') return { word: 'Pending approval', tone: 'wait' };
   if (m.online) return { word: m.busy ? 'Online, busy' : 'Online', tone: 'good' };
+  // Approved and never connected: there is no last time, so it is said in words, not as "since never".
+  if (m.lastSeen === null || m.lastSeen === undefined) return { word: 'Offline, never connected', tone: 'bad' };
   return { word: 'Offline', tone: 'bad', since: m.lastSeen };
 }
 

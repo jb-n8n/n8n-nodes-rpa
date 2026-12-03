@@ -117,6 +117,8 @@ test('states are words: online, busy, offline since, pending approval, released,
   assert.equal(machineState({ status: 'active', online: true, busy: false }).word, 'Online');
   assert.equal(machineState({ status: 'active', online: true, busy: true }).word, 'Online, busy');
   assert.deepEqual(machineState({ status: 'active', online: false, lastSeen: at }), { word: 'Offline', tone: 'bad', since: at });
+  assert.deepEqual(machineState({ status: 'active', online: false, lastSeen: null }), { word: 'Offline, never connected', tone: 'bad' });
+  assert.deepEqual(machineState({ status: 'active', online: false }), { word: 'Offline, never connected', tone: 'bad' });
   assert.equal(machineState({ status: 'pending', online: true }).word, 'Pending approval');
   assert.equal(machineState({ status: 'released' }).word, 'Released');
   assert.equal(machineState({ status: 'revoked' }).word, 'Revoked');
