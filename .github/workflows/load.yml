@@ -1,0 +1,64 @@
+# RPA Control under load (deploy/test/control-load.sh): 1000 simulated machines and 100 runs at once against two
+# replicas behind a round-robin balancer and a real PostgreSQL, then a kill of the replica that leads. The numbers of
+# docs/reference/capacity.md come from a run of this workflow. Not on every pull request: on demand, and on a pull
+# request that changes the load script or this file. Fails only on correctness (a step run twice, two leaders at once,
+# a machine not back within 30 s of the kill); memory and latency are reported in the run's summary and in the
+# artifact control-load (the table and the JSON). Uses no repository secrets: every key, password and certificate is
+# made at run time and never printed. Actions are pinned by full commit SHA (the same ones as ci.yml).
+name: load
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/test/control-load.mjs"
+      - "deploy/test/control-load.sh"
+      - ".github/workflows/load.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per branch: a newer run on the same branch cancels the older one.
+concurrency:
+  group: load-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runs go through the engine's own worker side (packages/engine, built here).
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter n8n-rpa-engine build
+      - name: RPA Control under load, two replicas, the leader killed
+        env:
+          RPA_LOAD_OUT: ${{ runner.temp }}/control-load
+        run: bash deploy/test/control-load.sh
+      - name: The table in the run's summary
+        if: ${{ !cancelled() }}
+        env:
+          OUT: ${{ runner.temp }}/control-load
+        run: |
+          {
+            echo "## RPA Control under load"
+            echo
+            echo "Commit ${GITHUB_SHA}, runner ${RUNNER_OS} ${ImageOS:-} ($(nproc) CPUs, $(free -g | awk '/^Mem:/ {print $2}') GiB)."
+            echo
+            cat "$OUT/control-load.md" 2>/dev/null || echo "No table: the measurement did not get that far (see the log)."
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: control-load
+          path: ${{ runner.temp }}/control-load
+          if-no-files-found: warn
