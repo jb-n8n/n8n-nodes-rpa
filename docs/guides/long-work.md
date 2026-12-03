@@ -199,6 +199,7 @@ first: a payload or a result of at most 256 KiB, an error text cut at 8,192 char
 
 ### One Session for All Items and a queue
 
+<!-- Waits for #294: the queue.item.failed event in this paragraph's last sentence. -->
 The RPA Queue Trigger starts one execution per item, so One Session for All Items has one item there. With **Get
 Next Queue Item** and **Max Items** above 1, a session can work several claimed items. Its error items say whether
 anything was written as items run one by one do. Every `not_started` item has `details.nothingWritten: true`, so
@@ -210,6 +211,7 @@ queue and fails once its attempts run out. A person sees it among the queue's fa
 
 ## What the audit trail records
 
+<!-- Waits for #294: RPA Control's queue events in the Work queues bullet below. -->
 See [Audit events](../reference/audit-events.md).
 
 - **A plain loop**: each item has its own `bot.run` start and end, or its `bot.refuse` when it was refused before its
