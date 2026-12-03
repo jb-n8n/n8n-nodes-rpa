@@ -15,7 +15,7 @@ namespace Rpa.Supervisor.Core;
 /// person's alone. No attempt starts unless the machine's Remote Desktop service runs and alone listens on its port.
 /// The password never passes through here.
 /// </summary>
-public sealed class SessionManager
+public sealed class SessionManager : Control.IRunSession
 {
     // Attempts after a Timeout or a HostExited start at least this far apart: right after boot the Remote Desktop
     // service refuses at once, and the attempts must not spin.

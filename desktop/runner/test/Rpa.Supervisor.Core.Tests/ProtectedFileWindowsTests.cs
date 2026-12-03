@@ -150,4 +150,50 @@ public sealed class ProtectedFileWindowsTests : IDisposable
         Assert.Equal(Settings + " ", File.ReadAllText(Target));
         Assert.Empty(Leftovers());
     }
+
+    // As Rpa.Runner.Windows' WindowsPathSecurity.WritePrivateFile writes the runner's certificate fingerprint: owned by
+    // the runner's user (here this account, standing for the bot user), nothing inherited.
+    private static string AsTheRunnerWritesIt => $"O:{ThisAccount}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{ThisAccount})";
+
+    private static SecurityIdentifier BotUser => new(ThisAccount);
+
+    [WindowsFact]
+    public void A_file_the_runner_wrote_for_the_bot_user_is_read()
+    {
+        var path = Path.Combine(_folder, "runner-certificate.sha256");
+        Plant(path, AsTheRunnerWritesIt, "AB:CD");
+
+        Assert.Equal("AB:CD", ProtectedFile.ReadForBotUser(path, BotUser));
+    }
+
+    // {me} is this account's SID, the bot user here.
+    [WindowsTheory]
+    [InlineData("O:{me}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{me})(A;;FR;;;BU)", "its access list lets S-1-5-32-545 use it")]
+    [InlineData("O:{me}D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{me})", "its access list takes entries from the folder it is in")]
+    [InlineData("O:{me}D:P(D;;FA;;;BG)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{me})", "its access list has an entry of a kind the RPA Supervisor does not make")]
+    public void A_file_for_the_bot_user_that_another_account_may_change_is_not_read(string sddl, string problem)
+    {
+        sddl = sddl.Replace("{me}", ThisAccount, StringComparison.Ordinal);
+        var path = Path.Combine(_folder, "runner-certificate.sha256");
+        Plant(path, sddl, "AB:CD");
+        var planted = Descriptor(path).GetSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
+
+        var refused = Record.Exception(() => ProtectedFile.ReadForBotUser(path, BotUser));
+
+        Assert.True(refused is InvalidDataException, $"a file planted as {sddl} and stored as {planted} was read ({refused?.GetType().Name})");
+        Assert.Contains(problem, refused!.Message);
+        Assert.DoesNotContain("AB:CD", refused.Message);
+    }
+
+    [WindowsFact]
+    public void A_file_the_runner_wrote_is_not_read_for_another_bot_user()
+    {
+        var path = Path.Combine(_folder, "runner-certificate.sha256");
+        Plant(path, AsTheRunnerWritesIt, "AB:CD");
+        var someoneElse = new SecurityIdentifier(WellKnownSidType.BuiltinGuestsSid, null);
+
+        var refused = Assert.Throws<InvalidDataException>(() => ProtectedFile.ReadForBotUser(path, someoneElse));
+
+        Assert.Contains($"its owner is {ThisAccount}, not SYSTEM or Administrators or S-1-5-32-546", refused.Message);
+    }
 }

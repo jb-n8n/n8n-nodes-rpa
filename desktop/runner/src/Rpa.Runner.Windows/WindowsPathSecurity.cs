@@ -5,7 +5,7 @@ using Rpa.Runner.Core.Ui;
 namespace Rpa.Runner.Windows;
 
 /// <summary>
-/// Private directories with an explicit, non-inherited ACL (the runner's user, SYSTEM and Administrators only), and a
+/// Private directories and files with an explicit, non-inherited ACL (the runner's user, SYSTEM and Administrators only), and a
 /// check of whether the runner's user could modify or replace a file, from the file's and its directory's ACLs and
 /// owners against the user's enabled groups (deny-only groups of a filtered admin token do not count).
 /// </summary>
@@ -25,6 +25,19 @@ public sealed class WindowsPathSecurity : IPathSecurity
         // file inside must stay theirs), and re-applying ours would hand the runner's user control over them.
         var dir = new DirectoryInfo(path);
         if (!dir.Exists) dir.Create(PrivateAcl());
+    }
+
+    public void WritePrivateFile(string path, string text)
+    {
+        using var me = WindowsIdentity.GetCurrent();
+        var user = me.User!.Value;
+        var security = new FileSecurity();
+        // Owned by the runner's user (it cannot make Administrators the owner); nothing inherited from the folder.
+        security.SetSecurityDescriptorSddlForm($"O:{user}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{user})");
+        var temporary = IPathSecurity.TemporaryName(path);
+        using (var stream = new FileInfo(temporary).Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096, FileOptions.None, security))
+            stream.Write(new System.Text.UTF8Encoding(false).GetBytes(text));
+        File.Move(temporary, path, overwrite: true);
     }
 
     private static DirectorySecurity PrivateAcl()
