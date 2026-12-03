@@ -12,9 +12,12 @@
 // Then 101 at once, a ping every pingIntervalMs while the worker waits in the line (pools.mjs), and, once a machine has
 // opened its data channel, exactly one `ready` naming the machine and the channel; from the next message on, the
 // connection is the pass-through (channels.mjs). A wait that ends without a machine closes with the error's close code
-// and the code as reason: no_free_machine after waitMs, machine_revoked when the machine asked for is revoked,
-// not_leader at the stop. A worker that closes with runner_busy keeps that machine from being offered until its next
-// heartbeat. RPA Control never forwards a peer's close code.
+// and the code as reason: no_free_machine after waitMs, machine_revoked or machine_released when the machine asked for
+// is revoked or released (a connect for a released machine is closed so at once), not_leader at the stop. waitMs counts
+// only while the worker is in the line: a machine chosen within it has its openTimeoutMs to open the data channel, so
+// waitMs=0 with a free machine gets that machine. An open not answered in time is logged with the machine id and
+// counted (openTimeouts, for /metrics). A worker that closes with runner_busy keeps that machine from being offered
+// until its next heartbeat. RPA Control never forwards a peer's close code.
 //
 // Client keys: the option lookupClientKey(presentedKey) resolves to { id, name, pools, queues } or undefined; the
 // service passes lookupClientKey(db, presentedKey) of secrets.mjs, which reads the client_keys table.
@@ -37,6 +40,18 @@ export const WORKER_LEG_LIMITS = Object.freeze({
   /** Data channels of one client key open at once. */
   maxChannelsPerKey: 100,
 });
+
+/**
+ * Adds a channel id to the ids a machine leg was sent opens for (its heartbeat's `channel` claim is checked against
+ * them), keeping the newest rememberedChannelIds: the most a machine is bound to remember of its own.
+ */
+function remember(ids, channel) {
+  ids.add(channel);
+  for (const old of ids) {
+    if (ids.size <= CONTROL_LIMITS.rememberedChannelIds) break;
+    ids.delete(old);
+  }
+}
 
 const MESSAGES = Object.freeze({
   unauthorized: 'The client key is not valid.',
@@ -75,6 +90,8 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
    */
   let revocations = 0;
   const revokedAt = new Map();
+  /** Opens a machine did not answer with its data channel in time, since the start. */
+  let openTimeouts = 0;
 
   const counts = (id) => {
     let c = perKey.get(id);
@@ -98,8 +115,9 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
   }
 
   registry.subscribe((change) => {
-    if (change.type === 'drop' && change.code === 'machine_revoked') {
-      for (const w of pools.waitingFor(change.machineId)) endWait(w, 'machine_revoked');
+    // A revoked or released machine is never offered again under its id: the waiters for it end with the drop's code.
+    if (change.type === 'drop') {
+      for (const w of pools.waitingFor(change.machineId)) endWait(w, change.code);
     }
     if (change.type === 'drop' || change.type === 'detach') {
       // Every data channel closes with its machine leg, and every open still pending on it is given up.
@@ -140,11 +158,13 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
 
     const scope = new Set(client.pools.map(foldName));
     let target;
+    let released = false;
     try {
       if (request.target.machine !== undefined) {
         const row = await registry.findMachineByName(request.target.machine);
         if (!row || !scope.has(foldName(row.pool))) return refuse(socket, 'forbidden');
         if (row.status === 'revoked') return refuse(socket, 'machine_revoked');
+        released = row.status === 'released';
         target = pools.target({ machineId: row.id });
       } else {
         if (!scope.has(foldName(request.target.pool)) || !(await registry.poolExists(request.target.pool))) return refuse(socket, 'forbidden');
@@ -154,7 +174,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       log.error('could not look up the target of a connect', { error: err });
       return refuse(socket, 'internal_error');
     }
-    if (request.waitMs === 0 && !pools.hasFree(target)) return refuse(socket, 'no_free_machine');
+    if (request.waitMs === 0 && !released && !pools.hasFree(target)) return refuse(socket, 'no_free_machine');
     // Checked again: other connects of this key may have started waiting while this one looked things up.
     if (overCap(client.id)) return refuse(socket, 'rate_limited');
     if (socket.destroyed) return undefined;
@@ -164,6 +184,13 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       return refuse(socket, 'invalid_message');
     }
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(req.headers['sec-websocket-key'])}\r\nCache-Control: no-store\r\n\r\n`);
+    if (released) {
+      // The protocol answers machine_released only with its close code: the wait ends before it starts.
+      const { code, reason } = closeFor('machine_released');
+      writeClose(socket, code, reason);
+      socket.resume();
+      return undefined;
+    }
     wait(socket, head, client, request, target);
     return undefined;
   }
@@ -199,10 +226,20 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       socket.destroy();
     });
     waiter.pinger = setInterval(() => socket.write(serverFrame(OPCODE.ping, Buffer.alloc(0))), L.pingIntervalMs);
-    waiter.expiry = setTimeout(() => endWait(waiter, 'no_free_machine'), request.waitMs);
+    waiter.deadline = performance.now() + request.waitMs;
+    armExpiry(waiter);
     if (head?.length) onData(head);
     socket.resume();
     if (!waiter.done) pools.enqueue(waiter);
+  }
+
+  /**
+   * The end of the wait counts only while the waiter is in the line. An open that is on its way is bounded by its own
+   * time (openTimeoutMs), not by the wait: the timer stops at the open and runs again, for what is left, if the waiter
+   * goes back to the line.
+   */
+  function armExpiry(waiter) {
+    waiter.expiry = setTimeout(() => endWait(waiter, 'no_free_machine'), Math.max(0, waiter.deadline - performance.now()));
   }
 
   function leaveWait(waiter) {
@@ -230,26 +267,39 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
   function open(waiter, entry) {
     const channel = newChannelId();
     const nonce = newNonce();
+    clearTimeout(waiter.expiry);
     entry.channel = channel;
-    entry.openedChannels.add(channel);
+    remember(entry.openedChannels, channel);
     entry.leg.send(message.open(channel, nonce));
     data.expect(channel, { entry, nonce }).then(
       (opened) => joined(waiter, entry, channel, opened),
       (err) => {
         if (entry.channel === channel) entry.channel = undefined;
-        // Not opened in time: the machine waits for its next heartbeat.
-        if (err.code === 'open_timeout') entry.skip = true;
-        // The machine asked for by id was revoked while its open was pending: the wait ends as revoked.
-        if (err.code === 'machine_revoked' && waiter.machineId === entry.machineId) endWait(waiter, 'machine_revoked');
+        // Not opened in time: the machine waits for its next heartbeat, and the operator can see it.
+        if (err.code === 'open_timeout') {
+          entry.skip = true;
+          openTimeouts++;
+          log.warn('machine did not open its data channel', { machineId: entry.machineId });
+        }
+        // The machine asked for by id was revoked or released while its open was pending: the wait ends with that code.
+        if ((err.code === 'machine_revoked' || err.code === 'machine_released') && waiter.machineId === entry.machineId) endWait(waiter, err.code);
         backToLine(waiter);
       },
     );
   }
 
-  /** A waiter whose open came to nothing goes back to the head of the line (unless it has left it). */
+  /**
+   * A waiter whose open came to nothing goes back to the head of the line (unless it has left it), for what is left of
+   * its wait; when nothing is left, the wait ends with no_free_machine.
+   */
   function backToLine(waiter) {
-    if (!waiter.gone()) pools.requeueFirst(waiter);
-    else pools.pump();
+    if (!waiter.gone() && waiter.deadline <= performance.now()) endWait(waiter, 'no_free_machine');
+    if (waiter.gone()) {
+      pools.pump();
+      return;
+    }
+    armExpiry(waiter);
+    pools.requeueFirst(waiter);
   }
 
   function joined(waiter, entry, channel, { socket, head }) {
@@ -299,6 +349,10 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     /** Data channels open on this replica. */
     get channelsOpen() {
       return active.size;
+    },
+    /** Opens a machine did not answer with its data channel within openTimeoutMs, on this replica since it started. */
+    get openTimeouts() {
+      return openTimeouts;
     },
     /**
      * A client key was revoked: its waiting connects and its open channels on this replica end with the close code and
