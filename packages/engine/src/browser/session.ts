@@ -7,8 +7,8 @@ import {
 } from 'playwright-core';
 import {
   BLOCKED_REQUEST, blockedActionAddress, blockedPost, blockedWrite, BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_NEEDS_WSS, browserUnreachable, browserVersionMismatch,
-  CHROMIUM_MISSING, ENDPOINT_NOT_SECURE,
-  noFreeBrowserSession, notHttp, offListSite, privateAddress, privateNotNamed, tokenRefused,
+  browserPolicyRequired, CHROMIUM_MISSING, ENDPOINT_NOT_SECURE,
+  noFreeBrowserSession, notHttp, offListSite, POLICY_HASH_INVALID, privateAddress, privateNotNamed, tokenRefused,
 } from '../messages.js';
 import { destructiveNavigation } from '../policy/destructive.js';
 import type { Masker } from '../secrets/mask.js';
@@ -309,6 +309,8 @@ function assertPinnable(e: BrowserEndpoint): void {
 
 async function assertEndpoint(e: BrowserEndpoint, seams: Seams): Promise<void> {
   if (e.fingerprint) assertPinnable(e);
+  // It goes into a request header: anything but the hash's own form is refused before anything connects.
+  if (e.policyHash !== undefined && !POLICY_HASH.test(e.policyHash)) throw new BrowserUnavailableError(POLICY_HASH_INVALID);
   if (e.mode === 'local') return;
   if (!e.wsUrl) throw new BrowserUnavailableError(`a ${e.mode} endpoint needs a URL`);
   let u: URL;
@@ -415,10 +417,18 @@ function connectError(err: unknown, e: BrowserEndpoint): string {
   // playwright run-server answers a version mismatch with 428 and a box containing "server version: v1.62".
   const version = /server version: v?(\d+\.\d+(?:\.\d+)?)/i.exec(raw);
   if (version) return browserVersionMismatch(version[1], PLAYWRIGHT_VERSION);
+  // The gate took the token but requires the policy hash this process has none of (BROWSER_GATE_REQUIRE_POLICY).
+  if (e.mode === 'playwright' && GATE_POLICY_REQUIRED.test(raw)) return browserPolicyRequired(shownEndpoint(e.wsUrl));
   // The endpoint answered the upgrade (or CDP's /json/version) with 401/403, e.g. the token gate: a wrong token.
   if (/\s(401|403)\b/.test(raw)) return tokenRefused(shownEndpoint(e.wsUrl));
   return browserUnreachable(shownEndpoint(e.wsUrl));
 }
+
+/** The header the policy hash travels in, and its form (the SHA-256 of the instance policy, lowercase hex). */
+export const POLICY_HASH_HEADER = 'X-RPA-Policy-Hash';
+const POLICY_HASH = /^[0-9a-f]{64}$/;
+/** The gate's 403 for an authorised upgrade without a policy hash: the status line, then its body `rpa-browser policy_invalid`. */
+const GATE_POLICY_REQUIRED = /\s403\b[^\n]*\n\s*rpa-browser policy_invalid\b/;
 
 /**
  * The browser service's gate refusing a session it cannot take now: 503 with the body `rpa-browser busy` (every session
@@ -486,15 +496,18 @@ async function connect(
   connectServer: ConnectServer = (wsUrl, options) => chromium.connect(wsUrl, options),
 ): Promise<Browser> {
   const headers = e.token ? { Authorization: `Bearer ${e.token}` } : undefined;
+  // Browser Server mode only (the RPA browser service's gate reads it): the policy hash beside the token. CDP never gets it.
+  const serverHeaders = e.policyHash ? { ...headers, [POLICY_HASH_HEADER]: e.policyHash } : headers;
   // Slow Motion is applied by this client (Playwright delays its own commands): no browser server option is involved.
   const slowMo = e.slowMo && e.slowMo > 0 ? { slowMo: e.slowMo } : {};
   if (e.mode === 'local') return chromium.launch({ headless: e.headless ?? true, args: localLaunchArgs(policy, pins), ...slowMo });
   const options = { headers, timeout: CONNECT_TIMEOUT_MS, ...slowMo };
   if (e.mode === 'playwright') {
     const wsUrl = e.wsUrl as string;
+    const serverOptions = { ...options, headers: serverHeaders };
     return e.fingerprint
-      ? connectPinned(wsUrl, e.fingerprint, (url) => connectServer(url, { ...options, timeout: PINNED_CONNECT_TIMEOUT_MS }))
-      : connectServer(wsUrl, options);
+      ? connectPinned(wsUrl, e.fingerprint, (url) => connectServer(url, { ...serverOptions, timeout: PINNED_CONNECT_TIMEOUT_MS }))
+      : connectServer(wsUrl, serverOptions);
   }
   // CDP: the engine runs the http(s) discovery itself, so the token goes only to the configured host and port
   // (browser/cdp-endpoint.ts).
