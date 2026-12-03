@@ -133,14 +133,14 @@ export const signStepsProperties: INodeProperties[] = [
     displayOptions: signSteps,
   },
   {
-    displayName: 'Re-Sign a 0.2 Approval',
+    displayName: 'Re-Sign an Approval',
     name: 'resignHmac',
     type: 'boolean',
     default: false,
     noDataExpression: true,
-    hint: 'On re-signs an HMAC row with the key pair, steps unchanged',
+    hint: 'On re-signs the row with the key pair, steps unchanged',
     description:
-      "Whether the input item is an active row of the steps table approved with an HMAC key (0.2) to re-sign with this node's key pair (RPA Step Signing with Key Type Ed25519). Only a row that verifies as a run checks it, with this node's RPA Step Verification (its Legacy HMAC Key) and RPA Site Login, is re-signed: same steps, name, version and approver, marked as migrated from pw-steps/2, with AI Repair allowed and Pictures not, whatever this node's AI Repair and Pictures say (a 0.2 approval bound neither; only a fresh approval grants Pictures). Approved is the confirmation, and the one who confirms must be on the Approver Allowlist; the output names them as resignedBy. RPA: Approve by email's Re-sign 0.2 approvals page does this. Must be set directly, not with an expression.",
+      "Whether the input item is an active row of the steps table to re-sign with this node's key pair (RPA Step Signing with Key Type Ed25519), steps unchanged. A row approved with an HMAC key (0.2) is re-signed only if it verifies as a run checks it, with this node's RPA Step Verification (its Legacy HMAC Key) and RPA Site Login: same steps, name, version and approver, marked as migrated from pw-steps/2, with AI Repair allowed and Pictures not, whatever this node's AI Repair and Pictures say (a 0.2 approval bound neither; only a fresh approval grants Pictures). A key-pair row approved on another n8n instance is re-signed only if it verifies with this node's RPA Step Verification (public keys this instance trusts, Revoked Versions) for these steps, is unexpired, and its steps pass this node's RPA Site Login: it is bound to this instance and Site Login with the same approver and AI choices, an expiry no later than before, and the instance it came from. Approved is the confirmation, and the one who confirms must be on the Approver Allowlist; the output names them as resignedBy. RPA: Approve by email's Re-sign approvals page does this. Must be set directly, not with an expression.",
     displayOptions: signSteps,
   },
 ];

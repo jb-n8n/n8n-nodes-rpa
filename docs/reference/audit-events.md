@@ -252,7 +252,8 @@ since the node sends the event before its output exists. To turn them on:
 |---|---|---|
 | `bot.approve` | Sign Steps signed an approval (`outcome: "ok"`), or refused to sign (`refused`). | `bot`; on a refusal `code` |
 | `bot.reject` | Sign Steps recorded a rejection (`ok`), or refused to (`refused`). | `bot`; on a refusal `code` |
-| `bot.sign` | Sign Steps re-signed a 0.2 (HMAC) approval with the key pair, one per version (`ok`; RPA: Approve by email's Re-sign 0.2 approvals page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the new key), `resignedBy` (who confirmed), `approvedBy` (the 0.2 approver it carries over), `migratedFrom` (`pw-steps/2`); on a refusal `code` |
+| `bot.sign` | Sign Steps re-signed a 0.2 (HMAC) approval with the key pair, one per version (`ok`; RPA: Approve by email's Re-sign approvals page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the new key), `resignedBy` (who confirmed), `approvedBy` (the 0.2 approver it carries over), `migratedFrom` (`pw-steps/2`); on a refusal `code` |
+| `bot.rebind` | Sign Steps re-signed for this n8n an approval made on another n8n instance with the same key pair, one per version (`ok`; the same page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the key that signed now), `resignedBy` (who confirmed), `approvedBy` (the approver it carries over), `rebound` (`fromInstance`, `toInstance`, `keyFingerprint` of the key that verified the source approval); on a refusal `code` |
 | `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
 | `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, and through RPA Control `machine` and `channel` |
 | `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
@@ -276,7 +277,7 @@ happen: the item is refused with a message that names the receiver's host and wh
 
 | `required` | What waits for its event | When it is not accepted |
 |---|---|---|
-| `approvals` | Sign Steps: each approval, each rejection, and each re-signing of a 0.2 approval (`bot.approve`, `bot.reject`, `bot.sign`). | The decision or the new signature is not output, so no workflow stores it. |
+| `approvals` | Sign Steps: each approval, each rejection, and each re-signing (`bot.approve`, `bot.reject`, `bot.sign`, `bot.rebind`). | The decision or the new signature is not output, so no workflow stores it. |
 | `runs` | Run Steps: the start of each run and its end (`bot.run`). Screenshot, Get Page, PDF, Extract, Fill Form and Download: the start of each item (`operation.run`). | The run or the item does not start. The end of a run is waited for but never fails it: the run has happened. |
 | `all` | Both rows above. | As above. |
 

@@ -331,7 +331,7 @@ export const KEYS_USAGE = [
   '',
   'A private key is never printed, and never taken on the command line. The last trusted key is never taken out.',
   'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it',
-  'after re-signing ends that (RPA: Approve by email, Re-sign 0.2 approvals); so does an earlier acceptHmacUntil in the',
+  'after re-signing ends that (RPA: Approve by email, Re-sign approvals); so does an earlier acceptHmacUntil in the',
   'policy, or Revoked Versions. Re-signing carries the trust of that key over: whoever held it could have made any 0.2',
   "approval, with any approver's name. Approve again from the steps whatever you do not recognise, instead of",
   're-signing it.',

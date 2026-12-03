@@ -8,7 +8,7 @@ import {
 import { changeList, evidenceLine, fullSafetyFlags, safetyLine } from '../nodes/Playwright/format.js';
 import {
   APPROVER_NOT_ALLOWED, CHANGE_LIST_MISMATCH, executeSignSteps, parseRepairedSteps, READ_POSTS_NOT_LISTED, RESIGN_DOES_NOT_VERIFY, RESIGN_NEEDS_KEY_PAIR, RESIGN_NEEDS_VERIFY, RESIGNED_AI,
-  RESIGN_NOT_ACTIVE, RESIGN_NOT_CONFIRMED, RESIGN_NOT_HMAC,
+  RESIGN_NOT_ACTIVE, RESIGN_NOT_CONFIRMED, RESIGN_NOT_ELSEWHERE,
 } from '../nodes/Playwright/operations/signSteps.js';
 import { desktopRepairedStepsJson, repairedStepsItem, repairedStepsJson } from '../nodes/Playwright/output.js';
 import { STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
@@ -1342,7 +1342,7 @@ describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step S
       expect(reasonOf(await resign({ ...row, status: 'superseded' }))).toContain(RESIGN_NOT_ACTIVE);
       expect(reasonOf(await resign({ ...row, steps: String(row.steps).replace('Open the list', 'Open the lists') }))).toContain(RESIGN_DOES_NOT_VERIFY);
       const pw3Row = { id: 8, ...only(await sign(repairedItem(STEPS), { credentials: ED })).json };
-      expect(reasonOf(await resign(pw3Row))).toContain(RESIGN_NOT_HMAC);
+      expect(reasonOf(await resign(pw3Row))).toContain(RESIGN_NOT_ELSEWHERE);
       // Without the Legacy HMAC Key, nothing verifies: the HMAC key of RPA Step Signing is never used for it.
       const { legacySecretKey: _k, ...noLegacy } = VERIFY;
       expect(reasonOf(await resign(row, { credentials: { ...ED, rpaStepVerifyApi: noLegacy } }))).toContain(RESIGN_DOES_NOT_VERIFY);
@@ -1356,6 +1356,63 @@ describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step S
         params: params({ resignHmac: true, approverId: '', approverAllowlist: APPROVER }), items: [{ json: row }], continueOnFail: true, credentials: ED,
       }), engine, () => NOW))[0][0].json;
       expect(noVerify.message).toBe(RESIGN_NEEDS_VERIFY);
+    });
+
+    describe('an approval made on another n8n instance, with the same key pair (a restore to a new database, a move)', () => {
+      const KEYS = { keys: { values: [{ keyId: 'approvals-2026', publicKey: PUBLIC }] } };
+      const OTHER_SITE = { loginUrl: 'https://other.example.org/login', username: USER, password: PASS };
+      /** An active row approved on n8n-old for its Site Login site-old, with AI Repair off and Pictures on. */
+      const oldRow = async (): Promise<IDataObject> => ({
+        id: 9,
+        ...only(await sign(repairedItem(STEPS), {
+          credentials: { ...ED, playwrightSiteLoginApi: SITE_LOGIN }, credentialIds: { playwrightSiteLoginApi: 'site-old' }, instanceId: 'n8n-old',
+          params: params({ aiRepairAllowed: false, picturesAllowed: true }),
+        })).json,
+      });
+      const here = (row: IDataObject, o: { params?: Record<string, unknown>; site?: ICredentialDataDecryptedObject; instanceId?: string } = {}) =>
+        executeSignSteps(harness({
+          params: params({ resignHmac: true, approverId: '', approverAllowlist: APPROVER, ...o.params }), items: [{ json: row }], continueOnFail: true,
+          credentials: { ...ED, rpaStepVerifyApi: KEYS, playwrightSiteLoginApi: o.site ?? SITE_LOGIN },
+          credentialIds: { rpaStepVerifyApi: 'verify-1', playwrightSiteLoginApi: 'site-new' }, instanceId: o.instanceId ?? 'instance-1',
+        }), engine, () => NOW).then((out) => out[0][0].json);
+
+      it('Check Only says so: it does not fit here, and it is from another instance', async () => {
+        const row = await oldRow();
+        const check = (await executeSignSteps(harness({
+          params: params({ checkOnly: true }), items: [{ json: row }], credentials: { rpaStepVerifyApi: KEYS, playwrightSiteLoginApi: SITE_LOGIN },
+          credentialIds: { rpaStepVerifyApi: 'verify-1', playwrightSiteLoginApi: 'site-new' }, continueOnFail: true,
+        }), engine, () => NOW))[0][0].json;
+        expect(check).toMatchObject({ checkOnly: true, approvedVersion: { version: 2, desktop: false, signatureFits: false, otherInstance: true } });
+        // On n8n-old, with another Site Login there: not from another instance.
+        const there = (await executeSignSteps(harness({
+          params: params({ checkOnly: true }), items: [{ json: row }], credentials: { rpaStepVerifyApi: KEYS, playwrightSiteLoginApi: SITE_LOGIN },
+          credentialIds: { rpaStepVerifyApi: 'verify-1', playwrightSiteLoginApi: 'site-new' }, continueOnFail: true, instanceId: 'n8n-old',
+        }), engine, () => NOW))[0][0].json;
+        expect(there).toMatchObject({ approvedVersion: { signatureFits: false } });
+        expect(there.approvedVersion).not.toHaveProperty('otherInstance');
+      });
+      it('re-signed for this instance and this Site Login: same steps, name, version, approver and AI choices, rebound from the source, expiry not extended', async () => {
+        const row = await oldRow();
+        const source = statementOf(row, { instance: 'n8n-old', siteLogin: 'site-old' });
+        const out = await here(row, { params: { aiRepairAllowed: true, picturesAllowed: false } });
+        expect(out).toEqual({ id: 9, name: 'items', version: 2, signature: expect.stringMatching(/^pw3\.approvals-2026\./), approvedBy: APPROVER, reboundFrom: 'n8n-old', resignedBy: APPROVER });
+        const s = statementOf({ steps: row.steps, signature: out.signature }, { siteLogin: 'site-new' });
+        expect(s).toMatchObject({
+          name: 'items', version: 2, by: APPROVER, ai: { repair: false, pictures: true }, bind: { siteLogin: 'site-new', instance: 'instance-1' },
+          rebound: { kid: 'approvals-2026', by: APPROVER, at: AT, siteLogin: 'site-old', instance: 'n8n-old' },
+        });
+        expect(typeof s === 'object' && typeof source === 'object' && s.exp <= source.exp).toBe(true);
+      });
+      it('refuses: not confirmed, already for this instance, steps this Site Login does not allow, steps changed', async () => {
+        const row = await oldRow();
+        expect(String((await here(row, { params: { approved: false } })).message)).toContain(RESIGN_NOT_CONFIRMED);
+        // On n8n-old itself the row is not from elsewhere (only its Site Login differs there).
+        expect(String((await here(row, { instanceId: 'n8n-old' })).message)).toContain(RESIGN_NOT_ELSEWHERE);
+        const elsewhere = await here(row, { site: OTHER_SITE });
+        expect(elsewhere).not.toHaveProperty('signature');
+        expect(String(elsewhere.message)).toContain('example.com');
+        expect(String((await here({ ...row, steps: String(row.steps).replace('Open the list', 'Open the lists') })).message)).toContain(RESIGN_NOT_ELSEWHERE);
+      });
     });
   });
 });

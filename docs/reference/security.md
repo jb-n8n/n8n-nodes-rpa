@@ -123,7 +123,7 @@ data cannot switch them: **Require Signed Steps**, **Allow Private Network**, **
 Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key** (Import Steps' too), **AI Repair Reset Key** and **Show the
 Model Screenshots**, **One-Time Code Workflow**, Import Steps' **Try Only**, **Sign-Ins Per Hour** and **Approved Steps
 Workflow**, and Sign Steps' **Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps
-alike. Sign Steps' **Re-Sign a 0.2 Approval** takes no expression either, nor, for desktop steps, **Desktop
+alike. Sign Steps' **Re-Sign an Approval** takes no expression either, nor, for desktop steps, **Desktop
 Connection**, **Machine or Pool** and its **Pool Name** or **Machine Name**. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
 switches take their defaults, which are all off, **Show the Model Screenshots** included. Set Options field by field.
 The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
@@ -157,6 +157,18 @@ Signed Steps** on (the default) runs a step list only when its signature verifie
 set, its version equals it. Left empty, any signed version runs. An edited row in the `playwright_steps` Data Table
 fails `script_untrusted` and nothing runs; the message names the reason ([Errors](errors.md#messages)). Desktop
 signatures bind the app, not a Site Login.
+
+**What the instance id in an approval does.** It guards against mistakes between environments: rows copied from a
+test n8n to production, or a backup restored onto the wrong n8n, do not run there, even when both trust the same key
+pair. It is not a wall against someone who runs another n8n with a copy of the `playwright_steps` table and the public
+key. The instance id is stored in the database (or set with `N8N_INSTANCE_ID`) and is written in every approval, so
+such a person can give their n8n the same id, and the same goes for the RPA Site Login's credential ID. What they get
+is only what was approved: the same steps, which open only the sites those steps were approved for. Approving
+anything new needs the private key of RPA Step Signing, so that key is what to protect. An approval refused because
+it was made on another instance (`bind_mismatch`), after a rebuild on a new database or a move, is signed for this
+instance again on the **Re-sign approvals** page of **RPA: Approve by email**
+([Templates](templates.md#re-sign-approvals), [Backup and restore](backup-and-restore.md#rebuilt-on-a-new-database)).
+That page never re-binds an approval made on this instance for another Site Login.
 
 A key-pair approval fits in the `signature` column: it is at most about 22,000 characters, and n8n
 stores a Data Table text column as an unlimited `TEXT` column (n8n 2.45). Only the whole Data Table's size is
@@ -423,8 +435,8 @@ of a 0.2 RPA Step Signing credential so that bots approved with it keep running 
 key pair, and a key that checks those approvals can also make them. Whoever can use a verify credential whose Legacy
 HMAC Key is filled can approve steps in the 0.2 format, and runs accept them while the key is set. Approving and
 running are separate only when that field is empty: approve every 0.2 bot again with a key pair, then empty it.
-**While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** The **Re-sign 0.2 approvals** page of **RPA: Approve by email** re-signs every active 0.2 approval that
-verifies in one confirmation, steps unchanged ([Templates](templates.md#re-sign-02-approvals)). Until the key is
+**While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** The **Re-sign approvals** page of **RPA: Approve by email** re-signs every active 0.2 approval that
+verifies in one confirmation, steps unchanged ([Templates](templates.md#re-sign-approvals)). Until the key is
 removed, an earlier `acceptHmacUntil` in the [instance policy](instance-policy.md), or **Revoked Versions**, limits
 what it can approve. **Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made
 any of the listed approvals, with any approver's name.** Read the list, and approve again from the steps whatever you
@@ -550,7 +562,7 @@ with the counts (changed, saved as a draft, refused, failed); it exits 1 unless 
 4. When the instance policy lists trusted keys (`signing.trustedKeys`), add the new key:
    `npx n8n-nodes-rpa keys trust <fingerprint>`, with the fingerprint setup printed.
 5. Set up **RPA: Approve by email** ([Templates](templates.md#rpa-approve-by-email)).
-6. Re-sign the 0.2 approvals on its **Re-sign 0.2 approvals** page, after reading the list.
+6. Re-sign the 0.2 approvals on its **Re-sign approvals** page, after reading the list.
 7. Empty the Legacy HMAC Key of RPA Step Verification. Bots approved only in the 0.2 format then stop until they are
    approved again.
 

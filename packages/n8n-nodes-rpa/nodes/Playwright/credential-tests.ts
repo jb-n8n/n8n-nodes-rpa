@@ -52,7 +52,7 @@ export function stepVerifyResult(data: CredentialData, engine: StepKeyEngine): I
     const v = stepVerifyConfig(data, engine);
     const keys = [
       ...v.instanceKeys.map((k) => `${k.kid} (this instance) ${k.fingerprint}`),
-      ...v.rebindKeys.map((k) => `${k.kid} (re-bind source) ${k.fingerprint}`),
+      ...v.ignoredKeys.map((k) => `${k.kid} (not trusted: its Use is not This Instance; set it to This Instance or remove it) ${k.fingerprint}`),
     ];
     const revoked = [...v.revokedBelow].map(([name, below]) => `${shownName(name)}: below ${below}`);
     const legacy = v.legacyHmacKey

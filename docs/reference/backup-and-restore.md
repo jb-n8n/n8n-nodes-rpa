@@ -59,7 +59,35 @@ reference's [If the signing key is lost or changed](security.md#if-the-signing-k
 n8n as the same instance: a key-pair approval names n8n's instance id, and Run Steps refuses it on an n8n with another
 instance id (`script_untrusted`, reason `bind_mismatch`). n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so
 restoring n8n's database keeps it. With a new database and no `N8N_INSTANCE_ID`, n8n sets its id again, and it can
-differ from the old one: then every key-pair approval refuses with `bind_mismatch`, and each bot must be approved again.
+differ from the old one: then every key-pair approval refuses with `bind_mismatch` until it is re-signed
+([below](#rebuilt-on-a-new-database)).
+
+### Rebuilt on a new database
+
+When n8n is rebuilt on a new database and the rows of `playwright_steps` are brought back into it, the rows are the
+same but n8n's instance id is new, so every key-pair approval refuses with `bind_mismatch`. Nothing needs to be
+approved again, and nothing is copied from the old n8n beyond what you restored:
+
+1. Keep the same key pair: the private key in **RPA Step Signing** and its public key in **RPA Step Verification**
+   (and in the instance policy's `signing.trustedKeys` when it lists any). A key the new n8n does not trust re-signs
+   nothing.
+2. Set up **RPA: Approve by email** ([Templates](templates.md#rpa-approve-by-email)) with those credentials and the
+   RPA Site Login of each group of bots.
+3. Open its **Re-sign approvals** page ([Templates](templates.md#re-sign-approvals)). It lists the active rows made on
+   another instance whose approval verifies with a trusted key for their steps, name and version, unexpired and not in
+   **Revoked Versions**, apart from any 0.2 rows. Read the list, and choose **Re-sign these approvals**. Each is signed
+   again for this instance and the page's Site Login: the same steps, approver and AI choices, an expiry no later than
+   before, and the instance it came from. Its row keeps everything but `signature`. A row whose steps that Site Login
+   does not allow is refused and named on the last page; re-sign it from the copy of the workflow that has its Site
+   Login.
+
+Each re-signing is a `bot.rebind` audit event ([Audit events](audit-events.md)). The same page brings rows over from
+another n8n that uses the same key pair: download `playwright_steps` as CSV there, import the file into an empty
+`playwright_steps` here, then open the page. Against n8n 2.45 the CSV download and import keep every value an approval
+signs byte for byte, steps with quotes, commas, line breaks, edge spaces and leading `=`, `+`, `@` or `-` included; an
+empty `approvedAt` or `expiresAt` comes back empty (null). Import into an empty table: a bot with two `active` rows is
+not listed until one of them is left. The instance id is a guard against mistakes between environments, not a wall
+([Security](security.md#signing-and-approval)).
 
 ### After a restore to an earlier point
 
