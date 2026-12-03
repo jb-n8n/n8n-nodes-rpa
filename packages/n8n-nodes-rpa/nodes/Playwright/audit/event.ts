@@ -75,7 +75,8 @@ function targetOf(policy: PolicyState): { target: AuditTarget; audit: AuditPolic
   if (key === undefined) return undefined;
   let target = TARGETS.get(policy);
   if (!target) {
-    target = auditTarget(policy.policy.audit.url, policy.policy.audit.host, key);
+    const audit = policy.policy.audit;
+    target = auditTarget(audit.url, audit.host, key, { via: audit.via, ...(audit.pins ? { pins: audit.pins } : {}) });
     TARGETS.set(policy, target);
   }
   return { target, audit: policy.policy.audit };
@@ -88,11 +89,13 @@ export function auditRequires(policy: PolicyState, what: 'approvals' | 'runs'): 
 }
 
 /** The reason an action covered by audit.required did not happen (lower case: it follows "Sign Steps refused: "). */
-export const auditNotAccepted = (what: 'approval' | 'run', host: string): string =>
-  `the audit receiver at ${host} did not accept the event of this ${what} within ${REQUIRED_WAIT_MS / 1000} seconds, and the instance policy requires it (audit.required), so ${what === 'approval' ? 'the approval was not stored' : 'the run did not start'}. Check that ${host} answers 2xx from this n8n process and checks X-RPA-Signature with the key in audit.hmacKeyFile.`;
+export const auditNotAccepted = (what: 'approval' | 'run', host: string, via: 'receiver' | 'control' = 'receiver'): string =>
+  via === 'control'
+    ? `RPA Control at ${host} did not store the audit event of this ${what} within ${REQUIRED_WAIT_MS / 1000} seconds, and the instance policy requires it (audit.required), so ${what === 'approval' ? 'the approval was not stored' : 'the run did not start'}. Check that ${host} answers from this n8n process, that the key in audit.clientKeyFile is an audit key that is not revoked, and with control audit that its events are being delivered (RPA Control refuses more while too many of the key's events wait).`
+    : `the audit receiver at ${host} did not accept the event of this ${what} within ${REQUIRED_WAIT_MS / 1000} seconds, and the instance policy requires it (audit.required), so ${what === 'approval' ? 'the approval was not stored' : 'the run did not start'}. Check that ${host} answers 2xx from this n8n process and checks X-RPA-Signature with the key in audit.hmacKeyFile.`;
 /** The same, as a sentence of its own. */
-export const auditNotAcceptedSentence = (what: 'approval' | 'run', host: string): string => {
-  const reason = auditNotAccepted(what, host);
+export const auditNotAcceptedSentence = (what: 'approval' | 'run', host: string, via: 'receiver' | 'control' = 'receiver'): string => {
+  const reason = auditNotAccepted(what, host, via);
   return `${reason[0].toUpperCase()}${reason.slice(1)}`;
 };
 
@@ -102,12 +105,20 @@ export interface Emitted {
   accepted: boolean;
   /** The event's id; undefined when no event was made (no audit in the policy). */
   id?: string;
-  /** The receiver's host, for a message. */
+  /** The receiver's host (or RPA Control's), for a message. */
   host?: string;
+  /** The route the event went by, for a message. */
+  via?: 'receiver' | 'control';
 }
 
+/**
+ * What an event reads of the context it is sent from: an operation's (NodeContext) or the RPA Queue Trigger's. The
+ * instance policy is read once per context object (policy-gate.ts executionPolicy).
+ */
+export type AuditContext = Pick<NodeContext, 'getNode' | 'getMode' | 'getExecutionId' | 'getWorkflow'>;
+
 /** Where every event happened: the workflow, the execution, how it started, the node, and the policy. */
-function where(ctx: NodeContext, policy: PolicyState): Record<string, unknown> {
+function where(ctx: AuditContext, policy: PolicyState): Record<string, unknown> {
   let workflowId: string | null = null;
   let mode: string | null = null;
   try {
@@ -134,7 +145,7 @@ const safe = (read: () => unknown): string | null => {
   }
 };
 /** The workflow as an actor: `workflow:<id>`. */
-export const workflowActor = (ctx: NodeContext): string => `workflow:${safe(() => ctx.getWorkflow?.().id) ?? 'unknown'}`;
+export const workflowActor = (ctx: AuditContext): string => `workflow:${safe(() => ctx.getWorkflow?.().id) ?? 'unknown'}`;
 
 /**
  * Sends one event under this node run's instance policy. Without audit in the policy, nothing (accepted). With `wait`,
@@ -142,7 +153,7 @@ export const workflowActor = (ctx: NodeContext): string => `workflow:${safe(() =
  * an action only where the caller asked to wait and acts on `accepted`.
  */
 export async function emitAudit(
-  ctx: NodeContext, event: NodeAuditEvent, fields: Record<string, unknown>, opts: { wait?: boolean; secrets?: readonly (string | undefined | null)[] } = {},
+  ctx: AuditContext, event: NodeAuditEvent, fields: Record<string, unknown>, opts: { wait?: boolean; secrets?: readonly (string | undefined | null)[] } = {},
 ): Promise<Emitted> {
   try {
     const policy = await executionPolicy(ctx);
@@ -152,7 +163,8 @@ export async function emitAudit(
     // A waited-for event is tried now, not after a backoff left by an earlier failure.
     const sent = directRoute().send(found.target, body, opts.wait ? { now: true } : {});
     const id = body.id as string;
-    if (!opts.wait) return { accepted: true, id, host: found.audit.host };
+    const to = { host: found.audit.host, via: found.audit.via };
+    if (!opts.wait) return { accepted: true, id, ...to };
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(false), REQUIRED_WAIT_MS);
@@ -160,7 +172,7 @@ export async function emitAudit(
     });
     const accepted = await Promise.race([sent, late]);
     clearTimeout(timer);
-    return { accepted, id, host: found.audit.host };
+    return { accepted, id, ...to };
   } catch {
     // A fault of this code: the event is lost, and the caller that waits refuses.
     return { accepted: !opts.wait };
@@ -185,7 +197,12 @@ export interface RunStart {
   surface: 'browser' | 'desktop';
   /** Values to mask in this run's events: the Site Login's, the secret variables', an HMAC key. */
   secrets: readonly (string | undefined | null)[];
+  /** One Session for All Items: the session's random id, its number of items and this item's (1-based). No value of an item. */
+  session?: RunSession;
 }
+
+/** The `session` field of a run's events under One Session for All Items. */
+export interface RunSession { id: string; items: number; item: number }
 
 /** Codes of a run that was refused rather than failed. */
 const REFUSED_CODES = ['script_untrusted', 'policy_violation', 'locked_out', 'busy'];
@@ -206,14 +223,15 @@ export class RunTrail {
    */
   async start(s: RunStart): Promise<string | undefined> {
     const wait = await requiresAudit(this.ctx, 'runs');
-    const sent = await emitAudit(this.ctx, 'bot.run', { actor: workflowActor(this.ctx), phase: 'start', outcome: 'ok', surface: s.surface, bot: s.bot }, { wait, secrets: s.secrets });
+    const session = s.session ? { session: { id: s.session.id, items: s.session.items, item: s.session.item } } : {};
+    const sent = await emitAudit(this.ctx, 'bot.run', { actor: workflowActor(this.ctx), phase: 'start', outcome: 'ok', surface: s.surface, bot: s.bot, ...session }, { wait, secrets: s.secrets });
     if (sent.accepted) {
       this.started = { ...s, ...(sent.id ? { id: sent.id } : {}) };
       return undefined;
     }
     this.auditRefused = true;
     this.refusedByAudit = sent.id;
-    return auditNotAcceptedSentence('run', sent.host ?? 'the audit address');
+    return auditNotAcceptedSentence('run', sent.host ?? 'the audit address', sent.via);
   }
 
   /**
@@ -231,7 +249,8 @@ export class RunTrail {
       // Under audit.required runs the end is waited for too, so a process that stops at once loses it less often; the
       // run has happened, so it is never failed for it.
       const wait = await requiresAudit(this.ctx, 'runs');
-      await emitAudit(this.ctx, 'bot.run', { actor, phase: 'end', outcome, ...(code !== null ? { code } : {}), surface: s.surface, bot: s.bot, ...facts }, { wait, secrets: s.secrets });
+      const session = s.session ? { session: { id: s.session.id, items: s.session.items, item: s.session.item } } : {};
+      await emitAudit(this.ctx, 'bot.run', { actor, phase: 'end', outcome, ...(code !== null ? { code } : {}), surface: s.surface, bot: s.bot, ...session, ...facts }, { wait, secrets: s.secrets });
       return;
     }
     if (item.ok || isPolicyRefusal(item.item.json.message)) return;
@@ -305,7 +324,7 @@ export async function auditQuickStart(ctx: NodeContext, s: { operation: string; 
   const sent = await emitAudit(ctx, 'operation.run', { ...facts, outcome: 'ok' }, { wait, secrets });
   if (sent.accepted) return undefined;
   await emitAudit(ctx, 'operation.run', { ...facts, outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}) }, { secrets });
-  return auditNotAcceptedSentence('run', sent.host ?? 'the audit address');
+  return auditNotAcceptedSentence('run', sent.host ?? 'the audit address', sent.via);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -319,12 +338,20 @@ export function isPolicyRefusal(message: unknown): boolean {
 const RULE = /\b(services\.browser|services\.control|desktop\.direct|signing\.trustedKeys|signing\.required|ai(?= is "))\b/;
 
 /** One policy.refuse for a refusal by the instance policy. */
-async function policyRefused(ctx: NodeContext, operation: string, message: string, name: unknown): Promise<void> {
+async function policyRefused(ctx: AuditContext, operation: string, message: string, name: unknown): Promise<void> {
   await emitAudit(ctx, 'policy.refuse', {
     actor: workflowActor(ctx), outcome: 'refused', code: message.startsWith('instance policy: ') ? 'policy_violation' : POLICY_INVALID, operation,
     ...(RULE.exec(message) ? { rule: RULE.exec(message)![1] } : {}),
     ...(typeof name === 'string' ? { bot: { name } } : {}),
   });
+}
+
+/**
+ * One policy.refuse for a refusal by the instance policy outside an operation's items: the RPA Queue Trigger refusing to
+ * start, or to poll again, at an RPA Control address the policy does not allow.
+ */
+export async function auditPolicyRefusal(ctx: AuditContext, operation: string, message: string): Promise<void> {
+  if (isPolicyRefusal(message)) await policyRefused(ctx, operation, message, undefined);
 }
 
 /**

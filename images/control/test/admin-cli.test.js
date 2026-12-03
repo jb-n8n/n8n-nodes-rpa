@@ -67,6 +67,24 @@ test('key create: prints the bound client key once, for the RPA Control credenti
   assert.equal(count(r.out, bound), 1);
 });
 
+test('key create --audit: an audit key, with no pools or queues, printed once for the instance policy; listed as such', async () => {
+  const bound = `${CLIENT_KEY}@rpa.example.com`;
+  const answer = () => ({ status: 201, body: { id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, clientKey: bound } });
+  const r = await cli(['key', 'create', '--audit'], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent[0].body, { name: 'n8n-audit', pools: [], queues: [], audit: true });
+  assert.equal(count(r.out, bound), 1);
+  assert.match(r.out, /audit\.clientKeyFile/);
+  assert.deepEqual((await cli(['key', 'create', '--audit', '--name', 'siem', '--expires', '2027-06-30'], { answer })).sent[0].body, { name: 'siem', pools: [], queues: [], audit: true, expiresAt: '2027-06-30T00:00:00.000Z' });
+  for (const argv of [['key', 'create', '--audit', '--pools', 'finance'], ['key', 'create', '--audit', '--queues', 'q']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, []);
+  }
+  const listed = await cli(['key', 'list'], { answer: () => ({ status: 200, body: { clientKeys: [{ id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, revokedAt: null }] } }) });
+  assert.match(listed.out, /^k-2  n8n-audit  audit events only  active$/m);
+});
+
 test('machines, approve, release, revoke: the admin API paths, by name', async () => {
   const answer = (q) => (q.method === 'GET'
     ? { status: 200, body: { machines: [{ machineId: 'm', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', online: true, busy: false, lastSeen: null }] } }

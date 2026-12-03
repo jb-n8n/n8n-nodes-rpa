@@ -12,7 +12,8 @@
     "enroll": "/v1/enroll",
     "queues": "/v1/queues/",
     "items": "/v1/items/",
-    "machines": "/v1/machines"
+    "machines": "/v1/machines",
+    "audit": "/v1/audit"
   },
   "secretPrefixes": {
     "enrollmentToken": "rpa_et_",
@@ -822,7 +823,9 @@
     "maxDeferSeconds": 2592000
   },
   "auditLimits": {
-    "maxEventBytes": 65536
+    "maxEventBytes": 65536,
+    "maxEvents": 100,
+    "maxBodyBytes": 1048576
   },
   "machineSide": {
     "description": "What the machine side (the RPA Supervisor) implements: every key above except these, which belong to the service and the workers.",
@@ -842,7 +845,8 @@
       "formats.time",
       "paths.queues",
       "paths.items",
-      "paths.machines"
+      "paths.machines",
+      "paths.audit"
     ]
   }
 }

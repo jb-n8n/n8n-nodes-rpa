@@ -25,13 +25,57 @@ describe('the fold rule', () => {
   it('writes out a piece with parameters in place of its call: each argument, split outside brackets and quotes', () => {
     const pieces = new Map([['ESCAPE', '(s) => s']]);
     const shapes = new Map<string, Shape>([['PAIR', { params: ['first', 'second'], text: '{ a: first, b: second, e: ESCAPE }' }]]);
-    expect(fold("{{ PAIR(f(x, [y, z]), 'p, q)') }}", pieces, shapes)).toBe("{{ { a: f(x, [y, z]), b: 'p, q)', e: (s) => s } }}");
-    expect(fold('{{ PAIR(PAIR(1, 2), { k: 3, l: 4 }) }}', pieces, shapes)).toBe('{{ { a: { a: 1, b: 2, e: (s) => s }, b: { k: 3, l: 4 }, e: (s) => s } }}');
+    // The piece and each argument within parentheses, but one identifier, number or string literal, or text already in
+    // one pair; a call within a call still expands.
+    expect(fold("{{ PAIR(f(x, [y, z]), 'p, q)') }}", pieces, shapes)).toBe("{{ ({ a: (f(x, [y, z])), b: 'p, q)', e: (s) => s }) }}");
+    expect(fold('{{ PAIR(PAIR(1, 2), { k: 3, l: 4 }) }}', pieces, shapes)).toBe('{{ ({ a: ({ a: 1, b: 2, e: (s) => s }), b: ({ k: 3, l: 4 }), e: (s) => s }) }}');
+    expect(fold('{{ PAIR(x, "y") }}', pieces, shapes)).toBe('{{ ({ a: x, b: "y", e: (s) => s }) }}');
+    expect(fold('{{ PAIR((a, b), (c)) }}', pieces, shapes)).toBe('{{ ({ a: (a, b), b: (c), e: (s) => s }) }}');
     // Outside {{ … }} it is text.
     expect(fold('PAIR(1, 2) {{ 0 }}', pieces, shapes)).toBe('PAIR(1, 2) {{ 0 }}');
     expect(() => fold('{{ PAIR(1) }}', pieces, shapes)).toThrow(/takes 2 arguments/);
     expect(() => fold('{{ (PAIR)(1, 2) }}', pieces, shapes)).toThrow(/has parameters/);
     expect(() => fold('{{ PAIR(1, (2) }}', pieces, shapes)).toThrow(/does not close/);
+  });
+
+  it('an argument keeps its meaning beside any operator in the piece, and the piece beside any at its call', () => {
+    // As EDITOR_LINK(docText, listLabel) reads its label: without the parentheses `c ? n : ''` would take the rest of the
+    // piece as its last branch, and the label would go out unescaped.
+    const shapes = new Map<string, Shape>([
+      ['LABEL', { params: ['label'], text: "label === '' ? 'none' : 'some ' + label" }],
+      ['TWICE', { params: ['n'], text: 'n * 2' }],
+      ['WRAP', { params: ['inner'], text: "'[' + LABEL(inner) + ']'" }],
+    ]);
+    const run = (call: string, scope: Record<string, unknown>) => {
+      const code = /^\{\{(.*)\}\}$/.exec(fold(`{{${call}}}`, new Map(), shapes))![1];
+      return new Function(...Object.keys(scope), `return (${code});`)(...Object.values(scope)) as unknown;
+    };
+    expect(run("LABEL(c ? n : '')", { c: true, n: 'a' })).toBe('some a');
+    expect(run("LABEL(c ? n : '')", { c: false, n: 'a' })).toBe('none');
+    expect(run("LABEL(a || b)", { a: '', b: 'b' })).toBe('some b');
+    expect(run("LABEL(a ?? 'x')", { a: null })).toBe('some x');
+    expect(run('TWICE(1 + 2)', {})).toBe(6);
+    expect(run('TWICE(a > b)', { a: 2, b: 1 })).toBe(2);
+    // A piece with parameters inside another: the inner call expands, its argument within parentheses too.
+    expect(run("WRAP(c ? n : '')", { c: true, n: 'a' })).toBe('[some a]');
+    expect(run("WRAP(c ? n : '')", { c: false, n: 'a' })).toBe('[none]');
+    // The piece beside an operator at its call: a conditional piece stays one value.
+    expect(run("'<' + LABEL(n) + '>'", { n: '' })).toBe('<none>');
+    expect(run('!TWICE(n)', { n: 0 })).toBe(true);
+  });
+
+  it('refuses a piece whose parameter is not a value there: in a string, a property name, an object key, a binding', () => {
+    const refused = (text: string) => () => fold('{{ 0 }}', new Map(), new Map<string, Shape>([['BAD', { params: ['p'], text }]]));
+    expect(refused("'p is here'")).toThrow(/BAD: its parameter p is inside a string/);
+    expect(refused('x.p')).toThrow(/BAD: its parameter p stands after a dot/);
+    expect(refused('x?.p')).toThrow(/BAD: its parameter p stands after a dot/);
+    expect(refused('{ p: 1 }')).toThrow(/BAD: a parameter stands where an argument within parentheses is not a value/);
+    expect(refused('{ p }')).toThrow(/BAD: a parameter stands where/);
+    expect(refused('((p) => 1)')).toThrow(/BAD: a parameter stands where/);
+    expect(refused('[1].map(p => 1)')).toThrow(/BAD: its parameter p stands before =>/);
+    expect(refused('p = 1')).toThrow(/BAD: its parameter p stands before =/);
+    // As values they are taken: beside operators, as an object's value, an argument, a property's object.
+    expect(refused("{ k: p, l: f(p) + p.length, m: p === 1 ? [...p] : -p }")()).toBe('{{ 0 }}');
   });
 });
 

@@ -13,7 +13,9 @@ an accounts list, and these three fields added:
 - `error`: `"<code>: <message>"`
 - `message`: the message without the code
 - `details`: everything else: `code`, `message`, `name`, `version`, `lane`, `hash`, `stepIntent`, `durationMs`,
-  `llmTokens` (chat model tokens the run used), `llmCalls` (chat model calls it made), `submitted` (`true` once a submit was sent), `log` (the steps that
+  `llmTokens` (chat model tokens the run used), `llmCalls` (chat model calls it made), `submitted` (`true` once a submit was sent), `nothingWritten` (Run Steps:
+  `true` only when the node knows nothing was written, a refusal before the run or a run that failed before any write
+  left; absent when it does not know, as after a run that may have written), `log` (the steps that
   finished), `traceRef` (the binary field that holds the scrubbed trace) and `guidance`: what to do, the same text as
   the error's description in n8n, which n8n does not show for an item on the error output. It is empty when the
   message itself says what to do (a secret not allowed where it would be typed, an app the runner may not start). With an RPA Site Login,
@@ -89,6 +91,7 @@ with them; Import Steps' error item has `details.guidance` and `details.decidedB
 | `busy` | Another run with this Site Login or this desktop runner is going on, or through RPA Control no machine was free within the wait ([Through RPA Control](#through-rpa-control)). This run was skipped. | Nothing, or run less often. |
 | `password_change_failed` | A sign-in set a new password and the site did not confirm it. The login breaker stays closed. | Keep the pending password, and check the site's password rules ([Sign-in](steps.md#sign-in)). |
 | `runner_unavailable` | n8n could not use the desktop runner: not reachable, token or certificate refused, Windows session locked, or the app not installed where the policy says. Through RPA Control also a revoked machine, an RPA Control that cannot be reached, or a run whose outcome is unknown ([Through RPA Control](#through-rpa-control)). | Check the RPA Desktop Runner credential, then run `rpa.cmd status` on the Windows machine ([the rpa command](../install/windows.md#5-the-rpa-command), [Windows guide](../install/windows.md#11-when-something-fails)). |
+| `not_started` | One Session for All Items stopped before this item, so none of its steps ran (`submitted` is always false): an earlier item failed, the connection to the machine ended, the time left of the run would not fit another item, or the execution was cancelled. The message says which. | Deal with the item that stopped the session, then run these items again in another execution, or put the work in queue items ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). |
 
 **The login breaker.** With a Site Login, one failed login stops every further login with it and the same username, so
 a wrong password does not lock the account. Other accounts of the same Site Login keep running. A changed username, password or TOTP Secret gets one try. In other cases, change **Options →
@@ -234,6 +237,31 @@ changed nothing, by running it again with the setting. `rpa enroll` on an enroll
 | `could not be reached by the route given` | `rpa set-route`: RPA Control did not answer by the new route (the reason follows). Nothing was written, and the machine keeps its route and its connection. | Act on the reason, and run `rpa set-route` again. |
 | `refused the enrollment as <name>: HTTP 409 name_taken`, and `This machine is enrolled with RPA Control already` | `rpa enroll` on an enrolled machine: a new key for the name it holds. Nothing changed, and the key that enrollment made is removed again. | To change the proxy or the CA, use `rpa set-route`. To enroll the machine anew, run `control release <name>` first: it gets a new machine id. |
 | `RPA Control accepted this machine as <name>`, `but connection.json could not be written` | `rpa enroll`: RPA Control took the enrollment, and the machine could not keep it. The name is now held in RPA Control. | Run `control release <name>`, then `rpa enroll` again once the reason given is fixed. |
+
+## Work queues
+
+The work queue operations and the RPA Queue Trigger ([operations](operations.md#work-queues)) fail with a code first:
+`<code>: <message>`. On the error output, `details` has `code`, `message`, `guidance`, and `queue` or `itemId`. No
+message holds a payload, a result, an error text, the lock token, the client key or any text of RPA Control's answer.
+A missing credential, an empty or bad field (Item ID, Lock Token, a payload that is not a JSON object), and an address
+the instance policy does not allow are configuration errors, found before anything is sent. An item from a test run of
+the trigger has no lock token: Complete, Extend and Defer refuse it.
+
+| Code | What it means | What to do |
+|---|---|---|
+| `lock_lost` | RPA Control no longer holds the item for this workflow: the lock token is not the item's, the item was completed with another outcome, claimed again or decided by a person, or its lock ran out before an extend or a defer. | Do not run the item's work again: RPA Control may have handed it to a person (review) or to another claimer. Check it in RPA Control. If it happens often, choose a longer **Lock Time**, or extend the lock while the bot runs (**Extend Queue Item Lock**). |
+| `outcome_unknown` | RPA Control did not answer: an add or a defer (sent once), or a complete or an extend after 3 tries. It may or may not have applied it. | Do not run the item's work again from this execution: check the item in RPA Control. An item whose outcome was not recorded goes to review when its lock runs out. Add items with a **Reference**, so adding them again skips the ones that were added. |
+| `forbidden` | The client key does not name the queue, or the queue does not exist. | Ask an RPA Control administrator to add the queue to the key's queues (`control key create --queues`). |
+| `unauthorized` | RPA Control did not accept the client key: revoked, expired, or made by another RPA Control. | Make a new key with `control key create` and paste it into the credential. |
+| `rate_limited` | The client key holds as many waiting claims as RPA Control allows: one key serves about 100 published queue triggers. | The trigger asks again by itself. Give some workflows another client key. |
+| `not_leader`, `internal_error` | RPA Control was not available. The operations ask again for about 15 seconds after `not_leader`; the trigger asks again by itself. | Try again. If it stays, RPA Control's log says why. |
+| `invalid_message`, `too_large` | RPA Control did not take the request: the node and RPA Control may be versions that do not match. | Update both to the same version. |
+| `not_found` | The RPA Control is older than the node and has no work queues. | Update RPA Control to the version of the node. |
+| `not_rpa_control` | Something else answers at the address, or it answered with a redirect, which is never followed. | Check the RPA Control URL: RPA Control's own address. |
+| `unreachable` | Nothing answered (Get Next Queue Item, which is not sent again: the items a lost claim took go to review when their lock runs out). | Check that RPA Control runs and the RPA Control URL. |
+
+The trigger stops with the same messages; n8n shows them on the workflow and tries to start it again later
+([RPA Queue Trigger](operations.md#rpa-queue-trigger)).
 
 ## A repair that stops
 

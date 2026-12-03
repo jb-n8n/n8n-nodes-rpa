@@ -1098,3 +1098,34 @@ const AI_REPAIR_OPTION =
   'Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them';
 const PICTURES_OPTION =
   'Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any';
+
+// The step editor (the Step editor node of the import form serves the page): a link that opens the steps docText in
+// it, in the link's fragment, which a browser never sends to n8n; listLabel names a step list ('' for none). The address
+// is the form's own, from the waiting page's (Change or sign again and Review and approve are such pages), with the
+// node's path. Without a path (a copy imported with n8n's command line or API and never opened in its editor) a line
+// says how to get one; past 512 KiB in the link, the page is linked without the steps, to paste them in. The import
+// form's Review and approve and Change or sign again.
+const EDITOR_LINK(docText, listLabel) =
+  (
+    (path, waiting, e) => (
+      path === '' || !waiting.includes('/form-waiting/')
+        ? '<p><em>To get the step editor link here, open the Step editor node of this workflow in n8n once and save the workflow, or run npx n8n-nodes-rpa setup.</em></p>'
+        : (
+          (address, fragment) => (
+            fragment.length > 524288
+              ? '<p><em>These steps are too large for a link: open <a href="' + e(address) + '" target="_blank" rel="noopener noreferrer">the step editor</a> and paste them there. They are on the output of Import steps in this run\'s execution in n8n.</em></p>'
+              : '<p><a href="' + e(address + '#steps=' + fragment) + '" target="_blank" rel="noopener noreferrer">'
+                + (listLabel === '' ? 'Open these steps in the step editor' : 'Open ' + e(listLabel) + ' in the step editor')
+                + '</a>: a page of this n8n where you correct, remove or move steps and see at once whether they are valid. It runs no step, signs nothing and sends nothing anywhere; the steps travel in the link and never reach n8n.</p>'
+          )
+        )(waiting.split('/form-waiting/')[0] + '/webhook/' + encodeURI(path), encodeURIComponent(docText))
+    )
+  )(String($('Step editor').params.path ?? '').trim().replace(/^\/+|\/+$/g, ''), String($execution.resumeFormUrl ?? ''), ESCAPE_HTML);
+
+// Whether the review page takes edited steps (the box "Edited steps (JSON)" and the choice EDITED_STEPS_OPTION): for a
+// new import of one step list. Several lists, and a change of an approved bot, keep their own ways (reject and upload
+// again; Change the steps as JSON). The import form's Review and approve.
+const EDITS_ON_PAGE(stepLists) =
+  (stepLists.length === 1 && !$('The bot to change').isExecuted);
+const EDITED_STEPS_OPTION =
+  'Check the edited steps instead';
