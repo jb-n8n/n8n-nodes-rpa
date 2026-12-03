@@ -326,5 +326,17 @@ if ($install.mode -eq 'unattended' -and -not $Short) {
   }
   Write-Output ('Supervisor log: {0}' -f (Join-Path $supervisorDir 'supervisor.log'))
 }
+# An enrolled machine (rpa enroll): where it connects, and as which machine. Its connection errors are in the
+# supervisor's log.
+if ($Status) {
+  $connectionFile = Join-Path $dataDir 'connection.json'
+  if (Test-Path -LiteralPath $connectionFile) {
+    try {
+      $connection = [IO.File]::ReadAllText($connectionFile) | ConvertFrom-Json
+      Write-Output ('RPA Control: {0}, machine id {1}. Its connection errors are in {2}' -f $connection.url, $connection.machineId, (Join-Path (Join-Path $dataDir 'supervisor') 'supervisor.log'))
+    } catch { Write-Output ('RPA Control: {0} can be read by administrators only; run this from an administrator PowerShell.' -f $connectionFile) }
+  }
+  elseif ($install.connection -eq 'outbound') { Write-Output 'RPA Control: this machine is not enrolled. Run: rpa enroll -ControlUrl <RPA Control''s URL>' }
+}
 # Whatever the last Windows tool this ran left in $LASTEXITCODE (quser.exe exits with 1 when there is no session).
 exit 0
