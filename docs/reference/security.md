@@ -866,13 +866,13 @@ none. This product does not claim conformance to CNSA 2.0.
 | RPA Control to the audit receiver, and the RPA node's own audit events | RPA Control offers `X25519MLKEM768` first, and so does n8n on Node.js 22.20 or later. The receiver's TLS decides. | The receiver's settings. |
 | RPA Control to the identity provider (the console's sign-in) | RPA Control offers `X25519MLKEM768` first. The identity provider's TLS decides. | The provider's settings. |
 
-To be sure for everything that reaches RPA Control's service listener, set `RPA_CONTROL_TLS_POST_QUANTUM=require`: the
-listener then accepts only TLS 1.3 with a hybrid ML-KEM group and refuses every other client in the handshake
+To be sure for everything that reaches RPA Control's service listener, set `RPA_CONTROL_TLS_POST_QUANTUM=require` on
+RPA Control (in this version the Helm chart and the `aws-ecs-control` module cannot set it): the listener then accepts
+only TLS 1.3 with a hybrid ML-KEM group and refuses every other client in the handshake
 ([Post-quantum key exchange](../../images/control/README.md#post-quantum-key-exchange)). Before you set it, every
 Windows machine must have the groups turned on and n8n must run on Node.js 22.20 or later. The Kubernetes probes and
 the AWS network load balancer's health check are clients of your platform: we have not tested whether they offer a
-hybrid group, and if they do not, they fail. In this version the Helm chart and the `aws-ecs-control` module cannot
-set it.
+hybrid group, and if they do not, they fail.
 
 ### What is already safe against a quantum computer
 

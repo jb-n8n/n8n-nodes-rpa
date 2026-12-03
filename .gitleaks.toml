@@ -30,6 +30,9 @@ regexes = [
   '''^(pw|user|var|plain|tok|runner)-Planted-[0-9a-f]{4}(0123456789)?$''',
   # A keyboard chord in a press or key step (`key: 'Ctrl+Shift+End'`): the word "key" makes it look like one.
   '''^(Ctrl|Control|Alt|Shift|Meta|Win)(\+(Ctrl|Control|Alt|Shift|Meta|Win))*\+[A-Za-z0-9]{1,12}$''',
+  # The public names of the hybrid post-quantum TLS key-exchange groups (`Key exchange: X25519MLKEM768`), next to
+  # the word "key"; the underscore form is how Windows writes them.
+  '''(?i)^(x25519_?mlkem768|secp256r1_?mlkem768|secp384r1_?mlkem1024)$''',
 ]
 
 # The made-up lock token of the first work queue fixtures (pull request #283's first commit), before they used
