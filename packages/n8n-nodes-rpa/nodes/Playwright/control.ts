@@ -69,6 +69,8 @@ export interface RpaControlEndpoint {
   readonly audience: string;
   /** The CA Certificate's PEM certificates, when it is filled: then they are the only authorities trusted. */
   readonly ca?: string;
+  /** The SHA-256 fingerprint of each certificate in `ca`, in its order (what the instance policy's pins are compared with). */
+  readonly caFingerprints?: readonly string[];
   /** The client key alone (without the address it belongs to), as it goes in Authorization. Not enumerable: JSON, logs and copies of the endpoint do not show it. */
   readonly clientKey: string;
 }
@@ -115,13 +117,17 @@ const LABELS = { url: 'RPA Control URL', clientKey: 'Client Key', ca: 'CA Certif
 const BOUND_ADDRESS = /^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/;
 const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 
-/** The CA Certificate's certificates as PEM, each one read as an X.509 certificate, or a ConfigError. */
-function caCertificates(text: string): string {
+/**
+ * The CA Certificate's certificates as PEM, each one read as an X.509 certificate, with the SHA-256 fingerprint of each,
+ * or a ConfigError.
+ */
+function caCertificates(text: string): { pem: string; fingerprints: string[] } {
   if (/PRIVATE KEY/.test(text)) throw new ConfigError(RPA_CONTROL_CA_PRIVATE_KEY);
   const blocks = text.match(PEM_CERTIFICATE) ?? [];
   if (!blocks.length || text.replace(PEM_CERTIFICATE, '').trim()) throw new ConfigError(RPA_CONTROL_CA_REFUSED);
-  if (blocks.some((block) => attempt(() => new X509Certificate(block)) === undefined)) throw new ConfigError(RPA_CONTROL_CA_REFUSED);
-  return blocks.join('\n');
+  const certificates = blocks.map((block) => attempt(() => new X509Certificate(block)));
+  if (certificates.some((c) => c === undefined)) throw new ConfigError(RPA_CONTROL_CA_REFUSED);
+  return { pem: blocks.join('\n'), fingerprints: certificates.map((c) => (c as X509Certificate).fingerprint256) };
 }
 
 /**
@@ -166,14 +172,23 @@ export function rpaControlConfig(data: CredentialData, protocol: ControlProtocol
   if (bound !== audience) throw new ConfigError(rpaControlKeyElsewhere(bound, audience));
 
   const caText = typeof data.ca === 'string' ? data.ca.trim() : '';
-  const ca = caText ? caCertificates(caText) : undefined;
+  const certificates = caText ? caCertificates(caText) : undefined;
   const endpoint = {
     origin: `${tls ? 'https' : 'http'}://${audience}`,
     wsOrigin: `${tls ? 'wss' : 'ws'}://${audience}`,
     audience,
-    ...(ca ? { ca } : {}),
+    ...(certificates ? { ca: certificates.pem, caFingerprints: certificates.fingerprints } : {}),
   };
   return Object.defineProperty(endpoint, 'clientKey', { value: key, enumerable: false }) as RpaControlEndpoint;
+}
+
+/**
+ * The address the instance policy checks (services.control), from a credential rpaControlConfig accepted: its RPA
+ * Control URL as typed (the policy compares scheme, host and port), and the SHA-256 fingerprint of every certificate of
+ * its CA Certificate, each of which the connection trusts.
+ */
+export function controlAddress(data: CredentialData, endpoint: RpaControlEndpoint): { url: string; caFingerprints: string[] } {
+  return { url: String(data.url).trim(), caFingerprints: [...(endpoint.caFingerprints ?? [])] };
 }
 
 /** How long each request of the credential test waits for an answer. */

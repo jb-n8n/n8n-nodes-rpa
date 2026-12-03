@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
+import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
   checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy, policyHashOf, PolicyInvalidError,
   readInstancePolicy, requirePolicy, trustedKeysFor, type PolicyState,
@@ -506,11 +507,27 @@ describe('instance policy: the rules', () => {
   it('allows only the listed RPA Control addresses and their CA certificates', async () => {
     expect(() => checkControlAddress(unset, { url: 'https://anywhere' })).not.toThrow();
     const s = await valid({ services: { control: [{ url: 'https://control.example.com', fingerprints: [FP_BROWSER] }] } });
-    expect(() => checkControlAddress(s, { url: 'https://control.example.com/v1/connect', caFingerprint: FP_BROWSER })).not.toThrow();
-    expect(() => checkControlAddress(s, { url: 'https://other.example.com', caFingerprint: FP_BROWSER })).toThrow(
+    expect(() => checkControlAddress(s, { url: 'https://control.example.com/v1/connect', caFingerprints: [FP_BROWSER] })).not.toThrow();
+    expect(() => checkControlAddress(s, { url: 'https://other.example.com', caFingerprints: [FP_BROWSER] })).toThrow(
       "instance policy: the RPA Control credential's address https://other.example.com is not one of the services.control addresses",
     );
     expect(() => checkControlAddress(s, { url: 'https://control.example.com' })).toThrow('and it pins none');
+    expect(() => checkControlAddress(s, { url: 'https://control.example.com', caFingerprints: [] })).toThrow('and it pins none');
+  });
+
+  it('with pinned fingerprints, every CA certificate of the RPA Control credential must be one of them', async () => {
+    const [a, b] = [selfSignedCert('ca-a').fingerprint, selfSignedCert('ca-b').fingerprint];
+    const at = (pins: string[]) => valid({ services: { control: [{ url: 'https://control.example.com', fingerprints: pins }] } });
+    const check = (s: PolicyState, cas: string[]) => () => checkControlAddress(s, { url: 'https://control.example.com', caFingerprints: cas });
+    const onlyA = await at([a]);
+    expect(check(onlyA, [a])).not.toThrow();
+    const another = "instance policy: the RPA Control credential must pin one of the certificate fingerprints services.control lists for https://control.example.com, and it pins another.";
+    expect(check(onlyA, [a, b])).toThrow(another);
+    expect(check(onlyA, [b, a])).toThrow(another);
+    expect(check(onlyA, [])).toThrow('and it pins none');
+    expect(check(await at([a, b]), [a, b])).not.toThrow();
+    // No pins on the address: any CA certificate the credential trusts will do.
+    expect(check(await valid({ services: { control: [{ url: 'https://control.example.com' }] } }), [a, b])).not.toThrow();
   });
 
   it('refuses a direct desktop runner only when desktop.direct is false', async () => {

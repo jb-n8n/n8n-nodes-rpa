@@ -1,5 +1,6 @@
 # Build, typecheck, lint, tests, offline acceptance, dependency audit, the deploy checks (Terraform and the Helm chart), the
-# rpa-browser image build and its docker tests (plus a native arm64 build when images/browser/ changed), a check that every
+# rpa-browser image build and its docker tests (plus a native arm64 build when images/browser/ changed), the RPA Control
+# image build and its docker tests, a check that every
 # action is pinned by a full commit SHA, and a secret scan of the run's own commits (gitleaks-all-branches.yml scans
 # every branch). The chart's end-to-end drain check on a kind cluster is
 # kind-e2e.yml. Uses no repository secrets: the acceptance suite runs offline (no ANTHROPIC_API_KEY, no compose stack).
@@ -288,6 +289,28 @@ jobs:
           RPA_DOCKER_TESTS: "1"
           RPA_BROWSER_IMAGE: rpa-browser:ci
 
+  # The RPA Control image (images/control): build it for linux/amd64 with plain `docker build` (never pushed), then run
+  # the image's tests against it (images/control/test/image.test.js: non-root, writes only /tmp, no tests or protocol
+  # fixtures inside, a health check, a refusal at start without settings). No database: the service stops at its first
+  # setting. A required check, not a matrix: skipped at job level when the change filter does not need it.
+  control-image:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.control_image != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Build the image (linux/amd64, not pushed)
+        run: docker build --platform linux/amd64 -t rpa-control:ci images/control
+      - run: node --test images/control/test/image.test.js
+        env:
+          RPA_CONTROL_IMAGE: rpa-control:ci
+
   # The n8n image with the node baked in (docker/n8n.Dockerfile, build context: the repository root): build it for
   # linux/amd64 (never pushed), then check that n8n's own Node loads the node and every credential from the nodes folder,
   # resolving n8n-workflow from n8n's install as n8n does. Nothing else builds this image on its pinned n8n: a base-image
@@ -332,6 +355,7 @@ jobs:
       images: ${{ steps.diff.outputs.images }}
       n8n_image: ${{ steps.diff.outputs.n8n_image }}
       control_db: ${{ steps.diff.outputs.control_db }}
+      control_image: ${{ steps.diff.outputs.control_image }}
     steps:
       # Depth 2: the pull request's merge commit and both its parents.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -517,7 +541,7 @@ jobs:
   # notifies only whoever last edited its cron line. When any of its jobs did not succeed, open the issue "Nightly CI
   # failed on main", or comment on the open one, with the run's link and those jobs.
   nightly-failed:
-    needs: [packages, engine, acceptance, test, deploy, browser-image, n8n-image, changes, browser-image-arm64, control-db, actions-pinned, gitleaks]
+    needs: [packages, engine, acceptance, test, deploy, browser-image, n8n-image, changes, browser-image-arm64, control-db, control-image, actions-pinned, gitleaks]
     if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
