@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ICredentialDataDecryptedObject } from 'n8n-workflow';
+import { NodeHelpers, type ICredentialDataDecryptedObject } from 'n8n-workflow';
 import { Playwright, DISPATCH } from '../nodes/Playwright/Playwright.node.js';
 import { OPERATION_OPTIONS } from '../nodes/Playwright/description/index.js';
 import { CONTROL_MACHINE_FIELDS } from '../nodes/Playwright/control.js';
@@ -60,6 +60,10 @@ describe('List Machines', () => {
     expect(Object.keys(DISPATCH)).toContain('listMachines');
     const slot = new Playwright().description.credentials?.find((c) => c.name === 'rpaControlApi');
     expect(slot?.displayOptions?.show).toEqual({ operation: ['runSteps', 'listMachines'] });
+    // The only credential a List Machines node shows: no browser credential is asked for or kept.
+    const d = new Playwright().description;
+    const shown = (d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation: 'listMachines' }, c, null, d)).map((c) => c.name);
+    expect(shown).toEqual(['rpaControlApi']);
   });
 
   it('outputs one item per machine: name, pool, status, online, busy, version, last seen and policy hash (null when the service has none)', async () => {

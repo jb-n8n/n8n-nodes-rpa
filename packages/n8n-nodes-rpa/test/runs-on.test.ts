@@ -19,7 +19,9 @@ import { runParameters } from './n8n-harness.js';
 
 const playwright = new Playwright();
 const d = playwright.description;
-const OPERATIONS = Object.keys(DISPATCH);
+// List Machines is newer than Runs On: no node saved before it can hold that operation, and it shows only the RPA Control
+// credential (asserted in list-machines.test.ts).
+const OPERATIONS = Object.keys(DISPATCH).filter((o) => o !== 'listMachines');
 const QUICK: QuickOp[] = ['screenshot', 'getPage', 'pdf', 'extract', 'fillForm', 'download'];
 const TYPES = Object.values(CREDENTIALS);
 const CHOICES: RunsOn[] = ['browserAndDesktop', 'browser', 'desktop'];
