@@ -298,8 +298,8 @@ test('stop: upgraded sockets held open do not hold it: the closers run, what is 
           socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
         };
         // A leg that closes its sockets at the stop, and one that forgets to.
-        control.service.upgrade('/v1/machine', accept(true));
-        control.service.upgrade('/v1/connect', accept(false));
+        control.service.upgrade('/v1/audit', accept(true));
+        control.service.upgrade('/v1/enroll', accept(false));
         control.onClose(() => {
           closerRan = true;
           for (const socket of legSockets) socket.destroy();
@@ -309,8 +309,8 @@ test('stop: upgraded sockets held open do not hold it: the closers run, what is 
       },
     });
     await running;
-    const closedByLeg = await upgraded(control.address('service'), '/v1/machine');
-    const forgotten = await upgraded(control.address('service'), '/v1/connect');
+    const closedByLeg = await upgraded(control.address('service'), '/v1/audit');
+    const forgotten = await upgraded(control.address('service'), '/v1/enroll');
     assert.ok(stub.connections >= 1, 'the pool holds a connection');
     assert.equal(proc.listenerCount('SIGTERM'), 1, 'running: the stop signals are handled');
     const t0 = Date.now();
