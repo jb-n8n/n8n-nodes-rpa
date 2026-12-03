@@ -77,7 +77,7 @@ const CODE_WORKFLOW: Fill = {
 const approvedSteps = (node: 'Get active steps' | 'Get pending'): Fill => ({
   node,
   field: 'workflowId',
-  why: `${SHIPPED_WORKFLOWS.approvedSteps.name}, which the setup command made and published: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never replace this node with a read of playwright_steps.`,
+  why: `${SHIPPED_WORKFLOWS.approvedSteps.name}, which the setup command made and published: its id from the entry's doctor (the item ${SHIPPED_WORKFLOWS.approvedSteps.name}, its id), as { __rl: true, mode: 'id', value: '<its id>' }. search_workflows lists it only when your n8n user may open its project, which it should not. Never replace this node with a read of playwright_steps.`,
   decidedBy: 'agent',
 });
 
