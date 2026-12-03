@@ -4,7 +4,14 @@
 // JSON-RPC that comes through it with an in-process runner that, like the real one, holds one run at a time and
 // refuses run.begin as busy while it does. connect() makes one attempt; start() keeps the machine connected, backing
 // off, waiting and parking as the protocol's reconnect table says (nothing RPA Control sends stops it for good).
-// Zero dependencies.
+//
+// The resumable data channel, as far as RPA Control's tests need it: a machine created with `features:
+// ['resumable-channel']` announces it in its heartbeats, reads channelFeatures and channelSecret from an `open`
+// (`offers`), and holds a channel opened as resumable when its connection drops or its machine leg closes: it keeps
+// the run, names the channel in its heartbeats (on this leg or the next) for `resumeWindowMs`, and on a `resume` for
+// that channel opens it again, signed over the resume's nonce, and serves the new connection (closing an earlier one).
+// It does not speak the channel's frames (sequence numbers, acks, the secret's check): RPA Control relays them unread,
+// and the engine and the RPA Supervisor run those cases. Zero dependencies.
 
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -14,6 +21,7 @@ import {
   audienceOf, dataAuthorization, dataPath, message, parseErrorAnswer, parseServiceMessage, publicKeyText, reconnectAction,
   reconnectDelayMs, retryAfterSeconds, secretHash, signedText, signText,
 } from './messages.mjs';
+import { parseChannelOffer, RESUME_LIMITS } from './resumable.mjs';
 import { openWebSocket, UpgradeRefusedError } from './ws.mjs';
 
 // ---- the runner
@@ -190,12 +198,16 @@ export class ChannelGate {
     this.now = now;
   }
 
-  /** Whether an open for this channel id may be acted on; when it may, it counts as tried. */
-  mayAttempt(channel) {
+  /**
+   * Whether an open for this channel id may be acted on; when it may, it counts as tried. A resume (`resume: true`)
+   * opens a channel the machine opened before: it counts in the attempts a minute only.
+   */
+  mayAttempt(channel, { resume = false } = {}) {
     const now = this.now();
     this.#attempts = this.#attempts.filter((at) => now - at < CHANNEL_WINDOW_MS);
-    if (this.#ids.includes(channel) || this.#attempts.length >= this.perMinute) return false;
+    if ((!resume && this.#ids.includes(channel)) || this.#attempts.length >= this.perMinute) return false;
     this.#attempts.push(now);
+    if (resume) return true;
     this.#ids.push(channel);
     if (this.#ids.length > this.remembered) this.#ids.shift();
     return true;
@@ -204,8 +216,9 @@ export class ChannelGate {
 
 /**
  * A machine. `machineId` is the id RPA Control gave at enrollment (set it after enrolling with enrollBody). Events:
- * welcome, heartbeat (the message sent), open, channel (opened), channelClosed, channelError, resume (ignored in
- * version 1), revoked, close ({ code, reason, authSent, stableFor, sentByMachine }), reconnecting ({ action, delayMs,
+ * welcome, heartbeat (the message sent), open, channel (opened), channelClosed, channelError, resume (every one
+ * received), held (a resumable channel's connection dropped: the machine holds it), resumed (it opened a held channel
+ * again), revoked, close ({ code, reason, authSent, stableFor, sentByMachine }), reconnecting ({ action, delayMs,
  * attempt }), parked ({ code, at, nextAt }), unparked, stopped ({ reason }, only after close()). It opens at most one
  * data channel per `open`, as its ChannelGate allows. Its service URL's path is replaced by the protocol's /v1 paths:
  * RPA Control is served at the root of its host. `random` replaces Math.random for its waits, and `clock` its
@@ -228,8 +241,13 @@ export class FakeMachine extends EventEmitter {
    * (clock.now()), and when it asks next.
    */
   parked;
+  /** What each `open` said about its channel, in order: { channel, channelFeatures, resumable, channelSecret }. */
+  offers = [];
   #leg;
   #dataConn;
+  /** Channel ids opened as resumable. */
+  #resumable = new Set();
+  #holdTimer;
   #opening = false;
   #heartbeatTimer;
   #gapTimer;
@@ -249,7 +267,7 @@ export class FakeMachine extends EventEmitter {
     silenceMs = CONTROL_LIMITS.silenceTimeoutMs, stableAfterMs = CONTROL_LIMITS.stableAfterMs,
     welcomeTimeoutMs = CONTROL_LIMITS.welcomeTimeoutMs, connectTimeoutMs = CONTROL_LIMITS.connectTimeoutMs,
     maxStartDelayMs = CONTROL_LIMITS.maxStartDelayMs, maxChannelAttempts = CONTROL_LIMITS.maxChannelAttemptsPerMinute,
-    runner, tls = {}, reconnectDelay, random = Math.random, clock = {},
+    resumeWindowMs = RESUME_LIMITS.defaultResumeWindowMs, runner, tls = {}, reconnectDelay, random = Math.random, clock = {},
   } = {}) {
     super();
     this.machineId = machineId;
@@ -267,6 +285,7 @@ export class FakeMachine extends EventEmitter {
     this.connectTimeoutMs = connectTimeoutMs;
     this.maxStartDelayMs = maxStartDelayMs;
     this.maxChannelAttempts = maxChannelAttempts;
+    this.resumeWindowMs = resumeWindowMs;
     this.random = random;
     this.clock = { ...SYSTEM_CLOCK, ...clock };
     this.#gate = new ChannelGate({ perMinute: maxChannelAttempts, now: () => this.clock.now() });
@@ -440,16 +459,28 @@ export class FakeMachine extends EventEmitter {
           resolve(m);
           this.#heartbeat();
           return;
-        case 'open':
+        case 'open': {
+          // What the open says about its channel; a channelFeatures or channelSecret out of format breaks the message.
+          let offer;
+          try {
+            offer = parseChannelOffer(JSON.parse(text));
+          } catch {
+            fail();
+            return;
+          }
           // Acted on only when welcomed and holding no channel, once per channel id, and at most maxChannelAttempts a
           // minute; otherwise ignored (the service times the open out).
           if (state !== 'welcomed' || this.channel !== undefined || this.#opening || !this.#gate.mayAttempt(m.channel)) return;
+          this.offers.push(Object.assign(offer, { channel: m.channel }));
           this.emit('open', m.channel);
-          this.#openChannel(m.channel, m.nonce).catch((e) => this.emit('channelError', e));
+          this.#openChannel(m.channel, m.nonce, { resumable: offer.resumable }).catch((e) => this.emit('channelError', e));
           return;
+        }
         case 'resume':
-          // Not in version 1.
           this.emit('resume', m.channel);
+          // Acted on only for the resumable channel it holds (its connection open or dropped), as its attempts allow.
+          if (state !== 'welcomed' || this.channel !== m.channel || !this.#resumable.has(m.channel) || this.#opening || !this.#gate.mayAttempt(m.channel, { resume: true })) return;
+          this.#openChannel(m.channel, m.nonce, { resumable: true, resume: true }).catch((e) => this.emit('channelError', e));
           return;
         case 'revoked':
           // Only after the auth on this connection: before it, anyone on the path could say so. Even then it only
@@ -516,7 +547,7 @@ export class FakeMachine extends EventEmitter {
     this.emit('heartbeat', hb);
   }
 
-  async #openChannel(channel, nonce) {
+  async #openChannel(channel, nonce, { resumable = false, resume = false } = {}) {
     this.#opening = true;
     let conn;
     try {
@@ -531,27 +562,68 @@ export class FakeMachine extends EventEmitter {
     } finally {
       this.#opening = false;
     }
-    if (!this.connected) {
+    if (!this.connected || (resume && this.channel !== channel)) {
       conn.destroy();
       return;
     }
+    const earlier = this.#dataConn;
     this.#dataConn = conn;
     this.channel = channel;
+    if (resumable) this.#resumable.add(channel);
+    if (resume) {
+      // The new connection serves the channel; an earlier one still open is closed.
+      this.clock.clearTimeout(this.#holdTimer);
+      earlier?.destroy();
+    }
     conn.on('text', async (text) => {
       const reply = await this.runner.handle(text);
       if (reply !== undefined && !conn.closed) conn.sendText(reply);
     });
-    conn.on('close', () => {
-      if (this.channel === channel) this.channel = undefined;
-      if (this.#dataConn === conn) this.#dataConn = undefined;
-      // The run ends with its data channel.
-      this.runner.endRun();
-      this.emit('channelClosed', channel);
-      this.#heartbeatSoon();
+    conn.on('close', (info) => {
+      // An earlier connection that a resume replaced.
+      if (this.#dataConn !== conn) return;
+      this.#dataConn = undefined;
+      // A dropped resumable channel is held for a resume: the run goes on, the heartbeats name it. A close 1000 is the
+      // channel's end.
+      if (this.#resumable.has(channel) && !this.stopped && this.channel === channel && info?.code !== 1000) {
+        this.#hold(channel);
+        return;
+      }
+      this.#release(channel);
     });
     conn.start();
-    this.emit('channel', channel);
+    this.emit(resume ? 'resumed' : 'channel', channel);
     this.#heartbeatSoon();
+  }
+
+  /** Holds a resumable channel whose connection dropped, until a resume or the end of resumeWindowMs. */
+  #hold(channel) {
+    this.clock.clearTimeout(this.#holdTimer);
+    this.#holdTimer = this.clock.setTimeout(() => this.#release(channel), this.resumeWindowMs);
+    this.#holdTimer?.unref?.();
+    this.emit('held', channel);
+    this.#heartbeatSoon();
+  }
+
+  /** The channel is over: the run ends with it, and the heartbeats no longer name it. */
+  #release(channel) {
+    if (this.channel !== channel) return;
+    this.clock.clearTimeout(this.#holdTimer);
+    this.channel = undefined;
+    this.#resumable.delete(channel);
+    this.runner.endRun();
+    this.emit('channelClosed', channel);
+    this.#heartbeatSoon();
+  }
+
+  /** The channel held for a resume, while its connection is down; undefined otherwise. */
+  get held() {
+    return this.channel !== undefined && this.#dataConn === undefined && this.#resumable.has(this.channel) ? this.channel : undefined;
+  }
+
+  /** Ends the channel held for a resume now, as the end of its window does. */
+  endHeld() {
+    if (this.held !== undefined) this.#release(this.held);
   }
 
   /** Ends the machine leg and any data channel, and stops connecting. */
