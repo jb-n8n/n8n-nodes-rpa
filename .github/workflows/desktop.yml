@@ -1291,7 +1291,8 @@ jobs:
       # Through RPA Control: RPA Control from this checkout on the image's PostgreSQL behind a TLS front with a test CA (in
       # the machine's trusted roots for this step only), tokens and a client key from its admin API. First rpa enroll
       # switches the install above, with the token on the input. Then that install goes with its data, and a first
-      # install for a new bot user is made with -ControlUrl -EnrollmentTokenFile -Name, as the guide shows it, and the
+      # install for a new bot user is made with -ControlUrl -EnrollmentTokenFile -Name, as the guide shows it (first with
+      # a made-up token that RPA Control refuses, whose undo leaves nothing that stops the same command), and the
       # protocol scenario runs as an n8n worker on the worker leg against it: each step goes worker -> RPA Control ->
       # RPA Supervisor -> runner and back, the bot user signed in for the data channel. Invoke-CiControlScenario.ps1
       # says each check; every process it starts is stopped when it ends.

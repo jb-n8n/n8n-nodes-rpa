@@ -13,7 +13,9 @@
 #   4. rpa enroll with a token on standard input, on the install with -Unattended that the job made: the supervisor
 #      restarts, listens on 127.0.0.1 only, dials out and is welcomed, and rpa connection prints no Connection Line.
 #   5. That install uninstalled with its data, and a first install made through RPA Control: Install-Rpa.ps1 -ControlUrl
-#      -EnrollmentTokenFile -Name for a new bot user (-OutboundUser), as the guide shows it. It makes no firewall rule,
+#      -EnrollmentTokenFile -Name for a new bot user (-OutboundUser), as the guide shows it. First with a made-up token,
+#      which RPA Control refuses at the last step: the undo removes the user and the data directory the run made, and
+#      the same command with the good token then installs. It makes no firewall rule,
 #      records outbound and 127.0.0.1, nothing listens on the runner's ports but on the loopback, the machine comes
 #      online, and neither what the install says, install.log nor the supervisor's log holds the token.
 #   6. The scenario as an n8n worker against that install: the worker leg with the client key, RPA Control's ready, then
@@ -224,6 +226,23 @@ $line | & dotnet $Scenario --describe-input
   $code = $LASTEXITCODE
   $said | ForEach-Object { Write-Host "  | $_" }
   Assert ($code -eq 0 -and -not (Test-Path -LiteralPath $data)) "Uninstall-Rpa.ps1 -RemoveData exits 0 (it was $code) and the data directory, connection.json in it, is gone"
+
+  # First with a made-up token of the token's form (not a secret), which RPA Control refuses at the last step: the undo
+  # removes the user and the data directory the run made, so the same command with a good token then installs.
+  Write-SecretFile "$Work\enrollment-token" ('rpa_et_' + ('A' * 43))
+  $started = Get-Date
+  $global:LASTEXITCODE = 0
+  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Install-Rpa.ps1') -User $OutboundUser -ControlUrl $controlUrl -EnrollmentTokenFile "$Work\enrollment-token" -Name $OutboundName -Force 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Write-Host ("  the refused install took {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
+  Assert ($code -eq 1 -and @($said | Where-Object { $_ -like 'The step "enroll this machine with RPA Control" failed: *token_invalid. The enrollment token is unknown, expired or used up.*' }).Count -eq 1) "an install with a made-up token fails at its last step, RPA Control refusing the token (exit code $code)"
+  Assert ($said -contains "  undo: remove the user $OutboundUser, which this run created" -and $said -contains "  undo: remove $data, which this run created") 'its undo removes the user and the data directory the run made'
+  Assert ($said -contains 'The install did not finish. Fix the cause and run Install-Rpa.ps1 again with the same parameters.') 'it ends with the advice to run it again'
+  $userThere = $true
+  try { $null = [Security.Principal.NTAccount]::new($OutboundUser).Translate([Security.Principal.SecurityIdentifier]) } catch { $userThere = $false }
+  Assert (-not (Test-Path -LiteralPath $data) -and -not $userThere) "the data directory and the user $OutboundUser are gone"
+  Write-SecretFile "$Work\enrollment-token" $installToken
 
   $started = Get-Date
   $global:LASTEXITCODE = 0
