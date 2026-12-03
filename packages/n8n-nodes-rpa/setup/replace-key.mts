@@ -8,7 +8,10 @@
 //    stored pw-steps/2 approvals when the run can read them (once more when it checks none), for that RPA Step
 //    Verification's Legacy HMAC Key, and nowhere else.
 // 3. setup.mts then makes RPA Step Verification, moves the nodes (moveHolders: check layout --fix's own choice of the
-//    verify credential and its read-before-write and read-back) and only then writes the key pair into RPA Step Signing.
+//    verify credential and its read-before-write and read-back), lists the workflows again (holdersNow) and writes the
+//    key pair into RPA Step Signing only when every node moved and no Run Steps node holds the key; else it stops with
+//    the key unchanged (keyNotReplaced), taking the unwritten key pair's public key out of an RPA Step Verification it
+//    made.
 import { verifyScript } from '../../engine/src/sign.js';
 import { CREDENTIALS, MIN_SIGNING_KEY_LENGTH } from '../nodes/Playwright/config.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
@@ -146,34 +149,114 @@ export async function askLegacyKey(client: Client, siteLoginIds: string[]): Prom
   return undefined;
 }
 
+/** What moveHolders did: the nodes moved, and each node it did not move with why (by nodeKey). */
+export interface Moves { moved: { where: string; verify: Ref }[]; notMoved: Map<string, string> }
+const nodeKey = (h: Holder, node: Json) => `${clean(h.workflow.id)}\n${clean(node.name)}`;
+
 /**
  * Step 1, before the new key is written: on each workflow's Run Steps nodes, RPA Step Verification in place of RPA Step
- * Signing (check layout --fix's moveToVerify), the verify credential picked as --fix picks it. Says each node, and the
- * ones left for step 3.
+ * Signing (check layout --fix's moveToVerify), the verify credential picked as --fix picks it. Says each node; nothing
+ * is written to RPA Step Signing here.
  */
-export async function moveHolders(client: Client, p: ReplacePlan): Promise<void> {
+export async function moveHolders(client: Client, p: ReplacePlan): Promise<Moves> {
   const credentials = await client.listAll('/credentials');
   const items = credentials.ok ? credentials.items : [];
   const names = new Map<string, string>();
   for (const c of items) for (const s of Array.isArray(c?.shared) ? c.shared : []) if (typeof s?.id === 'string' && typeof s?.name === 'string') names.set(s.id, s.name);
-  const left: string[] = [];
+  const moves: Moves = { moved: [], notMoved: new Map() };
   for (const h of p.holders) {
     const chosen = credentials.ok
       ? verifyFor(h.workflow, h.nodes.map((x) => x.node), items, (id) => names.get(id) ?? id)
       : { note: `n8n would not list the credentials again (${client.reason(credentials.response)})` };
-    const done = 'note' in chosen
-      ? { result: 'refused_before', line: `${chosen.note}.` }
-      : { ...(await moveToVerify(client, { ...h, ...chosen })), verify: chosen.verify };
+    const done = 'note' in chosen ? { result: 'refused_before', line: `${chosen.note}.` } : await moveToVerify(client, { ...h, ...chosen });
     for (const { node } of h.nodes) {
-      if (done.result === 'changed') {
-        say(`moved    ${where(h, node)}: RPA Step Verification ${q((done as { verify: Ref }).verify)} in place of RPA Step Signing: ${done.line}`);
+      if (done.result === 'changed' && !('note' in chosen)) {
+        say(`moved    ${where(h, node)}: RPA Step Verification ${q(chosen.verify)} in place of RPA Step Signing: ${done.line}`);
+        moves.moved.push({ where: where(h, node), verify: chosen.verify });
       } else {
         say(`NOT MOVED ${where(h, node)}: ${done.line}`);
-        left.push(where(h, node));
+        moves.notMoved.set(nodeKey(h, node), done.line.replace(/\.$/, ''));
       }
     }
   }
-  if (left.length) {
-    say(`Left for step 3: ${left.join('; ')} ${left.length === 1 ? 'holds' : 'hold'} ${q(p.signing)}, which now holds the new private key. Run npx n8n-nodes-rpa check layout --fix once ${left.length === 1 ? 'its' : 'their'} project has one RPA Step Verification with the new public key (a draft: publish it in n8n), or pick RPA Step Verification and clear RPA Step Signing on each in n8n.`);
+  return moves;
+}
+
+/** The Run Steps nodes that hold the key now, from n8n's list of the workflows read again; or why it could not be read. */
+export async function holdersNow(client: Client, signing: Ref): Promise<{ still: Holder[] } | { unread: string }> {
+  const fresh = await client.listAll('/workflows');
+  return fresh.ok ? { still: holdersOf(fresh.items, signing) } : { unread: `n8n would not list the workflows again (${client.reason(fresh.response)})` };
+}
+
+/**
+ * The nodes that keep the key: those the workflows listed again show, and those a move did not reach (a move saved as a
+ * draft leaves the published version holding it, which the list does not show).
+ */
+export function stillHolding(now: Holder[], plan?: ReplacePlan, moves?: Moves): Holder[] {
+  const listed = new Set(now.flatMap((h) => h.nodes.map(({ node }) => nodeKey(h, node))));
+  const notReached = (plan?.holders ?? []).map((h) => ({ ...h, nodes: h.nodes.filter(({ node }) => moves?.notMoved.has(nodeKey(h, node)) && !listed.has(nodeKey(h, node))) }));
+  return [...now, ...notReached.filter((h) => h.nodes.length)];
+}
+
+/** What a stop before the new key is written knows: what this run planned, made and moved. */
+export interface Unwind {
+  signing: Ref; plan?: ReplacePlan; moves?: Moves;
+  /** The RPA Step Verification the moved nodes hold, and whether this run made it (then with the 0.2 key, when given). */
+  verify?: { ref: Ref; created: boolean; type: string };
+  legacyKey?: string;
+  /** The Key ID of the key pair this run made and did not write. */
+  pairKeyId: string;
+}
+
+/**
+ * The stop when the key pair is not written: the key in RPA Step Signing stays the old one. Says which nodes still hold
+ * it and why, what this run changed already and what that means for the moved nodes, and what to do. An RPA Step
+ * Verification this run made gets the public key of the unwritten key pair taken out again (it keeps its Legacy HMAC
+ * Key), so the next run's line "add it to RPA Step Verification" is right as it stands.
+ */
+export async function keyNotReplaced(client: Client, u: Unwind, cause: { still: Holder[] } | { unread: string } | { refused: string }): Promise<string> {
+  const moved = u.moves?.moved ?? [];
+  const made = u.verify?.created ? u.verify.ref : undefined;
+  const v = (ref: Ref) => `RPA Step Verification ${q(ref)}`;
+  const hmac = u.plan?.kind !== 'pair';
+  const parts = [`The key in ${q(u.signing)} was NOT replaced: it is still the old one, and no workflow that runs bots holds a new private key.`];
+  if ('still' in cause) {
+    const reason = (h: Holder, node: Json) => u.moves?.notMoved.get(nodeKey(h, node))
+      ?? (moved.some((m) => m.where === where(h, node)) ? 'n8n did not keep the move' : 'it did not hold the key when this run listed the nodes to move: added or changed since');
+    parts.push(`These Run Steps nodes still hold it: ${cause.still.flatMap((h) => h.nodes.map(({ node }) => `${where(h, node)} (${reason(h, node)})`)).join('; ')}.`);
+  } else if ('unread' in cause) {
+    parts.push(`${cause.unread}, so this run cannot tell that no Run Steps node holds it.`);
+  } else {
+    parts.push(cause.refused);
   }
+  if (made || moved.length) {
+    parts.push(`Already changed by this run: ${[made ? `${v(made)} made` : '', ...moved.map((m) => `${m.where} moved to ${v(m.verify)}`)].filter(Boolean).join('; ')}.`);
+  }
+  // What the moved nodes run now: their RPA Step Verification checks the approvals, RPA Step Signing no longer does.
+  const toMade = moved.filter((m) => made && m.verify.id === made.id);
+  if (toMade.length && made) {
+    parts.push(!hmac
+      ? `On the nodes moved to ${v(made)}, the bots approved with the old key pair stop until approved again: it does not hold that key's public key.`
+      : u.legacyKey
+        ? `The nodes moved to ${v(made)} keep working: it holds the 0.2 key as its Legacy HMAC Key.`
+        : `On the nodes moved to ${v(made)}, the bots approved in 0.2 stop until each is approved again, or until you paste the 0.2 key there as its Legacy HMAC Key.`);
+  }
+  if (moved.length > toMade.length) {
+    parts.push(`The nodes moved to an RPA Step Verification that was there already run what it checks: ${hmac ? 'the bots approved in 0.2 as long as it holds the 0.2 key as its Legacy HMAC Key' : "the bots approved with the old key pair as long as it holds that key's public key"}.`);
+  }
+  if (made && u.verify) {
+    // The public key of the key pair that was never written: taken out again, so nothing trusts a key no one holds and
+    // the next run's own key pair can be added under the same Key ID.
+    const data = u.legacyKey ? { legacySecretKey: u.legacyKey } : {};
+    const r = await client.api('PATCH', `/credentials/${encodeURIComponent(made.id)}`, { name: made.name, type: u.verify.type, data }).catch(() => undefined);
+    parts.push(r?.status === 200
+      ? `${v(made)} keeps ${u.legacyKey ? 'only its Legacy HMAC Key' : 'no key'}: the public key of the key pair this run made (Key ID ${u.pairKeyId}) was taken out again, as that key pair was never written.`
+      : `${v(made)} still holds the public key of Key ID ${u.pairKeyId}, a key pair this run did not write (n8n would not take it out: ${r ? client.reason(r) : 'no answer'}): delete that public key there in n8n before you run this again.`);
+  }
+  const fix = 'still' in cause && cause.still.length ? `Fix ${cause.still.length === 1 && cause.still[0].nodes.length === 1 ? 'that node' : 'those nodes'} (each reason says how), then run` : 'Run';
+  const again = u.verify
+    ? ` That run finds ${v(u.verify.ref)} and does not change it${hmac && made && !u.legacyKey ? ' (paste the 0.2 key there as its Legacy HMAC Key first, if you have it)' : ''}; it prints the public key of the key pair it makes, to add there (Use This Instance).`
+    : '';
+  parts.push(`${fix} the same command again.${again}`);
+  return parts.join(' ');
 }

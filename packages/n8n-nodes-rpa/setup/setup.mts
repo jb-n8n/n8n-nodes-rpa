@@ -64,7 +64,7 @@ import {
   byNameAndId, byType, credential, keyAdvice, keyClaims, keyOwnerEmail, leftAlone, noDesktopRunner, noSiteLogin, ownerEntryProject, ownerProject,
   personalProject, projectCredentials, projectOf, record, type Ref, replaceData, sameName, setProject, shared, useFound,
 } from './ownership.mjs';
-import { askLegacyKey, moveHolders, planLines, planReplace, type ReplacePlan } from './replace-key.mjs';
+import { askLegacyKey, holdersNow, keyNotReplaced, moveHolders, planLines, planReplace, type ReplacePlan, stillHolding } from './replace-key.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { ENTRY_NODE, entryFailed, entryLine, setupEntry } from './entry.mjs';
 import { approvedStepsOn, approvedStepsValue, letCallersIn, setupApprovedSteps } from './approved-steps.mjs';
@@ -973,22 +973,34 @@ async function run(inputs: Inputs): Promise<number> {
   // public keys cannot be added to); one is made only beside a key pair made now, holding its public key, and the 0.2
   // key given after REPLACE as its Legacy HMAC Key.
   let verifyRef: Ref | undefined;
+  let verifyMade = false;
   let addPublicKey = false;
   if (verifyNotPicked) {
     say(`not picked: your project has several RPA Step Verification credentials, ${verifyNotPicked}, and without a terminal this run picks none. Pick one on "${NODE.importSteps}" in n8n.`);
   } else if (of(VERIFY).mine || madeKey) {
     const verify = await credential(client, of(VERIFY), createIn(VERIFY), VERIFY, () => ({ ...verifyData(pair), ...(legacyKey ? { legacySecretKey: legacyKey } : {}) }), 'its public keys stay as they are');
     verifyRef = verify.ref;
+    verifyMade = verify.created;
     addPublicKey = madeKey !== undefined && !verify.created;
   }
-  // A key replaced in place: first the Run Steps nodes that hold it get RPA Step Verification, then the key pair is
-  // written. Without an RPA Step Verification nothing is moved and the key stays.
+  // A key replaced in place: first the Run Steps nodes that hold it get RPA Step Verification; then, from the workflows
+  // listed again, no Run Steps node may hold it any more, or the run stops with the key unchanged (no workflow that runs
+  // bots ever holds the new private key). Without an RPA Step Verification nothing is moved and the key stays.
   if (!signing.created && replaceKey) {
-    if (replacePlan?.holders.length) {
-      if (!verifyRef) throw new Stop(`This run has no RPA Step Verification to put on the Run Steps nodes that hold ${nameAndId(signing.ref)}: pick one at a terminal, or make one, then run this again. Nothing was moved and the key was not replaced.`);
-      await moveHolders(client, replacePlan);
+    const holding = { id: signing.ref.id, name: signing.ref.name };
+    if (replacePlan?.holders.length && !verifyRef) throw new Stop(`This run has no RPA Step Verification to put on the Run Steps nodes that hold ${nameAndId(signing.ref)}: pick one at a terminal, or make one, then run this again. Nothing was moved and the key was not replaced.`);
+    const moves = replacePlan?.holders.length ? await moveHolders(client, replacePlan) : undefined;
+    const unwind = { signing: holding, plan: replacePlan, moves, verify: verifyRef ? { ref: verifyRef, created: verifyMade, type: VERIFY.type } : undefined, legacyKey, pairKeyId: pair.keyId };
+    const now = await holdersNow(client, holding);
+    if ('unread' in now || now.still.length || moves?.notMoved.size) {
+      throw new Stop(await keyNotReplaced(client, unwind, 'unread' in now ? now : { still: stillHolding(now.still, replacePlan, moves) }));
     }
-    await replaceData(client, signing.ref, SIGNING.type, signingData(pair));
+    try {
+      await replaceData(client, signing.ref, SIGNING.type, signingData(pair));
+    } catch (err) {
+      if (!(err instanceof Stop) || (!verifyMade && !moves?.moved.length)) throw err;
+      throw new Stop(await keyNotReplaced(client, unwind, { refused: `${err.message.replace(/ Nothing else was changed\.$/, '')}` }));
+    }
   }
 
   // A Windows machine is tested, and reported on at the end, only when this run is given one: a Connection Line, or

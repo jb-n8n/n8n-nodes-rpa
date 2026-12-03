@@ -75,6 +75,8 @@ export interface Options {
   members?: Record<string, Member[]> | 'forbidden';
   /** The Data Tables the API key may read; without it n8n has no route for them (as before n8n's Data Table API). */
   dataTables?: Table[];
+  /** Called with each request as it arrives, before it is answered: someone changing n8n while the run goes on. */
+  onRequest?: (request: { method: string; path: string; body: string }, state: { workflows: Wf[]; credentials: Cred[] }) => void;
 }
 export type Member = { id: string; email: string; firstName?: string; lastName?: string; role: string };
 const KEY_OWNER_MEMBER: Member = { id: 'u-owner', email: 'owner@example.com', firstName: 'O', lastName: 'Wner', role: 'project:admin' };
@@ -111,6 +113,7 @@ export async function fakeN8n(o: Options = {}) {
     req.on('end', () => {
       const url = new URL(req.url ?? '/', 'http://fake');
       state.requests.push({ method: req.method ?? '', path: url.pathname, body });
+      o.onRequest?.(state.requests.at(-1)!, state);
       const send = (status: number, json: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
       const form = /^\/form\/(.+)$/.exec(url.pathname);
       if (form) {
