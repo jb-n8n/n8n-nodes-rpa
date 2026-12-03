@@ -65,6 +65,17 @@ export const QUEUE_MESSAGES = Object.freeze({
   add_window: `deferUntil must be at most ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of RPA Control's clock.`,
 });
 
+/**
+ * Why an item is in review, from its row (status review): `submitted` when its claimer reported a system failure after
+ * a write may have gone out (outcome system), else `lock_expired` (its lock ran out with no result; outcome NULL). These
+ * are the only two ways into review: an item whose attempts run out is failed, never in review. An item whose lock ran
+ * out and whose claimer then reported a system failure after a write is `submitted`: what the claimer said is the
+ * newer word (its audit trail keeps the one queue.item.review of the stay, lock_expired).
+ * @param {{ outcome: string | null }} row
+ * @returns {'submitted' | 'lock_expired'}
+ */
+export const reviewReason = (row) => (row.outcome === 'system' ? 'submitted' : 'lock_expired');
+
 const RETRY_AFTER = Object.freeze({ 'Retry-After': '1' });
 /** A database item id: a positive bigint written without a leading zero. Any other id of the format is no item. */
 const ITEM_ID = /^[1-9][0-9]{0,18}$/;

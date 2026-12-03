@@ -319,7 +319,7 @@ test('audit outbox: delivery and retention indexes are partial on the outcome co
 test('queues and items: statuses, defaults, lock rule, unique reference, queue keys never change', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
     await q("INSERT INTO queues (name) VALUES ('invoices')");
-    assert.deepEqual((await q('SELECT max_attempts, visibility_s, retention_days FROM queues')).rows[0], { max_attempts: 3, visibility_s: 900, retention_days: 30 });
+    assert.deepEqual((await q('SELECT max_attempts, visibility_s, retention_days FROM queues')).rows[0], { max_attempts: 3, visibility_s: 3600, retention_days: 30 });
     await refuses(q, "INSERT INTO queues (name, max_attempts) VALUES ('x', 0)", [], 'queues_max_attempts_positive');
     // A queue's lock is in the protocol's lock range, 30 to 3,600 seconds.
     await refuses(q, "INSERT INTO queues (name, visibility_s) VALUES ('x', 29)", [], 'queues_visibility_range');

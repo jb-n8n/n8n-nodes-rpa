@@ -486,7 +486,7 @@ add again only after RPA Control answered that its replicas are changing over (`
 Claims up to **Max Items** (1 to 50) items of a queue at once, without waiting, for a workflow that claims on its own
 schedule; the [RPA Queue Trigger](#rpa-queue-trigger) is the usual way. Each claimed item comes out as its own item.
 An empty queue gives no item, and the nodes after it do not run. **Lock Time (Seconds)** (30 to 3,600, **900** by
-default) is how long each item stays locked: RPA Control grants at most its queue's lock setting, 900 seconds unless
+default) is how long each item stays locked: RPA Control grants at most its queue's lock setting, 3,600 seconds unless
 set otherwise, and the item says what was granted in `lockSeconds`. The claim's `watcher` is the workflow's id and the
 node's id. A claim whose answer was lost is not sent again: the items it took go to review when their lock runs out.
 

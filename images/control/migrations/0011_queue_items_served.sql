@@ -12,8 +12,9 @@
 -- watcher's items in progress through items_watcher_idx, under a transaction-level advisory lock on the pair, so two
 -- claims of one watcher at once never hand out more than its limit together.
 --
--- A queue's lock (visibility_s) is the most one claim or extend is granted: 900 seconds unless set otherwise, 30 to 3,600
--- (the protocol's lock range; every value the previous default could have written, 600, is in it).
+-- A queue's lock (visibility_s) is the most one claim or extend is granted: 3,600 seconds unless set otherwise, 30 to
+-- 3,600 (the protocol's lock range; every value the previous default could have written, 600, is in it). What a claim
+-- asks is the worker's choice within that.
 
 DROP INDEX items_deadline_idx;
 ALTER TABLE items DROP COLUMN deadline;
@@ -38,6 +39,6 @@ ALTER TABLE items
 CREATE INDEX items_watcher_idx ON items (claimed_by, watcher) WHERE status = 'in_progress';
 
 ALTER TABLE queues
-  ALTER COLUMN visibility_s SET DEFAULT 900,
+  ALTER COLUMN visibility_s SET DEFAULT 3600,
   DROP CONSTRAINT queues_visibility_positive,
   ADD CONSTRAINT queues_visibility_range CHECK (visibility_s BETWEEN 30 AND 3600);

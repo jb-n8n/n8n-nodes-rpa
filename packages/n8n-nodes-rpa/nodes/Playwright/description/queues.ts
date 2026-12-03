@@ -136,7 +136,7 @@ export const queueProperties: INodeProperties[] = [
     type: 'number',
     default: DEFAULT_LOCK_SECONDS,
     typeOptions: { minValue: 30, maxValue: 3600, numberPrecision: 0 },
-    hint: 'RPA Control grants at most its queue lock setting (900 seconds unless set otherwise); the item says what was granted in lockSeconds',
+    hint: 'RPA Control grants at most its queue lock setting (3,600 seconds unless set otherwise); the item says what was granted in lockSeconds',
     description:
       'How long the item stays locked for this workflow: long enough for the bot to wait for a machine and run. When it runs out before the item is completed, the item goes to review. Extend Queue Item Lock gives a longer run more time.',
     displayOptions: only('getNextQueueItem', 'extendQueueItem'),

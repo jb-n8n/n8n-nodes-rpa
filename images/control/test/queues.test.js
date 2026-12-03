@@ -10,7 +10,7 @@ import { createClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { issueSecret } from '../src/secrets.mjs';
-import { createQueues, QUEUE_MESSAGES } from '../src/queues.mjs';
+import { createQueues, QUEUE_MESSAGES, reviewReason } from '../src/queues.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
@@ -152,21 +152,26 @@ test('an audit key is refused 403 by name on every queue route, and changes noth
   });
 });
 
-test('claiming: by priority, then oldest; the lock is granted up to the queue\'s 900 seconds; attempt 1', { skip: dbSkip }, async () => {
-  await withQueues(async ({ addItems, claimItems, item }) => {
+test('claiming: by priority, then oldest; the lock asked, up to the queue\'s (3,600 seconds unless set otherwise); attempt 1', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, item, pool }) => {
     const r = await addItems([{ reference: 'low', payload: { a: 1 } }, { reference: 'high', payload: { b: 2 }, priority: 9 }, { payload: {} }]);
     const items = await claimItems({ max: 2, lockSeconds: 3600 });
     assert.deepEqual(items.map((i) => i.reference), ['high', 'low']);
     assert.deepEqual(items[0].payload, { b: 2 });
+    assert.equal(QUEUE_NEXT.defaultLockSeconds, 3600);
     for (const i of items) {
       assert.equal(i.attempt, 1);
       assert.equal(i.lockSeconds, QUEUE_NEXT.defaultLockSeconds);
-      assert.ok(Math.abs(Date.parse(i.lockedUntil) - Date.now() - 900_000) < 60_000);
+      assert.ok(Math.abs(Date.parse(i.lockedUntil) - Date.now() - 3_600_000) < 60_000);
       const row = await item(i.id);
       assert.equal(row.status, 'in_progress');
       assert.equal(row.watcher, 'w1');
     }
     assert.equal((await item(r.added[2].id)).status, 'new');
+    // A queue whose lock is set lower grants that much at most.
+    await pool.query("UPDATE queues SET visibility_s = 900 WHERE name = 'invoices'");
+    const [capped] = await claimItems({ max: 1, lockSeconds: 3600 });
+    assert.equal(capped.lockSeconds, 900);
   });
 });
 
@@ -315,6 +320,7 @@ test('a lock that runs out goes to review, never new; extend and defer are lock_
     assert.equal((await post(`/v1/items/${c.id}/extend`, { lockToken: c.lockToken, lockSeconds: 60 })).json.error, 'lock_lost');
     assert.deepEqual(await control.queues.sweep(), { review: 1, ready: 0, deleted: 0 });
     assert.equal((await item(c.id)).status, 'review');
+    assert.equal(reviewReason(await item(c.id)), 'lock_expired');
     const [event] = await events('queue.item.review');
     assert.deepEqual([event.reason, event.alert, event.item, event.actor.startsWith('replica:')], ['lock_expired', true, { id: c.id, reference: 'slow' }, true]);
     assert.deepEqual(await claimItems(), [], 'not handed out again');
@@ -347,6 +353,8 @@ test('a late complete out of review: failed and new each end the review; a syste
     assert.deepEqual((await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'system', submitted: true })).json,
       { id: c.id, status: 'review', attempt: 1, failureKind: 'system' });
     assert.equal((await item(c.id)).status, 'review');
+    // Why c is in review now: its claimer's word, the newer one.
+    assert.equal(reviewReason(await item(c.id)), 'submitted');
     const resolves = await events('queue.item.resolve');
     assert.deepEqual(resolves.map((e) => [e.item.id, e.to, e.reason]).sort(), [[a.id, 'failed', 'late_complete'], [b.id, 'new', 'late_complete']].sort());
     assert.deepEqual((await events('queue.item.failed')).map((e) => [e.item.id, e.failureKind]), [[a.id, 'business']]);
@@ -363,9 +371,10 @@ test('extend sets the lock from now again, at most the queue\'s; defer gives the
   await withQueues(async ({ addItems, claimItems, post, pool, control, item }) => {
     await addItems([{ payload: {} }, { payload: {} }]);
     const [a, b] = await claimItems({ lockSeconds: 60 });
+    await pool.query("UPDATE queues SET visibility_s = 900 WHERE name = 'invoices'");
     const extended = await post(`/v1/items/${a.id}/extend`, { lockToken: a.lockToken, lockSeconds: 3600 });
     const answer = parseQueueItemAnswer(extended.text);
-    assert.deepEqual([answer.status, answer.lockSeconds], ['in_progress', 900]);
+    assert.deepEqual([answer.status, answer.lockSeconds], ['in_progress', 900], 'at most the queue\'s lock');
     assert.ok(Date.parse(answer.lockedUntil) > Date.parse(a.lockedUntil));
     // Under 30 seconds ahead, and over 30 days ahead: refused, the item still held.
     for (const outside of [ahead(10), ahead(31 * 86_400)]) {
@@ -521,4 +530,9 @@ test('an audit key is refused 403 by name on every queue route, before its path 
   } finally {
     await queues.close();
   }
+});
+
+test('reviewReason: submitted when the claimer reported a system failure, else lock_expired', () => {
+  assert.equal(reviewReason({ status: 'review', outcome: 'system' }), 'submitted');
+  assert.equal(reviewReason({ status: 'review', outcome: null }), 'lock_expired');
 });
