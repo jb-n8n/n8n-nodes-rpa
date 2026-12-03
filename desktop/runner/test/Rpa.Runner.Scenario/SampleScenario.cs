@@ -141,6 +141,10 @@ internal sealed partial class Scenario
                 {
                     await Act(login(new { automationId = "txtUser" }), "type", new { value = "clerk" });
                     await Act(login(new { automationId = "txtPassword" }), "type", new { value = Password });
+                    // The runner's own check of the fill: the field showed as many masked characters as were typed
+                    // (a web page's bullets, a PasswordBox's document text), not only that the keys went out.
+                    var typeLine = LastTypeLogLine();
+                    Expect(typeLine.EndsWith(PasswordConfirmedNote, StringComparison.Ordinal), $"the runner's log says the password fill was confirmed (its line: \"{typeLine}\")");
                     var snap = await SaveSnapshot($"snapshot-{kind}-login-filled.json", new { title = s.LoginTitle }, 800);
                     var pwd = Nodes(snap).FirstOrDefault(n => Str(n, "automationId") == "txtPassword");
                     Expect(pwd is not null, "the password field is in the snapshot");
@@ -515,11 +519,26 @@ internal sealed partial class Scenario
         Expect(problems.Count == 0, string.Join("; ", problems));
     }
 
+    /// <summary>The end of the runner's log line for a password fill it confirmed (FillCheck.PasswordConfirmedNote).</summary>
+    private const string PasswordConfirmedNote = "(password field: as many characters as were typed)";
+
+    private static string RunnerLogDir() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", "logs");
+
+    /// <summary>The runner's log line of the last <c>type</c> it performed (the runner writes it before it answers).</summary>
+    private static string LastTypeLogLine()
+    {
+        var log = Path.Combine(RunnerLogDir(), "runner.log");
+        if (!File.Exists(log)) return "";
+        using var r = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return r.ReadToEnd().Split('\n').Select(l => l.TrimEnd()).LastOrDefault(l => l.Contains(" act Type ", StringComparison.Ordinal)) ?? "";
+    }
+
     /// <summary>The demo password must be in no snapshot or other file the scenario saved, and in no log of the runner.</summary>
     private void CheckNoPassword()
     {
         var files = Directory.GetFiles(outDir).Where(f => !f.EndsWith(".png", StringComparison.Ordinal)).ToList();
-        var logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", "logs");
+        var logs = RunnerLogDir();
         if (Directory.Exists(logs)) files.AddRange(Directory.GetFiles(logs));
         foreach (var f in files)
         {

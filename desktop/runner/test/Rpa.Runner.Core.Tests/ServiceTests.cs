@@ -215,6 +215,67 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_type_logs_how_the_driver_confirmed_a_password_fill_and_never_the_password()
+    {
+        using var h = new Harness(fileLog: true);
+        h.BeginWithApp();
+        h.Desktop.OnPerform = op => { op.Note?.Invoke(FillCheck.PasswordConfirmedNote); return null; };
+        h.Ok("act", Act(Id("txtUser"), "type", new { value = "s3cret-pw" }));
+        h.Desktop.OnPerform = op => { op.Note?.Invoke(FillCheck.PasswordNotConfirmableNote); return null; };
+        h.Ok("act", Act(Id("txtUser"), "type", new { value = "s3cret-pw" }));
+        h.Desktop.OnPerform = null;
+        h.Ok("act", Act(Id("txtUser"), "type", new { value = "s3cret-pw" }));
+        var lines = h.LogText().Split('\n').Where(l => l.Contains("act Type", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, lines.Count);
+        Assert.EndsWith($" ({FillCheck.PasswordConfirmedNote})", lines[0].TrimEnd());
+        Assert.EndsWith($" ({FillCheck.PasswordNotConfirmableNote})", lines[1].TrimEnd());
+        Assert.DoesNotContain("(", lines[2]);
+        Assert.DoesNotContain("s3cret", h.LogText());
+        // Neither the notes nor the failure name a length.
+        foreach (var said in new[] { FillCheck.PasswordConfirmedNote, FillCheck.PasswordNotConfirmableNote, FillCheck.PasswordNotTaken })
+            Assert.False(said.Any(char.IsDigit), said);
+    }
+
+    [Fact]
+    public void A_password_field_s_value_and_document_text_are_never_read()
+    {
+        // A WinForms password box gives its password as its document text (text pattern), which a node's OtherTexts holds.
+        using var h = new Harness(fileLog: true);
+        var w = h.BeginWithApp();
+        static void Secret(FakeNode n)
+        {
+            n.IsPassword = true;
+            n.Value = "pw-value-secret";
+            n.OtherTexts = ["pw-document-secret"];
+        }
+        var pwd = w.Find("txtPassword");
+        Secret(pwd);
+        pwd.ValueReads = pwd.OtherTextsReads = 0;
+        var said = new List<string>
+        {
+            h.Ok("snapshot", new { runId = Harness.RunId }).ToJsonString(),
+            h.Err("act", Act(Id("txtPassword"), "read"), RpcErrors.PolicyRefusedCode).ToJsonString(),
+            h.Ok("act", Act(Id("txtPassword"), "type", new { value = "typed-pw" })).ToJsonString(),
+            h.Err("resolve", new { runId = Harness.RunId, target = Harness.T(new { automationId = "txtPassword", name = "Other" }), timeoutMs = 0 }, RpcErrors.NotFoundCode).ToJsonString(),
+        };
+        w.Child("Edit", "Password", "txtPassword", Secret);
+        var second = (FakeNode)w.GetChildren().Last();
+        second.ValueReads = second.OtherTextsReads = 0;
+        said.Add(h.Err("resolve", new { runId = Harness.RunId, target = Id("txtPassword"), timeoutMs = 0 }, RpcErrors.NotUniqueCode).ToJsonString());
+        said.Add(h.LogText());
+        Assert.Equal((0, 0), (pwd.ValueReads, pwd.OtherTextsReads));
+        Assert.Equal((0, 0), (second.ValueReads, second.OtherTextsReads));
+        foreach (var s in said)
+        {
+            Assert.DoesNotContain("secret", s);
+            Assert.DoesNotContain("typed-pw", s);
+        }
+        var node = JsonNode.Parse(said[0])!["nodes"]!.AsArray().First(n => n!["automationId"]!.GetValue<string>() == "txtPassword")!;
+        Assert.True(node["valueHidden"]!.GetValue<bool>());
+        Assert.Null(node["value"]);
+    }
+
+    [Fact]
     public void A_key_without_a_target_and_an_unknown_focus_is_refused()
     {
         _h.BeginWithApp();

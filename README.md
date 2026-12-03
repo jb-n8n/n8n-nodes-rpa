@@ -191,6 +191,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Operator guide](docs/reference/operator.md) | Installing the node, the browser service, queue mode |
 | [Desktop support](docs/reference/desktop-support.md) | What the Windows runner can and cannot do with WinForms, Win32, WPF and WebView2 controls |
 | [Compatibility](docs/reference/compatibility.md) | The n8n versions, browser image and Windows package each version works with |
+| [Capacity](docs/reference/capacity.md) | How many machines one RPA Control holds, measured: memory, opening a run's channel, a failover under load |
 | [Licensing note](docs/install/licensing.md) | What Microsoft's terms say about unattended automation on Windows |
 | [Changelog](CHANGELOG.md) | What changed in each version, and [upgrading from 0.1.0](CHANGELOG.md#upgrading-from-010) |
 

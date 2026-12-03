@@ -366,7 +366,8 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **What it does not give.** More capacity: one replica serves at a time, which is also why the chart refuses a third.
   And nothing for the database: PostgreSQL is the one store of both replicas, and while it is down no replica leads
   (the leader stops serving 7 s after it last reached the database). Give the database its own high availability, a
-  managed service across zones or a replicated cluster.
+  managed service across zones or a replicated cluster. To size the leader for your fleet, see
+  [Capacity](../reference/capacity.md): 1,000 machines and 100 runs at once, measured, with a failover under that load.
 - **Needs `networkPolicy.enabled`.** The replica that does not lead passes admin requests (the `control` commands, the
   console) on to the leader's admin listener, encrypted. The chart puts the admin listener on the pod's address only
   behind its NetworkPolicy (otherwise on the loopback, out of the other pod's reach), so it refuses two replicas

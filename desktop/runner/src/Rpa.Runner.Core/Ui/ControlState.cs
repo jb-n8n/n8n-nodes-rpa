@@ -251,6 +251,65 @@ public static class FillCheck
 
     private static string Chars(int n) => n == 1 ? "1 character" : $"{n} characters";
 
+    /// <summary>
+    /// Empties a field before the keys go out, and waits until the field shows it: a web page (WebView2, Chromium)
+    /// applies a value set through UI Automation a moment after the call returns, so a clear that is still on its way
+    /// wipes the keys typed behind it. A field that reads empty is not cleared; one that cannot be read (null) is
+    /// cleared without a wait. <paramref name="read"/> is what the field shows (a password field: its masks).
+    /// </summary>
+    public static void ClearBeforeTyping(Func<string?> read, Action clear, IUiWait wait)
+    {
+        var before = read();
+        if (before is { Length: 0 }) return;
+        clear();
+        if (before is not null) wait.Until(() => read() is { } now && now != before, ShowLimit);
+    }
+
+    /// <summary>
+    /// How many characters a password field shows, from the masks it draws in their place (bullets, one character
+    /// repeated), never from its text: the larger count of its value and its document text. 0 when its document text
+    /// shows it empty; null when neither shows a mask (WPF's value is always empty, so an empty value alone tells nothing).
+    /// U+FFFC (an embedded object, what a web page's empty field holds) is not a character of the field.
+    /// </summary>
+    public static int? MaskedLength(string? value, string? text)
+    {
+        var v = Masks(value);
+        var t = Masks(text);
+        if (v > 0 || t > 0) return Math.Max(v ?? 0, t ?? 0);
+        return t;
+    }
+
+    private static int? Masks(string? s)
+    {
+        if (s is null) return null;
+        s = s.Replace("￼", "", StringComparison.Ordinal);
+        if (s.Length == 0) return 0;
+        var mask = s[0];
+        if (char.IsLetterOrDigit(mask) || char.IsWhiteSpace(mask)) return null;
+        foreach (var c in s)
+            if (c != mask) return null;
+        return s.Length;
+    }
+
+    /// <summary>A Win32 edit (also WinForms' and a rich edit): its window text length can be asked without its text.</summary>
+    public static bool IsWin32Edit(string className) =>
+        className.Equals("Edit", StringComparison.OrdinalIgnoreCase) ||
+        className.StartsWith("WindowsForms10.EDIT.", StringComparison.OrdinalIgnoreCase) ||
+        className.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The step's failure when a password field does not show the fill: it names neither the password nor its
+    /// length, nor what the field holds.</summary>
+    public const string PasswordNotTaken = "the password field did not take the typed text";
+
+    /// <summary>What the runner's log says of a password fill (neither the password nor its length).</summary>
+    public const string PasswordConfirmedNote = "password field: as many characters as were typed";
+
+    /// <inheritdoc cref="PasswordConfirmedNote"/>
+    public const string PasswordNotConfirmableNote = "password field: shows no count, fill not confirmed";
+
+    /// <inheritdoc cref="PasswordConfirmedNote"/>
+    public const string PasswordUntrustedNote = "password field: its count does not follow the typing, fill not confirmed";
+
     private static string Normalize(string s) => s.ReplaceLineEndings("\n").Trim();
 
     /// <summary>
@@ -310,6 +369,72 @@ public static class FillCheck
         if (order.Count != 3) return "MMddyyyy";
         return string.Concat(order.Select(c => c switch { 'd' => "dd", 'M' => "MM", _ => "yyyy" }));
     }
+}
+
+/// <summary>What a password field showed after a fill (<see cref="PasswordCount"/>).</summary>
+public enum PasswordFill
+{
+    /// <summary>It shows as many characters as were typed, and its count is trusted.</summary>
+    Confirmed,
+
+    /// <summary>It shows nothing to count by, so the fill is taken as done once every character went to it.</summary>
+    NotConfirmable,
+
+    /// <summary>Its count cannot be trusted (not 0 while empty, or it did not follow the typing): the fill is taken as
+    /// done, as for a field that shows no count.</summary>
+    Untrusted,
+
+    /// <summary>Not yet the count typed (the text is set directly next), or, at the last check, a field that counts
+    /// shows itself empty after text was typed into it: the step fails.</summary>
+    NotTaken,
+}
+
+/// <summary>
+/// The count of a password field over one fill, from what it shows without its text (masks, a window text length).
+/// The count is trusted only when the field showed 0 while it was empty (after the clear) and the count changed with
+/// the typing; a control that draws its own number of masks (the same empty and filled, or a fixed number once it
+/// holds anything) is never failed for it. A trusted count must equal the number of characters typed. At the last
+/// check (after the direct set) the step fails only when the field shows itself empty after it showed a count of its
+/// content in this fill: a count that still differs and is not 0 cannot be told from a control's own number of masks.
+/// </summary>
+public sealed class PasswordCount(string typed)
+{
+    private readonly string _typed = typed;
+    private readonly int _elements = new StringInfo(typed).LengthInTextElements;
+    private bool _zeroWhenEmpty;
+    private bool _counted;
+
+    /// <summary>What the field showed before the clear.</summary>
+    public void Before(int? n)
+    {
+        if (n > 0) _counted = true;
+    }
+
+    /// <summary>What the field shows once cleared, before the first key.</summary>
+    public void Empty(int? n)
+    {
+        if (n == 0) _zeroWhenEmpty = true;
+    }
+
+    /// <summary>Waits up to <see cref="FillCheck.ShowLimit"/> for the typed count. <paramref name="last"/>: no direct set
+    /// follows.</summary>
+    public PasswordFill Wait(Func<int?> shown, IUiWait wait, bool last)
+    {
+        if (!_zeroWhenEmpty) return shown() is null ? PasswordFill.NotConfirmable : PasswordFill.Untrusted;
+        int? n = null;
+        var confirmed = wait.Until(() =>
+        {
+            n = shown();
+            if (n > 0) _counted = true;
+            return n is null || Matches(n.Value);
+        }, FillCheck.ShowLimit);
+        if (n is null) return PasswordFill.NotConfirmable;
+        if (confirmed) return PasswordFill.Confirmed;
+        if (!last) return PasswordFill.NotTaken;
+        return n == 0 && _typed.Length > 0 && _counted ? PasswordFill.NotTaken : PasswordFill.Untrusted;
+    }
+
+    private bool Matches(int n) => n == _typed.Length || n == _elements;
 }
 
 /// <summary>What the driver could read of an element for a <c>read</c> step.</summary>
