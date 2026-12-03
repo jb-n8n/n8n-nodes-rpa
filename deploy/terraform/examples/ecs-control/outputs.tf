@@ -13,6 +13,11 @@ output "rds" {
   value       = module.rpa_control.rds
 }
 
+output "migrate_command" {
+  description = "Runs the database migration by hand, for migrate_on_apply = false (the module's README, Upgrades without the AWS CLI)."
+  value       = module.rpa_control.migrate_command
+}
+
 output "notes" {
   description = "What is left to do after apply."
   value       = module.rpa_control.notes
