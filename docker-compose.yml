@@ -124,6 +124,10 @@ services:
       # (127.0.0.1:8081, the default): it is on no network and published nowhere, so n8n's Code nodes cannot reach it;
       # reach it with `docker compose exec control ...`.
       RPA_CONTROL_SERVICE_LISTEN: "8090"
+      # The break-glass admin key for the admin command line (`docker compose exec control
+      # /opt/rpa-control/entrypoint.sh control token --pool <pool>`): off unless both are set in .env (.env.example).
+      RPA_CONTROL_ADMIN_KEY_FILE: ${RPA_CONTROL_ADMIN_KEY_FILE:-}
+      RPA_CONTROL_ADMIN_KEY_EXPIRES: ${RPA_CONTROL_ADMIN_KEY_EXPIRES:-}
     volumes:
       - type: bind
         source: ${RPA_CONTROL_SECRETS_DIR:-./control-secrets}

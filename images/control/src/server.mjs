@@ -33,6 +33,7 @@ import pg from 'pg';
 import { ConfigError, loadConfig } from './config.mjs';
 import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
+import { adminRoutes } from './admin.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLogger } from './log.mjs';
@@ -188,6 +189,7 @@ export function createControl({
   const registry = createRegistry({ pool, log });
   const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts });
   service.upgrade('/v1/machine', machineLeg.upgrade);
+  adminRoutes(admin, { pool, config, log, registry });
   metrics.provide({ machinesConnected: () => registry.size });
   closers.push(() => registry.close(), () => machineLeg.close());
   // The worker leg and the data channels.

@@ -2,8 +2,8 @@
 
 The service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package so far holds
 its Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`):
-two listeners with `/healthz` and `/metrics`, and enrollment. The machine leg, the worker leg, the queue API and the
-admin API are added to it in later releases.
+two listeners with `/healthz` and `/metrics`, enrollment, the machine leg and the admin API. The worker leg and the
+queue API are added to it in later releases.
 
 ## Running the service
 
@@ -86,6 +86,8 @@ rollback.
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |
 | `RPA_CONTROL_APPROVE_NEW_MACHINES` | `1`: a newly enrolled machine, and a machine that moves to a new key, is `pending` until an admin approves it. With `0` a machine with a valid token joins at once (every enrollment is still an audit event with an alert). | `0` |
+| `RPA_CONTROL_ADMIN_KEY_FILE` | A file holding the break-glass admin key for the admin API (`rpa_ak_` and 32 random bytes in base64url). Without it the admin key is off. | none |
+| `RPA_CONTROL_ADMIN_KEY_EXPIRES` | When the admin key stops working, an RFC 3339 time with a time zone (`2027-01-31T00:00:00Z`). Required with `RPA_CONTROL_ADMIN_KEY_FILE`. | none |
 
 Switches take `1` or `0`; anything else is refused.
 
@@ -136,6 +138,37 @@ one of `RPA_CONTROL_PUBLIC_HOSTS`), and adds the machine (`active`, or `pending`
 another letter case) unless the request carries its current key, or an admin released it and the token is for the
 same pool. A revoked key is never accepted again. Every enrollment is an audit event `machine.enroll` with
 `alert: true`.
+
+### Admin API
+
+`/v1/admin/*` on the admin listener only: `tokens` (GET, POST `{pool, uses?, hours?}`, DELETE `tokens/<id>`),
+`machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
+`machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST `{name, pools, queues, expiresAt?}`) and
+`queues` (GET, POST `{name}`). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
+off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
+client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound
+to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark
+the machine, then drop its machine leg (revoke sends `revoked` first; release closes with `machine_released`); the
+machine's next connection is refused.
+
+Two command lines use it. Inside the image, next to the service, `entrypoint.sh control <command>` reads the
+service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file. In the
+Compose stack, where the admin listener is on the container's loopback only:
+
+```sh
+docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
+docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
+docker compose exec control /opt/rpa-control/entrypoint.sh control machines
+```
+
+From another computer that reaches the admin listener (a tunnel or `kubectl port-forward`), `npx n8n-nodes-rpa control`
+does the same with `--admin-url` and the admin key in a file or on standard input.
+
+Make an admin key once, into a file only the service can read:
+
+```sh
+node -e "console.log('rpa_ak_' + require('crypto').randomBytes(32).toString('base64url'))" > admin-key
+```
 
 ## Migrations
 

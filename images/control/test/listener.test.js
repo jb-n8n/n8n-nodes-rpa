@@ -22,14 +22,14 @@ async function withControl(fn, { pool = fakePool(), config = testConfig(), limit
 
 test('admin routes are 404 on the service listener, and service routes 404 on the admin listener', async () => {
   await withControl(async ({ control, service, admin }) => {
-    control.admin.route('GET', '/v1/admin/machines', (req, res, ctx) => ctx.json(200, { machines: [] }));
+    control.admin.route('GET', '/v1/admin/sample', (req, res, ctx) => ctx.json(200, { ok: true }));
     control.service.route('POST', '/v1/queues/q/items', (req, res, ctx) => ctx.json(200, { ok: true }));
 
-    assert.equal((await get(admin, '/v1/admin/machines')).status, 200);
+    assert.equal((await get(admin, '/v1/admin/sample')).status, 200);
     assert.equal((await get(admin, '/metrics')).status, 200);
     assert.equal((await get(service, '/v1/queues/q/items', { method: 'POST', body: '{}' })).status, 200);
 
-    for (const path of ['/v1/admin/machines', '/metrics', '/v1/admin/', '/console']) {
+    for (const path of ['/v1/admin/sample', '/v1/admin/machines', '/metrics', '/v1/admin/', '/console']) {
       const r = await get(service, path);
       assert.equal(r.status, 404, `${path} on the service listener`);
       assert.deepEqual(JSON.parse(r.body), { error: 'not_found', message: 'There is nothing at this path on this listener.' });
