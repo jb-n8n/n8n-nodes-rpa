@@ -28,7 +28,7 @@ const SETS = [
     image: 'ghcr.io/example/rpa-browser:1.63.0',
   },
   {
-    name: 'hpa', release: 'browsers', namespace: 'automation', mode: 'hpa-cpu', drainSeconds: 900, sessions: 6,
+    name: 'hpa', release: 'browsers', namespace: 'automation', mode: 'hpa-cpu', drainSeconds: 900, sessions: 6, requirePolicy: true,
     secret: { name: 'browser-gate', key: 'gate-token' },
     n8nPods: { app: 'n8n-worker' }, n8nNamespaces: null, metricsFrom: [],
     networkPolicy: true, podMonitor: false, cilium: false, min: 2, max: 10, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
@@ -377,6 +377,7 @@ for (const set of SETS) {
     assert.equal(env.BROWSER_GATE_MAX_SESSIONS, String(set.sessions));
     assert.equal(env.BROWSER_GATE_PORT, String(GATE_PORT));
     assert.equal(env.BROWSER_GATE_METRICS_PORT, String(METRICS_PORT));
+    assert.equal(env.BROWSER_GATE_REQUIRE_POLICY, set.requirePolicy ? '1' : '0', 'requirePolicy, off unless set');
     assert.equal(env.XDG_CACHE_HOME, '/tmp/.cache', 'caches go to the writable /tmp');
     assert.equal(env.XDG_CONFIG_HOME, '/tmp/.config', 'config goes to the writable /tmp');
     assert.deepEqual(c.readinessProbe.httpGet, { path: '/healthz', port: 'gate' });
