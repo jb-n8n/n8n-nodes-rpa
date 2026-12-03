@@ -540,6 +540,7 @@ calls are not a column: Run Steps' Data item and error item carry `llmCalls` bes
 
 Nothing deletes a row but you and **RPA: Operations**. Without it, `playwright_runs` grows by one row per run, for
 good: a bot every 5 minutes adds about 105,000 rows a year. `playwright_steps` grows by one row per version sent for
-approval, with its steps and signature. n8n limits the size of all Data Tables together
-(`N8N_DATA_TABLES_MAX_SIZE_BYTES`), and a write past that limit fails, so a run cannot write its row. **RPA:
-Operations** keeps 90 days by default ([RPA: Operations](#rpa-operations)).
+approval, with its steps and signature. n8n limits the size of all its Data Tables together
+(`N8N_DATA_TABLES_MAX_SIZE_BYTES`, 200 MiB by default in n8n 2.45.3 and 2.49.9): once they reach it, n8n refuses every
+insert, update and upsert into any Data Table ("Data table size limit exceeded"), so a run cannot write its row.
+Deleting rows still works. **RPA: Operations** keeps 90 days by default ([RPA: Operations](#rpa-operations)).

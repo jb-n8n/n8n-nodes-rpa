@@ -6,7 +6,10 @@
 #   2. the setup command, run where n8n runs, makes the signing key, the browser credential, the sample site's login,
 #      the import form and the agent entry;
 #   3. every other shipped workflow imports, and the Hello world example runs: a screenshot of example.com and the
-#      sample site's table (docker/test/n8n-compat-run.mjs, inside the container).
+#      sample site's table (docker/test/n8n-compat-run.mjs, inside the container);
+#   4. the daily retention pass of RPA: Operations, run by this n8n on rows made now, deletes nothing as shipped, and
+#      with its cutoff moved ahead deletes exactly the run rows and the rejected and superseded step rows
+#      (docker/test/n8n-retention-proof.mjs, inside the container).
 # Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
 # Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
 # COMPAT_SANDBOX_PORT and COMPAT_MAILPIT_PORT, the ports published on 127.0.0.1 (default 51078, 51080, 51025);
@@ -95,5 +98,8 @@ unset token
 
 echo "== n8n $version: the shipped workflows and Hello world"
 compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-run.mjs
+
+echo "== n8n $version: what the retention pass of RPA: Operations deletes"
+compose exec -T n8n node --input-type=module - <docker/test/n8n-retention-proof.mjs
 
 echo "== n8n $version: passed"
