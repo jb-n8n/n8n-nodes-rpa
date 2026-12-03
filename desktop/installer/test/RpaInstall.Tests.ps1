@@ -6745,6 +6745,18 @@ public static class Program {
     ([regex]::Matches($rpa, 'Get-RpaRouteGiven \$Proxy \$ProxyCredentialFile')).Count | Should -Be 2
   }
 
+  # rpa.cmd typed in PowerShell 7 starts Windows PowerShell through cmd.exe with PowerShell 7's module path, where the
+  # module of Get-Acl cannot be loaded: the check reads the permissions with .NET only.
+  It 'reads the permissions without Get-Acl, so rpa.cmd typed in PowerShell 7 can check a file' {
+    foreach ($script in 'RpaInstall.Plan.ps1', 'Get-Rpa.ps1', (Join-Path 'scripts' 'rpa.ps1')) {
+      $text = Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir $script)
+      $body = $text.Substring($text.IndexOf('function Get-RpaFilePlaceProblem('))
+      $body = $body.Substring(0, $body.IndexOf("`n}") + 2)
+      $body | Should -Not -Match 'Get-Acl\s+-'
+      $body | Should -Match ([regex]::Escape('[IO.File]::GetAccessControl($place.Path, $sections)'))
+    }
+  }
+
   # A path that cannot be resolved is refused with its reason, never passed on to be read.
   It 'refuses a path it cannot resolve, and so does each script that checks one' {
     Get-RpaFilePlaceProblem "ca`0.cer" | Should -BeExactly ("{0} cannot be used: it is not a path on this machine. Put the file in a folder on this machine that only administrators can change, and run this again." -f "ca`0.cer")

@@ -137,13 +137,16 @@ function Get-RpaFilePlaceProblem([string]$Path) {
   if ((New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $trusted += $me.User.Value }
   # Write data, append data, delete, change the rules, take ownership, all; for a folder: delete what is in it, delete,
   # change the rules, take ownership, all.
-  $places = @(@{ Path = $full; Rights = 0x2 -bor 0x4 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 })
+  $places = @(@{ Path = $full; Folder = $false; Rights = 0x2 -bor 0x4 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 })
   for ($folder = [IO.Path]::GetDirectoryName($full); $folder; $folder = [IO.Path]::GetDirectoryName($folder)) {
-    $places += @{ Path = $folder; Rights = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 }
+    $places += @{ Path = $folder; Folder = $true; Rights = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 }
   }
+  # Read with .NET, not Get-Acl: Windows PowerShell started through cmd.exe from PowerShell 7 (rpa.cmd typed there)
+  # inherits PowerShell 7's module path and cannot load the module Get-Acl is in.
+  $sections = [Security.AccessControl.AccessControlSections]'Owner, Access'
   foreach ($place in $places) {
     try {
-      $acl = Get-Acl -LiteralPath $place.Path
+      if ($place.Folder) { $acl = [IO.Directory]::GetAccessControl($place.Path, $sections) } else { $acl = [IO.File]::GetAccessControl($place.Path, $sections) }
       $who = @()
       $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
       if ($trusted -notcontains $owner.Value) { $who += @{ Sid = $owner; Text = '{0} owns {1}' } }
