@@ -3823,7 +3823,10 @@ Describe 'A failed install' {
     ) {
       InModuleScope RpaInstall -Parameters @{ Said = $Said } { Get-RpaEnrollmentKeyName $Said } | Should -BeNullOrEmpty
     }
+  }
 
+  # Remove-RpaMachineKey itself, not mocked as in the context above.
+  Context 'removing the machine key of a failed enrollment' {
     # The removal itself, against this machine's key store: a key made here for the test, which this account may use
     # (the RPA Supervisor's keys are for SYSTEM alone, as which the MSI runs the installer).
     It 'removes a machine key of that name from the Windows key store, and does nothing when there is none' -Skip:($env:OS -ne 'Windows_NT') {
