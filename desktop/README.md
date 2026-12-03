@@ -125,8 +125,10 @@ AI Repair on and a chat model connected):
   Every check runs again on an element the runner finds anew after the first one went away.
 
 Key chords that reach the Windows shell rather than the app (anything with Win, Ctrl+Esc, Ctrl+Shift+Esc,
-Alt+Tab, Alt+Esc) are never sent. `type` goes only into editable text fields, as Unicode keystrokes (no shortcuts or
-mnemonics), and stops if the keyboard focus moves.
+Alt+Tab, Alt+Esc) are never sent. `type` goes only into editable text fields and the parts (spinners) of a date field,
+as Unicode keystrokes (no shortcuts or mnemonics), and stops if the keyboard focus moves. `type`, `check` and `select`
+then read the control back (a read is not input) and succeed only when it shows what was asked
+([What a step checks](../docs/reference/desktop-support.md#what-a-step-checks)).
 
 **This is weaker than the browser's network policy.** The browser policy is enforced on the network: every request
 and redirect is checked against an allow-list. A desktop app talks to its own back end, which the runner cannot
