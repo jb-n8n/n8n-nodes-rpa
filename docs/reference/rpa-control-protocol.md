@@ -667,8 +667,10 @@ the worker's JSON-RPC client, nothing happened.
 It is a feature of version 1, named by the feature token `resumable-channel`. A channel runs with it only when the
 machine, the worker and RPA Control all support it; every other channel runs exactly as [Data channel](#data-channel)
 and [Worker leg](#worker-leg) describe. What works today: the frames, the rules below and their shared cases are fixed
-and tested in the engine and the RPA Supervisor (see [Shared cases](#shared-cases)), but no side announces the feature
-yet, so every channel still runs as version 1 first described it.
+and tested in the engine and the RPA Supervisor (see [Shared cases](#shared-cases)). The RPA Supervisor announces the
+feature in its heartbeats and serves, holds and resumes a channel whose `open` agreed it, as this section describes;
+the worker and RPA Control do not announce it yet. An RPA Control without resume routing never offers the feature (its
+`open` has no `channelFeatures`), so for it nothing changes: every channel runs as version 1 first described it.
 
 Terms used in this section: the **worker** is the RPA node's engine in an n8n worker; the **machine** is the RPA
 Supervisor's connector, which holds the machine leg and the data channel; a **frame** is one binary WebSocket message
