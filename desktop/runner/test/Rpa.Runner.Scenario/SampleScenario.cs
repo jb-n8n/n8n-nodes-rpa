@@ -2,7 +2,6 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Rpa.Runner.Scenario;
 
 // Drives a sample app (the WPF demo or the WebView2 demo) through the runner with what a bot does: sign in, search, read the
@@ -12,7 +11,8 @@ using Rpa.Runner.Scenario;
 // (works / does not work) from what they observed. Each probe has an expected verdict in ExpectedVerdicts, and the
 // scenario fails when a verdict differs from it, in either direction, so CI is green only while the runner does what the
 // support page (docs/reference/desktop-support.md) says. When the runner defects listed there are fixed, the verdicts
-// flip and the table is updated on purpose.
+// flip and the table is updated on purpose. A few rows are recorded without a verdict (RecordedOnly): the scenario
+// writes down what the runner returned and an issue says why it is not judged.
 internal sealed partial class Scenario
 {
     private const int RunLeaseMs = 120_000;
@@ -71,6 +71,17 @@ internal sealed partial class Scenario
         [("webview2", Probe_Screenshot)] = ([Works], ""),
     };
 
+    // Rows recorded in the findings table without a verdict: what the runner returned is written down, and the scenario
+    // does not pass or fail on it. Each names the issue that says why.
+    private const string Recorded = "recorded";
+    private static readonly Dictionary<(string Kind, string Probe), string> RecordedOnly = new()
+    {
+        // The whole date field's value as UI Automation gives it can stay the earlier date after its parts were typed.
+        [("webview2", Row_DateReadAfterParts)] = "#247",
+    };
+    private const string Row_DateReadAfterParts = "date input: read the whole field after typing its parts";
+    private const string PartsDate = "2027-04-20";
+
     private const string Probe_RowsInTree = "grid: every matching row is in the tree";
     private const string Probe_CellByOwnText = "grid cell: read a cell by its own text";
     private const string Probe_CompanyByText = "grid cell: read the Company cell of a row, found by its text";
@@ -106,7 +117,6 @@ internal sealed partial class Scenario
         _runId = $"{kind}-" + Guid.NewGuid().ToString("N")[..8];
         var begun = false;
         var reachedEnd = false;
-        var lastDateRead = "";
         try
         {
             if (!await Step($"{s.Tech}: run.begin and app.launch", async () =>
@@ -214,21 +224,27 @@ internal sealed partial class Scenario
 
             await SetVip(s, true, firstTime: false);
 
-            await DateProbes(s, d => lastDateRead = d);
+            var partsRead = await DateProbes(s);
 
-            await Step($"{s.Tech}: Save again; the file holds vip true and the date the field showed", async () =>
+            string? saved = null;
+            var savedDate = s.Wpf ? DemoDate : PartsDate;
+            await Step($"{s.Tech}: Save again; the file holds vip true and the date that was typed ({savedDate})", async () =>
             {
                 await Act(main(new { automationId = "btnSave" }), "click", new { write = true });
                 var j = await FileWhere(kind, 2, f => f["vip"]?.GetValue<bool>() == true);
+                saved = j["renewal"]?.GetValue<string>();
                 ExpectCommon(j);
                 Expect(j["vip"]?.GetValue<bool>() == true, "vip is true");
-                if (s.Wpf) Expect(j["renewal"]?.GetValue<string>() == DemoDate, $"renewal is {DemoDate} (got {j["renewal"]?.ToJsonString()})");
-                else
-                {
-                    var shown = Regex.IsMatch(lastDateRead, @"^\d+-\d\d-\d\d$") ? lastDateRead : null;
-                    Expect(j["renewal"]?.GetValue<string>() == shown, $"renewal is what the field last read (\"{lastDateRead}\"), got {j["renewal"]?.ToJsonString()}");
-                }
+                Expect(saved == savedDate, $"renewal is {savedDate} (got {j["renewal"]?.ToJsonString()})");
             });
+            if (partsRead is not null)
+                Record(s, Row_DateReadAfterParts, saved is null
+                    ? $"read returned {partsRead}; the page's date is not known (the file was not read)"
+                    : partsRead == $"\"{saved}\""
+                        ? $"read returned {partsRead}, the date the page saved"
+                        : partsRead.StartsWith('"')
+                            ? $"read returned {partsRead} with no error, while the page saved \"{saved}\""
+                            : $"read returned {partsRead}, while the page saved \"{saved}\"");
 
             await ScrollProbe(s);
 
@@ -324,7 +340,9 @@ internal sealed partial class Scenario
 
     private Task<bool> WaitText(Sample s, string text, int ms = PageShowsMs) => Shows(TW(s.MainTitle, new { controlType = "Text", name = text }), ms);
 
-    private async Task DateProbes(Sample s, Action<string> lastRead)
+    /// <summary>The date probes. For WebView2, returns what a read of the whole field gave right after its parts were
+    /// typed (quoted, or the runner's error), for the recorded row; null for WPF.</summary>
+    private async Task<string?> DateProbes(Sample s)
     {
         var date = TW(s.MainTitle, new { automationId = s.DateId });
         async Task Reset()
@@ -348,39 +366,32 @@ internal sealed partial class Scenario
             {
                 await Act(date, "type", new { value = DemoDate }, timeoutMs: ActTimeoutMs);
                 var shown = await Read(date);
-                lastRead(shown);
                 Expect(ParsesAsDemoDate(shown), $"the field reads \"{shown}\"");
                 return $"the field reads \"{shown}\"";
             });
-            return;
+            return null;
         }
         await Reset();
         await Probe(s, Probe_DateWhole, async () =>
         {
             await Act(date, "type", new { value = "03152026" }, timeoutMs: ActTimeoutMs);
             var shown = await Read(date);
-            lastRead(shown);
             Expect(shown == DemoDate, $"the field reads \"{shown}\"");
             return $"the field reads \"{shown}\"";
         });
         // An empty fill cannot empty a web page's date input (the page keeps its date, and the step says so), so the parts
-        // probe types another date than the probe before it: each part must change.
+        // probe types another date than the probe before it: each part must change. The probe judges what the runner
+        // confirms, each part's own fill; the saved file then shows the date the page holds (Save again).
         await Reset();
         await Probe(s, Probe_DateParts, async () =>
         {
             foreach (var (part, text) in new[] { ("Month", "04"), ("Day", "20"), ("Year", "2027") })
                 await Act(TW(s.MainTitle, new { automationId = s.DateId }, new { controlType = "Spinner", name = $"{part} Renewal date" }), "type", new { value = text }, timeoutMs: ActTimeoutMs);
-            // Each fill confirmed its own part; the page updates the whole field's value a moment after the last part.
-            var shown = await Read(date);
-            for (var waited = 0; shown != "2027-04-20" && waited < PageShowsMs; waited += 250)
-            {
-                await Task.Delay(250);
-                shown = await Read(date);
-            }
-            lastRead(shown);
-            Expect(shown == "2027-04-20", $"the field reads \"{shown}\", not \"2027-04-20\"");
-            return $"the field reads \"{shown}\"";
+            return "each part's fill was confirmed on its part";
         });
+        // The read of the whole field right after the parts: recorded, not judged (#247).
+        try { return $"\"{await Read(date)}\""; }
+        catch (RunnerError e) { return $"an error ({e.Message.ReplaceLineEndings(" ")})"; }
     }
 
     private static bool ParsesAsDemoDate(string shown) =>
@@ -475,18 +486,32 @@ internal sealed partial class Scenario
         Console.WriteLine($"FINDING {s.Tech} | {name} | {result} | {note}");
     }
 
+    /// <summary>Writes a row of the findings table without a verdict (see RecordedOnly).</summary>
+    private void Record(Sample s, string name, string note)
+    {
+        _findings.Add((s.Kind, new Verdict(name, Recorded, note)));
+        Console.WriteLine($"FINDING {s.Tech} | {name} | {Recorded} | {note}");
+    }
+
     private void CheckVerdicts(string kind)
     {
         var problems = new List<string>();
         var ran = _findings.Where(f => f.Kind == kind).Select(f => f.Verdict).ToList();
         foreach (var v in ran)
         {
+            if (v.Result == Recorded)
+            {
+                if (!RecordedOnly.ContainsKey((kind, v.Probe))) problems.Add($"\"{v.Probe}\" was recorded and is not a recorded row");
+                continue;
+            }
             if (!ExpectedVerdicts.TryGetValue((kind, v.Probe), out var expected)) problems.Add($"\"{v.Probe}\" ran and the table does not list it");
             else if (!expected.Results.Contains(v.Result))
                 problems.Add($"\"{v.Probe}\" is \"{v.Result}\", the table expects {string.Join(" or ", expected.Results.Select(r => $"\"{r}\""))}{(expected.Issue == "" ? "" : " (" + expected.Issue + ")")}: {v.Note}");
         }
         foreach (var key in ExpectedVerdicts.Keys.Where(k => k.Kind == kind && !ran.Any(v => v.Probe == k.Probe)))
             problems.Add($"\"{key.Probe}\" is in the table and did not run");
+        foreach (var key in RecordedOnly.Keys.Where(k => k.Kind == kind && !ran.Any(v => v.Probe == k.Probe && v.Result == Recorded)))
+            problems.Add($"\"{key.Probe}\" is a recorded row and was not recorded");
         Expect(problems.Count == 0, string.Join("; ", problems));
     }
 
@@ -511,7 +536,8 @@ internal sealed partial class Scenario
         sb.AppendLine("| Control | Result | Issue | Note |").AppendLine("| --- | --- | --- | --- |");
         foreach (var f in _findings.Where(f => f.Kind == kind))
         {
-            var issue = ExpectedVerdicts.TryGetValue((kind, f.Verdict.Probe), out var e) ? e.Issue : "";
+            var issue = ExpectedVerdicts.TryGetValue((kind, f.Verdict.Probe), out var e) ? e.Issue
+                : RecordedOnly.TryGetValue((kind, f.Verdict.Probe), out var r) ? r : "";
             sb.AppendLine($"| {f.Verdict.Probe} | {f.Verdict.Result} | {issue} | {f.Verdict.Note.Replace("|", "/")} |");
         }
         Console.WriteLine();
