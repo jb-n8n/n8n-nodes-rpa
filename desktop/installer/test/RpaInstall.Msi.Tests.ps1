@@ -364,10 +364,18 @@ Describe 'Rpa.wxs' {
   }
 
   It 'hands every property to the deferred action in the order Read-RpaMsiInput reads them, behind the package folder' {
+    # In two parts, as a custom action's value holds 255 characters at most (ICE03): the public properties in a private
+    # property first, then the action's data, which adds the hidden ones (they are last in the order).
+    $public = @($script:Properties | Where-Object { $script:Hidden -notcontains $_ })
+    $publicData = @(Select-Wix "//w:CustomAction[@Property='RpaInstallPublic']")
+    $publicData.Count | Should -Be 1
+    $publicData[0].Id | Should -BeExactly 'RpaInstallPublicData'
+    $publicData[0].Value | Should -BeExactly ('PACKAGE=[RpaPackageDir];' + (@($public | ForEach-Object { '{0}=[{0}]' -f $_ }) -join ';'))
     $data = @(Select-Wix "//w:CustomAction[@Property='RpaInstall']")
     $data.Count | Should -Be 1
-    $data[0].Value | Should -BeExactly ('PACKAGE=[RpaPackageDir];' + (@($script:Properties | ForEach-Object { '{0}=[{0}]' -f $_ }) -join ';'))
+    $data[0].Value | Should -BeExactly ('[RpaInstallPublic];' + (@($script:Hidden | ForEach-Object { '{0}=[{0}]' -f $_ }) -join ';'))
     $data[0].HideTarget | Should -BeExactly 'yes'
+    foreach ($value in $publicData[0].Value, $data[0].Value) { $value.Length | Should -BeLessOrEqual 255 }
   }
 
   It 'names a secret property nowhere else: no registry value, no other action, no condition' {
@@ -400,11 +408,12 @@ Describe 'Rpa.wxs' {
   # can start one without elevation on some Windows builds, and the secure properties would reach SYSTEM. A first install
   # and a major upgrade (a new product code) are not Installed, so they run it.
   It 'runs the installer only when the product is installed, never on a repair, a modify or a patch' {
-    foreach ($id in 'RpaInstallData', 'RpaInstall') {
+    foreach ($id in 'RpaInstallPublicData', 'RpaInstallData', 'RpaInstall') {
       $scheduled = @(Select-Wix ("//w:Custom[@Action='{0}']" -f $id))
       $scheduled.Count | Should -Be 1
       $scheduled[0].Condition | Should -BeExactly 'NOT Installed'
     }
+    @(Select-Wix "//w:Custom[@Action='RpaInstallPublicData']")[0].Before | Should -BeExactly 'RpaInstallData'
     @(Select-Wix "//w:Custom[@Action='RpaInstallData']")[0].Before | Should -BeExactly 'RpaInstall'
     # Each build gets its own product code (no ProductCode attribute), so a rebuild of the same version is an upgrade too.
     $script:Package.ProductCode | Should -BeNullOrEmpty

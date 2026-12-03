@@ -83,9 +83,13 @@
     </Feature>
 
     <Binary Id="RpaMsiActions" SourceFile="$(var.RpaActionsDll)" />
-    <!-- The order is the one Read-RpaMsiInput (RpaInstall.Plan.ps1) reads; the custom action takes PACKAGE off. -->
+    <!-- The order is the one Read-RpaMsiInput (RpaInstall.Plan.ps1) reads; the custom action takes PACKAGE off. In two
+         actions, as one value is limited to 255 characters: the public properties first (RpaInstallPublic, private,
+         no secret in it), then the action's data, which adds the hidden ones. -->
+    <CustomAction Id="RpaInstallPublicData" Property="RpaInstallPublic"
+                  Value="PACKAGE=[RpaPackageDir];CONTROL_URL=[CONTROL_URL];MACHINENAME=[MACHINENAME];BOTUSER=[BOTUSER];SIGNINMODE=[SIGNINMODE];WITHBROWSER=[WITHBROWSER];CONTROL_CA=[CONTROL_CA]" />
     <CustomAction Id="RpaInstallData" Property="RpaInstall" HideTarget="yes"
-                  Value="PACKAGE=[RpaPackageDir];CONTROL_URL=[CONTROL_URL];MACHINENAME=[MACHINENAME];BOTUSER=[BOTUSER];SIGNINMODE=[SIGNINMODE];WITHBROWSER=[WITHBROWSER];CONTROL_CA=[CONTROL_CA];ENROLLMENT_TOKEN=[ENROLLMENT_TOKEN];PROXY=[PROXY];PROXYUSER=[PROXYUSER];PROXYPASSWORD=[PROXYPASSWORD];BOTPASSWORD=[BOTPASSWORD]" />
+                  Value="[RpaInstallPublic];ENROLLMENT_TOKEN=[ENROLLMENT_TOKEN];PROXY=[PROXY];PROXYUSER=[PROXYUSER];PROXYPASSWORD=[PROXYPASSWORD];BOTPASSWORD=[BOTPASSWORD]" />
     <CustomAction Id="RpaInstall" BinaryRef="RpaMsiActions" DllEntry="RunInstaller" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
     <CustomAction Id="RpaUninstallData" Property="RpaUninstall" Value="PACKAGE=[RpaPackageDir]" />
     <CustomAction Id="RpaUninstall" BinaryRef="RpaMsiActions" DllEntry="RunUninstaller" Execute="deferred" Impersonate="no" Return="check" />
@@ -94,6 +98,7 @@
       <!-- NOT Installed: a first install, and a major upgrade (each build has a product code of its own). Never a repair,
            a modify or a patch of the installed product, which a standard user can start on some Windows builds: its
            properties would reach the installer as SYSTEM. Settings change only through a new install or an upgrade. -->
+      <Custom Action="RpaInstallPublicData" Before="RpaInstallData" Condition="NOT Installed" />
       <Custom Action="RpaInstallData" Before="RpaInstall" Condition="NOT Installed" />
       <Custom Action="RpaInstall" Before="InstallFinalize" Condition="NOT Installed" />
       <Custom Action="RpaUninstallData" Before="RpaUninstall" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
