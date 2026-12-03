@@ -380,13 +380,24 @@ public sealed record Welcome(string MachineId, string Name, string Pool, IReadOn
     }
 }
 
-public sealed record OpenChannel(string Channel, string Nonce) : ServiceMessage
+/// <summary>Open a data channel. Offer: what RPA Control agreed for the channel (channelFeatures, and the channel secret
+/// of a resumable channel), or null when the open has no channelFeatures and the channel runs as version 1 describes.
+/// What the record prints leaves the secret out.</summary>
+public sealed record OpenChannel(string Channel, string Nonce, ChannelOffer? Offer = null) : ServiceMessage
 {
     public override string Type => "open";
-    public override JsonObject ToJsonNode() => new() { ["type"] = Type, ["channel"] = Channel, ["nonce"] = Nonce };
+    public override JsonObject ToJsonNode()
+    {
+        var o = new JsonObject { ["type"] = Type, ["channel"] = Channel, ["nonce"] = Nonce };
+        if (Offer is null) return o;
+        o[ResumableFrames.ChannelFeaturesField] = FeaturesNode(Offer.ChannelFeatures);
+        if (Offer.ChannelSecret is not null) o[ResumableFrames.ChannelSecretField] = Offer.ChannelSecret;
+        return o;
+    }
 }
 
-/// <summary>Parsed, but not sent by a version 1 service: a machine ignores it.</summary>
+/// <summary>Open a resumable channel the machine holds again (ResumableChannel); a machine that does not hold it
+/// ignores it.</summary>
 public sealed record ResumeChannel(string Channel, string Nonce) : ServiceMessage
 {
     public override string Type => "resume";
@@ -682,10 +693,28 @@ public static class ControlMessages
         {
             "challenge" => ReadChallenge(m),
             "welcome" => ReadWelcome(m),
-            "open" => new OpenChannel(Str(m, "channel", ControlFormats.Channel), Str(m, "nonce", ControlFormats.Hex64)),
+            "open" => new OpenChannel(Str(m, "channel", ControlFormats.Channel), Str(m, "nonce", ControlFormats.Hex64), ReadOffer(m)),
             "resume" => new ResumeChannel(Str(m, "channel", ControlFormats.Channel), Str(m, "nonce", ControlFormats.Hex64)),
             _ => new Revoked(),
         };
+    }
+
+    /// <summary>The channelFeatures and channelSecret of an open (ResumableFrames.ParseChannelOffer), or null without
+    /// either: a channel as version 1 describes it. One that does not follow the table makes the open invalid_message.</summary>
+    private static ChannelOffer? ReadOffer(JsonElement m)
+    {
+        var fields = new JsonObject();
+        foreach (var name in new[] { ResumableFrames.ChannelFeaturesField, ResumableFrames.ChannelSecretField })
+            if (TryField(m, name, out var value)) fields[name] = JsonNode.Parse(value.GetRawText());
+        if (fields.Count == 0) return null;
+        try
+        {
+            return ResumableFrames.ParseChannelOffer(fields, resume: false);
+        }
+        catch (ResumableChannelException e)
+        {
+            throw Invalid(e.Field);
+        }
     }
 
     private static Challenge ReadChallenge(JsonElement m)

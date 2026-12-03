@@ -96,6 +96,7 @@ test('start: with a database at the schema of this build, both listeners serve /
     const started = entries().find((e) => e.msg === 'started');
     assert.equal(started.schema, (await loadMigrations()).at(-1).version, 'the last migration of this build');
     assert.deepEqual(started.publicHosts, ['rpa.example.com']);
+    assert.equal(started.leader, false, 'another replica holds the lease: this one follows, and /healthz is still true');
   } finally {
     await control?.close(100);
     await stub.close();
@@ -275,7 +276,8 @@ function upgraded(base, path) {
 }
 
 test('stop: upgraded sockets held open do not hold it: the closers run, what is left is destroyed, the pool is closed, exit code 0', { timeout: 15_000 }, async () => {
-  const stub = await startPgStub();
+  // The lease is free: the service leads, so it takes the upgrades, and gives the lease up at the stop.
+  const stub = await startPgStub({ leader: 'free' });
   const urlFile = join(mkdtempSync(join(tmpdir(), 'rpa-control-stop-')), 'db-url');
   writeFileSync(urlFile, stub.url());
   const { log, entries } = memoryLog();
@@ -323,7 +325,9 @@ test('stop: upgraded sockets held open do not hold it: the closers run, what is 
     assert.ok((await forgotten.closed) - t0 < took + 100, 'the socket no closer closed was destroyed');
     for (let i = 0; i < 50 && stub.connections > 0; i++) await sleep(20);
     assert.equal(stub.connections, 0, 'the pool was closed');
-    assert.deepEqual(entries().map((e) => e.msg), ['started', 'stopping']);
+    assert.deepEqual(entries().map((e) => e.msg), ['leading', 'started', 'stopping', 'stopped leading']);
+    assert.equal(entries().find((e) => e.msg === 'started').leader, true);
+    assert.ok(stub.queries.some((q) => q.startsWith('UPDATE leader SET holder = NULL')), 'the lease was given up');
   } finally {
     await control?.close(100); // the same close when the stop ran; a stop for a test that failed before it
     await stub.close();
@@ -453,9 +457,11 @@ test('start against Postgres: refuses a schema behind this build, then serves /h
     const control = await start(config, { log, listen: LOOPBACK });
     try {
       for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
+      assert.equal(control.leader.isLeader(), true, 'alone on the database, it takes the free lease at start');
     } finally {
       await control.close(100);
     }
+    assert.equal((await pool.query('SELECT holder FROM leader')).rows[0].holder, null, 'and gives it up at the stop');
     const password = decodeURIComponent(new URL(process.env.RPA_CONTROL_TEST_DATABASE_URL).password);
     if (password) assert.ok(!text().includes(password), 'the start log holds no password');
   });

@@ -27,9 +27,10 @@ export const LAST_SEEN_FLUSH_MS = 10_000;
 
 /**
  * The machines table as the registry reads and writes it. Every statement is one round trip through the pool.
- * @param {{ query: Function }} pool
+ * @param {{ query: Function }} pool reads
+ * @param {{ query: Function }} [writePool] writes (last_seen): the leader's checked writes (leader.mjs fenced)
  */
-export function createMachineStore(pool) {
+export function createMachineStore(pool, writePool = pool) {
   return {
     /** The row of a machine id, or undefined (also for an id that is not a stored id's form). */
     async findMachine(machineId) {
@@ -41,7 +42,7 @@ export function createMachineStore(pool) {
     /** Writes last_seen (and the version a heartbeat named) for each { id, seenAt: Date, version }. */
     async recordSeen(seen) {
       if (seen.length === 0) return;
-      await pool.query(
+      await writePool.query(
         `UPDATE machines AS m SET last_seen = v.seen, version = COALESCE(v.version, m.version)
            FROM unnest($1::uuid[], $2::timestamptz[], $3::text[]) AS v (id, seen, version)
           WHERE m.id = v.id AND (m.last_seen IS NULL OR m.last_seen < v.seen)`,
@@ -67,14 +68,17 @@ export function createMachineStore(pool) {
 }
 
 /**
- * @param {{ store?: ReturnType<typeof createMachineStore>, pool?: { query: Function }, log: ReturnType<import('./log.mjs').createLogger>,
+ * @param {{ store?: ReturnType<typeof createMachineStore>, pool?: { query: Function }, writePool?: { query: Function },
+ *   log: ReturnType<import('./log.mjs').createLogger>,
  *   onEvent?: (event: { type: string, machineId: string }) => void, flushMs?: number, offlineAfterMs?: number,
- *   now?: () => number, wallClock?: () => Date }} options store: the machines table (default: createMachineStore(pool));
+ *   now?: () => number, wallClock?: () => Date }} options store: the machines table (default: createMachineStore(pool,
+ *   writePool), writePool: where its writes go, the leader's checked writes);
  *   now: the monotonic clock in ms; wallClock: the time written to last_seen
  */
 export function createRegistry({
   store,
   pool,
+  writePool,
   log,
   onEvent = () => {},
   flushMs = LAST_SEEN_FLUSH_MS,
@@ -82,7 +86,7 @@ export function createRegistry({
   now = () => performance.now(),
   wallClock = () => new Date(),
 }) {
-  const machines = store ?? createMachineStore(pool);
+  const machines = store ?? createMachineStore(pool, writePool);
   /** @type {Map<string, any>} machine id -> entry */
   const live = new Map();
   /** machine id -> how often it was dropped (one number per machine that ever was) */

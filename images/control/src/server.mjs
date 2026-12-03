@@ -18,7 +18,12 @@
 // a clean stop, so a start that ends in any unforeseen way is not taken for success. SIGUSR1 opens no inspector: the start
 // script runs Node with --disable-sigusr1 (Node 22.14 or later).
 //
-// The stop, in order (close()): /healthz fails at once; the listeners take no new connections and requests in progress
+// Leadership (leader.mjs): of two replicas one leads; the other answers /healthz and /metrics and everything else
+// with 503 not_leader. start() keeps the lease on a connection of its own and hands the service the leader's checked
+// writes; a replica that stops leading closes every connection at once.
+//
+// The stop, in order (close()): /healthz fails at once; the heartbeats not yet written are written and the lease is
+// given up (the other replica takes over at its next try); the listeners take no new connections and requests in progress
 // get graceMs, then the HTTP connections left are closed; the onClose functions run, last registered first, each for
 // at most closeStepMs (they close the upgraded sockets, which are not the servers' any more); the connections still
 // open get remainingMs, then are destroyed; last, the database pool is closed (DATABASE_TIMEOUTS.closeMs at most).
@@ -38,6 +43,7 @@ import { adminRoutes } from './admin.mjs';
 import { createAudit } from './audit.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
+import { createLeader, soleReplica } from './leader.mjs';
 import { createLogger } from './log.mjs';
 import { machinesRoute } from './machines-route.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
@@ -163,7 +169,9 @@ const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONT
  *   limits?: Partial<import('./http.mjs').DEFAULT_LIMITS>, closeTimeoutMs?: number, remainingMs?: number, closePool?: boolean }} options
  *   closeTimeoutMs: how long close() waits for each onClose function; remainingMs: how long it then waits for the
  *   connections still open; closePool: close() ends the pool last (start() owns its pool; tests pass their own);
- *   deliverAudit: listen() starts the delivery of the audit outbox when an audit address is set (tests drive it)
+ *   deliverAudit: listen() starts the delivery of the audit outbox when an audit address is set (tests drive it);
+ *   leader: this replica's leadership (leader.mjs createLeader, which start passes; started by its owner). Without one
+ *   the control is a replica on its own that always leads (soleReplica), as the tests of single parts run it.
  */
 export function createControl({
   config,
@@ -176,29 +184,33 @@ export function createControl({
   remainingMs = STOP_LIMITS.remainingMs,
   closePool = false,
   deliverAudit = true,
+  leader = soleReplica(pool),
 }) {
+  // Every write the service makes goes through the leader's check (leader.mjs); reads, health, metrics and the
+  // events of what this process saw (audit.mjs) use the pool.
+  const writes = leader.fenced;
   const proxies = proxyList(config.trustedProxies);
-  const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls });
-  const admin = createListener('admin', { log, proxies, limits });
+  const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls, leading: leader.isLeader });
+  const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader });
   const health = createHealth({ pool, ...healthOptions });
   const metrics = createMetrics({ pool, ...metricsOptions });
-  // One replica leads until lease-row leadership is added; that part provides the real flag.
-  metrics.provide({ leader: () => true });
+  metrics.provide({ leader: () => leader.isLeader() });
 
   service.route('GET', '/healthz', healthRoute(health));
-  service.route('POST', '/v1/enroll', enrollRoute({ pool, config, log }));
+  service.route('POST', '/v1/enroll', enrollRoute({ pool: writes, config, log }));
   admin.route('GET', '/healthz', healthRoute(health));
   admin.route('GET', '/metrics', metricsRoute(metrics));
 
   const closers = [];
   // The audit outbox: closed last (registered first), so the records of what the stop ends are written.
-  const audit = createAudit({ pool, settings: config.audit, log });
+  const audit = createAudit({ pool, settings: config.audit, log, leader });
   closers.push(() => audit.close());
   metrics.provide({ auditDelivered: () => audit.counters.delivered, auditFailures: () => audit.counters.failures });
   // The machine leg; the registry holds its machines (the admin API drops and lists them through it).
   const machineOf = (e) => ({ id: e.machineId, name: e.name, pool: e.pool });
   const registry = createRegistry({
     pool,
+    writePool: writes,
     log,
     onEvent: (e) => {
       if (e.type === 'machine.duplicate') audit.emit('machine.duplicate', { actor: `machine:${e.machineId}`, alert: true, machine: machineOf(e) });
@@ -215,14 +227,21 @@ export function createControl({
   closers.push(() => registry.close(), () => machineLeg.close());
   // The worker leg and the data channels.
   const workerLeg = createWorkerLeg({
-    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key), audit,
+    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key), audit, leading: leader.isLeader,
   });
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
-  adminRoutes(admin, { pool, config, log, registry, workerLeg, audit });
+  adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
   closers.push(() => workerLeg.close());
+  // A replica that stops leading closes every connection at once (close code 1012, reason not_leader): machines and
+  // workers connect again and reach the replica that leads.
+  leader.subscribe((change) => {
+    if (change.leading) return;
+    workerLeg.endAll();
+    machineLeg.close().catch((err) => log.error('could not close the machine legs', { error: err }));
+  });
   const servers = { service: service.server, admin: admin.server };
   let closing;
 
@@ -252,6 +271,10 @@ export function createControl({
 
   async function doClose(graceMs) {
     health.stopping();
+    // A planned stop gives the lease up first (the other replica takes over at its next try); from here on this replica
+    // takes no request but /healthz and /metrics, and closing its connections is the same path as a failure.
+    await step(() => registry.flush(), closeTimeoutMs);
+    await step(() => leader.release(), closeTimeoutMs);
     // An upgraded socket is still a connection of its server, so nothing here waits for the servers' own close: it
     // would wait for the sockets only the onClose functions close.
     await Promise.all([service.drain(graceMs), admin.drain(graceMs)]);
@@ -270,9 +293,10 @@ export function createControl({
     admin,
     registry,
     audit,
+    leader,
     /**
      * Starts both listeners (config.service and config.admin unless given). If one cannot listen, neither does, and the
-     * error names the setting.
+     * error names the setting. The leader is started by its owner (start), after the listeners.
      */
     async listen(addresses = { service: config.service, admin: config.admin }) {
       const results = await Promise.allSettled([listenOne('service', addresses.service), listenOne('admin', addresses.admin)]);
@@ -321,6 +345,7 @@ export function createControl({
  */
 export async function start(config, { log = createLogger(), listen, startTimeoutMs = DATABASE_TIMEOUTS.startMs, timeouts } = {}) {
   const pool = createPool(config.database, { log, timeouts });
+  let leasePool;
   try {
     const schema = await within(
       verifySchema(pool, { allowAhead: config.database.allowNewerSchema, log: (m) => log.warn(m) }),
@@ -328,8 +353,15 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       'ETIMEDOUT',
       `the database did not answer the schema check within ${startTimeoutMs} ms`,
     );
-    const control = createControl({ config, pool, log, closePool: true });
+    // The lease is kept on a connection of its own, so a pool busy with the service's queries cannot delay a renewal.
+    leasePool = createPool({ connectionString: config.database.connectionString, poolMax: 1 }, { log, timeouts });
+    const leader = createLeader({ pool, leasePool, log });
+    const control = createControl({ config, pool, log, closePool: true, leader });
+    // The first of the closers to run (the last registered): the lease was given up at the start of the stop.
+    control.onClose(() => leasePool.end());
     await control.listen(listen);
+    // One round at once (leading or not is then known), then on its own.
+    await leader.start();
     log.info('started', {
       service: control.address('service'),
       admin: control.address('admin'),
@@ -338,10 +370,13 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       requirePolicy: config.requirePolicy,
       auditEndpoint: config.audit.endpoint?.host ?? null,
       schema: schema.current,
+      leader: leader.isLeader(),
+      replica: leader.holder,
     });
     return control;
   } catch (err) {
     pool.end(); // bounded, and not awaited: the caller logs and exits now
+    leasePool?.end();
     throw err;
   }
 }

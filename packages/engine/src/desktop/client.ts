@@ -4,6 +4,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import {
   RUNNER_DISCONNECTED, RUNNER_FINGERPRINT_INVALID, RUNNER_URL_HAS_CREDENTIALS, RUNNER_URL_NOT_SECURE, runnerFingerprintMismatch, runnerTokenRefused,
@@ -178,11 +179,12 @@ function upgrade(socket: TLSSocket, addr: RunnerAddress, token: string, timeoutM
 
 /**
  * Another way to a runner than the direct connection (RPA Control: control-client.ts). `open` resolves with a socket
- * on which the runner's JSON-RPC protocol starts, and any bytes already read from it; the socket is paused.
+ * on which the runner's JSON-RPC protocol starts, and any bytes already read from it; the socket is paused. The socket
+ * is a stream of WebSocket frames: the TLS socket itself, or one that carries the frames over a resumable channel.
  */
 export interface RunnerTransport {
   readonly kind: string;
-  open(opts: { timeoutMs: number; signal?: AbortSignal }): Promise<{ socket: TLSSocket; rest: Buffer }>;
+  open(opts: { timeoutMs: number; signal?: AbortSignal }): Promise<{ socket: Duplex; rest: Buffer }>;
 }
 const isTransport = (t: RunnerEndpoint | RunnerTransport): t is RunnerTransport => typeof (t as RunnerTransport).open === 'function';
 
@@ -251,7 +253,7 @@ export class RunnerClient {
   /** A call other than run.heartbeat and run.end got no answer in time. */
   private unansweredCall = false;
 
-  constructor(private readonly socket: TLSSocket, rest: Buffer) {
+  constructor(private readonly socket: Duplex, rest: Buffer) {
     this.pings = new PingAnswers(socket, true);
     this.closedPromise = new Promise((resolve) => socket.once('close', () => { this.ended(); resolve(); }));
     socket.on('data', (chunk: Buffer) => this.onData(chunk));

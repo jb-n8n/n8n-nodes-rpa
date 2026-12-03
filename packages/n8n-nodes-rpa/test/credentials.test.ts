@@ -23,9 +23,9 @@ import { RpaStepVerifyApi } from '../credentials/RpaStepVerifyApi.credentials.js
 import { browserConfig, CREDENTIALS, desktopRunnerConfig, siteLoginConfig } from '../nodes/Playwright/config.js';
 import { browserTestResult, CREDENTIAL_TEST_WAIT_MS, rpaControlTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
 import {
-  loadControlProtocol, MAX_ANSWER_BYTES, RETRY_AFTER_DEFAULT_MS, RETRY_AFTER_MAX_MS, RPA_CONTROL_CA_PRIVATE_KEY, RPA_CONTROL_CA_REFUSED, RPA_CONTROL_CREDENTIAL,
+  loadControlProtocol, MAX_ANSWER_BYTES, RPA_CONTROL_CA_PRIVATE_KEY, RPA_CONTROL_CA_REFUSED, RPA_CONTROL_CREDENTIAL,
   RPA_CONTROL_KEY_ADDRESS_REFUSED, RPA_CONTROL_KEY_MISSING, RPA_CONTROL_KEY_UNBOUND, RPA_CONTROL_URL_MISSING, RPA_CONTROL_URL_REFUSED, rpaControlConfig,
-  rpaControlKeyElsewhere,
+  RPA_CONTROL_LEADER_WAIT_MS, rpaControlKeyElsewhere, rpaControlReplicasChanging,
 } from '../nodes/Playwright/control.js';
 import { STEP_VERIFY_CREDENTIAL, stepSigningConfig } from '../nodes/Playwright/step-credentials.js';
 
@@ -764,7 +764,7 @@ describe('RPA Control credential', () => {
     const cases: [string, RegExp][] = [
       [newKey('rpa_ak_'), /is RPA Control's admin key, which never goes into n8n/],
       [newKey('rpa_et_'), /is an enrollment token, which enrolls a Windows machine/],
-      [`${key}x`, /is not a client key: one starts with rpa_ck_ and has 50 characters/],
+      [`${key}x`, /is not a client key: one starts with rpa_ck_ and has 50 characters, not counting the @ and the address after it/],
       [key.slice(0, -1), /is not a client key/],
       ['Bearer ' + key, /is not a client key/],
     ];
@@ -925,27 +925,34 @@ describe('RPA Control credential test', () => {
     }
   });
 
-  it('asks again while RPA Control answers 503 not_leader, after its Retry-After of at most 3 s (1 s when it gives none); then says it is busy', async () => {
+  it('asks again while RPA Control answers 503 not_leader, with the protocol\'s backoff and its Retry-After as the floor; after about 15 s it says the replicas are changing over', async () => {
     const protocol = await loadControlProtocol();
-    const notLeader = (retryAfter?: string): Reply => ({ status: 503, body: { error: 'not_leader', message: 'not leading' }, headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter } });
-    const waits: number[] = [];
-    const sleep = async (ms: number) => void waits.push(ms);
-    const retryAfter = ['5', 'x', undefined, '0'];
-    const control = await fakeControl({ connect: (n) => (n - 2 < retryAfter.length ? notLeader(retryAfter[n - 2]) : { status: 400, body: { error: 'invalid_message', message: 'machine or pool is missing' } }) });
+    const notLeader = (): Reply => ({ status: 503, body: { error: 'not_leader', message: 'not leading' }, headers: { 'retry-after': '1' } });
+    // A clock of the test: sleeping moves it, so nothing waits. random 0.5: the first wait is the floor of 1 s lengthened to 1250 ms, then the backoff's own.
+    const clock = () => {
+      let at = 0;
+      const waits: number[] = [];
+      return { waits, now: () => at, random: () => 0.5, sleep: async (ms: number) => void (waits.push(ms), (at += ms)) };
+    };
+    const twice = clock();
+    const control = await fakeControl({ connect: (n) => (n <= 3 ? notLeader() : { status: 400, body: { error: 'invalid_message', message: 'machine or pool is missing' } }) });
     try {
-      const r = await rpaControlTestResult({ url: control.url, clientKey: boundTo(newKey(), control.url) }, protocol, { ...quick, tries: 5, sleep });
+      const r = await rpaControlTestResult({ url: control.url, clientKey: boundTo(newKey(), control.url) }, protocol, { ...quick, ...twice });
       expect(r.status).toBe('OK');
-      expect(waits).toEqual([RETRY_AFTER_MAX_MS, RETRY_AFTER_DEFAULT_MS, RETRY_AFTER_DEFAULT_MS, 0]);
-      expect([RETRY_AFTER_MAX_MS, RETRY_AFTER_DEFAULT_MS]).toEqual([3000, 1000]);
-      expect(control.seen.map((s) => s.path)).toEqual(['/healthz', ...Array(5).fill('/v1/connect')]);
+      expect(twice.waits).toEqual([1250, 1000]);
+      expect(control.seen.map((s) => s.path)).toEqual(['/healthz', '/v1/connect', '/v1/connect', '/v1/connect']);
     } finally {
       await control.close();
     }
-    const stuck = await fakeControl({ connect: () => notLeader('0') });
+    const always = clock();
+    const stuck = await fakeControl({ connect: notLeader });
     try {
-      const r = await rpaControlTestResult({ url: stuck.url, clientKey: boundTo(newKey(), stuck.url) }, protocol, { ...quick, tries: 2 });
-      expect(r).toEqual({ status: 'Error', message: `RPA Control at ${stuck.url} is busy (not_leader): test again in a minute. The client key was not checked.` });
-      expect(stuck.seen).toHaveLength(3);
+      const r = await rpaControlTestResult({ url: stuck.url, clientKey: boundTo(newKey(), stuck.url) }, protocol, { ...quick, ...always });
+      expect(r).toEqual({ status: 'Error', message: `${rpaControlReplicasChanging(stuck.url)} The client key was not checked.` });
+      expect(rpaControlReplicasChanging('X')).toBe('RPA Control at X: its replicas are changing over (not_leader). Try again in a minute.');
+      expect(always.waits).toEqual([1250, 1000, 2000, 4000]);
+      expect(always.waits.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(RPA_CONTROL_LEADER_WAIT_MS);
+      expect(stuck.seen).toHaveLength(1 + 5);
     } finally {
       await stuck.close();
     }
@@ -955,6 +962,14 @@ describe('RPA Control credential test', () => {
       const r = await rpaControlTestResult({ url: proxy.url, clientKey: boundTo(newKey(), proxy.url) }, protocol, quick);
       expect(r).toEqual({ status: 'Error', message: otherService(proxy.url) });
       expect(proxy.seen).toHaveLength(2);
+      // Nor is a 503 with another code of RPA Control's own.
+      const busy = await fakeControl({ connect: () => ({ status: 503, body: { error: 'internal_error', message: 'x' } }) });
+      try {
+        await rpaControlTestResult({ url: busy.url, clientKey: boundTo(newKey(), busy.url) }, protocol, quick);
+        expect(busy.seen).toHaveLength(2);
+      } finally {
+        await busy.close();
+      }
     } finally {
       await proxy.close();
     }
