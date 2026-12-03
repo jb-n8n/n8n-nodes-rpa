@@ -194,8 +194,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Steps](docs/reference/steps.md) | Every browser and desktop step, locators, conditions, sign-in, AI repair |
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |
-| [Security](docs/reference/security.md) | What a run may do, signing, approval, agents, secrets |
-| [Threat model](docs/reference/threat-model.md) | The parts, their boundaries, the main threats and the control for each |
+| [Security](docs/reference/security.md) | What a run may do, signing, approval, agents, secrets; and the [threat model](docs/reference/threat-model.md): the parts, their boundaries, the main threats and the control for each |
 | [Backup and restore](docs/reference/backup-and-restore.md) | What to back up of n8n, RPA Control and the Windows machines, and how to restore it |
 | [AI data](docs/reference/ai-data.md) | What the node sends to a chat model, when, and how to limit it |
 | [Operator guide](docs/reference/operator.md) | Installing the node, the browser service, queue mode |
