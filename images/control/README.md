@@ -294,7 +294,7 @@ To run them, create the roles and database with `test/setup-roles.sql` (as the s
 `RPA_CONTROL_TEST_DATABASE_URL` to the owner role's connection string and `RPA_CONTROL_TEST_APP_DATABASE_URL` to the
 runtime role's. The owner needs `CREATEDB`: some tests create and drop their own database. Run the suite a second time
 with both URLs pointing at PgBouncer in transaction mode (set `auth_dbname` to `rpa_control` so the pooler's own lookup
-connection does not stay in the databases the tests drop).
+connection does not stay in the databases the tests drop). Set `RPA_CONTROL_TEST_POOLED=1` for that run: the teardown then does not wait for the pooler's idle server connections. `setup-roles.sql` also grants the owner `pg_signal_backend`, which dropping a test database needs when an autovacuum worker is in it.
 
 The tests of a database that stops answering, refuses or hangs at start use `test/pg-stub.js`, a stand-in Postgres
 server in the test process, and need no database. The signal and exit-code tests run the service in a child process
