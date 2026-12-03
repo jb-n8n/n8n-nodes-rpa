@@ -17,7 +17,10 @@
 #      callers; then the reader gives the bot the owner's signed row, which its Run steps runs against the sample site,
 #      and a row the member writes into its own playwright_steps is not what runs (docker/test/n8n-compat-tables.mjs,
 #      in two phases around check layout, with an invited member's personal project). n8n here has no licence for team
-#      projects, so `setup --profile enterprise` (which makes them) is not run here.
+#      projects, so `setup --profile enterprise` (which makes them) is not run here;
+#   6. the step editor of RPA: Import and approve a bot on two copies of the form, the one setup made and a second
+#      made as setup makes another: both publish, and each copy's editor address answers 200 with the shipped page in
+#      n8n's sandbox (docker/test/n8n-compat-editor.mjs, inside the container, last: the second copy is left in place).
 # Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
 # Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
 # COMPAT_SANDBOX_PORT and COMPAT_MAILPIT_PORT, the ports published on 127.0.0.1 (default 51078, 51080, 51025);
@@ -168,5 +171,8 @@ layout_json
 layout_says after
 rm -f "$tmp/api-key" "$tmp/layout.json"
 MEMBER_ID="$member_id" PHASE=after compose exec -T -e MEMBER_ID -e PHASE n8n node --input-type=module - <docker/test/n8n-compat-tables.mjs
+
+echo "== n8n $version: the step editor on two copies of the import form"
+compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-editor.mjs
 
 echo "== n8n $version: passed"

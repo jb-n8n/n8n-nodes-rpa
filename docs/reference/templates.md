@@ -162,8 +162,13 @@ nothing.
   so they are not taken from it: …`), so a group or request is not dropped without a word; the last page says what was signed (`Optional groups: …`, `Allowed requests: …`)
   ([Steps](steps.md#allowed-requests)). The
   page has **AI Repair** (ticked to start: a chat model may propose changed steps, which run only after a person approves them) and **Pictures** (unticked to start: an AI repair may send screenshots of the app windows to the chat model, secrets covered; browser steps never send any) for each bot, signed with its steps by a key-pair key. The
-  **Decision** is **Approve and sign** or **Reject**. A page left unanswered for 10 minutes
-  signs nothing. Once it is answered, **Versions now** reads the steps table again and **Still the next version?**
+  **Decision** is **Approve and sign** or **Reject**. Last on the page, a link opens each step list in the step
+  editor (**Step editor**, a webhook of this workflow that answers with a static page: [Security](security.md)). On a
+  new import of one step list, the page also has **Edited steps (JSON)** and a third decision, **Check the edited
+  steps instead**: **Edited steps?** sends the box through **The steps as a file** and **The upload** to **Import
+  steps** again, which checks and tries them and shows this page again; nothing is signed. Several step lists, or a
+  change of an approved bot, are changed again on the import form instead, and the page says how. A page left
+  unanswered for 10 minutes signs nothing. Once it is answered, **Versions now** reads the steps table again and **Still the next version?**
   checks that no row of a name on the page has that version or a higher one: another review page of the same bot,
   open at the same time, may have been answered first, or a repair of the data feed sent for approval by email. Then
   nothing is signed or rejected, and **Approved meanwhile** (titled Another version came first) says that another

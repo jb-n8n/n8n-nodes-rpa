@@ -103,7 +103,7 @@ jobs:
           {
             echo "### n8n $VERSION ($CHANNEL): $result"
             echo '```'
-            grep -E '^(== |n8n loaded|imported:|Hello world:|tables:|FAIL|n8n-compat:|n8n did not|the container runs)' "$RUNNER_TEMP/n8n-compat.log" || true
+            grep -E '^(== |n8n loaded|imported:|Hello world:|tables:|step editor:|FAIL|n8n-compat:|n8n did not|the container runs)' "$RUNNER_TEMP/n8n-compat.log" || true
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
           if [ "$status" -ne 0 ] && [ "$CHANNEL" = beta ]; then
