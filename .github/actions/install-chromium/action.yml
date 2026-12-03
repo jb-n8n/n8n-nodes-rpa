@@ -1,0 +1,44 @@
+name: Install Chromium
+description: >-
+  Chromium for Playwright's browser tests, and the system libraries it needs. The browser download is cached by runner
+  OS, architecture and Playwright version; the version is the one packages/engine/package.json pins for playwright-core.
+  Run it after checkout. Release and publish workflows pass cache=false and download fresh.
+
+inputs:
+  cache:
+    description: Restore and save the browser download in the Actions cache ("true"), or always download it ("false").
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Read the Playwright version
+      id: version
+      shell: bash
+      run: echo "playwright=$(node -p "require('./packages/engine/package.json').dependencies['playwright-core']")" >> "$GITHUB_OUTPUT"
+    # Caches are scoped by branch: a pull request's cache is not visible to main or to another pull request, and a pull
+    # request from a fork cannot write one main reads. The nightly run on main fills the cache every pull request reads.
+    - name: Restore the browser download
+      if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.playwright }}
+    # The system libraries are not in the cache: installed on every run. On a cache hit the browser install finds its
+    # files and downloads nothing. A hung download fails within minutes and is retried, not left to the job's time limit.
+    - name: Install the libraries and the browser
+      shell: bash
+      env:
+        PLAYWRIGHT_VERSION: ${{ steps.version.outputs.playwright }}
+      run: |
+        # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+        # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+        echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
+        for attempt in 1 2 3; do
+          timeout --kill-after=15 300 npx --yes "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium \
+            && timeout --kill-after=15 300 npx --yes "playwright@${PLAYWRIGHT_VERSION}" install chromium && exit 0
+          echo "::warning::Chromium install attempt $attempt failed or timed out"
+          sleep 10
+        done
+        exit 1

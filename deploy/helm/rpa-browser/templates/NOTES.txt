@@ -45,3 +45,26 @@ NOTE: podDisruptionBudget.minAvailable ({{ .Values.podDisruptionBudget.minAvaila
 that is not what you want.
 {{- end }}
 {{- end }}
+{{- if .Values.control.enabled }}
+{{- $c := .Values.control }}
+
+RPA Control is installed as {{ include "rpa-browser.controlName" . }} in {{ .Release.Namespace }} (one replica).
+The one address: https://{{ first $c.publicHosts }}. The machines' -ControlUrl and the RPA Control credential's URL in n8n
+are this address, and it must reach {{ if eq $c.tls.mode "pod" }}the Service {{ include "rpa-browser.controlName" . }} on 443 (TLS in the pod){{ else }}your proxy, which forwards to {{ include "rpa-browser.controlName" . }}:80 (TLS at the proxy){{ end }}.
+Admin commands run in the pod, on its loopback:
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "rpa-browser.controlName" . }} -- /opt/rpa-control/entrypoint.sh control machines
+{{- if not $c.adminKey.existingSecret }}
+They need the admin key: set control.adminKey.existingSecret and control.adminKey.expires, then upgrade.
+{{- end }}
+{{- if not $c.database.migrate.enabled }}
+
+control.database.migrate.enabled is false: run the migration step (entrypoint.sh migrate, with the owner role) before
+each upgrade, or RPA Control refuses to start on a schema behind its build.
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+
+WARNING: networkPolicy.enabled is false, so anything in the cluster can reach RPA Control's service listener. The admin
+listener stays on the pod's loopback.
+{{- end }}
+Operator guide: docs/install/rpa-control-kubernetes.md in the repository.
+{{- end }}

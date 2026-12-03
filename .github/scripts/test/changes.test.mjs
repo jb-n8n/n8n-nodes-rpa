@@ -70,6 +70,7 @@ const CASES = [
   ["the development compose file (the end-to-end test does not start it)", ['docker-compose.dev.yml'], only('packages', 'browser_image')],
   ['another workflow', ['.github/workflows/codeql.yml'], only('packages')],
   ['this workflow', ['.github/workflows/ci.yml'], ALL],
+  ['a local action the jobs use (the Chromium install)', ['.github/actions/install-chromium/action.yml'], ALL],
   ['the change filter itself', ['.github/scripts/changes.sh'], ALL],
   ['the lockfile', ['pnpm-lock.yaml'], ALL],
   ['the root package.json', ['package.json'], ALL],

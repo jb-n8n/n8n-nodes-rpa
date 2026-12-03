@@ -5,12 +5,12 @@
 import { STEPS_CHANGED_AFTER_REVIEW, STEPS_HASH_MISMATCH, STEPS_NAME_MISMATCH, STEPS_VERSION_MISMATCH } from '../messages.js';
 import { createMasker } from '../secrets/mask.js';
 import { findWriteWord } from '../policy/language-words.js';
-import { canonicalize, scriptHash, signScript } from '../sign.js';
+import { canonicalize, scriptHash } from '../sign.js';
 import { DESKTOP_WRITE_VERBS } from '../steps/desktop-vocabulary.js';
 import { desktopVerbOf, parseDesktopScript } from '../steps/parse.js';
 import type { DesktopLocator, DesktopScript, DesktopStep, UiaCond, UiaTarget, WindowSel } from '../types.js';
 import { oneLine } from './describe.js';
-import { NO_REVIEW_DIGEST, proposalDigest, type IntentChange, type Proposal } from './proposal.js';
+import { NO_REVIEW_DIGEST, proposalDigest, signApproval, type IntentChange, type Proposal, type StepSigner } from './proposal.js';
 
 /** A proposal whose steps are a desktop step set. Same fields, digest and approval flow as a browser Proposal. */
 export interface DesktopProposal extends Omit<Proposal, 'steps' | 'screenshots' | 'trace'> {
@@ -361,12 +361,13 @@ const sameSet = (a: string[], b: string[]): boolean => {
  * name, version and digest match what was reviewed; it is a first version (no base) without a proof, or an AI repair:
  * a higher version of its base with a well-formed proof (desktopProofProblem); the safety flags are exactly
  * desktopSafetyFlags of the steps and the change list is exactly desktopStepChanges of the steps (one entry per step,
- * in order: an unkeyed digest alone could hide a step); the evidence is empty apart from a repair's proof. Then Write Steps are added (declareWrites) and the result is signed with `pw-steps/2`, bound to the app
+ * in order: an unkeyed digest alone could hide a step); the evidence is empty apart from a repair's proof. Then Write Steps are added (declareWrites) and the result is signed (signApproval: `pw-steps/2` with an HMAC key, `pw-steps/3` with a key pair), bound to the app
  * (sign.ts desktopBinding) and the approver. No Site Login is bound: desktop runs refuse one. Never throws.
  */
 export function signDesktopSteps(input: {
   proposal: DesktopProposal;
-  key: string;
+  /** The HMAC key (pw-steps/2) or the key pair (pw-steps/3) the row is signed with. */
+  key: StepSigner;
   approverId: string;
   reviewedDigest: string;
   /** Step numbers (1-based) the owner declares writes, from Sign Steps' Write Steps. */
@@ -376,7 +377,7 @@ export function signDesktopSteps(input: {
   now?: Date;
 }): { ok: true; row: SignedDesktopRow } | { ok: false; reasons: string[] } {
   const { proposal } = input;
-  const masker = createMasker([input.key, ...(input.secrets ?? [])]);
+  const masker = createMasker([typeof input.key === 'string' ? input.key : undefined, ...(input.secrets ?? [])]);
   const fail = (reasons: string[]) => ({ ok: false as const, reasons: reasons.map((r) => masker.mask(r)) });
   if (typeof input.reviewedDigest !== 'string' || !input.reviewedDigest.trim()) return fail([NO_REVIEW_DIGEST]);
   let script: DesktopScript;
@@ -435,7 +436,7 @@ export function signDesktopSteps(input: {
   // The import never marks a write: a reviewed document that carries one did not come from it.
   if (script.steps.some((st) => Object.hasOwn(st, 'write'))) reasons.push(DESKTOP_WRITES_PRESET);
   if (!input.approverId.trim()) reasons.push('approver id is empty');
-  if (!input.key.trim()) reasons.push('signing key is empty');
+  if (typeof input.key === 'string' && !input.key.trim()) reasons.push('signing key is empty');
   const at = input.now ?? new Date();
   if (Number.isNaN(at.getTime())) reasons.push('approval time is invalid');
   const declared = declareWrites(script, input.writeSteps);
@@ -447,7 +448,7 @@ export function signDesktopSteps(input: {
   let signed: { hash: string; signature: string };
   try {
     parseDesktopScript(signedDoc);
-    signed = signScript(signedDoc, input.key, { approvedBy: input.approverId });
+    signed = signApproval(signedDoc, input.key, { approvedBy: input.approverId, at });
   } catch (err) {
     return fail([(err as Error).message]);
   }

@@ -1,3 +1,4 @@
+import type { StatementRefusal } from './sign3.js';
 import type { Locator } from './types.js';
 
 // User-facing texts that several modules share, or that the node and its tests name. A text used in one place stays
@@ -58,7 +59,9 @@ export const UNSIGNED_REQUIRED =
   + 'Steps used without the form: sign them with Sign Steps first.';
 export const SIGNATURE_INVALID =
   'The signature is not valid for these steps: it does not match their name, version, start site, Site Login or approver.';
-export const SIGNATURE_WITHOUT_KEY = 'a signature is present but no Step Signing credential is attached';
+/** An HMAC approval (pw-steps/2) on a node with no key to check it. */
+export const SIGNATURE_WITHOUT_KEY =
+  'an HMAC signature (pw-steps/2) is present but no key to check it is attached: fill the Legacy HMAC Key of the RPA Step Verification credential, or attach the HMAC RPA Step Signing credential that approved the steps';
 export const UNSIGNED_WRITES =
   'Unsigned steps cannot sign in, submit a form or download through a form. Sign them with Sign Steps, or turn on Options → Allow Unsigned Writes.';
 export const UNSIGNED_SECRET_FILL =
@@ -79,6 +82,35 @@ export const UNSIGNED_CHANGE_PASSWORD = 'Unsigned steps cannot set a new passwor
 export const nameMismatch = (signed: string, expected: string) => `the signed steps are named "${signed}", not "${expected}"`;
 export const versionMismatch = (signed: number, expected: number) => `the signed steps are version ${signed}, but Expected Version is ${expected}`;
 export const startSiteMismatch = (signed: string, expected: string) => `the signed steps start on ${signed}, but this run starts on ${expected}`;
+
+// Key-pair approvals (pw-steps/3) and the end of HMAC approvals (pw-steps/2). Golden: tests assert them verbatim. Each
+// refusal names its code in brackets, so that a workflow or a person can tell the reasons apart.
+/** A pw3 approval on a node without the credential that holds the public keys. The signing key is never used to check one. */
+export const PW3_WITHOUT_VERIFY =
+  'The steps carry a key-pair approval (pw-steps/3), and no RPA Step Verification credential is attached: attach the one that holds the public key of the RPA Step Signing credential that approved them.';
+/** Why a pw3 approval refused, by verifySignedSteps' reason. */
+const APPROVAL_REFUSED: Record<StatementRefusal, string> = {
+  invalid_argument: 'the public keys or the trusted keys given to the check cannot be read',
+  too_many_keys: 'the RPA Step Verification credential lists more public keys than a run checks',
+  envelope_malformed: 'the signature is not a well-formed key-pair approval, so it was changed after the steps were approved',
+  signature_invalid: 'no public key of the RPA Step Verification credential verifies it: the steps were approved with another key, or their row was changed after they were approved',
+  key_untrusted: "the key that approved them is not trusted on this n8n instance: its fingerprint is not in signing.trustedKeys of the instance policy",
+  statement_invalid: 'the approval it carries is not one this version can read',
+  statement_not_yet_valid: "it is dated more than 5 minutes after this n8n host's clock: check the clock here and where the steps were approved",
+  statement_expired: 'it has expired: approve the steps again',
+  steps_mismatch: 'it is for other steps: the steps, their name, version or start changed after they were approved',
+  bind_mismatch: 'it is for another RPA Site Login or another n8n instance',
+};
+export const approvalRefused = (reason: StatementRefusal) => `The approval of these steps is not accepted (${reason}): ${APPROVAL_REFUSED[reason]}.`;
+/** A version below the floor of the verify credential's Revoked Versions. */
+export const versionRevoked = (name: string, version: number, below: number) =>
+  `Version ${version} of "${name}" is revoked (version_revoked): the RPA Step Verification credential's Revoked Versions lets only version ${below} and later run.`;
+/** The day after which HMAC approvals no longer run: the instance policy's acceptHmacUntil, or the default. */
+export const hmacNoLongerAccepted = (until: string) =>
+  `The steps carry an HMAC approval (pw-steps/2), which this n8n instance accepted until ${until} (acceptHmacUntil). Approve them again with a key pair: an RPA Step Signing credential with Key Type Ed25519.`;
+/** Said on a run of an HMAC approval before that day. */
+export const hmacDeprecated = (until: string) =>
+  `These steps run on an HMAC approval (pw-steps/2), accepted until ${until} (acceptHmacUntil). Approve them again with a key pair (an RPA Step Signing credential with Key Type Ed25519) before then.`;
 
 // Network guard. Golden: tests assert them verbatim.
 export const browserUnreachable = (url: string) =>

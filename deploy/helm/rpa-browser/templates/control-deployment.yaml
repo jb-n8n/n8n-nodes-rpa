@@ -1,0 +1,215 @@
+{{- include "rpa-browser.validate" . }}
+{{- if .Values.control.enabled }}
+{{- $c := .Values.control }}
+# RPA Control (the rpa-control image): the service listener (8080) for the machines and n8n's workers, the admin listener
+# (8081) for the admin API and /metrics. Every secret is a file from an existing Secret (RPA Control refuses a secret in
+# its environment); every other setting is an RPA_CONTROL_* value (images/control/README.md, Settings).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rpa-browser.controlName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
+spec:
+  # One replica: two need leadership between them (a lease in the database), which a later release adds.
+  replicas: {{ $c.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "rpa-browser.controlSelectorLabels" . | nindent 6 }}
+  # The old pod stops before the new one starts, so two replicas never serve at once. The machines connect again (with
+  # backoff, within a minute); a run in flight on the old pod ends as when a connection drops.
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        {{- include "rpa-browser.controlSelectorLabels" . | nindent 8 }}
+        {{- with $c.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $c.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      # RPA Control stops within 20 s of SIGTERM (images/control/README.md, Signals).
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $c.serviceAccountName }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      {{- with $c.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # node (uid and gid 1000) is the image's user, from the Node.js base image. fsGroup makes the mounted secret files
+      # (mode 0440) readable by it and by nobody else.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rpa-control
+          image: {{ include "rpa-browser.controlImage" . | quote }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          args: ["serve"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: service
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 8081
+              protocol: TCP
+          env:
+            - name: RPA_CONTROL_PUBLIC_HOSTS
+              value: {{ join "," $c.publicHosts | quote }}
+            - name: RPA_CONTROL_SERVICE_LISTEN
+              value: "8080"
+            # On the pod behind its NetworkPolicy (networkPolicy.enabled), else on the loopback only. The `control`
+            # commands (kubectl exec) reach it on the loopback either way.
+            - name: RPA_CONTROL_ADMIN_LISTEN
+              value: {{ include "rpa-browser.controlAdminListen" . | quote }}
+            - name: RPA_CONTROL_DATABASE_URL_FILE
+              value: /run/secrets/rpa-control/database/url
+            - name: RPA_CONTROL_DATABASE_POOL_MAX
+              value: {{ $c.database.poolMax | quote }}
+            - name: RPA_CONTROL_ALLOW_NEWER_SCHEMA
+              value: {{ ternary "1" "0" $c.database.allowNewerSchema | quote }}
+            - name: RPA_CONTROL_APPROVE_NEW_MACHINES
+              value: {{ ternary "1" "0" $c.approveNewMachines | quote }}
+            - name: RPA_CONTROL_REQUIRE_POLICY
+              value: {{ ternary "1" "0" $c.requirePolicy | quote }}
+            {{- if eq $c.tls.mode "pod" }}
+            # The service listener serves HTTPS and WSS itself.
+            - name: RPA_CONTROL_TLS_CERT_FILE
+              value: /run/secrets/rpa-control/tls/tls.crt
+            - name: RPA_CONTROL_TLS_KEY_FILE
+              value: /run/secrets/rpa-control/tls/tls.key
+            {{- else if $c.trustedProxies }}
+            # Plain HTTP for the proxy in front, whose X-Forwarded-For the per-address limits believe. None by default:
+            # then the proxy's own address is what they count.
+            - name: RPA_CONTROL_TRUSTED_PROXIES
+              value: {{ join "," $c.trustedProxies | quote }}
+            {{- end }}
+            {{- if $c.adminKey.existingSecret }}
+            - name: RPA_CONTROL_ADMIN_KEY_FILE
+              value: /run/secrets/rpa-control/admin/admin-key
+            - name: RPA_CONTROL_ADMIN_KEY_EXPIRES
+              value: {{ $c.adminKey.expires | quote }}
+            {{- end }}
+          # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. The kubelet
+          # does not check the certificate over HTTPS. Liveness waits a minute: a database outage alone is better
+          # served by readiness than by restarts.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: service
+              scheme: {{ ternary "HTTPS" "HTTP" (eq $c.tls.mode "pod") }}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: service
+              scheme: {{ ternary "HTTPS" "HTTP" (eq $c.tls.mode "pod") }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          {{- with $c.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: database
+              mountPath: /run/secrets/rpa-control/database
+              readOnly: true
+            {{- if eq $c.tls.mode "pod" }}
+            - name: tls
+              mountPath: /run/secrets/rpa-control/tls
+              readOnly: true
+            {{- end }}
+            {{- if $c.adminKey.existingSecret }}
+            - name: admin-key
+              mountPath: /run/secrets/rpa-control/admin
+              readOnly: true
+            {{- end }}
+            {{- if $c.database.caConfigMap.name }}
+            - name: database-ca
+              mountPath: /etc/rpa-control/database-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            {{- with $c.tmpVolume.sizeLimit }}
+            sizeLimit: {{ . }}
+            {{- end }}
+        - name: database
+          secret:
+            secretName: {{ $c.database.urlSecret.name }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ $c.database.urlSecret.key }}
+                path: url
+        {{- if eq $c.tls.mode "pod" }}
+        - name: tls
+          secret:
+            secretName: {{ $c.tls.existingSecret }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ $c.tls.certKey }}
+                path: tls.crt
+              - key: {{ $c.tls.keyKey }}
+                path: tls.key
+        {{- end }}
+        {{- if $c.adminKey.existingSecret }}
+        - name: admin-key
+          secret:
+            secretName: {{ $c.adminKey.existingSecret }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ $c.adminKey.key }}
+                path: admin-key
+        {{- end }}
+        {{- if $c.database.caConfigMap.name }}
+        - name: database-ca
+          configMap:
+            name: {{ $c.database.caConfigMap.name }}
+            defaultMode: 292 # 0444
+            items:
+              - key: {{ $c.database.caConfigMap.key }}
+                path: ca.crt
+        {{- end }}
+      {{- with $c.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

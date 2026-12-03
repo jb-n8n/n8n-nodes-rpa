@@ -80,10 +80,27 @@ Every allowed CIDR that contains one of these ranges gets it as an `except`. A C
   - **To confirm on a Cilium cluster:** that a deny over the pod range (in `egress.exceptCIDRs`) doesn't also block kube-dns. Cilium's CIDR rules are meant to match only destinations outside the cluster.
 - **Enforcement** needs a CNI that enforces NetworkPolicy. On EKS, enable the VPC CNI network policy agent.
 
+## RPA Control
+
+The same chart also installs RPA Control, the service the Windows machines dial out to, with `control.enabled` (off by
+default, so a release without it upgrades in place). It adds:
+
+- a Deployment of the `rpa-control` image with one replica (`control.replicas` must be 1 until RPA Control has
+  leadership between replicas), non-root, with a read-only root filesystem and probes on `/healthz`
+- the Service `<release>-control` for the machines' HTTPS address (443 with TLS in the pod, `control.tls.mode: pod`; 80
+  behind your ingress, `proxy`), an optional Ingress, and the Service `<release>-control-admin` for the admin listener
+- one NetworkPolicy per listener: the service listener from n8n and `control.networkPolicy.service.from`, the admin
+  listener from the named pods and namespaces of `control.networkPolicy.admin.from` only
+- a migration Job (a Helm hook, with the database owner's URL), a PodDisruptionBudget and an optional ServiceMonitor
+
+Every secret comes from an existing Secret, mounted as a file; the chart never takes a secret as a value. The operator
+guide, with the secrets, the values, the TLS choices, the admin commands and upgrades:
+[RPA Control on Kubernetes and Amazon ECS](../../../docs/install/rpa-control-kubernetes.md).
+
 ## Checks
 
 `tests/render.sh` needs helm, kubeconform and node, plus the network on the first run to fetch schemas. It runs from any directory and checks:
-- `helm lint --strict` with four value sets
+- `helm lint --strict` with six value sets, two of them with RPA Control on
 - kubeconform with the Kubernetes and CRD schemas
 - the renders that must fail, each with its message
 - `tests/assert.mjs`: the policy facts (metadata ranges, ingress, drain, scalers, token, ports)

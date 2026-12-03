@@ -23,7 +23,7 @@ input_of() {
   case "$path" in
     # Every job: the install, the shared compiler settings, this workflow and its scripts, and .gitattributes (it changes
     # how every file below it is checked out, line endings included).
-    package.json | pnpm-lock.yaml | pnpm-workspace.yaml | tsconfig.base.json | .npmrc | .github/workflows/ci.yml | .github/scripts/* | \
+    package.json | pnpm-lock.yaml | pnpm-workspace.yaml | tsconfig.base.json | .npmrc | .github/workflows/ci.yml | .github/actions/* | .github/scripts/* | \
       .gitattributes | */.gitattributes) return 0 ;;
   esac
   case "$key" in

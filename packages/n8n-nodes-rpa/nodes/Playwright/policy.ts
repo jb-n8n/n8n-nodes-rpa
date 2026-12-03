@@ -64,6 +64,10 @@ export interface InstancePolicy {
   services: { browser?: readonly AllowedService[]; control?: readonly AllowedService[] };
   /** desktop.direct: false turns direct desktop runners (RPA Desktop Runner) off. Default true. */
   desktopDirect: boolean;
+  /** The last day (YYYY-MM-DD, UTC) HMAC (pw-steps/2) approvals run, at most the engine's ACCEPT_HMAC_UNTIL. Absent: that day. */
+  acceptHmacUntil?: string;
+  /** How many days an approval Sign Steps makes lasts, 1 to the engine's MAX_APPROVAL_DAYS. Absent: MAX_APPROVAL_DAYS. */
+  maxApprovalDays?: number;
 }
 
 export type PolicySource = { kind: 'file'; path: string } | { kind: 'inline' };
@@ -97,8 +101,8 @@ export class InstancePolicyError extends ConfigError {
   }
 }
 
-/** The signing core's functions the reader uses for a trusted key written as a public key. */
-export type PolicyEngine = Pick<Engine, 'keyFingerprintOf' | 'KeyInputError' | 'MAX_TRUSTED_KEYS'>;
+/** The signing core's functions the reader uses for a trusted key written as a public key, and its limits. */
+export type PolicyEngine = Pick<Engine, 'keyFingerprintOf' | 'KeyInputError' | 'MAX_TRUSTED_KEYS' | 'ACCEPT_HMAC_UNTIL' | 'MAX_APPROVAL_DAYS'>;
 export interface ReadPolicyOptions {
   /** The environment to read the two variables from. Default: process.env. */
   env?: Readonly<Record<string, string | undefined>>;
@@ -342,7 +346,7 @@ const refuse = (problem: string): never => {
   throw new SchemaFailure(problem);
 };
 
-const TOP_KEYS = ['version', 'signing', 'services', 'desktop'] as const;
+const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'acceptHmacUntil', 'maxApprovalDays'] as const;
 const SIGNING_KEYS = ['trustedKeys'] as const;
 const SERVICES_KEYS = ['browser', 'control'] as const;
 const SERVICE_KEYS = ['url', 'fingerprints'] as const;
@@ -368,6 +372,11 @@ function textAt(v: Json, path: string): string {
 }
 
 const HEX64 = /^[0-9A-Fa-f]{64}$/;
+/** A calendar day written as YYYY-MM-DD that exists (no 2026-02-30). */
+const isDay = (text: string): boolean => {
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(text) ? Date.parse(`${text}T00:00:00Z`) : Number.NaN;
+  return Number.isFinite(start) && new Date(start).toISOString().startsWith(text);
+};
 const PAIRS = /^(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/;
 
 function trustedKey(v: Json, path: string, engine: PolicyEngine): string {
@@ -485,13 +494,27 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
       desktopDirect = direct as boolean;
     }
   }
+  // Both only tighten: HMAC approvals end no later than the node's own last day, approvals last no longer than its limit.
+  const hmacDay = top.get('acceptHmacUntil');
+  if (hmacDay !== undefined && !(typeof hmacDay === 'string' && isDay(hmacDay) && hmacDay <= engine.ACCEPT_HMAC_UNTIL)) {
+    refuse(`acceptHmacUntil must be a day written as YYYY-MM-DD, no later than ${engine.ACCEPT_HMAC_UNTIL}: a policy can only end HMAC (pw-steps/2) approvals earlier`);
+  }
+  const days = top.get('maxApprovalDays');
+  if (days !== undefined && !(typeof days === 'number' && Number.isInteger(days) && days >= 1 && days <= engine.MAX_APPROVAL_DAYS)) {
+    refuse(`maxApprovalDays must be a whole number of days from 1 to ${engine.MAX_APPROVAL_DAYS.toLocaleString('en-US')}`);
+  }
+
   // Frozen all the way down: the reader remembers this object and hands the same one to every node run.
   const frozen = (list: readonly AllowedService[] | undefined) => list && Object.freeze(list.map((e) => Object.freeze({ origin: e.origin, fingerprints: Object.freeze([...e.fingerprints]) })));
   const lists: InstancePolicy['services'] = Object.freeze({
     ...(allowed.browser ? { browser: frozen(allowed.browser) } : {}),
     ...(allowed.control ? { control: frozen(allowed.control) } : {}),
   });
-  return Object.freeze({ version: POLICY_VERSION, trustedKeys: Object.freeze(trustedKeys), services: lists, desktopDirect });
+  return Object.freeze({
+    version: POLICY_VERSION, trustedKeys: Object.freeze(trustedKeys), services: lists, desktopDirect,
+    ...(hmacDay !== undefined ? { acceptHmacUntil: hmacDay as string } : {}),
+    ...(days !== undefined ? { maxApprovalDays: days as number } : {}),
+  });
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -541,6 +564,18 @@ export function policyHashOf(state: PolicyState): string | undefined {
 export function trustedKeysFor(state: PolicyState): TrustedKeys {
   const s = usable(state);
   return s.state === 'valid' && s.policy.trustedKeys.length ? [...s.policy.trustedKeys] : 'any-candidate';
+}
+
+/** The policy's acceptHmacUntil (the last day HMAC approvals run), or undefined: the engine's ACCEPT_HMAC_UNTIL applies. */
+export function acceptHmacUntilFor(state: PolicyState): string | undefined {
+  const s = usable(state);
+  return s.state === 'valid' ? s.policy.acceptHmacUntil : undefined;
+}
+
+/** The policy's maxApprovalDays (how long an approval Sign Steps makes lasts), or undefined: MAX_APPROVAL_DAYS applies. */
+export function approvalDaysFor(state: PolicyState): number | undefined {
+  const s = usable(state);
+  return s.state === 'valid' ? s.policy.maxApprovalDays : undefined;
 }
 
 /**
