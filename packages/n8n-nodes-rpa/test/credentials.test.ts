@@ -538,16 +538,19 @@ describe('credential tests', () => {
   });
   it('Site Login: counts what the credential allows, or says what is wrong', () => {
     const base = { loginUrl: 'https://example.com/login', username: 'u', password: 'p' };
-    expect(siteLoginTestResult(base)).toEqual({ status: 'OK', message: 'Valid: 1 site(s) the browser may open, 1 password page(s), 0 form(s) it may submit' });
-    expect(siteLoginTestResult({ ...base, navHosts: 'files.example.com', allowedSubmits: 'POST example.com/a\nexample.com/b' }))
-      .toEqual({ status: 'OK', message: 'Valid: 2 site(s) the browser may open, 1 password page(s), 2 form(s) it may submit' });
+    expect(siteLoginTestResult(base)).toEqual({ status: 'OK', message: 'Valid: 1 site(s) the browser may open, 1 password page(s), 0 form(s) it may submit. Require Instance Policy: off.' });
+    expect(siteLoginTestResult({ ...base, navHosts: 'files.example.com', allowedSubmits: 'POST example.com/a\nexample.com/b', requireInstancePolicy: true }))
+      .toEqual({ status: 'OK', message: 'Valid: 2 site(s) the browser may open, 1 password page(s), 2 form(s) it may submit. Require Instance Policy: on.' });
+    // As the node reads the switch: off only when false or absent.
+    expect(siteLoginTestResult({ ...base, requireInstancePolicy: false }).message).toMatch(/Require Instance Policy: off\.$/);
+    expect(siteLoginTestResult({ ...base, requireInstancePolicy: 'yes' }).message).toMatch(/Require Instance Policy: on\.$/);
     expect(siteLoginTestResult({ ...base, navHosts: '*.example.com' })).toEqual({ status: 'Error', message: '"*.example.com": wildcards are not allowed, list each exact host' });
   });
   it('Secret Variables: counts and names the variables, or says what is wrong without a value', () => {
     const pairs = (...values: { name: string; value: string }[]) => ({ variables: { values } });
     expect(secretVariablesTestResult(pairs({ name: 'password', value: 'Pw-5513-xyz' }, { name: 'pin', value: '4711' })))
-      .toEqual({ status: 'OK', message: 'Valid: 2 secret variable(s): password, pin' });
-    expect(secretVariablesTestResult({})).toEqual({ status: 'OK', message: 'Valid: 0 secret variable(s)' });
+      .toEqual({ status: 'OK', message: 'Valid: 2 secret variable(s): password, pin. Require Instance Policy: off.' });
+    expect(secretVariablesTestResult({ requireInstancePolicy: true })).toEqual({ status: 'OK', message: 'Valid: 0 secret variable(s). Require Instance Policy: on.' });
     const short = secretVariablesTestResult(pairs({ name: 'pin', value: '471' }));
     expect(short).toEqual({
       status: 'Error',
@@ -564,14 +567,14 @@ describe('credential tests', () => {
       status: 'Error', message: 'The secret variable "pw" is listed twice in the RPA Secret Variables credential.',
     });
     // A row left empty is not a variable.
-    expect(secretVariablesTestResult(pairs({ name: '', value: '' }, { name: ' pw ', value: 'Pw-5513-xyz' }))).toEqual({ status: 'OK', message: 'Valid: 1 secret variable(s): pw' });
+    expect(secretVariablesTestResult(pairs({ name: '', value: '' }, { name: ' pw ', value: 'Pw-5513-xyz' }))).toEqual({ status: 'OK', message: 'Valid: 1 secret variable(s): pw. Require Instance Policy: off.' });
   });
   it('Secret Variables: May Be Typed Into counts the apps and sites, or names the line that is neither, never a value', () => {
     const withTargets = (mayBeTypedInto: unknown) => ({ variables: { values: [{ name: 'pw', value: 'Pw-5513-xyz' }] }, mayBeTypedInto });
     expect(secretVariablesTestResult(withTargets('ErpDemo.exe\n\nerp.example.com\nhttps://Login.Example.com:8443\nerpdemo.EXE'))).toEqual({
-      status: 'OK', message: 'Valid: 1 secret variable(s): pw. May be typed into 1 app(s) and 2 site(s) only',
+      status: 'OK', message: 'Valid: 1 secret variable(s): pw. May be typed into 1 app(s) and 2 site(s) only. Require Instance Policy: off.',
     });
-    expect(secretVariablesTestResult(withTargets('  \n'))).toEqual({ status: 'OK', message: 'Valid: 1 secret variable(s): pw' });
+    expect(secretVariablesTestResult(withTargets('  \n'))).toEqual({ status: 'OK', message: 'Valid: 1 secret variable(s): pw. Require Instance Policy: off.' });
     const line = (n: number, rest: string) => `Line ${n} of May Be Typed Into in the RPA Secret Variables credential${rest}`;
     const refused = (mayBeTypedInto: unknown) => secretVariablesTestResult(withTargets(mayBeTypedInto));
     expect(refused('ErpDemo.exe\nC:\\Apps\\ErpDemo.exe')).toEqual({

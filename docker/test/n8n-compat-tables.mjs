@@ -1,20 +1,28 @@
 // Runs inside the n8n container, as n8n's user (docker/test/n8n-compat.sh pipes it to `node -` after the setup command
 // and the retention proof), with MEMBER_ID: the id of a member n8n-compat.sh invited (a pending member has a personal
-// project of their own, like every n8n user). Proves on this real n8n the two-project layout: approvals in the owner's
-// personal project, where the setup command put RPA: Approved steps, the import form and their credentials; a bot in the
-// member's personal project, which reads the approvals through RPA: Approved steps and runs them.
+// project of their own, like every n8n user), and PHASE: "before" or "after" `npx n8n-nodes-rpa check layout --fix`,
+// which n8n-compat.sh runs between the two (the phases share a state file in this user's home: names, ids and webhook
+// paths only). Proves on this real n8n the two-project layout: approvals in the owner's personal project, where the setup
+// command put RPA: Approved steps, the import form and their credentials; a bot in the member's personal project, which
+// reads the approvals through RPA: Approved steps and runs them once check layout --fix put it on the list of callers.
+// Before:
 //   1. Approvals side (the owner's): the import form's own Create steps table, Import steps and Save signed steps, with
 //      Import steps' credentials and Options → Approved Steps Workflow as the setup command set them, and its Sign steps
 //      with the form's RPA Step Signing, approve a step document for the sample site's public table, so the owner's
 //      playwright_steps gets an active signed row. Its Import steps also writes the workflow that runs the bot.
 //   2. Bots side (the member's): copies of the form's RPA Browser and RPA Step Verification, made for the member's project
 //      (RPA Step Verification holds public keys only), and that workflow, as Import steps wrote it, with a webhook beside
-//      its manual trigger and the copies picked.
+//      its manual trigger and the copies picked; an ask workflow that calls RPA: Approved steps; two that use the member's
+//      own playwright_steps. And on the owner's side, an ask workflow of the reader's own project.
 //   3. The member's own read of playwright_steps by name finds none of the owner's rows. RPA: Approved steps as shipped
 //      (callable by the workflows of its own project only) refuses the bot: its run fails at Get active steps and runs
-//      nothing. With the bot and the member's ask workflow in its list of callers, it answers the member with the owner's
-//      row, and the bot's Run steps runs that version against the sample site: the member's run log has the row.
-//   4. A row the member writes into the member's own playwright_steps (active, a higher version, other steps, no valid
+//      nothing; the owner's ask workflow gets the row.
+// After (the list of callers is check layout --fix's, never this script's):
+//   4. RPA: Approved steps may be called by the workflows in a list, which holds the workflows that call it (the member's
+//      bot and ask workflow, and those of its own project) and none that does not. It answers the member with the owner's
+//      row, and the bot's Run steps runs that version against the sample site: the member's run log has the row. The
+//      owner's ask workflow, on the list, still gets it.
+//   5. A row the member writes into the member's own playwright_steps (active, a higher version, other steps, no valid
 //      signature) is not what the bot runs: the next run is the owner's version again.
 // The running n8n runs every workflow here: n8n's `execute` command does not load the Data Table module. Each workflow
 // is imported and published with n8n's command line, and started through its webhook (the running n8n picks a publish up
@@ -25,18 +33,20 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const TEMPLATES = process.env.RPA_TEMPLATES || '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/templates';
 const BASE = `http://127.0.0.1:${process.env.N8N_PORT || '5678'}`;
 const member = process.env.MEMBER_ID;
+const PHASE = process.env.PHASE;
+const STATE = join(homedir(), 'n8n-compat-tables-state.json');
 const work = mkdtempSync(join(tmpdir(), 'n8n-compat-tables-'));
 const STEPS = 'playwright_steps';
 const RUNS = 'playwright_runs';
 // A name of this run's own: the tables may hold rows already (the retention proof's, or an earlier run's).
-const BOT = `compat-two-projects-${randomBytes(3).toString('hex')}`;
+const BOT = PHASE === 'after' ? JSON.parse(readFileSync(STATE, 'utf8')).BOT : `compat-two-projects-${randomBytes(3).toString('hex')}`;
 const FORM = 'RPA: Import and approve a bot';
 const READER = 'RPA: Approved steps';
 const RPA_NODE = 'n8n-nodes-rpa.playwright';
@@ -55,6 +65,7 @@ function fail(message) {
   process.exit(1);
 }
 if (!member || !/^[\w-]+$/.test(member)) fail('MEMBER_ID is not set: the id of the invited member');
+if (PHASE !== 'before' && PHASE !== 'after') fail('PHASE is not "before" or "after"');
 
 /** One n8n command (a whole n8n beside the running one: its task broker on another port than the running n8n's). */
 function n8n(args) {
@@ -144,7 +155,10 @@ async function ok(path, label) {
   return r.items;
 }
 
-try {
+const lookOf = (path, name) => async () => (await ok(path, name))[0];
+
+/** Phase "before": steps 1 to 3. */
+async function before() {
   const all = workflows();
   const form = only(all, FORM);
   const shippedReader = only(all, READER);
@@ -279,30 +293,55 @@ try {
     connections: chain(['Start', 'Ask', 'Answer']),
   };
   for (const w of [look, write, ask]) importAndPublish(w, member);
-  console.log(`tables: the bots side (the member's project) has "${bot.name}", copies of "${importCreds[BROWSER].name}" and "${importCreds[VERIFY].name}", and three check workflows`);
-  const looked = async () => (await ok(lookPath, look.name))[0];
+  // The owner's own ask workflow: of the reader's project.
+  const herePath = `rpa-compat-here-${hex()}`;
+  const here = {
+    id: newId(), name: 'Compat: the approvals side asks RPA: Approved steps', settings: { executionOrder: 'v1' },
+    nodes: [webhook('Start', herePath), reader('Ask', shippedReader.id), code('Answer', "return [{ json: { asked: $('Ask').all().map((i) => i.json).filter((j) => j.name !== undefined).length } }];", { executeOnce: true })],
+    connections: chain(['Start', 'Ask', 'Answer']),
+  };
+  importAndPublish(here);
+  console.log(`tables: the bots side (the member's project) has "${bot.name}", copies of "${importCreds[BROWSER].name}" and "${importCreds[VERIFY].name}", and three check workflows; the owner's side an ask workflow`);
+  const looked = lookOf(lookPath, look.name);
 
   // 3. The member's own read finds none of the owner's rows; RPA: Approved steps as shipped refuses another project.
-  const before = await looked();
-  if (before.steps.length !== 0) fail(`the member's own read of ${STEPS} by name found ${before.steps.length} rows: n8n did not keep ${STEPS} per project`);
+  const first = await looked();
+  if (first.steps.length !== 0) fail(`the member's own read of ${STEPS} by name found ${first.steps.length} rows: n8n did not keep ${STEPS} per project`);
   console.log(`tables: the member's own read of ${STEPS} by name found 0 of the owner's rows`);
   const refused = await call(botPath, bot.name);
   if (refused.status === 200) fail(`"${READER}" as shipped answered a workflow of another project: ${refused.text.slice(0, 500)}`);
   const refusedAsk = await call(askPath, ask.name);
   if (refusedAsk.status === 200) fail(`"${READER}" as shipped answered the member's ask workflow: ${refusedAsk.text.slice(0, 500)}`);
   if ((await looked()).runs.length !== 0) fail('the bot ran although RPA: Approved steps refused it');
-  console.log(`tables: "${READER}" as shipped refused the member's bot (n8n answered ${refused.status}) and ask workflow (${refusedAsk.status}); the bot ran nothing`);
+  const asHere = (await ok(herePath, here.name))[0];
+  if (asHere.asked !== 1) fail(`"${READER}" as shipped answered the owner's ask workflow with ${JSON.stringify(asHere)}, not the one active row`);
+  console.log(`tables: "${READER}" as shipped refused the member's bot (n8n answered ${refused.status}) and ask workflow (${refusedAsk.status}); the bot ran nothing; the owner's ask workflow got the row`);
+  writeFileSync(STATE, JSON.stringify({
+    BOT, readerId: shippedReader.id, bot: { id: bot.id, name: bot.name, path: botPath }, ask: { id: ask.id, name: ask.name, path: askPath },
+    look: { id: look.id, name: look.name, path: lookPath }, write: { id: write.id, name: write.name, path: ownSteps }, here: { id: here.id, name: here.name, path: herePath },
+  }), { mode: 0o600 });
+}
 
-  // The approver lets the bots side in: the bot and the ask workflow, by id, in the list of callers.
-  const listed = { ...only(workflows(), READER) };
-  listed.settings = { ...(listed.settings ?? {}), callerPolicy: 'workflowsFromAList', callerIds: [bot.id, ask.id].join(',') };
-  const listedFile = join(work, 'reader.json');
-  writeFileSync(listedFile, JSON.stringify(listed));
-  n8n(['import:workflow', `--input=${listedFile}`]);
-  n8n(['publish:workflow', `--id=${listed.id}`]);
-  if (only(workflows(), READER).settings?.callerPolicy !== 'workflowsFromAList') fail(`"${READER}" did not keep its list of callers`);
+/** Phase "after": steps 4 and 5, once check layout --fix ran. */
+async function after() {
+  const s = JSON.parse(readFileSync(STATE, 'utf8'));
+  const { bot, ask, look, write, here } = s;
+  const looked = lookOf(look.path, look.name);
 
-  // 4. The member's own row is not what runs.
+  // 4. The list of callers, as check layout --fix left it: the workflows that call the reader, and no other.
+  const settings = only(workflows(), READER).settings ?? {};
+  const ids = String(settings.callerIds ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (settings.callerPolicy !== 'workflowsFromAList') fail(`"${READER}" may be called by ${settings.callerPolicy} after check layout --fix, not the workflows in a list`);
+  for (const w of [bot, ask, here]) if (!ids.includes(w.id)) fail(`check layout --fix did not put "${w.name}" on the list of callers of "${READER}": ${ids.join(', ')}`);
+  for (const w of [look, write]) if (ids.includes(w.id)) fail(`check layout --fix put "${w.name}", which does not call "${READER}", on its list of callers`);
+  console.log(`tables: check layout --fix left "${READER}" callable by the workflows in a list: the member's bot and ask workflow and the owner's, ${ids.length} in all, none that does not call it`);
+  const asHere = (await ok(here.path, here.name))[0];
+  if (asHere.asked !== 1) fail(`"${READER}" answered the owner's ask workflow, on its list, with ${JSON.stringify(asHere)}`);
+
+  // 5. The member's own row is not what runs.
+  const ownSteps = write.path;
+  const askPath = ask.path;
+  const botPath = bot.path;
   await ok(ownSteps, write.name);
   const withOwn = await looked();
   if (withOwn.steps.length !== 1 || Number(withOwn.steps[0].version) !== 99) fail(`the member's ${STEPS} holds ${JSON.stringify(withOwn.steps)}, not its own version 99`);
@@ -312,13 +351,18 @@ try {
   if (JSON.stringify(asked.fields) !== JSON.stringify(want)) fail(`"${READER}" returned the fields ${asked.fields.join(', ')} for active, not ${want.join(', ')}`);
   console.log(`tables: "${READER}", called from the member's project, returned ${asked.asked} row: the owner's version 1, with ${asked.fields.join(', ')}`);
   const run = await call(botPath, bot.name);
-  const after = await looked();
-  if (after.runs.length !== 1) fail(`the bot's run (n8n answered ${run.status}) left ${after.runs.length} rows in the member's ${RUNS}: ${JSON.stringify(after.runs)}`);
-  const [ran] = after.runs;
+  const last = await looked();
+  if (last.runs.length !== 1) fail(`the bot's run (n8n answered ${run.status}) left ${last.runs.length} rows in the member's ${RUNS}: ${JSON.stringify(last.runs)}`);
+  const [ran] = last.runs;
   if (ran.code !== '' || Number(ran.version) !== 1) fail(`the bot ran version ${ran.version} with code "${ran.code}" (n8n answered ${run.status}): not the owner's approved version 1`);
   if (run.status !== 200) fail(`the bot's run logged version 1 but n8n answered ${run.status}: ${run.text.slice(0, 1000)}`);
   console.log(`tables: the member's bot ran the owner's signed version 1 against the sample site (${ran.rowCount ?? '?'} rows, ${ran.lane || 'no'} lane), not the member's own version 99; the member's ${RUNS} has the run`);
-  console.log(`tables: a Data Table is found by name in the project of the workflow; "${READER}" gives a bot of another project the approvals, only once it is on its list of callers`);
+  console.log(`tables: a Data Table is found by name in the project of the workflow; "${READER}" gives a bot of another project the approvals, only once check layout --fix put it on its list of callers`);
+  rmSync(STATE, { force: true });
+}
+
+try {
+  await (PHASE === 'before' ? before() : after());
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

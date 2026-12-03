@@ -475,10 +475,12 @@ over with its call unpicked; one you picked there yourself stays.
 On **RPA: One-time sign-in code**, the scheduled bot example and a pattern, you pick it from the list.
 
 **Who may call it.** It ships with **This workflow can be called by: workflows in the same project**. A bot in
-another project is let in by its id: in its **⋯ → Settings**, choose the workflows in a list and add each caller's id.
-The setup command keeps the setting a person chose. It never chooses **any workflow**: on an n8n several teams share,
-that lets every workflow of every user read every bot's steps and who approved them
-([Security](security.md#who-may-read-approved-steps)).
+another project is let in by its id: in its **⋯ → Settings**, choose the workflows in a list and add the id of every
+workflow that calls it, those of its own project too: n8n then lets in only the workflows on the list.
+`npx n8n-nodes-rpa setup --profile enterprise` puts the agent entry on the list, and `npx n8n-nodes-rpa check layout
+--fix` each other workflow that calls it, after you read the list. The setup command keeps the setting a person chose.
+No command of this package chooses **any workflow**: on an n8n several teams share, that lets every workflow of every
+user read every bot's steps and who approved them ([Security](security.md#who-may-read-approved-steps)).
 
 **After an upgrade from 0.2 or an earlier 0.3.** A workflow the import form handed over before keeps reading
 `playwright_steps` itself. In one project, which is where the setup command puts everything, that is the same table,
