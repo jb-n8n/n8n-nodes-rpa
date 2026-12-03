@@ -119,19 +119,22 @@ install or `rpa enroll`, which changed nothing, by running it again with the set
 | `... could not be reached (...). Check its address and that this machine can reach it.` | The proxy's address or port is wrong, or the network does not let the machine reach it. |
 | `... refused to open a connection to RPA Control (HTTP <status>).` | The proxy does not let the machine reach RPA Control's host and port: ask its administrator to allow them. |
 | `-Proxy, its credentials or -ControlCa cannot be used: ...` | The installer's check refused a setting (a CA file that is not a root CA, for example): the reason follows. |
+| `<file> cannot be used: <account> can change or replace <file or folder>. ...` or `... it is not on a local drive. ...` | A non-administrator could put another file there (for `-ControlCa`, another CA to trust). Move the file to a folder on a local drive that only administrators can change, and run the command again. |
 
 Each row's text is in [Errors](../reference/errors.md#the-machines-route-to-rpa-control) too.
 
 ## 6. Changing the route
 
 On an enrolled machine, `rpa set-route` changes the proxy, its user name and password, and the pinned CA, in an
-administrator PowerShell or from a deployment tool. It takes `-Proxy`, `-ProxyCredentialFile` or `-ProxyCredential`,
-and `-ControlCa` as `rpa enroll` does, with the same refusals, and no token: these settings are the machine's own, and
-RPA Control knows nothing of them. The proxy is what you give now: without `-Proxy` the machine goes by its WinHTTP
-settings or directly. A pinned CA must be given again or replaced, never left out: on a machine that pins one, give
-`-ControlCa` with the CA to pin (the same file keeps the pin, another file replaces it); without it, `rpa set-route`
-refuses before it reads anything, and nothing changes. It never stops pinning: for that, release the name
-(`control release <name>`) and enroll the machine again without `-ControlCa`. The command says each change. It
+administrator PowerShell or from a deployment tool. It takes `-Proxy`, `-ProxyCredentialFile` or `-ProxyCredential`, and
+`-ControlCa` as `rpa enroll` does, with the same refusals, and no token: these settings are the machine's own, and RPA
+Control knows nothing of them. Its files follow the same rule as those of `rpa enroll`: the CA and the credential file
+must be on a local drive, in a folder only administrators can change, and one another user could change or replace is
+refused before it is read, with nothing changed. The proxy is what you give now: without `-Proxy` the machine goes by
+its WinHTTP settings or directly. A pinned CA must be given again or replaced, never left out: on a machine that pins
+one, give `-ControlCa` with the CA to pin (the same file keeps the pin, another file replaces it); without it,
+`rpa set-route` refuses before it reads anything, and nothing changes. It never stops pinning: for that, release the
+name (`control release <name>`) and enroll the machine again without `-ControlCa`. The command says each change. It
 first asks RPA Control's `/healthz` by the new route. When that fails, nothing is written, and the machine keeps its
 route and its connection. Otherwise it writes `connection.json` and restarts the RPA Supervisor, which connects by the
 new route. The machine keeps its key, its name and its machine id.

@@ -309,7 +309,7 @@ describe('the fleet guide (the MSI)', () => {
 
   it('covers Intune, Configuration Manager, application control, imaging, upgrades, the proxy and the certificate', () => {
     for (const h of ['## 2. Intune: a Win32 app', '## 3. Configuration Manager: an application', '## 4. Enrollment tokens', '## 5. Enroll at first boot, never image an enrolled machine',
-      '## 6. Upgrade', '## 7. Network: the proxy and RPA Control\'s certificate', '## 8. Signed packages and application control', '## 9. Uninstall']) expect(doc.fleet, h).toContain(`\n${h}\n`);
+      '## 6. Upgrade', '## 7. Network: the proxy and RPA Control\'s certificate', '## 8. Application control and checking the package', '## 9. Uninstall']) expect(doc.fleet, h).toContain(`\n${h}\n`);
     for (const text of ['Detection rule', 'Supersedence', 'AppLocker', 'WDAC', 'bypass list', 'CONTROL_CA']) expect(doc.fleet, text).toContain(text);
     expect(doc.windows).toContain('[the MSI](windows-fleet.md)');
   });
