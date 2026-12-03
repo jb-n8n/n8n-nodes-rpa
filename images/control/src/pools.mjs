@@ -5,9 +5,9 @@
 // are served in the order they came. A machine is free when its leg is online (a heartbeat within the offline time),
 // its last heartbeat says it is not busy and holds no channel, the service has not reserved it for a channel (from the
 // `open` until that channel closes: a heartbeat that still says free does not release it), and it is not skipped (an
-// open it did not answer, or a worker that closed with runner_busy: until its next heartbeat). Pending, revoked and
-// released machines are never in the registry, so never offered. A waiter whose connection closed is removed before
-// any open is sent for it.
+// open it did not answer, or a channel that ended, runner_busy or not: until its next heartbeat, since the last one
+// predates the channel). Pending, revoked and released machines are never in the registry, so never offered. A waiter
+// whose connection closed is removed before any open is sent for it.
 import { foldName } from './names.mjs';
 
 /**

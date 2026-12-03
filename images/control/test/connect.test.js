@@ -454,6 +454,26 @@ test('a data channel for an open sent on a leg that a new leg of the same machin
   }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } } });
 });
 
+test('after a channel ends, its machine is not offered again until a heartbeat that came after the end', async () => {
+  const a = machine();
+  await withService(async ({ worker, registry, port }) => {
+    const m = standIn(registry, a, port);
+    const first = await worker(KEY, 'pool=finance');
+    const conn = await m.dataChannel(await m.opened());
+    await first.ready();
+    first.conn.destroy();
+    await within((async () => { while (registry.get(a.id).channel !== undefined) await sleep(5); })(), 3000, 'the end of the channel');
+    conn.destroy();
+    // The machine's last heartbeat, from before the open, still says free: it is stale.
+    const second = await worker(KEY, 'pool=finance');
+    await sleep(150);
+    assert.equal(m.opens.length, 1, 'no open before the machine has said it is free again');
+    registry.heartbeat(a.id, { version: '0.3.0', busy: false });
+    await within((async () => { while (m.opens.length < 2) await sleep(5); })(), 3000, 'the second open');
+    second.conn.destroy();
+  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
 test('the service listener serves the worker leg and the data channels', async () => {
   const control = createControl({ config: testConfig(), pool: fakePool(), log: memoryLog().log });
   await control.listen(LOOPBACK);

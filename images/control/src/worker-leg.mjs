@@ -247,6 +247,8 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     if (waiter.gone() || !isLive(entry)) {
       writeClose(socket, 1001);
       if (entry.channel === channel) entry.channel = undefined;
+      // The machine holds that channel until it sees the close: not offered again before its next heartbeat.
+      entry.skip = true;
       backToLine(waiter);
       return;
     }
@@ -262,13 +264,14 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       machineHead: head,
       ready,
       maxMessageBytes: L.maxDataMessageBytes,
-      onEnd: ({ runnerBusy }) => {
+      onEnd: () => {
         active.delete(channel);
         c.channels--;
         release(waiter.client.id);
         if (entry.channel === channel) entry.channel = undefined;
-        // The runner refused the run as busy: not offered again until its next heartbeat.
-        if (runnerBusy) entry.skip = true;
+        // Not offered again until its next heartbeat: the last one predates the channel, and the machine may not have
+        // seen it close yet (or its runner refused the run as busy, which is told the same way).
+        entry.skip = true;
         pools.pump();
       },
     });

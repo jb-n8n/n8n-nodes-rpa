@@ -189,7 +189,7 @@ export function createRegistry({
       entry.heartbeat = hb;
       entry.lastHeartbeatAt = now();
       entry.lastSeenAt = wallClock();
-      // A machine skipped (an open it did not answer, a busy runner) is offered again after its next heartbeat.
+      // A machine skipped (an open it did not answer, a channel that ended) is offered again after its next heartbeat.
       entry.skip = false;
       unwritten.set(machineId, { id: machineId, seenAt: entry.lastSeenAt, version: hb.version });
       notify({ type: 'heartbeat', machineId });
