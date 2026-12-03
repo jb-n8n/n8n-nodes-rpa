@@ -164,6 +164,8 @@ export function leftForYou(o: {
   share: Ref[];
   /** The agent's workflow, when this run made or kept it in "RPA bots". */
   entry?: Ref;
+  /** The entry's Check Only has no RPA Step Verification: this run had none to pick (none, or several and no terminal). */
+  entryNeedsVerify?: boolean;
   policyStep: string;
 }): string[] {
   const steps: string[] = [];
@@ -171,6 +173,9 @@ export function leftForYou(o: {
     steps.push(`Invite the coding agent's n8n user as a Member (Settings → Users → Invite, role Member), add it to the project "${o.projects.bots.name}" as Editor (the project's Settings → Members), and connect the n8n MCP with that user, never with the owner or an admin.`);
     if (o.share.length) {
       steps.push(`Share ${o.share.map((c) => `"${clean(c.name, c.id)}" (id ${clean(c.id)})`).join(', ')} with the project "${o.projects.approvals.name}" (each credential's Sharing tab in n8n): the import form uses them, and they stay in "${o.projects.bots.name}", where the bots run.`);
+    }
+    if (o.entry && o.entryNeedsVerify) {
+      steps.push(`Pick an RPA Step Verification on "Check the active version", "Try steps" and "Import for approval" of "${clean(o.entry.name)}" (id ${clean(o.entry.id)}) in n8n, then publish it: the agent entry holds no key that can approve, and checks approved steps with that credential.`);
     }
     if (o.entry) {
       steps.push(`Import "RPA: Approve by email" into "${o.projects.approvals.name}" if it is not there, and set its Settings → This workflow can be called by to allow "${clean(o.entry.name)}" (id ${clean(o.entry.id)}), which is in "${o.projects.bots.name}": the agent's approve sends steps there. Pick it on the import form's Approve steps, then run this again: the agent entry finds it there.`);

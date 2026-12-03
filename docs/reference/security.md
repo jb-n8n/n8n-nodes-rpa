@@ -497,6 +497,8 @@ finds. Each finding is one sentence: what is wrong, where (the workflow, node, c
 and the one thing to do. It finds:
 
 - a Run Steps node that holds RPA Step Signing;
+- any other RPA node that holds RPA Step Signing in a workflow outside the approvals side, such as **Check the active
+  version** of the agent entry in the bots project;
 - an approval workflow and bot workflows in one project;
 - RPA Step Signing in, or shared with, a project that holds bot workflows;
 - a person in the project of the approval workflows and the signing key who edits in a project of bots;

@@ -436,7 +436,8 @@ error code in capitals (for example `POLICY_VIOLATION`), with the fix and `decid
 
 Takes `{ "action": "status", "name": "<bot>" }`. Returns as `data`: `state` (`waiting`: an approval is open; `active`:
 a version is approved; `none`), `version` (the active one), `signatureFits` (whether its signature fits the entry's
-RPA Step Signing and Site Login, checked with Sign Steps' **Check Only**), and `waitingVersion` (the version that
+RPA Step Verification and Site Login, checked with Sign Steps' **Check Only**; `null` while the entry has no key to
+check with), and `waitingVersion` (the version that
 waits). An `active` bot whose signature does not fit was changed after approval, or approved with another Site Login:
 ask the person.
 

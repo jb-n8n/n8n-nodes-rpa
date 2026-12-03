@@ -110,6 +110,63 @@ describe('setup --profile enterprise', () => {
     expect(again.out).toContain(`${policyFile} holds an instance policy already, which this run did not replace.`);
   });
 
+  describe('the agent entry in "RPA bots" never holds RPA Step Signing', () => {
+    const SIGNING = 'playwrightScriptSigningApi';
+    const VERIFY = 'rpaStepVerifyApi';
+    /** Every credential of that type on a node of a workflow in "RPA bots". */
+    const inBots = (fake: Fake, type: string) => {
+      const bots = projectNamed(fake, 'RPA bots').id;
+      return fake.state.workflows.filter((w) => w.projectId === bots).flatMap((w) => w.nodes.filter((n: any) => n.credentials?.[type]).map((n: any) => `${w.name}: ${n.name}`));
+    };
+    /** RPA Step Verification gone from n8n, and from every node that had it. */
+    const noVerify = (fake: Fake) => {
+      fake.state.credentials = fake.state.credentials.filter((c) => c.type !== VERIFY);
+      for (const w of fake.state.workflows) for (const n of w.nodes) if (n.credentials?.[VERIFY]) delete n.credentials[VERIFY];
+    };
+    const pickStep = (entry: { name: string; id: string }) => `Pick an RPA Step Verification on "Check the active version", "Try steps" and "Import for approval" of "${entry.name}" (id ${entry.id}) in n8n, then publish it: the agent entry holds no key that can approve, and checks approved steps with that credential.`;
+
+    it('no RPA Step Verification at hand (the key pair was not made in this run): Check Only gets no key, and a step says to pick one', async () => {
+      const fake = await n8n({ projects: 'licensed' });
+      expect((await run(profile(fake.url), ENV)).code).toBe(0);
+      // The verify credential gone, and the entry made again: the signing key is there, so none is made beside it.
+      noVerify(fake);
+      fake.state.workflows = fake.state.workflows.filter((w) => w.name !== ENTRY_NAME);
+      const again = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+      expect(again.code, again.out).toBe(0);
+      expect(inBots(fake, SIGNING)).toEqual([]);
+      expect(nodeOf(workflowNamed(fake, ENTRY_NAME), 'Check the active version').credentials?.[SIGNING]).toBeUndefined();
+      expect(leftForYou(again.out).join('\n')).toContain(pickStep(workflowNamed(fake, ENTRY_NAME)));
+    });
+
+    it('several RPA Step Verification credentials and no terminal: none picked, and no signing key in its place', async () => {
+      const fake = await n8n({ projects: 'licensed' });
+      expect((await run(profile(fake.url), ENV)).code).toBe(0);
+      const verify = credOf(fake, VERIFY);
+      fake.state.credentials.push({ ...structuredClone(verify), id: `${verify.id}-2`, name: 'RPA Step Verification (2)' });
+      fake.state.workflows = fake.state.workflows.filter((w) => w.name !== ENTRY_NAME);
+      const again = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+      expect(again.code, again.out).toBe(0);
+      expect(inBots(fake, SIGNING)).toEqual([]);
+      expect(inBots(fake, VERIFY)).toEqual([]);
+      expect(leftForYou(again.out).join('\n')).toContain(pickStep(workflowNamed(fake, ENTRY_NAME)));
+    });
+
+    it('an entry that held the signing key on Check Only: rebuilt without it, and the run says so', async () => {
+      const fake = await n8n({ projects: 'licensed' });
+      expect((await run(profile(fake.url), ENV)).code).toBe(0);
+      const signing = credOf(fake, SIGNING);
+      const entry = workflowNamed(fake, ENTRY_NAME);
+      const check = nodeOf(entry, 'Check the active version');
+      noVerify(fake);
+      check.credentials = { [SIGNING]: { id: signing.id, name: signing.name } };
+      const again = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+      expect(again.code, again.out).toBe(0);
+      expect(inBots(fake, SIGNING)).toEqual([]);
+      expect(again.out).toContain(`Took RPA Step Signing "${signing.name}" (id ${signing.id}) off "Check the active version" of the agent entry "${entry.name}" (id ${entry.id}): a workflow in "RPA bots" holds no key that can approve.`);
+      expect(leftForYou(again.out).join('\n')).toContain(pickStep(entry));
+    });
+  });
+
   it('RPA: Approved steps set to any workflow in n8n: left as it is and said, never narrowed or written', async () => {
     const fake = await n8n({ projects: 'licensed' });
     expect((await run(profile(fake.url), ENV)).code).toBe(0);
