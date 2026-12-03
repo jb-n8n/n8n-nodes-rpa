@@ -149,6 +149,9 @@ try {
   # Windows builds, and its properties would reach SYSTEM).
   $other = 'rpa-ci-repair'
   $logRepair = Join-Path $Out 'msi-2a-repair.log'
+  # The hosted image may sign an account in automatically already: the repair must leave that as it was.
+  $winlogonKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+  $signInBefore = (Get-ItemProperty -LiteralPath $winlogonKey | Select-Object AutoAdminLogon, ForceAutoLogon, DefaultUserName | ConvertTo-Json -Compress)
   $code = Invoke-Msiexec "/fa $($first.PSChildName) BOTUSER=$other SIGNINMODE=autosignin WITHBROWSER=1" $logRepair
   Assert ($code -eq 0 -or $code -eq 3010) "the repair ends (exit code $code)"
   $said = [IO.File]::ReadAllText($logRepair)
@@ -157,8 +160,8 @@ try {
   $record = Get-Content -Raw -LiteralPath (Join-Path $install 'install.json') -Encoding UTF8 | ConvertFrom-Json
   Assert ($record.mode -eq 'unattended' -and $record.user -eq $User -and $record.connection -eq 'outbound') "install.json still records an unattended install for $User that dials out"
   Assert (-not (Get-LocalUser -Name $other -ErrorAction SilentlyContinue)) "the repair made no user $other"
-  $winlogon = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-  Assert ([string]$winlogon.AutoAdminLogon -ne '1') 'the repair turned on no automatic sign-in'
+  $signInAfter = (Get-ItemProperty -LiteralPath $winlogonKey | Select-Object AutoAdminLogon, ForceAutoLogon, DefaultUserName | ConvertTo-Json -Compress)
+  Assert ($signInAfter -eq $signInBefore) "the repair changed no automatic sign-in ($signInAfter)"
   Assert ((Get-Service -Name 'RPA Supervisor').Status -eq 'Running') 'the service RPA Supervisor still runs'
   Assert ((Get-RpaProducts).Count -eq 1) 'one product is still registered'
 
