@@ -44,7 +44,7 @@ steps: `runIf` ([Optional groups](#optional-groups)) and `allow` ([Allowed reque
 | `fill`, `select` | `{ field: <locator>, value }`. `value` may be `{{var.name}}`. `fill` also takes `secret: true` (see **Typing a secret into a password field**). For `select` on a multi-select, `value` may be an array of strings, `["north", "{{var.region}}"]`: exactly those options end up selected and the others are cleared (a single string still selects one option). The array holds at most 50 values, of at most 4096 characters over all values together |
 | `clickAll` | `{ target, max }` clicks every match; more than `max` matches fail the step |
 | `waitFor` | `{ target?, state?, hasText?, minCount?, response? }` |
-| `paginate` | `{ next, until: "absent" or "disabled", max, each: [steps] }` |
+| `paginate` | `{ next, until: "absent" or "disabled", max, nextWaitMs?, each: [steps] }`. `nextWaitMs` (0 to 10000, default 1500) is how long it looks for `next` after each page |
 | `extract` | `{ scope, item?, fields?, idPattern?, textMode? }` rows from a page or a list |
 | `extractTable` | `{ table, idPattern? }` rows from one table |
 | `screenshot` | `{ capture: "full" / "viewport" / "element", element? }` |
@@ -504,8 +504,10 @@ fails when it is not there. A run never reports success when a required step fai
 
 ## Desktop steps
 
-Desktop steps say `"surface": "desktop"` and name the app instead of a start URL. They need the
-**RPA Desktop Runner** credential (or, through RPA Control, the **RPA Control** credential) and node version 0.2.0 or later. The runner is installed by the
+Desktop steps say `"surface": "desktop"` and name the app instead of a start URL: `"app": { "exe", "args"? }`, where
+`args` (at most 50) are the arguments the app starts with, a list the runner's policy must allow exactly (`allowedArgs`). They need the
+**RPA Desktop Runner** credential and node version 0.2.0 or later. A run through RPA Control takes the **RPA Control**
+credential instead ([Desktop bots through RPA Control](../install/rpa-control.md)). The runner is installed by the
 [Windows package](../install/windows.md).
 
 ```jsonc
@@ -529,10 +531,12 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
 | `waitFor` | `{ target, state? }` with `visible` or `hidden` |
 | `read` | `{ target, as }` returns the element's text in Data `values` (a check box `on` or `off`, a combo box its selected item, an empty field an empty text: [what each control reads as](desktop-support.md#what-a-step-checks)), or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
 | `key` | `{ key, target? }` one chord: `Ctrl`, `Alt`, `Shift` in that order, then the key, as in `Ctrl+S`. Windows-key chords, `Ctrl+Escape`, `Ctrl+Shift+Escape`, `Alt+Tab` and `Alt+Escape` are refused |
-| `expectFile` | `{ pattern, check? }` the file the app saved into the run's export folder, returned like a download |
+| `expectFile` | `{ pattern, check?, maxBytes?, mime? }` the file the app saved into the run's export folder, returned like a download. `maxBytes` lowers the size limit (at most 36 MiB, and never above the policy's `maxFileBytes`); `mime` lists the file types it may be, judged from its content (default CSV, plain text, PDF and XLSX) |
 
 - **Locators** are UI Automation paths: `{ "uia": { "window": { "title": "Save As" }, "path": [{ "controlType": "Button", "automationId": "1" }] } }`,
-  with `fallbacks` as in the browser. To find one, point a UI Automation inspector (Accessibility Insights for Windows,
+  with `fallbacks` as in the browser. The `window` takes at least one of `exe`, `title`, `titlePattern` (a regex),
+  `automationId` and `className`; each element of `path` at least one of `controlType`, `automationId`, `name` and
+  `className`, and `index` (from 0) picks one of the matches under the same parent. To find one, point a UI Automation inspector (Accessibility Insights for Windows,
   or `inspect.exe` from the Windows SDK) at the control. It shows the window title and the control's type,
   `AutomationId` and `Name`.
 - A locator that matches more than one visible element for 3 seconds fails `drift_detected`, and the message says what

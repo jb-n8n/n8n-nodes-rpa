@@ -44,6 +44,11 @@ With `package_url` set, it goes on:
 7. Applies `runner_policy` with the package's policy tool (see [The policy](#the-policy)).
 8. Writes `setup.done` and restarts the VM. `rpa-runner` signs in on the console and the two tasks start the runner and the browser.
 
+**As the code stands, no browser is installed.** `install-package.ps1` downloads only `rpa-windows-x64.zip` and runs
+the installer without `-WithBrowser`, so there is no `browser-token`, no `\RPA\RPA Browser` task and no `RPA-Browser-In`
+rule, and step 6 stops the setup when it cannot read `browser-token`. What this page says of the browser describes the
+layout the module is meant to give.
+
 A step that fails ends the setup there: it writes the marker `setup.failed`, `setup.log` gets a line `setup FAILED at line <n>: <reason>`, with the lines of `install-package.ps1`, the installer and the policy tool above it, and the VM does not restart. Nothing runs the setup again; fix the input and replace the VM. `desktop-testbed.sh status` says whether the first boot finished, failed or is still running, from whether `setup.done`, `setup.failed` and `setup.log` are there; it does not open the log, which the setup appends to while it runs.
 
 ### Who can reach the ports
@@ -164,7 +169,7 @@ What `runner_policy` does not carry:
 - **`helperProcesses` and `clipboardRead`.** The tool accepts them in a change, but this module has no input for them. Apply such a change on the VM with `RpaPolicy.exe`.
 - **Removals.** A change only adds. `desktop/README.md` ("Changing the policy") describes the tool.
 
-Some of the tool's limits for one change are also checked at plan time, so that a plan fails and not a first boot: at most 40 entries (apps, their argument lists, write controls and gated keys together), at most 20 arguments in a list, at most 260 characters in an app's or write control's name, path, id or argument, and no short (8.3) name in a path. Only the tool checks the rest, at first boot: the 8,000 characters its summary of the change may have, the 260 characters of a gated key, the form of a key chord, and whatever the runner itself would refuse in the resulting policy. A change that fails there fails the setup.
+Some of the tool's limits for one change are also checked at plan time, so that a plan fails and not a first boot: at most 40 entries (apps, their argument lists, write controls and gated keys together), at most 20 arguments in a list, at most 260 characters in an app's or write control's name, path, id or argument, and no short (8.3) name in a path. Only the tool checks the rest, at first boot: the 8,000 characters its summary of the change may have, the form of a key chord, and whatever the runner itself would refuse in the resulting policy. A change that fails there fails the setup.
 
 ## Example
 

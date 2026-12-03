@@ -28,7 +28,7 @@ What's in the repository:
 
 | You have | Use |
 |---|---|
-| n8n on Amazon ECS | **Attach**, this runbook: `ecs-attach`, or the `aws-ecs-browser` module in your own root module. |
+| n8n on Amazon ECS | **Attach**, this runbook: `ecs-attach`, or the [`aws-ecs-browser`](../../deploy/terraform/modules/aws-ecs-browser/README.md) module in your own root module. |
 | n8n on Kubernetes or EKS | [kubernetes.md](kubernetes.md) (attach). |
 | No n8n yet | [kubernetes.md](kubernetes.md), managed: n8n on EKS with n8n's own Terraform module. n8n publishes no ECS module, so there is no managed ECS path. |
 

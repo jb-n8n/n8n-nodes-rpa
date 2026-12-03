@@ -23,16 +23,17 @@ Every confirmed vulnerability is published as a GitHub Security Advisory of this
 
 ## Supported versions
 
-Only the latest published version of `n8n-nodes-rpa` (on npm, and the same tarball on the GitHub Release), the `ghcr.io/jb-n8n/rpa-browser` image of the most recent `browser-v<version>` tag (no `latest` tag is published), and the Windows package of the latest `desktop-v<version>` GitHub Release (`rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip` and `Get-Rpa.ps1`) are supported. Fixes land on `main` and ship in a new version.
+Only the latest published version of `n8n-nodes-rpa` (on npm, and the same tarball on the GitHub Release), the `ghcr.io/jb-n8n/rpa-browser` and `ghcr.io/jb-n8n/rpa-control` images of the most recent `browser-v<version>` tag (no `latest` tag is published), and the Windows package of the latest `desktop-v<version>` GitHub Release (`rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip`, `rpa-windows-x64.msi` and `Get-Rpa.ps1`) are supported. Fixes land on `main` and ship in a new version.
 
 ## Scope
 
 In scope:
-- The npm package `n8n-nodes-rpa` (`packages/n8n-nodes-rpa`, with the engine `packages/engine` built into it): the node, the credentials, the templates, and the `n8n-nodes-rpa` command (the package's bin, `packages/n8n-nodes-rpa/setup`): `setup`, `control` (RPA Control's admin API), and the offline commands `steps check`, `explain`, `guide`, `workflow new`, `workflow copy-entry` and `site-login sheet`.
+- The npm package `n8n-nodes-rpa` (`packages/n8n-nodes-rpa`, with the engine `packages/engine` built into it): the node, the credentials, the templates, and the `n8n-nodes-rpa` command (the package's bin, `packages/n8n-nodes-rpa/setup`): `setup`, `control` (RPA Control's admin API), `machines migrate`, `keys` (the approval keys and the instance policy's trusted keys), and the offline commands `steps check`, `explain`, `guide`, `workflow new`, `workflow copy-entry` and `site-login sheet`.
 - The `rpa-browser` image (`images/browser`): the token gate in front of the browser server, its supervisor and its Dockerfile.
+- The `rpa-control` image (`images/control`): RPA Control's service and admin listeners, its admin API and `control` command line, the console and its single sign-on, the audit delivery, its database migrations and its Dockerfile.
 - The compose stack and images: `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.queue.yml`, `docker/`.
 - The deployment files in `deploy/`: the Helm chart, the Terraform modules and `deploy/scripts/configure-n8n.mjs`.
-- The Windows package (`desktop/`, and the browser host `images/browser/host`), as released in `rpa-windows-x64.zip` and `rpa-browser-windows-x64.zip`: the download script `Get-Rpa.ps1`, the installer and uninstaller scripts, the `rpa` command, the desktop runner `RpaRunner.exe`, the RPA Supervisor service `RpaSupervisor.exe`, the policy tool `RpaPolicy.exe`, the RPA Recorder `RpaRecorder.exe`, and the browser host.
+- The Windows package (`desktop/`, and the browser host `images/browser/host`), as released in `rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip` and `rpa-windows-x64.msi`: the MSI and its install actions, the download script `Get-Rpa.ps1`, the installer and uninstaller scripts, the `rpa` command, the desktop runner `RpaRunner.exe`, the RPA Supervisor service `RpaSupervisor.exe` (with its enrollment and connection to RPA Control), the policy tool `RpaPolicy.exe`, the RPA Recorder `RpaRecorder.exe`, and the browser host.
 
 Out of scope:
 - The sandbox site (`sandbox/portal`). It is a deliberately weak mock site with attack pages for tests; its synthetic passwords, TOTP secrets and missing protections are intended.

@@ -184,8 +184,8 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [AGENTS.md](AGENTS.md) | For coding agents: the rules, the agent entry, the `n8n-nodes-rpa` command, the recipe |
 | [Windows guide](docs/install/windows.md) | For the administrator: install, sign-in modes, the `rpa` command, allowing apps, upgrades |
 | [Desktop bots through RPA Control](docs/install/rpa-control.md) | RPA Control with the compose stack, from nothing to a run on a pool of machines |
-| [RPA Control on Kubernetes and Amazon ECS](docs/install/rpa-control-kubernetes.md) | The chart and Terraform, two replicas, the console with single sign-on |
-| [Windows fleet](docs/install/windows-fleet.md) | The MSI: silent installs with Intune or Configuration Manager, enrollment, the proxy |
+| [RPA Control on Kubernetes and Amazon ECS](docs/install/rpa-control-kubernetes.md) | The chart and Terraform, two replicas, and [the console with single sign-on](docs/install/rpa-control-console.md) |
+| [Windows fleet](docs/install/windows-fleet.md) | The MSI: silent installs with Intune or Configuration Manager, enrollment; [proxies](docs/install/windows-proxy.md) and [domain bot users](docs/install/windows-domain.md) |
 | [Audit events](docs/reference/audit-events.md) | What RPA Control and the node record, and how to send it to your SIEM |
 | [Instance policy](docs/reference/instance-policy.md) | For whoever runs n8n: the approval keys and services every RPA run on the instance may use |
 | [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, ten operations |
@@ -193,6 +193,8 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |
 | [Security](docs/reference/security.md) | What a run may do, signing, approval, agents, secrets |
+| [Threat model](docs/reference/threat-model.md) | The parts, their boundaries, the main threats and the control for each |
+| [Backup and restore](docs/reference/backup-and-restore.md) | What to back up of n8n, RPA Control and the Windows machines, and how to restore it |
 | [AI data](docs/reference/ai-data.md) | What the node sends to a chat model, when, and how to limit it |
 | [Operator guide](docs/reference/operator.md) | Installing the node, the browser service, queue mode |
 | [Desktop support](docs/reference/desktop-support.md) | What the Windows runner can and cannot do with WinForms, Win32, WPF and WebView2 controls |

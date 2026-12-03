@@ -31,7 +31,7 @@ What's in the repository:
 
 | You have | Use |
 |---|---|
-| n8n already running on Kubernetes (any distribution; the example is EKS) | **Attach**: `eks-attach`, or the `k8s-browser` module in your own root module, or the chart alone with `helm install`. |
+| n8n already running on Kubernetes (any distribution; the example is EKS) | **Attach**: `eks-attach`, or the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) module in your own root module, or the chart alone with `helm install`. |
 | No n8n yet, and you want it on EKS | **Managed**: `eks-managed-terraform-aws-n8n`. It deploys n8n with n8n's module, an `rpa` worker pool, and the browser service in a namespace of its own. |
 | n8n on Amazon ECS | [aws-ecs.md](aws-ecs.md). The ECS setup is attach only; n8n publishes no ECS module. |
 
@@ -112,7 +112,7 @@ terraform apply tfplan
 
 Check `n8n_pod_selector` before you apply. Its default admits the workers of n8n's Helm chart released as `n8n` (`app.kubernetes.io/component=worker`). Compare it with `kubectl -n n8n get pods --show-labels`.
 
-**Managed (`eks-managed-terraform-aws-n8n`):** follow its README. It runs `terraform init` and `apply` the same way, and needs the n8n license key in `TF_VAR_n8n_license_key`. To run the custom n8n image from section 1, add `n8n_image_repository` to its `module "n8n"` block and set the `n8n_image_tag` variable in your tfvars (the block already sets it).
+**Managed (`eks-managed-terraform-aws-n8n`):** follow [its README](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md). It runs `terraform init` and `apply` the same way, and needs the n8n license key in `TF_VAR_n8n_license_key`. To run the custom n8n image from section 1, add `n8n_image_repository` to its `module "n8n"` block and set the `n8n_image_tag` variable in your tfvars (the block already sets it).
 
 **Your own root module, or the chart alone:** see the [module README](../../deploy/terraform/modules/k8s-browser/README.md) and the [chart README](../../deploy/helm/rpa-browser/README.md).
 
@@ -211,6 +211,10 @@ Every RPA run holds one browser session from its first step to its last, and eac
 | `keda` | Default once `autoscaling.prometheus_server` is set | Session utilisation: `sum(active) / sum(capacity)` over this release's pods that aren't draining, target 0.7 |
 | `hpa-cpu` | Default without Prometheus | CPU at 70 % of the request |
 | `none` | Fixed size | `replicas` (in the module, `autoscaling.min`) |
+
+The chart runs at least two pods by default (`replicas: 2`, `autoscaling.min: 2`). The `k8s-browser` module and the
+examples default to one (`autoscaling.min = 1`, `min_replicas`, `browser_min_replicas`): set 2 so that a pod that
+restarts or drains leaves another serving.
 
 KEDA details that matter:
 - **`metrics_from` is required** while the NetworkPolicy is on: it must admit your Prometheus pods to port 9464, or the scrape is blocked and KEDA sees nothing. The module and the chart refuse an empty list in that case.

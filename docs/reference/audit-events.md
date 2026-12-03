@@ -14,6 +14,9 @@ works and what it promises, and how to check that a delivery came from RPA Contr
 The RPA node in n8n sends its own events in the same format, with the same signature, to the same kind of receiver:
 approvals, rejections, re-signings, imports, runs, the quick operations and what the instance policy refused; so do the
 `keys` commands for each key they make or change in the policy. See [Events of the RPA node](#events-of-the-rpa-node).
+Both may share one receiver address and one key file: they sign alike and read the key the same way, and `source` tells
+their events apart once the signature is checked. With two keys, give each its own address, since the receiver checks
+the signature before it parses the body.
 
 ## Event format
 

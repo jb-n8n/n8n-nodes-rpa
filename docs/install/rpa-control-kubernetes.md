@@ -2,7 +2,7 @@
 
 RPA Control is the service your Windows machines dial out to; n8n asks it for a free machine and the run goes through
 it. [The compose install](rpa-control.md) runs it on one Docker host. This page runs it the way a cluster runs other
-services: with the `rpa-browser` Helm chart (or the `k8s-browser` Terraform module, which installs that chart) on
+services: with the `rpa-browser` Helm chart (or the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, which installs that chart) on
 Kubernetes, and with the `aws-ecs-control` Terraform module on Amazon ECS ([Amazon ECS](#amazon-ecs), at the end).
 
 **One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `control.publicHosts`, which the
@@ -470,6 +470,10 @@ module "rpa_control" {
   subnets (`RPA_CONTROL_TRUSTED_PROXIES`). The trusted ranges must hold only the load balancer, so the module needs
   `load_balancer.subnet_ids` of its own there, none of the task's `subnet_ids`, and refuses the plan without them.
 - **Secrets.** Each secret is a Secrets Manager ARN; no input takes a secret value, so none is in the plan or the state.
+  Make them from the files of [section 3](#3-the-secrets) before you remove those, each holding the value alone as its
+  whole SecretString: `aws secretsmanager create-secret --name rpa-control-tls-chain --secret-string file://chain.pem`,
+  the same for `key.pem` (`tls_key_secret_arn`), `admin-key` (`admin_key_secret_arn`) and `hmac-key`
+  (`audit_hmac_key_secret_arn`). Each command prints the ARN to give the module.
   ECS has no secret files: a short shell at the start of the container writes each secret to a file on the task's own
   storage and removes it from the environment before RPA Control starts. That is why the module runs on Fargate only
   ([Secrets as files](../../deploy/terraform/modules/aws-ecs-control/README.md#secrets-as-files)).
@@ -481,7 +485,8 @@ module "rpa_control" {
   forward a port through the bastion to the task's address (`aws ecs describe-tasks`), for example with
   `aws ssm start-session --document-name AWS-StartPortForwardingSessionToRemoteHost`, and run
   `npx n8n-nodes-rpa control machines --admin-key-file admin-key` against `http://127.0.0.1:8081`, with the admin key
-  in a file only you can read. Remove `admin_security_group_ids` again when you are done.
+  in a file only you can read: unlike on Kubernetes, these commands run on your computer and need a copy, which
+  `aws secretsmanager get-secret-value --secret-id <its ARN> --query SecretString --output text > admin-key` writes. Remove `admin_security_group_ids` again when you are done.
 - **Audit delivery.** Set `audit_url` (the collector's `https://` address), `audit_hmac_key_secret_arn` (a secret
   holding the key of [section 3](#3-the-secrets)) and `audit_cidrs` (where the collector is: the task's only egress to
   it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued. Without

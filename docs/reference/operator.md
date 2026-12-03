@@ -166,8 +166,8 @@ both, the endpoint must allow a browser-level DevTools session, which the engine
 **Deploy at scale.** `deploy/` runs the same `rpa-browser` image as a scaled service next to an n8n in queue mode, so
 Chromium does not run in an n8n pod or task. Each replica serves a fixed number of sessions. The service scales on
 session use (ECS, or Kubernetes with KEDA and Prometheus) or on CPU, and drains open sessions on scale-in. The Helm
-chart is `deploy/helm/rpa-browser`. The Terraform modules are `deploy/terraform/modules/k8s-browser` and
-`deploy/terraform/modules/aws-ecs-browser`, and `deploy/terraform/examples/` has examples. After `terraform apply`,
+chart is `deploy/helm/rpa-browser`. The Terraform modules are [`deploy/terraform/modules/k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) and
+[`deploy/terraform/modules/aws-ecs-browser`](../../deploy/terraform/modules/aws-ecs-browser/README.md), and `deploy/terraform/examples/` has examples. After `terraform apply`,
 `deploy/scripts/configure-n8n.mjs` creates the RPA Browser credential through n8n's public API and imports the
 templates, with `N8N_API_KEY` and `RPA_BROWSER_TOKEN` in the environment. Then run `example-connection-check.json`
 against your login page. `deploy/test/kind-e2e.sh` runs the chart on a throwaway kind cluster. The runbooks:

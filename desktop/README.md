@@ -563,11 +563,11 @@ tags too.
    the release notes. The node's release of the same version number uses the same section. If any check fails,
    nothing is built. The notes are uploaded as an artifact, and their SHA-256 and the artifact's id are kept for
    step 4.
-2. It runs the `desktop` workflow, which builds the package, tests it, installs it on `windows-latest` and drives it,
-   then builds the MSI from that package and reads its tables (`desktop/installer/test/Test-CiMsi.ps1`): its version
+2. It runs the `desktop` workflow, which builds the package and tests it, builds the MSI from that package and reads
+   its tables (`desktop/installer/test/Test-CiMsi.ps1`), then installs the package on `windows-latest` and drives it. The MSI's version
    must be the package's version as an MSI version (section 1 of `docs/install/windows-fleet.md`), its name
    `RPA Runner <version>`, its upgrade code the one of every RPA MSI, and its files those of the package's zip, by path
-   and size. Then it installs, upgrades and removes the MSI. When any of its jobs fails, nothing is released.
+   and size. A job of its own then installs, upgrades and removes the MSI. When any of its jobs fails, nothing is released.
 3. It checks the package it built. It downloads the package by the artifact id the `desktop` workflow reports, not by
    the artifact's name, so an artifact of the same name uploaded by another job of the run is not taken; the download
    fails if the archive differs from the digest GitHub recorded for that artifact (when it recorded one). It compares

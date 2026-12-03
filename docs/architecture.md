@@ -180,3 +180,33 @@ graph LR
 
 Details: [Operator guide](reference/operator.md), [Windows guide](install/windows.md),
 [Security](reference/security.md).
+
+## Windows machines through RPA Control
+
+**RPA Control** sits between n8n and Windows machines that n8n cannot reach, or that work as a pool. Nothing connects
+in to the machine: its RPA Supervisor dials out to RPA Control's one `https://` address (443 unless you give another
+port), and so do n8n's workers. RPA Control pairs a run with a free machine of the pool and relays the run's data
+channel between them; the runner and its policy work as above.
+
+```mermaid
+graph LR
+  W[n8n worker<br/>Run Steps, RPA Control credential] -- wss /v1/connect,<br/>client key --> S
+  M[RPA Supervisor<br/>Windows machine] -- wss /v1/machine and /v1/data/,<br/>enrolled machine key --> S
+  subgraph RC [RPA Control, one or two replicas]
+    S[Service listener<br/>the one https:// address]
+    A[Admin listener<br/>127.0.0.1:8081 by default]
+  end
+  RC --> DB[(PostgreSQL)]
+  ADM[Admin: control commands,<br/>console with single sign-on] --> A
+  RC -- signed JSON lines over HTTPS --> SIEM[Your audit receiver]
+```
+
+- The **admin listener** serves the admin API, the console and the metrics. It is never on the address the machines
+  dial; keep it on the loopback or behind a proxy of your own.
+- **Two replicas** share the database: one leads, the other stands by and takes over
+  ([Two replicas](install/rpa-control-kubernetes.md#8-two-replicas)).
+- **Audit events** wait in the database until the receiver at `RPA_CONTROL_AUDIT_URL` takes them
+  ([Audit events](reference/audit-events.md)).
+
+Install: [Desktop bots through RPA Control](install/rpa-control.md); the wire format:
+[RPA Control protocol](reference/rpa-control-protocol.md).
