@@ -15,11 +15,16 @@ async function fresh(fn) {
 }
 
 const CHECK_OR_UNIQUE_OR_FK = new Set(['23514', '23505', '23503']);
+// PostgreSQL 18 reports a RESTRICT foreign key as restrict_violation (23001); 16 and 17 report 23503. Accepted only
+// with a constraint name, which a trigger's restrict_violation does not carry: the name check below then proves it is
+// that foreign key that refused.
+const RESTRICT_FK = '23001';
 
 /** The statement fails with the named constraint (or, with a code, with that SQLSTATE and message). */
 async function refuses(q, sql, params, constraint) {
   await assert.rejects(q(sql, params), (e) => {
-    assert.ok(CHECK_OR_UNIQUE_OR_FK.has(e.code), `unexpected error ${e.code} ${e.message}`);
+    const restrictFk = constraint !== undefined && e.code === RESTRICT_FK;
+    assert.ok(CHECK_OR_UNIQUE_OR_FK.has(e.code) || restrictFk, `unexpected error ${e.code} ${e.message}`);
     if (constraint) assert.equal(e.constraint, constraint);
     return true;
   });
