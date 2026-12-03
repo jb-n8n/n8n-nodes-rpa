@@ -1267,6 +1267,15 @@ jobs:
             -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control"
           exit $LASTEXITCODE
 
+      # The test CA leaves the machine's trusted roots whatever happened above (the script removes it too, unless it was
+      # stopped before its finally block ran).
+      - name: Remove the test CA of RPA Control from the trusted roots
+        if: always()
+        timeout-minutes: 2
+        run: |
+          Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq 'CN=RPA CI test CA' } | Remove-Item
+          if (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq 'CN=RPA CI test CA' }).Count) { throw 'the test CA is still in the trusted roots' }
+
       # The uninstall puts back what -Unattended changed: the service, the group membership, Remote Desktop as found. Then
       # an install without a mode for the same bot user is refused (the password stored for it is gone).
       - name: Uninstall the install with -Unattended
