@@ -49,6 +49,14 @@ spec:
       ports:
         - port: {{ $c.networkPolicy.database.port }}
           protocol: TCP
+    {{- if $c.console.issuer }}
+    # The console's identity provider (HTTPS), only with the console on.
+    - to:
+        {{- toYaml $c.console.identityProviderTo | nindent 8 }}
+      ports:
+        - port: 443
+          protocol: TCP
+    {{- end }}
 ---
 # The admin listener (8081: admin API and /metrics): only control.networkPolicy.admin.from, named namespaces and pods.
 # Empty: nothing may reach it (the `control` commands run in the pod, on its loopback).

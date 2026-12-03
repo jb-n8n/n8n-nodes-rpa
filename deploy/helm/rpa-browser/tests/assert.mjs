@@ -65,6 +65,10 @@ const SETS = [
       adminFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
       databaseTo: [{ ipBlock: { cidr: '10.20.0.0/24' } }],
       serviceMonitor: true, ingress: false,
+      console: {
+        issuer: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0', clientId: '11111111-1111-1111-1111-111111111111',
+        secret: { name: 'rpa-console-oidc', key: 'client-secret' }, url: 'https://rpa-admin.example.com', identityProviderTo: [{ ipBlock: { cidr: '0.0.0.0/0' } }],
+      },
     },
   },
   {
@@ -543,6 +547,16 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_FILE, undefined, 'no admin key unless control.adminKey.existingSecret');
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_EXPIRES, undefined);
     }
+    if (c.console) {
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_OIDC_CLIENT_SECRET_FILE.value), { kind: 'Secret', name: c.console.secret.name, key: c.console.secret.key, mode: 0o440 });
+      assert.equal(e.RPA_CONTROL_OIDC_ISSUER.value, c.console.issuer);
+      assert.equal(e.RPA_CONTROL_OIDC_CLIENT_ID.value, c.console.clientId);
+      assert.equal(e.RPA_CONTROL_CONSOLE_URL.value, c.console.url);
+    } else {
+      for (const name of ['RPA_CONTROL_OIDC_ISSUER', 'RPA_CONTROL_OIDC_CLIENT_ID', 'RPA_CONTROL_OIDC_CLIENT_SECRET_FILE', 'RPA_CONTROL_CONSOLE_URL']) {
+        assert.equal(e[name], undefined, `no console unless control.console.issuer (${name})`);
+      }
+    }
     // Only the migration Job reads the owner role's URL; the service never mounts it, and the Job never mounts the runtime one.
     const owner = c.migrateSecret?.name;
     if (owner) assert.ok(!JSON.stringify(deployment()).includes(owner), 'the service never mounts the owner role');
@@ -640,7 +654,8 @@ function controlChecks(set, all, t) {
     assert.deepEqual(service.spec.egress, [
       { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
       { to: c.databaseTo, ports: [{ port: 5432, protocol: 'TCP' }] },
-    ], 'egress: DNS and the database, nothing else');
+      ...(c.console ? [{ to: c.console.identityProviderTo, ports: [{ port: 443, protocol: 'TCP' }] }] : []),
+    ], 'egress: DNS, the database and (with the console) the identity provider on 443, nothing else');
     const admin = named('NetworkPolicy', `${base}-admin`);
     assert.deepEqual(admin.spec.policyTypes, ['Ingress']);
     if (c.adminFrom.length === 0) {
