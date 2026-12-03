@@ -22,7 +22,7 @@ import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { closeFor, message, newChannelId, newNonce, parseClientKey, parseConnectRequest } from '../protocol/messages.mjs';
 import { acceptKey, FrameReader, isWebSocketKey, OPCODE, WsProtocolError } from '../protocol/ws.mjs';
-import { answerPing, createDataChannels, joinChannel, serverFrame, writeClose } from './channels.mjs';
+import { answerPing, CLOSE, createDataChannels, joinChannel, serverFrame, writeClose } from './channels.mjs';
 import { refuseUpgrade } from './http.mjs';
 import { foldName } from './names.mjs';
 import { createPools } from './pools.mjs';
@@ -275,7 +275,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
         pools.pump();
       },
     });
-    active.set(channel, { machineId: entry.machineId, handle });
+    active.set(channel, { machineId: entry.machineId, keyId: waiter.client.id, handle });
     log.info('data channel opened', { machineId: entry.machineId, clientKeyId: waiter.client.id });
   }
 
@@ -289,6 +289,26 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     /** Data channels open on this replica. */
     get channelsOpen() {
       return active.size;
+    },
+    /**
+     * A client key was revoked: its waiting connects and its open channels on this replica end with the close code and
+     * reason of unauthorized, the same refusal a worker gets for a key RPA Control does not know. The machine of a
+     * channel is closed with going away. Returns how many connections ended.
+     */
+    endKey(keyId) {
+      const { code, reason } = closeFor('unauthorized');
+      let ended = 0;
+      for (const w of [...waiters]) {
+        if (w.client.id !== keyId) continue;
+        endWait(w, 'unauthorized');
+        ended++;
+      }
+      for (const [, a] of [...active]) {
+        if (a.keyId !== keyId) continue;
+        a.handle.close(code, { reason, machineCode: CLOSE.goingAway });
+        ended++;
+      }
+      return ended;
     },
     /** The stop: waiters and channels are closed with not_leader's close code; pending opens are dropped. */
     async close() {

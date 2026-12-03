@@ -662,6 +662,29 @@ test('the relay refuses a message over its limit on the frame header (1009) and 
 
 // ---- database
 
+test('endKey ends one key\'s waiting connects and open channels with close 4401 unauthorized, and no other key\'s', async () => {
+  const row = machine();
+  await withService(async ({ worker, online, workerLeg, registry }) => {
+    await online(row);
+    const open = await worker(KEY, 'machine=win-01');
+    await open.ready();
+    const waiting = await worker(KEY, 'pool=finance');
+    const other = await worker(OTHER_KEY, 'pool=finance');
+    await sleep(50);
+    assert.equal(workerLeg.endKey('k-leaked'), 2);
+    for (const w of [open, waiting]) {
+      const closed = await within(w.closed, 3000, 'the close');
+      assert.deepEqual([closed.code, closed.reason], [4401, 'unauthorized']);
+    }
+    await sleep(100);
+    assert.equal(other.conn.closed, false, 'the other key still waits');
+    assert.equal(workerLeg.waiting, 1);
+    assert.equal(workerLeg.channelsOpen, 0);
+    assert.ok(registry.get(row.id), 'the machine stays connected');
+    assert.equal(workerLeg.endKey('k-leaked'), 0, 'nothing is left to end');
+  }, { rows: [row], keys: { [KEY]: { id: 'k-leaked', pools: ['finance'] }, [OTHER_KEY]: { id: 'k-other', pools: ['finance'] } } });
+});
+
 test('database: a client key is found by its hash while it is neither revoked nor expired', { skip: dbSkip }, async () => {
   await withDatabase(async (pool) => {
     await migrate(pool);

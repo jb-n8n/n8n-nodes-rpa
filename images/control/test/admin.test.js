@@ -5,7 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
-import { secretHash } from '../protocol/messages.mjs';
+import { encodeRunMetadata, secretHash } from '../protocol/messages.mjs';
+import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
@@ -67,6 +68,7 @@ const ROUTES = [
   ['POST', '/v1/admin/machines/pc-01/unknown'],
   ['GET', '/v1/admin/client-keys'],
   ['POST', '/v1/admin/client-keys'],
+  ['POST', '/v1/admin/client-keys/11111111-1111-4111-8111-111111111111/revoke'],
   ['GET', '/v1/admin/queues'],
   ['POST', '/v1/admin/queues'],
 ];
@@ -257,4 +259,90 @@ test('a client key is handed out once, bound to the public host name; only the b
       }
     }, { RPA_CONTROL_PUBLIC_HOSTS: hosts });
   }
+});
+
+/** A worker's connect to the service listener with a client key, waiting for a machine in the pool: the open socket or the refusal. */
+async function workerConnect(service, key) {
+  try {
+    const { conn } = await openWebSocket(`${service}/v1/connect?pool=Finance&waitMs=60000`, {
+      headers: { Authorization: `Bearer ${key}`, 'X-RPA-Run': encodeRunMetadata({ workflowId: 'wf1', executionId: 'ex1', mode: 'run', hash: 'a'.repeat(64) }) },
+    });
+    const w = { conn, closed: new Promise((resolve) => conn.on('close', resolve)) };
+    conn.start();
+    return w;
+  } catch (e) {
+    if (!(e instanceof UpgradeRefusedError)) throw e;
+    return { status: e.status, error: JSON.parse(e.body).error };
+  }
+}
+
+const addClientKey = async (pool, name) => {
+  const { secret, hash } = issueSecret('clientKey');
+  const id = (await pool.query("INSERT INTO client_keys (hash, name, pools, created_by) VALUES ($1, $2, '{Finance}', 'test') RETURNING id", [hash, name])).rows[0].id;
+  return { id, secret };
+};
+
+test('revoking a client key needs the admin key: a refused request changes nothing', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    const leaked = await addClientKey(pool, 'leaked');
+    for (const key of [undefined, issueSecret('adminKey').secret, issueSecret('clientKey').secret]) {
+      const r = await call(admin, 'POST', `/v1/admin/client-keys/${leaked.id}/revoke`, { key });
+      assert.equal(r.status, 401);
+    }
+    assert.equal((await pool.query('SELECT revoked_at FROM client_keys WHERE id = $1', [leaked.id])).rows[0].revoked_at, null);
+    assert.ok(await lookupClientKey(pool, leaked.secret), 'the key still works');
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_outbox WHERE event->>'event' = 'client-key.revoke'")).rows[0].n, 0);
+  });
+});
+
+test('revoking a client key turns it off: the lookup misses it, its connections end with 4401 unauthorized, another key\'s stay, a new connect is refused', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, service, pool, mem }) => {
+    await addMachine(pool, 'PC-01');
+    const leaked = await addClientKey(pool, 'leaked');
+    const other = await addClientKey(pool, 'other');
+    const onLeaked = await workerConnect(service, leaked.secret);
+    const onOther = await workerConnect(service, other.secret);
+    assert.ok(onLeaked.conn && onOther.conn, 'both connected');
+
+    const r = await call(admin, 'POST', `/v1/admin/client-keys/${leaked.id}/revoke`, { key: ADMIN_KEY });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(Object.keys(r.json).sort(), ['id', 'name', 'revokedAt']);
+    assert.equal(r.json.id, leaked.id);
+    assert.equal(await lookupClientKey(pool, leaked.secret), undefined);
+    assert.ok(await lookupClientKey(pool, other.secret));
+    const closed = await onLeaked.closed;
+    assert.deepEqual([closed.code, closed.reason], [4401, 'unauthorized']);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(onOther.conn.closed, false, 'the other key\'s connection stays');
+    const again = await workerConnect(service, leaked.secret);
+    assert.deepEqual([again.status, again.error], [401, 'unauthorized']);
+    assert.equal((await workerConnect(service, issueSecret('clientKey').secret)).status, 401, 'the same refusal as an unknown key');
+
+    const list = await call(admin, 'GET', '/v1/admin/client-keys', { key: ADMIN_KEY });
+    assert.equal(list.json.clientKeys.find((k) => k.id === leaked.id).revokedAt, r.json.revokedAt);
+    const { rows } = await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'client-key.revoke'");
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].event.clientKey, { id: leaked.id, name: 'leaked' });
+    for (const shown of [JSON.stringify(rows[0].event), mem.text()]) assert.ok(!shown.includes(leaked.secret) && !shown.includes(secretHash(leaked.secret)));
+    onOther.conn.destroy();
+  });
+});
+
+test('a second revoke of a client key answers the same and changes nothing; an unknown id is 404', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    const leaked = await addClientKey(pool, 'leaked');
+    const path = `/v1/admin/client-keys/${leaked.id}/revoke`;
+    const first = await call(admin, 'POST', path, { key: ADMIN_KEY });
+    const second = await call(admin, 'POST', path, { key: ADMIN_KEY });
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.deepEqual(second.json, first.json);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_outbox WHERE event->>'event' = 'client-key.revoke'")).rows[0].n, 1);
+    for (const id of ['22222222-2222-4222-8222-222222222222', 'not-an-id']) {
+      const r = await call(admin, 'POST', `/v1/admin/client-keys/${id}/revoke`, { key: ADMIN_KEY });
+      assert.deepEqual([r.status, r.json.error], [404, 'not_found'], id);
+    }
+    assert.equal((await call(admin, 'POST', `/v1/admin/client-keys/${leaked.id}/other`, { key: ADMIN_KEY })).status, 404);
+  });
 });
