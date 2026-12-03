@@ -1,20 +1,23 @@
-# Publishes the rpa-browser image (images/browser) to ghcr.io/jb-n8n/rpa-browser when a browser-v<version> tag is pushed,
-# or by hand (workflow_dispatch). Images come only from here, never from a laptop: the npm release's posture (CI only,
+# Publishes the two images of one release, rpa-browser (images/browser) to ghcr.io/jb-n8n/rpa-browser and RPA Control
+# (images/control) to ghcr.io/jb-n8n/rpa-control, when a browser-v<version> tag is pushed, or by hand (workflow_dispatch).
+# One tag, one version for both. Images come only from here, never from a laptop: the npm release's posture (CI only,
 # tests before publish, provenance, an owner approval gate). Only reviewed code is published: a browser-v* tag whose
 # commit is on main, or a dispatch on main; any other ref fails in the first step of each job.
 # Two jobs, so third-party code never runs with publish rights:
 # - test (contents: read only): installs the workspace (pnpm, lifecycle scripts), runs the browser host's tests
-#   (images/browser/host/test), builds linux/amd64 and runs the docker tests (images/browser/test) against it.
+#   (images/browser/host/test), builds both images for linux/amd64 and runs their docker tests (images/browser/test,
+#   images/control/test/image.test.js) against them.
 # - publish (needs test; environment ghcr; packages/id-token/attestations write): no Node, no install, no repository
-#   scripts. A fresh builder builds linux/amd64 and linux/arm64 from the Dockerfile with BuildKit provenance and an SBOM,
-#   pushes, and attests the pushed digest. Check an image with
-#     gh attestation verify oci://ghcr.io/jb-n8n/rpa-browser:<version> --repo jb-n8n/n8n-nodes-rpa \
+#   scripts. A fresh builder builds each image for linux/amd64 and linux/arm64 from its Dockerfile with BuildKit
+#   provenance and an SBOM, pushes, and attests the pushed digest. Check an image with
+#     gh attestation verify oci://ghcr.io/jb-n8n/<rpa-browser|rpa-control>:<version> --repo jb-n8n/n8n-nodes-rpa \
 #       --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/browser-image.yml \
 #       --source-ref refs/tags/browser-v<version>
 #   (for a sha-<commit> image published from main: --source-ref refs/heads/main). With those two flags, gh refuses an
 #   attestation made by another workflow of the repository or for another ref.
 # Tags: <version> (browser-v0.1.0 -> 0.1.0, tag refs only) and sha-<short commit>; no `latest`.
-# CI (ci.yml, job browser-image) builds and tests the same Dockerfile on every pull request without pushing.
+# CI (ci.yml, jobs browser-image and control-image) builds and tests the same Dockerfiles on every pull request without
+# pushing.
 # Actions are pinned by full commit SHA; the binfmt and BuildKit images by version and digest.
 name: Browser image
 
@@ -43,7 +46,7 @@ jobs:
           if [[ "$REF" =~ ^refs/tags/browser-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [ "$REF" = refs/heads/main ]; then
             exit 0
           fi
-          echo "::error::the rpa-browser image is published only from a browser-v<major>.<minor>.<patch> tag or from main, not from $REF"
+          echo "::error::the rpa-browser and rpa-control images are published only from a browser-v<major>.<minor>.<patch> tag or from main, not from $REF"
           exit 1
       # Full history and every branch, so the tag's commit can be checked against main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,6 +87,20 @@ jobs:
         env:
           RPA_DOCKER_TESTS: "1"
           RPA_BROWSER_IMAGE: rpa-browser:publish-test
+      # RPA Control's image: non-root, writes only /tmp, carries no test or fixture, answers its health check. Its service
+      # tests (with Postgres) run in ci.yml's control-db job on every pull request.
+      - name: Build RPA Control for the tests (linux/amd64, not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/control
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: rpa-control:publish-test
+      - name: Docker tests against the RPA Control image
+        run: node --test images/control/test/image.test.js
+        env:
+          RPA_CONTROL_IMAGE: rpa-control:publish-test
 
   publish:
     needs: test
@@ -107,7 +124,7 @@ jobs:
           if [[ "$REF" =~ ^refs/tags/browser-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [ "$REF" = refs/heads/main ]; then
             exit 0
           fi
-          echo "::error::the rpa-browser image is published only from a browser-v<major>.<minor>.<patch> tag or from main, not from $REF"
+          echo "::error::the rpa-browser and rpa-control images are published only from a browser-v<major>.<minor>.<patch> tag or from main, not from $REF"
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,11 +137,13 @@ jobs:
             exit 1
           }
       # Registry names must be lowercase; the owner may not be.
-      - name: Image name
+      - name: Image names
         id: image
         env:
           OWNER: ${{ github.repository_owner }}
-        run: echo "name=ghcr.io/${OWNER,,}/rpa-browser" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "name=ghcr.io/${OWNER,,}/rpa-browser" >> "$GITHUB_OUTPUT"
+          echo "control=ghcr.io/${OWNER,,}/rpa-control" >> "$GITHUB_OUTPUT"
       # binfmt and BuildKit pinned by version and digest (docker buildx imagetools inspect <image>:<version>). This job's
       # builder is new: nothing from the test job's build (or any cache) goes into the published image.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -153,7 +172,7 @@ jobs:
             type=match,pattern=^browser-v(.*)$,group=1
             type=sha,prefix=sha-
       # No build cache (no cache-from/cache-to): the published image is built from the Dockerfile alone.
-      - name: Build and push (linux/amd64, linux/arm64)
+      - name: Build and push rpa-browser (linux/amd64, linux/arm64)
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -170,5 +189,35 @@ jobs:
         with:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      # RPA Control, the same way: same tag, same version, its own build context (images/control).
+      - name: Tags and labels (RPA Control)
+        id: control_meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ steps.image.outputs.control }}
+          flavor: latest=false
+          tags: |
+            type=match,pattern=^browser-v(.*)$,group=1
+            type=sha,prefix=sha-
+      - name: Build and push RPA Control (linux/amd64, linux/arm64)
+        id: control_build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/control
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.control_meta.outputs.tags }}
+          labels: ${{ steps.control_meta.outputs.labels }}
+          annotations: ${{ steps.control_meta.outputs.annotations }}
+          provenance: mode=max
+          sbom: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.control }}
+          subject-digest: ${{ steps.control_build.outputs.digest }}
           push-to-registry: true
           create-storage-record: false

@@ -1,0 +1,66 @@
+# RPA Control beside the browser service, with TLS in the pod: the certificate from an existing kubernetes.io/tls Secret,
+# a LoadBalancer Service on 443 for the machines, the admin key on, the migration Job with the owner role's URL, the
+# database's CA from a ConfigMap, a ServiceMonitor scraping the admin listener (Prometheus admitted by the admin policy).
+image:
+  repository: ghcr.io/example/rpa-browser
+  tag: "1.63.0"
+token:
+  existingSecret: rpa-browser-token
+autoscaling:
+  mode: none
+n8n:
+  podSelector:
+    app.kubernetes.io/name: n8n
+    app.kubernetes.io/component: worker
+  namespaceSelector:
+    kubernetes.io/metadata.name: n8n
+egress:
+  allowedCIDRs:
+    - 203.0.113.0/24
+control:
+  enabled: true
+  image:
+    repository: ghcr.io/example/rpa-control
+    tag: "0.3.0"
+  publicHosts:
+    - rpa.example.com
+  tls:
+    mode: pod
+    existingSecret: rpa-control-tls
+  database:
+    urlSecret:
+      name: rpa-control-db-app
+    caConfigMap:
+      name: rpa-control-db-ca
+    migrate:
+      urlSecret:
+        name: rpa-control-db-owner
+  adminKey:
+    existingSecret: rpa-control-admin-key
+    expires: "2027-01-31T00:00:00Z"
+  approveNewMachines: true
+  service:
+    type: LoadBalancer
+    loadBalancerSourceRanges:
+      - 198.51.100.0/24
+  networkPolicy:
+    service:
+      from:
+        - ipBlock:
+            cidr: 198.51.100.0/24
+    admin:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+    database:
+      to:
+        - ipBlock:
+            cidr: 10.20.0.0/24
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack

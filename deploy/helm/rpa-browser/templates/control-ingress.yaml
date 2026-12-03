@@ -1,0 +1,38 @@
+{{- include "rpa-browser.validate" . }}
+{{- if and .Values.control.enabled .Values.control.ingress.enabled }}
+{{- $c := .Values.control }}
+# TLS at the ingress (control.tls.mode proxy): https://<first public host> to the plain service listener. WebSockets
+# (the machines' and the workers' legs) must pass: raise the controller's read timeout well above the 20 s pings.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "rpa-browser.controlName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
+  {{- with $c.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $c.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $c.ingress.tlsSecretName }}
+  tls:
+    - hosts:
+        - {{ include "rpa-browser.controlIngressHost" $ }}
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ include "rpa-browser.controlIngressHost" . }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "rpa-browser.controlName" . }}
+                port:
+                  name: service
+{{- end }}

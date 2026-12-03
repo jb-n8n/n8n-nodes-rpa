@@ -86,6 +86,29 @@ unset N8N_API_KEY RPA_BROWSER_TOKEN
 
 Add `--project-id <id>` to create the credential and the workflows in that n8n project instead of your personal one.
 
+## RPA Control
+
+The `control` input installs RPA Control, the service the Windows machines dial out to, in the same release (the
+chart's `control` section). It is `null` by default: not installed. Every secret is named by an existing Secret or
+ConfigMap and its key, never given, so none enters Terraform state:
+
+```hcl
+  control = {
+    image           = { tag = "<version>" }
+    public_hosts    = ["rpa.example.com"]
+    tls_mode        = "pod"
+    tls_secret_name = "rpa-control-tls"
+    database_url    = { secret_name = "rpa-control-database" }
+    migrate_url     = { secret_name = "rpa-control-database-owner" }
+    service_type    = "LoadBalancer"
+    service_from    = [{ cidr = "192.0.2.0/24" }]
+    database_to     = [{ cidr = "10.0.20.0/24" }]
+  }
+```
+
+The variable's description lists every field. What to create first, the TLS choices, the admin commands and upgrades:
+[RPA Control on Kubernetes and Amazon ECS](../../../../docs/install/rpa-control-kubernetes.md).
+
 ## Inputs
 
 | Name | Type | Default | Description |
@@ -112,7 +135,8 @@ Add `--project-id <id>` to create the credential and the workflows in that n8n p
 | `egress_fqdns` | `list(string)` | `[]` | Domain names the browser may reach (Cilium only). Lower case, one leading `*.` at most; never `*`, `*.*` or `*.<tld>`. |
 | `dns_ip_blocks` | `list(string)` | `[]` | More DNS servers by CIDR, allowed on port 53 next to kube-dns. With NodeLocal DNSCache, list `169.254.20.10/32`; it is the only address inside a metadata range the chart accepts, and only here. |
 | `resources` | `any` | `null` | Container resources. `null` keeps the chart's defaults (2 CPU / 4Gi). |
-| `extra_values` | `list(string)` | `[]` | More chart values as YAML maps, merged after the module's own (for example `nodeSelector`, `tolerations` or `podDisruptionBudget`). They may not set `fullnameOverride`, `nameOverride`, `token`, `n8n`, `networkPolicy` or `egress`. Those are module inputs, and the endpoint output depends on the names. |
+| `extra_values` | `list(string)` | `[]` | More chart values as YAML maps, merged after the module's own (for example `nodeSelector`, `tolerations` or `podDisruptionBudget`). They may not set `fullnameOverride`, `nameOverride`, `token`, `n8n`, `networkPolicy`, `egress` or `control`. Those are module inputs, and the endpoint output depends on the names. |
+| `control` | `object` | `null` | RPA Control in the same release; see [RPA Control](#rpa-control). |
 | `timeout_seconds` | `number` | `600` | How long Helm waits for the rollout. |
 | `node_package_name` | `string` | `"n8n-nodes-rpa"` | The RPA node package, for `n8n_settings`. |
 | `n8n_url` | `string` | `null` | n8n's base URL for `configure_command`. If it is `null`, the command has a placeholder. |
@@ -125,6 +149,7 @@ Add `--project-id <id>` to create the credential and the workflows in that n8n p
 | `n8n_settings` | An object with four fields; see the list below this table. |
 | `configure_command` | The `deploy/scripts/configure-n8n.mjs` invocation (`--n8n-url`, `--endpoint`). It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment, so export them first; it never carries them, not even as placeholders. |
 | `autoscaling_mode` | The scaling mode the chart uses: `keda`, `hpa-cpu` or `none`. |
+| `control_address` | With `control`: the one address, `https://<first public host>`, for the machines and the RPA Control credential. `null` without it. |
 
 The `n8n_settings` fields:
 - `executions_mode`: `"queue"`.
