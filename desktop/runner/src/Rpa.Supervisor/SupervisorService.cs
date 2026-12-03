@@ -104,7 +104,8 @@ internal sealed class SupervisorService : ServiceBase
     }
 
     // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector), with
-    // the settings rpa enroll wrote (connection.json) and the machine key they name. Without them, or with a key that
+    // the settings rpa enroll wrote (connection.json, read only when SYSTEM and Administrators alone may change it,
+    // ProtectedFile) and the machine key they name. Without them, or with a file or key that
     // is refused, it says so and does not dial; the rest of the service goes on.
     private void StartConnector(bool unattended)
     {
@@ -118,7 +119,7 @@ internal sealed class SupervisorService : ServiceBase
         IMachineKey key;
         try
         {
-            settings = ConnectionFile.Read(File.ReadAllText(path));
+            settings = ConnectionFile.Read(ProtectedFile.Read(path));
             key = MachineKey.Open(settings.KeyName);
         }
         catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException or MachineKeyException)
