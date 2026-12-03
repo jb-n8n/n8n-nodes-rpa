@@ -457,5 +457,27 @@ describe('desktop steps through RPA Control', () => {
       expect(connected()).toBeGreaterThan(0);
       for (const r of [refused, invalid]) expect(JSON.stringify(r)).not.toContain(control.clientKey);
     });
+
+    it('with pinned fingerprints, a CA Certificate that also holds a CA the policy does not pin is refused before anything connects; both pinned runs', async () => {
+      const { control } = await service();
+      const connected = connections(control);
+      const other = selfSignedCert('other-ca');
+      const pinned = new X509Certificate(control.ca).fingerprint256;
+      const url = `https://localhost:${control.port}`;
+      const another = `instance policy: the RPA Control credential must pin one of the certificate fingerprints services.control lists for ${url}, and it pins another.`;
+      for (const ca of [`${control.ca}\n${other.cert}`, `${other.cert}\n${control.ca}`]) {
+        vi.stubEnv('RPA_POLICY', listing(url, [pinned]));
+        const [run] = await executeRunSteps(ctx(creds(control, { ca }), throughControl()), fakeEngine(() => scriptOk()));
+        expect(run[0].json.error).toBe(another);
+        const test = await rpaControlTestResult(credential(control, { ca }), await loadControlProtocol(), {}, () => readInstancePolicy({ env: { RPA_POLICY: listing(url, [pinned]) } }));
+        expect(test).toEqual({ status: 'Error', message: another });
+      }
+      expect(connected()).toBe(0);
+      expect(control.requests).toHaveLength(0);
+      vi.stubEnv('RPA_POLICY', listing(url, [pinned, other.fingerprint]));
+      const [ran] = await executeRunSteps(ctx(creds(control, { ca: `${control.ca}\n${other.cert}` }), throughControl()), fakeEngine(() => scriptOk()));
+      expect(ran[0].json.error).toBeUndefined();
+      expect(ran[0].json.machine).toBe('win-01');
+    });
   });
 });
