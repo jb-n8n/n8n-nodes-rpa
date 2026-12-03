@@ -74,21 +74,12 @@ zip you downloaded already (with its `.sha256` beside it).
 
 ### Through RPA Control
 
-RPA Control is reached at an `https://` address. It speaks plain HTTP itself, so a TLS proxy or load balancer in front
-of its service listener serves that address, and `RPA_CONTROL_PUBLIC_HOSTS` names its host name
-([`images/control/README.md`](../../images/control/README.md)).
+RPA Control's side (the service, its `https://` address and certificate, the enrollment token):
+[Desktop bots through RPA Control](rpa-control.md). This machine needs that address and a token, and must trust
+RPA Control's certificate: one from your own certificate authority needs that authority in its trusted roots first.
 
-1. **Make an enrollment token** on RPA Control's side, for the pool the machine joins. In the Compose stack:
-
-   ```sh
-   docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool <pool>
-   ```
-
-   Where RPA Control runs elsewhere, from a computer that reaches its admin listener through a tunnel or
-   `kubectl port-forward`: `npx n8n-nodes-rpa control token --pool <pool> --admin-url <url> --admin-key-file <file>`.
-   The token is shown once, and works once, for 24 hours (`--uses` and `--hours` change that).
-2. **On the Windows machine**, save the token as the one line of a file in the Downloads folder (`notepad token.txt`),
-   then install and remove the file:
+1. **Save the token** as the one line of a file in the Downloads folder (`notepad token.txt`), then install and
+   remove the file:
 
    ```powershell
    Set-ExecutionPolicy -Scope Process Bypass -Force
@@ -101,8 +92,8 @@ of its service listener serves that address, and `RPA_CONTROL_PUBLIC_HOSTS` name
    you to type `YES`. Its last step enrolls the machine under the computer's name and prints
    `This machine is enrolled with RPA Control as <name> in pool <pool> (machine id <id>).` When RPA Control approves
    each new machine, it adds `Its status is pending`: run `control approve <name>` on RPA Control's side.
-3. **See it online.** On RPA Control's side, `control machines` (as in step 1) lists the machine, its pool and whether
-   it is connected. Here, `rpa status` ([section 5](#5-the-rpa-command)) shows RPA Control's address and the machine id.
+2. **See it online.** On RPA Control's side, `control machines` lists the machine, its pool and whether it is
+   connected. Here, `rpa status` ([section 5](#5-the-rpa-command)) shows RPA Control's address and the machine id.
    In n8n, run its desktop steps with **Desktop Connection** set to **Through RPA Control** ([section 6](#6-connect-n8n)).
 
 The install is unattended (section 4), has no browser, and is refused on a machine that has RPA installed already:
@@ -286,7 +277,8 @@ shell cannot answer the policy tool's question, it writes nothing: run it in an 
 ## 6. Connect n8n
 
 **Through RPA Control** there is no line to paste here: in n8n, set the desktop steps' **Desktop Connection** to
-**Through RPA Control** and **Machine or Pool** to the pool, with an RPA Control credential. Installed directly,
+**Through RPA Control** and **Machine or Pool** to the pool, with an RPA Control credential
+([RPA Control install, step 7](rpa-control.md#7-the-rpa-control-credential-in-n8n)). Installed directly,
 run `rpa connection -ShowTokens` (section 5). It prints a line for the credential's **Connection Line** field:
 
 - `rpa-runner://<address>:8765/rpa/v1#token=<token>&fingerprint=<64 hex digits>`
@@ -453,7 +445,10 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | What you see | What it means | What to do |
 |---|---|---|
 | `runner_unavailable: Could not connect to the desktop runner at ... Is it running, and is the port open?` | n8n cannot reach the runner, or the supervisor could not sign the bot user in. | Run it again once. Then `rpa status`: is the runner listening, and what is the supervisor's last failure? Check the firewall rule (`Get-NetFirewallRule -Name RPA-Runner-In \| Get-NetFirewallAddressFilter`) and the network path. |
-| `The enrollment did not go through: RPA Control at ... could not be reached` or `... refused the enrollment` | This machine cannot open RPA Control's address, or the token is used, expired or from another RPA Control. The install did not finish, and nothing was enrolled. | Check the `https://` address from this machine, make a new token (section 2) and run the install command again. |
+| `The enrollment did not go through: RPA Control at ... could not be reached (...)` | This machine cannot open RPA Control's address, or does not trust its certificate. Nothing was enrolled. | Check the name and the port from here (`Test-NetConnection rpa.example.com -Port 443`) and the certificate's authority in the trusted roots ([RPA Control install](rpa-control.md#8-install-the-windows-machine)), then run the install command again. |
+| `... refused the enrollment as <name>: HTTP 403 token_invalid` | The token is unknown, expired or used up, or from another RPA Control. Nothing was used. | Make a new token (`control token --pool <pool>`) and run the install command again. |
+| `... refused the enrollment as <name>: HTTP 400 proof_invalid` | The address in `-ControlUrl` (host and port) is not one of RPA Control's public host names (`RPA_CONTROL_PUBLIC_HOSTS`). A new token does not help. | Give `-ControlUrl` the one address of RPA Control ([One address](rpa-control.md)), or correct `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT` there and start RPA Control again. |
+| `... refused the enrollment as <name>: HTTP 409 name_taken` | Another machine, or a revoked one, has this computer's name. | If it is this machine's old entry, free the name on RPA Control's side (`control release <name>`) and use a token of the same pool. Otherwise give this computer another name. |
 | `rpa status` says `Supervisor's last failure: UserSignedIn: ...` | Someone is signed in as the bot user. | Sign that session out. |
 | `WrongPassword: ...` or `PasswordExpired: ...`, and `sign-ins are blocked until the service is restarted` | The stored password is wrong or expired. The supervisor stops trying so it does not lock the account. | Give the bot user a password that does not expire, store it with `Install-Rpa.ps1 -Unattended -UserPassword (...)`, then change the runner's certificate (section 10). |
 | `Nothing listened on 127.0.0.1:18765 within 90 s ...` | The runner did not start in the bot user's session. | Read `logs\runner.out.log`. `cannot read the runner certificate` there means the bot user's password was changed: remove the certificate (section 10). |

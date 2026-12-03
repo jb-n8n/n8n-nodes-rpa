@@ -2,16 +2,19 @@
 // page where a reader looks for them, and every relative link working.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
+import { CONTROL_ERRORS, DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
   BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
   IMPORT_EMPTY, IMPORT_NEEDS_SITE_LOGIN, IMPORT_NOT_ADOPTABLE, IMPORT_PROOF_FAILED, IMPORT_REFUSES_WRITES, IMPORT_UNSUPPORTED_TARGET,
 } from 'n8n-rpa-engine';
 import { SANDBOX } from 'n8n-rpa-sandbox/testing.js';
+import { RpaControlApi } from '../credentials/RpaControlApi.credentials.js';
+import { desktopConnectionProperties } from '../nodes/Playwright/description/runSteps.js';
 import { GUIDANCE } from '../nodes/Playwright/errors.js';
 import { NOT_REPLAYED_EVIDENCE_LINE } from '../nodes/Playwright/format.js';
 import { MISSING_VARIABLE_HINT } from '../nodes/Playwright/operations/runStepsParams.js';
 import { RUN_TABLE_COLUMNS, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { readOptions } from '../setup/options.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -23,6 +26,7 @@ const PAGES = {
   recordBot: 'docs/guides/record-a-bot.md',
   moveBot: 'docs/guides/move-a-bot.md',
   windows: 'docs/install/windows.md',
+  rpaControl: 'docs/install/rpa-control.md',
   operations: 'docs/reference/operations.md',
   steps: 'docs/reference/steps.md',
   errors: 'docs/reference/errors.md',
@@ -109,7 +113,7 @@ describe('every page', () => {
     const keep = ['playwright_steps', 'playwright_runs', 'toema/n8n-playwright', 'mcr.microsoft.com/playwright:v', 'npx playwright install chromium', 'npx playwright codegen',
       'npx playwright@1.63.0', 'playwright@1.63.0', 'playwright-core', 'playwright run-server', 'playwrightGuard', 'Playwright code', 'Playwright Code', 'Playwright recorder',
       'Playwright protocol', 'Playwright server', 'Playwright version', 'Playwright 1.63', 'Playwright trace', 'Playwright\'s', 'Recorder or Playwright'];
-    for (const name of ['readme', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'windows', 'npm'] as const) {
+    for (const name of ['readme', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'windows', 'rpaControl', 'npm'] as const) {
       let rest = doc[name];
       for (const k of keep) rest = rest.replaceAll(k, '');
       expect(rest.match(/^.*playwright.*$/gim) ?? [], name).toEqual([]);
@@ -256,6 +260,95 @@ describe('the desktop bot guide and the Windows guide', () => {
     for (const text of ['rpa connection', 'rpa status', 'rpa policy apply', '-Unattended', '-AutoSignIn', 'No sign-in mode was given, so this install is unattended']) {
       expect(doc.windows, text).toContain(text);
     }
+  });
+});
+
+describe('the RPA Control install page', () => {
+  const page = doc.rpaControl;
+  const adminCli = read('images/control/src/admin-cli.mjs');
+  /** The admin command line's commands, from its usage text: token, machines, approve, ..., key create, key list, key revoke. */
+  const commands = (/^export const USAGE = `([^`]*)`/m.exec(adminCli)?.[1] ?? '').split('\n').slice(1)
+    .map((l) => /^ {2}([a-z][a-z |]*?)(?= <| --| {2}|$)/.exec(l)?.[1]).filter((c): c is string => c !== undefined).flatMap((c) => c.split(' | '));
+  const flags = [...(/const FLAGS = new Set\(\[([^\]]*)\]\)/.exec(adminCli)?.[1] ?? '').matchAll(/'(--[a-z]+)'/g)].map((m) => m[1]);
+  /** What .env can set and the image reads: the compose files, .env.example and RPA Control's own settings. */
+  const settingsText = ['docker-compose.yml', 'docker-compose.queue.yml', '.env.example', 'images/control/src/config.mjs'].map(read).join('\n');
+  const compose = read('docker-compose.yml');
+
+  it('goes from nothing to a run, in the order an operator works, with the one address rule first', () => {
+    const order = ['**One address.**', '## 1. What you need', 'control-secrets/database_password', 'docker compose --profile desktop up --build -d',
+      'docker compose logs control control-db', 'RPA_CONTROL_ADMIN_KEY_FILE=', 'control token --pool erp', 'control key create --pools erp',
+      '**+ → New credential → RPA Control**', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'control machines',
+      '**Through RPA Control**', '**Turn the admin key off**', '`control revoke <name>`', '`control release <name>`', '`control key revoke <id>`'];
+    const at = order.map((text) => page.indexOf(text));
+    for (const [i, text] of order.entries()) expect(at[i], text).toBeGreaterThan(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    for (const who of ['`-ControlUrl`', '`RPA_CONTROL_PUBLIC_HOSTS`', '**RPA Control URL**']) expect(section(page, '# Desktop bots through RPA Control: install'), who).toContain(who);
+  });
+
+  it('names only control commands and options the image has', () => {
+    expect(commands).toEqual(expect.arrayContaining(['token', 'machines', 'release', 'revoke', 'key create', 'key list', 'key revoke']));
+    const used = [...page.matchAll(/(?:entrypoint\.sh |`)control ((?:key |token )?[a-z]+)((?: --[a-z]+ [^ `]+)*)/g)];
+    expect(used.length).toBeGreaterThan(8);
+    for (const [text, command, options] of used) {
+      expect(commands, text).toContain(command);
+      for (const [, flag] of options.matchAll(/ (--[a-z]+)/g)) expect(flags, text).toContain(flag);
+    }
+  });
+
+  it('names only settings and secret files that exist, and every setting the desktop profile reads from .env', () => {
+    const named = new Set([...page.matchAll(/\bRPA_CONTROL_[A-Z_]+/g)].map((m) => m[0]));
+    for (const name of named) expect(settingsText, name).toMatch(new RegExp(`\\b${name}\\b`));
+    const control = /^ {2}control:\n(?: {4}.*\n|\n)+/m.exec(compose)?.[0] ?? '';
+    const read_ = new Set([...control.matchAll(/\$\{(RPA_CONTROL_[A-Z_]+)/g)].map((m) => m[1]));
+    expect(read_.size).toBeGreaterThan(2);
+    for (const name of read_) expect(named, name).toContain(name);
+    for (const [, file] of page.matchAll(/control-secrets\/([a-z_.]+)/g)) expect(`${compose}\n${read('.env.example')}`, file).toContain(file);
+  });
+
+  it('runs the setup command and the installer with options they take', () => {
+    const line = page.split('\n').find((l) => l.includes('dist/setup.mjs setup ')) ?? '';
+    const options = readOptions(line.slice(line.indexOf('setup ')).split(' '));
+    expect(options).toMatchObject({ control: 'https://rpa.example.com', controlKeyFile: '/tmp/rpa-control.key', controlCaFile: '/tmp/rpa-ca.pem' });
+    const params = /^param\(\n([\s\S]*?)^\)/m.exec(read('desktop/installer/Get-Rpa.ps1'))?.[1] ?? '';
+    const install = page.split('\n').find((l) => l.includes('Get-Rpa.ps1 -ControlUrl')) ?? '';
+    const given = [...install.matchAll(/ -([A-Za-z]+)/g)].map((m) => m[1]);
+    expect(given).toEqual(['ControlUrl', 'EnrollmentTokenFile']);
+    for (const p of given) expect(params, p).toMatch(new RegExp(`\\]\\$${p}\\b`));
+  });
+
+  it('sets the fields of Run Steps and of the RPA Control credential by the names n8n shows', () => {
+    const shown = (name: string) => desktopConnectionProperties.find((p) => p.name === name);
+    const option = (name: string, value: string) => (shown(name)?.options as { name: string; value: string }[] | undefined)?.find((o) => o.value === value)?.name;
+    const run = section(page, '## 10. Run a bot through it');
+    for (const text of [shown('desktopConnection')?.displayName, option('desktopConnection', 'control'), shown('controlTarget')?.displayName, option('controlTarget', 'pool'), shown('pool')?.displayName]) {
+      expect(text).toBeTruthy();
+      expect(run, text).toContain(`**${text}**`);
+    }
+    const fields = new RpaControlApi().properties.filter((p) => p.type !== 'notice').map((p) => p.displayName);
+    expect([...section(page, '## 7. The RPA Control credential in n8n').matchAll(/^- \*\*(.+?)\*\*:/gm)].map((m) => m[1])).toEqual(fields);
+    // Any other bold name the page sets is a field, an option, the sample's node, or n8n's own words.
+    const sample = JSON.parse(read('docs/install/samples/erp-demo.workflow.json')) as { nodes: { name: string }[] };
+    const known = new Set([...desktopConnectionProperties.flatMap((p) => [p.displayName, ...((p.options ?? []) as { name: string }[]).map((o) => o.name)]),
+      ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
+    const inline = [...prose(page).matchAll(/(?<!^\s*(?:-|\d+\.) )\*\*([^*]+)\*\*/gm)].map((m) => m[1]).filter((b) => !b.endsWith('.'));
+    for (const b of inline) expect(known, b).toContain(b);
+  });
+});
+
+describe('the RPA Control codes in the Windows guide and the errors reference', () => {
+  it('the Windows guide splits a refused enrollment by RPA Control\'s code, as the machine prints it', () => {
+    const rows = section(doc.windows, '## 11. When something fails');
+    for (const code of ['token_invalid', 'proof_invalid', 'name_taken'] as const) {
+      expect(rows, code).toContain(`refused the enrollment as <name>: HTTP ${CONTROL_ERRORS[code].http} ${code}\``);
+    }
+  });
+
+  it('the errors reference explains every code RPA Control answers a run with', () => {
+    const codes = [...new Set([...read('images/control/src/worker-leg.mjs').matchAll(/'([a-z_]+)'/g)].map((m) => m[1]))].filter((c) => Object.hasOwn(CONTROL_ERRORS, c));
+    expect(codes).toEqual(expect.arrayContaining(['no_free_machine', 'machine_revoked', 'forbidden', 'unauthorized']));
+    const s = section(doc.errors, '## Through RPA Control');
+    for (const code of codes) expect(s, code).toContain(`(${code}`);
+    expect(s).toContain('so its outcome is unknown');
   });
 });
 

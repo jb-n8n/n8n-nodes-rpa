@@ -70,7 +70,8 @@ Keep the required workflows in place and up to date: run the setup command again
   packages. n8n Cloud runs only verified community nodes, and a node that drives a browser cannot be verified.
 - For browser bots: a **browser service**: the `rpa-browser` image, the compose stack in this repository, or a hosted
   browser such as Browserless.
-- For desktop bots: a **Windows Server 2019 or later** machine that n8n can reach on the runner's port.
+- For desktop bots: a **Windows Server 2019 or later** machine that n8n reaches on the runner's port, or that dials
+  out to RPA Control, which needs no inbound port on the machine.
 - For self-repair: a **chat model** connected to the node (tested with Anthropic's Claude).
 
 ## Quick start
@@ -135,6 +136,8 @@ site changes. Guide: [Your first browser bot](docs/guides/browser-bot.md).
 5. Import the workflow the form gives you, add the password, and run it.
 
 Guides: [Your first Windows desktop bot](docs/guides/desktop-bot.md), [Record a bot](docs/guides/record-a-bot.md).
+For a pool of machines, or machines n8n cannot reach, they dial out to RPA Control:
+[Desktop bots through RPA Control](docs/install/rpa-control.md).
 
 ### Move a bot you already have
 
@@ -178,6 +181,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Architecture](docs/architecture.md) | Every component and how they talk, for browser and desktop bots |
 | [AGENTS.md](AGENTS.md) | For coding agents: the rules, the agent entry, the `n8n-nodes-rpa` command, the recipe |
 | [Windows guide](docs/install/windows.md) | For the administrator: install, sign-in modes, the `rpa` command, allowing apps, upgrades |
+| [Desktop bots through RPA Control](docs/install/rpa-control.md) | RPA Control with the compose stack, from nothing to a run on a pool of machines |
 | [Operations](docs/reference/operations.md) | The node's operations and their fields: seven credentials, nine operations |
 | [Steps](docs/reference/steps.md) | Every browser and desktop step, locators, conditions, sign-in, AI repair |
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
@@ -196,8 +200,8 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
   Win32 apps; WPF apps and apps that show WebView2 are not supported yet (the runner drives WPF and WebView2 apps with
   gaps: [Desktop support](docs/reference/desktop-support.md)). SAP GUI, Citrix, Java apps and on-screen
   text recognition have no equivalent.
-- **A Windows machine dials out to RPA Control over `https://`.** RPA Control serves plain HTTP, so a TLS proxy or
-  load balancer goes in front of it ([Through RPA Control](docs/install/windows.md#through-rpa-control)).
+- **A Windows machine dials out to RPA Control over `https://` only**, and n8n reaches RPA Control at that same
+  address: one DNS name, with a certificate the machines and n8n trust ([Desktop bots through RPA Control](docs/install/rpa-control.md)).
 - **The Windows package is not code-signed.** Check `Get-Rpa.ps1` with `gh attestation verify` before it runs.
 - **Desktop steps** have no loops, right-click, scroll or drag ([Steps](docs/reference/steps.md#desktop-steps)), and
   some controls cannot be read ([Desktop support](docs/reference/desktop-support.md)).
