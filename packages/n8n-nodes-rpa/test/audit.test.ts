@@ -752,6 +752,31 @@ describe('audit: the key commands', () => {
     expect(refused.env.data?.audit).toMatchObject({ event: 'key.trust', sent: true, accepted: false });
     expect(json(route.events) + refused.text + noKey.text).not.toContain(KEY);
   });
+
+  it("a policy's hash in a key command's event is the hash the node gives the same file, byte for byte (CRLF line ends kept); a file with a byte order mark is refused by both", async () => {
+    const nodeHash = async (file: string) => {
+      const state = await readInstancePolicy({ env: { RPA_POLICY_FILE: file } });
+      return state.state === 'valid' ? state.hash : state.state;
+    };
+    const crlf = keyFile(`policy-${++n}.json`, `${JSON.stringify({ version: 1, signing: { trustedKeys: [keyFingerprintOf(A), keyFingerprintOf(B)] }, audit: auditOf() }, null, 2).split('\n').join('\r\n')}\r\n`);
+    const crlfHash = await nodeHash(crlf);
+    expect(crlfHash).toBe(createHash('sha256').update(readFileSync(crlf)).digest('hex'));
+    await keysRun(['rotate', '--out', newFile(), '--policy-file', crlf]);
+    await keysRun(['trust', keyFingerprintOf(C), '--policy-file', crlf]);
+    expect(route.events.map((e) => e.event)).toEqual(['key.rotate', 'key.trust']);
+    expect(route.events[0].policyHash).toBe(crlfHash);
+    expect(route.events[1].previousPolicyHash).toBe(crlfHash);
+    // The file as the command wrote it: the hash after is the node's for it.
+    expect(route.events[1].policyHash).toBe(await nodeHash(crlf));
+    // A byte order mark: the node runs nothing on the file, and the command changes nothing and sends nothing.
+    const bom = keyFile(`policy-${++n}.json`, `﻿${json({ version: 1, signing: { trustedKeys: [keyFingerprintOf(A), keyFingerprintOf(B)] }, audit: auditOf() })}\n`);
+    expect(await nodeHash(bom)).toBe('invalid');
+    const before = readFileSync(bom);
+    expect((await keysRun(['trust', keyFingerprintOf(C), '--policy-file', bom])).env.ok).toBe(false);
+    expect((await keysRun(['rotate', '--out', newFile(), '--policy-file', bom])).text).toContain('so no key.rotate event was sent.');
+    expect(readFileSync(bom)).toEqual(before);
+    expect(route.events).toHaveLength(2);
+  });
 });
 
 describe('audit: no secret in any event', () => {

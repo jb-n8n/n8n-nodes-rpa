@@ -62,7 +62,8 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `console.refused` | A console request of a signed-in user was refused: for the user's role (`reason: "role"`) or for a missing or wrong CSRF token, or a request from another site (`reason: "csrf"`). | `user` (`subject`, `name`, `role`), `reason`, `need` (the role the page needs), `method`, `path`, `address` |
 
 `machine` is `{ id, name, pool }`, and in the admin events also `status`, the status after the change. `alert: true`
-marks the events the RPA: Operations workflow alerts on. No console event holds the client secret, a code, a token or
+marks the events to alert on in your audit receiver; the RPA: Operations workflow does not read audit events
+([Templates](templates.md#rpa-operations)). No console event holds the client secret, a code, a token or
 a session cookie.
 
 A change and its event are written in one database transaction: an event exists exactly when its change was made, and
