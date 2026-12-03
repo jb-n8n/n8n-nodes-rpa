@@ -425,7 +425,7 @@ function connectError(err: unknown, e: BrowserEndpoint): string {
 }
 
 /** The header the policy hash travels in, and its form (the SHA-256 of the instance policy, lowercase hex). */
-export const POLICY_HASH_HEADER = 'X-RPA-Policy-Hash';
+const POLICY_HASH_HEADER = 'X-RPA-Policy-Hash';
 const POLICY_HASH = /^[0-9a-f]{64}$/;
 /** The gate's 403 for an authorised upgrade without a policy hash: the status line, then its body `rpa-browser policy_invalid`. */
 const GATE_POLICY_REQUIRED = /\s403\b[^\n]*\n\s*rpa-browser policy_invalid\b/;
