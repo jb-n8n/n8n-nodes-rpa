@@ -199,7 +199,9 @@ Describe 'Get-RpaMsiParameters: the MSI properties as Install-Rpa.ps1 parameters
       PROXYUSER = (New-Secure 'CORP\rpa-proxy'); PROXYPASSWORD = $proxyPassword; CONTROL_CA = 'C:\ca\rpa-ca.cer' } $null
     $mapped.Refusals | Should -BeNullOrEmpty
     $p = $mapped.Parameters
-    $p.Proxy | Should -BeExactly 'http://proxy.example.com:3128'
+    # Still a SecureString, of the text without the spaces around it: no command is given the text.
+    $p.Proxy | Should -BeOfType [Security.SecureString]
+    [Net.NetworkCredential]::new('', $p.Proxy).Password | Should -BeExactly 'http://proxy.example.com:3128'
     $p.ProxyCredential | Should -BeOfType [Management.Automation.PSCredential]
     $p.ProxyCredential.UserName | Should -BeExactly 'CORP\rpa-proxy'
     [object]::ReferenceEquals($p.ProxyCredential.Password, $proxyPassword) | Should -BeTrue
@@ -209,7 +211,7 @@ Describe 'Get-RpaMsiParameters: the MSI properties as Install-Rpa.ps1 parameters
 
   It 'without them: no proxy (the WinHTTP proxy, else directly), no credential, the Windows trust store' {
     $p = (Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token } $null).Parameters
-    $p.Proxy | Should -BeExactly ''
+    $p.Proxy | Should -BeNullOrEmpty
     $p.ProxyCredential | Should -BeNullOrEmpty
     $p.ProxyCredentialGiven | Should -BeFalse
     $p.ControlCa | Should -BeExactly ''
@@ -247,7 +249,7 @@ Describe 'Get-RpaMsiParameters: the MSI properties as Install-Rpa.ps1 parameters
     $mapped.Parameters.ControlUrl | Should -BeExactly ''
     $mapped.Parameters.EnrollmentToken | Should -BeNullOrEmpty
     $mapped.Parameters.Name | Should -BeExactly ''
-    $mapped.Parameters.Proxy | Should -BeExactly ''
+    $mapped.Parameters.Proxy | Should -BeNullOrEmpty
     $mapped.Parameters.ProxyCredential | Should -BeNullOrEmpty
     $mapped.Parameters.ControlCa | Should -BeExactly ''
     $mapped.Notes | Should -BeExactly @('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN, PROXYUSER and PROXYPASSWORD are not used, and the token keeps its uses.')
