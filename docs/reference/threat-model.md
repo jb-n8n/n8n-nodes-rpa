@@ -46,8 +46,8 @@ describes.
   steps: the app); Run Steps
   refuses an approval for another instance (`bind_mismatch`), an edited row (`script_untrusted`), a key the instance
   policy does not trust, and a version below the one **Revoked Versions** names.
-- **Not defended:** one shared signing key, an agent connected through n8n's MCP as the owner, and Data Table write
-  access ([Accepted risks](security.md#accepted-risks)). The approval link is a bearer link.
+- **Not defended:** a 0.2 shared key while it is kept, an agent connected through n8n's MCP as the owner, and Data
+  Table write access ([Accepted risks](security.md#accepted-risks)). The approval link is a bearer link.
 
 ### n8n and the browser service
 
@@ -166,9 +166,9 @@ describes.
 
 The risks the project accepts are written where they apply. This page does not restate them:
 
-- [Accepted risks](security.md#accepted-risks) in the security reference: one shared signing key; an agent connected as
-  the owner can sign; the test-run and MCP refusals are tripwires, not walls; GET side effects; DNS lookups; Data Table
-  write access; secrets drawn inside images or canvas; evidence, change lists and step intents as the run reported
+- [Accepted risks](security.md#accepted-risks) in the security reference: a 0.2 shared key while it is kept; an agent
+  connected as the owner can sign; the test-run and MCP refusals are tripwires, not walls; GET side effects; DNS
+  lookups; Data Table write access; secrets drawn inside images or canvas; evidence, change lists and step intents as the run reported
   them; retries.
 - [Desktop runs](security.md#desktop-runs): ordinary app data reaches the chat model's provider; text drawn without UI
   Automation cannot be checked; an unlisted command may be clicked once before approval in probe mode.

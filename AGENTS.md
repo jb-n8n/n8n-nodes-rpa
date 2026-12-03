@@ -449,10 +449,13 @@ active version (its `steps` and the rest), only when its signature fits. Start a
 
 Takes `{ "action": "doctor" }`. Returns as `data` a list of `{ item, ok, fix, decidedBy }`: the n8n MCP connection, the
 item `RPA node version`, which also has `version`, the package version of the RPA node that runs the steps (empty unless
-it is a plain version such as `0.3.0`; it is the version for `npx n8n-nodes-rpa@<version>`), the browser service, the
+it is a plain version such as `0.3.0`; it is the version for `npx n8n-nodes-rpa@<version>`), the item `RPA: Approved
+steps`, which also has `id`, the id a bot you build calls for its approved steps (the n8n MCP may not list that workflow:
+take the id from here), the browser service, the
 Site Login, the One-Time Code Workflow, approval by email, the approver, and the mail to the approvers for every signed
 version. The version, the browser, the Site Login and the One-Time Code Workflow it reads from **Try steps** (the
-credentials by name, never their values); the rest are what the setup command found when it last ran. Give the person
+credentials by name, never their values), the id from the entry's own reads; the rest are what the setup command found
+when it last ran. Give the person
 the `fix` of each item that is not `ok`, in the order of [What the person sets up](#what-the-person-sets-up).
 
 ### Another site: a copy of the entry
