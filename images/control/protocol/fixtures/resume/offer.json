@@ -1,0 +1,618 @@
+{
+  "description": "What the service tells each side about a channel: channelFeatures (the features the channel runs with) and channelSecret, read from the open message (the machine) or the ready message (the worker), after the message itself has parsed as rpa-control/1 says. resume: true for the ready that answers a resume. The value names the secret as a field; implementations keep it out of what they print. Secrets are synthetic.",
+  "cases": [
+    {
+      "name": "ready from a service without the resumable channel",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [],
+          "resumable": false
+        }
+      }
+    },
+    {
+      "name": "ready that lists the machine's features only: the machine supports it, the channel does not run with it",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "features": [
+          "resumable-channel"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [],
+          "resumable": false
+        }
+      }
+    },
+    {
+      "name": "open with the resumable channel and its secret",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "channelFeatures": [
+          "resumable-channel"
+        ],
+        "channelSecret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [
+            "resumable-channel"
+          ],
+          "resumable": true,
+          "channelSecret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+        }
+      }
+    },
+    {
+      "name": "ready with the resumable channel and its secret",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "features": [
+          "resumable-channel"
+        ],
+        "channelFeatures": [
+          "resumable-channel"
+        ],
+        "channelSecret": "rpa_ch_ERERERERERERERERERERERERERERERERERERERERERE"
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [
+            "resumable-channel"
+          ],
+          "resumable": true,
+          "channelSecret": "rpa_ch_ERERERERERERERERERERERERERERERERERERERERERE"
+        }
+      }
+    },
+    {
+      "name": "a token this version does not know is kept and ignored",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "later-thing"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [
+            "later-thing"
+          ],
+          "resumable": false
+        }
+      }
+    },
+    {
+      "name": "both tokens",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "channelFeatures": [
+          "later-thing",
+          "resumable-channel"
+        ],
+        "channelSecret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [
+            "later-thing",
+            "resumable-channel"
+          ],
+          "resumable": true,
+          "channelSecret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+        }
+      }
+    },
+    {
+      "name": "an empty list",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": []
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [],
+          "resumable": false
+        }
+      }
+    },
+    {
+      "name": "32 tokens",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "t0",
+          "t1",
+          "t2",
+          "t3",
+          "t4",
+          "t5",
+          "t6",
+          "t7",
+          "t8",
+          "t9",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20",
+          "t21",
+          "t22",
+          "t23",
+          "t24",
+          "t25",
+          "t26",
+          "t27",
+          "t28",
+          "t29",
+          "t30",
+          "t31"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [
+            "t0",
+            "t1",
+            "t2",
+            "t3",
+            "t4",
+            "t5",
+            "t6",
+            "t7",
+            "t8",
+            "t9",
+            "t10",
+            "t11",
+            "t12",
+            "t13",
+            "t14",
+            "t15",
+            "t16",
+            "t17",
+            "t18",
+            "t19",
+            "t20",
+            "t21",
+            "t22",
+            "t23",
+            "t24",
+            "t25",
+            "t26",
+            "t27",
+            "t28",
+            "t29",
+            "t30",
+            "t31"
+          ],
+          "resumable": false
+        }
+      }
+    },
+    {
+      "name": "33 tokens",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "t0",
+          "t1",
+          "t2",
+          "t3",
+          "t4",
+          "t5",
+          "t6",
+          "t7",
+          "t8",
+          "t9",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20",
+          "t21",
+          "t22",
+          "t23",
+          "t24",
+          "t25",
+          "t26",
+          "t27",
+          "t28",
+          "t29",
+          "t30",
+          "t31",
+          "t32"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "a token of 32 characters",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "value": {
+          "channelFeatures": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          "resumable": false
+        }
+      }
+    },
+    {
+      "name": "a token of 33 characters",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "a token in capitals",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "Resumable-channel"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "an empty token",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          ""
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "a token with an underscore",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "resumable_channel"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "channelFeatures null",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": null
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "channelFeatures as a string",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": "resumable-channel"
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "a token that is not a string",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          1
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "the resumable channel without its secret",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "channelFeatures": [
+          "resumable-channel"
+        ]
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelSecret"
+        }
+      }
+    },
+    {
+      "name": "a secret without the resumable channel",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "channelFeatures": [],
+        "channelSecret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelSecret"
+        }
+      }
+    },
+    {
+      "name": "a secret without channelFeatures",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelSecret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelSecret"
+        }
+      }
+    },
+    {
+      "name": "a client key in place of the channel secret",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "channelFeatures": [
+          "resumable-channel"
+        ],
+        "channelSecret": "rpa_ck_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelSecret"
+        }
+      }
+    },
+    {
+      "name": "the secret null",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "channelFeatures": [
+          "resumable-channel"
+        ],
+        "channelSecret": null
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelSecret"
+        }
+      }
+    },
+    {
+      "name": "the secret cut short",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "channelFeatures": [
+          "resumable-channel"
+        ],
+        "channelSecret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMz"
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelSecret"
+        }
+      }
+    },
+    {
+      "name": "channelFeatures is checked before channelSecret",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "channelFeatures": [
+          "BAD"
+        ],
+        "channelSecret": "rpa_ck_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "resume": false,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "ready after a resume: the resumable channel, no secret",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "resumable-channel"
+        ]
+      },
+      "resume": true,
+      "expect": {
+        "value": {
+          "channelFeatures": [
+            "resumable-channel"
+          ],
+          "resumable": true
+        }
+      }
+    },
+    {
+      "name": "ready after a resume that carries a secret",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "resumable-channel"
+        ],
+        "channelSecret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "resume": true,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelSecret"
+        }
+      }
+    },
+    {
+      "name": "ready after a resume without the resumable channel",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "channelFeatures": [
+          "later-thing"
+        ]
+      },
+      "resume": true,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    },
+    {
+      "name": "ready after a resume without channelFeatures",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "resume": true,
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channelFeatures"
+        }
+      }
+    }
+  ]
+}

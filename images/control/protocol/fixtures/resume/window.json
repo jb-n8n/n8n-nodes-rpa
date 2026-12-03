@@ -1,0 +1,1656 @@
+{
+  "description": "The ack and replay bookkeeping of one side of a resumable channel, as steps on one window (no sockets, no timers). cap (default maxUnackedBytesPerChannel) is the most it keeps; secret is set on the machine's side, which checks the engine's resume. Each step gives its result or the code and field it is refused with; after a refusal the case goes on with the window as the refusal left it. invalid_state is a call the transport must not make (not a wire code). Secrets are synthetic.",
+  "cases": [
+    {
+      "name": "a request and its answer: the answer acknowledges the request",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 100,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 1,
+            "retainedBytes": 100,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 1,
+          "bytes": 200,
+          "expect": "deliver"
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 1,
+            "peerAcked": 1,
+            "lastReceived": 1,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 200
+          }
+        },
+        {
+          "op": "ackDue",
+          "expect": "soon"
+        },
+        {
+          "op": "send",
+          "bytes": 50,
+          "expect": {
+            "seq": 2,
+            "ack": 1
+          }
+        },
+        {
+          "op": "ackDue",
+          "expect": "none"
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 2,
+            "peerAcked": 1,
+            "lastReceived": 1,
+            "retainedFrames": 1,
+            "retainedBytes": 50,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "an ack releases what it names and no more; a lower ack is stale and ignored",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 20,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 30,
+          "expect": {
+            "seq": 3,
+            "ack": 0
+          }
+        },
+        {
+          "op": "ack",
+          "ack": 2,
+          "expect": {
+            "releasedBytes": 30
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 3,
+            "peerAcked": 2,
+            "lastReceived": 0,
+            "retainedFrames": 1,
+            "retainedBytes": 30,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "ack",
+          "ack": 1,
+          "expect": {
+            "releasedBytes": 0
+          }
+        },
+        {
+          "op": "ack",
+          "ack": 2,
+          "expect": {
+            "releasedBytes": 0
+          }
+        },
+        {
+          "op": "ack",
+          "ack": 3,
+          "expect": {
+            "releasedBytes": 30
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 3,
+            "peerAcked": 3,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "an ack of a frame never sent is refused, and ends the channel",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "ack",
+          "ack": 2,
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "ack"
+            }
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a data frame whose ack names a frame never sent is refused",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 1,
+          "bytes": 10,
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "ack"
+            }
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 0,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a duplicate is dropped, and asks for an ack at once",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 10,
+          "expect": "deliver"
+        },
+        {
+          "op": "receive",
+          "seq": 2,
+          "ack": 0,
+          "bytes": 10,
+          "expect": "deliver"
+        },
+        {
+          "op": "takeAck",
+          "expect": 2
+        },
+        {
+          "op": "receive",
+          "seq": 2,
+          "ack": 0,
+          "bytes": 10,
+          "expect": "duplicate"
+        },
+        {
+          "op": "ackDue",
+          "expect": "now"
+        },
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 10,
+          "expect": "duplicate"
+        },
+        {
+          "op": "takeAck",
+          "expect": 2
+        },
+        {
+          "op": "ackDue",
+          "expect": "none"
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 0,
+            "peerAcked": 0,
+            "lastReceived": 2,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a frame out of order is refused, and ends the channel",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 10,
+          "expect": "deliver"
+        },
+        {
+          "op": "receive",
+          "seq": 3,
+          "ack": 0,
+          "bytes": 10,
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "seq"
+            }
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 0,
+            "peerAcked": 0,
+            "lastReceived": 1,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a first frame other than seq 1 is refused",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 2,
+          "ack": 0,
+          "bytes": 10,
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "seq"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the seq is checked before the ack",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 2,
+          "ack": 5,
+          "bytes": 10,
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "seq"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an ack is due at once from ackAfterBytes received, and soon below it",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 1048575,
+          "expect": "deliver"
+        },
+        {
+          "op": "ackDue",
+          "expect": "soon"
+        },
+        {
+          "op": "receive",
+          "seq": 2,
+          "ack": 0,
+          "bytes": 1,
+          "expect": "deliver"
+        },
+        {
+          "op": "ackDue",
+          "expect": "now"
+        },
+        {
+          "op": "takeAck",
+          "expect": 2
+        },
+        {
+          "op": "ackDue",
+          "expect": "none"
+        }
+      ]
+    },
+    {
+      "name": "the engine resumes after a drop before the first ack, and sends only what the machine lacks",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 100,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 40,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "disconnected",
+            "resumable": true,
+            "lastSent": 2,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 2,
+            "retainedBytes": 140,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 30,
+          "expect": {
+            "seq": 3,
+            "ack": 0
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 0
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "resuming",
+            "resumable": true,
+            "lastSent": 3,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 3,
+            "retainedBytes": 170,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "resumed",
+          "lastReceived": 1,
+          "expect": {
+            "replay": [
+              2,
+              3
+            ],
+            "replayBytes": 70
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 3,
+            "peerAcked": 1,
+            "lastReceived": 0,
+            "retainedFrames": 2,
+            "retainedBytes": 70,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 4,
+            "ack": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "the machine resumes with the right secret and replays what the engine lacks",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 50,
+          "expect": "deliver"
+        },
+        {
+          "op": "send",
+          "bytes": 300,
+          "expect": {
+            "seq": 1,
+            "ack": 1
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 400,
+          "expect": {
+            "seq": 2,
+            "ack": 1
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 500,
+          "expect": {
+            "seq": 3,
+            "ack": 1
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 1,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "lastReceived": 1,
+            "replay": [
+              2,
+              3
+            ],
+            "replayBytes": 900
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 3,
+            "peerAcked": 1,
+            "lastReceived": 1,
+            "retainedFrames": 2,
+            "retainedBytes": 900,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a wrong secret is refused and changes nothing",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_ERERERERERERERERERERERERERERERERERERERERERE",
+          "expect": {
+            "error": {
+              "code": "resume_refused",
+              "field": "secret"
+            }
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "disconnected",
+            "resumable": true,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 1,
+            "retainedBytes": 10,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "lastReceived": 0,
+            "replay": [
+              1
+            ],
+            "replayBytes": 10
+          }
+        }
+      ]
+    },
+    {
+      "name": "a resume while the old connection still counts as open replaces it",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "lastReceived": 0,
+            "replay": [
+              1
+            ],
+            "replayBytes": 10
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 1,
+            "retainedBytes": 10,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a resume whose lastReceived names a frame never sent is refused and changes nothing",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 2,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "lastReceived"
+            }
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "disconnected",
+            "resumable": true,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 1,
+            "retainedBytes": 10,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a resume below what the engine had acknowledged is refused",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "ack",
+          "ack": 2,
+          "expect": {
+            "releasedBytes": 20
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 1,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "lastReceived"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "exactly at the cap of 80 MiB the channel still resumes",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 50331648,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 33554432,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 2,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 2,
+            "retainedBytes": 83886080,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "lastReceived": 0,
+            "replay": [
+              1,
+              2
+            ],
+            "replayBytes": 83886080
+          }
+        }
+      ]
+    },
+    {
+      "name": "one byte over the cap gives up resume, keeps running, and a later resume is refused as resume_lost",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 50331648,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 33554433,
+          "expect": {
+            "seq": 2,
+            "ack": 0,
+            "noresume": true
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": false,
+            "lastSent": 2,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 3,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": false
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 3,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "error": {
+              "code": "resume_lost",
+              "field": "$"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a resume to a channel that gave up while still connected is refused as resume_lost, and the secret is checked first",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 50331648,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 34603008,
+          "expect": {
+            "seq": 2,
+            "ack": 0,
+            "noresume": true
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_ERERERERERERERERERERERERERERERERERERERERERE",
+          "expect": {
+            "error": {
+              "code": "resume_refused",
+              "field": "secret"
+            }
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "error": {
+              "code": "resume_lost",
+              "field": "$"
+            }
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": false,
+            "lastSent": 2,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a file answer read from the runner while disconnected that goes over the cap ends the channel",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 50331648,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 50331648,
+          "expect": {
+            "seq": 2,
+            "ack": 0,
+            "noresume": true
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 2,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a smaller cap, as the property tests use",
+      "cap": 100,
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 60,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 40,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 1,
+          "expect": {
+            "seq": 3,
+            "ack": 0,
+            "noresume": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the peer gave up: nothing more is kept, and a drop ends the channel",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "noresume",
+          "expect": {
+            "releasedBytes": 10
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": false,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": false,
+            "lastSent": 2,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "giving up resume (the engine over its budget) releases what was kept and keeps running",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 20,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "giveUp",
+          "expect": {
+            "noresume": true
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": false,
+            "lastSent": 2,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "giveUp",
+          "expect": {
+            "noresume": false
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 5,
+          "expect": {
+            "seq": 3,
+            "ack": 0
+          }
+        },
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 3,
+          "bytes": 10,
+          "expect": "deliver"
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": false,
+            "lastSent": 3,
+            "peerAcked": 3,
+            "lastReceived": 1,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 10
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "giving up while disconnected ends the channel",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "giveUp",
+          "expect": {
+            "noresume": true
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "resumed naming a frame never sent ends the channel",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 0
+          }
+        },
+        {
+          "op": "resumed",
+          "lastReceived": 2,
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "lastReceived"
+            }
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "resumed below what the machine had acknowledged ends the channel",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "ack",
+          "ack": 2,
+          "expect": {
+            "releasedBytes": 20
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 0
+          }
+        },
+        {
+          "op": "resumed",
+          "lastReceived": 1,
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "lastReceived"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "resumed on a connection that is not resuming is refused",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "resumed",
+          "lastReceived": 0,
+          "expect": {
+            "error": {
+              "code": "invalid_message",
+              "field": "kind"
+            }
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "after the final answer: the engine that has it resumes with nothing to send again",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 100,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 1,
+          "bytes": 500,
+          "expect": "deliver"
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 1
+          }
+        },
+        {
+          "op": "resumed",
+          "lastReceived": 1,
+          "expect": {
+            "replay": [],
+            "replayBytes": 0
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 1,
+            "peerAcked": 1,
+            "lastReceived": 1,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "after the final answer: the machine replays the answer and never delivers the request again",
+      "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 100,
+          "expect": "deliver"
+        },
+        {
+          "op": "send",
+          "bytes": 500,
+          "expect": {
+            "seq": 1,
+            "ack": 1
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+          "expect": {
+            "lastReceived": 1,
+            "replay": [
+              1
+            ],
+            "replayBytes": 500
+          }
+        },
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 100,
+          "expect": "duplicate"
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "open",
+            "resumable": true,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 1,
+            "retainedFrames": 1,
+            "retainedBytes": 500,
+            "pendingAckBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a drop during the resume exchange: the engine resumes again",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "disconnected",
+            "resumable": true,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 1,
+            "retainedBytes": 10,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 0
+          }
+        },
+        {
+          "op": "resumed",
+          "lastReceived": 0,
+          "expect": {
+            "replay": [
+              1
+            ],
+            "replayBytes": 10
+          }
+        }
+      ]
+    },
+    {
+      "name": "sequence numbers keep counting across a resume",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 2,
+            "ack": 0
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 0
+          }
+        },
+        {
+          "op": "resumed",
+          "lastReceived": 2,
+          "expect": {
+            "replay": [],
+            "replayBytes": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 3,
+            "ack": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "the resume exchange counts as an ack: nothing is due after it",
+      "steps": [
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 10,
+          "expect": "deliver"
+        },
+        {
+          "op": "ackDue",
+          "expect": "soon"
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 1
+          }
+        },
+        {
+          "op": "resumed",
+          "lastReceived": 0,
+          "expect": {
+            "replay": [],
+            "replayBytes": 0
+          }
+        },
+        {
+          "op": "ackDue",
+          "expect": "none"
+        }
+      ]
+    },
+    {
+      "name": "end releases everything and nothing is sent after it",
+      "steps": [
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "seq": 1,
+            "ack": 0
+          }
+        },
+        {
+          "op": "end",
+          "expect": null
+        },
+        {
+          "op": "state",
+          "expect": {
+            "phase": "ended",
+            "resumable": false,
+            "lastSent": 1,
+            "peerAcked": 0,
+            "lastReceived": 0,
+            "retainedFrames": 0,
+            "retainedBytes": 0,
+            "pendingAckBytes": 0
+          }
+        },
+        {
+          "op": "send",
+          "bytes": 10,
+          "expect": {
+            "error": {
+              "code": "invalid_state",
+              "field": "send"
+            }
+          }
+        },
+        {
+          "op": "drop",
+          "expect": {
+            "resume": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "frames arrive only on an open connection",
+      "steps": [
+        {
+          "op": "drop",
+          "expect": {
+            "resume": true
+          }
+        },
+        {
+          "op": "reconnect",
+          "expect": {
+            "lastReceived": 0
+          }
+        },
+        {
+          "op": "receive",
+          "seq": 1,
+          "ack": 0,
+          "bytes": 10,
+          "expect": {
+            "error": {
+              "code": "invalid_state",
+              "field": "receive"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
