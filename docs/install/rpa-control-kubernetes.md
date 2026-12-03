@@ -2,7 +2,7 @@
 
 RPA Control is the service your Windows machines dial out to; n8n asks it for a free machine and the run goes through
 it. [The compose install](rpa-control.md) runs it on one Docker host. This page runs it the way a cluster runs other
-services: with the `rpa-browser` Helm chart (or the `k8s-browser` Terraform module, which installs that chart) on
+services: with the `rpa-browser` Helm chart (or the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, which installs that chart) on
 Kubernetes, and with the `aws-ecs-control` Terraform module on Amazon ECS ([Amazon ECS](#amazon-ecs), at the end).
 
 **One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `control.publicHosts`, which the
@@ -259,7 +259,7 @@ kubectl -n rpa logs deploy/rpa-browser-control
 Point the DNS name at the load balancer's address (`kubectl -n rpa get service rpa-browser-control`, or your ingress),
 then check it from a machine's network: `https://rpa.example.com/healthz` answers `{"status":"ok"}`.
 
-With Terraform, the `k8s-browser` module takes the same values as its `control` input
+With Terraform, the `k8s-browser` module takes the same values, except the console's, as its `control` input
 ([module README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-control)):
 
 ```hcl
@@ -338,7 +338,7 @@ new one starts: the machines connect again on their own within a minute, and a r
 that moment fails as when a connection drops, so upgrade when no bot runs. With two replicas the pods are replaced one
 at a time and the other replica leads meanwhile ([8. Two replicas](#8-two-replicas)). With
 `control.database.migrate.enabled: false`, run the migration step yourself first (`entrypoint.sh migrate`, with the
-owner's URL in `RPA_CONTROL_DATABASE_URL_FILE`): RPA Control refuses to start on a schema behind its build.
+owner's URL in `RPA_CONTROL_DATABASE_URL_FILE` and the pods' `RPA_CONTROL_PUBLIC_HOSTS`): RPA Control refuses to start on a schema behind its build.
 
 **Roll back by one release.** Migrations only add, so the previous release can run on the new schema, but it refuses
 to start on it until you allow it. Run `helm upgrade` with the previous `control.image.tag` and
@@ -388,9 +388,9 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
   the service listener, which both replicas pass. TLS stays where it is: passed through and ended in RPA Control
   (`control.tls.mode: pod`), or ended at your ingress (`proxy`).
 - **What clients do.** The replica that does not lead answers `503` with `Retry-After: 1` and the error `not_leader`.
-  Every client sends such a request again on a new connection: a machine's data channel open or resume and its
-  enrollment after 250 ms, within the time the request already has, and the machine's own connection after a short
-  backoff of 0.5 s to 5 s ([Reconnecting](../reference/rpa-control-protocol.md#errors)). That is why the balancer
+  Every client sends such a request again on a new connection: a run's channel open, a machine's data channel open or
+  resume and its enrollment after 250 ms, within the time the request already has, and the machine's own connection
+  after a short backoff of 0.5 s to 5 s ([Reconnecting](../reference/rpa-control-protocol.md#errors)). That is why the balancer
   must spread new connections over both replicas, round robin or at random and never by least connections, and must
   not keep a client on one replica. There is nothing to set on either side.
 - **How long a failover takes.** By the lease's constants (`LEASE` in `images/control/src/leader.mjs`): the leader
@@ -425,6 +425,8 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **More than two replicas.** `control.replicas` takes 1 or 2. One replica serves at a time, so a third would add no
   capacity, only another replica answering `503`.
 - **No database in the chart.** Bring your own PostgreSQL; the chart only reaches it.
+- **The console through Terraform.** The `k8s-browser` module's `control` input and the `aws-ecs-control` module
+  have no console values: turn the console on with the chart.
 
 ## Amazon ECS
 
@@ -448,6 +450,7 @@ module "rpa_control" {
     allowed_cidrs = ["192.0.2.0/24"]
   }
   n8n_security_group_ids     = ["sg-0123456789abcdef3"]
+  platform_egress_cidrs      = ["0.0.0.0/0"] # 443 to the registry, Secrets Manager and CloudWatch Logs: behind a NAT gateway, or the endpoints' subnets
   tls_certificate_secret_arn = "<ARN of the certificate chain's secret>"
   tls_key_secret_arn         = "<ARN of the key's secret>"
 
@@ -468,6 +471,10 @@ module "rpa_control" {
   subnets (`RPA_CONTROL_TRUSTED_PROXIES`). The trusted ranges must hold only the load balancer, so the module needs
   `load_balancer.subnet_ids` of its own there, none of the task's `subnet_ids`, and refuses the plan without them.
 - **Secrets.** Each secret is a Secrets Manager ARN; no input takes a secret value, so none is in the plan or the state.
+  Make them from the files of [section 3](#3-the-secrets) before you remove those, each holding the value alone as its
+  whole SecretString: `aws secretsmanager create-secret --name rpa-control-tls-chain --secret-string file://chain.pem`,
+  the same for `key.pem` (`tls_key_secret_arn`), `admin-key` (`admin_key_secret_arn`) and `hmac-key`
+  (`audit_hmac_key_secret_arn`). Each command prints the ARN to give the module.
   ECS has no secret files: a short shell at the start of the container writes each secret to a file on the task's own
   storage and removes it from the environment before RPA Control starts. That is why the module runs on Fargate only
   ([Secrets as files](../../deploy/terraform/modules/aws-ecs-control/README.md#secrets-as-files)).
@@ -479,7 +486,8 @@ module "rpa_control" {
   forward a port through the bastion to the task's address (`aws ecs describe-tasks`), for example with
   `aws ssm start-session --document-name AWS-StartPortForwardingSessionToRemoteHost`, and run
   `npx n8n-nodes-rpa control machines --admin-key-file admin-key` against `http://127.0.0.1:8081`, with the admin key
-  in a file only you can read. Remove `admin_security_group_ids` again when you are done.
+  in a file only you can read: unlike on Kubernetes, these commands run on your computer and need a copy, which
+  `aws secretsmanager get-secret-value --secret-id <its ARN> --query SecretString --output text > admin-key` writes. Remove `admin_security_group_ids` again when you are done.
 - **Audit delivery.** Set `audit_url` (the collector's `https://` address), `audit_hmac_key_secret_arn` (a secret
   holding the key of [section 3](#3-the-secrets)) and `audit_cidrs` (where the collector is: the task's only egress to
   it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued. Without

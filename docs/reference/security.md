@@ -7,7 +7,9 @@ can check, and report a gap as [`SECURITY.md`](../../SECURITY.md) describes.
 What AI repair sends to a chat model, when, and how to limit it: [What the node sends to an AI model](ai-data.md).
 
 **Contents:** [Browser runs](#browser-runs) · [Settings you must type](#settings-you-must-type) ·
-[Signing and approval](#signing-and-approval) · [Secret variables](#secret-variables) ·
+[Signing and approval](#signing-and-approval) · [Who may read approved steps](#who-may-read-approved-steps) ·
+[Check your layout](#check-your-layout) · [Secret variables](#secret-variables) ·
+[Secrets from an external secrets store](#secrets-from-an-external-secrets-store) ·
 [If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed) · [Desktop runs](#desktop-runs) ·
 [Accepted risks](#accepted-risks)
 
@@ -116,11 +118,13 @@ Entra's `GetCredentialType` is one): declare that path as a login page too (or i
 
 ## Settings you must type
 
-Twelve settings must be set directly on the node. Set with an expression, they are a configuration error, so item data
-cannot switch them: **Require Signed Steps**, **Allow Private Network**, **Allow Unsigned Writes**, **Deliver
+Thirteen settings must be set directly on the node. Set with an expression, they are a configuration error, so item
+data cannot switch them: **Require Signed Steps**, **Allow Private Network**, **Allow Unsigned Writes**, **Deliver
 Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key** (Import Steps' too), **AI Repair Reset Key** and **Show the
-Model Screenshots**, **One-Time Code Workflow**, Import Steps' **Try Only** and **Sign-Ins Per Hour**, and Sign Steps'
-**Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps alike. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
+Model Screenshots**, **One-Time Code Workflow**, Import Steps' **Try Only**, **Sign-Ins Per Hour** and **Approved Steps
+Workflow**, and Sign Steps' **Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps
+alike. Sign Steps' **Re-Sign a 0.2 Approval** takes no expression either, nor, for desktop steps, **Desktop
+Connection**, **Machine or Pool** and its **Pool Name** or **Machine Name**. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
 switches take their defaults, which are all off, **Show the Model Screenshots** included. Set Options field by field.
 The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
 and Private Network Endpoint take no expression either: one set with an expression stops the run before the browser is
@@ -388,8 +392,40 @@ both signs and checks signatures, so the member's workflows cannot hold a Run St
 in a sub-workflow the owner owns, and let the member's workflows call it (its settings → **This workflow can be called
 by**). The agent then builds and tests workflows, and only a person who can use the key approves. With key pairs the
 sub-workflow is not needed: Run Steps needs only RPA Step Verification, which cannot approve, as long as its Legacy
-HMAC Key is empty. On a new n8n with projects, `npx n8n-nodes-rpa setup --profile enterprise` sets this layout up in
-two projects and lists what is left for you; [Check your layout](#check-your-layout) shows what is still open.
+HMAC Key is empty. The member's bots then get their approved steps from **RPA: Approved steps** in the approvals
+project, which lets in only the workflows on its list of callers ([Who may read approved steps](#who-may-read-approved-steps)):
+`npx n8n-nodes-rpa check layout --fix` puts each one that calls it there, after you read the list. On a new n8n with
+projects, `npx n8n-nodes-rpa setup --profile enterprise` sets this layout up in two projects and lists what is left
+for you; [Check your layout](#check-your-layout) shows what is still open. The [instance policy](instance-policy.md)
+it writes, when none is there yet, requires approvals (`signing.required`): Run Steps then runs only approved steps,
+and AI repair of desktop bots does not start. A policy file already there is not switched: the profile says when it
+does not require approvals and gives the line to add.
+
+With bots approved in one project and run in another, each of these is needed. The profile does the first but for
+**RPA: Approve by email**, and lists that, the second, the agent entry's part of the third and the fourth under "Left
+for you":
+
+1. RPA Step Signing, the import form, **RPA: Approve by email** and **RPA: Approved steps** in the approvals project,
+   and nobody who edits bots in it.
+2. RPA Step Verification, RPA Browser and each RPA Site Login in both projects: owned by the bots project and shared
+   with the approvals project (each credential's **Sharing** tab). The import form uses them, and an approval holds the
+   Site Login's credential ID, so a bot runs only with the very Site Login it was approved for.
+3. The caller setting (**⋯ → Settings → This workflow can be called by**, the workflows in a list) of each workflow of
+   the approvals project that bots call: **RPA: Approved steps** (`check layout --fix` sets it); **RPA: Approve by
+   email**, called by the agent entry and by each bot that sends its repairs for approval; **RPA: One-time sign-in
+   code**, which Run Steps calls for a sign-in's code, when it is there; and **RPA: Operations**, when the bots'
+   **Error Workflow** is the one of the approvals project, as n8n checks an error workflow's caller setting too. A
+   workflow without the setting gets n8n's default, `N8N_WORKFLOW_CALLER_POLICY_DEFAULT_OPTION`, which is its own
+   project only. The coding agent, a member of the bots project, does not see **RPA: Approve by email** or **RPA:
+   One-time sign-in code** there: a person wires approval by email and the one-time code into each bot.
+4. **RPA: Operations** in each project: `playwright_runs` is a table of each project, so the bots' runs are in the bots
+   project's own table, and **RPA: Operations** deletes old rows of its own project only. Run
+   `npx n8n-nodes-rpa setup --alerts <address> --project-id <bots project id>`: it makes **RPA: Operations** there and
+   stops with exit 2, as no mail account is picked on its **Send alert** yet. Pick an SMTP account there in n8n, run
+   the same command again to publish it, and set it as the **Error Workflow** of each bot there: it is then in the
+   bots' own project, and needs no caller setting. In the approvals project, the same command with that project's id
+   (once **RPA: Approve by email** there has its mail account) cleans up old step rows. Each run of
+   `setup --profile enterprise` keeps both up to date.
 
 **Key pairs and the Legacy HMAC Key.** With Key Type **Ed25519**, RPA Step Signing holds the private key and signs,
 and the **RPA Step Verification** credential holds only public keys, which cannot approve anything: a workflow that has
@@ -777,8 +813,12 @@ the gated keys and the export folder. n8n cannot switch it off.
 
 ## Accepted risks
 
-- **One shared signing key.** Whoever can verify signed steps holds the key and could sign. Share the Step Signing
-  credential only with the owners of the workflows that run and approve steps.
+- **A 0.2 shared key, while it is kept.** With key pairs, RPA Step Verification holds public keys only and cannot
+  approve, so the workflows that run bots never hold a key that signs. A 0.2 HMAC key both checks and signs: whoever
+  can use an RPA Step Signing credential of Key Type **HMAC (0.2)**, or an RPA Step Verification whose **Legacy HMAC
+  Key** is filled, can approve steps in the 0.2 format, and runs accept them until `acceptHmacUntil`. Re-sign the 0.2
+  approvals and empty that field ([Key pairs and the Legacy HMAC Key](#signing-and-approval)). Share RPA Step Signing
+  only with the people who approve.
 - **An agent connected as the owner can sign.** An agent connected through n8n's MCP as the owner can use the Step
   Signing credential, as the owner can: approval by a person is a rule it is told to keep. The guards above make a
   self-approval harder and visible, nothing more. For a layout where the agent cannot use the key, see

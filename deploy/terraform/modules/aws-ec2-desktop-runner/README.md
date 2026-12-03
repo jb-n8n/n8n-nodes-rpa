@@ -4,7 +4,7 @@ A Terraform module for a Windows Server 2022 test VM on EC2 that runs the RPA de
 
 Without `package_url` the VM comes up with the test-bed setup only and nothing of the product installed (see [Without a package](#without-a-package)).
 
-This is a test bed, not the production layout: one VM, one auto-signed-in user, a direct connection from the CIDRs you list. The production model (a supervisor service that opens a fresh session per run, no stored sign-in password) comes later.
+This is a test bed, not the production layout: one VM, one auto-signed-in user, a direct connection from the CIDRs you list.
 
 ## What it creates
 
@@ -43,6 +43,11 @@ With `package_url` set, it goes on:
 6. Reads the two tokens the installer made and stores them in Secrets Manager.
 7. Applies `runner_policy` with the package's policy tool (see [The policy](#the-policy)).
 8. Writes `setup.done` and restarts the VM. `rpa-runner` signs in on the console and the two tasks start the runner and the browser.
+
+**As the code stands, no browser is installed.** `install-package.ps1` downloads only `rpa-windows-x64.zip` and runs
+the installer without `-WithBrowser`, so there is no `browser-token`, no `\RPA\RPA Browser` task and no `RPA-Browser-In`
+rule, and step 6 stops the setup when it cannot read `browser-token`. What this page says of the browser describes the
+layout the module is meant to give.
 
 A step that fails ends the setup there: it writes the marker `setup.failed`, `setup.log` gets a line `setup FAILED at line <n>: <reason>`, with the lines of `install-package.ps1`, the installer and the policy tool above it, and the VM does not restart. Nothing runs the setup again; fix the input and replace the VM. `desktop-testbed.sh status` says whether the first boot finished, failed or is still running, from whether `setup.done`, `setup.failed` and `setup.log` are there; it does not open the log, which the setup appends to while it runs.
 
@@ -164,11 +169,11 @@ What `runner_policy` does not carry:
 - **`helperProcesses` and `clipboardRead`.** The tool accepts them in a change, but this module has no input for them. Apply such a change on the VM with `RpaPolicy.exe`.
 - **Removals.** A change only adds. `desktop/README.md` ("Changing the policy") describes the tool.
 
-Some of the tool's limits for one change are also checked at plan time, so that a plan fails and not a first boot: at most 40 entries (apps, their argument lists, write controls and gated keys together), at most 20 arguments in a list, at most 260 characters in an app's or write control's name, path, id or argument, and no short (8.3) name in a path. Only the tool checks the rest, at first boot: the 8,000 characters its summary of the change may have, the 260 characters of a gated key, the form of a key chord, and whatever the runner itself would refuse in the resulting policy. A change that fails there fails the setup.
+Some of the tool's limits for one change are also checked at plan time, so that a plan fails and not a first boot: at most 40 entries (apps, their argument lists, write controls and gated keys together), at most 20 arguments in a list, at most 260 characters in an app's or write control's name, path, id or argument, and no short (8.3) name in a path. Only the tool checks the rest, at first boot: the 8,000 characters its summary of the change may have, the form of a key chord, and whatever the runner itself would refuse in the resulting policy. A change that fails there fails the setup.
 
 ## Example
 
-[`deploy/terraform/examples/aws-ec2-desktop-runner`](../../examples/aws-ec2-desktop-runner) wires the module with `allowed_cidrs` as its one required input. [`deploy/scripts/desktop-testbed.sh`](../../../scripts/desktop-testbed.sh) drives it. It keeps the Terraform state in `TESTBED_STATE_DIR`, a directory it refuses inside the repository.
+[`deploy/terraform/examples/aws-ec2-desktop-runner`](../../examples/aws-ec2-desktop-runner) wires the module with `aws_region` and `allowed_cidrs` as its required inputs. [`deploy/scripts/desktop-testbed.sh`](../../../scripts/desktop-testbed.sh) drives it. It keeps the Terraform state in `TESTBED_STATE_DIR`, a directory it refuses inside the repository.
 
 ```sh
 export TESTBED_STATE_DIR=~/rpa-testbed-state        # anywhere outside the repository

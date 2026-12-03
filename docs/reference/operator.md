@@ -46,7 +46,8 @@ version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keep
 credentials, and what its **Set once** note has you set. A copy nobody changed is updated without a question. For a
 copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
 keeps that copy as it is. It makes the import form, **RPA: Coding agent access** and **RPA: Approved steps** when the
-project has none (an upgrade from 0.2 gets **RPA: Approved steps** this way), and adds no other workflow.
+project has none (an upgrade from 0.2 gets **RPA: Approved steps** this way, made and published:
+[Templates](templates.md#rpa-approved-steps)), and adds no other workflow.
 
 ## Where the browser runs
 
@@ -167,8 +168,8 @@ both, the endpoint must allow a browser-level DevTools session, which the engine
 **Deploy at scale.** `deploy/` runs the same `rpa-browser` image as a scaled service next to an n8n in queue mode, so
 Chromium does not run in an n8n pod or task. Each replica serves a fixed number of sessions. The service scales on
 session use (ECS, or Kubernetes with KEDA and Prometheus) or on CPU, and drains open sessions on scale-in. The Helm
-chart is `deploy/helm/rpa-browser`. The Terraform modules are `deploy/terraform/modules/k8s-browser` and
-`deploy/terraform/modules/aws-ecs-browser`, and `deploy/terraform/examples/` has examples. After `terraform apply`,
+chart is `deploy/helm/rpa-browser`. The Terraform modules are [`deploy/terraform/modules/k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) and
+[`deploy/terraform/modules/aws-ecs-browser`](../../deploy/terraform/modules/aws-ecs-browser/README.md), and `deploy/terraform/examples/` has examples. After `terraform apply`,
 `deploy/scripts/configure-n8n.mjs` creates the RPA Browser credential through n8n's public API and imports the
 templates, with `N8N_API_KEY` and `RPA_BROWSER_TOKEN` in the environment. Then run `example-connection-check.json`
 against your login page. `deploy/test/kind-e2e.sh` runs the chart on a throwaway kind cluster. The runbooks:

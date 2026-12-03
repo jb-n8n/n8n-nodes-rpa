@@ -47,7 +47,7 @@ import { createAudit } from './audit.mjs';
 import { createChannelRecords, createChannelStore } from './channel-records.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
-import { createLeader, soleReplica } from './leader.mjs';
+import { createLeader, LEASE, soleReplica } from './leader.mjs';
 import { createLogger } from './log.mjs';
 import { machinesRoute } from './machines-route.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
@@ -374,7 +374,9 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       `the database did not answer the schema check within ${startTimeoutMs} ms`,
     );
     // The lease is kept on a connection of its own, so a pool busy with the service's queries cannot delay a renewal.
-    leasePool = createPool({ connectionString: config.database.connectionString, poolMax: 1 }, { log, timeouts });
+    // Connecting it again (after the connection broke) gets the time of one renewal's try, as its query does, so the
+    // try after a failed renewal still comes before the fence.
+    leasePool = createPool({ connectionString: config.database.connectionString, poolMax: 1 }, { log, timeouts: { ...timeouts, connectMs: LEASE.renewMs / 3 } });
     // Where the other replica reaches this one's admin listener, written with the lease once the listeners listen.
     let adminAddress = null;
     const leader = createLeader({ pool, leasePool, log, adminAddress: () => adminAddress });

@@ -109,7 +109,8 @@ Password `demo-password`, TOTP Secret `JBSWY3DPEHPK3PXP`, Pages Where the Passwo
 (the sample site's SAP pages post a form to show every screen; a run may not post anything else unless the Site Login
 lists it or the approver allows it on the review page), and **Approvers May Allow Requests** on. The workflow
 **RPA: Import and approve a bot** has that Site Login on its nodes **Import steps** and **Sign steps**, with you (the
-n8n owner) as its approver. `--sample-site` also turns on **Allow Private Network**, because the sandbox is on your own
+n8n owner) as its approver. The command also makes and publishes **RPA: Approved steps**, which the workflow the form
+hands over calls for the approved steps. `--sample-site` also turns on **Allow Private Network**, because the sandbox is on your own
 network: a bot opens private addresses only with this on. For your own site, see **Your own site** below. `--verbose`
 prints every step the command takes.
 
@@ -167,8 +168,8 @@ If the last page says `Nothing to approve`, it names the problem:
 1. In n8n, create a workflow, choose **⋯ → Import → From File**, and pick the downloaded
    `sandbox-line-items.workflow.json`.
 2. The RPA node is named **sandbox-line-items**. Its **RPA Browser**, **RPA Site Login** and **RPA Step Verification**
-   are already picked: the import form passes on the ones it used. Check them. The fourth slot, **RPA Secret Variables**,
-   stays empty for this bot. **Signature** and **Approved By**, which the import sets, are on the node's **Settings**
+   are already picked: the import form passes on the ones it used. Check them. The other two slots, **RPA Step Signing** and
+   **RPA Secret Variables**, stay empty for this bot. **Signature** and **Approved By**, which the import sets, are on the node's **Settings**
    tab. **Options → Allow Private Network** is on, because the import had it on.
 3. Click **Execute workflow**. The run signs in, runs the report and exports it in a few seconds. Open the RPA node:
    its output holds `LINEITEMS_1000_2026-09-01_2026-09-30.csv`, with a **View** and a **Download** button.
@@ -268,13 +269,14 @@ Create these credentials:
 ## 7. Import the two workflows
 
 1. Import `packages/n8n-nodes-rpa/templates/approve-by-email.json` (**RPA: Approve by email**). Follow its green
-   **Set once** note: the SMTP credential on the four email nodes, RPA Step Signing and RPA Site Login on **Sign steps**
+   **Set once** note: the SMTP credential on the six email nodes, RPA Step Signing and RPA Site Login on **Sign steps**
    and **Check the approved version**, and one approver address, such as `approver@example.com`, in **Settings → approver** and in **Sign steps → Approver
    Allowlist**. Click **Publish**.
 2. Import `packages/n8n-nodes-rpa/templates/example-scheduled-bot.json`
    (**RPA example: Scheduled bot with self-repair**). Follow its **Set once** note: RPA Browser, RPA Site Login and RPA
    Step Verification on **Run steps**, your model credential on **Chat model**, the SMTP credential on **Alert on failure**,
-   and **RPA: Approve by email** in **Approve steps**. In **Run steps**, open **Options** and turn on
+   **RPA: Approve by email** in **Approve steps**, and **RPA: Approved steps** in **Get pending** and **Get active
+   steps**. In **Run steps**, open **Options** and turn on
    **Allow Private Network**.
 
 ## 8. Build, approve and repair

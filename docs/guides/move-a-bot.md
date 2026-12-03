@@ -29,7 +29,7 @@ has no password of its own. An email address goes on **Sign steps → Approver A
 key, the key's owner's), or `--approver`. It prints the form's address. For approvers with no n8n account, `--form-login basic` gives the form a
 user name and password instead, printed once. For browser bots, add
 `--browser-url <ws-url>` with the browser service's token in `RPA_BROWSER_TOKEN`: it creates **RPA Browser** and
-picks it on **Import steps**. With a Connection Line it creates **RPA Desktop Runner**. It puts the signing key and
+picks it on **Import steps**. With a Connection Line it creates **RPA Desktop Runner**. It puts **RPA Step Verification** and
 the desktop runner on **Import steps** too, in two slots marked "only passed on to the workflow file": the import never
 reads them, it writes their name and id into the workflow it hands over. A bot that signs in also needs an
 **RPA Site Login** on **Import steps** and **Sign steps**. Make it in n8n first, then add `--site-login "<its name>"`:
