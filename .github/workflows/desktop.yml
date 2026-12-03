@@ -276,6 +276,11 @@ jobs:
         timeout-minutes: 10
         run: dotnet build desktop/Rpa.Desktop.sln -c Release
 
+      # TEMPORARY (removed before merge): what a web page's date input and its parts show through UI Automation.
+      - name: TEMPORARY date parts probe
+        timeout-minutes: 10
+        run: ./desktop/runner/test/date-parts-probe.ps1
+
       # The spike: can UI Automation (the OS's own client, not our code) see a WinForms window on this runner? If this
       # fails, the hosted runner has no usable desktop and nothing after it can work.
       - name: UI Automation spike (Windows PowerShell's UIAutomationClient sees the ERP Demo sign-in window)
