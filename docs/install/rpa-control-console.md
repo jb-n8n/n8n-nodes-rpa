@@ -11,14 +11,47 @@ provider that supports OpenID Connect with the authorization code flow works the
 
 | Role | May |
 |---|---|
-| `viewer` | See every page. Changes nothing. |
-| `operator` | What a viewer may, and work the queues' items: retry, resolve and delete them. |
-| `admin` | Everything: also approve, release and revoke machines, make and revoke enrollment tokens and client keys, and make queues. |
+| `viewer` | See every page: machines, enrollment tokens, client keys and who is signed in. Changes nothing. |
+| `operator` | What a viewer may, and run the fleet: approve machines that wait for approval and release machines. Also work the queues' items: retry, resolve and delete them. |
+| `admin` | Everything: also revoke machines, make and end enrollment tokens, make and revoke client keys, make queues, and end a person's console sessions. |
 
 A person with more than one role gets the highest. The role is read when they sign in: a role you take away at the
-identity provider holds until their session ends, at most 8 hours later; to end it sooner today, delete the person's
-rows from the `sessions` table of RPA Control's database (`DELETE FROM sessions WHERE subject = '<their sub>'`), or
-all rows to sign everyone out (an action to end a person's sessions comes with the console's pages).
+identity provider holds until their session ends, at most 8 hours later. To end it at once, an admin opens
+**Sessions** and chooses **End this person's sessions** for them: their next request goes to sign-in, where the
+identity provider decides again.
+
+## The pages
+
+| Page | Shows | Actions |
+|---|---|---|
+| **Machines** | Each machine's name, pool, state (online, online and busy, offline since a time, pending approval, released, revoked), version, when it was last seen, and the run in progress (the bot's name and version as n8n declared them, and since when). | Approve (`operator`), Release (`operator`), Revoke (`admin`) |
+| **Enrollment tokens** | Each token's id, pool, uses left, expiry, who made it and when, and its state. Never a token itself. | Make a token (`admin`): pool, uses and hours, within the same limits as `control tokens create`. End a token (`admin`). |
+| **Client keys** | Each key's name, id, pools, queues, who made it and when, expiry and state. Never a key itself. RPA Control does not record when a key was last used. | Make a key (`admin`): name, pools, queues, an optional expiry day. Revoke a key (`admin`). |
+| **Sessions** | Who is signed in: name, the identity provider's subject, role, when they signed in, when they last made a request. | End this person's sessions (`admin`) |
+
+Every list shows at most 100 rows a page, with the number of rows in its heading, a search by the start of the name
+(of the pool, on Enrollment tokens) and a filter by state (by role, on Sessions). Each action is the same one the
+admin API and the `control` command line carry out, with the same checks and the same
+[audit event](../reference/audit-events.md); through the console, the event names the person (`actor`
+`user:<subject>`, `user`) and says `via: "console"`.
+
+Revoking a machine, releasing it, revoking a client key and ending a person's sessions first show a page that says
+exactly what will happen (for example, how many connections a client key has now and that they are closed), with the
+button to do it and a link to cancel.
+
+**A new token or key is shown once**, on the page that answers the button, and never again: RPA Control keeps only its
+hash. It is not in the address bar, a cookie, a log line or an audit event. Each form to make one carries a form id
+that RPA Control marks used in the same database transaction that makes the token or key; sending the same form again
+(reloading that page, the back button, a second click) makes nothing and shows nothing, and says so. If you did not
+copy it, end or revoke it and make a new one.
+
+### Three common jobs
+
+| Job | Clicks |
+|---|---|
+| Approve a machine that waits for approval | **Machines** (filter **Pending approval** when there are many), then **Approve** on its row: 2 clicks. |
+| Make an enrollment token | **Enrollment tokens**, fill in pool, uses and hours, then **Make token**: 2 clicks. Copy the token from the page that follows. |
+| Revoke a client key | **Client keys**, **Revoke** on its row, then **Revoke** on the page that says what happens: 3 clicks. |
 
 ## How sign-in is protected
 
@@ -31,9 +64,12 @@ all rows to sign everyone out (an action to end a person's sessions comes with t
   deletes it.
 - Every request that changes something needs the session's CSRF token, and a request from another site is refused.
 - Pages allow no script and nothing from another site, cannot be framed and are never cached.
-- Sign-in, a refused sign-in (with the reason), sign-out and a refused request are [audit events](../reference/audit-events.md):
-  `console.sign-in`, `console.sign-in-refused`, `console.sign-out`, `console.refused`. No event or log line holds the
-  client secret, a code, a token or the session cookie.
+- Sign-in, a refused sign-in (with the reason), sign-out, a refused request and ending a person's sessions are
+  [audit events](../reference/audit-events.md): `console.sign-in`, `console.sign-in-refused`, `console.sign-out`,
+  `console.refused`, `console.sessions-end`. No event or log line holds the client secret, a code, a token, a client
+  key or the session cookie.
+- A page reads; only a button changes something (a POST with the CSRF token). The role is checked on every request,
+  not only by hiding buttons.
 
 With two replicas, a sign-in can start on one and finish on the other: nothing of it is kept in a replica's memory.
 The replica that leads serves the console; the one that does not passes each console request on to it, encrypted,
@@ -113,7 +149,7 @@ metrics scraper off that port; never n8n, which runs user code. RPA Control call
 HTTPS, with no outbound proxy, so its host or pod must be allowed to reach the provider.
 
 Open `https://rpa-admin.example.com/console`: it sends you to the provider and back, then shows who you are signed in
-as, with which role, and a **Sign out** button.
+as, with which role, the four pages and a **Sign out** button.
 
 The compose stack keeps the admin listener on the container's own loopback and does not offer the console. Use the
 chart, or run the image behind your own proxy.
