@@ -264,6 +264,10 @@
               }
             ]
           }
+        },
+        "shippedWorkflow": {
+          "id": "pattern-many-logins-code-export",
+          "version": "0.2.0"
         }
       },
       "credentials": {},

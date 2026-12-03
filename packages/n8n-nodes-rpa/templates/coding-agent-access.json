@@ -351,6 +351,10 @@
           "tryOnly": true,
           "signInsPerHour": 10,
           "saveTrace": "never"
+        },
+        "shippedWorkflow": {
+          "id": "coding-agent-access",
+          "version": "0.2.0"
         }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000016",
@@ -591,6 +595,10 @@
           "version": "={{ $('Approval facts').first().json.version }}",
           "signInsPerHour": 10,
           "saveTrace": "never"
+        },
+        "shippedWorkflow": {
+          "id": "coding-agent-access",
+          "version": "0.2.0"
         }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000027",
@@ -860,7 +868,11 @@
       "parameters": {
         "operation": "signSteps",
         "approverAllowlist": "not used with Check Only",
-        "checkOnly": true
+        "checkOnly": true,
+        "shippedWorkflow": {
+          "id": "coding-agent-access",
+          "version": "0.2.0"
+        }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000039",
       "name": "Check the active version",

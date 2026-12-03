@@ -13,7 +13,7 @@ import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import { RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { fakeEngine } from './fake-engine.js';
 import { harness } from './harness.js';
-import { COLOUR, LEFT_OUT_HEADING, NODE_TYPE, NOT_REPLAYED_LINE, SETTINGS_NAME, STICKY, byName, evaluate, expectChecklist, jsonFormFields, load, loadInN8n, render, signedIn, sticky, table, targets } from './template-harness.js';
+import { COLOUR, LEFT_OUT_HEADING, NODE_TYPE, NOT_REPLAYED_LINE, SETTINGS_NAME, STICKY, byName, evaluate, expectChecklist, stamp, jsonFormFields, load, loadInN8n, render, signedIn, sticky, table, targets } from './template-harness.js';
 
 /** The approval-by-email workflow's Supersede filter: up to the approved version, or every version for a first version (no base). */
 const SUPERSEDE_UP_TO = "={{ $('Repaired steps received').item.json.baseVersion === null ? 2147483647 : $('Repaired steps received').item.json.version }}";
@@ -224,6 +224,7 @@ describe('approve-by-email.json', () => {
       operation: 'signSteps', approved: "={{ $('Timed out?').item.json.data.approved }}", approverId: SETTINGS_APPROVER, approverAllowlist: APPROVER,
       writeSteps: "={{ $('Timed out?').item.json.data.writeSteps ?? '' }}",
       aiRepairAllowed: "={{ $('Timed out?').item.json.data.aiRepair === true }}", picturesAllowed: "={{ $('Timed out?').item.json.data.pictures === true }}",
+      ...stamp('approveByEmail'),
     });
     expect(nodeOutputs('signSteps', undefined)).toHaveLength(1);
     expect(loadInN8n(sign).outputs).toEqual(['Success', 'Error']);

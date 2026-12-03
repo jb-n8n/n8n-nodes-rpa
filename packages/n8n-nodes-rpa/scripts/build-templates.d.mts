@@ -13,3 +13,12 @@ export declare function readSources(): Source[];
 export declare function parameterAt(workflow: Workflow, node: string, parameter: string): unknown;
 export declare function longParameters(workflow: Workflow): { node: string; parameter: string }[];
 export declare function build(sources?: Source[]): { template: string; file: string; before: string; after: string }[];
+export declare const SHIPPED_VERSIONS: string;
+export declare function packageVersion(): string;
+export interface Span { start: number; end: number; keys?: Map<string, Span>; items?: Span[] }
+export declare function spans(text: string): Span;
+export declare function stampTemplate(text: string, stamp: { id: string; version: string }): string;
+export declare function stamped(version?: string): { template: string; file: string; before: string; after: string }[];
+export declare function shippedVersions(tags?: string[], at?: (version: string) => Record<string, any>): { before: string; after: string };
+export declare function taggedReleases(): string[];
+export declare function releaseAt(version: string): Record<string, { name: string; nodes: Record<string, any>[]; connections: unknown }>;

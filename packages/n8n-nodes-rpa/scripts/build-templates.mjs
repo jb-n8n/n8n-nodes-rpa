@@ -29,13 +29,32 @@
 // the other pieces. A parameter's name stands for the argument wherever it is a whole word in the piece: name it
 // apart from the piece's other words. Such a piece is used only as NAME(…), and only in source files and in pieces
 // with parameters.
+//
+// The package's version: written into every template (stampTemplate), from package.json, so nobody types it. Each
+// template gets its stamp (nodes/Playwright/shipped-workflows.ts: { id, version } as the hidden parameter shippedWorkflow
+// on every RPA node, or a sticky note named "RPA workflow" in a template without one), and a Code node's
+// `const NODE_VERSION = '…';` gets the version too. Only those bytes change.
+//
+// What each released version shipped: setup/shipped-versions.json holds every template of each release from 0.2.0 on,
+// as its git tag (v<version>) has it, by stamp id. The setup command compares a workflow in n8n with what its version
+// shipped, to tell a shipped copy from one somebody changed (setup/sync.mts). This script adds a release once its tag is
+// in the checkout, and never changes one it holds. A workflow that did not change since the release before (but for its
+// stamp) is not written again. test/shipped-stamps.test.ts fails when a release in CHANGELOG.md below the package's
+// version is missing, and, where the tags are in the checkout (as in the publish workflow), when a release differs from
+// its tag.
+import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compareVersions, SHIPPED_WORKFLOWS, stampOf, stampSticky, withStamp, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOW_STICKY } from '../nodes/Playwright/shipped-workflows.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const TEMPLATES = join(ROOT, 'templates');
 export const SOURCES = join(ROOT, 'template-src');
+export const SHIPPED_VERSIONS = join(ROOT, 'setup', 'shipped-versions.json');
+/** The package's version, as package.json gives it. */
+export const packageVersion = () => JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
 /** The length over which a parameter that holds {{ … }} has a source file. */
 export const LONG = 300;
 
@@ -234,6 +253,168 @@ export function build(sources = readSources()) {
   });
 }
 
+/**
+ * Each value of a JSON text with where it is: { start, end } (end after its last character), and `keys` (an object's
+ * values by key) or `items` (an array's). The text must be valid JSON.
+ */
+export function spans(text) {
+  let i = 0;
+  const space = () => {
+    while (i < text.length && ' \t\n\r'.includes(text[i])) i++;
+  };
+  const string = () => {
+    const start = i++;
+    while (text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+    i++;
+    return JSON.parse(text.slice(start, i));
+  };
+  const value = () => {
+    space();
+    const start = i;
+    if (text[i] === '{') {
+      i++;
+      const keys = new Map();
+      space();
+      if (text[i] === '}') return { start, end: ++i, keys };
+      for (;;) {
+        space();
+        const key = string();
+        space();
+        i++; // :
+        keys.set(key, value());
+        space();
+        if (text[i++] === '}') return { start, end: i, keys };
+      }
+    }
+    if (text[i] === '[') {
+      i++;
+      const items = [];
+      space();
+      if (text[i] === ']') return { start, end: ++i, items };
+      for (;;) {
+        items.push(value());
+        space();
+        if (text[i++] === ']') return { start, end: i, items };
+      }
+    }
+    if (text[i] === '"') {
+      string();
+      return { start, end: i };
+    }
+    while (i < text.length && !',}] \t\n\r'.includes(text[i])) i++;
+    return { start, end: i };
+  };
+  return value();
+}
+
+/** The spaces at the start of the line `at` is on. */
+const indentAt = (text, at) => /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', at - 1) + 1))[0];
+/** A value as JSON (two spaces a level), its lines after the first indented by `indent`. */
+const jsonAt = (value, indent) => JSON.stringify(value, null, 2).split('\n').join(`\n${indent}`);
+
+/**
+ * A template's text with this stamp and version (see the top of this file): every other byte is kept. It checks that the
+ * text it returns is the workflow withStamp makes, with NODE_VERSION set.
+ */
+export function stampTemplate(text, stamp) {
+  const workflow = JSON.parse(text);
+  const want = withStamp(workflow, stamp);
+  const nodes = spans(text).keys.get('nodes');
+  const edits = [];
+  const rpa = workflow.nodes.flatMap((n, i) => (n.type === 'n8n-nodes-rpa.playwright' ? [i] : []));
+  for (const i of rpa) {
+    const parameters = nodes.items[i].keys.get('parameters');
+    const value = want.nodes[i].parameters[SHIPPED_WORKFLOW_PARAMETER];
+    const indent = `${indentAt(text, parameters.start)}  `;
+    const had = parameters.keys.get(SHIPPED_WORKFLOW_PARAMETER);
+    const last = [...parameters.keys.values()].at(-1);
+    if (had) edits.push({ start: had.start, end: had.end, text: jsonAt(value, indent) });
+    else if (last) edits.push({ start: last.end, end: last.end, text: `,\n${indent}${JSON.stringify(SHIPPED_WORKFLOW_PARAMETER)}: ${jsonAt(value, indent)}` });
+    else edits.push({ start: parameters.start, end: parameters.end, text: `{\n${indent}${JSON.stringify(SHIPPED_WORKFLOW_PARAMETER)}: ${jsonAt(value, indent)}\n${indent.slice(2)}}` });
+  }
+  if (!rpa.length) {
+    const at = workflow.nodes.findIndex((n) => n.type === 'n8n-nodes-base.stickyNote' && n.name === SHIPPED_WORKFLOW_STICKY);
+    if (at >= 0) {
+      const content = nodes.items[at].keys.get('parameters').keys.get('content');
+      edits.push({ start: content.start, end: content.end, text: JSON.stringify(stampSticky(stamp)) });
+    } else {
+      const last = nodes.items.at(-1);
+      const indent = indentAt(text, last.start);
+      edits.push({ start: last.end, end: last.end, text: `,\n${indent}${jsonAt(want.nodes.at(-1), indent)}` });
+    }
+  }
+  let out = text;
+  for (const e of edits.sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  out = out.replace(/const NODE_VERSION = '[^'\\]*';/g, () => `const NODE_VERSION = '${stamp.version}';`);
+  const check = JSON.parse(out);
+  const wantText = JSON.stringify(want).replace(/const NODE_VERSION = '[^'\\]*';/g, () => `const NODE_VERSION = '${stamp.version}';`);
+  if (JSON.stringify(check) !== wantText) throw new Error(`stamping a template went wrong (${stamp.id}): its JSON is not the stamped workflow`);
+  return out;
+}
+
+/** Each template with its stamp: its text now, and its text stamped with this package's version. */
+export function stamped(version = packageVersion()) {
+  return Object.values(SHIPPED_WORKFLOWS).map(({ id, file }) => {
+    const path = join(TEMPLATES, file);
+    const before = readFileSync(path, 'utf8');
+    return { template: file, file: path, before, after: stampTemplate(before, { id, version }) };
+  });
+}
+
+/** The release versions from 0.2.0 on whose tag (v<version>, a pre-release too) this checkout has, oldest first; none outside git. */
+export function taggedReleases() {
+  try {
+    return git('tag', '--list', 'v*').split('\n').map((t) => t.slice(1)).filter((v) => (compareVersions(v, '0.2.0') ?? -1) >= 0).sort((a, b) => compareVersions(a, b));
+  } catch {
+    return [];
+  }
+}
+const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
+
+/** The templates the tag v<version> has, by stamp id (one without a stamp, as up to 0.2.0, by its name or its name up to 0.2.0). */
+export function releaseAt(version) {
+  // templates/ as a path from the repository's root, as git names a tag's files.
+  const folder = `${git('rev-parse', '--show-prefix').trim()}templates`;
+  const byName = (name) => Object.values(SHIPPED_WORKFLOWS).find((w) => w.name === name || w.was === name)?.id;
+  const release = {};
+  for (const path of git('ls-tree', '--full-tree', '--name-only', `v${version}`, `${folder}/`).split('\n').filter((f) => f.endsWith('.json'))) {
+    const workflow = JSON.parse(git('show', `v${version}:${path}`));
+    const id = stampOf(workflow)?.id ?? byName(workflow.name);
+    if (!id) throw new Error(`v${version}:${path}: not a shipped workflow this package knows (no stamp, and its name "${workflow.name}" is not in shipped-workflows.ts)`);
+    release[id] = workflow;
+  }
+  return Object.fromEntries(Object.entries(release).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** The file's text: one line per workflow, so that a new release is a few lines of the diff. */
+const recordText = (file) => `{\n${Object.entries(file).map(([v, ws]) => `${JSON.stringify(v)}: {\n${Object.entries(ws).map(([id, w]) => `  ${JSON.stringify(id)}: ${JSON.stringify(w)}`).join(',\n')}\n}`).join(',\n')}\n}\n`;
+
+/**
+ * setup/shipped-versions.json with every release from 0.2.0 on whose tag this checkout has (releaseAt). A release it
+ * holds already stays as it is. A workflow a release shipped as the release before it did, but for its stamp, is not
+ * written again: the file names the release that holds it (releasesOf reads it back). Returns the text now and the
+ * text to write. `at` reads a release's templates (a test gives its own).
+ */
+export function shippedVersions(tags = taggedReleases(), at = releaseAt) {
+  const now = readFileSync(SHIPPED_VERSIONS, 'utf8');
+  const file = JSON.parse(now);
+  for (const version of tags) {
+    if (file[version]) continue;
+    const before = Object.keys(file).filter((v) => compareVersions(v, version) < 0).sort((a, b) => compareVersions(a, b));
+    const release = {};
+    for (const [id, workflow] of Object.entries(at(version))) {
+      // The latest earlier release that shipped this workflow, and the release whose line holds it.
+      const last = before.filter((v) => file[v][id] !== undefined).at(-1);
+      const holder = last === undefined ? undefined : typeof file[last][id] === 'string' ? file[last][id] : last;
+      const same = holder !== undefined && isDeepStrictEqual(withStamp(file[holder][id], { id, version }), workflow);
+      release[id] = same ? holder : workflow;
+    }
+    file[version] = release;
+  }
+  const sorted = Object.fromEntries(Object.entries(file).sort(([a], [b]) => compareVersions(a, b)));
+  return { before: now, after: recordText(sorted) };
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   for (const { template, file, before, after } of build()) {
     if (after === before) {
@@ -242,5 +423,19 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       writeFileSync(file, after);
       console.log(`templates/${template}: written`);
     }
+  }
+  for (const { template, file, before, after } of stamped()) {
+    if (after === before) {
+      console.log(`templates/${template}: stamp unchanged`);
+    } else {
+      writeFileSync(file, after);
+      console.log(`templates/${template}: stamp written`);
+    }
+  }
+  const versions = shippedVersions();
+  if (versions.after === versions.before) console.log('setup/shipped-versions.json: unchanged');
+  else {
+    writeFileSync(SHIPPED_VERSIONS, versions.after);
+    console.log('setup/shipped-versions.json: written');
   }
 }

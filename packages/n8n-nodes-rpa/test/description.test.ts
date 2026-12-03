@@ -109,7 +109,8 @@ describe('operations', () => {
     expect(subtitle('importSteps')).toBe('Import Steps');
   });
   it('shows every property and every option only for the operations it names', () => {
-    for (const p of d.properties.filter((x) => x.name !== 'operation')) {
+    // The version stamp (type hidden) is never shown, and is kept for every operation: it names none.
+    for (const p of d.properties.filter((x) => x.name !== 'operation' && x.type !== 'hidden')) {
       const ops = p.displayOptions?.show?.operation;
       expect(Array.isArray(ops) && ops.length > 0, p.name).toBe(true);
       for (const op of ops ?? []) expect(operationValues).toContain(op);

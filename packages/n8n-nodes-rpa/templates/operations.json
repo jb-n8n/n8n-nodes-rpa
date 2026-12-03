@@ -437,7 +437,11 @@
     },
     {
       "parameters": {
-        "operation": "listMachines"
+        "operation": "listMachines",
+        "shippedWorkflow": {
+          "id": "operations",
+          "version": "0.2.0"
+        }
       },
       "id": "7e3c0016-0d7a-4c5e-9b1f-000000000016",
       "name": "List machines",
