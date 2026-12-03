@@ -59,7 +59,7 @@ reference's [If the signing key is lost or changed](security.md#if-the-signing-k
 n8n as the same instance: a key-pair approval names n8n's instance id, and Run Steps refuses it on an n8n with another
 instance id (`script_untrusted`, reason `bind_mismatch`). n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so
 restoring n8n's database keeps it. With a new database and no `N8N_INSTANCE_ID`, n8n sets its id again, and it can
-differ from the old one: then every key-pair approval refuses with `script_untrusted` (reason `bind_mismatch`), and each bot must be approved again.
+differ from the old one: then every key-pair approval refuses with `bind_mismatch`, and each bot must be approved again.
 
 ### After a restore to an earlier point
 
@@ -127,7 +127,6 @@ operation runs. Make a new key, give the same key to the receiver, and put the f
 | `sessions` | Console sessions, as the SHA-256 of the cookie's value |
 | `channels` | RPA Control's records of the resumable data channels it opened (no secret) |
 | `settings` | The state of audit delivery that `control audit` shows |
-| `queues`, `items` | Work queues (made through the admin API) and their items: each item's payload, priority, status, attempts and result. Client keys name the queues they reach |
 
 Machines, tokens and client keys can be made again, at the cost of enrolling each machine again and changing each RPA
 Control credential in n8n. Audit events that were not delivered cannot: the outbox is the only copy until the SIEM has
