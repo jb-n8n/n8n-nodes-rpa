@@ -4,6 +4,7 @@
 #   serve (the default)   start the service. It never migrates: it refuses a schema that does not match its build.
 #   migrate               apply the pending migrations and exit.
 #   migrate-and-serve     migrate, then serve (a single-host stack: docker-compose.yml).
+#   control <command>     the admin command line, run next to the service (README.md: Admin API).
 # Every setting is an RPA_CONTROL_* variable (README.md); secrets only as files (RPA_CONTROL_*_FILE). Nothing here
 # reads or prints one. The root file system may be read-only: nothing is written outside /tmp.
 set -eu
@@ -16,10 +17,15 @@ case "${1:-serve}" in
   migrate-and-serve)
     node --disable-sigusr1 "$APP/src/migrate.mjs"
     ;;
-  # A `control` command (the admin CLI, run with `docker compose exec` or `docker run`) gets its own case here, before
-  # the catch-all: `exec node --disable-sigusr1 "$APP/src/<cli>.mjs" "$@"` after `shift`.
+  control)
+    # The admin command line (src/admin-cli.mjs), next to a running service: `docker compose exec control
+    # /opt/rpa-control/entrypoint.sh control token --pool finance`. It reaches the admin listener on this container's
+    # loopback and reads the admin key from RPA_CONTROL_ADMIN_KEY_FILE.
+    shift
+    exec node --disable-sigusr1 "$APP/src/admin-cli.mjs" "$@"
+    ;;
   *)
-    echo "usage: entrypoint.sh [serve|migrate|migrate-and-serve]" >&2
+    echo "usage: entrypoint.sh [serve|migrate|migrate-and-serve|control <command>]" >&2
     exit 2
     ;;
 esac

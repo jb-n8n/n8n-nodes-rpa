@@ -1,6 +1,7 @@
 // The command's subcommands: `setup` (setup.mts, unchanged), `steps check` (check.mts), `explain` (explain.mts), `guide`
 // (guide.mts), `workflow new` (patterns.mts), `workflow copy-entry` (copy-entry.mts), `site-login sheet`
-// (site-login-sheet.mts) and `help`. Only setup reaches n8n; the others work offline and share command.mts. With --json
+// (site-login-sheet.mts), `control` (control-admin.mts: RPA Control's admin API) and `help`. Only setup reaches n8n;
+// control reaches RPA Control's admin listener; the others work offline. All but setup share command.mts. With --json
 // every command but setup prints one envelope (Envelope) and exits with its code (EXIT). What a person typed is never
 // echoed: a secret may have been typed in the wrong place.
 import { stepsCheck } from './check.mjs';
@@ -9,6 +10,7 @@ import { guide } from './guide.mjs';
 import { workflowCopyEntry } from './copy-entry.mjs';
 import { workflowNew } from './patterns.mjs';
 import { siteLoginSheet } from './site-login-sheet.mjs';
+import { controlCommand } from './control-admin.mjs';
 import { readArgs } from './command.mjs';
 import { respond, usageError, type Outcome } from './envelope.mjs';
 import { CLI_USAGE, COMMANDS, HELP_USAGE } from './options.mjs';
@@ -32,7 +34,7 @@ function help(argv: string[]): Outcome {
 
 const HELP_FLAGS = new Set(['help', '--help', '-h']);
 /** The words that start the other commands: a `setup` after one of them is that command's argument, not setup. */
-const COMMAND_WORDS = new Set(['steps', 'explain', 'guide', 'workflow', 'site-login', ...HELP_FLAGS]);
+const COMMAND_WORDS = new Set(['steps', 'explain', 'guide', 'workflow', 'site-login', 'control', ...HELP_FLAGS]);
 
 /**
  * Runs one command line (without node and the script) and returns its exit code. `commands.setup` is setup's own run
@@ -59,6 +61,7 @@ export async function runCli(argv: string[], commands: { setup?: (argv: string[]
       : second === 'copy-entry' ? await workflowCopyEntry(argv.slice(2))
         : usageError('workflow', 'Unknown command: the workflow commands are workflow new and workflow copy-entry.');
   }
+  else if (first === 'control') outcome = await controlCommand(argv.slice(1));
   else if (first === 'site-login') outcome = second === 'sheet' ? siteLoginSheet(argv.slice(2)) : usageError('site-login', 'Unknown command: the site-login command is site-login sheet.');
   else outcome = usageError('unknown', 'Unknown command.');
   return respond(outcome.env, json, outcome.text);

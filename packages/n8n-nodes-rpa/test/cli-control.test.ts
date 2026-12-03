@@ -1,0 +1,148 @@
+// `npx n8n-nodes-rpa control …` (setup/control-admin.mts): an RPA Control admin's commands through the admin API,
+// against a stand-in admin API on 127.0.0.1. The admin key comes from a file or standard input, never the command
+// line; a token or client key is printed once; nothing is sent before the input is checked.
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EXIT, runCli } from '../setup/cli.mjs';
+
+const secret = (prefix: string) => `${prefix}${randomBytes(32).toString('base64url')}`;
+const ADMIN_KEY = secret('rpa_ak_');
+const TOKEN = secret('rpa_et_');
+const CLIENT_KEY = secret('rpa_ck_');
+
+const dir = mkdtempSync(join(tmpdir(), 'rpa-control-cli-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const KEY_FILE = join(dir, 'admin-key');
+writeFileSync(KEY_FILE, `${ADMIN_KEY}\n`, { mode: 0o600 });
+
+interface Seen { method: string; path: string; authorization?: string; body: unknown }
+let server: Server;
+let seen: Seen[];
+let answer: (r: Seen) => { status: number; body: unknown };
+let url: string;
+
+beforeEach(async () => {
+  seen = [];
+  answer = () => ({ status: 500, body: { error: 'internal_error', message: 'not set' } });
+  server = createServer((req: IncomingMessage, res) => {
+    let text = '';
+    req.on('data', (c) => (text += c));
+    req.on('end', () => {
+      const r: Seen = { method: req.method ?? '', path: req.url ?? '', authorization: req.headers.authorization, body: text ? JSON.parse(text) : undefined };
+      seen.push(r);
+      const a = answer(r);
+      res.writeHead(a.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(a.body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+/** Runs the command line in process: its exit code and what it printed on stdout and stderr. */
+async function control(...args: string[]) {
+  let out = '';
+  let err = '';
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => ((out += String(chunk)), true));
+  vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => ((err += String(chunk)), true));
+  const code = await runCli(['control', ...args]);
+  vi.restoreAllMocks();
+  return { code, out, err };
+}
+const count = (text: string, part: string) => text.split(part).length - 1;
+const auth = () => ['--admin-url', url, '--admin-key-file', KEY_FILE];
+
+describe('npx n8n-nodes-rpa control', () => {
+  it('token: makes a token for a pool with the admin key, and shows the token once', async () => {
+    answer = () => ({ status: 201, body: { id: 't-1', pool: 'finance', uses: 5, expiresAt: '2026-12-03T10:00:00.000Z', token: TOKEN } });
+    const r = await control('token', '--pool', 'finance', '--uses', '5', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen).toEqual([{ method: 'POST', path: '/v1/admin/tokens', authorization: `Bearer ${ADMIN_KEY}`, body: { pool: 'finance', uses: 5 } }]);
+    expect(count(r.out, TOKEN)).toBe(1);
+    expect(r.err).toBe('');
+    expect(r.out).not.toContain(ADMIN_KEY);
+
+    const j = await control('token', '--pool', 'finance', '--hours', '48', '--json', ...auth());
+    expect(count(j.out, TOKEN)).toBe(1);
+    expect(JSON.parse(j.out)).toMatchObject({ ok: true, command: 'control token', data: { token: TOKEN, pool: 'finance' } });
+    expect(seen[1].body).toEqual({ pool: 'finance', hours: 48 });
+  });
+
+  it('refuses a key or token on the command line, in any place, before anything is sent, and never echoes it', async () => {
+    for (const args of [
+      ['token', '--pool', 'finance', '--admin-key', ADMIN_KEY, '--admin-url', url],
+      ['token', '--pool', 'finance', '--admin-url', url, '--admin-key-file', ADMIN_KEY],
+      ['machines', `--admin-url=${url}`, ADMIN_KEY],
+      ['key', 'create', '--pools', CLIENT_KEY, ...auth()],
+      ['approve', TOKEN, ...auth()],
+    ]) {
+      const r = await control(...args);
+      expect(r.code, args.join(' ')).toBe(EXIT.usage);
+      expect(r.out + r.err).toMatch(/on the command line is refused/);
+      for (const s of [ADMIN_KEY, CLIENT_KEY, TOKEN]) expect(r.out + r.err).not.toContain(s);
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it('key create: prints the client key once, bound to its address as the RPA Control credential takes it', async () => {
+    const bound = `${CLIENT_KEY}@rpa.example.com:8443`;
+    answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: ['finance'], queues: ['invoices'], expiresAt: null, clientKey: bound } });
+    const r = await control('key', 'create', '--pools', 'finance', '--queues', 'invoices', '--expires', '2027-06-30', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen[0]).toMatchObject({ method: 'POST', path: '/v1/admin/client-keys', body: { name: 'n8n', pools: ['finance'], queues: ['invoices'], expiresAt: '2027-06-30T00:00:00.000Z' } });
+    expect(count(r.out, CLIENT_KEY)).toBe(1);
+    expect(r.out).toContain(bound);
+  });
+
+  it('a bare client key from RPA Control is not printed: the credential refuses one without its address', async () => {
+    answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: ['finance'], queues: [], expiresAt: null, clientKey: CLIENT_KEY } });
+    const r = await control('key', 'create', '--pools', 'finance', ...auth());
+    expect(r.code).toBe(EXIT.problems);
+    expect(r.out + r.err).not.toContain(CLIENT_KEY);
+  });
+
+  it('machines, approve, release, revoke: the admin API by the name as written', async () => {
+    answer = (q) => q.method === 'GET'
+      ? { status: 200, body: { machines: [{ machineId: 'm1', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', online: true, busy: false, lastSeen: '2026-12-01T00:00:00.000Z' }] } }
+      : { status: 200, body: { machineId: 'm1', name: 'PC-01', pool: 'finance', status: 'revoked' } };
+    const list = await control('machines', ...auth());
+    expect(list.code).toBe(EXIT.ok);
+    expect(list.out).toMatch(/PC-01\s+finance\s+active\s+online\s+2026-12-01T00:00:00.000Z/);
+    for (const action of ['approve', 'release', 'revoke']) expect((await control(action, 'PC-01', ...auth())).code).toBe(EXIT.ok);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual([
+      'GET /v1/admin/machines', 'POST /v1/admin/machines/PC-01/approve', 'POST /v1/admin/machines/PC-01/release', 'POST /v1/admin/machines/PC-01/revoke',
+    ]);
+    expect((await control('revoke', '../tokens', ...auth())).code).toBe(EXIT.usage);
+    expect(seen).toHaveLength(4);
+  });
+
+  it('sends the admin key over https, or http to this computer only; follows no redirect', async () => {
+    const r = await control('machines', '--admin-url', 'http://rpa.example.com:8081', '--admin-key-file', KEY_FILE);
+    expect(r.code).toBe(EXIT.usage);
+    answer = () => ({ status: 302, body: {} });
+    expect((await control('machines', ...auth())).code).toBe(EXIT.problems);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a refusal of RPA Control names its code; a file that is not an admin key is refused before anything is sent', async () => {
+    answer = () => ({ status: 401, body: { error: 'unauthorized', message: 'The admin API needs a valid admin key.' } });
+    const r = await control('machines', ...auth());
+    expect(r.code).toBe(EXIT.problems);
+    expect(r.err).toMatch(/unauthorized/);
+    const wrong = join(dir, 'wrong-key');
+    writeFileSync(wrong, CLIENT_KEY);
+    const w = await control('machines', '--admin-url', url, '--admin-key-file', wrong);
+    expect(w.code).toBe(EXIT.problems);
+    expect(w.out + w.err).not.toContain(CLIENT_KEY);
+    expect(seen).toHaveLength(1);
+  });
+});
