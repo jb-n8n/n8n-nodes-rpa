@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { INodeExecutionData, IDataObject } from 'n8n-workflow';
-import type { TrustInput } from 'n8n-rpa-engine';
+import type { BrowserEndpoint, TrustInput } from 'n8n-rpa-engine';
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { executionPolicy } from '../policy-gate.js';
 import { auditKeyOf, POLICY_INVALID, type AuditPolicy, type PolicyState } from '../policy.js';
 import { auditTarget, directRoute, type AuditTarget } from './direct.js';
+import { AUDIT_EVENT_VERSION, originOf, REQUIRED_WAIT_MS, scrub } from './format.js';
 
 /**
  * Audit events of the RPA node: what it approved, rejected, imported and ran, and what the instance policy refused,
@@ -24,24 +25,22 @@ import { auditTarget, directRoute, type AuditTarget } from './direct.js';
  * go, and a string is cut at MAX_TEXT characters.
  */
 
+export { AUDIT_EVENT_VERSION, REQUIRED_WAIT_MS, scrub } from './format.js';
+
 /** The source of the node's events. */
 export const AUDIT_SOURCE = 'rpa-node';
 /** This process's instance: a random UUID per start. */
 export const AUDIT_INSTANCE = randomUUID();
-/** The version of the event format (`v`). */
-export const AUDIT_EVENT_VERSION = 1;
-/** How long an action that audit.required covers waits for its event to be accepted. */
-export const REQUIRED_WAIT_MS = 5_000;
-/** The longest text in an event. */
-const MAX_TEXT = 256;
 
 /** The events the node sends, and when. docs/reference/audit-events.md has one row for each (a test holds the page to it). */
 export const NODE_AUDIT_EVENTS = Object.freeze({
   'bot.import': 'Import Steps imported steps (outcome ok) or could not (failed, refused): one per input item, Try Only included',
   'bot.approve': 'Sign Steps signed an approval (ok), or refused to (refused)',
   'bot.reject': 'Sign Steps recorded a rejection (ok), or refused to (refused)',
+  'bot.sign': 'Sign Steps re-signed a 0.2 approval with the key pair, no new decision (ok), or refused to (refused)',
   'bot.run': 'Run Steps started a run (phase start) and the run ended (phase end), browser and desktop steps alike',
   'bot.refuse': 'Run Steps refused an item before its run started',
+  'operation.run': 'a quick operation (Screenshot, Get Page, PDF, Extract, Fill Form, Download) started an item (ok), or refused to (refused)',
   'policy.refuse': 'the instance policy refused a credential, in any operation',
 });
 export type NodeAuditEvent = keyof typeof NODE_AUDIT_EVENTS;
@@ -57,34 +56,6 @@ export interface AuditBot {
 }
 
 let nextSeq = 0;
-
-const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
-/** Control characters and the line and paragraph separators (written as escapes: U+2028 and U+2029). */
-const UNSHOWABLE = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]', 'g');
-function bareAddress(text: string): string {
-  try {
-    const u = new URL(text);
-    return `${u.protocol}//${u.host}${u.pathname === '/' ? '' : u.pathname}`;
-  } catch {
-    return '[address]';
-  }
-}
-
-/** A copy with every string cleaned (see the top). Objects and lists are walked a few levels deep. */
-export function scrub(value: unknown, secrets: readonly (string | undefined | null)[] = [], depth = 0): unknown {
-  if (typeof value === 'string') {
-    let text = value;
-    // Longest first, so a secret that holds a shorter one is masked whole. Shorter than 4 characters is ordinary text.
-    for (const s of [...secrets].filter((s): s is string => typeof s === 'string' && s.length >= 4).sort((a, b) => b.length - a.length)) text = text.split(s).join('[secret]');
-    text = text.replace(URL_IN_TEXT, bareAddress).replace(UNSHOWABLE, ' ');
-    return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
-  }
-  if (value === null || typeof value !== 'object' || depth > 4) return typeof value === 'object' ? null : value;
-  if (Array.isArray(value)) return value.slice(0, 50).map((v) => scrub(v, secrets, depth + 1));
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) if (v !== undefined) out[k] = scrub(v, secrets, depth + 1);
-  return out;
-}
 
 /**
  * One event: the envelope (v, id, time, source, instance, seq, event) and the fields, scrubbed. `seq` is taken here, so
@@ -305,6 +276,33 @@ export function verifiedKeyFingerprint(engine: Pick<Engine, 'isKeyPairSignature'
   } catch {
     return undefined;
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The quick operations
+
+/** The browser service an item drives: the host (and port) of its address, or `local` for a browser inside n8n. */
+function serviceOf(endpoint: BrowserEndpoint): string | null {
+  if (endpoint.mode === 'local') return 'local';
+  const origin = originOf(endpoint.wsUrl);
+  return origin === null ? null : new URL(origin).host;
+}
+
+/**
+ * operation.run for one item of a quick operation (Screenshot, Get Page, PDF, Extract, Fill Form, Download), after every
+ * check of the item and before the browser is reached: the operation, the browser service's host and the page's
+ * origin, never a value it types, a selector, the page's path or query, or the service's token. Returns undefined when
+ * the item may start, or the sentence to refuse it with when audit.required covers runs and the receiver did not accept
+ * the event in time; a second operation.run (outcome refused, code audit_not_accepted) is then `about` the first.
+ */
+export async function auditQuickStart(ctx: NodeContext, s: { operation: string; endpoint: BrowserEndpoint; url: string }): Promise<string | undefined> {
+  const wait = await requiresAudit(ctx, 'runs');
+  const facts = { actor: workflowActor(ctx), operation: s.operation, service: serviceOf(s.endpoint), site: originOf(s.url) };
+  const secrets = [s.endpoint.token];
+  const sent = await emitAudit(ctx, 'operation.run', { ...facts, outcome: 'ok' }, { wait, secrets });
+  if (sent.accepted) return undefined;
+  await emitAudit(ctx, 'operation.run', { ...facts, outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}) }, { secrets });
+  return auditNotAcceptedSentence('run', sent.host ?? 'the audit address');
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

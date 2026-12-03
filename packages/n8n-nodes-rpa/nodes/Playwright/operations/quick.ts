@@ -1,5 +1,6 @@
 import { NodeOperationError, type IDataObject, type INodeExecutionData, type IPairedItemData } from 'n8n-workflow';
 import type { BrowserEndpoint, ErrorCode, PortalPolicy, Step, TaskFailure, TaskInput, WaitUntil } from 'n8n-rpa-engine';
+import { auditQuickStart } from '../audit/event.js';
 import { ConfigError, policyFor, URL_REQUIRED, UrlPolicyError } from '../config.js';
 import type { NodeContext } from '../context.js';
 import { properties } from '../description/index.js';
@@ -164,6 +165,10 @@ async function runQuickItem(ctx: NodeContext, engine: Engine, op: QuickOp, i: nu
     startStatus: 'report',
     ...(signal ? { signal } : {}),
   };
+  // The item's audit event, after every check and before the browser is reached: under audit.required runs (or all), a
+  // start the receiver did not accept is refused and nothing runs.
+  const refusedByAudit = await auditQuickStart(ctx, { operation: op, endpoint, url: params.url });
+  if (refusedByAudit) return configFailed(ctx, new ConfigError(refusedByAudit), i, paired);
   let ran: RunOneResult;
   try {
     ran = await runOne(ctx, engine, { itemIndex: i, input: () => input });
