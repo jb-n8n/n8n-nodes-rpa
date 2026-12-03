@@ -65,6 +65,10 @@ mock_provider "aws" {
     }
   }
   override_resource {
+    target = aws_db_parameter_group.this
+    values = { name = "rpa-control-20261203000000000000000001" }
+  }
+  override_resource {
     target = aws_secretsmanager_secret.role
     values = { arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-role-AbCdEf" }
   }
@@ -335,10 +339,10 @@ run "tls_at_an_application_load_balancer" {
     condition = (
       aws_lb_listener.this.protocol == "HTTPS" && aws_lb_listener.this.port == 443 &&
       aws_lb_listener.this.certificate_arn == "arn:aws:acm:eu-west-1:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef" &&
-      aws_lb_listener.this.ssl_policy == "ELBSecurityPolicy-TLS13-1-2-2021-06" &&
+      aws_lb_listener.this.ssl_policy == "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" &&
       aws_lb_target_group.this.protocol == "HTTP" && aws_lb.this.drop_invalid_header_fields == true
     )
-    error_message = "application: HTTPS 443 with the ACM certificate and a TLS 1.2+ policy, plain HTTP to the service listener."
+    error_message = "application: HTTPS 443 with the ACM certificate and a TLS 1.2+ policy with hybrid post-quantum key exchange, plain HTTP to the service listener."
   }
   assert {
     condition = (
@@ -610,6 +614,57 @@ run "an_rds_database_with_generated_role_passwords" {
     ])
     error_message = "The execution role reads the role passwords and the TLS secrets, never the RDS master secret."
   }
+}
+
+run "an_rds_database_on_postgresql_18_prefers_post_quantum_key_exchange" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = {}
+  }
+
+  assert {
+    condition = (
+      aws_db_instance.this[0].engine_version == "18" &&
+      aws_db_parameter_group.this[0].family == "postgres18" &&
+      length(aws_db_parameter_group.this[0].parameter) == 1 &&
+      alltrue([for p in aws_db_parameter_group.this[0].parameter : p.name == "ssl_groups" && p.value == "X25519MLKEM768:X25519:prime256v1" && p.apply_method == "immediate"]) &&
+      aws_db_instance.this[0].parameter_group_name == "rpa-control-20261203000000000000000001"
+    )
+    error_message = "PostgreSQL 18 by default, with ssl_groups offering the hybrid ML-KEM group first and nothing else changed."
+  }
+}
+
+run "an_rds_database_on_postgresql_16_or_17_keeps_the_default_parameter_group" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = { engine_version = "17.6" }
+  }
+
+  assert {
+    condition     = aws_db_instance.this[0].engine_version == "17.6" && length(aws_db_parameter_group.this) == 0
+    error_message = "PostgreSQL 16 and 17 cannot select a hybrid group: no parameter group, RDS's default."
+  }
+}
+
+run "refuses_an_rds_engine_version_that_is_not_a_version" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = { engine_version = "latest" }
+  }
+
+  expect_failures = [var.rds]
 }
 
 run "the_admin_listener_for_admin_hosts_only" {

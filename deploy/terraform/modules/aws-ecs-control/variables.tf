@@ -102,6 +102,8 @@ variable "load_balancer" {
     hold the load balancer only and none of the task's subnet_ids: anything else in them could choose the address
     RPA Control counts it under.
     allowed_cidrs: the machines' address ranges that may reach 443. n8n_security_group_ids are admitted as well.
+    ssl_policy (application only): default ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09, TLS 1.3 and 1.2 with hybrid
+    post-quantum key exchange (ML-KEM) offered on TLS 1.3; ELBSecurityPolicy-TLS13-1-3-PQ-2025-09 for TLS 1.3 only.
   EOT
   type = object({
     type            = optional(string, "network")
@@ -109,7 +111,7 @@ variable "load_balancer" {
     subnet_ids      = optional(list(string))
     allowed_cidrs   = list(string)
     certificate_arn = optional(string)
-    ssl_policy      = optional(string, "ELBSecurityPolicy-TLS13-1-2-2021-06")
+    ssl_policy      = optional(string, "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09")
   })
 
   validation {
@@ -254,11 +256,13 @@ variable "rds" {
     A PostgreSQL instance this module creates for RPA Control: private, encrypted, with its master password managed by
     RDS in Secrets Manager (never in state, never given to a task) and two generated role passwords, the owner's (for
     the migration task only) and the runtime role's (for RPA Control). The roles are made once, by you, with the master
-    user (README: Database roles on RDS). Null: give database_url_secret_arn instead.
+    user (README: Database roles on RDS). PostgreSQL 18 (the default) gets a parameter group whose ssl_groups puts
+    the hybrid post-quantum group X25519MLKEM768 first; 16 and 17 keep RDS's default group and a classical TLS key
+    exchange. Null: give database_url_secret_arn instead.
   EOT
   type = object({
     instance_class        = optional(string, "db.t4g.small")
-    engine_version        = optional(string, "16")
+    engine_version        = optional(string, "18")
     allocated_storage     = optional(number, 20)
     multi_az              = optional(bool, true)
     deletion_protection   = optional(bool, true)
@@ -270,6 +274,10 @@ variable "rds" {
   })
   default = null
 
+  validation {
+    condition     = var.rds == null ? true : can(regex("^[0-9]+(\\.[0-9]+)?$", var.rds.engine_version))
+    error_message = "rds.engine_version must be a PostgreSQL version, a major (18) or a major and minor (18.1)."
+  }
   validation {
     condition     = var.rds == null ? true : var.rds.backup_retention_days >= 1 && var.rds.backup_retention_days <= 35
     error_message = "rds.backup_retention_days must be 1 to 35: an RPA Control database without backups loses its machines and keys."
