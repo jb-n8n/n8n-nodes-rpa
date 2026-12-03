@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runGuarded } from '../nodes/Playwright/execute.js';
-import { loginFingerprints, type SiteLoginSecrets } from '../nodes/Playwright/guard.js';
+import { loginFingerprints, type LoginFingerprints, type SiteLoginSecrets } from '../nodes/Playwright/guard.js';
 import type { BreakerRecord, GuardStore } from '../nodes/Playwright/guard-store.js';
 import { harness } from './harness.js';
 
@@ -109,10 +109,10 @@ export function guardStoreContract(name: string, make: () => Promise<GuardStore>
     });
 
     /** One guarded call in a new execution on a new store (a worker): `login_failed` makes the site reject the login. */
-    const run = async (login: SiteLoginSecrets, outcome: 'ok' | 'login_failed', resetKey = '') => {
+    const run = async (login: SiteLoginSecrets, outcome: 'ok' | 'login_failed', resetKey = '', fingerprints: LoginFingerprints = loginFingerprints(login)) => {
       let logins = 0;
       const result = await runGuarded(harness({ params: {} }), {
-        guard: { key: K, resetKey, store: await made(), ttlMs: 10_000, lockedOutMessage: () => 'locked out', busyMessage: 'busy', fingerprints: loginFingerprints(login) },
+        guard: { key: K, resetKey, store: await made(), ttlMs: 10_000, lockedOutMessage: () => 'locked out', busyMessage: 'busy', fingerprints },
         call: async () => { logins++; return outcome; },
         loginFailure: (o) => (o === 'login_failed' ? { code: 'login_failed', message: 'the site rejected the sign-in' } : undefined),
       });
@@ -146,6 +146,23 @@ export function guardStoreContract(name: string, make: () => Promise<GuardStore>
       expect(both[0].logins + both[1].logins).toBe(1);
       const other = both.find((r) => r.logins === 0)!.result;
       expect(other.kind === 'blocked' && ['busy', 'locked_out'].includes(other.code)).toBe(true);
+    });
+
+    it('a run whose first breaker check is still comparing the password when another run with it tries and fails tries no login', async () => {
+      await beforeEachTest();
+      await run(OLD_LOGIN, 'login_failed');
+      // The second run's first comparison waits until the first run has tried, failed and freed the lock.
+      const real = loginFingerprints(NEW_LOGIN);
+      let comparing!: () => void;
+      let goOn!: () => void;
+      const reached = new Promise<void>((r) => { comparing = r; });
+      const gate = new Promise<void>((r) => { goOn = r; });
+      const held: LoginFingerprints = { create: () => real.create(), matches: async (s) => { comparing(); await gate; return real.matches(s); } };
+      const second = run(NEW_LOGIN, 'login_failed', '', held);
+      await reached;
+      expect(await run(NEW_LOGIN, 'login_failed')).toMatchObject({ result: { kind: 'ran', tripped: true }, logins: 1 });
+      goOn();
+      expect(await second).toEqual({ result: { kind: 'blocked', code: 'locked_out', message: 'locked out' }, logins: 0 });
     });
 
     it('a failed-repair record one store writes, another reads, and a delete clears it for both', async () => {

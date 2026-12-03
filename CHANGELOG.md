@@ -6,6 +6,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ## Unreleased
 
+### Fixed
+
+- **Two runs at once with a corrected Site Login password try one login between them, also without RPA Redis.** After
+  the corrected password failed too, a run that had started before that failure could still read the older breaker
+  from its own copy of the workflow's static data, put it back in place of the newer one and try the same password a
+  second time. The newer breaker now wins.
+
 ### Changed
 
 - **The workflows that ship with the package have names that say what they do, and no numbers.** Required workflows keep

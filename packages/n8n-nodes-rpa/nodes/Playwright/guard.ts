@@ -46,7 +46,9 @@ export async function openBreaker(store: GuardStore, staticData: IDataObject, ke
   const current = resetKey.trim();
   const fromStatic = persisted(staticData)[key];
   const fromStore = await store.getBreaker(key);
-  const records = [fromStatic, fromStore].filter((r): r is BreakerRecord => r !== undefined);
+  // The newer first: static data is this execution's copy from when it started, and another execution may have tripped
+  // the breaker again since (a corrected login that failed too). The older record would undo that trip and its try.
+  const records = [fromStatic, fromStore].filter((r): r is BreakerRecord => r !== undefined).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   if (records.length === 0) return null;
   const record = records.find((r) => r.resetKey.trim() === current) ?? (current === '' ? records[0] : undefined);
   if (!record) {
