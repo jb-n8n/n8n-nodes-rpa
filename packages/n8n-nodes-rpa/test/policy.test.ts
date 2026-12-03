@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkFillForm, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
   policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, signingRequiredFor, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
@@ -513,7 +513,7 @@ describe('instance policy: the rules', () => {
     for (const check of [
       () => checkFillForm(invalid), () => signingRequiredFor(invalid),
       () => checkSigningRequired(invalid, { requireSignedSteps: true, allowUnsignedWrites: false }),
-      () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid),
+      () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid), () => desktopEvidenceOn(invalid),
       () => checkBrowserEndpoint(invalid, { mode: 'playwright', wsUrl: 'ws://browser:3000/' }), () => checkControlAddress(invalid, { url: 'https://c' }),
     ]) {
       expect(check).toThrow(PolicyInvalidError);

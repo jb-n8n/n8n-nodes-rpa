@@ -363,6 +363,20 @@ describe('a failed run', () => {
     }]);
   });
 
+  it('a desktop run that stopped the workflow kept no failure evidence: the mail says so and how to keep it, from the fixed value only', async () => {
+    const NOT_KEPT = 'Failure evidence: none kept, because the RPA node stopped the workflow. With its On Error set to "Continue (using error output)", a failed desktop run keeps a masked picture of the app and its control list on the failed item.';
+    const error = { message: 'drift_detected: Step 3 (Click Help): no element matched (typed-Planted-9b3e)', context: { code: 'drift_detected', evidence: 'not_kept' } };
+    const out = await runCode('Failed run', [failure({}, error)], {}, {});
+    expect(out[0].text).toBe(`Workflow: Orders feed (id w-7)\nExecution: 231, https://n8n.example.com/workflow/w-7/executions/231\nStopped at: Run steps\nError code: drift_detected\n${NOT_KEPT}`);
+    expect(out[0].text).not.toContain('Planted');
+    // Any other value, or an error that is not the RPA node's, adds nothing and quotes nothing.
+    for (const context of [{ code: 'drift_detected', evidence: 'Planted-77' }, { code: 'drift_detected', evidence: 'picture' }, { evidence: 'not_kept' }]) {
+      const other = await runCode('Failed run', [failure({ workflow: { id: `w-${String(context.evidence)}-${String(context.code)}`, name: 'Orders feed' } }, { message: 'other: x', context })], {}, {});
+      expect(other[0].text).not.toContain('Failure evidence');
+      expect(other[0].text).not.toContain('Planted');
+    }
+  });
+
   it('at most one mail an hour per workflow; the next one counts the failures not mailed', async () => {
     const staticData: Json = {};
     expect(await runCode('Failed run', [failure()], {}, staticData)).toHaveLength(1);
