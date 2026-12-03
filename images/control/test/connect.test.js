@@ -228,8 +228,11 @@ test('client keys are looked up by the SHA-256 of the whole key and compared tim
   assert.deepEqual(queries[0].params, [secretHash(key)]);
   assert.match(queries[0].sql, /revoked_at IS NULL/);
   assert.match(queries[0].sql, /expires_at IS NULL OR expires_at > now\(\)/);
-  pool.rows = [{ id: 'k1', name: 'team-a', hash: secretHash(key), pools: ['finance'], queues: ['q'] }];
-  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'] });
+  pool.rows = [{ id: 'k1', name: 'team-a', hash: secretHash(key), value_id: 'v1', expires_at: null, next_hash: null, pools: ['finance'], queues: ['q'] }];
+  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'], valueId: 'v1', expiresAt: null });
+  // The key's second value (a rotation) is found too, as itself.
+  pool.rows = [{ id: 'k1', name: 'team-a', hash: secretHash(OTHER_KEY), value_id: 'v1', expires_at: null, next_hash: secretHash(key), next_value_id: 'v2', next_expires_at: new Date(0), pools: ['finance'], queues: ['q'] }];
+  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'], valueId: 'v2', expiresAt: '1970-01-01T00:00:00.000Z' });
   // A row that is not the key's hash (a stand-in that answers anything) is not taken.
   pool.rows = [{ id: 'k1', hash: secretHash(OTHER_KEY), pools: ['finance'], queues: [] }];
   assert.equal(await lookup(key), undefined);

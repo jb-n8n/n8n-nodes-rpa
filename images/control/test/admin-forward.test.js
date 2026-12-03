@@ -68,7 +68,16 @@ function sharedDatabase() {
       return { rows: [{ name: v[0], created_at: new Date(0) }] };
     }
     if (text.includes('FROM queues')) return { rows: [{ name: 'invoices', created_at: new Date(0) }] };
-    if (text.includes('INSERT INTO client_keys')) return { rows: [{ id: randomUUID(), expires_at: null }] };
+    if (text.includes('INSERT INTO client_keys')) {
+      // The row as RETURNING gives it: one value, no expiry, nothing revoked.
+      const at = new Date(0);
+      return {
+        rows: [{
+          id: randomUUID(), name: v[1], pools: v[2], queues: v[3], created_at: at, expires_at: null, revoked_at: null, created_by: v[5],
+          value_id: randomUUID(), value_created_at: at, expired: false, next_value_id: null, next_created_at: null, next_expires_at: null, next_expired: false,
+        }],
+      };
+    }
     return { rows: [], rowCount: 0 };
   };
   db.pool = { query, connect: async () => ({ query, release() {} }), end: async () => {} };
