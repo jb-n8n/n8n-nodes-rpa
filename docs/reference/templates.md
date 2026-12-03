@@ -516,7 +516,7 @@ workflow that calls it, those of its own project too: n8n then lets in only the 
 No command of this package chooses **any workflow**: on an n8n several teams share, that lets every workflow of every
 user read every bot's steps and who approved them ([Security](security.md#who-may-read-approved-steps)).
 
-**After an upgrade from 0.2 or an earlier 0.3.** A workflow the import form handed over before keeps reading
+**After an upgrade from 0.2.** A workflow the import form handed over before keeps reading
 `playwright_steps` itself. In one project, which is where the setup command puts everything, that is the same table,
 so it keeps working as it is. Hand the bot over again (or pick **RPA: Approved steps** on a copy of the new workflow's
 **Get active steps**) before you move it to another project.

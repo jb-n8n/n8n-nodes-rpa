@@ -293,6 +293,6 @@ Settled while building, for reference:
 
 ## Upgrades
 
-- **Image.** Change `image.tag` (or `digest`) and apply. New pods start first; old pods drain. Keep the image's Playwright version equal to the node package's `playwright-core`: upgrade both together (docs/reference/operator.md, "Version matching").
+- **Image.** Change `image.tag` (or `digest`) and apply. New pods start first; old pods drain. Keep the image's Playwright version equal to the node package's `playwright-core`: upgrade the node first and the image with it (docs/reference/operator.md, "Version matching"), then the Windows machines ([Compatibility](../reference/compatibility.md#the-windows-package), Upgrade order).
 - **Chart or module.** `terraform plan` shows chart template changes too: the module adds a digest of the chart's files to the values.
 - **n8n.** Keep n8n at 2.45 or later, and check [Compatibility](../reference/compatibility.md) before you upgrade it.

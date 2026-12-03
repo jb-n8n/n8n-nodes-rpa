@@ -66,7 +66,8 @@ with `runner_unavailable`, and the RPA Desktop Runner credential's test fails wi
 | 0.2.0 | `desktop-v0.2.0` | 1 | Windows Server 2019 or later; tested on Windows Server 2022 and 2025 |
 | 0.1.0 | none (no desktop bots) | | |
 
-**Upgrade order.** Upgrade the node in n8n first, then the Windows machines, one by one when it suits you. A machine
+**Upgrade order.** Upgrade the node in n8n first, and the browser image with it, as their Playwright versions must
+match ([The browser service](#the-browser-service)); then the Windows machines, one by one when it suits you. A machine
 you have not upgraded yet keeps running its bots. A Windows package newer than the node is not tested. From 0.2 to 0.3
 that order works too, because the runner's protocol did not change and what is new on the runner serves only new steps
 (`readTable` and row targets), but do not count on it for later versions.

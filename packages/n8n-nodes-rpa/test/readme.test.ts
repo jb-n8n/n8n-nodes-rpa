@@ -290,7 +290,8 @@ describe('the fleet guide (the MSI)', () => {
 
   it('gives the push command, the exit codes and the version rule the build uses', () => {
     expect(doc.fleet).toContain('msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\\Windows\\Temp\\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN=<token>');
-    for (const text of ['**0**', '**3010**', '1603', '`0.3.0-beta.2` is\n`0.2.9002`', 'X.(Y-1).(9000+N)']) expect(doc.fleet, text).toContain(text);
+    for (const text of ['**0**', '**3010**', '1603', 'A release `X.Y.Z`\nis MSI version `X.Y.Z`: `0.3.0` is `0.3.0`']) expect(doc.fleet, text).toContain(text);
+    expect(doc.fleet).not.toMatch(/beta/i);
     expect(build).toContain('0.3.0-beta.1 is 0.2.9001');
     expect(wxs).toContain('<MajorUpgrade AllowSameVersionUpgrades="yes"');
     // A repair runs no installer: the page says so, and the MSI runs it on an install or an upgrade only.

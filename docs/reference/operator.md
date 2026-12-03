@@ -38,10 +38,11 @@ and the n8n settings that matter.
 
 ## Upgrade the node
 
-Install the new version as above, then run `npx n8n-nodes-rpa setup` once with the options you set it up with. It
-brings every shipped workflow your project has up to date: the import form, **RPA: Coding agent access**, **RPA:
-Approved steps**, **RPA: Approve by email**, **RPA: One-time sign-in code**, **RPA: Operations** and the examples
-(with `--profile enterprise`, those of both its projects). It finds each one by the
+Install the new version as above, then run `npx n8n-nodes-rpa setup` once with the options you set it up with, but
+`--alerts`, which runs on its own, with only `--url`, `--api-key`, `--no-api-key`, `--allow-http`, `--project-id` and
+`--verbose`. The run without it brings every shipped workflow your project has up to date: the import form, **RPA:
+Coding agent access**, **RPA: Approved steps**, **RPA: Approve by email**, **RPA: One-time sign-in code**, **RPA:
+Operations** and the examples (with `--profile enterprise`, those of both its projects). It finds each one by the
 version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keeps each workflow's name, id, settings and
 credentials, and what its **Set once** note has you set. A copy nobody changed is updated without a question. For a
 copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
