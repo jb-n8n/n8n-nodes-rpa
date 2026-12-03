@@ -63,8 +63,9 @@ public sealed class ResumableChannelTests : IAsyncLifetime
         lock (_owned) _owned.Add(owned);
     }
 
-    /// <summary>Two WebSockets joined over loopback TCP: the machine's end, and the far end with its TCP client.</summary>
-    private async Task<(WebSocket Near, WebSocket Far, TcpClient FarClient)> Pair()
+    /// <summary>Two WebSockets joined over loopback TCP: the machine's end, and the far end with its TCP client. Near
+    /// counts the bytes the machine's end reads from its connection.</summary>
+    private async Task<(WebSocket Near, WebSocket Far, TcpClient FarClient, CountingStream NearReads)> Pair()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -75,18 +76,71 @@ public sealed class ResumableChannelTests : IAsyncLifetime
         listener.Stop();
         Own(client);
         Own(server);
-        var near = WebSocket.CreateFromStream(client.GetStream(), isServer: false, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
+        var counted = new CountingStream(client.GetStream());
+        var near = WebSocket.CreateFromStream(counted, isServer: false, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
         var far = WebSocket.CreateFromStream(server.GetStream(), isServer: true, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
         Own(near);
         Own(far);
-        return (near, far, server);
+        return (near, far, server, counted);
+    }
+
+    /// <summary>A stream that counts what is read from it.</summary>
+    private sealed class CountingStream(Stream inner) : Stream
+    {
+        private long _read;
+
+        public long BytesRead => Interlocked.Read(ref _read);
+
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Counted(inner.Read(buffer, offset, count));
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Counted(await inner.ReadAsync(buffer, cancellationToken));
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.WriteAsync(buffer, cancellationToken);
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.WriteAsync(buffer, offset, count, cancellationToken);
+
+        public override void Flush() => inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+
+        private int Counted(int n)
+        {
+            Interlocked.Add(ref _read, n);
+            return n;
+        }
     }
 
     /// <summary>The worker's end of one connection of the channel (through RPA Control, which passes frames as they
-    /// are).</summary>
-    private sealed class Worker(WebSocket socket, TcpClient client)
+    /// are). MachineRead: what the machine's end has read of it.</summary>
+    private sealed class Worker(WebSocket socket, TcpClient client, CountingStream machineReads)
     {
         public WebSocket Socket { get; } = socket;
+
+        public long MachineRead => machineReads.BytesRead;
 
         public Task Send(byte[] frame) => Socket.SendAsync(frame, WebSocketMessageType.Binary, true, CancellationToken.None);
 
@@ -185,8 +239,8 @@ public sealed class ResumableChannelTests : IAsyncLifetime
         {
             Interlocked.Increment(ref _dials);
             test.Event("channel");
-            var (near, far, client) = await test.Pair();
-            Opened.Writer.TryWrite((request, new Worker(far, client)));
+            var (near, far, client, reads) = await test.Pair();
+            Opened.Writer.TryWrite((request, new Worker(far, client, reads)));
             return near;
         }
     }
@@ -202,7 +256,7 @@ public sealed class ResumableChannelTests : IAsyncLifetime
         {
             Interlocked.Increment(ref _dials);
             test.Event("runner");
-            var (near, far, _) = await test.Pair();
+            var (near, far, _, _) = await test.Pair();
             Runners.Writer.TryWrite(far);
             return near;
         }
@@ -514,12 +568,14 @@ public sealed class ResumableChannelTests : IAsyncLifetime
         _ = s.Channels.ResumeAsync(ResumeRequest(), CancellationToken.None);
         var (_, large) = await Patience.Next(s.Rig.Control.Opened.Reader);
 
-        // 64 MiB: more than the sockets between them buffer, so the send completes only if the machine reads it all.
+        // Whether this send completes depends on how much the system buffers between them; what counts is what the
+        // machine reads of it.
         var sending = large.Socket.SendAsync(new byte[64 * MiB], WebSocketMessageType.Binary, true, CancellationToken.None);
+        _ = sending.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
 
-        await Assert.ThrowsAnyAsync<Exception>(() => sending.WaitAsync(Patience.Limit));
         await Wait.PollUntil(() => _log.Failures.Count > 0);
         Assert.Equal($"A resume of the data channel {Channel1} was refused (invalid_message); the channel is as it was.", Assert.Single(_log.Failures).Message);
+        Assert.True(large.MachineRead < MiB, $"The machine read {large.MachineRead} bytes of the first frame.");
         await s.Worker.Send(Data(1, 0, Hello));
         Assert.Equal(Hello, await ReceiveText(s.Runner));
         await SendText(s.Runner, Answer);
