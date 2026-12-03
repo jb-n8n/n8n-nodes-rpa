@@ -48,12 +48,13 @@ import { auditIntakeRoute } from './audit-intake.mjs';
 import { createChannelRecords, createChannelStore } from './channel-records.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
-import { createLeader, LEASE, soleReplica } from './leader.mjs';
+import { createLeader, LEASE, replicaName, soleReplica } from './leader.mjs';
 import { createLogger } from './log.mjs';
 import { machinesRoute } from './machines-route.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
 import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
+import { createQueues, SWEEP } from './queues.mjs';
 import { createRegistry } from './registry.mjs';
 import { lookupClientKey } from './secrets.mjs';
 import { createWorkerLeg } from './worker-leg.mjs';
@@ -193,6 +194,7 @@ export function createControl({
   deliverAudit = true,
   leader = soleReplica(pool),
   forward = {},
+  queues: queueOptions = {},
 }) {
   // Every write the service makes goes through the leader's check (leader.mjs); reads, health, metrics and the
   // events of what this process saw (audit.mjs) use the pool.
@@ -246,7 +248,17 @@ export function createControl({
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
-  adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
+  const adminApi = adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
+  // Work queues (queues.mjs): the routes, the long poll and the sweeper on the replica that leads, the review routes.
+  // queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
+  const queues = createQueues({
+    pool, writes, log, audit, leading: leader.isLeader, actor: () => `replica:${leader.holder ?? replicaName()}`,
+    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, ...queueOptions,
+  });
+  service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
+  service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
+  queues.adminRoutes(admin, { ...adminApi, db: writes });
+  closers.push(() => queues.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
   const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry, workerLeg });
   if (consoleUi) closers.push(() => consoleUi.close());
@@ -262,6 +274,7 @@ export function createControl({
       return;
     }
     workerLeg.endAll();
+    queues.endAll();
     machineLeg.close().catch((err) => log.error('could not close the machine legs', { error: err }));
   });
   const servers = { service: service.server, admin: admin.server };
@@ -316,6 +329,7 @@ export function createControl({
     registry,
     audit,
     leader,
+    queues,
     /**
      * Starts both listeners (config.service and config.admin unless given). If one cannot listen, neither does, and the
      * error names the setting. The leader is started by its owner (start), after the listeners.
@@ -382,7 +396,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
     // Where the other replica reaches this one's admin listener, written with the lease once the listeners listen.
     let adminAddress = null;
     const leader = createLeader({ pool, leasePool, log, adminAddress: () => adminAddress });
-    const control = createControl({ config, pool, log, closePool: true, leader });
+    const control = createControl({ config, pool, log, closePool: true, leader, queues: { sweepMs: SWEEP.intervalMs } });
     // The first of the closers to run (the last registered): the lease was given up at the start of the stop.
     control.onClose(() => leasePool.end());
     await control.listen(listen);

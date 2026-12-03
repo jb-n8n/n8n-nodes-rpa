@@ -324,22 +324,30 @@ test('audit outbox: delivery and retention indexes are partial on the outcome co
 test('queues and items: statuses, defaults, lock rule, unique reference, queue keys never change', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
     await q("INSERT INTO queues (name) VALUES ('invoices')");
-    assert.deepEqual((await q('SELECT max_attempts, visibility_s, retention_days FROM queues')).rows[0], { max_attempts: 3, visibility_s: 600, retention_days: 30 });
+    assert.deepEqual((await q('SELECT max_attempts, visibility_s, retention_days FROM queues')).rows[0], { max_attempts: 3, visibility_s: 3600, retention_days: 30 });
     await refuses(q, "INSERT INTO queues (name, max_attempts) VALUES ('x', 0)", [], 'queues_max_attempts_positive');
-    await refuses(q, "INSERT INTO queues (name, visibility_s) VALUES ('x', 0)", [], 'queues_visibility_positive');
+    // A queue's lock is in the protocol's lock range, 30 to 3,600 seconds.
+    await refuses(q, "INSERT INTO queues (name, visibility_s) VALUES ('x', 29)", [], 'queues_visibility_range');
+    await refuses(q, "INSERT INTO queues (name, visibility_s) VALUES ('x', 3601)", [], 'queues_visibility_range');
 
     const statuses = (await q("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'items_status_valid' AND connamespace = current_schema()::regnamespace")).rows[0].def;
-    assert.deepEqual([...statuses.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]).sort(), ['abandoned', 'deferred', 'done', 'failed', 'in_progress', 'new', 'review']);
+    assert.deepEqual([...statuses.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]).sort(), ['deferred', 'done', 'failed', 'in_progress', 'new', 'review']);
 
     const ins = 'INSERT INTO items (queue, reference, status, defer_until) VALUES ($1, $2, $3, $4)';
-    for (const s of ['new', 'done', 'failed', 'review', 'abandoned']) await q(ins, ['invoices', `r-${s}`, s, null]);
+    for (const s of ['new', 'done', 'failed', 'review']) await q(ins, ['invoices', `r-${s}`, s, null]);
+    await refuses(q, ins, ['invoices', 'r-ab', 'abandoned', null], 'items_status_valid');
     await q(ins, ['invoices', 'r-deferred', 'deferred', new Date(Date.now() + 3600_000)]);
     await refuses(q, ins, ['invoices', 'r-d2', 'deferred', null], 'items_deferred_has_time');
     await refuses(q, ins, ['invoices', 'r-x', 'queued', null], 'items_status_valid');
     await refuses(q, ins, ['invoices', 'r-new', 'new', null], 'items_queue_reference_key');
     await refuses(q, ins, ['nope', 'r-n', 'new', null], 'items_queue_fkey');
-    await refuses(q, ins, ['invoices', 'r-ip', 'in_progress', null], 'items_claimed_has_lock');
-    await q("INSERT INTO items (queue, reference, status, lock_token, locked_until) VALUES ('invoices', 'r-ip', 'in_progress', gen_random_uuid(), now() + interval '10 minutes')");
+    // (PostgreSQL checks CHECK constraints by name: the claimer is given, so the lock rule is the one that refuses.)
+    await refuses(q, "INSERT INTO items (queue, reference, status, claimed_by, watcher) VALUES ('invoices', 'r-ip', 'in_progress', gen_random_uuid(), 'w1')", [], 'items_claimed_has_lock');
+    // An item in progress names its claimer (client key and watcher), which the limit counts.
+    await refuses(q, "INSERT INTO items (queue, reference, status, lock_token, locked_until) VALUES ('invoices', 'r-ip', 'in_progress', gen_random_uuid(), now() + interval '10 minutes')", [], 'items_claimed_has_claimer');
+    await q(`INSERT INTO items (queue, reference, status, lock_token, locked_until, claimed_by, watcher)
+             VALUES ('invoices', 'r-ip', 'in_progress', gen_random_uuid(), now() + interval '10 minutes', gen_random_uuid(), 'w1')`);
+    await refuses(q, "UPDATE items SET outcome = 'failed' WHERE reference = 'r-ip'", [], 'items_outcome_valid');
     await refuses(q, 'UPDATE items SET attempts = -1', [], 'items_attempts_nonnegative');
     await q("INSERT INTO queues (name) VALUES ('other')");
     await q(ins, ['other', 'r-new', 'new', null]);
@@ -377,7 +385,7 @@ test('items: failure_kind values and the statuses that may carry one', { skip: d
   await fresh(async (q) => {
     await q("INSERT INTO queues (name) VALUES ('q')");
     const ins = "INSERT INTO items (queue, status, failure_kind) VALUES ('q', $1, $2)";
-    for (const s of ['failed', 'review', 'abandoned']) for (const k of ['business', 'system', null]) await q(ins, [s, k]);
+    for (const s of ['failed', 'review']) for (const k of ['business', 'system', null]) await q(ins, [s, k]);
     await refuses(q, ins, ['failed', 'other'], 'items_failure_kind_valid');
     for (const s of ['new', 'done']) await refuses(q, ins, [s, 'system'], 'items_failure_kind_status');
     await refuses(q, "INSERT INTO items (queue, status, failure_kind, defer_until) VALUES ('q', 'deferred', 'system', now())", [], 'items_failure_kind_status');

@@ -807,7 +807,7 @@
     "minLockSeconds": 30,
     "maxLockSeconds": 3600,
     "maxLimit": 100,
-    "defaultLockSeconds": 900,
+    "defaultLockSeconds": 3600,
     "maxWaitingClaims": 100
   },
   "queueLimits": {

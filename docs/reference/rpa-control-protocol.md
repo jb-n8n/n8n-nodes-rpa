@@ -724,9 +724,11 @@ fairness rule between workflows. This is plain HTTP long polling: there is no qu
 `rate_limited` with `Retry-After: 1`. A published queue trigger keeps one claim waiting, so one client key serves about
 100 published queue triggers; give more triggers another key.
 
-**The lock.** A queue's lock setting is the most one claim or extend is granted: **900 seconds** (15 minutes) unless
-set otherwise, at most 3,600. This version has no admin option to change it, so every queue grants at most 900
-seconds; a run that may take longer extends its lock before it runs out.
+**The lock.** A queue's lock setting is the most one claim or extend is granted: **3,600 seconds** (one hour) unless
+set otherwise, the most a lock can be. This version has no admin option to change it. A claim asks for the lock it
+needs (`lockSeconds`), and a worker that asks for more holds an item longer when it crashes. An item whose work
+outlasts its lock goes to review, never back to `new`: one item should be one transaction of under an hour, or extend
+its lock before it runs out.
 
 **Peek.** A claim with `peek: true` answers at once, whatever `waitMs` says, with up to `max` items that are `new`
 (the next ones a claim would take), without `lockToken`, `lockedUntil` and `lockSeconds`, and changes nothing: no item
@@ -1195,7 +1197,7 @@ this section's tables with `constants.json`.
 | Feature tokens in a list | 32 | `maxFeatures` |
 | Fragments of one WebSocket message; least fragment a sender sends | 8,192; 16 KiB | `maxFragments`, `minFragmentBytes` |
 | Enrollment token: uses; lifetime | 500; 168 hours | `enrollmentTokenMaxUses`, `enrollmentTokenMaxHours` |
-| Queue claim: items, wait, lock, limit; a queue's lock unless set otherwise; claims waiting per client key | 50; 25 s; 30 to 3,600 s; 100; 900 s; 100 | `queueNext` |
+| Queue claim: items, wait, lock, limit; a queue's lock unless set otherwise; claims waiting per client key | 50; 25 s; 30 to 3,600 s; 100; 3,600 s; 100 | `queueNext` |
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
 | Queue add: items; size; reference; priority | 100; 16 MiB; 256 characters; 0 to 100 | `queueLimits` |
 | Queue defer: how far ahead (an add's time: at most the same) | 30 s to 30 days | `queueLimits` |

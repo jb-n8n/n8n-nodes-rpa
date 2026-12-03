@@ -87,6 +87,10 @@ export const AUDIT_EVENTS = Object.freeze({
   'console.sign-out': 'a user signed out of the console',
   'console.refused': "a console request was refused for the user's role or for a missing or wrong CSRF token",
   'console.sessions-end': "an admin ended every console session of a person (they are signed out at their next request)",
+  'queue.item.failed': 'a claimer completed a work queue item as failed: a business failure, or a system failure with no attempt left',
+  'queue.item.review': 'a work queue item went to review: a system failure after a write may have gone out, or its lock ran out (an alert)',
+  'queue.item.resolve': 'a work queue item left review: an admin decided it, or its claimer completed it after its lock ran out',
+  'queue.peek': 'a client key read the ready items of a work queue without claiming them',
 });
 
 /** How delivery works: the numbers the page documents. */
