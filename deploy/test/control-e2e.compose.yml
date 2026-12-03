@@ -1,0 +1,65 @@
+# The RPA Control end-to-end test's additions to the queue-mode stack (deploy/test/control-e2e.sh starts them with
+# docker-compose.yml and docker-compose.queue.yml, profile desktop). Test-only: never part of a real stack.
+# RPA Control's admin key comes from docker-compose.yml's own settings (RPA_CONTROL_ADMIN_KEY_FILE and _EXPIRES, set in
+# the script's env file), so the script runs the admin command line inside the control container.
+# - control-tls: a TLS front (tls-front.mjs) on control-tls:8443 with a certificate from the script's own test CA. The
+#   RPA node, the engine and the machines accept only https:// and wss://, and RPA_CONTROL_PUBLIC_HOSTS names this
+#   address. n8n's workers reach it on the `control` network, the machines on `machines`.
+# - machine-1, machine-2, machine-3: fake Windows machines (fake-machine.mjs), enrolled with the script's token.
+# The script sets every RPA_E2E_* value in its env file; none of them is a secret (the secrets are files).
+x-e2e-node: &e2e-node
+  profiles: [desktop]
+  # The base image of the RPA Control image (images/control/Dockerfile), pinned by digest: Node 22, nothing installed.
+  image: node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+  # The user that runs the script owns the files these containers read.
+  user: "${RPA_E2E_UID:?set by deploy/test/control-e2e.sh}:${RPA_E2E_GID:?set by deploy/test/control-e2e.sh}"
+  init: true
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+
+x-machine-env: &machine-env
+  RPA_E2E_CONTROL_URL: https://control-tls:8443
+  RPA_E2E_TOKEN_FILE: /machine/enroll_token
+  RPA_E2E_CA_FILE: /machine/ca.pem
+
+x-machine: &machine
+  <<: *e2e-node
+  command: [node, /repo/deploy/test/fake-machine.mjs]
+  volumes:
+    - ${RPA_E2E_REPO:?set by deploy/test/control-e2e.sh}:/repo:ro
+    - ${RPA_E2E_WORK:?set by deploy/test/control-e2e.sh}/machine:/machine:ro
+  networks: [machines]
+
+services:
+  control-tls:
+    <<: *e2e-node
+    command: [node, /repo/deploy/test/tls-front.mjs, --listen, "0.0.0.0:8443", --to, "control:8090", --cert, /tls/cert.pem, --key, /tls/key.pem]
+    volumes:
+      - ${RPA_E2E_REPO:?set by deploy/test/control-e2e.sh}:/repo:ro
+      - ${RPA_E2E_WORK:?set by deploy/test/control-e2e.sh}/tls-front:/tls:ro
+      - ${RPA_E2E_WORK:?set by deploy/test/control-e2e.sh}/machine/ca.pem:/ca/ca.pem:ro
+    depends_on:
+      control: { condition: service_healthy }
+    networks: [control, machines]
+
+  machine-1:
+    <<: *machine
+    environment:
+      <<: *machine-env
+      RPA_E2E_MACHINE_NAME: e2e-machine-1
+
+  machine-2:
+    <<: *machine
+    environment:
+      <<: *machine-env
+      RPA_E2E_MACHINE_NAME: e2e-machine-2
+
+  machine-3:
+    <<: *machine
+    environment:
+      <<: *machine-env
+      RPA_E2E_MACHINE_NAME: e2e-machine-3
+
+networks:
+  machines: {} # the fake machines and the TLS front: the machines reach RPA Control only through it
