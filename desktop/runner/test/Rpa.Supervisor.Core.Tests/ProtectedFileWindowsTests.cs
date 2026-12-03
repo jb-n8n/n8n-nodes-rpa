@@ -42,13 +42,23 @@ public sealed class ProtectedFileWindowsTests : IDisposable
     // What another account could leave there: owned by it, and it may change the file.
     private static string SomeoneElses => $"O:{ThisAccount}D:P(A;;FA;;;{ThisAccount})(A;;FA;;;SY)(A;;FA;;;BA)";
 
+    // A DACL given unprotected ("D:(") is made protected at the create (Windows stores a DACL given there as it is)
+    // and then unprotected, so the file takes the entries of the folder as any file made there without its own would.
     private static void Plant(string path, string sddl, string text)
     {
+        var inherits = sddl.Contains("D:(", StringComparison.Ordinal);
         var security = new FileSecurity();
-        security.SetSecurityDescriptorSddlForm(sddl);
-        using var stream = new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, security);
-        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-        stream.Write(bytes, 0, bytes.Length);
+        security.SetSecurityDescriptorSddlForm(inherits ? sddl.Replace("D:(", "D:P(", StringComparison.Ordinal) : sddl);
+        using (var stream = new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, security))
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            stream.Write(bytes, 0, bytes.Length);
+        }
+        if (!inherits) return;
+        var file = new FileInfo(path);
+        var stored = file.GetAccessControl(AccessControlSections.Access);
+        stored.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+        file.SetAccessControl(stored);
     }
 
     // Files beside the target whose name starts with it (a temporary file, the one planted).
