@@ -99,7 +99,7 @@ and the selected item, and a step that reported a success it did not have now fa
 | WebView2 | `<select>`: `read` the selection | Works | `read` returns the selected option's text. |
 | WebView2 | `<input type="checkbox">`: `check`, uncheck | Works | The page applies a change a moment after it is asked: the step waits for the box to show it, and succeeds only then. |
 | WebView2 | `<input type="checkbox">`: `read` whether it is checked | Works | `read` returns `on` or `off`. |
-| WebView2 | `<input type="date">`: `fill` | Works | Fill the digits in the order the field shows its parts, `03152026` for month, day and year with US English, or fill each part, a `Spinner` inside the field (`Month <label>`, `Day <label>`, `Year <label>`). The typing starts in the field's first part. The field reads back as `2026-03-15`, and as an empty text when it is empty. |
+| WebView2 | `<input type="date">`: `fill` | Works | Fill the digits in the order the field shows its parts, `03152026` for month, day and year with US English, or fill each part, a `Spinner` inside the field (`Month <label>`, `Day <label>`, `Year <label>`). The typing starts in the field's first part. The field reads back as `2026-03-15`, and as an empty text when it is empty. A `fill` with an empty value does not empty it: the page keeps its date, and the step fails saying the field still holds 10 characters. |
 | WebView2 | Table: `click` a row | Works | By a cell's text or by the row's `id`. |
 | WebView2 | Table: `read` a cell of a row | Works | The row by its `id`, then the cell by its text or by its position (`index`). |
 | WebView2 | Table: see all rows | Does not work | Only the rows in view are in the tree: 8 of 60 matching rows in the test. |

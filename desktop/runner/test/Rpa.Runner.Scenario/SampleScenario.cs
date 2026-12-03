@@ -363,14 +363,16 @@ internal sealed partial class Scenario
             Expect(shown == DemoDate, $"the field reads \"{shown}\"");
             return $"the field reads \"{shown}\"";
         });
+        // An empty fill cannot empty a web page's date input (the page keeps its date, and the step says so), so the parts
+        // probe types another date than the probe before it: each part must change.
         await Reset();
         await Probe(s, Probe_DateParts, async () =>
         {
-            foreach (var (part, text) in new[] { ("Month", "03"), ("Day", "15"), ("Year", "2026") })
+            foreach (var (part, text) in new[] { ("Month", "04"), ("Day", "20"), ("Year", "2027") })
                 await Act(TW(s.MainTitle, new { automationId = s.DateId }, new { controlType = "Spinner", name = $"{part} Renewal date" }), "type", new { value = text }, timeoutMs: ActTimeoutMs);
             var shown = await Read(date);
             lastRead(shown);
-            Expect(shown == DemoDate, $"the field reads \"{shown}\"");
+            Expect(shown == "2027-04-20", $"the field reads \"{shown}\", not \"2027-04-20\"");
             return $"the field reads \"{shown}\"";
         });
     }
