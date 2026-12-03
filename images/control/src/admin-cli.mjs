@@ -19,7 +19,7 @@
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { adminKeyTexts, ConfigError, loadConfig } from './config.mjs';
+import { adminKeyTexts, ConfigError, loadAdminCliConfig } from './config.mjs';
 
 export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token --pool <pool> [--uses <1-500>] [--hours <1-168>]   make an enrollment token (shown once)
@@ -227,7 +227,7 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   let origin;
   let keys;
   try {
-    const config = loadConfig(env, readFile ? { readFile } : {});
+    const config = loadAdminCliConfig(env, readFile ? { readFile } : {});
     keys = adminKeyTexts(env, readFile ? { readFile } : {});
     if (config.adminKey === undefined || keys === undefined) {
       err('The admin key is off: set RPA_CONTROL_ADMIN_KEY_FILE and RPA_CONTROL_ADMIN_KEY_EXPIRES for RPA Control.');
