@@ -140,6 +140,13 @@ describes.
   gated keys ([Desktop runs](security.md#desktop-runs)).
 - **Not defended:** a local administrator. With nobody signed in, a connection to the runner's port signs the bot user
   in before the token is checked ([Who can reach the ports](../install/windows.md#who-can-reach-the-ports)).
+- **A user signed in on the machine can stop unattended sign-ins.** A standard user can open a listener of their own on
+  port 3389 of the IPv6 wildcard address (seen on Windows Server 2022 and 2025). It receives none of the sign-in's
+  connections, so it does not get the bot user's password, but the check before each unattended sign-in finds a
+  listener that is not the Remote Desktop service and refuses the sign-in, each time, while that listener is there.
+  The refusal in the supervisor's log names it by its process id ("Another program (process …) listens on the Remote
+  Desktop port 3389").
+  Keep bot machines for bots: no interactive standard users on them.
 
 ### n8n and a runner installed directly
 
@@ -170,7 +177,8 @@ earlier review and the risks it left are in [Security review (October 2026)](../
 - [Accepted risks](security.md#accepted-risks) in the security reference: a 0.2 shared key while it is kept; an agent
   connected as the owner can sign; the test-run and MCP refusals are tripwires, not walls; GET side effects; DNS
   lookups; Data Table write access; secrets drawn inside images or canvas; evidence, change lists and step intents as the run reported
-  them; retries.
+  them; retries; a compromised RPA Control; a proxy that inspects TLS where no CA is pinned; a run that waits holding
+  a worker slot; the break-glass admin key; an audit receiver down for more than seven days.
 - [Desktop runs](security.md#desktop-runs): ordinary app data reaches the chat model's provider; text drawn without UI
   Automation cannot be checked; an unlisted command may be clicked once before approval in probe mode.
 - [Who can reach the ports](../install/windows.md#who-can-reach-the-ports): the browser's token on a Windows machine
