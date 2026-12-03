@@ -371,6 +371,9 @@ process and clipboard reads:
 }
 ```
 
+The pattern must point into a folder only administrators can change: the runner does not start with one that anyone
+else can (a per-user WebView2 runtime under `AppData`, for example). Install the machine-wide runtime instead.
+
 A change only adds. To remove an entry, edit `C:\ProgramData\RPA Runner\policy.json` as an administrator, then end
 `RpaRunner.exe` if it runs (`Stop-Process -Name RpaRunner -Force -ErrorAction SilentlyContinue`: it starts again within
 10 seconds; in unattended mode with nobody signed in it does not run, and the next sign-in reads the new policy) and
