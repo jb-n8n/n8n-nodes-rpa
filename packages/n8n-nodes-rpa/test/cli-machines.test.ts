@@ -55,7 +55,7 @@ const workflows = (): Json[] => [
 
 interface Seen { method: string; path: string; body?: Json }
 let n8n: Server;
-let state: { workflows: Json[]; credentials: Json[]; requests: Seen[]; activateFails?: boolean; onFresh?: (w: Json) => Json; origins: Record<string, string> };
+let state: { workflows: Json[]; credentials: Json[]; requests: Seen[]; activateFails?: boolean; onFresh?: (w: Json) => Json; onPut?: () => void; origins: Record<string, string> };
 let n8nUrl: string;
 
 const machine = (name: string, pool: string, status = 'active', over: Json = {}) => ({ name, pool, status, online: true, busy: false, version: '0.3.0', lastSeen: '2026-12-02T09:30:00.000Z', ...over });
@@ -108,6 +108,7 @@ beforeEach(async () => {
     }
     if (req.method === 'GET') return json(res, 200, state.onFresh ? state.onFresh(w) : w);
     if (req.method === 'PUT') {
+      state.onPut?.();
       Object.assign(w, { name: body.name, nodes: body.nodes, connections: body.connections, settings: body.settings, versionId: `${w.versionId}+1` });
       return json(res, 200, w);
     }
@@ -258,6 +259,34 @@ describe('machines migrate --apply', () => {
     expect(r.out).toContain('node "Run on two": RPA Desktop Runner "Runner B" -> machine "win-99": NOT ENROLLED');
     const unnamed = await machines('--apply', '--machine', 'Runner A=win-01');
     expect(unnamed.out).toContain('left alone: node "Run on two" of the same workflow cannot be switched');
+  });
+
+  it('a workflow moved to another project between the listing and the write is held, and the others still switch', async () => {
+    state.onFresh = (w) => (w.id === 'wf-a' ? { ...w, shared: [{ role: 'workflow:owner', projectId: 'p9' }] } : w);
+    const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-01');
+    expect(changes().filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual(['/api/v1/workflows/wf-b']);
+    expect(r.out).toContain('moved to another project while this ran');
+    expect(state.workflows[0].nodes[1].credentials.rpaDesktopRunnerApi).toEqual(RUNNER_A);
+    state.requests = [];
+    state.onFresh = (w) => (w.id === 'wf-a' ? { ...w, shared: [] } : w);
+    await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02');
+    expect(changes().filter((q) => q.method === 'PUT')).toEqual([]);
+  });
+
+  it('a credential unshared from the project after it was chosen is not used: nothing is written for that workflow, the others still switch', async () => {
+    let lists = 0;
+    // n8n's second listing of credentials (just before the write of the first workflow) no longer has k1 in project p1.
+    const original = n8n.listeners('request')[0] as (req: IncomingMessage, res: ServerResponse) => void;
+    n8n.removeAllListeners('request');
+    n8n.on('request', (req: IncomingMessage, res: ServerResponse) => {
+      if (/^\/api\/v1\/credentials\?/.test(req.url ?? '') && ++lists >= 2) {
+        return json(res, 200, { data: state.credentials.map((c) => (c.id === 'k1' ? { ...c, shared: [] } : c)), nextCursor: null });
+      }
+      return original(req, res);
+    });
+    const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-01');
+    expect(changes().filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual(['/api/v1/workflows/wf-b']);
+    expect(r.out).toContain('no longer owned by or shared with the workflow');
   });
 
   it('a dry run makes no call that writes: not a save, not a publish, not even a test of a credential', async () => {

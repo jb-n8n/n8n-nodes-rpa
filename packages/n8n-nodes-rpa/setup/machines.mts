@@ -66,6 +66,8 @@ interface Use {
   note?: string;
   /** The RPA Control credential this use switches to (one the workflow's project owns or has shared in). */
   control?: { id: string; name: string };
+  /** The project the credential was chosen for: the workflow's, as the listing said. */
+  project?: string;
 }
 
 const failed = (code: string, message: string, fix: string, decidedBy: 'agent' | 'person' = 'person'): Outcome => failure(COMMAND, code, message, fix, decidedBy);
@@ -245,7 +247,7 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
     } else {
       for (const u of uses.filter((x) => x.result === 'ready')) {
         const picked = credentialFor(list.items, projectOf.get(u.workflow.id), values['control-credential']);
-        if ('ref' in picked) u.control = picked.ref;
+        if ('ref' in picked) Object.assign(u, { control: picked.ref, project: projectOf.get(u.workflow.id) });
         else Object.assign(u, picked);
       }
     }
@@ -303,6 +305,21 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
         continue;
       }
       const w = fresh.json as Json;
+      // The project is read again from this answer: a workflow moved since the listing is not given a credential chosen for
+      // its old project.
+      const owner = Array.isArray(w.shared) ? w.shared.filter((x: Json) => x?.role === 'workflow:owner') : [];
+      const nowIn = owner.length === 1 ? String(owner[0].projectId ?? owner[0].project?.id ?? '') : '';
+      if (!nowIn || nowIn !== group[0].project) {
+        hold(group, 'moved to another project while this ran (or its project cannot be read): run it again');
+        continue;
+      }
+      // And the credential must still be owned by, or shared with, that project.
+      const again = await client.listAll('/credentials');
+      const still = again.ok && group.every((u) => again.items.some((c) => String(c?.id) === u.control?.id && Array.isArray(c?.shared) && c.shared.some((x: Json) => x?.id === nowIn)));
+      if (!still) {
+        hold(group, 'the RPA Control credential is no longer owned by or shared with the workflow\'s project (or n8n would not say): run it again');
+        continue;
+      }
       // Read again just now: every node must still be this direct use, or the workflow is left alone.
       const moved = group.filter((u) => directRunner(w.nodes.find((n: Json) => n.name === u.node) ?? {})?.id !== u.credential.id);
       if (moved.length) {
