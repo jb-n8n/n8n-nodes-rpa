@@ -644,7 +644,7 @@ gets from **RPA: Approved steps**; no pattern signs anything or holds a secret.
 Two patterns make the shape that RPA Control's work queues are for, one workflow each, on the same queue:
 `queue-add-items` reads the work from a table on a schedule and adds one queue item per row, with the row's reference.
 A row whose reference the queue holds already is skipped, never added twice (it comes out with `added: false` and the
-id of the item that holds it), so a second run is safe; a row without a reference is added every time.
+id of the item that holds it), so a second run adds nothing twice; a row without a reference is added every time.
 `queue-work-items` is the bot: the **RPA Queue Trigger** starts one execution per item, **Extend lock** asks for an
 hour from the start of the run (one item is one transaction of under an hour; an item whose work outlasts its lock
 goes to review), **Run steps** runs the approved desktop steps through RPA Control with the item's payload in its
