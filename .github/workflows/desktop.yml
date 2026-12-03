@@ -1467,6 +1467,25 @@ jobs:
           Assert ($log.Contains('rpa set-password: Windows did not accept the password given for rpa-ci-outbound (tried once, code 1326); nothing was stored.') -and $log.Contains('rpa set-password: Windows accepted a new password of rpa-ci-outbound (checked once); stored for the RPA Supervisor.')) 'install.log says what each did'
           $all = $log + "`n" + ($saidWrong -join "`n") + "`n" + ($saidNew -join "`n")
           Assert (-not ($all.Contains($wrong) -or $all.Contains($new))) 'neither password is in install.log or in what the command said'
+
+          # The form docs/install/windows-domain.md (section 4) gives a job, as printed there, with type as the program of
+          # the vault: the logging check at the end of the job finds this password in no log, transcript or command line.
+          $piped = 'Bot-' + [guid]::NewGuid().ToString('N') + '-7R'
+          Add-CiPlantedValue 'C:\rpa-ci\logging' "the bot user's password through cmd /c's pipe (windows-domain.md)" $piped
+          $secure = New-Object Security.SecureString
+          foreach ($char in $piped.ToCharArray()) { $secure.AppendChar($char) }
+          Set-LocalUser -Name rpa-ci-outbound -Password $secure
+          $accepted = [regex]::Escape('rpa set-password: Windows accepted a new password of rpa-ci-outbound (checked once); stored for the RPA Supervisor.')
+          $acceptedBefore = [regex]::Matches([IO.File]::ReadAllText("$install\install.log"), $accepted).Count
+          $vault = 'C:\rpa-ci\vault-password.txt'
+          [IO.File]::WriteAllText($vault, $piped + "`r`n")
+          $global:LASTEXITCODE = 0
+          cmd /c 'type C:\rpa-ci\vault-password.txt | "C:\Program Files\RPA Runner\rpa.cmd" set-password'
+          $code = $LASTEXITCODE
+          Remove-Item -LiteralPath $vault
+          $log = [IO.File]::ReadAllText("$install\install.log")
+          Assert ($code -eq 0 -and [regex]::Matches($log, $accepted).Count -eq $acceptedBefore + 1) "the password given through cmd /c's pipe, as windows-domain.md shows, is checked and stored (exit code $code)"
+          Assert (-not $log.Contains($piped)) 'the password given through cmd /c is not in install.log'
           # The refusal's exit code 1 was expected and checked above: it is not this step's own.
           $global:LASTEXITCODE = 0
 
@@ -1513,7 +1532,7 @@ jobs:
         timeout-minutes: 10
         run: |
           . desktop/installer/test/CiPowerShellLogging.ps1
-          $problems = Test-CiPowerShellLogs 'C:\rpa-ci\logging' -MinimumValues 7
+          $problems = Test-CiPowerShellLogs 'C:\rpa-ci\logging' -MinimumValues 8
           if ($problems.Count -gt 0) { exit 1 }
 
       - name: Collect the installed programs' logs

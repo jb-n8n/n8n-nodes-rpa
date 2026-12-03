@@ -58,9 +58,15 @@ administrator), store the new one where the install keeps it. In an administrato
 & "C:\Program Files\RPA Runner\rpa.cmd" set-password
 ```
 
-It asks for the password without showing it. A job can give it on the input instead, as the first line, never as an
-argument: `<your vault's command that prints it> | & "C:\Program Files\RPA Runner\rpa.cmd" set-password`. In Windows
-PowerShell, a password with characters outside ASCII needs `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first.
+It asks for the password without showing it. A job can give it on the input instead, as the first line (read as
+UTF-8), never as an argument, through the pipe of `cmd /c`, where the command that prints it is a program:
+
+```powershell
+cmd /c '<the program of your vault that prints it> | "C:\Program Files\RPA Runner\rpa.cmd" set-password'
+```
+
+Not through PowerShell's own pipe (`... | & rpa.cmd`): with module logging on, PowerShell records what it pipes into a
+program, while through `cmd /c` it sees only the command. The project's tests run this line with that logging on.
 
 - **One check, then stop.** Windows checks the password once against the account. A password it does not accept is not
   stored, the one stored before stays, and the command says why and exits with 1; it does not try again, so it adds at
