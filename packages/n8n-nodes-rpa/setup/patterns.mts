@@ -55,10 +55,10 @@ const siteLogin = (extra = ''): Fill => ({
   why: bindById('playwrightSiteLoginApi', `The RPA Site Login the bot was approved with: the signature binds its id, so another one fails script_untrusted.${extra}`),
   decidedBy: 'agent',
 });
-const SIGNING: Fill = {
+const VERIFY: Fill = {
   node: 'Run steps',
-  field: 'credentials.playwrightScriptSigningApi',
-  why: bindById('playwrightScriptSigningApi', 'The RPA Step Signing key the bot was signed with (the setup command made it): Run Steps checks the signature with it.'),
+  field: 'credentials.rpaStepVerifyApi',
+  why: bindById('rpaStepVerifyApi', 'The RPA Step Verification the setup command made: Run Steps checks the approval with its public keys. Never bind RPA Step Signing here: a workflow that runs a bot checks its approval and cannot make one.'),
   decidedBy: 'agent',
 };
 
@@ -76,7 +76,7 @@ export const PATTERNS: readonly Pattern[] = [
     summary: 'one browser bot on a schedule, with a run log.',
     code: oneBotCode,
     json: oneBotJson,
-    fill: [SCHEDULE, BROWSER, siteLogin(), SIGNING, CODE_WORKFLOW],
+    fill: [SCHEDULE, BROWSER, siteLogin(), VERIFY, CODE_WORKFLOW],
   },
   {
     name: 'many-logins-code-export',
@@ -93,7 +93,7 @@ export const PATTERNS: readonly Pattern[] = [
       },
       BROWSER,
       siteLogin(' Its Username, Password and TOTP Secret are expressions that read each login\'s item, such as {{ $json.username ?? \'<a test account>\' }}: the person sets them (npx n8n-nodes-rpa site-login sheet).'),
-      SIGNING,
+      VERIFY,
       {
         node: 'Run steps',
         field: 'options.codeWorkflowId',
@@ -122,7 +122,7 @@ export const PATTERNS: readonly Pattern[] = [
     fill: [
       SCHEDULE,
       { node: 'Run steps', field: 'credentials.rpaDesktopRunnerApi', why: bindById('rpaDesktopRunnerApi', 'The RPA Desktop Runner of the Windows machine the bot runs on.'), decidedBy: 'agent' },
-      SIGNING,
+      VERIFY,
       {
         node: 'Run steps',
         field: 'options.variables',
@@ -142,7 +142,7 @@ export const PATTERNS: readonly Pattern[] = [
       SCHEDULE,
       BROWSER,
       siteLogin(),
-      SIGNING,
+      VERIFY,
       CODE_WORKFLOW,
       { node: 'Run steps', field: 'goal', why: 'What the bot is for, in plain words: the chat model reads it when it repairs the steps.', decidedBy: 'agent' },
       {

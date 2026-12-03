@@ -11,7 +11,7 @@
         -420
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Signing.\n- **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.\n- **Run steps → Options → Variables**: one per optional export, true or false from the login's row.\n- **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.\nExecutions are not saved: the passwords are in their items. Read failures from playwright_runs.",
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Verification.\n- **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.\n- **Run steps → Options → Variables**: one per optional export, true or false from the login's row.\n- **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.\nExecutions are not saved: the passwords are in their items. Read failures from playwright_runs.",
         "color": 4,
         "width": 520,
         "height": 340

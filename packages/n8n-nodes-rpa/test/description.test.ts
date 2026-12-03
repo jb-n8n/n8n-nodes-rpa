@@ -181,10 +181,10 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(field('steps').placeholder).toBe(STEPS_PLACEHOLDER);
     expect(parseScript(JSON.parse(STEPS_PLACEHOLDER)).steps).toHaveLength(3);
   });
-  it('Sign Steps shows Approved (hint "Off records a rejection"), Approver, Approval Form Page, Approved By, Approver Allowlist, Write Steps, Optional Groups, Allowed Requests, AI Repair, Pictures and Check Only', () => {
+  it('Sign Steps shows Approved (hint "Off records a rejection"), Approver, Approval Form Page, Approved By, Approver Allowlist, Write Steps, Optional Groups, Allowed Requests, AI Repair, Pictures, Check Only and Re-Sign a 0.2 Approval', () => {
     const sign = d.properties.filter((p) => p.displayOptions?.show?.operation?.includes('signSteps') && p.name !== 'options').map((p) => p.name);
     expect(sign).toEqual([
-      'signInputNotice', 'approved', 'approverFrom', 'approvalFormPage', 'approverId', 'approverAllowlist', 'writeSteps', 'optionalGroups', 'allowedRequests', 'aiRepairAllowed', 'picturesAllowed', 'checkOnly',
+      'signInputNotice', 'approved', 'approverFrom', 'approvalFormPage', 'approverId', 'approverAllowlist', 'writeSteps', 'optionalGroups', 'allowedRequests', 'aiRepairAllowed', 'picturesAllowed', 'checkOnly', 'resignHmac',
     ]);
     // The approver's AI choices from the review page, signed in a key-pair approval: AI repair on and pictures off unless chosen.
     expect(field('aiRepairAllowed')).toMatchObject({ displayName: 'AI Repair', type: 'boolean', default: true, hint: 'Key-pair approvals only' });
@@ -192,6 +192,8 @@ describe('Run Steps and Sign Steps fields', () => {
     // Check Only hides nothing: the template sets it with an expression, and n8n drops a field an expression's value hides.
     expect(field('checkOnly')).toMatchObject({ displayName: 'Check Only', type: 'boolean', default: false, hint: 'On signs and records nothing', displayOptions: { show: { operation: ['signSteps'] } } });
     expect(d.properties.filter((p) => p.displayOptions?.show?.checkOnly !== undefined || p.displayOptions?.hide?.checkOnly !== undefined)).toEqual([]);
+    // Re-signing a 0.2 approval is a mode of signing, so it is set directly, as the allowlist is.
+    expect(field('resignHmac')).toMatchObject({ displayName: 'Re-Sign a 0.2 Approval', type: 'boolean', default: false, noDataExpression: true, displayOptions: { show: { operation: ['signSteps'] } } });
     // Approved By stays the default, so a node saved before the choice existed keeps working as it did.
     expect(field('approverFrom')).toMatchObject({ displayName: 'Approver', type: 'options', default: 'approvedBy' });
     expect((field('approverFrom').options as { value: string }[]).map((o) => o.value)).toEqual(['approvedBy', 'formSignIn']);
@@ -415,16 +417,18 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
 
 describe('credentials', () => {
   const shown = (operation: string) => (d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation }, c, null, d)).map((c) => c.name);
-  it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner on Run Steps, and on Import Steps only to pass on; RPA Control, Secret Variables and Step Verification only on Run Steps', () => {
+  it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps only; Step Verification on Run Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner on Run Steps, and on Import Steps only to pass on; RPA Control and Secret Variables only on Run Steps', () => {
     expect(shown('runSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'playwrightRedisApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'rpaSecretVariablesApi', 'rpaStepVerifyApi']);
-    expect(shown('signSteps')).toEqual(['playwrightSiteLoginApi', 'playwrightScriptSigningApi']);
-    // Step Signing and Desktop Runner only to pass on to the workflow file: Sign Steps signs, and the import never reads them.
-    expect(shown('importSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'playwrightScriptSigningApi', 'rpaDesktopRunnerApi']);
+    // Sign Steps: Check Only checks a stored approval with RPA Step Verification, as a run does.
+    expect(shown('signSteps')).toEqual(['playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'rpaStepVerifyApi']);
+    // Step Verification and Desktop Runner only to pass on to the workflow file; Step Signing never: the workflow that
+    // runs the bot checks its approval and cannot make one.
+    expect(shown('importSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'rpaStepVerifyApi', 'rpaDesktopRunnerApi']);
     const passOn = (d.credentials ?? []).filter((c) => c.displayOptions?.show?.operation?.includes('importSteps') && !c.displayOptions.show.operation.includes('runSteps'));
-    expect(passOn.map((c) => c.displayName)).toEqual(['RPA Step Signing (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)']);
-    // n8n reads a credential through the first entry of its type: for Step Signing and Desktop Runner that entry is not
-    // shown on Import Steps, so a read there fails instead of handing the import a key it must not hold.
-    for (const type of ['playwrightScriptSigningApi', 'rpaDesktopRunnerApi']) {
+    expect(passOn.map((c) => c.displayName)).toEqual(['RPA Step Verification (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)']);
+    // n8n reads a credential through the first entry of its type: for Step Verification and Desktop Runner that entry is
+    // not shown on Import Steps, so a read there fails instead of handing the import a credential it never uses.
+    for (const type of ['rpaStepVerifyApi', 'rpaDesktopRunnerApi', 'playwrightScriptSigningApi']) {
       const first = (d.credentials ?? []).find((c) => c.name === type)!;
       expect(NodeHelpers.displayParameter({ operation: 'importSteps' }, first, null, d), type).toBe(false);
     }
@@ -434,7 +438,7 @@ describe('credentials', () => {
   it('no credential is marked required (runtime checks per operation: Run Steps needs RPA Browser or RPA Desktop Runner by the steps\' surface)', () => {
     expect((d.credentials ?? []).map((c) => [c.name, c.required])).toEqual([
       ['playwrightBrowserApi', false], ['playwrightSiteLoginApi', false], ['playwrightScriptSigningApi', false], ['playwrightRedisApi', false],
-      ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaSecretVariablesApi', false], ['rpaStepVerifyApi', false], ['playwrightScriptSigningApi', false], ['rpaDesktopRunnerApi', false],
+      ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaSecretVariablesApi', false], ['rpaStepVerifyApi', false], ['rpaStepVerifyApi', false], ['rpaDesktopRunnerApi', false],
     ]);
   });
 });

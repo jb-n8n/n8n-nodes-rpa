@@ -129,7 +129,18 @@ export const signStepsProperties: INodeProperties[] = [
     default: false,
     hint: 'On signs and records nothing',
     description:
-      "Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Signing key and Site Login. RPA: Import and approve a bot does this before its review page.",
+      "Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Verification (without one, its RPA Step Signing key) and Site Login. RPA: Import and approve a bot does this before its review page.",
+    displayOptions: signSteps,
+  },
+  {
+    displayName: 'Re-Sign a 0.2 Approval',
+    name: 'resignHmac',
+    type: 'boolean',
+    default: false,
+    noDataExpression: true,
+    hint: 'On re-signs an HMAC row with the key pair, steps unchanged',
+    description:
+      "Whether the input item is an active row of the steps table approved with an HMAC key (0.2) to re-sign with this node's key pair (RPA Step Signing with Key Type Ed25519). Only a row that verifies as a run checks it, with this node's RPA Step Verification (its Legacy HMAC Key) and RPA Site Login, is re-signed: same steps, name, version and approver, marked as migrated from pw-steps/2, with AI Repair allowed and Pictures not, whatever this node's AI Repair and Pictures say (a 0.2 approval bound neither; only a fresh approval grants Pictures). Approved is the confirmation, and the one who confirms must be on the Approver Allowlist; the output names them as resignedBy. RPA: Approve by email's Re-sign 0.2 approvals page does this. Must be set directly, not with an expression.",
     displayOptions: signSteps,
   },
 ];

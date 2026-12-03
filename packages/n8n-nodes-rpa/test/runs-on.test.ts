@@ -85,12 +85,12 @@ describe('Runs On: the field', () => {
       desktop: ['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification'],
     });
     expect(table.importSteps).toEqual({
-      browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Signing'), passOn('RPA Desktop Runner')],
-      browser: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Signing')],
-      desktop: [passOn('RPA Step Signing'), passOn('RPA Desktop Runner')],
+      browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Verification'), passOn('RPA Desktop Runner')],
+      browser: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Verification')],
+      desktop: [passOn('RPA Step Verification'), passOn('RPA Desktop Runner')],
     });
     // Sign Steps and the quick operations have no Runs On: a value left on them changes nothing.
-    for (const runsOn of CHOICES) expect(table.signSteps[runsOn]).toEqual(['RPA Site Login', 'RPA Step Signing']);
+    for (const runsOn of CHOICES) expect(table.signSteps[runsOn]).toEqual(['RPA Site Login', 'RPA Step Signing', 'RPA Step Verification']);
     for (const op of QUICK) for (const runsOn of CHOICES) expect(table[op][runsOn], op).toEqual(['RPA Browser']);
   });
 
@@ -112,7 +112,10 @@ describe('a node saved before Runs On loses nothing', () => {
       for (const mix of mixes(TYPES)) {
         const node = savedNode({ operation }, mix);
         // Kept: the same credentials as under the old description, so every one it could hold before it still holds.
-        expect(kept(node), `${operation} ${mix.join(',')}`).toEqual(kept(node, BEFORE));
+        // Except RPA Step Signing on Import Steps, dropped on purpose: Import Steps passes on RPA Step Verification instead,
+        // so that a workflow that runs bots never holds the key that approves them.
+        const dropped = (t: string) => operation === 'importSteps' && t === CREDENTIALS.signing;
+        expect(kept(node), `${operation} ${mix.join(',')}`).toEqual(kept(node, BEFORE).filter((t) => !dropped(t)));
         cases++;
       }
       // Read at run time: the same answer for every type as before.
@@ -215,7 +218,7 @@ describe('the workflows the import generates', () => {
   const w: WorkflowJson = buildWorkflow(
     { name: 'g', nodes: [{ kind: 'browser', sequence: 1, displayName: 'Web', draft: 'g-1' }, { kind: 'desktop', sequence: 2, displayName: 'Desk', draft: 'g-2' }] },
     [browserDraft as never],
-    { name: 'g', desktopDrafts: [desktopDraft as never], credentials: { browser: ref('b'), siteLogin: ref('s'), signing: ref('k'), desktopRunner: ref('r') } },
+    { name: 'g', desktopDrafts: [desktopDraft as never], credentials: { browser: ref('b'), siteLogin: ref('s'), verify: ref('k'), desktopRunner: ref('r') } },
   );
   const asNode = (name: string, add: string[] = []): INode => {
     const n = w.nodes.find((x) => x.name === name)!;
@@ -228,15 +231,15 @@ describe('the workflows the import generates', () => {
     expect(slots(w.nodes.find((n) => n.name === 'g-2')!.parameters as INodeParameters)).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
   });
 
-  it('a generated desktop node keeps its three credentials, a generated browser node its four and shows five slots, and RPA Redis with the switch on', () => {
+  it('a generated desktop node keeps its three credentials, a generated browser node its four (RPA Step Verification, never RPA Step Signing) and shows five slots, and RPA Redis with the switch on', () => {
     // As generated, plus the credentials a person adds there (Secret Variables; Redis on a browser node).
     expect(w.nodes.filter((n) => n.type === RPA_NODE_TYPE).map((n) => n.typeVersion)).toEqual([2, 2]);
     const desk = asNode('g-2', [CREDENTIALS.secretVariables]);
-    expect(Object.keys(desk.credentials!).sort()).toEqual([CREDENTIALS.desktopRunner, CREDENTIALS.signing, CREDENTIALS.secretVariables].sort());
+    expect(Object.keys(desk.credentials!).sort()).toEqual([CREDENTIALS.desktopRunner, 'rpaStepVerifyApi', CREDENTIALS.secretVariables].sort());
     expect(kept(desk).sort()).toEqual(Object.keys(desk.credentials!).sort());
     for (const t of Object.keys(desk.credentials!)) expect(readable(desk, t), t).toBe(true);
     const web = asNode('g-1', [CREDENTIALS.secretVariables]);
-    expect(Object.keys(web.credentials!).sort()).toEqual([CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.secretVariables].sort());
+    expect(Object.keys(web.credentials!).sort()).toEqual([CREDENTIALS.browser, CREDENTIALS.siteLogin, 'rpaStepVerifyApi', CREDENTIALS.secretVariables].sort());
     expect(kept(web).sort()).toEqual(Object.keys(web.credentials!).sort());
     for (const t of Object.keys(web.credentials!)) expect(readable(web, t), t).toBe(true);
     expect(slots(w.nodes.find((n) => n.name === 'g-1')!.parameters as INodeParameters, 2)).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Secret Variables', 'RPA Step Verification']);

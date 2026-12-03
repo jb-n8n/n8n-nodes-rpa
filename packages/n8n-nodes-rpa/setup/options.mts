@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
+import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import type { Client } from './n8n-api.mjs';
 import type { Ownership } from './n8n-cli.mjs';
 import { redactor, Stop } from './io.mjs';
@@ -20,6 +21,8 @@ export const WORKFLOW_NAME = SHIPPED_WORKFLOWS.importForm.name;
 
 export const FORM = { name: 'RPA import form', type: 'httpBasicAuth', user: 'rpa' };
 export const SIGNING = { name: 'RPA Step Signing', type: CREDENTIALS.signing };
+/** The public keys Run steps check approvals with: made beside a key pair this command makes. It holds no private key. */
+export const VERIFY = { name: 'RPA Step Verification', type: STEP_VERIFY_CREDENTIAL };
 export const RUNNER = { name: 'RPA Desktop Runner', type: CREDENTIALS.desktopRunner };
 export const BROWSER = { name: 'RPA Browser', type: CREDENTIALS.browser };
 export const CONTROL = { name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL };
@@ -44,7 +47,7 @@ export const SAMPLE_SITE = {
   },
 };
 // The names of what this command makes: --site-login names a credential it only picks, never one of these.
-const OWN_NAMES = [FORM.name, SIGNING.name, RUNNER.name, BROWSER.name, CONTROL.name];
+const OWN_NAMES = [FORM.name, SIGNING.name, VERIFY.name, RUNNER.name, BROWSER.name, CONTROL.name];
 /** The prompt line that says where the Connection Line comes from (--windows at a terminal). */
 export const WHERE_LINE = 'The installer offers the Connection Line at its end. Or, on the Windows machine, in an administrator PowerShell: & "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens';
 
@@ -54,8 +57,9 @@ const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete
 export const USAGE = [
   'Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]',
   '',
-  'Sets up n8n for importing a bot: the import form, which opens with your n8n sign-in, the RPA Step Signing credential,',
-  `and the workflow "${WORKFLOW_NAME}", published. Run it again at any time: it reuses what is there, fills only what is`,
+  'Sets up n8n for importing a bot: the import form, which opens with your n8n sign-in, the RPA Step Signing credential',
+  '(a key pair: Sign steps holds its private key) and the RPA Step Verification credential (its public key, which Run steps',
+  `check approvals with), and the workflow "${WORKFLOW_NAME}", published. Run it again at any time: it reuses what is there, fills only what is`,
   'empty on the form it finds (a credential slot, Allow Private Network) and never replaces what is set, and offers to',
   'bring a form it made, or RPA 0.1.0 made, up to date after an upgrade. An archived workflow is not counted.',
   '',
@@ -70,9 +74,10 @@ export const USAGE = [
   '  --api-key              use an n8n API key (asked for, or N8N_API_KEY), also where n8n\'s command line could be used.',
   "  --no-api-key           use n8n's command line only: stop, with the reason, where that is not possible.",
   '  --allow-http           allow http:// to another machine (the API key then crosses the network unencrypted).',
-  '  --show-signing-key     print the signing key when this run makes it (n8n never gives a stored key back).',
-  '  --replace-signing-key  make a new signing key and print it. Every bot signed with the old key must be approved again:',
-  '                         it asks you to type REPLACE, at a terminal only.',
+  '  --show-signing-key     also print the public key of the key pair this run makes. No private key is ever printed.',
+  '  --replace-signing-key  make a new key pair in place of the signing key. A bot signed with the old key runs only while',
+  '                         RPA Step Verification still holds that key\'s public key (an HMAC key: its Legacy HMAC Key);',
+  '                         else approve it again. It asks you to type REPLACE, at a terminal only.',
   '  --signing-key <name>   the RPA Step Signing credential to use when your project has several (bots signed with one key',
   '                         do not run with another). Without it, the only one your project has is used, whatever its name;',
   '                         with several it asks at a terminal, and stops elsewhere.',
@@ -282,6 +287,38 @@ export const MACHINES_USAGE = [
   'Desktop Connection, Machine or Pool, Machine Name and the credential; Import Steps nodes, which only pass the runner on, are left.',
 ].join('\n');
 
+export const KEYS_USAGE = [
+  'Usage: npx n8n-nodes-rpa keys <command> [--json]',
+  '',
+  "The approval keys: a key pair's private key is in RPA Step Signing (on the approval workflows only), its public key in",
+  'RPA Step Verification (on every Run Steps). These commands work on files only: nothing is sent to n8n, which never',
+  'gives a key back. Each says what it changed and what is still to do by hand in n8n.',
+  '',
+  '  keys rotate --out <file>',
+  '                         makes a new key pair. Its private key goes only into the new file (readable by this user',
+  '                         only, never over a file): paste it into RPA Step Signing, then delete the file. Prints the',
+  '                         Key ID, the fingerprint and the public key to add to RPA Step Verification.',
+  '  keys trust <fingerprint> [--policy-file <file>]',
+  '                         adds a key to signing.trustedKeys of the instance policy, when the policy lists trusted keys.',
+  '  keys retire <fingerprint> [--policy-file <file>]',
+  '                         takes an old key out of signing.trustedKeys, once its bots are approved again with the new',
+  '                         key: bots still approved only with it stop.',
+  '  keys revoke <fingerprint> [--policy-file <file>]',
+  '                         takes a key that is no longer secret out of signing.trustedKeys now: every bot approved',
+  '                         with it stops until approved again.',
+  '',
+  '  --policy-file <file>   the instance policy file n8n reads (default: RPA_POLICY_FILE). It is checked before and after,',
+  '                         and written again as formatted JSON in one step; n8n reads it again on the next run.',
+  '  --json                 print one JSON object (see npx n8n-nodes-rpa help).',
+  '',
+  'A private key is never printed, and never taken on the command line. The last trusted key is never taken out.',
+  'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it',
+  'after re-signing ends that (RPA: Approve by email, Re-sign 0.2 approvals); so does an earlier acceptHmacUntil in the',
+  'policy, or Revoked Versions. Re-signing carries the trust of that key over: whoever held it could have made any 0.2',
+  "approval, with any approver's name. Approve again from the steps whatever you do not recognise, instead of",
+  're-signing it.',
+].join('\n');
+
 /** The commands, in the order help lists them: the name, what it does in one line, and its usage text. */
 export const COMMANDS = [
   { name: 'setup', summary: 'sets up n8n for importing a bot (npx n8n-nodes-rpa setup --help for its options).', help: USAGE },
@@ -293,6 +330,7 @@ export const COMMANDS = [
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
   { name: 'control', summary: "RPA Control's admin commands: enrollment tokens (make, list, revoke), machines, client keys (create, list, rotate, revoke), the audit outbox.", help: CONTROL_USAGE },
   { name: 'machines migrate', summary: 'switches the nodes that use a direct RPA Desktop Runner to RPA Control, by machine name (--apply).', help: MACHINES_USAGE },
+  { name: 'keys', summary: 'approval keys: make a key pair (rotate), trust, retire or revoke a key in the instance policy.', help: KEYS_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
 

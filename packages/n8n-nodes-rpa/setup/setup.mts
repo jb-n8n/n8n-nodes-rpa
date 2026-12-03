@@ -56,8 +56,9 @@ import {
 } from './n8n-api.mjs';
 import { checkSameN8n, CliError, cliClient, createCli, findN8n, n8nFolderOf, removeSecretDirs, type Ownership } from './n8n-cli.mjs';
 import {
-  BROWSER, checkApprover, CONTROL, FORM, type Inputs, type Options, readOptions, RUNNER, SAMPLE_SITE, SIGNING, USAGE, WHERE_KEYS, WHERE_LINE, WORKFLOW_NAME,
+  BROWSER, checkApprover, CONTROL, FORM, type Inputs, type Options, readOptions, RUNNER, SAMPLE_SITE, SIGNING, USAGE, VERIFY, WHERE_KEYS, WHERE_LINE, WORKFLOW_NAME,
 } from './options.mjs';
+import { type KeyPair, keyIdFor, newKeyPair, privateKeyParts, signingData, verifyData } from './keypair.mjs';
 import {
   byNameAndId, byType, credential, keyAdvice, keyClaims, keyOwnerEmail, leftAlone, noDesktopRunner, noSiteLogin, ownerEntryProject, ownerProject,
   personalProject, projectCredentials, projectOf, record, type Ref, replaceData, sameName, setProject, shared, useFound,
@@ -234,7 +235,6 @@ async function checkN8n({ client, origin }: Inputs, types: { type: string; field
 }
 
 const newPassword = () => randomBytes(24).toString('base64url'); // 32 characters
-const newSigningKey = () => randomBytes(32).toString('hex'); // 64 hex characters
 
 /** A project, credential or workflow as a printed line names it: its name (cleaned) in quotes, then its id. */
 const nameAndId = (x: any) => `"${clean(x.name, x.id)}" (id ${clean(x.id)})`;
@@ -380,7 +380,7 @@ async function publish(client: Client, id: string, versionId: unknown, name: str
 
 /** Says what a new signing key means and goes on only when the person types REPLACE at a terminal. */
 async function confirmReplace() {
-  const what = `A new signing key stops every bot signed with the old one (script_untrusted) until it is approved again: ${LOST_KEY_DOC}`;
+  const what = `A new signing key stops every bot signed with the old one (script_untrusted) until it is approved again, unless RPA Step Verification still holds the old key's public key (an HMAC key: its Legacy HMAC Key): ${LOST_KEY_DOC}`;
   if (!interactive()) throw new Stop(`--replace-signing-key needs you at a terminal, to type REPLACE. ${what} Run it by hand. Nothing was changed.`, 2);
   say(what);
   if ((await ask('Type REPLACE to make a new key, anything else to stop: ')) !== 'REPLACE') throw new Stop('Nothing was changed.');
@@ -478,8 +478,12 @@ interface Closing {
   siteRef?: Ref;
   /** The form's password when this run set it (shown once), else undefined. */
   formPassword?: string;
-  /** The signing key when this run made it, else undefined; shown only with showKey. */
-  signingKey?: string;
+  /** The key pair when this run made it (in a new RPA Step Signing, or in place of its key), else undefined. */
+  madeKey?: KeyPair;
+  /** The RPA Step Verification the form hands over, when the project has one or this run made it. */
+  verifyRef?: Ref;
+  /** This run made a key pair and kept an RPA Step Verification that may not hold its public key yet. */
+  addPublicKey: boolean;
   /** --code-workflow: the One-Time Code Workflow it names, when Import steps has it now. */
   codeOn?: Ref;
   /** The RPA Step Signing credential the form signs with, named in the closing lines. */
@@ -519,7 +523,7 @@ function madeLine(): string {
  */
 function closingLines(inputs: Inputs, closing: Closing) {
   const { options } = inputs;
-  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver, codeOn, entry, control } = closing;
+  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver, codeOn, entry, control } = closing;
   // How the form signs people in: as asked, or as a form RPA 0.1.0 made kept it.
   const basic = formAuthentication(workflow) === FORM_AUTH.basic;
   say(madeLine());
@@ -543,11 +547,20 @@ function closingLines(inputs: Inputs, closing: Closing) {
   const privateOn = nodeOf(workflow, NODE.importSteps)?.parameters?.options?.allowPrivateNetwork === true;
   if (options.allowPrivateNetwork && privateOn) say('  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.');
   if (codeOn) say(`  One-time codes: from the workflow "${clean(codeOn.name)}" (id ${clean(codeOn.id)}), for imports and in the workflow the form hands over.`);
-  if (showKey && signingKey) reveal(`  Signing key: `, signingKey, '   (shown once: keep a copy where you keep recovery secrets)');
-  // Made earlier: bots may be approved with it by now, so a new key is no way to keep a copy.
-  else if (signingKey === undefined) say(`  Signing key: in ${nameAndId(signingRef)}, made earlier and kept in n8n, which does not show it again. A new key (--replace-signing-key) stops every bot signed with this one until it is approved again.`);
-  // Made now and not shown: a new key now costs nothing, as no bot is signed with this one yet.
-  else say('  Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.');
+  // A key pair made now: its private key stays in RPA Step Signing and is never printed; the public key checks approvals.
+  // One line in the usual case, so the closing stays short.
+  if (madeKey) {
+    const publicIn = verifyRef && !addPublicKey ? ` Its public key is in ${nameAndId(verifyRef)}, which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing).` : '';
+    const trust = ` If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust ${madeKey.fingerprint} --policy-file <the policy file>`;
+    say(`  Signing key: a key pair made by this run, Key ID ${madeKey.keyId}, fingerprint ${madeKey.fingerprint}. Its private key is in ${nameAndId(signingRef)}, on "${NODE.signSteps}" only; n8n never shows it.${publicIn}${trust}`);
+    if (addPublicKey && verifyRef) say(`  Public key: add it to ${nameAndId(verifyRef)} → Public Keys in n8n (Key ID ${madeKey.keyId}, Use This Instance), as this run never changes the public keys there. Until you do, Run steps refuse what this key signs:`);
+    else if (showKey) say('  Public key:');
+    if (showKey || addPublicKey) for (const line of madeKey.publicKey.trim().split('\n')) say(`    ${line}`);
+  } else {
+    // Made earlier: bots may be approved with it by now.
+    say(`  Signing key: in ${nameAndId(signingRef)}, made earlier and kept in n8n, which does not show it again. A new key (--replace-signing-key) stops every bot signed with this one, unless RPA Step Verification still checks it, until it is approved again.`);
+    if (!verifyRef) say(`  No RPA Step Verification: this run makes one only beside a key pair it makes, as n8n never gives a key back. In n8n, make an "${VERIFY.name}" credential with your signing key's public key (npx n8n-nodes-rpa keys rotate makes a key pair; an HMAC (0.2) key goes in its Legacy HMAC Key), then pick it on "${NODE.importSteps}" so the workflows the form hands over check approvals without the signing key.`);
+  }
   // What the workflow the form hands over carries for a desktop bot: the runner on Import steps, by id and name.
   const handed = workflow.nodes?.find((n: any) => n.name === NODE.importSteps)?.credentials?.[RUNNER.type];
   const handsOther = handed?.id !== undefined && handed?.id !== null && runnerRef !== undefined && String(handed.id) !== runnerRef.id;
@@ -602,7 +615,8 @@ async function run(inputs: Inputs): Promise<number> {
     detail(browserBase ? `Setting up n8n for RPA. This command talks to n8n at ${origin}; in your browser, n8n is at ${browserBase}.` : `Setting up ${origin} for RPA`);
   }
   await (inputs.cli ? checkCli : checkN8n)(inputs, [
-    { type: SIGNING.type, fields: ['secretKey'] },
+    { type: SIGNING.type, fields: ['keyType', 'keyId', 'privateKey'] },
+    { type: VERIFY.type, fields: ['keys'] },
     ...(inputs.line ? [{ type: RUNNER.type, fields: ['connectionLine'] }] : []),
     ...(options.sampleSite ? [{ type: SAMPLE_SITE.type, fields: Object.keys(SAMPLE_SITE.data) }] : []),
     ...(inputs.browser ? [{ type: BROWSER.type, fields: ['mode', 'wsUrl', 'token', 'privateNetwork'] }] : []),
@@ -671,7 +685,7 @@ async function run(inputs: Inputs): Promise<number> {
   const DESKTOP = options.desktopRunner !== undefined ? { name: options.desktopRunner, type: RUNNER.type } : undefined;
   // A line for a machine of its own: the credential a second Windows machine gets, named for it (askMachine).
   const MACHINE = inputs.line && !DESKTOP ? { name: machineName(inputs.line), type: RUNNER.type } : undefined;
-  const specs = [...(basic ? [FORM] : []), SIGNING, ...(DESKTOP ? [DESKTOP] : inputs.line ? [RUNNER] : []), ...(MACHINE ? [MACHINE] : []), BROWSER, ...(SITE ? [SITE] : []), ...(inputs.control ? [CONTROL] : [])];
+  const specs = [...(basic ? [FORM] : []), SIGNING, VERIFY, ...(DESKTOP ? [DESKTOP] : inputs.line ? [RUNNER] : []), ...(MACHINE ? [MACHINE] : []), BROWSER, ...(SITE ? [SITE] : []), ...(inputs.control ? [CONTROL] : [])];
   let runners: any[] = [];
   let found = new Map<string, { mine?: any; others: any[] }>();
   // The project's only RPA Desktop Runner, when it has exactly one and no other is named: found beside `found`.
@@ -681,14 +695,25 @@ async function run(inputs: Inputs): Promise<number> {
     const id = workflow ? nodeOf(workflow, NODE.importSteps)?.credentials?.[BROWSER.type]?.id : undefined;
     return id === undefined || id === null ? undefined : String(id);
   };
+  // The project's RPA Step Verification credentials, when it has several and none was picked.
+  let verifyNotPicked: string | undefined;
   const findAll = async () => {
     found = new Map();
+    verifyNotPicked = undefined;
     for (const spec of specs) {
       if (spec === SIGNING) {
         found.set(spec.name, await byType(list.items, SIGNING, home, {
           named: options.signingKey,
           why: 'Bots signed with one key do not run with another: pick the one your bots were approved with.',
           noPick: (all) => `Your project has several RPA Step Signing credentials, ${all}, and this command does not pick one by guess: bots signed with one key do not run with another. Name the one your bots were approved with: --signing-key "<its name>". Nothing was changed.`,
+        }));
+      } else if (spec === VERIFY) {
+        // RPA Step Verification, by its type: the project's only one; of several none is guessed, and none is made beside them.
+        found.set(spec.name, await byType(list.items, VERIFY, home, {
+          noPick: (all) => {
+            verifyNotPicked = all;
+            return undefined;
+          },
         }));
       } else if (spec === BROWSER) {
         found.set(spec.name, await byType(list.items, BROWSER, home, {
@@ -840,9 +865,10 @@ async function run(inputs: Inputs): Promise<number> {
 
   // The secrets made here are registered at once: from now on no output can print them by mistake.
   let formPassword: string | undefined = basic ? newPassword() : undefined;
-  let signingKey: string | undefined = newSigningKey();
+  // A key pair: its private key goes into RPA Step Signing only, never into output (each part is registered).
+  let madeKey: KeyPair | undefined = newKeyPair(keyIdFor(new Date()));
   redactor.add(formPassword);
-  redactor.add(signingKey);
+  for (const part of privateKeyParts(madeKey.privateKey)) redactor.add(part);
   const of = (spec: { name: string }) => found.get(spec.name) ?? { others: [] };
   if (siteForm) {
     // A second form signs with the key the first one uses: this run never makes another key beside one the project has.
@@ -869,11 +895,23 @@ async function run(inputs: Inputs): Promise<number> {
   }
 
   const replaceKey = options.replaceSigningKey;
-  const signing = await credential(client, of(SIGNING), projectId, SIGNING, () => ({ secretKey: signingKey }),
-    replaceKey ? 'a new key is set below' : 'its key stays as it is');
+  const pair = madeKey;
+  const signing = await credential(client, of(SIGNING), projectId, SIGNING, () => signingData(pair),
+    replaceKey ? 'a new key pair is set below' : 'its key stays as it is');
   if (!signing.created) {
-    if (replaceKey) await replaceData(client, signing.ref, SIGNING.type, { secretKey: signingKey });
-    else signingKey = undefined;
+    if (replaceKey) await replaceData(client, signing.ref, SIGNING.type, signingData(pair));
+    else madeKey = undefined;
+  }
+  // RPA Step Verification: the project's own is used and never changed (n8n gives no credential's data back, so its
+  // public keys cannot be added to); one is made only beside a key pair made now, holding its public key.
+  let verifyRef: Ref | undefined;
+  let addPublicKey = false;
+  if (verifyNotPicked) {
+    say(`not picked: your project has several RPA Step Verification credentials, ${verifyNotPicked}, and without a terminal this run picks none. Pick one on "${NODE.importSteps}" in n8n.`);
+  } else if (of(VERIFY).mine || madeKey) {
+    const verify = await credential(client, of(VERIFY), projectId, VERIFY, () => verifyData(pair), 'its public keys stay as they are');
+    verifyRef = verify.ref;
+    addPublicKey = madeKey !== undefined && !verify.created;
   }
 
   // A Windows machine is tested, and reported on at the end, only when this run is given one: a Connection Line, or
@@ -969,7 +1007,7 @@ async function run(inputs: Inputs): Promise<number> {
     // on import, so the publish follows at once.
     const old = workflow;
     // A form 0.1.0 made gets its new Sign steps wired: this run's signing key, the Site Login on Import steps, the approver.
-    const updatedTo = made010 ? wire010(updatedNodes(old), signing.ref, approver as string, updating.made010?.toN8nSignIn === true, formRef) : updatedNodes(old);
+    const updatedTo = made010 ? wire010(updatedNodes(old), signing.ref, verifyRef, approver as string, updating.made010?.toN8nSignIn === true, formRef) : updatedNodes(old);
     const r = await putWorkflow(client, old, renameTo ?? old.name, updatedTo, loadTemplate().connections);
     if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not update the workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}) (${client.reason(r)}). ${old.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
     workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
@@ -1007,6 +1045,11 @@ async function run(inputs: Inputs): Promise<number> {
       put(NODE.importSteps, RUNNER.type, runnerRef);
       set.push(`${nameAndId(runnerRef)} on "${NODE.importSteps}"`);
     }
+    // RPA Step Verification on Import steps, where it was empty: the workflow it hands over checks approvals with it.
+    if (imp && verifyRef && !imp.credentials?.[VERIFY.type]) {
+      put(NODE.importSteps, VERIFY.type, verifyRef);
+      set.push(`${nameAndId(verifyRef)} on "${NODE.importSteps}"`);
+    }
     if (imp && browserRef && !imp.credentials?.[BROWSER.type]) {
       put(NODE.importSteps, BROWSER.type, browserRef);
       set.push(`${nameAndId(browserRef)} on "${NODE.importSteps}"`);
@@ -1027,6 +1070,11 @@ async function run(inputs: Inputs): Promise<number> {
       const withSlots = w.nodes.map((n: any) => {
         const more = creds.get(n.name);
         let out = more ? { ...n, credentials: { ...n.credentials, ...more } } : n;
+        // Import steps never passes RPA Step Signing on (it shows no slot for it): one a 0.2 form holds there goes.
+        if (n.name === NODE.importSteps && out.credentials?.[SIGNING.type]) {
+          const { [SIGNING.type]: _signing, ...kept } = out.credentials;
+          out = { ...out, credentials: kept };
+        }
         if (turnOn && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, allowPrivateNetwork: true } } };
         if (codeTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, codeWorkflowId: codeWorkflowValue(codeTo) } } };
         return out;
@@ -1064,7 +1112,7 @@ async function run(inputs: Inputs): Promise<number> {
     if (options.approver !== undefined && !made010) say(`Its Approver Allowlist was left as it is: change it on "${NODE.signSteps}" in n8n.`);
     const onImport = nodeOf(workflow, NODE.importSteps)?.credentials ?? {};
     // The runner by name and id: the one picked may have any name, and Import steps may hold another one.
-    const toPick = [inputs.browser && !onImport[BROWSER.type] && browserRef ? nameAndId(browserRef) : '', !onImport[SIGNING.type] ? nameAndId(signing.ref) : '',
+    const toPick = [inputs.browser && !onImport[BROWSER.type] && browserRef ? nameAndId(browserRef) : '', verifyRef && !onImport[VERIFY.type] ? nameAndId(verifyRef) : '',
       // A second machine's credential is picked on each bot that runs there, not on the form (the first one's stays).
       runnerRef && !newMachine && String(onImport[RUNNER.type]?.id) !== runnerRef.id ? nameAndId(runnerRef) : ''].filter(Boolean);
     if (toPick.length) say(`Its credentials were left as they are: pick ${toPick.join(', ')} on "${NODE.importSteps}" in n8n, so the workflow file the form hands over carries them.`);
@@ -1081,7 +1129,7 @@ async function run(inputs: Inputs): Promise<number> {
     // A form reused as it is keeps its settings: one the MCP may see is said, never changed here.
     if (workflow.settings?.availableInMCP !== false) say(`The n8n MCP may see the form ${nameAndId(workflow)}: in n8n, open its Settings and turn off Available in MCP, so that an agent connected through the MCP cannot change or run it.`);
   } else {
-    const wired = wire(nodes as Record<string, any>[], { form: formRef, signing: signing.ref, browser: browserRef, runner: runnerRef, siteLogin: siteRef });
+    const wired = wire(nodes as Record<string, any>[], { form: formRef, signing: signing.ref, verify: verifyRef, browser: browserRef, runner: runnerRef, siteLogin: siteRef });
     if (made) {
       const r = await putWorkflow(client, made, workflowName, wired, made.connections);
       if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set the credentials on the workflow "${workflowName}" (id ${clean(made.id)}) (${client.reason(r)}). It is not published.`);
@@ -1098,9 +1146,10 @@ async function run(inputs: Inputs): Promise<number> {
     const same = named.filter((w) => w.name === workflowName);
     if (same.length) say(`n8n now has more than one workflow named "${workflowName}": this run's is id ${clean(workflow.id)}.`);
   }
-  // The signing key is shown only when this run made it and the workflow it ends with uses it.
+  // The public key of a key pair this run made is shown with --show-signing-key or --replace-signing-key, when the
+  // workflow it ends with signs with it. Its private key never is.
   const usesKey = String(workflow.nodes?.find((n: any) => n.name === NODE.signSteps)?.credentials?.[SIGNING.type]?.id) === signing.ref.id;
-  const showKey = signingKey !== undefined && usesKey && (options.showSigningKey || options.replaceSigningKey);
+  const showKey = madeKey !== undefined && usesKey && (options.showSigningKey || options.replaceSigningKey);
   let publishedNow = false;
   if (!workflow.active || updated || filled || renamed) {
     const made = workflow;
@@ -1153,7 +1202,7 @@ async function run(inputs: Inputs): Promise<number> {
   if (!siteForm) {
     try {
       const e = await setupEntry({
-        client, credentials: list.items, workflows: workflows.items, home, projectId, signing: signing.ref, browser: browserRef, site: siteRef, form: workflow,
+        client, credentials: list.items, workflows: workflows.items, home, projectId, signing: signing.ref, verify: verifyRef, browser: browserRef, site: siteRef, form: workflow,
         allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}),
       });
       entry = e;
@@ -1173,7 +1222,7 @@ async function run(inputs: Inputs): Promise<number> {
   const keptLogin = formRef && formRef.name !== FORM.name ? formRef : undefined;
   const codeOn = code && codeWorkflowOn(workflow) === code.ref.id ? code.ref : undefined;
   closingLines(inputs, {
-    workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef,
+    workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef,
     newMachine, approver: !reused || made010 ? approver : undefined, codeOn, ...(entry ? { entry } : {}), ...(control ? { control } : {}),
   });
   return 0;

@@ -37,12 +37,12 @@ describe('RPA node', () => {
       CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, RPA_CONTROL_CREDENTIAL, CREDENTIALS.secretVariables,
       STEP_VERIFY_CREDENTIAL,
       // Import Steps' two slots it only passes on to the workflow file: after the entries Run Steps reads through.
-      CREDENTIALS.signing, CREDENTIALS.desktopRunner,
+      STEP_VERIFY_CREDENTIAL, CREDENTIALS.desktopRunner,
     ]);
     expect(d.credentials?.map((c) => [c.name, c.testedBy])).toEqual([
       [CREDENTIALS.browser, 'browserTest'], [CREDENTIALS.siteLogin, 'siteLoginTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.redis, 'guardRedisTest'],
       [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'],
-      [STEP_VERIFY_CREDENTIAL, 'stepVerifyTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
+      [STEP_VERIFY_CREDENTIAL, 'stepVerifyTest'], [STEP_VERIFY_CREDENTIAL, 'stepVerifyTest'], [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
     ]);
     for (const c of d.credentials ?? []) expect(Object.keys(node.methods.credentialTest)).toContain(c.testedBy);
   });
@@ -160,7 +160,7 @@ describe('RPA node credential labels', () => {
   it('names every credential slot with its credential type name (the "RPA" prefix)', () => {
     expect(new Playwright().description.credentials?.map((c) => c.displayName)).toEqual([
       'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification',
-      'RPA Step Signing (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)',
+      'RPA Step Verification (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)',
     ]);
   });
 });

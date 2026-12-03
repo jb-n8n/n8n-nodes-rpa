@@ -2,8 +2,9 @@
 // sees through the n8n MCP. The setup command makes it on its first run and brings it up to this version's template on
 // every run, on both ways in (n8n's public API and its command line, which share the client), with Available in MCP on.
 // What it writes on the entry: the header its trigger's own address asks for (a credential with a random value, made
-// once, never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, the
-// signing key on Check Only), the form's One-Time Code Workflow, RPA: Approve by email on Send for approval when it
+// once, never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, RPA
+// Step Verification on Try steps, Import for approval and Check Only; the signing key on Check Only only while the project
+// has no RPA Step Verification, the 0.2 layout), the form's One-Time Code Workflow, RPA: Approve by email on Send for approval when it
 // finds the one that fits (pickApproval), what it found about approval by email in Set by setup, and there the Site
 // Login Import for approval imports with (approve compares the two before it imports). What a person set on the entry
 // is kept: its credentials, the trigger's address, and every setting on Try steps and Import for approval but the
@@ -16,7 +17,7 @@ import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import type { Client } from './n8n-api.mjs';
 import { clean } from './n8n-api.mjs';
 import { detail, redactor, Stop } from './io.mjs';
-import { BROWSER, SIGNING } from './options.mjs';
+import { BROWSER, SIGNING, VERIFY } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
 import { codeWorkflowOn, codeWorkflowValue, NODE, settingsWith } from './template.mjs';
 
@@ -95,6 +96,8 @@ export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: Ent
  */
 export function entryNodes(old: any | undefined, w: {
   header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
+  /** The RPA Step Verification the entry checks approvals with and passes on: this run's, else the entry's own. */
+  verify?: Ref;
   /** The RPA Redis the form shares its login breaker through (queue mode): carried with Share Login Breaker Across Workers on. */
   redis?: Ref;
   /** --code-workflow: the One-Time Code Workflow it names, set on Try steps and Import for approval in place of any other. */
@@ -119,6 +122,8 @@ export function entryNodes(old: any | undefined, w: {
       n.parameters.path = typeof o?.parameters?.path === 'string' && o.parameters.path ? o.parameters.path : randomUUID();
       n.credentials = { [ENTRY_HEADER.type]: w.header };
     }
+    // RPA Step Verification: this run's, else the one the entry has on the node.
+    const verify = w.verify ?? kept(VERIFY.type);
     if (n.name === ENTRY_NODE.tryNode || n.name === ENTRY_NODE.importNode) {
       const browser = kept(BROWSER.type) ?? w.browser;
       const site = siteOf(n);
@@ -127,6 +132,7 @@ export function entryNodes(old: any | undefined, w: {
       const redis = w.redis ?? keptRedis;
       const creds = {
         ...(browser ? { [BROWSER.type]: browser } : {}), ...(site ? { [CREDENTIALS.siteLogin]: site } : {}), ...(redis ? { [CREDENTIALS.redis]: redis } : {}),
+        ...(verify ? { [VERIFY.type]: verify } : {}),
       };
       if (Object.keys(creds).length) n.credentials = creds;
       if (redis) n.parameters[SHARE_ACROSS_WORKERS] = true;
@@ -147,7 +153,9 @@ export function entryNodes(old: any | undefined, w: {
     }
     if (n.name === ENTRY_NODE.check) {
       const site = siteOf(n);
-      n.credentials = { [SIGNING.type]: w.signing, ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
+      // The entry tries steps, so it holds no key that can approve: Check Only checks with the verify credential. Only a
+      // project without one keeps the 0.2 layout, the signing key (the closing lines say to make one).
+      n.credentials = { ...(verify ? { [VERIFY.type]: verify } : { [SIGNING.type]: w.signing }), ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
     }
     if (n.name === ENTRY_NODE.send && w.approval) {
       n.parameters.workflowId = { __rl: true, mode: 'list', value: w.approval.id, cachedResultName: w.approval.name };
@@ -299,7 +307,7 @@ export function approvalTie(tie: Ref[]): string {
  */
 export async function setupEntry(c: {
   client: Client; credentials: any[]; workflows: any[]; home: string | undefined; projectId: string | undefined;
-  signing: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
+  signing: Ref; verify?: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
   /** --allow-private-network (or --sample-site): Allow Private Network on, on Try steps and Import for approval. */
   allowPrivateNetwork?: boolean;
   /** --code-workflow: the One-Time Code Workflow it names, on Try steps and Import for approval in place of any other. */
@@ -343,7 +351,7 @@ export async function setupEntry(c: {
   // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
   const formSharesRedis = formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2;
   const nodes = entryNodes(old, {
-    header, signing: c.signing, browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
+    header, signing: c.signing, ...(c.verify ? { verify: c.verify } : {}), browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
     ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin,
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
     ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),

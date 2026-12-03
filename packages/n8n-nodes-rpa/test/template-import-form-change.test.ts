@@ -841,7 +841,17 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // Send-and-wait renders its custom form with an empty query (n8n 2.45 utils/sendAndWait/utils.ts 392 and 460), and
     // its Approve and Reject links are signed resume links. The scheduled bot example has no form node at all.
     const t3 = load('approve-by-email.json');
-    expect(t3.nodes.filter((n) => /\.form(Trigger)?$/.test(n.type))).toEqual([]);
+    // Its only forms are the Re-sign 0.2 approvals page's, whose first stop refuses an address with values as the import
+    // form does, by the same condition, before anything is read.
+    expect(t3.nodes.filter((n) => /\.form(Trigger)?$/.test(n.type)).map((n) => n.name).sort()).toEqual(
+      ['Address with values', 'Confirm re-signing', 'Not saved', 'Nothing re-signed', 'Nothing to re-sign', 'Re-sign 0.2 approvals', 'Re-signed'],
+    );
+    expect(targets(t3, 'Re-sign 0.2 approvals')).toEqual([['Plain address?']]);
+    expect(targets(t3, 'Plain address?')).toEqual([['Steps table'], ['Address with values']]);
+    expect(targets(t3, 'Address with values')).toEqual([]);
+    const conditionOf = (w: typeof t3) => (byName(w, 'Plain address?').parameters as { conditions: { conditions: { leftValue: string; operator: unknown }[] } }).conditions.conditions.map(({ leftValue, operator }) => ({ leftValue, operator }));
+    expect(conditionOf(t3)).toEqual(conditionOf(t));
+    expect((byName(t3, 'Address with values').parameters as { completionMessage: string }).completionMessage).toBe("This address carries values for the form's fields. Open the form by its plain address: the address up to the question mark.\nNothing was read or re-signed.");
     expect(t3.nodes.filter((n) => n.parameters.operation === 'sendAndWait').map((n) => n.type)).toEqual(['n8n-nodes-base.emailSend', 'n8n-nodes-base.emailSend']);
     expect(load('example-scheduled-bot.json').nodes.filter((n) => /form/i.test(n.type) || n.parameters.operation === 'sendAndWait')).toEqual([]);
   });
@@ -1087,7 +1097,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       });
       const fields = all.slice(1);
       // Its first sentence stands again directly above the Decision, as for browser steps.
-      expect(fields.map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'writes_0', 'html', 'moreWrites_0', 'html', 'decision_0']);
+      expect(fields.map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'writes_0', 'html', 'moreWrites_0', 'html', 'aiRepair_0', 'pictures_0', 'decision_0']);
       expect(fields[4].html).toBe('<p><strong>⚠ Version 1 does not fit this form: it was signed with another signing key, or its row was changed after it was approved. The warning at the top says what to do.</strong></p>');
       // Every step list is the same without the line: an ordinary import shows none.
       expect(jsonFormFields(String(byName(t, REVIEW).parameters.jsonOutput), { $: nodesRan({ ...after, [COMPARED]: undefined as never }) }).slice(1)).toEqual(fields);
@@ -1219,7 +1229,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       return reviewFields({ $: nodesRan(checkedRan) });
     };
     const fits = await fieldsOf(row(KEY, SHOP.id));
-    expect(fits.map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'allow_0', 'moreAllow_0', 'groups_0', 'decision_0']);
+    expect(fits.map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'allow_0', 'moreAllow_0', 'groups_0', 'aiRepair_0', 'pictures_0', 'decision_0']);
     expect(String(fits[1].html)).toContain('Requests these steps send that the test run blocked');
     expect(String(fits[1].html)).toContain(`Step 1 sends POST ${host}/login-hop: a sign-in sends it: add that page to the Site Login&#39;s Pages Where the Password May Be Typed.`);
     expect(fits[2]).toMatchObject({ fieldType: 'checkbox', fieldOptions: { values: [{ option: `Step 4 sends POST ${host}/export` }] }, defaultValue: `Step 4 sends POST ${host}/export` });
@@ -1282,10 +1292,10 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // The comparison is with the stored row, whose signature does not fit: it is not called approved, nor unchanged.
     const STORED = '<p><b>feed: these are the steps of the stored version 4, whose signature does not fit this form (the warning says what that can mean).</b></p>';
     expect(await head(row(KEY, 'site-b'), KEY, SHOP)).toBe(STORED + NAMED + WARNING);
-    expect((await fieldsOf(row(KEY, 'site-b'), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'html', 'decision_0']);
+    expect((await fieldsOf(row(KEY, 'site-b'), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'html', 'aiRepair_0', 'pictures_0', 'decision_0']);
     expect((await fieldsOf(row(KEY, 'site-b'), KEY, SHOP))[4].html).toBe(`<p><strong>${FIT} The warning at the top says what to do.</strong></p>`);
     // It fits: no line above the Decision either.
-    expect((await fieldsOf(row(KEY, SHOP.id), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'decision_0']);
+    expect((await fieldsOf(row(KEY, SHOP.id), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'aiRepair_0', 'pictures_0', 'decision_0']);
     // Signed with another key: the same warning (the row alone cannot tell the two apart), and it does not refuse.
     expect(await head(row('o'.repeat(32), SHOP.id), KEY, SHOP)).toBe(STORED + NAMED + WARNING);
     // The row edited in the Data Table after it was approved (a value changed, the signature kept): the same.

@@ -24,11 +24,12 @@ type Node = { name: string; type: string; typeVersion: number; parameters: Recor
 type Connections = Record<string, Record<string, ({ node: string; type: string; index: number }[] | null)[]>>;
 
 const SITE = { id: 'Site1aaaaaaaaaaa', name: 'Riverside portal' };
+const VERIFY = { id: 'Ver0000000000000', name: 'RPA Step Verification' };
 const OTHER = { id: 'Site2bbbbbbbbbbb', name: 'Lakeside (code by email)' };
 /** The entry as the setup command makes it, as get_workflow_details returns it. */
 function entry(): { id: string; name: string; nodes: Node[]; connections: Connections; settings: Record<string, unknown>; active: boolean } {
   const nodes = entryNodes(undefined, {
-    header: { id: 'Hdr0000000000000', name: 'RPA agent entry header' }, signing: { id: 'Sig0000000000000', name: 'RPA Step Signing' },
+    header: { id: 'Hdr0000000000000', name: 'RPA agent entry header' }, signing: { id: 'Sig0000000000000', name: 'RPA Step Signing' }, verify: VERIFY,
     browser: { id: 'Brw0000000000000', name: 'RPA Browser' }, siteLogin: SITE, approval: { id: 'Apr0000000000000', name: 'RPA: Approve by email' },
     facts: { emailApproval: true, approver: 'ops-lead@example.com', notifyApprovers: false, approvalSiteLoginId: SITE.id, approvalSiteLogin: SITE.name },
   }) as Node[];
@@ -132,8 +133,7 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
       } else {
         expect(sortedKeys(now.parameters), was.name).toEqual(sortedKeys(was.parameters));
       }
-      const passedOn = was.name === ENTRY_NODE.tryNode || was.name === ENTRY_NODE.importNode ? { [CREDENTIALS.signing]: { id: 'Sig0000000000000', name: 'RPA Step Signing' } } : {};
-      const wantCredentials = siteNodes.includes(was.name) ? { ...was.credentials, ...passedOn, [CREDENTIALS.siteLogin]: OTHER } : was.credentials;
+      const wantCredentials = siteNodes.includes(was.name) ? { ...was.credentials, [CREDENTIALS.siteLogin]: OTHER } : was.credentials;
       expect(sortedKeys(now.credentials), was.name).toEqual(sortedKeys(wantCredentials));
     }
     // Check Only stays on: the copy signs nothing.
@@ -193,27 +193,25 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
 
   it('binds every credential slot n8n shows on its RPA nodes, so create_workflow_from_code fills none; data.credentials says each node\'s', async () => {
     const source = entry();
-    // The entry as setup makes it leaves Try steps' and Import for approval's RPA Step Signing empty: n8n 2.45 filled them.
-    expect(n8nWouldFill(source.nodes).sort()).toEqual(['Import for approval: playwrightScriptSigningApi', 'Try steps: playwrightScriptSigningApi']);
+    // The entry as setup makes it: RPA Step Verification on its three RPA nodes, no RPA Step Signing anywhere. n8n shows
+    // Sign Steps' RPA Step Signing slot on Check the active version all the same, and would fill it.
+    expect(n8nWouldFill(source.nodes)).toEqual([`${ENTRY_NODE.check}: playwrightScriptSigningApi`]);
+    for (const name of [ENTRY_NODE.tryNode, ENTRY_NODE.importNode, ENTRY_NODE.check]) {
+      const x = source.nodes.find((y) => y.name === name)!;
+      expect(x.credentials?.rpaStepVerifyApi, name).toEqual(VERIFY);
+      expect(x.credentials, name).not.toHaveProperty(CREDENTIALS.signing);
+    }
     const r = await copied({ workflow: source });
     expect(r.code, out + err).toBe(EXIT.ok);
     const copy = parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[] };
-    expect(n8nWouldFill(copy.nodes)).toEqual([]);
-    // The signing key the entry checks with (Check the active version), only passed on to the workflow file an import makes.
-    const signing = { id: 'Sig0000000000000', name: 'RPA Step Signing' };
-    for (const name of [ENTRY_NODE.tryNode, ENTRY_NODE.importNode]) {
-      expect(copy.nodes.find((x) => x.name === name)?.credentials?.[CREDENTIALS.signing], name).toEqual(signing);
-    }
-    expect(r.env.data.filled).toEqual([
-      { node: ENTRY_NODE.tryNode, credentialType: CREDENTIALS.signing, credential: signing },
-      { node: ENTRY_NODE.importNode, credentialType: CREDENTIALS.signing, credential: signing },
-    ]);
-    expect(r.env.data.open).toEqual([]);
+    // The copy binds what the entry has; the entry has no signing key to give, so that slot is named open.
+    expect(n8nWouldFill(copy.nodes)).toEqual([`${ENTRY_NODE.check}: playwrightScriptSigningApi`]);
+    expect(r.env.data.filled).toEqual([]);
+    expect(r.env.data.open).toEqual([{ node: ENTRY_NODE.check, credentialType: CREDENTIALS.signing }]);
     // What the read-back compares: each node's credentials by type, id and name, exactly as the code binds them.
     const bound = Object.fromEntries(copy.nodes.filter((x) => x.credentials && Object.keys(x.credentials).length).map((x) => [x.name, x.credentials]));
     expect(sortedKeys(r.env.data.credentials)).toEqual(sortedKeys(bound));
     expect(Object.keys(r.env.data.credentials).sort()).toEqual(['Agent request', ENTRY_NODE.check, ENTRY_NODE.importNode, ENTRY_NODE.tryNode].sort());
-    expect(r.env.data.changed.join(' ')).toContain('RPA Step Signing');
   });
 
   it('a slot the entry binds nowhere is named in data.open: n8n would fill it with the project\'s first credential of that type', async () => {
@@ -224,9 +222,10 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     expect(r.env.data.open).toEqual([
       { node: ENTRY_NODE.tryNode, credentialType: CREDENTIALS.browser },
       { node: ENTRY_NODE.importNode, credentialType: CREDENTIALS.browser },
+      { node: ENTRY_NODE.check, credentialType: CREDENTIALS.signing },
     ]);
     expect(n8nWouldFill((parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[] }).nodes).sort())
-      .toEqual(['Import for approval: playwrightBrowserApi', 'Try steps: playwrightBrowserApi']);
+      .toEqual([`${ENTRY_NODE.check}: playwrightScriptSigningApi`, 'Import for approval: playwrightBrowserApi', 'Try steps: playwrightBrowserApi'].sort());
     expect(r.env.data.next.join(' ')).toMatch(/RPA Browser on Try steps and Import for approval/);
   });
 

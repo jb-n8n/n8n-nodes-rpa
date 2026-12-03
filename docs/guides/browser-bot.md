@@ -82,13 +82,13 @@ It waits until the form answers, which takes a few seconds, and then prints:
 
 ```text
 Setting up n8n for RPA through n8n's own command line: no API key is needed.
-Made "RPA Step Signing", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".
+Made "RPA Step Signing", "RPA Step Verification", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".
 
 The import form is ready.
   Sign-in:    your n8n login. The first time, n8n asks whether the form may use it: choose Allow access.
   Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
   Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.
-  Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.
+  Signing key: a key pair made by this run, Key ID approvals-<date>, fingerprint …. Its private key is in "RPA Step Signing" (id …), on "Sign steps" only; n8n never shows it. Its public key is in "RPA Step Verification" (id …), which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing). If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust … --policy-file <the policy file>
   Agent entry: "RPA: Coding agent access" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
 Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.
   Address:    http://localhost:5678/form/rpa-import
@@ -98,8 +98,9 @@ Keep the address. It ends in `/form/rpa-import`, or in a long id when another fo
 already (the command says so).
 
 What it made. A **credential** is where n8n keeps an address or a key, with its secret. **RPA Browser** holds the
-browser's address and token. **RPA Step Signing** holds a key that marks steps as approved: the bot runs only steps
-whose signature matches that key. **RPA Site Login (sample site)** is the sample site's **Site Login**: the credential
+browser's address and token. **RPA Step Signing** holds the private key of a key pair, which marks steps as approved;
+it is on **Sign steps** only. **RPA Step Verification** holds its public key, which checks approvals and cannot make
+one: the bot runs only steps whose signature it verifies. **RPA Site Login (sample site)** is the sample site's **Site Login**: the credential
 for one site, with its username, password and one-time code secret, and the pages the bot may open. The bot types the
 password only on the pages listed there; the steps do not contain it, and the bot masks it in its logs. It holds the
 sandbox's sample values, not real secrets: Login Page URL `http://sandbox:8080/acme/login`, Username `summit-ops`,
@@ -131,8 +132,7 @@ example after an upgrade, it lists what differs and asks `Update this form to th
 place and keeps its address, approvers and credentials. Anything else changed by hand in it is lost, and the question
 names what. A form RPA 0.1.0 made gets the same question: the command says so, and lists only what was changed by hand
 since. Its sign-in becomes n8n's sign-in; add `--form-login basic` to keep its Basic Auth login. An archived workflow is
-not counted. The signing key stays in n8n, and n8n does not show it again. The `Signing key:` line says how to keep a
-copy: you need one only to move signed bots to another n8n or for a lost n8n, so most people skip it. The command's
+not counted. The private key stays in n8n and is never shown, so there is no copy to keep: a key-pair approval holds on this n8n only, and on another n8n, or after a lost one, the bots are approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)). The command's
 other options are in step 2 of the [desktop bot guide](desktop-bot.md#2-set-up-n8n-with-one-command), with the way for
 an n8n where you cannot run a command (an API key).
 
@@ -150,7 +150,7 @@ steps written as JSON. It signs in, opens the sandbox's SAP report screen, runs 
    The next page lists the steps, says where the bot signs in, and shows the proof: `downloaded
    "LINEITEMS_1000_2026-09-01_2026-09-30.csv"`. The page builds each step's sentence from the step itself. A
    step's own description stands beside it in grey, as `(the author calls it: …)`, and in red when it names another
-   action or site, or a value the step does not hold: read the red ones twice. The sample shows none. Under **Decision**, choose **Approve and sign**, then **Submit**.
+   action or site, or a value the step does not hold: read the red ones twice. The sample shows none. Under the steps, **AI Repair** (ticked to start: a chat model may propose changed steps, which run only after a person approves them) and **Pictures** (unticked to start: an AI repair may send screenshots of the app windows to the chat model, secrets covered; browser steps never send any) say what the approval allows: a key-pair approval signs both choices with the steps. Under **Decision**, choose **Approve and sign**, then **Submit**.
 4. The last page says `Approved and signed: sandbox-line-items version 1 is now the version that runs under that name.` Your
    browser downloads `sandbox-line-items.workflow.json`, the workflow that runs the bot.
 
@@ -166,8 +166,8 @@ If the last page says `Nothing to approve`, it names the problem:
 
 1. In n8n, create a workflow, choose **⋯ → Import → From File**, and pick the downloaded
    `sandbox-line-items.workflow.json`.
-2. The RPA node is named **sandbox-line-items**. Its **RPA Browser**, **RPA Site Login** and **RPA Step Signing** are
-   already picked: the import form passes on the ones it used. Check them. The fourth slot, **RPA Secret Variables**,
+2. The RPA node is named **sandbox-line-items**. Its **RPA Browser**, **RPA Site Login** and **RPA Step Verification**
+   are already picked: the import form passes on the ones it used. Check them. The fourth slot, **RPA Secret Variables**,
    stays empty for this bot. **Signature** and **Approved By**, which the import sets, are on the node's **Settings**
    tab. **Options → Allow Private Network** is on, because the import had it on.
 3. Click **Execute workflow**. The run signs in, runs the report and exports it in a few seconds. Open the RPA node:
@@ -273,7 +273,7 @@ Create these credentials:
    Allowlist**. Click **Publish**.
 2. Import `packages/n8n-nodes-rpa/templates/example-scheduled-bot.json`
    (**RPA example: Scheduled bot with self-repair**). Follow its **Set once** note: RPA Browser, RPA Site Login and RPA
-   Step Signing on **Run steps**, your model credential on **Chat model**, the SMTP credential on **Alert on failure**,
+   Step Verification on **Run steps**, your model credential on **Chat model**, the SMTP credential on **Alert on failure**,
    and **RPA: Approve by email** in **Approve steps**. In **Run steps**, open **Options** and turn on
    **Allow Private Network**.
 
@@ -283,7 +283,7 @@ Create these credentials:
    minute or two, signs in, finds the bulletins the **Goal** describes, and writes steps. A fresh browser then runs
    those steps again without the model to prove them.
 2. Open Mailpit (http://localhost:8025). The first email shows what the steps do, the sites they open, and the proof.
-   The second asks for your decision: click **Approve**. The steps are signed and saved in the `playwright_steps` Data
+   The second asks for your decision: click **Review and decide**, leave **AI Repair** and **Pictures** as they are, choose **Approve and sign** and submit. The steps are signed and saved in the `playwright_steps` Data
    Table as version 1.
 3. Execute the data feed again. The output shows `lane: "script"`, `version: 1` and `llmCalls: 0`: the bot ran the
    approved steps without the model. Every scheduled run takes this path.
