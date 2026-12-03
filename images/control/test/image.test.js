@@ -40,9 +40,9 @@ test('the Dockerfile pins its base image by digest, runs as a non-root user and 
   assert.ok(dockerfile.indexOf('chmod 1777 /tmp') < dockerfile.indexOf('VOLUME ["/tmp"]'), 'build steps after a VOLUME line discard their changes to it');
 });
 
-const PROTOCOL = ['errors.mjs', 'limits.mjs', 'messages.mjs', 'ws.mjs'];
+const PROTOCOL = ['errors.mjs', 'limits.mjs', 'messages.mjs', 'resumable.mjs', 'ws.mjs'];
 
-test('the Dockerfile copies the service, its migrations, four protocol modules and the entrypoint, and never the tests, the fixtures or the reference machine', () => {
+test('the Dockerfile copies the service, its migrations, five protocol modules and the entrypoint, and never the tests, the fixtures or the reference machine', () => {
   assert.match(dockerfile, /^COPY --chmod=0644 src \.\/src$/m);
   assert.match(dockerfile, /^COPY --chmod=0644 migrations \.\/migrations$/m);
   assert.match(dockerfile, new RegExp(`^COPY --chmod=0644 ${PROTOCOL.map((f) => `protocol/${f}`).join(' ').replace(/\./g, '\\.')} \\.\\/protocol\\/$`, 'm'));

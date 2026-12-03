@@ -17,9 +17,9 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean -
 # made 0755 afterwards, files stay 0644.
 COPY --chmod=0644 src ./src
 COPY --chmod=0644 migrations ./migrations
-# The four protocol modules the service imports (built-ins and each other only). The fixtures and the reference machine
+# The five protocol modules the service imports (built-ins and each other only). The fixtures and the reference machine
 # (protocol/fixtures, protocol/fake-machine.mjs) are tests' and stay out.
-COPY --chmod=0644 protocol/errors.mjs protocol/limits.mjs protocol/messages.mjs protocol/ws.mjs ./protocol/
+COPY --chmod=0644 protocol/errors.mjs protocol/limits.mjs protocol/messages.mjs protocol/resumable.mjs protocol/ws.mjs ./protocol/
 COPY --chmod=0644 healthcheck.mjs ./healthcheck.mjs
 COPY --chmod=0755 entrypoint.sh ./entrypoint.sh
 RUN find src migrations protocol -type d -exec chmod 0755 {} +

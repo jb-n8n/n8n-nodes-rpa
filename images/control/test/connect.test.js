@@ -732,6 +732,16 @@ const ANNOUNCE = Object.freeze({ 'X-RPA-Features': RESUME_FEATURE });
 const RESUMING = Object.freeze({ features: [RESUME_FEATURE], minHeartbeatGapMs: 20 });
 const SECRET_SHAPE = /rpa_ch_[A-Za-z0-9_-]{43}/;
 
+/**
+ * Frees machine `m` of its channel: once the service has closed the machine's side of it (RPA Control closes it with
+ * 1001, so the machine holds it for a resume), ends the hold, as the end of the machine's window does.
+ */
+async function free(m) {
+  await until(() => m.channel === undefined || m.held !== undefined, 3000, 'the machine\'s side of the channel closed');
+  m.endHeld();
+  await until(() => m.channel === undefined, 3000, 'the machine free');
+}
+
 /** A resumable channel on machine `m`: the worker, its ready, and the run begun on it. */
 async function openResumable(worker, query = 'pool=finance', key = KEY) {
   const w = await worker(key, query, ANNOUNCE);
@@ -935,8 +945,8 @@ test('the record ends with the channel: a close 1000, the machine no longer nami
   await withService(async ({ worker, online, channels, records, workerLeg, registry }) => {
     const m = await online(a, RESUMING);
     const next = async () => {
-      m.endHeld();
-      await until(() => m.channel === undefined && registry.get(a.id)?.heartbeat?.channel === undefined, 3000, 'the machine free again');
+      await free(m);
+      await until(() => registry.get(a.id)?.heartbeat?.channel === undefined, 3000, 'a heartbeat without the channel');
       await sleep(30);
       return openResumable(worker);
     };
@@ -972,9 +982,7 @@ test('the record ends with the channel: a close 1000, the machine no longer nami
     await gone(ready.channel, 'the record of a revoked key');
 
     // A revoked machine.
-    await until(() => m.held === ready.channel, 3000, 'the machine holds the channel of the revoked key');
-    m.endHeld();
-    await until(() => m.channel === undefined, 3000, 'free');
+    await free(m);
     ({ w, ready } = await openResumable(worker, 'pool=finance', OTHER_KEY));
     await registry.dropMachine(a.id, 'machine_revoked');
     await gone(ready.channel, 'the record of a revoked machine');
@@ -1478,8 +1486,7 @@ test('database: a channel opened, dropped and resumed through the channels table
       const r = await worker(KEY, `resume=${ready.channel}`);
       assert.equal((await r.ready()).channel, ready.channel);
       r.conn.close(1000, '');
-      m.endHeld();
-      await until(() => m.channel === undefined, 3000, 'the machine free');
+      await free(m);
       await within((async () => {
         while ((await pool.query('SELECT count(*)::int AS n FROM channels')).rows[0].n !== 0) await sleep(20);
       })(), 3000, 'the row deleted once the machine no longer names the channel');
