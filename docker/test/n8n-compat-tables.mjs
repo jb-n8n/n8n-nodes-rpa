@@ -73,7 +73,7 @@ function n8n(args) {
   try {
     return execFileSync('n8n', args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
   } catch (e) {
-    fail(`n8n ${args[0]} failed (exit ${e.status}):\n${String(e.stderr || '').slice(-4000)}`);
+    fail(`n8n ${args[0]} failed (exit ${e.status}):\n--- stderr ---\n${String(e.stderr || '').slice(-4000)}\n--- stdout ---\n${String(e.stdout || '').slice(-4000)}`);
   }
 }
 const newId = () => randomBytes(12).toString('base64url').replace(/[-_]/g, 'x').slice(0, 16);
