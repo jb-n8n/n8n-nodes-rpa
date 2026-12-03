@@ -459,6 +459,25 @@ describe('audit: Run Steps', () => {
     expect(route.events[0]).toMatchObject({ surface: 'desktop', bot: { name: 'erp-orders', version: 1 } });
   });
 
+  it('a failed desktop run with failure evidence: bot.run end says which (picture or text), never the evidence itself', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const { desktopRuns } = engineFor();
+    desktopRuns.mockImplementation(async () => taskFail('drift_detected', 'Step 1 (Click): no element matched', {
+      evidence: 'picture', screenshot: Buffer.from('Planted-png-77'), controls: 'Window: "W" (w.exe)\n  [e1] DataItem "Planted-row-77"',
+    }) as never);
+    const [[item]] = await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    expect((desktopRuns.mock.calls[0] as unknown[])[0]).toMatchObject({ evidence: 'take' });
+    expect(Object.keys(item.binary ?? {}).sort()).toEqual(['controls', 'screenshot']);
+    expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:failed']);
+    expect(route.events[1]).toMatchObject({ code: 'drift_detected', evidence: 'picture' });
+    expect(JSON.stringify(route.events)).not.toContain('Planted');
+    // Without one (the policy off, or none kept), no field.
+    route.events.length = 0;
+    desktopRuns.mockImplementation(async () => taskFail('drift_detected', 'Step 1 (Click): no element matched', { evidence: 'limit' }) as never);
+    await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    expect(route.events[1]).not.toHaveProperty('evidence');
+  });
+
   it('an item refused before its run starts is bot.refuse; an instance policy refusal is policy.refuse alone', async () => {
     vi.stubEnv('RPA_POLICY', policyWith(undefined, { services: { browser: [{ url: 'ws://browser:3000' }] } }));
     const { engine } = engineFor();

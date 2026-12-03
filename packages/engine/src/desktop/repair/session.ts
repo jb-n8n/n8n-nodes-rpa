@@ -243,8 +243,16 @@ function selectorOf(w: RunnerWindow): WindowSel {
   return { exe: w.exe, ...(w.title ? { title: w.title } : {}), ...(w.automationId ? { automationId: w.automationId } : {}), ...(w.className ? { className: w.className } : {}) };
 }
 
-/** The view as the model reads it: masked names (the view's own masking), the run's other windows, then one line per element. */
-function renderView(view: DesktopView, others: string[]): string {
+/** The run's windows after the first (the one in front), as the view lists them: `[1] "title" (exe)`, masked. */
+export function otherWindows(wins: readonly RunnerWindow[], m: Masker): string[] {
+  return wins.map((w, i) => (i === 0 ? '' : `[${i}] "${maskClipped(m, w.title, 80)}" (${maskClipped(m, w.exe, 60)})`)).filter(Boolean);
+}
+
+/**
+ * The text view: the window, the run's other windows, then one line per element (masked names: the view's own masking).
+ * What the model reads (renderView) and what a failed run's evidence holds (evidence.ts).
+ */
+export function viewText(view: DesktopView, others: string[]): string {
   const lines = [`Window: "${view.window.title}" (${view.window.exe})${view.truncated ? ' (cut short: too many elements)' : ''}`];
   if (others.length) lines.push(`Other windows: ${others.join(', ')}`);
   for (const it of view.items) {
@@ -255,7 +263,12 @@ function renderView(view: DesktopView, others: string[]): string {
     if (!it.enabled) parts.push('(disabled)');
     lines.push(parts.join(' '));
   }
-  const body = neutralize(lines.join('\n')).slice(0, VIEW_TEXT_MAX);
+  return lines.join('\n');
+}
+
+/** The view as the model reads it: the text view, neutralized and cut. */
+function renderView(view: DesktopView, others: string[]): string {
+  const body = neutralize(viewText(view, others)).slice(0, VIEW_TEXT_MAX);
   return `<page_content>\n${body}\n</page_content>`;
 }
 
@@ -335,7 +348,7 @@ export class DesktopRepairSession {
       this.progress = true;
     }
     const m = this.masker;
-    const others = wins.map((w, i) => (i === 0 ? '' : `[${i}] "${maskClipped(m, w.title, 80)}" (${maskClipped(m, w.exe, 60)})`)).filter(Boolean);
+    const others = otherWindows(wins, m);
     const text = renderView(view, others);
     if (!this.picturesOn) return text;
     // One picture per view; a newer view replaces one not yet sent. The runner made it masked, or said why it did not.

@@ -243,13 +243,15 @@ export class RunTrail {
   }
 }
 
-/** What a run's item says about it, besides its outcome: whether a write left, its duration, the machine and channel through RPA Control. */
+/** What a run's item says about it, besides its outcome: whether a write left, its duration, the machine and channel through RPA Control, the failure evidence it carries. */
 function runFacts(json: IDataObject | undefined): Record<string, unknown> {
   if (!json) return {};
   const out: Record<string, unknown> = {};
   if (typeof json.submitted === 'boolean') out.submitted = json.submitted;
   if (typeof json.durationMs === 'number') out.durationMs = json.durationMs;
   for (const k of ['machine', 'channel', 'controlError'] as const) if (typeof json[k] === 'string') out[k] = json[k];
+  // That a failed desktop item carries failure evidence, never the evidence itself.
+  if (json.evidence === 'picture' || json.evidence === 'text') out.evidence = json.evidence;
   return out;
 }
 
