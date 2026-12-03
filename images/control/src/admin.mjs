@@ -10,11 +10,18 @@
 //   POST /v1/admin/client-keys                     { name, pools, queues, expiresAt? } -> 201, the key shown this once
 //   POST /v1/admin/client-keys/<id>/revoke        sets revoked_at once; ends the key's waiting connects and open channels here
 //   GET  /v1/admin/queues, POST /v1/admin/queues   the work queues; { name } makes one
+//   GET  /v1/admin/audit                           the audit outbox: where events go (host only), the backlog, the
+//                                                  oldest undelivered event, the abandoned ones, the last delivery and error
 //
 // Authentication: `Authorization: Bearer rpa_ak_…`, the break-glass admin key. It is off unless
 // RPA_CONTROL_ADMIN_KEY_FILE is set, always has an expiry (RPA_CONTROL_ADMIN_KEY_EXPIRES), is compared by its hash in
 // constant time, and every use is an audit event key.use, written before the action runs. Without a valid key every
-// admin route answers 401 before it reads anything else of the request.
+// admin route answers 401 before it reads anything else of the request, and asks nothing of the database: the refusal is
+// counted, and the count is written as one key.use event (outcome refused) per minute (audit.mjs).
+//
+// Every change is recorded in the transaction that makes it, as its last statement (audit.mjs recordEvent): a token or
+// client key made (token.create, client-key.create), ended or revoked, a machine approved, released or revoked. A
+// refused change (not found, wrong state) rolls back and leaves no event.
 //
 // Revoke and release mark the row (and, for revoke, list the key in revoked_keys) and commit first; then they ask the
 // machine registry to drop the machine's connection (revoke sends `revoked` first; release closes with its code). They promise nothing about the machine's own state: nothing RPA
@@ -28,7 +35,7 @@
 // first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
 import { matchesFormat, nameKey, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
-import { recordEvent } from './events.mjs';
+import { auditStatus, recordEvent } from './audit.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { issueSecret, isSecret, sameHash } from './secrets.mjs';
 import { createToken, endToken, listTokens, TokenRequestError } from './tokens.mjs';
@@ -125,10 +132,11 @@ function authorization(req) {
  * @param {{ route: Function }} admin the admin listener (http.mjs)
  * @param {{ pool: any, config: { publicHosts: readonly string[], adminKey?: { hash: string, expiresAt: string } },
  *   log: { warn: Function, info: Function }, registry: ReturnType<typeof import('./registry.mjs').createRegistry>,
- *   workerLeg: { endKey: (keyId: string) => number }, now?: () => number }} options registry: the machine leg's registry,
- *   which lists machines and drops their legs; workerLeg: ends a revoked client key's connections
+ *   workerLeg: { endKey: (keyId: string) => number }, audit?: { refusedAdmin: (address: string) => void },
+ *   now?: () => number }} options registry: the machine leg's registry, which lists machines and drops their legs;
+ *   workerLeg: ends a revoked client key's connections; audit: counts refused requests (createAudit)
  */
-export function adminRoutes(admin, { pool, config, log, registry, workerLeg, now = Date.now }) {
+export function adminRoutes(admin, { pool, config, log, registry, workerLeg, audit, now = Date.now }) {
   const keyConfig = config.adminKey;
   if (keyConfig !== undefined && now() >= Date.parse(keyConfig.expiresAt)) {
     log.warn('the admin key expired: every admin request is refused until RPA_CONTROL_ADMIN_KEY_EXPIRES is a future time and RPA Control is restarted', { expiredAt: keyConfig.expiresAt });
@@ -147,8 +155,11 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, now
    * path); then the handler, its errors as answers.
    */
   const guarded = (action, handler) => async (req, res, ctx) => {
-    if (!authorized(req)) return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
-    await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action });
+    if (!authorized(req)) {
+      audit?.refusedAdmin(ctx.address);
+      return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
+    }
+    await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok' });
     try {
       return await handler(req, res, ctx);
     } catch (err) {
@@ -170,7 +181,11 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, now
     'POST',
     '/v1/admin/tokens',
     guarded('tokens.create', withBody(async (body, ctx) => {
-      const made = await createToken(pool, { pool: body.pool, uses: body.uses, hours: body.hours, createdBy: 'admin-key' });
+      const made = await inTransaction(pool, async (client) => {
+        const token = await createToken(client, { pool: body.pool, uses: body.uses, hours: body.hours, createdBy: 'admin-key' });
+        await recordEvent(client, 'token.create', { actor: 'admin-key', token: { id: token.id, pool: token.pool, uses: token.uses, expiresAt: token.expiresAt } });
+        return token;
+      });
       log.info('enrollment token made', { tokenId: made.id, pool: made.pool, uses: made.uses });
       return ctx.json(201, { ...made, token: made.token });
     })),
@@ -254,10 +269,16 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, now
         expiresAt = body.expiresAt;
       }
       const { secret, hash } = issueSecret('clientKey');
-      const { rows } = await pool.query(
-        'INSERT INTO client_keys (hash, name, pools, queues, expires_at, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, expires_at',
-        [hash, body.name, pools, queues, expiresAt, 'admin-key'],
-      );
+      const rows = await inTransaction(pool, async (client) => {
+        const r = await client.query(
+          'INSERT INTO client_keys (hash, name, pools, queues, expires_at, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, expires_at',
+          [hash, body.name, pools, queues, expiresAt, 'admin-key'],
+        );
+        await recordEvent(client, 'client-key.create', {
+          actor: 'admin-key', clientKey: { id: r.rows[0].id, name: body.name, pools, queues, expiresAt: iso(r.rows[0].expires_at) },
+        });
+        return r.rows;
+      });
       log.info('client key made', { clientKeyId: rows[0].id, pools: pools.length, queues: queues.length });
       return ctx.json(201, {
         id: rows[0].id, name: body.name, pools, queues, expiresAt: iso(rows[0].expires_at),
@@ -290,6 +311,9 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, now
     log.info('client key revoked', { clientKeyId: result.key.id, ended });
     return ctx.json(200, result.key);
   }));
+
+  // ---- audit
+  admin.route('GET', '/v1/admin/audit', guarded('audit.status', async (req, res, ctx) => ctx.json(200, await auditStatus(pool, config.audit))));
 
   // ---- queues
   admin.route('GET', '/v1/admin/queues', guarded('queues.list', async (req, res, ctx) => {

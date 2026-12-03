@@ -97,6 +97,12 @@ rollback.
 | `RPA_CONTROL_APPROVE_NEW_MACHINES` | `1`: a newly enrolled machine, and a machine that moves to a new key, is `pending` until an admin approves it. With `0` a machine with a valid token joins at once (every enrollment is still an audit event with an alert). | `0` |
 | `RPA_CONTROL_ADMIN_KEY_FILE` | A file holding the break-glass admin key for the admin API (`rpa_ak_` and 32 random bytes in base64url). Without it the admin key is off. | none |
 | `RPA_CONTROL_ADMIN_KEY_EXPIRES` | When the admin key stops working, an RFC 3339 time with a time zone (`2027-01-31T00:00:00Z`). Required with `RPA_CONTROL_ADMIN_KEY_FILE`. | none |
+| `RPA_CONTROL_AUDIT_URL` | The `https://` address audit events are delivered to, as signed JSON lines ([Audit delivery](#audit-delivery)). Refused with a user name, a password or a query: an address that holds a secret goes in a file. | none: events are stored, not delivered |
+| `RPA_CONTROL_AUDIT_URL_FILE` | A file holding that address, for one with a secret in its path or query. Set this or `RPA_CONTROL_AUDIT_URL`. | none |
+| `RPA_CONTROL_AUDIT_HMAC_KEY_FILE` | A file holding the key of the `X-RPA-Signature` HMAC, at least 32 characters (`openssl rand -hex 32`). Required with an audit address. | none |
+| `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE` | A file holding the value of an `Authorization` header sent with every delivery, such as `Splunk <token>` or `Bearer <token>`. | none |
+| `RPA_CONTROL_AUDIT_CA_FILE` | A file holding PEM CA certificates the audit address's certificate may chain to, besides the public CAs (a company CA). | none |
+| `RPA_CONTROL_AUDIT_RETENTION_DAYS` | Days a delivered audit event stays in the outbox before it is deleted, 1 to 3650. An event that was not delivered is never deleted. | `30` |
 
 Switches take `1` or `0`; anything else is refused.
 
@@ -136,7 +142,7 @@ TLS is served one of two ways:
 
 ### Metrics
 
-`GET /metrics` on the admin listener, Prometheus text, gauges and one counter. Counts and fixed names: never a machine name, a
+`GET /metrics` on the admin listener, Prometheus text, gauges and three counters. Counts and fixed names: never a machine name, a
 pool, a key's name, a token, a hash or a payload. Database numbers are read at most once per 5 seconds; when the
 database cannot be read they are left out and `rpa_control_database_up` is `0`.
 
@@ -153,6 +159,8 @@ database cannot be read they are left out and `rpa_control_database_up` is `0`.
 | `rpa_control_audit_outbox_pending` | Audit events not yet delivered |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery (kept) |
 | `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event not yet delivered |
+| `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
+| `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries (requests) of this replica that failed since it started |
 
 ### Logs
 
@@ -173,18 +181,46 @@ another letter case) unless the request carries its current key, or an admin rel
 same pool. A revoked key is never accepted again. Every enrollment is an audit event `machine.enroll` with
 `alert: true`.
 
+### Audit delivery
+
+RPA Control records who ran which bot on which machine and every change to machines, enrollment tokens, client keys and
+the use of the admin key: [the audit events](../../docs/reference/audit-events.md), their fields, the signature and what
+delivery promises. Each event is written in the database transaction of the change it records, and every data channel
+gets two `bot.run` records written by the service itself.
+
+Events wait in the audit outbox (a table of RPA Control's database). Set `RPA_CONTROL_AUDIT_URL` and
+`RPA_CONTROL_AUDIT_HMAC_KEY_FILE` to deliver them to your SIEM: HTTPS `POST`s of JSON lines, at most 100 events per
+request, signed with `X-RPA-Signature`, retried with backoff (1 s up to 5 minutes) for 7 days of failure, then marked
+abandoned and kept. A `413` answer halves the batch (events and bytes) and sends it again at once, down to one event;
+the smaller size is kept until a restart. One event refused alone with `413` is retried and given up on its own after
+its 7 days, and the events behind it then go on. At least once, in order per process start (`instance`), with a stable `id` to drop repeats.
+Delivered events are deleted after `RPA_CONTROL_AUDIT_RETENTION_DAYS`; an event that was not delivered never is. Without
+an address the outbox keeps every event and delivers none.
+
+`control audit` (or `GET /v1/admin/audit`) shows where events go (the host only), the backlog and its oldest event, the
+abandoned events, and the last delivery and its last error.
+
+### Machine list
+
+`GET /v1/machines` on the service listener, with a client key (`Authorization: Bearer rpa_ck_…`): the machines of the pools
+that key may use (name, pool, status, version, online, busy, last seen and the policy hash their last heartbeat declared),
+for the RPA node's List Machines. It never takes the admin key, shows nothing of another pool, and holds no machine id,
+key or address. `src/machines-route.mjs`; the protocol document has the answer.
+
 ### Admin API
 
 `/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST `{name, pools, queues, expiresAt?}`, POST
-`client-keys/<id>/revoke`) and
-`queues` (GET, POST `{name}`). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
+`client-keys/<id>/revoke`),
+`queues` (GET, POST `{name}`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
 client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound
 to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark
 the machine, then drop its machine leg (revoke sends `revoked` first; release closes with `machine_released`); the
-machine's next connection is refused.
+machine's next connection is refused. Making a token or client key, ending a token, revoking a client key and approving,
+releasing or revoking a machine each write an audit event in the same transaction; requests refused for want of a valid
+admin key are counted and written as one `key.use` event per minute.
 
 To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
 token itself) and `control token revoke <id>` (or POST `/v1/admin/tokens/<id>/revoke`) ends it at once: it is refused at
@@ -210,6 +246,7 @@ docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool 
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>
+docker compose exec control /opt/rpa-control/entrypoint.sh control audit
 ```
 
 From another computer that reaches the admin listener (a tunnel or `kubectl port-forward`), `npx n8n-nodes-rpa control`

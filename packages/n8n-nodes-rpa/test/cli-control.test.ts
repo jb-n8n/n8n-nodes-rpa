@@ -126,6 +126,34 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(seen).toHaveLength(4);
   });
 
+  it('audit: shows where events go (the host only), the backlog, the abandoned ones and the last delivery error', async () => {
+    answer = () => ({
+      status: 200,
+      body: {
+        endpoint: 'siem.example.com', backlog: 12, oldestUndeliveredAt: '2026-12-01T00:00:00.000Z', oldestUndeliveredSeconds: 340,
+        abandoned: 1, lastDeliveredAt: '2026-12-01T00:05:00.000Z', lastError: 'HTTP 503', lastErrorAt: '2026-12-01T00:06:00.000Z', extra: CLIENT_HASH,
+      },
+    });
+    const r = await control('audit', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['GET /v1/admin/audit']);
+    expect(r.out).toContain('Audit events are delivered to siem.example.com.');
+    expect(r.out).toContain('Backlog: 12 events not yet delivered, the oldest from 2026-12-01T00:00:00.000Z (340 s ago).');
+    expect(r.out).toContain('Abandoned: 1 event');
+    expect(r.out).toContain('Last delivery error: HTTP 503 at 2026-12-01T00:06:00.000Z.');
+    const json = await control('audit', '--json', ...auth());
+    expect(JSON.parse(json.out).data).toEqual({
+      endpoint: 'siem.example.com', backlog: 12, oldestUndeliveredAt: '2026-12-01T00:00:00.000Z', oldestUndeliveredSeconds: 340,
+      abandoned: 1, lastDeliveredAt: '2026-12-01T00:05:00.000Z', lastError: 'HTTP 503', lastErrorAt: '2026-12-01T00:06:00.000Z',
+    });
+    expect(json.out).not.toContain(CLIENT_HASH);
+    answer = () => ({ status: 200, body: { endpoint: null, backlog: 0, oldestUndeliveredAt: null, oldestUndeliveredSeconds: null, abandoned: 0, lastDeliveredAt: null, lastError: null, lastErrorAt: null } });
+    const none = await control('audit', ...auth());
+    expect(none.out).toContain('No audit address is set (RPA_CONTROL_AUDIT_URL)');
+    expect(none.out).toContain('Backlog: none.');
+    expect((await control('audit', 'extra', ...auth())).code).toBe(EXIT.usage);
+  });
+
   it('key list and key revoke: the admin API by key id; a key or hash is never printed', async () => {
     const id = '11111111-1111-4111-8111-111111111111';
     answer = (q) => q.method === 'GET'

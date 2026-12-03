@@ -10,7 +10,8 @@
     "connect": "/v1/connect",
     "data": "/v1/data/",
     "enroll": "/v1/enroll",
-    "queues": "/v1/queues/"
+    "queues": "/v1/queues/",
+    "machines": "/v1/machines"
   },
   "secretPrefixes": {
     "enrollmentToken": "rpa_et_",
@@ -790,7 +791,8 @@
       "formats.queueItemId",
       "formats.lockToken",
       "formats.time",
-      "paths.queues"
+      "paths.queues",
+      "paths.machines"
     ]
   }
 }

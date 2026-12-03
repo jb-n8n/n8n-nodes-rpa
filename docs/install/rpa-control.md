@@ -212,6 +212,17 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
 - **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`. RPA Control
   reads them at start only. Once the certificate has expired, `docker compose ps control` shows `unhealthy`: the
   health check validates it, as the machines and n8n do.
+- **Send the audit log to your SIEM**: RPA Control records every run (which client key ran which bot on which
+  machine), every enrollment and every change an admin makes. Without more settings these events stay in its database.
+  To deliver them, make the key `openssl rand -hex 32 > control-secrets/audit_hmac_key`, set `RPA_CONTROL_AUDIT_URL`
+  (your collector's `https://` address) and `RPA_CONTROL_AUDIT_HMAC_KEY_FILE=/run/secrets/rpa-control/audit_hmac_key` in
+  `.env`, and run `docker compose --profile desktop up -d`. A collector that wants a token of its own takes the
+  `Authorization` value from a file in `control-secrets/` named by `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE`, and one whose
+  certificate a private CA issued needs that CA in `RPA_CONTROL_AUDIT_CA_FILE`, set the same way. `control audit` shows
+  the backlog and the last delivery error. The events, their fields and how to check their signature: [Audit events](../reference/audit-events.md).
+- **A workflow that still reaches a machine directly**: [Moving from a direct runner](../reference/operations.md#moving-from-a-direct-runner)
+  switches its nodes to RPA Control, and the List Machines operation ([operations](../reference/operations.md#list-machines)) lists
+  the machines a client key sees.
 - **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
   in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
   `docker compose exec control node -e "fetch('http://127.0.0.1:8081/metrics').then((r) => r.text()).then(console.log)"`.

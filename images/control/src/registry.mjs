@@ -14,7 +14,7 @@
 // - dropMachine(machineId, code): closes a machine's leg; `machine_revoked` first sends `revoked` (on revoke), and
 //   `machine_released` closes with its close code (on release). Resolves to whether there was a leg;
 // - list(): every stored machine with its state: online (a leg whose last heartbeat is within offlineAfterMs), busy (as
-//   its heartbeat says, or holding a channel the service opened), lastSeen (the latest of the stored and the live time);
+//   its heartbeat says, or holding a channel the service opened), lastSeen (the latest of the stored and the live time), policyHash (from its last heartbeat);
 // - record(event): an event of the machine leg (machine.duplicate) is logged and handed to onEvent.
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { foldName, foldSql } from './names.mjs';
@@ -89,7 +89,11 @@ export function createRegistry({
   const drops = new Map();
   /** machine id -> { id, seenAt, version } not yet written */
   const unwritten = new Map();
-  /** Functions told of every change the worker leg picks machines by: { type: heartbeat | detach | drop, machineId, code? }. */
+  /**
+   * Functions told of every change: { type: attach | heartbeat | detach | drop, machineId, name?, pool?, code? }. attach,
+   * detach and a drop of a held leg name the machine (name and pool): the audit records them as machine.connect and
+   * machine.disconnect.
+   */
   const listeners = new Set();
   const notify = (change) => {
     for (const fn of listeners) {
@@ -170,6 +174,7 @@ export function createRegistry({
       entry.channel = undefined;
       entry.skip = false;
       live.set(entry.machineId, entry);
+      notify({ type: 'attach', machineId: entry.machineId, name: entry.name, pool: entry.pool });
       return entry;
     },
 
@@ -178,7 +183,7 @@ export function createRegistry({
       const entry = live.get(machineId);
       if (entry && entry.leg === leg) {
         live.delete(machineId);
-        notify({ type: 'detach', machineId });
+        notify({ type: 'detach', machineId, name: entry.name, pool: entry.pool });
       }
     },
 
@@ -209,7 +214,7 @@ export function createRegistry({
         live.delete(machineId);
         entry.leg.end(code);
       }
-      notify({ type: 'drop', machineId, code });
+      notify(entry ? { type: 'drop', machineId, code, name: entry.name, pool: entry.pool, held: true } : { type: 'drop', machineId, code });
       return entry !== undefined;
     },
 
@@ -230,6 +235,8 @@ export function createRegistry({
           online: isOnline,
           busy: isOnline && (entry.heartbeat?.busy === true || entry.channel !== undefined),
           lastSeen: latest ? latest.toISOString() : null,
+          // As the machine's last heartbeat declared it (declared, not verified); undefined until it sent one.
+          policyHash: entry?.heartbeat?.policyHash,
         };
       });
     },

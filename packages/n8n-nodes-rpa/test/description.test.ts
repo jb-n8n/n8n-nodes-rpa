@@ -36,6 +36,8 @@ const CASES: [unknown, unknown, boolean][] = [
 ];
 /** The expert operations, after the quick ones: Run Steps, Sign Steps, then Import Steps. */
 const EXPERT = ['runSteps', 'signSteps', 'importSteps'];
+/** List Machines closes the menu: it reads RPA Control, opens no browser and has no Options. */
+const LAST = 'listMachines';
 const SPEC_OPERATIONS = [
   { value: 'screenshot', action: 'Take a screenshot of a page' },
   { value: 'getPage', action: 'Get the text, HTML or title of a page' },
@@ -46,6 +48,7 @@ const SPEC_OPERATIONS = [
   { value: 'runSteps', action: 'Run a list of browser or desktop steps' },
   { value: 'signSteps', action: 'Sign a repaired step list' },
   { value: 'importSteps', action: 'Import steps from a recording, code or a UiPath bot' },
+  { value: 'listMachines', action: 'List the Windows machines of RPA Control' },
 ];
 const operationValues = (OPERATIONS.options as INodePropertyOptions[]).map((o) => String(o.value));
 const optionEntries = (d.properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[];
@@ -93,7 +96,7 @@ describe('operations', () => {
     expect(d.properties[0]).toBe(OPERATIONS);
     expect(OPERATIONS).toMatchObject({ displayName: 'Operation', name: 'operation', type: 'options', noDataExpression: true });
     expect(operationValues).toEqual(SPEC_OPERATIONS.map((s) => s.value).filter((v) => operationValues.includes(v)));
-    expect(operationValues.slice(-3)).toEqual(EXPERT);
+    expect(operationValues.slice(-4)).toEqual([...EXPERT, LAST]);
     for (const o of OPERATIONS.options as INodePropertyOptions[]) {
       expect(o.action).toBe(SPEC_OPERATIONS.find((s) => s.value === o.value)?.action);
       if (EXPERT.includes(String(o.value))) expect(o.description).toMatch(/^Advanced: /);
@@ -420,6 +423,7 @@ describe('credentials', () => {
       const first = (d.credentials ?? []).find((c) => c.name === type)!;
       expect(NodeHelpers.displayParameter({ operation: 'importSteps' }, first, null, d), type).toBe(false);
     }
+    expect(shown('listMachines')).toEqual(['rpaControlApi']); // it reads RPA Control and runs no browser
     expect(shown('screenshot')).toEqual(['playwrightBrowserApi']); // quick operations take no Site Login
   });
   it('no credential is marked required (runtime checks per operation: Run Steps needs RPA Browser or RPA Desktop Runner by the steps\' surface)', () => {
@@ -567,18 +571,18 @@ describe('wording and guidance', () => {
 describe('quick operations', () => {
   const ops = OPERATIONS.options as INodePropertyOptions[];
   const values = ops.map((o) => String(o.value));
-  const quick = values.filter((v) => !EXPERT.includes(v));
+  const quick = values.filter((v) => !EXPERT.includes(v) && v !== LAST);
   const SPEC: [string, string][] = [
     ['screenshot', 'Take a screenshot of a page'], ['getPage', 'Get the text, HTML or title of a page'], ['pdf', 'Save a page as PDF'],
     ['extract', 'Extract a table or list from a page'], ['fillForm', 'Fill in and submit a form'], ['download', 'Download a file from a page'],
     ['runSteps', 'Run a list of browser or desktop steps'], ['signSteps', 'Sign a repaired step list'],
-    ['importSteps', 'Import steps from a recording, code or a UiPath bot'],
+    ['importSteps', 'Import steps from a recording, code or a UiPath bot'], ['listMachines', 'List the Windows machines of RPA Control'],
   ];
 
   it('lists the operations in menu order with their actions; Screenshot is first and the default', () => {
     expect(ops.map((o) => [o.value, o.action])).toEqual(SPEC.filter(([v]) => values.includes(v)));
     expect(values[0]).toBe('screenshot');
-    expect(values.slice(-3)).toEqual(EXPERT);
+    expect(values.slice(-4)).toEqual([...EXPERT, LAST]);
     expect(OPERATIONS.default).toBe('screenshot');
   });
   it('QUICK_OPERATIONS, COMPILERS and DISPATCH cover exactly the operations in the list', () => {
@@ -619,7 +623,9 @@ describe('quick operations', () => {
   });
   it('the Options collection is shown for every operation, and each entry names only operations that exist', () => {
     const collection = properties.find((p) => p.name === 'options');
-    expect(collection?.displayOptions?.show?.operation).toEqual(expect.arrayContaining(values));
+    // List Machines only talks to RPA Control: no browser, so none of the Options.
+    expect(collection?.displayOptions?.show?.operation).toEqual(expect.arrayContaining(values.filter((v) => v !== LAST)));
+    expect(collection?.displayOptions?.show?.operation).not.toContain(LAST);
     for (const entry of collection?.options as INodeProperties[]) {
       for (const op of entry.displayOptions?.show?.['/operation'] ?? []) expect(values, `${entry.name} → ${String(op)}`).toContain(op);
     }

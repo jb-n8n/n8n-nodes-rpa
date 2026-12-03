@@ -21,6 +21,13 @@
 //
 // Client keys: the option lookupClientKey(presentedKey) resolves to { id, name, pools, queues } or undefined; the
 // service passes lookupClientKey(db, presentedKey) of secrets.mjs, which reads the client_keys table.
+//
+// Channel records. Every data channel is recorded by the service itself as two audit events bot.run (audit.mjs): phase
+// start, written once the machine has opened the channel and before the worker is sent `ready` (nothing is read from
+// either side meanwhile), and phase end, when the channel ends however it ends. Both name the channel, the machine, the
+// id and name of the client key that authenticated, and the run metadata and policy hash as the worker declared them.
+// A channel whose start cannot be written is not opened: the worker is closed with internal_error, so no run passes
+// without a record. Whatever the node sends or is set to log, each channel has its two records.
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { closeFor, message, newChannelId, newNonce, parseClientKey, parseConnectRequest } from '../protocol/messages.mjs';
@@ -53,6 +60,9 @@ function remember(ids, channel) {
   }
 }
 
+/** The audit of a service that records nothing (tests of the leg alone). */
+const NO_AUDIT = Object.freeze({ record: async () => {}, emit: async () => true });
+
 const MESSAGES = Object.freeze({
   unauthorized: 'The client key is not valid.',
   rate_limited: 'This client key is over one of its caps.',
@@ -69,9 +79,10 @@ const MESSAGES = Object.freeze({
 /**
  * @param {{ registry: ReturnType<import('./registry.mjs').createRegistry>, log: any, publicHosts: readonly string[],
  *   requirePolicy: boolean, lookupClientKey: (key: string) => Promise<{ id: string, pools: string[], queues: string[] } | undefined>,
- *   limits?: Partial<typeof WORKER_LEG_LIMITS> }} options
+ *   limits?: Partial<typeof WORKER_LEG_LIMITS>, audit?: { record: Function, emit: Function } }} options audit: where the
+ *   channel records go (createAudit; default: nowhere)
  */
-export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, lookupClientKey, limits = {} }) {
+export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, lookupClientKey, limits = {}, audit = NO_AUDIT }) {
   const L = { ...WORKER_LEG_LIMITS, ...limits };
   /** Whether the entry is still its machine's live leg: an open sent on any other is never joined. */
   const isLive = (entry) => registry.get(entry.machineId) === entry;
@@ -126,7 +137,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     }
   });
 
-  async function connect(req, socket, head) {
+  async function connect(req, socket, head, ctx) {
     socket.on('error', () => {});
     let key;
     try {
@@ -191,14 +202,14 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       socket.resume();
       return undefined;
     }
-    wait(socket, head, client, request, target);
+    wait(socket, head, client, request, target, ctx?.address);
     return undefined;
   }
 
   /** The worker waits in the line: pinged, reading only pongs, pings and a close. */
-  function wait(socket, head, client, request, target) {
+  function wait(socket, head, client, request, target, address) {
     counts(client.id).waiting++;
-    const waiter = { ...target, client, run: request.run, policyHash: request.policyHash, socket, done: false, left: false };
+    const waiter = { ...target, client, run: request.run, policyHash: request.policyHash, address, socket, done: false, left: false };
     waiter.gone = () => waiter.done || socket.destroyed;
     waiters.add(waiter);
     const reader = new FrameReader(true, CONTROL_LIMITS.maxPreAuthMessageBytes);
@@ -315,28 +326,82 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     waiter.done = true;
     leaveWait(waiter);
     waiter.stopReading();
+    // Nothing is read from the worker (or the machine, whose socket the data channels hand over paused) until the
+    // channel's start is recorded and the relay takes both sides.
+    waiter.socket.pause();
     const c = counts(waiter.client.id);
     c.channels++;
-    const ready = message.ready({ machine: entry.name, channel, features: entry.heartbeat?.features });
-    const handle = joinChannel({
-      worker: waiter.socket,
-      machine: socket,
-      machineHead: head,
-      ready,
-      maxMessageBytes: L.maxDataMessageBytes,
-      onEnd: () => {
-        active.delete(channel);
-        c.channels--;
-        release(waiter.client.id);
-        if (entry.channel === channel) entry.channel = undefined;
-        // Not offered again until its next heartbeat: the last one predates the channel, and the machine may not have
-        // seen it close yet (or its runner refused the run as busy, which is told the same way).
-        entry.skip = true;
-        pools.pump();
+    const keyId = waiter.client.id;
+    const record = {
+      actor: `client-key:${keyId}`,
+      channel,
+      machine: { id: entry.machineId, name: entry.name, pool: entry.pool },
+      clientKey: { id: keyId, name: waiter.client.name },
+      run: waiter.run,
+      policyHash: waiter.policyHash,
+      address: waiter.address,
+    };
+    const openedAt = performance.now();
+    /** The relay, once joined; until then a close of the service (stop, revoked key) is kept and applied after. */
+    let handle;
+    let closedEarly;
+    const slot = {
+      machineId: entry.machineId,
+      keyId,
+      handle: {
+        close: (code = CLOSE.goingAway, options = {}) => {
+          if (handle) handle.close(code, options);
+          else closedEarly ??= { code, ...options };
+        },
       },
-    });
-    active.set(channel, { machineId: entry.machineId, keyId: waiter.client.id, handle });
-    log.info('data channel opened', { machineId: entry.machineId, clientKeyId: waiter.client.id });
+    };
+    active.set(channel, slot);
+    const free = () => {
+      active.delete(channel);
+      c.channels--;
+      release(keyId);
+      if (entry.channel === channel) entry.channel = undefined;
+      // Not offered again until its next heartbeat: the last one predates the channel, and the machine may not have
+      // seen it close yet (or its runner refused the run as busy, which is told the same way).
+      entry.skip = true;
+      pools.pump();
+    };
+    let ended = false;
+    const finish = (endedBy, extra = {}) => {
+      if (ended) return;
+      ended = true;
+      free();
+      audit.emit('bot.run', { ...record, phase: 'end', endedBy, durationMs: Math.round(performance.now() - openedAt), ...extra });
+    };
+    audit.record('bot.run', { ...record, phase: 'start' }).then(
+      () => {
+        const late = closedEarly ?? (waiter.socket.destroyed || socket.destroyed || !isLive(entry) ? {} : undefined);
+        if (late) {
+          writeClose(waiter.socket, late.code ?? CLOSE.goingAway, late.reason ?? '');
+          writeClose(socket, late.machineCode ?? late.code ?? CLOSE.goingAway);
+          finish(closedEarly ? 'service' : waiter.socket.destroyed ? 'worker' : 'machine');
+          return;
+        }
+        const ready = message.ready({ machine: entry.name, channel, features: entry.heartbeat?.features });
+        handle = joinChannel({
+          worker: waiter.socket,
+          machine: socket,
+          machineHead: head,
+          ready,
+          maxMessageBytes: L.maxDataMessageBytes,
+          onEnd: ({ runnerBusy, by }) => finish(by, runnerBusy ? { runnerBusy: true } : {}),
+        });
+        log.info('data channel opened', { machineId: entry.machineId, clientKeyId: keyId });
+      },
+      (err) => {
+        // No record, no run: the worker is told it may try again, the machine sees its channel close.
+        log.error('could not record the start of a run in the audit outbox; the channel is closed', { machineId: entry.machineId, error: err });
+        const { code, reason } = closeFor('internal_error');
+        writeClose(waiter.socket, code, reason);
+        writeClose(socket, CLOSE.goingAway);
+        free();
+      },
+    );
   }
 
   return {

@@ -1,5 +1,6 @@
 // `npx n8n-nodes-rpa control …`: an RPA Control admin's commands, through RPA Control's admin API (its admin listener):
-// enrollment tokens, the machines (list, approve, release, revoke) and client keys for n8n (create, list, revoke). A person runs them.
+// enrollment tokens, the machines (list, approve, release, revoke), client keys for n8n (create, list, revoke) and the
+// state of the audit outbox (audit). A person runs them.
 //
 // The admin key comes from a file (--admin-key-file) or standard input (--admin-key-stdin), never from the command line:
 // any argument that looks like one of RPA Control's secrets (rpa_ak_, rpa_ck_, rpa_et_, rpa_cs_, rpa_ch_) is refused
@@ -192,6 +193,28 @@ async function perform(command: string, origin: string, key: string, sub: string
     return { env: { ok: true, command, data: { machines } }, text };
   }
 
+  if (sub === 'audit') {
+    if (args.length !== 0) return usageError(command, 'control audit takes no argument.', CONTROL_USAGE);
+    const r = await call(origin, key, 'GET', '/v1/admin/audit');
+    if ('unreachable' in r || r.status !== 200 || typeof r.json?.backlog !== 'number') return refused(command, origin, r);
+    const a = r.json;
+    const text = (v: unknown) => printable(String(v));
+    const count = (n: number) => `${n} ${n === 1 ? 'event' : 'events'}`;
+    // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
+    const data = {
+      endpoint: a.endpoint ?? null, backlog: a.backlog, oldestUndeliveredAt: a.oldestUndeliveredAt ?? null, oldestUndeliveredSeconds: a.oldestUndeliveredSeconds ?? null,
+      abandoned: a.abandoned, lastDeliveredAt: a.lastDeliveredAt ?? null, lastError: a.lastError ?? null, lastErrorAt: a.lastErrorAt ?? null,
+    };
+    const lines = [
+      data.endpoint ? `Audit events are delivered to ${text(data.endpoint)}.` : 'No audit address is set (RPA_CONTROL_AUDIT_URL): events are kept in the outbox and not delivered.',
+      data.backlog === 0 ? 'Backlog: none.' : `Backlog: ${count(data.backlog)} not yet delivered, the oldest from ${text(data.oldestUndeliveredAt)} (${text(data.oldestUndeliveredSeconds)} s ago).`,
+      `Abandoned: ${count(Number(data.abandoned))} (not delivered within 7 days of failed delivery; kept in the outbox).`,
+      `Last delivery: ${data.lastDeliveredAt ? text(data.lastDeliveredAt) : 'none yet'}.`,
+      `Last delivery error: ${data.lastError ? `${text(data.lastError)} at ${text(data.lastErrorAt)}` : 'none'}.`,
+    ];
+    return { env: { ok: true, command, data }, text: lines.join('\n') };
+  }
+
   if (sub === 'approve' || sub === 'release' || sub === 'revoke') {
     const name = args[0];
     if (args.length !== 1 || !NAME.test(name)) return usageError(command, `Give one machine name: npx n8n-nodes-rpa control ${sub} <name>.`, CONTROL_USAGE);
@@ -253,7 +276,7 @@ async function perform(command: string, origin: string, key: string, sub: string
     return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: k.pools, queues: k.queues, expiresAt: k.expiresAt, clientKey } }, text };
   }
 
-  return usageError(command, 'Unknown control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list or key revoke.', CONTROL_USAGE);
+  return usageError(command, 'Unknown control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key revoke or audit.', CONTROL_USAGE);
 }
 
 /** `control` with its arguments (after `control`). */
@@ -268,7 +291,7 @@ export async function controlCommand(argv: string[]): Promise<Outcome> {
   const [sub, ...args] = positionals;
   const command = sub === 'key' || (sub === 'token' && (args[0] === 'list' || args[0] === 'revoke')) ? `${COMMAND} ${sub} ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
   if (values.help) return usageAnswer(COMMAND, CONTROL_USAGE);
-  if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list or key revoke.', CONTROL_USAGE);
+  if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key revoke or audit.', CONTROL_USAGE);
   const origin = adminOrigin(values['admin-url'] ?? DEFAULT_ADMIN_URL);
   if (!origin) return usageError(command, '--admin-url must be https://…, or http:// to this computer (localhost, 127.0.0.1), without a user name or password: the admin key is sent to it.', CONTROL_USAGE);
   const key = await adminKey(command, values);

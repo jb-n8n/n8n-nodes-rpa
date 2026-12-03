@@ -152,6 +152,19 @@ settings cause, as above.
 | `This client key belongs to` | configuration error | The address after `@` in the Client Key is not the RPA Control URL. Nothing was sent. | Give both the one address of RPA Control ([install](../install/rpa-control.md)). |
 | `Desktop Connection is Through RPA Control: attach an RPA Control credential.` | configuration error | The node has no RPA Control credential. | Pick one on the node. |
 
+### List Machines
+
+List Machines ([operations](operations.md#list-machines)) fails with a configuration error, in the credential test's own
+words. No message holds the client key.
+
+| The message has | What it means | What to do |
+|---|---|---|
+| `This operation reads RPA Control: attach an RPA Control credential.` | The node has no RPA Control credential. | Pick one on the node. |
+| `refused the client key (unauthorized)` | RPA Control did not accept the client key: revoked, expired, or made by another RPA Control. | Make a new key with `control key create` and paste it into the credential. |
+| `has no machine list (not_found)` | The RPA Control is older than the node and has no machine list. | Update RPA Control to the version of the node. |
+| `is busy (rate_limited)` or `is busy (not_leader)` | RPA Control did not answer for now. | Run it again in a minute. |
+| `did not answer as RPA Control` | Something else answers at that address, or a proxy in front of RPA Control rewrites the answer. | Check the RPA Control URL. |
+
 ## A repair that stops
 
 Self-repair (AI Repair on Run Steps) stops before it finds the data, with `incomplete`, when:

@@ -23,7 +23,9 @@ const d = new Playwright().description;
 const base = JSON.parse(readFileSync(new URL('fixtures/node-v1-description.json', import.meta.url), 'utf8')) as Pick<INodeTypeDescription, 'version' | 'credentials' | 'properties'>;
 /** The node as a version 1 workflow was made with it (feat/simplify f5aae44, the commit before version 2). */
 const BEFORE: INodeTypeDescription = { ...d, version: 1, credentials: base.credentials, properties: base.properties };
-const OPERATIONS = Object.keys(DISPATCH);
+// List Machines is newer than version 1: nothing stored under it needs to keep working (it opens no browser and has its own
+// slot test in description.test.ts and list-machines.test.ts).
+const OPERATIONS = Object.keys(DISPATCH).filter((o) => o !== 'listMachines');
 const TYPES = Object.values(CREDENTIALS);
 /** The slots of credential types added after version 2, which both versions show: shown in addition to those of before. */
 const SLOTS_ADDED_SINCE = ['RPA Control', 'RPA Step Verification'];
