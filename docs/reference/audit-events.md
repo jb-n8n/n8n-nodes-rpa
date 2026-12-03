@@ -21,7 +21,7 @@ Every event has these fields, then the fields of its kind ([Events](#events)):
 | `instance` | A random UUID that RPA Control makes each time its process starts. |
 | `seq` | The event's number within its `instance`: 0, 1, 2, … without a gap, in the order the changes were committed. |
 | `event` | The kind, from the table below. |
-| `actor` | Who did it: `admin-key`, `token:<token id>`, `client-key:<client key id>`, `machine:<machine id>`, `replica:<replica>` (an RPA Control replica: its host name and process instance), or `unknown` (a refused request). |
+| `actor` | Who did it: `admin-key`, `token:<token id>`, `client-key:<client key id>`, `machine:<machine id>`, `replica:<replica>` (an RPA Control replica: its host name and process instance), `user:<subject>` (a user of the console, by the `sub` claim of the identity provider), or `unknown` (a refused request). |
 
 Names of machines, pools and client keys, ids, the run metadata a worker declares and network addresses are in events.
 **No event holds a secret**: no enrollment token, client key, admin key, password, HMAC key, hash of one of them, or a
@@ -47,15 +47,21 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `client-key.revoke` | An admin revoked a client key. | `clientKey` (`id`, `name`) |
 | `control.failover` | An RPA Control replica took the lead: the replica that led gave the lease up (`reason: "released"`: a planned stop, or a replica's first start) or stopped renewing it for 10 s (`reason: "expired"`: it was lost, cut off, or lost the database and stopped leading; an alert, also when the same replica takes its lease back). Written in the transaction that takes the lease. | `reason`, `from` and `to` (each `epoch` and `holder`, the replica that held the lease, `null` when none did), and `alert: true` when expired |
 | `key.use` | A request to the admin API with the admin key (`outcome: "ok"`), written before the request is carried out; or requests refused for want of a valid admin key (`outcome: "refused"`), counted and written as one event per minute. | ok: `key: "admin"`, `action` (such as `tokens.create`, `machines.revoke`, `audit.status`), `outcome`. refused: `key: "admin"`, `outcome`, `code: "unauthorized"`, `count`, `addresses` (at most 10; the callers', also of requests the other replica passed on), `firstAt`, `lastAt` |
+| `console.sign-in` | A user signed in to the console with single sign-on and got a session. | `user` (`subject`, `name`, `role`), `address` |
+| `console.sign-in-refused` | A sign-in to the console was refused. After the ID token was checked, so with a user's account behind it, one event each: `reason` `no_role` (the roles claim gives none of `admin`, `operator`, `viewer`) or `claim_overage` (the provider sent a reference instead of the claim: Entra ID past 200 groups). Every other refusal has no verified user behind it and is counted, written as one event per reason per minute: a sign-in this browser did not start (`no_sign_in`), one that came back after 10 minutes (`expired`) or with a state that does not match (`state_mismatch`), the provider refusing it (`idp_error`), a code or ID token that did not pass the checks (`token_invalid`), the provider out of reach (`idp_unreachable`), and an address answered 429 after 10 such refusals in a minute (`rate_limited`). | `reason`; one by one: `user` (`subject`, `name`) and `address`; counted: `count`, `addresses` (at most 10), `errors` (the OAuth or library error codes seen, at most 10, never a message or a token) where there were any, `firstAt`, `lastAt` |
+| `console.sign-out` | A user signed out of the console: the session was deleted. | `user` (`subject`, `name`, `role`), `address` |
+| `console.refused` | A console request of a signed-in user was refused: for the user's role (`reason: "role"`) or for a missing or wrong CSRF token, or a request from another site (`reason: "csrf"`). | `user` (`subject`, `name`, `role`), `reason`, `need` (the role the page needs), `method`, `path`, `address` |
 
 `machine` is `{ id, name, pool }`, and in the admin events also `status`, the status after the change. `alert: true`
-marks the events the RPA: Operations workflow alerts on.
+marks the events the RPA: Operations workflow alerts on. No console event holds the client secret, a code, a token or
+a session cookie.
 
 A change and its event are written in one database transaction: an event exists exactly when its change was made, and
 a change that was refused or failed (a machine in the wrong state, an unknown id, an enrollment with a used-up token)
-leaves no event. `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate` and the refused `key.use`
-record no change of the database and are written on their own, by the replica that saw them (also the ends of the
-connections a replica closes when it stops leading). A data channel whose start cannot be written is not
+leaves no event. `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate`, the refused `key.use`,
+`console.sign-in-refused` and `console.refused` record no change of the database and are written on their own, by the
+replica that saw them (also the ends of the connections a replica closes when it stops leading). A data channel whose
+start cannot be written is not
 opened: the worker is refused with `internal_error`, so no run goes through RPA Control without its record.
 
 **Run metadata is declared, not verified.** In `bot.run`, `run` holds what the n8n worker declared in `X-RPA-Run`

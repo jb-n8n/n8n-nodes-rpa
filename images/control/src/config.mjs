@@ -63,6 +63,16 @@ export const SETTINGS = Object.freeze({
   RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: 'a file holding an Authorization header value sent with every delivery (such as Splunk <token>); optional',
   RPA_CONTROL_AUDIT_CA_FILE: "a file holding PEM CA certificates the audit address's certificate may also chain to, besides the public ones",
   RPA_CONTROL_AUDIT_RETENTION_DAYS: 'days a delivered audit event stays in the outbox before it is deleted, 1 to 3650 (default 30)',
+  RPA_CONTROL_OIDC_ISSUER:
+    "the identity provider's issuer, an https:// address written as its discovery document gives it (Entra ID: https://login.microsoftonline.com/<tenant id>/v2.0); with the client id, the client secret file and the console address it turns the admin console on; without it the console is off",
+  RPA_CONTROL_OIDC_CLIENT_ID: "the console's client (application) id at the identity provider; required with RPA_CONTROL_OIDC_ISSUER",
+  RPA_CONTROL_OIDC_CLIENT_SECRET_FILE: "a file holding that client's secret; required with RPA_CONTROL_OIDC_ISSUER",
+  RPA_CONTROL_CONSOLE_URL:
+    'the address admins open the console at, https://host[:port] without a path (your TLS proxy in front of the admin listener); its /console/callback is the redirect URI to register; required with RPA_CONTROL_OIDC_ISSUER',
+  RPA_CONTROL_OIDC_ROLES_CLAIM: "the ID token claim that holds the user's roles (default roles: app roles in Entra ID; groups for a groups claim)",
+  RPA_CONTROL_OIDC_ROLE_MAP:
+    'which claim values give which role, as role=value pairs, comma-separated, such as admin=<group id>,viewer=<group id> (a role may be named more than once); default: the values admin, operator and viewer themselves',
+  RPA_CONTROL_OIDC_CA_FILE: "a file holding PEM CA certificates the identity provider's certificate may also chain to, besides the public ones",
 });
 
 /** The settings of audit delivery that only mean something with an audit address. */
@@ -521,6 +531,97 @@ function tls(env, readFile, hosts, warnings) {
   return Object.freeze(settings);
 }
 
+/** The roles the console knows, lowest first. */
+export const CONSOLE_ROLES = Object.freeze(['viewer', 'operator', 'admin']);
+const CONSOLE_REQUIRED = ['RPA_CONTROL_OIDC_ISSUER', 'RPA_CONTROL_OIDC_CLIENT_ID', 'RPA_CONTROL_OIDC_CLIENT_SECRET_FILE', 'RPA_CONTROL_CONSOLE_URL'];
+const CONSOLE_OPTIONAL = ['RPA_CONTROL_OIDC_ROLES_CLAIM', 'RPA_CONTROL_OIDC_ROLE_MAP', 'RPA_CONTROL_OIDC_CA_FILE'];
+
+/** An https:// URL with a host and no user name, password or #fragment, or undefined. */
+function httpsUrl(text) {
+  let u;
+  try {
+    u = new URL(text);
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== 'https:' || u.hostname === '' || u.username !== '' || u.password !== '' || u.hash !== '') return undefined;
+  return u;
+}
+
+/**
+ * The admin console's single sign-on: undefined (the console is off) unless RPA_CONTROL_OIDC_ISSUER is set, and then
+ * with the client id, the client secret's file and the console's address. The roles claim, the role map and a CA file
+ * have defaults. The client secret is a property JSON, logs, String() and util.inspect do not show; no message holds a
+ * value or a path.
+ */
+function consoleSettings(env, readFile) {
+  const set = (name) => value(env, name) !== '';
+  if (!set('RPA_CONTROL_OIDC_ISSUER')) {
+    const stray = [...CONSOLE_REQUIRED, ...CONSOLE_OPTIONAL].find(set);
+    if (stray !== undefined) {
+      throw new ConfigError(`${stray} is set without RPA_CONTROL_OIDC_ISSUER: set the identity provider's issuer too (the console is off without it), or leave the console's settings out`);
+    }
+    return undefined;
+  }
+  const missing = CONSOLE_REQUIRED.find((name) => !set(name));
+  if (missing !== undefined) {
+    throw new ConfigError(`${missing} is required with RPA_CONTROL_OIDC_ISSUER: the console needs ${CONSOLE_REQUIRED.join(', ')}`);
+  }
+  const issuer = httpsUrl(value(env, 'RPA_CONTROL_OIDC_ISSUER'));
+  if (!issuer || issuer.search !== '') {
+    throw new ConfigError('RPA_CONTROL_OIDC_ISSUER must be an https:// address with a host and no user name, password, query or #fragment, written as the identity provider\'s discovery document gives its "issuer"');
+  }
+  const clientId = value(env, 'RPA_CONTROL_OIDC_CLIENT_ID');
+  if (!/^[\x21-\x7e]{1,256}$/.test(clientId)) throw new ConfigError('RPA_CONTROL_OIDC_CLIENT_ID must be 1 to 256 printable ASCII characters without spaces');
+  const clientSecret = secretFile(env, 'RPA_CONTROL_OIDC_CLIENT_SECRET_FILE', readFile);
+  if (!/^[\x20-\x7e]{1,1024}$/.test(clientSecret)) throw new ConfigError('RPA_CONTROL_OIDC_CLIENT_SECRET_FILE must hold one line of printable ASCII: the client secret');
+  const url = httpsUrl(value(env, 'RPA_CONTROL_CONSOLE_URL'));
+  if (!url || (url.pathname !== '/' && url.pathname !== '') || url.search !== '') {
+    throw new ConfigError('RPA_CONTROL_CONSOLE_URL must be an https:// address with a host and an optional port, and no path, query, #fragment, user name or password (for example https://rpa-admin.example.com)');
+  }
+  const rolesClaim = value(env, 'RPA_CONTROL_OIDC_ROLES_CLAIM') || 'roles';
+  if (!/^[A-Za-z0-9_.:/-]{1,128}$/.test(rolesClaim)) throw new ConfigError('RPA_CONTROL_OIDC_ROLES_CLAIM must be the name of a claim: 1 to 128 of A-Z a-z 0-9 _ . : / -');
+  let roleMap = null;
+  if (set('RPA_CONTROL_OIDC_ROLE_MAP')) {
+    const rule = `RPA_CONTROL_OIDC_ROLE_MAP must be role=value pairs, comma-separated, where role is one of ${CONSOLE_ROLES.join(', ')} and value is the claim's value (1 to 256 characters, no comma), such as admin=rpa-admins,viewer=rpa-viewers`;
+    roleMap = {};
+    for (const pair of value(env, 'RPA_CONTROL_OIDC_ROLE_MAP').split(',')) {
+      const at = pair.indexOf('=');
+      const role = pair.slice(0, at).trim();
+      const claimValue = pair.slice(at + 1).trim();
+      if (at < 0 || !CONSOLE_ROLES.includes(role) || claimValue.length < 1 || claimValue.length > 256 || /[\u0000-\u001f\u007f]/.test(claimValue)) {
+        throw new ConfigError(rule);
+      }
+      roleMap[claimValue] = [...(roleMap[claimValue] ?? []), role];
+    }
+    roleMap = Object.freeze(roleMap);
+  }
+  let ca;
+  if (set('RPA_CONTROL_OIDC_CA_FILE')) {
+    ca = pemFile(env, 'RPA_CONTROL_OIDC_CA_FILE', readFile, MAX_CERTIFICATE_FILE_BYTES);
+    try {
+      new X509Certificate(ca); // eslint-disable-line no-new
+    } catch (err) {
+      throw new ConfigError(`RPA_CONTROL_OIDC_CA_FILE must hold PEM CA certificates (${errorCode(err)})`);
+    }
+  }
+  const settings = {
+    issuer: issuer.href,
+    clientId,
+    url: url.origin,
+    redirectUri: `${url.origin}/console/callback`,
+    rolesClaim,
+    roleMap,
+  };
+  if (ca !== undefined) settings.ca = ca;
+  Object.defineProperty(settings, 'clientSecret', { value: clientSecret, enumerable: false });
+  Object.defineProperty(settings, inspect.custom, {
+    value: () => `{ issuer: ${settings.issuer}, clientId: ${clientId}, url: ${settings.url}, rolesClaim: ${rolesClaim}, clientSecret: [hidden]${ca === undefined ? '' : ', ca: [PEM]'} }`,
+  });
+  Object.defineProperty(settings, 'toString', { value: () => '[console settings]' });
+  return Object.freeze(settings);
+}
+
 /** A name for comparison: upper case, no underscores, each word without a plural ending. */
 const normalName = (name) =>
   name
@@ -602,6 +703,7 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
     adminKey: adminKey(env, readFile),
     audit: audit(env, readFile),
     tls: tls(env, readFile, hosts, warnings),
+    console: consoleSettings(env, readFile),
     warnings: Object.freeze(warnings),
   });
 }
