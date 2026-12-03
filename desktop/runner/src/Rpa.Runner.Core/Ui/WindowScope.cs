@@ -40,19 +40,24 @@ public sealed class WindowScope
     private readonly IProcessHost _processes;
     private readonly RunnerPolicy _policy;
     private readonly IPathSecurity _paths;
-    private readonly Action<string>? _warn;
+    private readonly RunnerLog? _log;
     private readonly HashSet<string> _warned = new(StringComparer.Ordinal);
+    private int _helperChecks;
+
+    /// <summary>The checks of a helper program's place whose time the log records: the first, and later ones.</summary>
+    private static readonly int[] TimedHelperChecks = [1, 10, 100];
 
     /// <param name="paths">Tells whether only administrators can change a helper program's place (default: the
     /// platform's answer outside Windows).</param>
-    /// <param name="warn">Where a helper program that is not counted for its place is reported (once per reason).</param>
-    public WindowScope(IDesktop desktop, IProcessHost processes, RunnerPolicy policy, IPathSecurity? paths = null, Action<string>? warn = null)
+    /// <param name="log">Where a helper program that is not counted for its place is reported (once per reason), and
+    /// how long the check of its place took (the first time and once later).</param>
+    public WindowScope(IDesktop desktop, IProcessHost processes, RunnerPolicy policy, IPathSecurity? paths = null, RunnerLog? log = null)
     {
         _desktop = desktop;
         _processes = processes;
         _policy = policy;
         _paths = paths ?? new DefaultPathSecurity();
-        _warn = warn;
+        _log = log;
     }
 
     public string? ExeOf(int pid) => _processes.GetExeName(pid);
@@ -76,17 +81,23 @@ public sealed class WindowScope
     /// program there, and it would count as the run's.</summary>
     private bool IsProtectedHelper(string path)
     {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        string? why = null;
         foreach (var place in _policy.HelperPlacesOf(path))
         {
-            if (_paths.NonAdminWriteAccess(place) is not { } why) continue;
-            var note = $"helper process \"{Path.GetFileName(path)}\" at \"{path}\" is not counted as the run's because {why}; " +
-                       "install it where only administrators can change files";
-            bool first;
-            lock (_warned) first = _warned.Add(note);
-            if (first) _warn?.Invoke(note);
-            return false;
+            why = _paths.NonAdminWriteAccess(place);
+            if (why is not null) break;
         }
-        return true;
+        var check = Interlocked.Increment(ref _helperChecks);
+        if (TimedHelperChecks.Contains(check))
+            _log?.Info($"helper place check {check} took {watch.Elapsed.TotalMilliseconds.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)} ms");
+        if (why is null) return true;
+        var note = $"helper process \"{Path.GetFileName(path)}\" at \"{path}\" is not counted as the run's because {why}; " +
+                   "install it where only administrators can change files";
+        bool first;
+        lock (_warned) first = _warned.Add(note);
+        if (first) _log?.Warn(note);
+        return false;
     }
 
     public bool IsOsSurface(IUiNode window)

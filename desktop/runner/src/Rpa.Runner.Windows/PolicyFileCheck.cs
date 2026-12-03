@@ -67,13 +67,16 @@ public static class PolicyFileCheck
     /// it for who may delete, rename or re-permission it. A folder that does not exist yet is judged by the nearest one
     /// above it (whoever can create folders there can create it). Permissions that cannot be read are a reason too.
     /// </summary>
-    public static string? ProgramPlaceProblem(string path)
+    /// <param name="trustSelf">Whether the user running this, when it is an elevated administrator, counts as an
+    /// administrator (the runner: yes). The policy tool runs elevated and judges for a runner that is not, so it passes
+    /// false and answers as the runner of an install with a normal bot user would.</param>
+    public static string? ProgramPlaceProblem(string path, bool trustSelf = true)
     {
         var problems = new List<string>();
         try
         {
             var full = Path.GetFullPath(path);
-            var trusted = Trusted();
+            var trusted = Trusted(trustSelf);
             if (File.Exists(full))
             {
                 Check(new FileInfo(full).GetAccessControl(), FileRights, Quote(full), trusted, problems);
@@ -129,7 +132,7 @@ public static class PolicyFileCheck
 
     /// <summary>Administrators, SYSTEM, TrustedInstaller, and the runner's own user only when it runs elevated as an
     /// administrator (then it is an administrator).</summary>
-    private static HashSet<SecurityIdentifier> Trusted()
+    private static HashSet<SecurityIdentifier> Trusted(bool self = true)
     {
         var set = new HashSet<SecurityIdentifier>
         {
@@ -137,6 +140,7 @@ public static class PolicyFileCheck
             new(WellKnownSidType.LocalSystemSid, null),
             new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"), // NT SERVICE\TrustedInstaller
         };
+        if (!self) return set;
         using var me = WindowsIdentity.GetCurrent();
         if (me.User is not null && new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator)) set.Add(me.User);
         return set;

@@ -360,7 +360,8 @@ changes data, clicked or not: repair may click any unlisted one. For an app the 
 bots approved earlier stop there unless that step was ticked: sign each such bot again on the import form with the step ticked.
 
 **A web view app with a Copy button** (such as an authenticator app) also needs its web view runtime as a helper
-process and clipboard reads:
+process and clipboard reads. The runtime must sit where only administrators can change files (the machine-wide one, not a
+per-user one under `AppData`: the runner refuses to start with that, and the installer refuses to upgrade):
 
 ```json
 {
@@ -370,9 +371,6 @@ process and clipboard reads:
   "clipboardRead": true
 }
 ```
-
-The pattern must point into a folder only administrators can change: the runner does not start with one that anyone
-else can (a per-user WebView2 runtime under `AppData`, for example). Install the machine-wide runtime instead.
 
 A change only adds. To remove an entry, edit `C:\ProgramData\RPA Runner\policy.json` as an administrator, then end
 `RpaRunner.exe` if it runs (`Stop-Process -Name RpaRunner -Force -ErrorAction SilentlyContinue`: it starts again within

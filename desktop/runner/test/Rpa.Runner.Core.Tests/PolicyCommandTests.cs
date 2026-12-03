@@ -126,6 +126,11 @@ public class PolicyCommandTests
 
         public IReadOnlyList<string> BackupFolderProblems(string folder) => BackupProblems.GetValueOrDefault(folder, []);
 
+        /// <summary>Why the runner would refuse a helper pattern's fixed folder; nothing unless a test puts it here.</summary>
+        public Dictionary<string, string> HelperFolders { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public string? HelperFolderProblem(string folder) => HelperFolders.GetValueOrDefault(folder);
+
         /// <summary>What is wrong with the folder for change copies; nothing unless a test puts it here.</summary>
         public Dictionary<string, string[]> ChangeProblems { get; } = [];
 
@@ -524,6 +529,63 @@ public class PolicyCommandTests
         Assert.Equal($"{Changing(apps: 1)}\nNothing to change.\n{R(NoWriteControl)}\n", tool.Output);
         Assert.Single(tool.Files.Writes);
         Assert.Equal(1, tool.Restarts);
+    }
+
+    private static readonly string HelperFolder = Path.Combine(Root, "EdgeWebView");
+    private static readonly string HelperPattern = Path.Combine(HelperFolder, "*", "msedgewebview2.exe");
+    private static readonly string WithHelper = $$"""
+        { "allowedApps": [], "helperProcesses": [{ "exe": "msedgewebview2.exe", "pathPattern": {{J(HelperPattern)}} }] }
+        """;
+
+    // The runner's own refusal at start (RunnerHost), word for word.
+    private static string HelperRefused(string why) =>
+        $"{PolicyPath}: the helper process pattern \"{HelperPattern}\" is refused because {why}; install the helper where only " +
+        "administrators can change files (for WebView2, the machine-wide runtime under Program Files) or remove the pattern";
+
+    [Fact]
+    public void Check_says_whether_the_runner_starts_with_the_policy_and_refuses_in_the_runners_words()
+    {
+        var tool = new Tool();
+        tool.Files.Text[PolicyPath] = WithHelper;
+        Assert.Equal(0, tool.Run("", "check", "--policy", PolicyPath));
+        Assert.Equal(R($"The runner can start with the policy at {PolicyPath}.") + "\n", tool.Output);
+
+        tool.Files.HelperFolders[HelperFolder] = @"BUILTIN\Users can create files or folders in it";
+        Assert.Equal(1, tool.Run("", "check", "--policy", PolicyPath));
+        Assert.Equal(R(HelperRefused(@"BUILTIN\Users can create files or folders in it")) + "\n", tool.Output);
+
+        // The runner's other start checks: who can change the policy file, and its text.
+        tool.Files.Untrusted[PolicyPath] = [@"PC\bot can change or replace the policy file"];
+        Assert.Equal(1, tool.Run("", "check", "--policy", PolicyPath));
+        Assert.Equal(R(@"the existing policy file cannot be trusted: PC\bot can change or replace the policy file; an administrator must check and replace it") + "\n", tool.Output);
+        tool.Files.Untrusted.Clear();
+        tool.Files.Text[PolicyPath] = "{ not json";
+        Assert.Equal(1, tool.Run("", "check", "--policy", PolicyPath));
+
+        // No policy file: nothing to check (the installer writes one). Nothing is written or restarted either way.
+        tool.Files.Text.Remove(PolicyPath);
+        Assert.Equal(0, tool.Run("", "check", "--policy", PolicyPath));
+        Assert.Equal(R($"There is no policy file at {PolicyPath} to check.") + "\n", tool.Output);
+        Assert.Empty(tool.Files.Writes);
+        Assert.Equal(0, tool.Restarts);
+    }
+
+    [Fact]
+    public void A_change_that_adds_a_helper_pattern_the_runner_would_refuse_is_refused_before_anything_is_written()
+    {
+        var tool = new Tool();
+        tool.Files.HelperFolders[HelperFolder] = @"BUILTIN\Users can create files or folders in it";
+        tool.Files.Text[ChangePath] = WithHelper;
+        Assert.Equal(1, tool.Run("y\n", "apply", ChangePath, "--policy", PolicyPath));
+        Assert.Equal($"{Changing()}\n{R(HelperRefused(@"BUILTIN\Users can create files or folders in it"))}\n", tool.Output);
+        Assert.Equal("y\n", tool.Unread);
+        Assert.Empty(tool.Files.Writes);
+        Assert.Equal(0, tool.Restarts);
+
+        // The same change where only administrators can change the folder goes through.
+        tool.Files.HelperFolders.Clear();
+        Assert.Equal(0, tool.Run("y\n", "apply", ChangePath, "--policy", PolicyPath));
+        Assert.Single(tool.Files.Writes);
     }
 
     [Fact]
@@ -1879,7 +1941,7 @@ public class PolicyCommandTests
         var tool = new Tool();
         Assert.Equal(2, tool.Run(""));
         Assert.Equal(UsageText, tool.Output);
-        foreach (var line in new[] { "RpaPolicy show [--policy <path>]", "RpaPolicy apply <change.json> [--yes] [--close-on-success] [--policy <path>]", "RpaPolicy allow-app <path-to-exe> [--pin-hash] [--yes] [--policy <path>]" })
+        foreach (var line in new[] { "RpaPolicy show [--policy <path>]", "RpaPolicy check [--policy <path>]", "RpaPolicy apply <change.json> [--yes] [--close-on-success] [--policy <path>]", "RpaPolicy allow-app <path-to-exe> [--pin-hash] [--yes] [--policy <path>]" })
             Assert.Contains(line, PolicyCommand.Usage);
     }
 
@@ -1890,6 +1952,7 @@ public class PolicyCommandTests
         [
             ["remove-app", ErpPath], ["apply"], ["apply", ChangePath, "extra.json"], ["apply", ChangePath, "--pin-hash"], ["allow-app", ErpPath, "--close-on-success"],
             ["apply", ChangePath, "--policy"], ["apply", ChangePath, "--force"], ["allow-app"], ["show", ChangePath], ["show", "--yes"],
+            ["check", ChangePath], ["check", "--yes"],
         ];
         foreach (var args in invalid)
         {

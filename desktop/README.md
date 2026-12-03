@@ -255,6 +255,11 @@ run whether a user is signed in or not), or with input that comes from a file or
 ```
 
 - `show` prints the policy file, and says why when the runner would refuse it.
+- `check` runs the runner's start checks of the policy file (who can change it, its text, the folders of its helper
+  process patterns) and prints the runner's refusal with exit code 1, or that the runner can start with it. Before an
+  upgrade the installer runs the new package's `check` and, when the new runner would not start, refuses with that
+  sentence and changes nothing. `apply` and `allow-app` refuse, before they write, a change that leaves a helper
+  process pattern the runner would refuse.
 - `allow-app <path-to-exe>` adds the application to `allowedApps` with its file name and full path. `--pin-hash` also
   pins the file's SHA-256, so the runner starts only a file with that hash (run the command again after the app is
   updated). An app the policy already has keeps its allowed argument lists, and its pin unless `--pin-hash` gives a

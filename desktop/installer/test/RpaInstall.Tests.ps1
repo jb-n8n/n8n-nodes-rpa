@@ -618,6 +618,24 @@ Describe 'Get-RpaInstallPlan' {
       (Get-RpaInstallPlan -Parameters $script:Parameters -Facts $facts).Refusals | Should -BeExactly @($text)
     }
 
+    # Before the first step the package's RpaPolicy.exe check runs the new runner's start checks of the kept policy
+    # (Get-RpaPolicyProblem): an upgrade must not leave a runner that does not start.
+    It 'refuses a kept policy the runner of this package would not start with, in the runner''s own words' {
+      $why = 'C:\ProgramData\RPA Runner\policy.json: the helper process pattern "C:\Users\bot\AppData\Local\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" is refused because BOT-PC\bot can create files or folders in it; install the helper where only administrators can change files (for WebView2, the machine-wide runtime under Program Files) or remove the pattern'
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-InstalledFacts @{ PolicyProblem = $why })
+      $plan.Refusals | Should -BeExactly @("The runner of this package would not start with the policy that is there: $why. Change the policy, then run the installer again.")
+      $plan.Steps.Count | Should -Be 0
+    }
+
+    It 'puts together the rows RpaPolicy.exe prints a long line in, and says so when the package has no RpaPolicy.exe' {
+      $rows = "C:\ProgramData\RPA Runner\policy.json: the helper process pattern `r`n        ""C:\Users\bot\*\msedgewebview2.exe"" is refused`r`nPress Enter to close.`r`n"
+      InModuleScope RpaInstall -Parameters @{ Rows = $rows } { Join-RpaToolRows $Rows } | Should -BeExactly 'C:\ProgramData\RPA Runner\policy.json: the helper process pattern "C:\Users\bot\*\msedgewebview2.exe" is refused'
+      $why = InModuleScope RpaInstall -Parameters @{ Exe = (Join-Path $TestDrive 'missing.exe') } { Get-RpaPolicyProblem $Exe }
+      $why | Should -BeLike 'the package has no *missing.exe to check it with'
+      # The package's own program, the one the install copies: never one on the PATH.
+      $script:ModuleSource | Should -Match ([regex]::Escape("`$exe = Join-Path (Join-Path `$SourceDir 'runner') 'RpaPolicy.exe'"))
+    }
+
     It 'on a first install, refuses a data directory that holds <Why>' -ForEach @(
       @{ Why = 'a link or junction'; Link = @{ Path = 'C:\ProgramData\RPA Runner\exports'; IsLink = $true; Links = 1 }
         Text = 'C:\ProgramData\RPA Runner\exports is a link or junction. Remove it and run the installer again.' }
