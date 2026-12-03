@@ -31,6 +31,7 @@ import {
   CONTROL_FIRST_HELLO_MS, CONTROL_NOTHING_RAN, ControlConnectError, controlMachineNotReady, controlOutcomeUnknown, ControlTransport, type ControlClock, type ControlEndpoint,
 } from './control-client.js';
 import { CONTROL_LIMITS } from './control-protocol.js';
+import type { ResumeBudget } from './resumable.js';
 import { peerText } from './peer-text.js';
 import {
   DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, PolicyRefusedError, PROTOCOL_VERSION,
@@ -372,13 +373,15 @@ function declared(script: DesktopScript): { bot?: string; version?: number } {
  * Control the result names the machine and the channel; the first hello waits for the machine to sign its bot user in
  * (CONTROL_FIRST_HELLO_MS); a connection that RPA Control closes after the machine was ready, or a call it leaves
  * unanswered, is never connected again: once run.begin was sent the failure says the outcome is unknown, names the
- * machine and sets `outcomeUnknown`, and before it the failure says nothing ran. `internal` is for tests: the RPA
- * Control transport's clock, timers and random source.
+ * machine and sets `outcomeUnknown`, and before it the failure says nothing ran. A resumable channel (when RPA Control
+ * and the machine agree it) resumes a dropped connection within the run's lease, unseen by the run; when it cannot,
+ * the run ends the same way. `internal` is for tests: the RPA Control transport's clock, timers and random source, and
+ * the budget of its resumable channels.
  */
-export async function runDesktopTask(input: DesktopTaskInput, internal: { controlClock?: Partial<ControlClock> } = {}): Promise<DesktopTaskResult> {
+export async function runDesktopTask(input: DesktopTaskInput, internal: DesktopTaskInternal = {}): Promise<DesktopTaskResult> {
   const via: DesktopControlFacts = {};
   const held: RunSecrets = {};
-  const result = await runDesktop(input, via, held, internal.controlClock);
+  const result = await runDesktop(input, via, held, internal);
   // What RPA Control sent goes through the run's masker like every message: a machine's name may equal a secret.
   const m = createMasker(held.secrets ?? [input.runner?.token, input.control?.clientKey, input.trust.key]);
   const facts: DesktopControlFacts = {
@@ -390,10 +393,13 @@ export async function runDesktopTask(input: DesktopTaskInput, internal: { contro
   return { ...result, ...facts };
 }
 
+/** What tests give runDesktopTask besides the input: never a setting. */
+export interface DesktopTaskInternal { controlClock?: Partial<ControlClock>; controlBudget?: ResumeBudget }
+
 /** The run's secrets, once runDesktop knows them all (the secret variables included). */
 interface RunSecrets { secrets?: (string | undefined)[] }
 
-async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, held: RunSecrets, controlClock: Partial<ControlClock> | undefined): Promise<LaneSuccess | DesktopRepairSuccess | TaskFailure> {
+async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, held: RunSecrets, internal: DesktopTaskInternal): Promise<LaneSuccess | DesktopRepairSuccess | TaskFailure> {
   const t0 = Date.now();
   const vars = input.vars ?? {};
   // The step context's masker: the token, the client key, the signing key and the secret variables, which only a signed
@@ -451,7 +457,7 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
   let transport: ControlTransport | undefined;
   if (input.control) {
     try {
-      transport = new ControlTransport(input.control, { hash, ...declared(script) }, controlClock);
+      transport = new ControlTransport(input.control, { hash, ...declared(script) }, internal.controlClock, internal.controlBudget);
     } catch (err) {
       return fail('runner_unavailable', (err as Error).message, { ...ids, configError: true });
     }
@@ -540,8 +546,10 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
       if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
       try {
         // If this call times out after the runner began the run, runId stays unset and no run.end is sent: the runner's
-        // lease (leaseMs) frees it. Through RPA Control a busy runner is not waited for on this connection.
+        // lease (leaseMs) frees it. Through RPA Control a busy runner is not waited for on this connection, and the lease
+        // is a resumable channel's window once the machine has run.begin.
         beginSent = true;
+        transport?.runLease(leaseMs);
         await beginRun(client, id, leaseMs, transport ? 0 : busyUntil);
         break;
       } catch (err) {

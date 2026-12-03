@@ -9,22 +9,36 @@
 // is over. After `ready`, nothing is retried here: a close this end did not send, or a call with no answer, ends the
 // run (task.ts says whether its outcome is unknown: only once run.begin was sent). The one exception is the runner
 // refusing run.begin as busy before any step was sent: busy() closes with 4423 runner_busy and the next open connects
-// again. Resuming a channel is not in version 1: no `resume` is ever sent.
+// again.
+//
+// The resumable data channel (rpa-control/1, Resumable data channel): every connect announces it (X-RPA-Features). Only
+// when `ready` agrees it (channelFeatures with resumable-channel, and a channelSecret) does open() hand RunnerClient a
+// ResumableSocket instead of the TLS socket: the same WebSocket frames on the RunnerClient side, one binary frame with a
+// seq and an ack per message on the wire, and a drop resumed with resume=<channel> and the secret within the run's
+// lease, so RunnerClient sees one unbroken connection and nothing is sent twice at the JSON-RPC level. Every other
+// `ready` (an older RPA Control or machine) gets the TLS socket as before, and the direct connection never resumes.
 //
 // The client key is held in a private field: it is written only into the upgrade request, after the TLS handshake
 // verified the service's certificate, and never into a message. Text RPA Control sends (an error message, a close
-// reason) reaches a message only cut and cleaned (peerText) with the key masked, or not at all.
+// reason) reaches a message only cut and cleaned (peerText) with the key masked, or not at all. The channel secret is
+// held by the channel's ResumableSocket only, while the channel lives, and is written only into a resume frame.
 
+import { isUtf8 } from 'node:buffer';
+import { Duplex } from 'node:stream';
 import { createSecureContext, connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { isIP } from 'node:net';
 import type { RunnerClient, RunnerTransport } from './client.js';
 import {
-  CONTROL_ERRORS, CONTROL_WORKER_LIMITS, controlConnectRequest, ControlProtocolError, controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, matchesControlFormat,
+  CONTROL_ERRORS, CONTROL_PATHS, CONTROL_WORKER_LIMITS, controlConnectRequest, ControlProtocolError, controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, matchesControlFormat,
   parseControlErrorAnswer, parseControlWorkerMessage, type ControlErrorCode, type ControlRunMetadata, type ControlRunMode, type ControlWorkerMessage,
 } from './control-protocol.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
 import { peerText } from './peer-text.js';
 import { RunnerConnectError } from './protocol.js';
+import {
+  decodeResumableFrame, encodeResumableFrame, ENGINE_RESUME_BUDGET, parseChannelOffer, RESUME_DATA_FLAGS, RESUME_FEATURE, RESUME_FRAME_BYTES, RESUME_FRAME_KINDS, RESUME_LIMITS,
+  RESUME_QUERY, RESUME_RETRY_CODES, ResumableChannelError, ResumableWindow, resumeBackoffMs, resumeFeaturesHeader, type ChannelOffer, type ResumeBudget, type ResumeCharge,
+} from './resumable.js';
 import { acceptKey, encodeFrame, FrameReader, isValidCloseCode, newKey, OPCODE, PingAnswers, WS_CLOSE, WsProtocolError } from './ws.js';
 
 /**
@@ -275,21 +289,26 @@ export class ControlTransport implements RunnerTransport {
   readonly #policyHash: string | undefined;
   readonly #run: ControlRunMetadata;
   readonly #clock: ControlClock;
+  readonly #budget: ResumeBudget;
   #attempt = 0;
   #delayMs = 0;
   #waitUntil: number | undefined;
   #last: ControlConnectError | undefined;
   #ready: ControlWorkerMessage | undefined;
-  /** Connections attempted, refused or not (for messages and tests). */
+  /** The resumable channel open() returned last, if `ready` agreed one. */
+  #framed: ResumableSocket | undefined;
+  /** Connections attempted, refused or not, resumes included (for messages and tests). */
   attempts = 0;
 
   /**
    * Checks everything it can before connecting (URL, key, CA, target, wait, run metadata) and throws a plain Error with
-   * a configuration message, which never holds a value that was given.
+   * a configuration message, which never holds a value that was given. `budget`: the process's budget for resumable
+   * channels (tests give their own).
    */
-  constructor(endpoint: ControlEndpoint, run: { hash: string; bot?: string; version?: number }, clock: Partial<ControlClock> = {}) {
+  constructor(endpoint: ControlEndpoint, run: { hash: string; bot?: string; version?: number }, clock: Partial<ControlClock> = {}, budget: ResumeBudget = ENGINE_RESUME_BUDGET) {
     this.#address = controlAddress(endpoint.url);
     this.#clock = { ...REAL_CONTROL_CLOCK, ...clock };
+    this.#budget = budget;
     const machine = endpoint.machine;
     const pool = endpoint.pool;
     if ((machine === undefined) === (pool === undefined)) throw new Error(CONTROL_TARGET_INVALID);
@@ -328,9 +347,11 @@ export class ControlTransport implements RunnerTransport {
     return 'machine' in this.#target ? `machine "${this.#target.machine}"` : `pool "${this.#target.pool}"`;
   }
 
+  /** The connect request; every one announces the resumable channel. */
   #request(waitMs: number): { path: string; headers: Record<string, string> } {
     try {
-      return controlConnectRequest({ ...this.#target, waitMs, clientKey: this.#key, ...(this.#policyHash !== undefined ? { policyHash: this.#policyHash } : {}), run: this.#run });
+      const request = controlConnectRequest({ ...this.#target, waitMs, clientKey: this.#key, ...(this.#policyHash !== undefined ? { policyHash: this.#policyHash } : {}), run: this.#run });
+      return { path: request.path, headers: { ...request.headers, ...resumeFeaturesHeader([RESUME_FEATURE]) } };
     } catch (e) {
       if (!(e instanceof ControlProtocolError)) throw e;
       const f = e.field;
@@ -345,14 +366,16 @@ export class ControlTransport implements RunnerTransport {
   /**
    * Connects until RPA Control sends `ready`, backing off between attempts as the protocol says, within `timeoutMs`
    * (the run's time) and the wait for a free machine (waitMs, from the first attempt on): after a refusal, no attempt
-   * starts once that wait is over. Resolves with the socket, paused, positioned at the first pass-through byte. Throws
-   * ControlConnectError (refused, not reachable, out of time) or, when the signal aborts, an Error.
+   * starts once that wait is over. Resolves with the socket, paused, positioned at the first pass-through byte: the TLS
+   * socket, or a ResumableSocket when `ready` agreed the resumable channel. Throws ControlConnectError (refused, not
+   * reachable, out of time) or, when the signal aborts, an Error.
    */
-  async open({ timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal }): Promise<{ socket: TLSSocket; rest: Buffer }> {
+  async open({ timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal }): Promise<{ socket: Duplex; rest: Buffer }> {
     const clock = this.#clock;
     const deadline = clock.now() + timeoutMs;
     const waitUntil = this.#waitUntil ??= clock.now() + this.#waitMs;
     this.#ready = undefined;
+    this.#framed = undefined;
     for (;;) {
       if (signal?.aborted) throw new Error('aborted');
       if (this.#delayMs > 0) {
@@ -368,11 +391,55 @@ export class ControlTransport implements RunnerTransport {
       const waitMs = Math.max(0, Math.floor(Math.min(waitUntil - clock.now(), left)));
       // The wait for `ready` on this connection: the run's time, and at most a little past the wait for a machine.
       const readyBy = Math.min(deadline, waitUntil + CONTROL_READY_GRACE_MS);
+      let opened: Opened;
       try {
-        return await this.#once(waitMs, deadline, readyBy, signal);
+        opened = await this.#once(this.#request(waitMs), deadline, readyBy, signal);
       } catch (e) {
         if (!(e instanceof ControlConnectError) || e.action !== 'retry' || signal?.aborted) throw e;
         this.#retryAfter(e);
+        continue;
+      }
+      const { socket, rest, ready, offer } = opened;
+      this.#ready = ready;
+      if (!offer.resumable) return { socket, rest };
+      const channel = ready.channel;
+      this.#framed = new ResumableSocket({
+        socket, rest, secret: offer.channelSecret!, clock, budget: this.#budget,
+        reconnect: (until, abort) => this.#reconnect(channel, until, abort),
+      });
+      return { socket: this.#framed, rest: Buffer.alloc(0) };
+    }
+  }
+
+  /**
+   * The run's lease (leaseMs of run.begin), about to be sent: on a resumable channel it is the window for a resume once
+   * the machine has acknowledged run.begin (before that, defaultResumeWindowMs).
+   */
+  runLease(leaseMs: number): void {
+    this.#framed?.lease(leaseMs);
+  }
+
+  /**
+   * Connects again to resume a channel: resume=<channel> with the same client key, policy hash, run metadata and
+   * features, until `until()` (the window) passes. Retries not_leader, rate_limited, internal_error, a standard close
+   * code and no answer at all after resumeBackoffMs (Retry-After as its floor); any other refusal ends the attempts.
+   * Resolves with the socket after the `ready` that names the channel as resumable; throws what ended the attempts.
+   */
+  async #reconnect(channel: string, until: () => number, signal: AbortSignal): Promise<{ socket: TLSSocket; rest: Buffer }> {
+    const clock = this.#clock;
+    const request = { path: `${CONTROL_PATHS.connect}?${RESUME_QUERY.resume}=${channel}`, headers: this.#request(0).headers };
+    for (let attempt = 0; ; attempt++) {
+      if (signal.aborted) throw new Error('aborted');
+      const end = until();
+      if (clock.now() >= end) throw new ControlConnectError('The window to resume the channel passed.', 'stop');
+      try {
+        const { socket, rest } = await this.#once(request, end, end, signal, channel);
+        return { socket, rest };
+      } catch (e) {
+        if (signal.aborted || !(e instanceof ControlConnectError) || resumeAction(e) === 'stop') throw e;
+        const delay = resumeBackoffMs({ attempt, random: clock.random(), ...(e.detail.retryAfterSeconds !== undefined ? { retryAfterSeconds: e.detail.retryAfterSeconds } : {}) });
+        if (clock.now() + delay >= until()) throw e;
+        await clock.sleep(delay, signal);
       }
     }
   }
@@ -423,9 +490,11 @@ export class ControlTransport implements RunnerTransport {
     return refusal(this.#address.shown, this.target, Math.round(this.#waitMs / 1000), { ...rest, ...usable });
   }
 
-  /** One attempt: TLS, the upgrade, and the wait for `ready` (until readyBy at most). */
-  async #once(waitMs: number, deadline: number, readyBy: number, signal: AbortSignal | undefined): Promise<{ socket: TLSSocket; rest: Buffer }> {
-    const { path, headers } = this.#request(waitMs);
+  /**
+   * One attempt: TLS, the upgrade, and the wait for `ready` (until readyBy at most). `resume`: the channel the request
+   * resumes, which its `ready` must name as resumable.
+   */
+  async #once({ path, headers }: { path: string; headers: Record<string, string> }, deadline: number, readyBy: number, signal: AbortSignal | undefined, resume?: string): Promise<Opened> {
     this.attempts++;
     const socket = await this.#tls(deadline, signal);
     const key = newKey();
@@ -440,7 +509,7 @@ export class ControlTransport implements RunnerTransport {
       socket.destroy();
       throw this.#refused(answer);
     }
-    return this.#waitForReady(socket, answer.rest, readyBy, signal);
+    return this.#waitForReady(socket, answer.rest, readyBy, signal, resume);
   }
 
   /** TLS to RPA Control, its certificate verified against the system's CAs or the credential's CA. Nothing is written. */
@@ -600,10 +669,12 @@ export class ControlTransport implements RunnerTransport {
 
   /**
    * After the 101: answers pings, ignores pongs and messages of a type it does not know, and resolves at `ready` with
-   * the bytes after it. Closes with invalid_message on a message that does not parse; a close from RPA Control, a
-   * silence of silenceTimeoutMs or a broken connection rejects with what the reconnect table says.
+   * the bytes after it and the channel it offers. Closes with invalid_message on a message that does not parse (its
+   * channelFeatures and channelSecret included; for a resume, a ready that does not name that channel as resumable); a
+   * close from RPA Control, a silence of silenceTimeoutMs or a broken connection rejects with what the reconnect table
+   * says.
    */
-  #waitForReady(socket: TLSSocket, first: Buffer, readyBy: number, signal: AbortSignal | undefined): Promise<{ socket: TLSSocket; rest: Buffer }> {
+  #waitForReady(socket: TLSSocket, first: Buffer, readyBy: number, signal: AbortSignal | undefined, resume: string | undefined): Promise<Opened> {
     const clock = this.#clock;
     const a = this.#address;
     // Before ready only control messages: 1 MiB. After it the runner's messages, read by RunnerClient with its own limit.
@@ -613,7 +684,7 @@ export class ControlTransport implements RunnerTransport {
       let settled = false;
       const cancels: (() => void)[] = [];
       const send = (opcode: number, payload: Buffer) => { if (!socket.destroyed && socket.writable) socket.write(encodeFrame(opcode, payload, true)); };
-      const finish = (err: Error | undefined, ready?: ControlWorkerMessage) => {
+      const finish = (err: Error | undefined, ready?: { ready: ControlWorkerMessage; offer: ChannelOffer }) => {
         if (settled) return;
         settled = true;
         for (const c of cancels) c();
@@ -623,8 +694,7 @@ export class ControlTransport implements RunnerTransport {
         socket.off('error', onError);
         if (err) { socket.destroy(); reject(err); return; }
         socket.pause();
-        this.#ready = ready;
-        resolve({ socket, rest: reader.drain() });
+        resolve({ socket, rest: reader.drain(), ...ready! });
       };
       /** This end ends the connection: a close frame with the code (and the code's name as reason), then the socket. */
       const closeWith = (code: number, reason: string, err: Error) => {
@@ -669,15 +739,18 @@ export class ControlTransport implements RunnerTransport {
           const text = utf8(f.payload);
           if (text === undefined) { invalid('a text that is not UTF-8'); return; }
           let message: ControlWorkerMessage;
+          let offer: ChannelOffer;
           try {
             message = parseControlWorkerMessage(text);
+            offer = parseChannelOffer(JSON.parse(text) as Record<string, unknown>, resume !== undefined ? { resume: true } : {});
           } catch (e) {
             // A message of a type this version does not know is dropped; no connection closes over it.
             if (e instanceof ControlProtocolError && e.code === 'unknown_type') continue;
             invalid('a message that is not valid');
             return;
           }
-          finish(undefined, message);
+          if (resume !== undefined && message.channel !== resume) { invalid('a ready for another channel'); return; }
+          finish(undefined, { ready: message, offer });
           return;
         }
       };
@@ -709,6 +782,473 @@ export class ControlTransport implements RunnerTransport {
     });
   }
 }
+
+/** A connection after `ready`: the socket, the bytes already read after `ready`, the message and the channel it offers. */
+interface Opened { socket: TLSSocket; rest: Buffer; ready: ControlWorkerMessage; offer: ChannelOffer }
+
+/**
+ * A resume attempt's refusal: not_leader, rate_limited and internal_error (by RPA Control's code, or the close code the
+ * table knows for it) retry, and so do a standard close code and no answer at all; any other refusal stops. Without an
+ * answer, the engine's own verdict stands (a certificate the credential does not trust stops).
+ */
+function resumeAction(e: ControlConnectError): 'retry' | 'stop' {
+  const { code, status, closeCode } = e.detail;
+  if (code !== undefined) return RESUME_RETRY_CODES.includes(code) ? 'retry' : 'stop';
+  if (status !== undefined) return 'stop';
+  if (closeCode !== undefined) return closeCode < 4000 ? 'retry' : 'stop';
+  return e.action;
+}
+
+/** The bytes a masked client frame of `n` payload bytes takes on a socket. */
+const wsBytes = (n: number): number => n + (n < 126 ? 2 : n < 65_536 ? 4 : 10) + 4;
+
+/** The head of an unmasked WebSocket frame (FIN set) of `n` payload bytes: what a server sends RunnerClient. */
+function serverHead(opcode: number, n: number): Buffer {
+  const head = Buffer.alloc(n < 126 ? 2 : n < 65_536 ? 4 : 10);
+  head[0] = 0x80 | opcode;
+  if (n < 126) head[1] = n;
+  else if (n < 65_536) { head[1] = 126; head.writeUInt16BE(n, 2); }
+  else { head[1] = 127; head.writeBigUInt64BE(BigInt(n), 2); }
+  return head;
+}
+
+/** A data frame this end sent and keeps until the machine acknowledges it. */
+interface Kept { seq: number; frame: Buffer; charge: ResumeCharge; sentAt: number }
+/** One connection of a resumable channel. `pending`: writes its socket has not sent yet. */
+interface Link {
+  socket: TLSSocket; reader: FrameReader; pings: PingAnswers; pending: Set<{ charge: ResumeCharge; bytes: number }>; queuedBytes: number;
+  closed: boolean; awaitingResumed: boolean; cancelTimer: () => void;
+}
+
+/**
+ * A resumable data channel as RunnerClient's socket (rpa-control/1, Resumable data channel). On the RunnerClient side it
+ * reads and writes WebSocket frames as a runner does; on the wire each message is one binary frame with its seq and
+ * ack. It keeps what it sent until acknowledged (ResumableWindow, at most 80 MiB) and acknowledges what it receives
+ * (1 MiB, else within 1 s; a duplicate at once). Before it writes a data frame it asks the process budget: a frame that
+ * does not fit makes this channel give resume up (noresume) if it still keeps frames, else waits until its socket has
+ * sent enough, unless nothing is queued on that socket.
+ *
+ * A connection that closes or breaks without `end` or `refuse` is a drop: RunnerClient sees nothing, its writes are
+ * numbered and kept, and the channel connects again with resume=<channel> (reconnect) and sends `resume` with what it
+ * last received and the secret, then sends again what the machine lacks. The window: the run's lease (60 s until the
+ * machine acknowledged run.begin) from the later of the last frame the machine acknowledged (as sent) and the last frame
+ * received. When it passes, or a resume is refused, or the channel gave resume up, the socket ends as a broken
+ * connection would, so the run ends as it does today: outcome unknown.
+ */
+class ResumableSocket extends Duplex {
+  readonly #window = new ResumableWindow();
+  /** What the window keeps, in seq order, with the bytes to send it again. */
+  readonly #kept: Kept[] = [];
+  readonly #clock: ControlClock;
+  readonly #budget: ResumeBudget;
+  readonly #reconnect: (until: () => number, signal: AbortSignal) => Promise<{ socket: TLSSocket; rest: Buffer }>;
+  readonly #abort = new AbortController();
+  /** RunnerClient's frames (masked, as a client sends them). */
+  readonly #out = new FrameReader(true, RESUME_LIMITS.maxFrameBytes - RESUME_FRAME_BYTES.data);
+  /** Held for the channel's life only; written only into a resume frame. */
+  #secret: string | undefined;
+  #link: Link | undefined;
+  /** Nothing resumes the channel any more: it ended either way, or this end closed it. */
+  #ended = false;
+  #resuming = false;
+  #ackTimer: (() => void) | undefined;
+  readonly #readyAt: number;
+  #ackedSentAt = 0;
+  #receivedAt = 0;
+  #leaseMs: number = RESUME_LIMITS.defaultResumeWindowMs;
+  #pendingLease: { ms: number; seq: number } | undefined;
+
+  constructor(o: {
+    socket: TLSSocket; rest: Buffer; secret: string; clock: ControlClock; budget: ResumeBudget;
+    reconnect: (until: () => number, signal: AbortSignal) => Promise<{ socket: TLSSocket; rest: Buffer }>;
+  }) {
+    super();
+    this.#secret = o.secret;
+    this.#clock = o.clock;
+    this.#budget = o.budget;
+    this.#reconnect = o.reconnect;
+    this.#readyAt = o.clock.now();
+    this.#attach(o.socket, false);
+    this.#read(this.#link!, o.rest);
+    o.socket.resume();
+  }
+
+  /** The lease run.begin names: the window once the machine acknowledged it. */
+  lease(ms: number): void {
+    this.#pendingLease = { ms: Math.min(Math.max(0, ms), RESUME_LIMITS.maxResumeWindowMs), seq: this.#window.state().lastSent + 1 };
+  }
+
+  /** The window ends: the lease from the later of open, the last acknowledged frame's sending and the last receipt. */
+  #windowEnd(): number {
+    return Math.max(this.#readyAt, this.#ackedSentAt, this.#receivedAt) + this.#leaseMs;
+  }
+
+  // ---- RunnerClient's side
+
+  override _read(): void {
+    const link = this.#link;
+    if (link && !link.closed && link.socket.isPaused()) link.socket.resume();
+  }
+
+  override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+    this.#written(chunk).then(() => callback(), () => callback());
+  }
+
+  async #written(chunk: Buffer): Promise<void> {
+    let frames;
+    try {
+      frames = this.#out.push(chunk);
+    } catch {
+      // RunnerClient writes whole frames by the rules: a broken one is a bug, and the channel ends.
+      this.#fail();
+      return;
+    }
+    for (const f of frames) {
+      if (this.#ended) return;
+      if (f.opcode === OPCODE.text || f.opcode === OPCODE.binary) await this.#send(f.payload, f.opcode === OPCODE.text);
+      else if (f.opcode === OPCODE.close) { this.#close(f.payload); return; }
+      // Pings and pongs stay on the connection: RPA Control's pings are answered there, RunnerClient gets none.
+    }
+  }
+
+  /** One message of RunnerClient as a data frame: through the budget, numbered, kept, and written when connected. */
+  async #send(payload: Buffer, text: boolean): Promise<void> {
+    const body = text ? payload.toString('utf8') : payload;
+    const frameBytes = RESUME_FRAME_BYTES.data + (text ? Buffer.byteLength(body as string) : payload.length);
+    const bytes = wsBytes(frameBytes);
+    for (;;) {
+      if (this.#ended) return;
+      // 1. It fits. 2. It does not, and the channel still keeps frames for resume: it gives resume up, and checks again.
+      // 3. It still does not: it waits until the sockets have sent enough, unless nothing is queued on its own socket.
+      if (this.#budget.fits(bytes)) break;
+      if (this.#window.state().resumable) { this.#giveUp(); continue; }
+      if ((this.#link?.queuedBytes ?? 0) === 0) break;
+      await this.#budget.changed(this.#abort.signal);
+    }
+    let sent: { seq: number; ack: number; noresume?: true };
+    try {
+      sent = this.#window.send(frameBytes);
+    } catch {
+      this.#fail();
+      return;
+    }
+    this.#syncKept();
+    // Over the 80 MiB cap while not connected: what was kept is gone, so the channel ends.
+    if (this.#window.state().phase === 'ended') { this.#fail(); return; }
+    // Over the cap while connected: noresume goes before the frame.
+    if (sent.noresume) this.#control(encodeResumableFrame({ kind: 'noresume' }));
+    const frame = encodeResumableFrame({ kind: 'data', seq: sent.seq, ack: sent.ack, payload: body });
+    const charge = this.#budget.charge(bytes);
+    if (this.#window.state().retainedFrames === this.#kept.length + 1) {
+      this.#kept.push({ seq: sent.seq, frame, charge, sentAt: this.#clock.now() });
+      charge.keep(true);
+    }
+    // A data frame carries the ack.
+    this.#cancelAck();
+    const link = this.#open();
+    if (link) this.#put(link, encodeFrame(OPCODE.binary, frame, true), charge);
+  }
+
+  /** RunnerClient closes: the run is over (or the runner was busy). `end`, then its close frame, then the socket. */
+  #close(payload: Buffer): void {
+    const link = this.#open();
+    this.#ended = true;
+    if (link) {
+      this.#control(encodeResumableFrame({ kind: 'end' }));
+      this.#closeLink(link, payload.length >= 2 ? payload : closePayload(1000));
+    }
+    this.#forget();
+    process.nextTick(() => this.destroy());
+  }
+
+  override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    if (!this.#ended) {
+      // RunnerClient ended the connection at once (cancelled, out of time): the channel ends, so the machine does not
+      // wait for a resume.
+      this.#ended = true;
+      const link = this.#open();
+      if (link) {
+        this.#control(encodeResumableFrame({ kind: 'end' }));
+        this.#closeLink(link, closePayload(1000));
+      }
+    }
+    this.#forget();
+    const link = this.#link;
+    if (link && !link.closed) this.#closeLink(link);
+    callback(error);
+  }
+
+  /** Nothing is kept or remembered any more: the window, the budget's charges, the timers, the secret. */
+  #forget(): void {
+    this.#ended = true;
+    this.#abort.abort();
+    this.#window.end();
+    this.#syncKept();
+    this.#cancelAck();
+    this.#secret = undefined;
+  }
+
+  /** The channel ended without this end ending it: RunnerClient sees a broken connection (outcome unknown). */
+  #fail(): void {
+    this.#forget();
+    const link = this.#link;
+    if (link && !link.closed) this.#closeLink(link);
+    this.destroy();
+  }
+
+  // ---- the connection
+
+  #attach(socket: TLSSocket, awaitingResumed: boolean): Link {
+    const link: Link = {
+      socket, reader: new FrameReader(false, RESUME_LIMITS.maxFrameBytes), pings: new PingAnswers(socket, true), pending: new Set(), queuedBytes: 0,
+      closed: false, awaitingResumed, cancelTimer: () => undefined,
+    };
+    this.#link = link;
+    socket.on('data', (chunk: Buffer) => this.#read(link, chunk));
+    socket.on('error', () => undefined);
+    socket.once('close', () => this.#dropped(link));
+    return link;
+  }
+
+  /** The connection this end may send data frames on now: connected, resumed, and the window open. */
+  #open(): Link | undefined {
+    const link = this.#link;
+    return link && !link.closed && !link.awaitingResumed && this.#window.state().phase === 'open' ? link : undefined;
+  }
+
+  /** Writes to a connection, counted in the budget as queued until the socket has sent it. */
+  #put(link: Link, bytes: Buffer, charge: ResumeCharge): void {
+    const entry = { charge, bytes: bytes.length };
+    link.pending.add(entry);
+    link.queuedBytes += entry.bytes;
+    charge.queue(1);
+    link.socket.write(bytes, () => this.#sent(link, entry));
+  }
+
+  #sent(link: Link, entry: { charge: ResumeCharge; bytes: number }): void {
+    if (!link.pending.delete(entry)) return;
+    link.queuedBytes -= entry.bytes;
+    entry.charge.queue(-1);
+  }
+
+  /** A frame other than data (ack, noresume, end, resume, refuse) on the current connection. */
+  #control(frame: Buffer): void {
+    const link = this.#link;
+    if (!link || link.closed || link.socket.destroyed) return;
+    this.#put(link, encodeFrame(OPCODE.binary, frame, true), this.#budget.charge(wsBytes(frame.length)));
+  }
+
+  /** This end closes a connection: a close frame when given, then the end; the socket goes after a second at most. */
+  #closeLink(link: Link, closeFrame?: Buffer): void {
+    const socket = link.socket;
+    if (socket.destroyed || socket.writableEnded) return;
+    if (closeFrame) socket.write(encodeFrame(OPCODE.close, closeFrame, true));
+    socket.end();
+    setTimeout(() => socket.destroy(), CLOSE_WAIT_MS).unref();
+  }
+
+  /** A connection closed or broke. Without end or refuse first, it is a drop: the channel resumes, or ends. */
+  #dropped(link: Link): void {
+    if (link.closed) return;
+    link.closed = true;
+    link.cancelTimer();
+    for (const entry of link.pending) entry.charge.queue(-1);
+    link.pending.clear();
+    link.queuedBytes = 0;
+    if (this.#link !== link) return;
+    this.#cancelAck();
+    if (this.#ended) return;
+    const { resume } = this.#window.drop();
+    this.#syncKept();
+    if (!resume) { this.#fail(); return; }
+    void this.#resume();
+  }
+
+  /** Connects again within the window and sends `resume`; the machine's `resumed` comes to #read. */
+  async #resume(): Promise<void> {
+    if (this.#resuming) return;
+    this.#resuming = true;
+    try {
+      let next: { socket: TLSSocket; rest: Buffer };
+      try {
+        next = await this.#reconnect(() => this.#windowEnd(), this.#abort.signal);
+      } catch {
+        // The window passed, or a refusal that stops (channel_unknown, another code), or this end closed meanwhile.
+        if (!this.#ended) this.#fail();
+        return;
+      }
+      if (this.#ended) { next.socket.destroy(); return; }
+      const { lastReceived } = this.#window.reconnect();
+      const link = this.#attach(next.socket, true);
+      this.#control(encodeResumableFrame({ kind: 'resume', lastReceived, secret: this.#secret! }));
+      // Nothing but `resumed` (or `refuse`) is waited for, and not past the window: then it is a drop again.
+      link.cancelTimer = this.#clock.setTimer(() => link.socket.destroy(), Math.max(1, this.#windowEnd() - this.#clock.now()));
+      this.#read(link, next.rest);
+      next.socket.resume();
+    } finally {
+      this.#resuming = false;
+    }
+  }
+
+  // ---- what arrives
+
+  #read(link: Link, chunk: Buffer): void {
+    if (link.closed || chunk.length === 0) return;
+    let messages;
+    try {
+      messages = link.reader.push(chunk);
+    } catch (e) {
+      this.#refuse(e instanceof WsProtocolError && e.closeCode === WS_CLOSE.tooBig ? 'too_large' : 'invalid_message');
+      return;
+    }
+    for (const m of messages) {
+      if (link.closed || this.#ended) return;
+      if (m.opcode === OPCODE.ping) {
+        // A peer that floods pings or reads nothing: the connection ends, which is a drop.
+        if (!link.pings.answer(m.payload)) link.socket.destroy();
+        continue;
+      }
+      if (m.opcode === OPCODE.pong) continue;
+      if (m.opcode === OPCODE.close) {
+        // RPA Control's close (it never forwards the machine's): a drop. Answered with its code, then the end.
+        const code = m.payload.length >= 2 ? m.payload.readUInt16BE(0) : undefined;
+        this.#closeLink(link, code !== undefined && isValidCloseCode(code) ? m.payload.subarray(0, 2) : m.payload.length === 0 ? Buffer.alloc(0) : closePayload(WS_CLOSE.protocolError));
+        // Resumed at once: the drop is not held up by a peer that keeps the TCP connection open.
+        link.socket.destroy();
+        return;
+      }
+      if (m.opcode !== OPCODE.binary) { this.#refuse('invalid_message'); return; }
+      this.#frame(link, m.payload);
+    }
+  }
+
+  /** One frame from the machine. */
+  #frame(link: Link, message: Buffer): void {
+    const kind = message[0];
+    try {
+      if (kind === RESUME_FRAME_KINDS.data) {
+        if (link.awaitingResumed) throw new ResumableChannelError('invalid_message', 'kind');
+        // The head through the codec (kind, size, flags, seq); the message itself stays a view, decoded by RunnerClient.
+        const head = decodeResumableFrame(message.subarray(0, RESUME_FRAME_BYTES.data)) as { seq: number; ack: number };
+        const payload = message.subarray(RESUME_FRAME_BYTES.data);
+        const text = (message[1]! & RESUME_DATA_FLAGS.text) !== 0;
+        if (text && !isUtf8(payload)) throw new ResumableChannelError('invalid_message', 'payload');
+        this.#acknowledged(head.ack);
+        const got = this.#window.receive(head.seq, head.ack, message.length);
+        this.#syncKept();
+        this.#receivedAt = this.#clock.now();
+        if (got === 'deliver') this.#deliver(text, payload);
+        this.#ackIfDue();
+        return;
+      }
+      const frame = decodeResumableFrame(message);
+      if (link.awaitingResumed) {
+        if (frame.kind === 'refuse') { this.#fail(); return; }
+        if (frame.kind !== 'resumed') throw new ResumableChannelError('invalid_message', 'kind');
+        this.#resumed(link, frame.lastReceived);
+        return;
+      }
+      switch (frame.kind) {
+        case 'ack':
+          this.#acknowledged(frame.ack);
+          this.#window.ack(frame.ack);
+          this.#syncKept();
+          return;
+        case 'noresume':
+          this.#window.peerGaveUp();
+          this.#syncKept();
+          return;
+        case 'end':
+        case 'refuse':
+          // The machine ended the channel, or refused: nothing resumes it. To RunnerClient, the connection ended.
+          this.#fail();
+          return;
+        default:
+          throw new ResumableChannelError('invalid_message', 'kind');
+      }
+    } catch (e) {
+      this.#refuse(e instanceof ResumableChannelError && e.code === 'too_large' ? 'too_large' : 'invalid_message');
+    }
+  }
+
+  /** The machine's `resumed`: what it last received; everything after that is sent again, in order. */
+  #resumed(link: Link, lastReceived: number): void {
+    link.cancelTimer();
+    this.#acknowledged(lastReceived);
+    this.#window.resumed(lastReceived);
+    link.awaitingResumed = false;
+    this.#syncKept();
+    const now = this.#clock.now();
+    for (const k of this.#kept) {
+      k.sentAt = now;
+      this.#put(link, encodeFrame(OPCODE.binary, k.frame, true), k.charge);
+    }
+  }
+
+  /** Hands a message to RunnerClient as a runner's frame; a full RunnerClient pauses the connection. */
+  #deliver(text: boolean, payload: Buffer): void {
+    let more = this.push(serverHead(text ? OPCODE.text : OPCODE.binary, payload.length));
+    if (payload.length > 0) more = this.push(payload);
+    if (!more) this.#link?.socket.pause();
+  }
+
+  /** The machine acknowledged up to `ack`: the window counts from when the latest of those frames was sent. */
+  #acknowledged(ack: number): void {
+    for (const k of this.#kept) {
+      if (k.seq > ack) break;
+      this.#ackedSentAt = Math.max(this.#ackedSentAt, k.sentAt);
+    }
+    const lease = this.#pendingLease;
+    if (lease && ack >= lease.seq) {
+      this.#leaseMs = lease.ms;
+      this.#pendingLease = undefined;
+    }
+  }
+
+  /** The window released what the machine acknowledged (or everything): so do the charges. */
+  #syncKept(): void {
+    const retained = this.#window.state().retainedFrames;
+    while (this.#kept.length > retained) this.#kept.shift()!.charge.keep(false);
+  }
+
+  #ackIfDue(): void {
+    const due = this.#window.ackDue();
+    if (due === 'now') { this.#sendAck(); return; }
+    if (due === 'soon' && !this.#ackTimer) this.#ackTimer = this.#clock.setTimer(() => { this.#ackTimer = undefined; this.#sendAck(); }, RESUME_LIMITS.ackDelayMs);
+  }
+
+  #sendAck(): void {
+    this.#cancelAck();
+    if (!this.#open() || this.#window.ackDue() === 'none') return;
+    this.#control(encodeResumableFrame({ kind: 'ack', ack: this.#window.takeAck() }));
+  }
+
+  #cancelAck(): void {
+    this.#ackTimer?.();
+    this.#ackTimer = undefined;
+  }
+
+  /** This end gives resume up (over the budget): noresume, and nothing is kept from now on. */
+  #giveUp(): void {
+    const { noresume } = this.#window.giveUp();
+    this.#syncKept();
+    if (this.#window.state().phase === 'ended') { this.#fail(); return; }
+    if (noresume) this.#control(encodeResumableFrame({ kind: 'noresume' }));
+  }
+
+  /** The machine broke the frame rules: `refuse` with the code, the close with its close code, and the channel ends. */
+  #refuse(code: 'invalid_message' | 'too_large'): void {
+    const link = this.#link;
+    if (link && !link.closed) {
+      this.#control(encodeResumableFrame({ kind: 'refuse', code }));
+      this.#closeLink(link, closePayload(CONTROL_ERRORS[code].close!, code));
+    }
+    this.#fail();
+  }
+}
+
+/** After a close frame, how long this end waits for the peer to end the TCP connection (closeHandshakeTimeoutMs). */
+const CLOSE_WAIT_MS = 1_000;
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 function utf8(bytes: Buffer): string | undefined {
