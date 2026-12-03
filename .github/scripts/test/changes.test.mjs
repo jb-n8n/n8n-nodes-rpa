@@ -31,12 +31,12 @@ const CASES = [
   ['the step reference (the engine checks its JSON blocks; the n8n image bundles it)', ['docs/reference/steps.md'], only('engine', 'packages', 'n8n_image')],
   ['the root README (the engine checks its JSON blocks)', ['README.md'], only('engine', 'packages')],
   ['AGENTS.md (the n8n image copies it)', ['AGENTS.md'], only('packages', 'n8n_image')],
-  ['the engine', ['packages/engine/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
-  ["the engine's package.json (the image tests use its playwright-core)", ['packages/engine/package.json'], only('engine', 'acceptance', 'packages', 'browser_image', 'n8n_image')],
-  ['the node package', ['packages/n8n-nodes-rpa/nodes/Playwright/execute.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
-  ["the node package's README (not a .ts file)", ['packages/n8n-nodes-rpa/README.md'], only('acceptance', 'packages', 'n8n_image')],
-  ["the node package's templates (the engine checks their steps)", ['packages/n8n-nodes-rpa/templates/approve-by-email.json'], only('engine', 'acceptance', 'packages', 'n8n_image')],
-  ['the eval package', ['packages/eval/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
+  ['the engine (the n8n image bakes it into the node)', ['packages/engine/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the engine's package.json (the image tests use its playwright-core)", ['packages/engine/package.json'], only('engine', 'acceptance', 'packages', 'browser_image', 'n8n_image', 'control_e2e')],
+  ['the node package', ['packages/n8n-nodes-rpa/nodes/Playwright/execute.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node package's README (not a .ts file)", ['packages/n8n-nodes-rpa/README.md'], only('acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node package's templates (the engine checks their steps)", ['packages/n8n-nodes-rpa/templates/approve-by-email.json'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ['the eval package (it is not part of the node: no end-to-end run)', ['packages/eval/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
   ['the sample site', ['sandbox/portal/erp.js'], only('engine', 'acceptance', 'packages', 'n8n_image')],
   ['the desktop runner', ['desktop/runner/src/Rpa.Runner.Core/RunnerService.cs'], only('packages')],
   ['Stage.ps1 (the engine pins its Node and browser versions)', ['desktop/installer/build/Stage.ps1'], only('engine', 'packages')],
@@ -55,6 +55,18 @@ const CASES = [
   ['the end-to-end test through RPA Control (deploy/ is make -C deploy check\'s)', ['deploy/test/control-e2e.sh'], only('packages', 'deploy', 'control_e2e')],
   ["the engine's transport through RPA Control", ['packages/engine/src/desktop/control-client.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
   ["the node's RPA Control credential", ['packages/n8n-nodes-rpa/nodes/Playwright/control.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node's policy gate (a run through RPA Control passes it)", ['packages/n8n-nodes-rpa/nodes/Playwright/policy-gate.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node's policy", ['packages/n8n-nodes-rpa/nodes/Playwright/policy.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node's configuration", ['packages/n8n-nodes-rpa/nodes/Playwright/config.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node's engine setup", ['packages/n8n-nodes-rpa/nodes/Playwright/engine.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node's Run Steps properties", ['packages/n8n-nodes-rpa/nodes/Playwright/description/runSteps.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node's class", ['packages/n8n-nodes-rpa/nodes/Playwright/Playwright.node.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ['the RPA Control credential', ['packages/n8n-nodes-rpa/credentials/RpaControlApi.credentials.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the engine's secret masking (the RPA Control client imports it)", ['packages/engine/src/secrets/mask.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ['RPA Control\'s protocol module (the service runs it; the n8n image bakes it in)', ['images/control/protocol/limits.mjs'], only('packages', 'control_db', 'control_image', 'control_e2e')],
+  ["the end-to-end test's TLS front", ['deploy/test/tls-front.mjs'], only('packages', 'deploy', 'control_e2e')],
+  ["the end-to-end test's compose file", ['deploy/test/control-e2e.compose.yml'], only('packages', 'deploy', 'control_e2e')],
+  ["the development compose file (the end-to-end test does not start it)", ['docker-compose.dev.yml'], only('packages', 'browser_image')],
   ['another workflow', ['.github/workflows/codeql.yml'], only('packages')],
   ['this workflow', ['.github/workflows/ci.yml'], ALL],
   ['the change filter itself', ['.github/scripts/changes.sh'], ALL],
@@ -69,6 +81,15 @@ const CASES = [
 for (const [name, paths, want] of CASES) {
   test(`${name}: ${paths.join(', ')}`, () => assert.deepEqual(classify(paths), want));
 }
+
+// The n8n image the end-to-end test builds bundles the engine into the node package: every tracked file of both packages
+// must run the end-to-end job, so a new file there cannot be missed.
+test('every tracked file of the engine and the node package is an input of control_e2e', () => {
+  const tracked = execFileSync('git', ['ls-files', '-z', 'packages/engine', 'packages/n8n-nodes-rpa'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
+  assert.ok(tracked.length > 50, `found only ${tracked.length}`);
+  const missed = tracked.filter((p) => classify([p]).control_e2e !== 'true');
+  assert.deepEqual(missed, []);
+});
 
 test('no paths at all: every class is true', () => assert.deepEqual(classify([]), ALL));
 
