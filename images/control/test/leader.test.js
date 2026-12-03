@@ -212,6 +212,10 @@ function poolFor(name, max = 3, log = memoryLog().log) {
 
 /** The lease as the database has it. */
 const leaseRow = async (db) => (await db.query('SELECT epoch::int AS epoch, holder FROM leader')).rows[0];
+/** The lease's renewed_at as the database keeps it (microseconds), to compare on the database's own clock. */
+const renewedAt = async (db) => (await db.query('SELECT renewed_at::text AS t FROM leader')).rows[0].t;
+/** How long after `since` (a renewed_at of renewedAt) the lease was renewed or taken last, on the database's clock, in ms. */
+const renewedSince = async (db, since) => Number((await db.query('SELECT extract(epoch FROM renewed_at - $1::timestamptz) * 1000 AS ms FROM leader', [since])).rows[0].ms);
 /** Moves renewed_at back by an hour: on the database's clock the lease has run out. */
 const expire = (db) => db.query("UPDATE leader SET renewed_at = renewed_at - interval '1 hour'");
 const failovers = async (db) => (await db.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'control.failover' ORDER BY seq")).rows.map((r) => r.event);
@@ -277,13 +281,20 @@ test('a leader that is killed is taken over within the lease (10 s, here 2 s) wi
     await a.start();
     await b.start();
     assert.equal(a.isLeader(), true);
-    // kill -9: a stops without a word (no release, no fence of its own); its lease is no longer renewed.
-    await a.tick(); // a renewal just now: the takeover can come at most takeoverMs after it
+    // kill -9: a stops without a word (no release, no fence of its own); its lease is no longer renewed. The awaited
+    // tick ends any round in flight (tick() hands back a round its timer started) and renews; close() then stops the
+    // timer before it runs again, so the renewed_at read next is a's last.
+    await a.tick();
     const killedAt = performance.now();
     a.close();
+    const lastRenewal = await renewedAt(db);
     await until(() => b.isLeader(), FAST.takeoverMs + FAST.renewMs + 2_000, 'b leads');
+    // Not before the lease ran out, on the database's clock as the product judges it: the takeover sets renewed_at to
+    // its own now(), which passed the check renewed_at <= now() - takeoverMs. Exact, so no slack.
+    const heldMs = await renewedSince(db, lastRenewal);
+    assert.ok(heldMs >= FAST.takeoverMs, `not before the lease ran out on the database's clock (${heldMs} ms)`);
+    // Soon after it, on this clock: killedAt comes after the last renewal, so this bound can only be generous.
     const tookMs = events.find((e) => e.who === 'b' && e.leading).at - killedAt;
-    assert.ok(tookMs >= FAST.takeoverMs - 50, `not before the lease ran out on the database's clock (${tookMs} ms)`);
     assert.ok(tookMs <= FAST.takeoverMs + 1_000, `within the lease and a moment (${tookMs} ms)`);
     assert.deepEqual(await leaseRow(db), { epoch: 2, holder: 'test-host/b' });
     const all = await failovers(db);
@@ -392,16 +403,21 @@ test('a leader cut off from Postgres fences at 7 s (here 3.5 s), before the othe
         await a.leader.start();
         await b.leader.start();
         assert.equal(a.leader.isLeader(), true);
+        // The awaited tick ends any round in flight and renews; the cut right after it drops every later renewal of
+        // a's (no byte passes the proxy), so the renewed_at read next is a's last.
         await a.leader.tick();
         const cutAt = performance.now();
         proxy.cut();
+        const lastRenewal = await renewedAt(pool);
         await until(() => b.leader.isLeader(), 20_000, 'b leads');
         const fenced = events.find((e) => e.who === 'a' && !e.leading);
         const led = events.find((e) => e.who === 'b' && e.leading);
         assert.equal(fenced?.reason, 'fenced');
         // The exact 7 s is the manual-clock test's; here: on its own, well before the takeover could happen.
         assert.ok(fenced.at - cutAt < HALF.fenceMs + 1_000, `a fenced ${Math.round(fenced.at - cutAt)} ms after its last renewal`);
-        assert.ok(led.at - cutAt >= HALF.takeoverMs - 300, `b took over only when the lease ran out (${Math.round(led.at - cutAt)} ms)`);
+        // b took over only when the lease ran out, on the database's clock as the product judges it (exact, no slack).
+        const heldMs = await renewedSince(pool, lastRenewal);
+        assert.ok(heldMs >= HALF.takeoverMs, `b took over only when the lease ran out (${heldMs} ms on the database's clock)`);
         assert.ok(fenced.at < led.at, `a stopped leading before b started (${Math.round(led.at - fenced.at)} ms between)`);
       } finally {
         for (const r of [a, b]) r.leader.close();
