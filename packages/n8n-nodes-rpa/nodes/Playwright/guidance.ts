@@ -21,6 +21,7 @@ export const GUIDANCE: Record<ErrorCode, string> = {
   busy: 'Another run using this Site Login or desktop runner is in progress. This run was skipped.',
   password_change_failed: 'The site did not confirm the new password: its change-password page came back, or still showed when the wait for its answer ran out (then the new password may or may not be in force). The login breaker stays closed. Keep the pending password, and check the site\'s password rules and the run variable that holds it.',
   runner_unavailable: 'n8n could not use the desktop runner; the message says why. Check the RPA Desktop Runner credential, then run rpa status on the runner machine.',
+  not_started: 'One Session for All Items stopped before this item, so none of its steps ran: an earlier item failed, the connection ended, or the time left would not fit it. The message says which. Run these items again in another execution, or use queue items for work that does not fit one run.',
 };
 
 /** auth_blocked because the One-Time Code Workflow gave no code (the engine's `the one-time code workflow …` failures). */
@@ -173,6 +174,8 @@ export const DECIDED_BY: Record<ErrorCode, DecidedBy> = {
   busy: 'agent',
   password_change_failed: 'person',
   runner_unavailable: 'person',
+  // Nothing ran for the item: running it again is safe once the item that stopped the session is dealt with.
+  not_started: 'agent',
 };
 
 /** This package's version: the errors reference is linked at its tag (test/error-catalogue.test.ts pins it to package.json). */

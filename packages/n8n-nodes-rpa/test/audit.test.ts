@@ -459,6 +459,25 @@ describe('audit: Run Steps', () => {
     expect(route.events[0]).toMatchObject({ surface: 'desktop', bot: { name: 'erp-orders', version: 1 } });
   });
 
+  it('One Session for All Items: every item\'s start before the session, its end after, each with the same random session id and its number', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const { engine } = engineFor();
+    const sessions = vi.fn(async () => [
+      scriptOk({ name: 'erp-orders', version: 1 }), taskFail('drift_detected', 'Step 1 (Click): no element matched'), taskFail('not_started', 'Item 2 failed.'),
+    ] as never);
+    Object.assign(engine, { runDesktopSession: sessions });
+    const users = ['first-user-value', 'second-user-value', 'third-user-value'];
+    const params = (i: number) => ({ ...RUN_STEPS, steps: DESKTOP, startUrl: '', oneSessionForAllItems: true, options: { saveTrace: 'never', variables: { values: [{ name: 'user', value: users[i] }] } } });
+    await exec(ctxOf({}, { params, items: users.map(() => ({ json: {} })), credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    expect(sessions).toHaveBeenCalledTimes(1);
+    expect(names()).toEqual(['bot.run:start:ok', 'bot.run:start:ok', 'bot.run:start:ok', 'bot.run:end:ok', 'bot.run:end:failed', 'bot.run:end:failed']);
+    const id = (route.events[0].session as { id: string }).id;
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(route.events.map((e) => e.session)).toEqual([1, 2, 3, 1, 2, 3].map((item) => ({ id, items: 3, item })));
+    expect(route.events.slice(3).map((e) => e.code)).toEqual([undefined, 'drift_detected', 'not_started']);
+    for (const u of users) expect(JSON.stringify(route.events)).not.toContain(u);
+  });
+
   it('an item refused before its run starts is bot.refuse; an instance policy refusal is policy.refuse alone', async () => {
     vi.stubEnv('RPA_POLICY', policyWith(undefined, { services: { browser: [{ url: 'ws://browser:3000' }] } }));
     const { engine } = engineFor();
