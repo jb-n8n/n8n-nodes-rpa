@@ -592,6 +592,43 @@ describe('audit: Run Steps', () => {
     expect(route.events[0]).toMatchObject({ surface: 'desktop', bot: { name: 'erp-orders', version: 1 } });
   });
 
+  it('One Session for All Items: every item\'s start before the session, its end after, each with the same random session id and its number', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const { engine } = engineFor();
+    const sessions = vi.fn(async () => [
+      scriptOk({ name: 'erp-orders', version: 1 }), taskFail('drift_detected', 'Step 1 (Click): no element matched'), taskFail('not_started', 'Item 2 failed.'),
+    ] as never);
+    Object.assign(engine, { runDesktopSession: sessions });
+    const users = ['first-user-value', 'second-user-value', 'third-user-value'];
+    const params = (i: number) => ({ ...RUN_STEPS, steps: DESKTOP, startUrl: '', oneSessionForAllItems: true, options: { saveTrace: 'never', variables: { values: [{ name: 'user', value: users[i] }] } } });
+    await exec(ctxOf({}, { params, items: users.map(() => ({ json: {} })), credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    expect(sessions).toHaveBeenCalledTimes(1);
+    expect(names()).toEqual(['bot.run:start:ok', 'bot.run:start:ok', 'bot.run:start:ok', 'bot.run:end:ok', 'bot.run:end:failed', 'bot.run:end:failed']);
+    const id = (route.events[0].session as { id: string }).id;
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(route.events.map((e) => e.session)).toEqual([1, 2, 3, 1, 2, 3].map((item) => ({ id, items: 3, item })));
+    expect(route.events.slice(3).map((e) => e.code)).toEqual([undefined, 'drift_detected', 'not_started']);
+    for (const u of users) expect(JSON.stringify(route.events)).not.toContain(u);
+  });
+
+  it('One Session for All Items: the failed item carries its failure evidence, and the items after it (not_started) carry none', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const { engine } = engineFor();
+    const sessions = vi.fn(async () => [
+      scriptOk({ name: 'erp-orders', version: 1 }),
+      taskFail('drift_detected', 'Step 1 (Click): no element matched', { evidence: 'picture', screenshot: Buffer.from('Planted-png-78'), controls: 'Window: "W" (w.exe)\n  [e1] Button "Planted-78"' }),
+      taskFail('not_started', 'Item 2 failed.'),
+    ] as never);
+    Object.assign(engine, { runDesktopSession: sessions });
+    const params = (i: number) => ({ ...RUN_STEPS, steps: DESKTOP, startUrl: '', oneSessionForAllItems: true, options: { saveTrace: 'never', variables: { values: [{ name: 'user', value: `user-${i}` }] } } });
+    const [data] = await exec(ctxOf({}, { params, items: [0, 1, 2].map(() => ({ json: {} })), credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    expect((sessions.mock.calls[0] as unknown[])[0]).toMatchObject({ evidence: 'take' });
+    expect(data.map((d) => Object.keys(d.binary ?? {}).sort())).toEqual([[], ['controls', 'screenshot'], []]);
+    expect(details(data[2])).not.toHaveProperty('evidence');
+    expect(route.events.slice(3).map((e) => e.evidence)).toEqual([undefined, 'picture', undefined]);
+    expect(JSON.stringify(route.events)).not.toContain('Planted');
+  });
+
   it('a failed desktop run with failure evidence: bot.run end says which (picture or text), never the evidence itself', async () => {
     vi.stubEnv('RPA_POLICY', policyWith());
     const { desktopRuns } = engineFor();

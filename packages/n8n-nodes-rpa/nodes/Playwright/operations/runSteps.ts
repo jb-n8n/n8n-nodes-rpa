@@ -15,7 +15,8 @@ import { executionPolicy } from '../policy-gate.js';
 import { configErrorItem, dataItem, failureItem, OUTPUT_NOT_BUILT, repairedStepsItem } from '../output.js';
 import { codeSettingsFor } from './codeWorkflow.js';
 import { browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData } from './common.js';
-import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopStepsItem } from './runDesktopSteps.js';
+import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopSession, runDesktopStepsItem } from './runDesktopSteps.js';
+import { ONE_SESSION } from '../description/runSteps.js';
 import {
   approvalHints, approvalKeys, checkApprovalRequired, expectedDownload, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type ApprovalKeys, type RunStepsParams,
 } from './runStepsParams.js';
@@ -266,6 +267,9 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
   const shape = (data: INodeExecutionData[], repaired: INodeExecutionData[]) => (withRepaired ? [data, repaired] : [data]);
   const refused = checkMaxItems(ctx, items);
   if (refused) return shape(refused, []);
+  // One Session for All Items (any saved value but off; an expression is refused inside): one desktop session for every item.
+  const oneSession = rawParameter(ctx, ONE_SESSION);
+  if (oneSession !== undefined && oneSession !== false) return shape(await executeOneSession(ctx, engine, items.length), []);
   const data: INodeExecutionData[] = [];
   const repaired: INodeExecutionData[] = [];
   for (let i = 0; i < items.length; i++) {
@@ -293,4 +297,26 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
     if (outcome.repaired && withRepaired) repaired.push(outcome.repaired);
   }
   return shape(data, repaired);
+}
+
+/**
+ * Run Steps with One Session for All Items (runDesktopSession): every item's audit end first, since every start went
+ * out before the session connected; then the items in order, as executeRunSteps outputs them. Without Continue On Fail
+ * the first failed item's error stops the execution, as it does for items run one by one.
+ */
+async function executeOneSession(ctx: NodeContext, engine: Engine, count: number): Promise<INodeExecutionData[]> {
+  const ran = await runDesktopSession(ctx, engine, count);
+  for (const [i, { outcome, trail }] of ran.entries()) {
+    await trail.end(outcome.kind === 'error' ? { ok: false, item: outcome.item } : { ok: true, ...(outcome.data ? { data: outcome.data } : {}) }, stepsNameOf(ctx, i));
+  }
+  const data: INodeExecutionData[] = [];
+  for (const { outcome } of ran) {
+    if (outcome.kind === 'error') {
+      if (!ctx.continueOnFail()) throw outcome.error;
+      data.push(outcome.item);
+    } else if (outcome.data) {
+      data.push(outcome.data);
+    }
+  }
+  return data;
 }

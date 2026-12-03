@@ -197,7 +197,12 @@ export interface RunStart {
   surface: 'browser' | 'desktop';
   /** Values to mask in this run's events: the Site Login's, the secret variables', an HMAC key. */
   secrets: readonly (string | undefined | null)[];
+  /** One Session for All Items: the session's random id, its number of items and this item's (1-based). No value of an item. */
+  session?: RunSession;
 }
+
+/** The `session` field of a run's events under One Session for All Items. */
+export interface RunSession { id: string; items: number; item: number }
 
 /** Codes of a run that was refused rather than failed. */
 const REFUSED_CODES = ['script_untrusted', 'policy_violation', 'locked_out', 'busy'];
@@ -218,7 +223,8 @@ export class RunTrail {
    */
   async start(s: RunStart): Promise<string | undefined> {
     const wait = await requiresAudit(this.ctx, 'runs');
-    const sent = await emitAudit(this.ctx, 'bot.run', { actor: workflowActor(this.ctx), phase: 'start', outcome: 'ok', surface: s.surface, bot: s.bot }, { wait, secrets: s.secrets });
+    const session = s.session ? { session: { id: s.session.id, items: s.session.items, item: s.session.item } } : {};
+    const sent = await emitAudit(this.ctx, 'bot.run', { actor: workflowActor(this.ctx), phase: 'start', outcome: 'ok', surface: s.surface, bot: s.bot, ...session }, { wait, secrets: s.secrets });
     if (sent.accepted) {
       this.started = { ...s, ...(sent.id ? { id: sent.id } : {}) };
       return undefined;
@@ -243,7 +249,8 @@ export class RunTrail {
       // Under audit.required runs the end is waited for too, so a process that stops at once loses it less often; the
       // run has happened, so it is never failed for it.
       const wait = await requiresAudit(this.ctx, 'runs');
-      await emitAudit(this.ctx, 'bot.run', { actor, phase: 'end', outcome, ...(code !== null ? { code } : {}), surface: s.surface, bot: s.bot, ...facts }, { wait, secrets: s.secrets });
+      const session = s.session ? { session: { id: s.session.id, items: s.session.items, item: s.session.item } } : {};
+      await emitAudit(this.ctx, 'bot.run', { actor, phase: 'end', outcome, ...(code !== null ? { code } : {}), surface: s.surface, bot: s.bot, ...session, ...facts }, { wait, secrets: s.secrets });
       return;
     }
     if (item.ok || isPolicyRefusal(item.item.json.message)) return;
