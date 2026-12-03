@@ -6,7 +6,8 @@
 // cipher suites, the TLS handshake within the request head's time limit), and plain HTTP otherwise, for a TLS proxy in
 // front. The admin listener is always plain HTTP. Which paths belong to which is fixed here, and a route for the
 // other listener's paths cannot be registered (it throws), so an admin route can never be reached from the network
-// the machines use, and the reverse. /healthz is on both.
+// the machines use, and the reverse. /healthz is on both. A replica that does not lead (leader.mjs) answers /healthz
+// and /metrics, and every other route and upgrade with 503 not_leader and Retry-After: 1.
 //
 // Paths are matched as written: no percent-decoding, no dot segments, no absolute-form request target. Answers are
 // JSON ({ error, message }, the protocol's error shape). A `message` names only what the caller already knows: no
@@ -40,6 +41,10 @@ const ADMIN_PATHS = ['/v1/admin', '/metrics'];
 const SHARED_PATHS = ['/healthz'];
 /** Successful answers on these paths are not logged (probes and scrapes every few seconds). */
 const QUIET_PATHS = new Set(['/healthz', '/metrics']);
+/** Answered by every replica; every other route and upgrade only by the replica that leads (leader.mjs). */
+const ANY_REPLICA_PATHS = new Set(['/healthz', '/metrics']);
+/** What a replica that does not lead answers: the protocol's not_leader, and when to try again. */
+const NOT_LEADER_HEADERS = Object.freeze({ 'Retry-After': '1' });
 
 /** Whether path is one of the entries or below one ("/v1/admin" covers "/v1/admin/x"; "/v1/data/" covers "/v1/data/x"). */
 const within = (path, entries) => entries.some((e) => path === e || path.startsWith(e.endsWith('/') ? e : `${e}/`));
@@ -80,6 +85,7 @@ export const MESSAGES = Object.freeze({
   method_not_allowed: 'This path does not take this method.',
   too_large: 'The request head has too many fields.',
   internal_error: 'RPA Control could not answer this request.',
+  not_leader: 'This replica of RPA Control does not lead. Try again: the replica that leads answers.',
 });
 
 /**
@@ -212,12 +218,16 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  * - upgrade(path | { prefix }, handler): handler(req, socket, head, ctx) for a WebSocket upgrade (GET only); ctx has
  *   path, query, address. Upgrades to other paths are refused with 404.
  * Throws at registration for a path of the other listener, a malformed path or a route registered twice.
+ * While `leading()` is false, every route and upgrade but /healthz and /metrics is answered 503 not_leader with
+ * Retry-After: 1 before its handler runs (after 404, 405 and 431, which do not depend on the replica); a handler whose
+ * write is refused because the replica stopped leading meanwhile (an error with code not_leader) gets the same answer.
  * @param {'service' | 'admin'} kind
  * @param {{ log: ReturnType<import('./log.mjs').createLogger>, proxies: BlockList, limits?: Partial<typeof DEFAULT_LIMITS>,
- *   maxConnections?: number, tls?: { cert: string, key: string } }} options maxConnections: none when absent; tls: the
- *   service listener's certificate chain and key (config.tls), HTTPS and WSS instead of plain HTTP
+ *   maxConnections?: number, tls?: { cert: string, key: string }, leading?: () => boolean }} options maxConnections:
+ *   none when absent; tls: the service listener's certificate chain and key (config.tls), HTTPS and WSS instead of
+ *   plain HTTP; leading: whether this replica leads (leader.mjs isLeader; default: always)
  */
-export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections, tls }) {
+export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections, tls, leading = () => true }) {
   const limits = { ...DEFAULT_LIMITS, ...limitOptions };
   if (kind !== 'service' && kind !== 'admin') throw new TypeError(`unknown listener ${kind}`);
   if (tls !== undefined && kind !== 'service') throw new TypeError('only the service listener serves TLS');
@@ -342,13 +352,21 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     if (!methods) return sendError(res, 404, 'not_found');
     const handler = methods.get(req.method);
     if (!handler) return sendError(res, 405, 'method_not_allowed', undefined, { Allow: [...methods.keys()].join(', ') });
+    const notLeader = () => {
+      // The body is not read: the connection is closed after the answer.
+      res.shouldKeepAlive = false;
+      sendError(res, 503, 'not_leader', MESSAGES.not_leader, NOT_LEADER_HEADERS);
+    };
+    if (!ANY_REPLICA_PATHS.has(path) && !leading()) return notLeader();
     const ctx = context(req, path, req.url);
     ctx.json = (status, body, headers) => sendJson(res, status, body, headers);
     ctx.error = (status, code, message, headers) => sendError(res, status, code, message, headers);
     const failed = (err) => {
+      if (err?.code === 'not_leader' && !res.headersSent) return notLeader();
       log.error('request failed', { listener: kind, method: req.method, path: loggedPath(path), error: err });
       if (!res.headersSent) sendError(res, 500, 'internal_error');
       else res.destroy();
+      return undefined;
     };
     try {
       const result = handler(req, res, ctx);
@@ -375,6 +393,10 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     if (req.method !== 'GET') {
       log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 405 });
       return refuseUpgrade(socket, 405, 'method_not_allowed', undefined, { Allow: 'GET' });
+    }
+    if (!leading()) {
+      log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 503, error: 'not_leader' });
+      return refuseUpgrade(socket, 503, 'not_leader', MESSAGES.not_leader, NOT_LEADER_HEADERS);
     }
     try {
       const result = handler(req, socket, head, context(req, path, req.url));

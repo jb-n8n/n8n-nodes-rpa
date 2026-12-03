@@ -268,8 +268,12 @@ export const MACHINES_USAGE = [
   `  --url <address>        n8n's address (default ${DEFAULT_URL}). http:// only on this machine.`,
   '  --json                 print one JSON object: data.uses, each with workflow, node, credential, machine and result.',
   '',
-  'The n8n API key (owner or admin; scopes workflow:list, workflow:read, workflow:update, workflow:activate, credential:list)',
-  'goes in N8N_API_KEY. A key or token on the command line is refused. Only Run Steps nodes are changed, and on them only',
+  'Exit codes: 0 when every use was switched or none is left (a second --apply with nothing to do is 0 and does not say it',
+  'switched), 2 with --apply when a use was not switched (no machine named, NOT ENROLLED, NOT SWITCHED, left alone, FAILED, or',
+  'saved but not published), 1 for a usage error. A dry run exits 0.',
+  '',
+  'The n8n API key (owner or admin; scopes workflow:list, workflow:read, workflow:update, workflow:activate, credential:list;',
+  'with --apply also credential:read, to test the credential) goes in N8N_API_KEY. A key or token on the command line is refused. Only Run Steps nodes are changed, and on them only',
   'Desktop Connection, Machine or Pool, Machine Name and the credential; Import Steps nodes, which only pass the runner on, are left.',
 ].join('\n');
 
