@@ -8,11 +8,14 @@ const RAW = Symbol('html');
 /** Text already safe for HTML (made by html``). */
 const safe = (text) => ({ [RAW]: text });
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-// C0 and C1 controls, and the bidirectional embeddings, overrides and isolates.
+// C0 and C1 controls, the bidirectional marks (LRM, RLM, ALM), embeddings, overrides and isolates. Written as escapes:
+// no such character is in this file itself.
 // eslint-disable-next-line no-control-regex
-const UNSHOWN = /[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/g;
+const UNSHOWN = /[\u{0}-\u{1f}\u{7f}-\u{9f}\u{200e}\u{200f}\u{61c}\u{202a}-\u{202e}\u{2066}-\u{2069}]/gu;
+/** U+FFFD, the replacement character, shown in place of each of them. */
+const REPLACEMENT = String.fromCodePoint(0xfffd);
 /** Text escaped for an HTML element or a quoted attribute. */
-export const escapeHtml = (text) => String(text).replace(UNSHOWN, '�').replace(/[&<>"']/g, (c) => ESCAPES[c]);
+export const escapeHtml = (text) => String(text).replace(UNSHOWN, REPLACEMENT).replace(/[&<>"']/g, (c) => ESCAPES[c]);
 function render(v) {
   if (v === undefined || v === null || v === false) return '';
   if (Array.isArray(v)) return v.map(render).join('');

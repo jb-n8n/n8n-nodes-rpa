@@ -7,6 +7,7 @@
 // action through the replica that does not lead.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createAudit } from '../src/audit.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
@@ -27,7 +28,10 @@ import { dbSkip, withDatabase } from './helpers.js';
 import { get, LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
 
 const CONSOLE_URL = 'https://rpa-admin.example.com';
-const HOSTILE = '<img src=x onerror=alert(1)>"\'&\u0007‮';
+// Markup, quotes, a control character, a right-to-left mark and a right-to-left override (escapes: this file holds no
+// such character itself).
+const HOSTILE = '<img src=x onerror=alert(1)>"\'&\u{7}\u{200f}\u{202e}';
+const FFFD = '\u{fffd}';
 
 function config() {
   const files = {
@@ -55,8 +59,8 @@ const firstPage = { prefix: '', state: undefined, page: 1, offset: 0 };
 /** No raw markup of a hostile value: escaped, with the control and bidirectional characters shown as U+FFFD. */
 function assertEscaped(text, where) {
   assert.ok(!text.includes('<img'), `${where}: no markup from a value`);
-  assert.ok(!text.includes('\u0007') && !text.includes('‮'), `${where}: no control or bidi character`);
-  assert.ok(text.includes('&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;��'), `${where}: the value, escaped`);
+  assert.doesNotMatch(text, /[\u{7}\u{200f}\u{202e}]/u, `${where}: no control or bidi character`);
+  assert.ok(text.includes(`&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;${FFFD.repeat(3)}`), `${where}: the value, escaped`);
   assert.doesNotMatch(text, /<script|\sstyle=/i, `${where}: no script, no inline style`);
 }
 
@@ -79,6 +83,22 @@ test('every page writes hostile names, versions, bots and people escaped, with n
   assertEscaped(htmlText(sessionsConsequences({ name: HOSTILE, subject: HOSTILE, count: 2, self: false })), 'sessions confirm');
 });
 
+test('the console\'s source files and this test hold only ASCII: no invisible or bidirectional character, only escapes', () => {
+  const dir = new URL('../src/console/', import.meta.url);
+  const files = [
+    ...readdirSync(dir).filter((f) => f.endsWith('.mjs')).map((f) => new URL(f, dir)),
+    ...readdirSync(new URL('pages/', dir)).filter((f) => f.endsWith('.mjs')).map((f) => new URL(`pages/${f}`, dir)),
+    new URL(import.meta.url),
+  ];
+  assert.ok(files.length >= 10, 'the console files are found');
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8');
+    // Tab, line feed and printable ASCII only: a bidirectional character or a mark would change what a reviewer sees.
+    const bad = /[^\t\n\u{20}-\u{7e}]/u.exec(text);
+    assert.equal(bad, null, `${file.pathname}: U+${bad?.[0].codePointAt(0).toString(16).padStart(4, '0')} at ${bad?.index}`);
+  }
+});
+
 test('states are words: online, busy, offline since, pending approval, released, revoked', () => {
   const at = '2026-12-03T09:00:00.000Z';
   assert.equal(machineState({ status: 'active', online: true, busy: false }).word, 'Online');
@@ -94,7 +114,7 @@ test('the list query: a name prefix, one state of the list, a page number; anyth
   assert.deepEqual(q(''), { prefix: '', state: undefined, page: 1, offset: 0 });
   assert.deepEqual(q('q=PC-1&state=online&page=3'), { prefix: 'PC-1', state: 'online', page: 3, offset: 2 * PAGE_SIZE });
   for (const bad of ['q=%25', 'q=a%27b', 'state=gone', 'page=0', 'page=x', 'page=10001', 'q=a&q=b', 'q=' + 'a'.repeat(64)]) assert.ok(q(bad).problem, bad);
-  assert.equal(q('q=Ada%20L%C3%B3pez', { states: ['admin'], text: true }).prefix, 'Ada López', 'a person\'s name may hold any text');
+  assert.equal(q('q=Ada%20L%C3%B3pez', { states: ['admin'], text: true }).prefix, 'Ada L\u{f3}pez','a person\'s name may hold any text');
   assert.ok(q('q=a%07', { states: [], text: true }).problem, 'but no control character');
   const p = htmlText(pager({ action: '/console/machines', page: 2, total: 250, params: { q: 'pc', state: 'online' } }));
   assert.match(p, /Showing 101 to 200 of 250\. Page 2 of 3\./);
