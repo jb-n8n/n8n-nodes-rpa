@@ -147,10 +147,10 @@ column of made-up values, so the refusal of a hidden column is tested on the rea
 | Win32 | List view in details view: `readTable` | Works | The ERP Demo's 300 vendors (`ErpDemo.exe --vendors`), with the column headers. With `maxRows: 100` the step fails at the limit and says the list has 300 rows. |
 | WPF | `DataGrid`: `readTable` | Works | See [WPF](#wpf). |
 | WebView2 | Table: `readTable` | Works | See [WebView2](#webview2). |
-| WinForms | `DataGridView`: a row target | Works | The ERP Demo's 12 line items: the row by its Document, its Vendor cell read, and a click on its Document cell selects that row. No row, several rows (with their count) and the PIN column are refused with the runner's sentences. |
-| Win32 | List view in details view: a row target | Works | The 300 vendors: the row by its Vendor, its City cell read; the same refusals. |
-| WPF | `DataGrid`: a row target | Works | The 500 customers, rows virtualized: the row where Id is 499, its Name cell read; a click on a row selects it; the same refusals. |
-| WebView2 | Table: a row target | Works | The 300 customers: the row where Id is 299, its Name cell read; a click on a row selects it; the same refusals. |
+| WinForms | `DataGridView`: a row target | Works | The ERP Demo's 12 line items: the row by its Document, its Vendor cell read, and a click on its Document cell selects that row. No row, several rows (with their count) and the PIN column are refused with the runner's sentences. Measured: 126 ms to find the row among 12 and read its cell. |
+| Win32 | List view in details view: a row target | Works | The 300 vendors: the row by its Vendor, its City cell read; the same refusals. Measured: 958 ms for the row where Vendor is V-0250 (a `readTable` of the same list: 889 ms). |
+| WPF | `DataGrid`: a row target | Works | The 500 customers, rows virtualized: the row where Id is 499, its Name cell read; a click on a row selects it; the same refusals. Measured: 9,935 ms for the row where Id is 499 (a `readTable` of the same grid: 9,970 ms). |
+| WebView2 | Table: a row target | Works | The 300 customers: the row where Id is 299, its Name cell read; a click on a row selects it; the same refusals. Measured: 1,021 ms for the row where Id is 299 (a `readTable` of the same table: 1,011 ms). |
 
 - A row is known by its place in the list (UI Automation's GridItem row), never by its text, so two rows with the same
   text are both kept. A control that does not number its rows fails the step `drift_detected`. A web grid that shows
@@ -172,6 +172,14 @@ column of made-up values, so the refusal of a hidden column is tested on the rea
   same "the list changed" rule, at most 5,000 rows), so it takes about as long as a `readTable` of that list; then it
   brings the row on screen (UI Automation's ScrollItem, else a scroll from the top) and checks that the row still shows
   the text it was found with. A row it acts on stays on screen; after a failure the scroll position is put back.
+- The times in the table come from one run of the `desktop` workflow on a GitHub-hosted Windows runner (2026-12-03),
+  each the time of one step, from the request to the cell's text: measurements of that run, not promises for another
+  machine or app. A row target reads the whole list wherever the row is, so its time grows with the list, not with the
+  row's place. A WPF grid is the slow case: about 20 ms a row there, so a long list takes many seconds (500 rows took
+  almost 10 seconds), where the list view and the web table took about 3 ms a row. Narrow the list with the app's own
+  search or filter first, as for `readTable`, and give a row step on a long WPF grid a `timeoutMs` that covers the read.
+- The lookup stops at the step's `timeoutMs`, checked before each view of rows it reads, and at a cancelled run; out of
+  time, the step fails `drift_detected` with `the list was not read whole within the step's timeout`.
 - `equals` is compared exactly and ordinally, case and spaces included: a padded cell needs the padding, so copy the
   value from a `readTable` output.
 - No row fails the step `not_found` (`optional: true` skips it), and several rows fail it `incomplete` with their
