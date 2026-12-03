@@ -296,6 +296,8 @@ and one output item per input item, in order.
   goes on unseen and sends no step twice. One that cannot resume ends the session: the item under way says its
   outcome is unknown and names the machine, and the items after it are `not_started`.
 
+How to run the rest after a failure, and when a work queue fits better: [Many items and long work](long-work.md).
+
 ## Through RPA Control
 
 This guide connects n8n to one machine directly. For a pool of machines, or machines n8n cannot reach (behind a NAT,

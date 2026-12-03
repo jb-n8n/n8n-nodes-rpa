@@ -180,6 +180,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Record a bot](docs/guides/record-a-bot.md) | The RPA Recorder, stage by stage |
 | [Move a bot](docs/guides/move-a-bot.md) | UiPath, recordings, Playwright code, step documents, Power Automate Desktop |
 | [One bot, many accounts](docs/guides/many-accounts.md) | One Site Login, one approval and one workflow for every account of a site |
+| [Many items and long work](docs/guides/long-work.md) | A loop of items, One Session for All Items or a work queue: which to use and what each does on a failure |
 | [Architecture](docs/architecture.md) | Every component and how they talk, for browser and desktop bots |
 | [AGENTS.md](AGENTS.md) | For coding agents: the rules, the agent entry, the `n8n-nodes-rpa` command, the recipe |
 | [Windows guide](docs/install/windows.md) | For the administrator: install, sign-in modes, the `rpa` command, allowing apps, upgrades |

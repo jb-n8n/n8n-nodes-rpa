@@ -462,6 +462,9 @@ error text: only the queue, the item's id and RPA Control's code.
 A failed request names the queue or the item and RPA Control's code, never a value of the answer
 ([Errors](errors.md#work-queues)).
 
+A queue end to end, and when to use one rather than One Session for All Items: [Many items and long
+work](../guides/long-work.md).
+
 ### Add Queue Items
 
 Adds one queue item per input item. The node sends them in adds of up to 100 items (and 16 MiB) per queue, each one
