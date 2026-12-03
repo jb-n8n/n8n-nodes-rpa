@@ -20,7 +20,7 @@ import { aiPolicyFor } from '../policy.js';
 import { executionPolicy } from '../policy-gate.js';
 import { configErrorItem, desktopRepairedStepsJson, plain, repairedStepsItem, repairedStepsJson, slug } from '../output.js';
 import { STEP_VERIFY_CREDENTIAL } from '../step-credentials.js';
-import { codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
+import { approvedStepsWorkflowOption, codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
 import {
   asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserEndpoint, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, isObject, literalBoolean, literalRaw,
   literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, siteLoginData, slotNote, type CommonOptions,
@@ -111,6 +111,8 @@ interface ImportParams {
   codeWorkflowId: string;
   /** Options → Code Timeout (Seconds), in ms. */
   codeTimeoutMs: number;
+  /** Options → Approved Steps Workflow: the workflow ID the written workflow calls for its approved steps, '' when not set. */
+  approvedStepsWorkflowId: string;
   /** Options → Version: the version every draft gets (1 by default). */
   version: number;
   /** Options → Approved Before Hand-Over: this workflow approves the steps before it hands the workflow file over. */
@@ -180,6 +182,7 @@ function readImportParams(ctx: NodeContext, i: number): ImportParams {
     // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
     namedPrivateOnly: typeof ctx.getWorkflowSettings !== 'function' || ctx.getWorkflowSettings().availableInMCP === true,
     ...codeWorkflowOptions(ctx, (option) => field(ctx.getNodeParameter('options', i, {}), option)),
+    approvedStepsWorkflowId: approvedStepsWorkflowOption(ctx),
     common,
   };
 }
@@ -367,6 +370,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
       const file = workflowFile(flow, imported.drafts, {
         name: p.name, desktopDrafts, source, credentials: passedOn(node, (type) => hiddenByRunsOn(ctx, type)), approvedBeforeHandOver: p.approvedBeforeHandOver, importForm: p.importForm, accounts: p.accounts,
         ...(p.codeWorkflowId ? { codeWorkflow: { id: p.codeWorkflowId, timeoutSeconds: p.codeTimeoutMs / 1000 } } : {}),
+        ...(p.approvedStepsWorkflowId ? { approvedStepsWorkflow: p.approvedStepsWorkflowId } : {}),
         run: { maxSeconds: p.common.maxSeconds, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, idPatterns },
       });
       workflow = { binary: { workflow: await ctx.helpers.prepareBinaryData(file.data, file.fileName, file.mimeType) }, name: file.name };

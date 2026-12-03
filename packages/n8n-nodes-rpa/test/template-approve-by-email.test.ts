@@ -106,10 +106,10 @@ describe('approve-by-email.json', () => {
     expect(create('Create steps table').columns.column).toEqual(STEPS_TABLE_COLUMNS);
     expect(create('Create run log table')).toMatchObject({ resource: 'table', operation: 'create', tableName: RUN_TABLE, options: { createIfNotExists: true } });
     expect(create('Create run log table').columns.column).toEqual(RUN_TABLE_COLUMNS);
-    // The scheduled bot example and the import form create them with the same parameters.
-    for (const file of ['example-scheduled-bot.json', 'import-and-approve-a-bot.json']) {
-      for (const name of ['Create steps table', 'Create run log table']) expect(byName(load(file), name).parameters, `${file}: ${name}`).toEqual(byName(t, name).parameters);
-    }
+    // The import form creates them with the same parameters; the scheduled bot example only the run log (it reads the
+    // approved steps through RPA: Approved steps).
+    for (const name of ['Create steps table', 'Create run log table']) expect(byName(load('import-and-approve-a-bot.json'), name).parameters, name).toEqual(byName(t, name).parameters);
+    expect(byName(load('example-scheduled-bot.json'), 'Create run log table').parameters).toEqual(byName(t, 'Create run log table').parameters);
   });
   it('Mark pending upserts by hash: status pending, expiresAt now + approvalTimeoutHours', () => {
     const p = table(byName(t, 'Mark pending'));

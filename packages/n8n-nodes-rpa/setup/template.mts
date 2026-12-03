@@ -277,9 +277,9 @@ export function updatedNodes(workflow: any, template: { nodes: Record<string, an
       else p.options.path = op.options.path;
     }
     if (n.name === NODE.importSteps && op.options?.allowPrivateNetwork !== undefined) p.options = { ...p.options, allowPrivateNetwork: op.options.allowPrivateNetwork };
-    // The One-Time Code Workflow picked on Import steps, and its timeout, stay as they were.
+    // The One-Time Code Workflow picked on Import steps, its timeout, and the Approved Steps Workflow stay as they were.
     if (n.name === NODE.importSteps) {
-      for (const key of ['codeWorkflowId', 'codeTimeout']) if (op.options?.[key] !== undefined) p.options = { ...p.options, [key]: structuredClone(op.options[key]) };
+      for (const key of ['codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId']) if (op.options?.[key] !== undefined) p.options = { ...p.options, [key]: structuredClone(op.options[key]) };
     }
     // An RPA Redis picked on Import steps stays in use: from node version 2 its slot shows only with this switch on.
     if (n.name === NODE.importSteps && n.typeVersion >= 2 && n.credentials?.playwrightRedisApi && (o.typeVersion < 2 || op.shareAcrossWorkers === true)) p.shareAcrossWorkers = true;

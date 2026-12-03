@@ -2,8 +2,8 @@
 // log. Workflow SDK code for the n8n MCP's create_workflow_from_code (npx n8n-nodes-rpa workflow new --pattern
 // bot-with-repair --bot <name> writes it with the bot's name in BOT). The SDK's functions are globals there.
 //
-// Run steps runs the approved version of the bot (from the active row of playwright_steps; Require Signed Steps stays
-// on). When the page no longer matches, the chat model repairs the run and a fresh browser proves the repaired steps.
+// Run steps runs the approved version of the bot (the active row of playwright_steps, as RPA: Approved steps returns it;
+// Require Signed Steps stays on). When the page no longer matches, the chat model repairs the run and a fresh browser proves the repaired steps.
 // They come out on Repaired Steps and never run until a person approves them: Approve steps hands them to RPA:
 // Approve by email, which the person set up, and does not wait. This workflow signs nothing. While a repaired version
 // waits for a decision (Get pending), AI Repair stays off, so each run does not repair again.
@@ -13,7 +13,8 @@
 // in repairOff. Make one bot per file for a bot that repairs itself.
 //
 // Fill in (workflow new lists these as data.fill): the time on On a schedule; the RPA credentials on Run steps, each
-// bound by its id; the Goal on Run steps; the chat model's credential; RPA: Approve by email on Approve steps.
+// bound by its id; the Goal on Run steps; the chat model's credential; RPA: Approve by email on Approve steps; RPA:
+// Approved steps on Get pending and Get active steps.
 
 const BOT = '__BOT_NAME__';
 
@@ -29,24 +30,8 @@ const onASchedule = trigger({
   },
 });
 
-// The two tables, made when missing, before anything reads them (as the RPA workflows do). Never change their rows.
-const createStepsTable = node({
-  type: 'n8n-nodes-base.dataTable',
-  version: 1.1,
-  config: {
-    name: 'Create steps table',
-    parameters: {
-      resource: 'table', operation: 'create', tableName: 'playwright_steps',
-      columns: { column: [
-        { name: 'name', type: 'string' }, { name: 'version', type: 'number' }, { name: 'steps', type: 'string' }, { name: 'hash', type: 'string' },
-        { name: 'signature', type: 'string' }, { name: 'approvedBy', type: 'string' }, { name: 'approvedAt', type: 'string' }, { name: 'status', type: 'string' },
-        { name: 'expiresAt', type: 'string' },
-      ] },
-      options: { createIfNotExists: true },
-    },
-    notes: 'Creates playwright_steps when it is missing, before Get active steps reads it.',
-  },
-});
+// The run log's table, made when missing, before anything writes it (as the RPA workflows do). The bot never reads or
+// writes playwright_steps: RPA: Approved steps returns its approved version.
 const createRunLogTable = node({
   type: 'n8n-nodes-base.dataTable',
   version: 1.1,
@@ -66,38 +51,52 @@ const createRunLogTable = node({
   },
 });
 
-// The newest approved version of the bot: one row, or one empty item until a version is approved.
+// The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
+const APPROVED_STEPS_INPUTS = [
+  { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
+  { id: 'want', displayName: 'want', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
+];
+// The newest approved version of the bot, from RPA: Approved steps: one row with its signed steps, or one empty item
+// until a version is approved.
 const getActiveSteps = node({
-  type: 'n8n-nodes-base.dataTable',
-  version: 1.1,
+  type: 'n8n-nodes-base.executeWorkflow',
+  version: 1.2,
   config: {
     name: 'Get active steps',
     parameters: {
-      resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' }, matchType: 'allConditions',
-      filters: { conditions: [{ keyName: 'name', condition: 'eq', keyValue: BOT }, { keyName: 'status', condition: 'eq', keyValue: 'active' }] },
-      returnAll: false, limit: 1, orderBy: true, orderByColumn: 'version', orderByDirection: 'DESC',
+      source: 'database',
+      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
+      workflowInputs: {
+        mappingMode: 'defineBelow', value: { name: BOT, want: 'active' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
+        attemptToConvertTypes: false, convertFieldsToString: true,
+      },
+      mode: 'once',
+      options: { waitForSubWorkflow: true },
     },
-    alwaysOutputData: true,
     executeOnce: true,
-    notes: 'The newest active version of the bot, or one empty item until a person approves one.',
+    notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
   },
 });
 // [end shared: triggers, tables and active steps]
 
 // Repaired versions waiting for a person's decision: while one has not expired, AI Repair is off on Run steps.
 const getPending = node({
-  type: 'n8n-nodes-base.dataTable',
-  version: 1.1,
+  type: 'n8n-nodes-base.executeWorkflow',
+  version: 1.2,
   config: {
     name: 'Get pending',
     parameters: {
-      resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' }, matchType: 'allConditions',
-      filters: { conditions: [{ keyName: 'name', condition: 'eq', keyValue: BOT }, { keyName: 'status', condition: 'eq', keyValue: 'pending' }] },
-      returnAll: true,
+      source: 'database',
+      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
+      workflowInputs: {
+        mappingMode: 'defineBelow', value: { name: BOT, want: 'pending' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
+        attemptToConvertTypes: false, convertFieldsToString: true,
+      },
+      mode: 'once',
+      options: { waitForSubWorkflow: true },
     },
-    alwaysOutputData: true,
     executeOnce: true,
-    notes: 'Repaired steps waiting for a decision. An unexpired one turns AI Repair off on Run steps.',
+    notes: 'Repaired steps waiting for a decision, from RPA: Approved steps. An unexpired one turns AI Repair off on Run steps.',
   },
 });
 
@@ -210,19 +209,19 @@ const fillIn = sticky(`### Fill in
 - **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Verification; and the Goal, in plain words.
 - **Chat model**: the model provider's credential.
 - **Approve steps**: RPA: Approve by email, picked from the list.
+- **Get pending** and **Get active steps**: RPA: Approved steps, picked from the list.
 Repaired steps never run until a person approves them there. Never turn off Require Signed Steps.
-AI repair repairs a download only in steps with one download step: steps with several run without it.`, [], { name: 'Fill in', color: 4, width: 480, height: 300, position: [0, -380] });
+AI repair repairs a download only in steps with one download step: steps with several run without it.`, [], { name: 'Fill in', color: 4, width: 480, height: 320, position: [0, -400] });
 
 export default workflow('rpa-pattern-bot-with-repair', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
   .add(fillIn)
   .add(runNow)
-  .to(createStepsTable)
   .to(createRunLogTable)
   .to(getPending)
   .to(getActiveSteps)
   .to(runSteps)
   .add(onASchedule)
-  .to(createStepsTable)
+  .to(createRunLogTable)
   .add(runSteps.output(0).to(logRun.to(writeRunRow)))
   .add(runSteps.output(1).to(approveSteps))
   .add(runSteps.output(2).to(logFailedRun.to(writeFailedRunRow).to(stopAndError)));

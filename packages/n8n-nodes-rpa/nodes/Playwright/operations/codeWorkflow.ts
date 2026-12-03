@@ -30,6 +30,18 @@ export function codeWorkflowOptions(ctx: NodeContext, opt: (name: string) => unk
   };
 }
 
+/**
+ * Options → Approved Steps Workflow on Import Steps, read as One-Time Code Workflow is: a literal workflow picker, an
+ * expression refused. The ID the workflow Import Steps writes calls for its approved steps, '' when not set.
+ */
+export function approvedStepsWorkflowOption(ctx: NodeContext): string {
+  const raw = literalRaw(ctx, 'options.approvedStepsWorkflowId', 'Approved Steps Workflow', (r) => {
+    const id = workflowIdOf(r);
+    return id === undefined || isExpressionText(id);
+  });
+  return (workflowIdOf(raw) ?? '').trim();
+}
+
 /** A one-time code as the engine takes it once its spaces are removed: 6 to 10 digits (the engine's WORKFLOW_CODE). */
 export const ONE_TIME_CODE = /^[0-9]{6,10}$/;
 const NOT_ONE_ITEM = (n: number) => `it returned ${n} items; it must return exactly one item with a code field`;

@@ -65,6 +65,7 @@ import {
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { entryFailed, entryLine, setupEntry } from './entry.mjs';
+import { approvedStepsOn, approvedStepsValue, setupApprovedSteps } from './approved-steps.mjs';
 import { offerBrowser, removeBrowserTrial } from './browser.mjs';
 import { closingControl, readControl, setupControl } from './control.mjs';
 import {
@@ -999,6 +1000,11 @@ async function run(inputs: Inputs): Promise<number> {
   const siteRef: Ref | undefined = SITE && siteMine ? { id: String(siteMine.id), name: SITE.name } : undefined;
   if (SITE && !siteRef) say(`not used credential "${clean(SITE.name)}": this run does not use what it found in the shared project, so no Site Login is set. Pick one on "${NODE.importSteps}" and "${NODE.signSteps}" in n8n.`);
 
+  // RPA: Approved steps, made or brought up to date and published before the form names it: Import steps hands its id
+  // on (Options → Approved Steps Workflow), and the workflow the form hands over calls it for the approved steps.
+  const reader = (await setupApprovedSteps({ client, workflows: workflows.items, home, projectId })).ref;
+  const readerSaid = `"${clean(reader.name)}" (id ${clean(reader.id)}) in Options → Approved Steps Workflow on "${NODE.importSteps}"`;
+
   const reused = workflow !== undefined;
   let updated = false;
   if (workflow && updating) {
@@ -1038,6 +1044,10 @@ async function run(inputs: Inputs): Promise<number> {
     const codeSaid = codeTo ? `"${clean(codeTo.name)}" (id ${clean(codeTo.id)}) in Options → One-Time Code Workflow on "${NODE.importSteps}"` : '';
     if (codeTo && !codeWas) set.push(codeSaid);
     const imp = nodeOf(w, NODE.importSteps);
+    // RPA: Approved steps where Options → Approved Steps Workflow is empty, or names a workflow n8n no longer has.
+    const readerWas = approvedStepsOn(w, NODE.importSteps);
+    const readerTo = imp && (readerWas === undefined || !workflows.items.some((x) => x?.isArchived !== true && String(x?.id) === readerWas)) ? reader : undefined;
+    if (readerTo) set.push(readerSaid);
     const sign = nodeOf(w, NODE.signSteps);
     const creds = new Map<string, Record<string, Ref>>();
     const put = (name: string, type: string, ref: Ref) => creds.set(name, { ...(creds.get(name) ?? {}), [type]: ref });
@@ -1077,6 +1087,7 @@ async function run(inputs: Inputs): Promise<number> {
         }
         if (turnOn && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, allowPrivateNetwork: true } } };
         if (codeTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, codeWorkflowId: codeWorkflowValue(codeTo) } } };
+        if (readerTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, approvedStepsWorkflowId: approvedStepsValue(readerTo) } } };
         return out;
       });
       const r = await putWorkflow(client, w, (!updated && renameTo) || w.name, withSlots, w.connections);
@@ -1126,10 +1137,14 @@ async function run(inputs: Inputs): Promise<number> {
       code && codeWorkflowOn(workflow) !== code.ref.id ? `choose "${clean(code.ref.name)}" in Options → One-Time Code Workflow on "${NODE.importSteps}"` : '',
     ].filter(Boolean);
     if (wouldSet.length) say(`The form ${updated ? 'kept what it had' : 'was left as it is'}, without what you asked for: in n8n, ${wouldSet.join(', and ')}, then publish it again.`);
+    // Another workflow picked there by hand is kept: the workflow the form hands over calls that one.
+    const readerOther = approvedStepsOn(workflow, NODE.importSteps);
+    if (readerOther && readerOther !== reader.id) say(`Its Options → Approved Steps Workflow on "${NODE.importSteps}" names the workflow with id ${clean(readerOther)}, and was left as it is: the workflow the form hands over calls that one. To use this run's, choose ${readerSaid} in n8n, then publish it again.`);
     // A form reused as it is keeps its settings: one the MCP may see is said, never changed here.
     if (workflow.settings?.availableInMCP !== false) say(`The n8n MCP may see the form ${nameAndId(workflow)}: in n8n, open its Settings and turn off Available in MCP, so that an agent connected through the MCP cannot change or run it.`);
   } else {
-    const wired = wire(nodes as Record<string, any>[], { form: formRef, signing: signing.ref, verify: verifyRef, browser: browserRef, runner: runnerRef, siteLogin: siteRef });
+    const withReader = (nodes as Record<string, any>[]).map((n) => (n.name === NODE.importSteps ? { ...n, parameters: { ...n.parameters, options: { ...n.parameters.options, approvedStepsWorkflowId: approvedStepsValue(reader) } } } : n));
+    const wired = wire(withReader, { form: formRef, signing: signing.ref, verify: verifyRef, browser: browserRef, runner: runnerRef, siteLogin: siteRef });
     if (made) {
       const r = await putWorkflow(client, made, workflowName, wired, made.connections);
       if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set the credentials on the workflow "${workflowName}" (id ${clean(made.id)}) (${client.reason(r)}). It is not published.`);
@@ -1203,7 +1218,7 @@ async function run(inputs: Inputs): Promise<number> {
     try {
       const e = await setupEntry({
         client, credentials: list.items, workflows: workflows.items, home, projectId, signing: signing.ref, verify: verifyRef, browser: browserRef, site: siteRef, form: workflow,
-        allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}),
+        allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}), approvedSteps: reader,
       });
       entry = e;
       if (e.renamedFrom) say(`Renamed the agent entry "${clean(e.renamedFrom)}" (id ${clean(e.id)}) to "${clean(e.name)}", its name from this version on.`);

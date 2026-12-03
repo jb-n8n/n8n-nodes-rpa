@@ -19,6 +19,7 @@ import { clean } from './n8n-api.mjs';
 import { detail, redactor, Stop } from './io.mjs';
 import { BROWSER, SIGNING, VERIFY } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
+import { approvedStepsValue } from './approved-steps.mjs';
 import { codeWorkflowOn, codeWorkflowValue, NODE, settingsWith } from './template.mjs';
 
 export const ENTRY_NAME = SHIPPED_WORKFLOWS.codingAgentAccess.name;
@@ -30,6 +31,8 @@ export const ENTRY_HEADER = { name: 'RPA agent entry header', type: 'httpHeaderA
 export const ENTRY_NODE = {
   trigger: 'Agent request', tryNode: 'Try steps', importNode: 'Import for approval', check: 'Check the active version', send: 'Send for approval', facts: 'Set by setup',
 } as const;
+/** The entry's reads of approved steps: each calls RPA: Approved steps, whose id the setup command sets there. */
+export const ENTRY_READS = ['Rows of the bot', 'Approved rows', 'Every row'] as const;
 /** The approval workflow's names: the template's, or a copy with more in brackets; or the same with the name up to 0.2.0. */
 const exactly = (name: string) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `\\${c}`);
 export const APPROVAL_NAMES = new RegExp(`^(?:${[SHIPPED_WORKFLOWS.approveByEmail.name, SHIPPED_WORKFLOWS.approveByEmail.was].map(exactly).join('|')})(?: \\(.*\\))?$`);
@@ -96,6 +99,8 @@ export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: Ent
  */
 export function entryNodes(old: any | undefined, w: {
   header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
+  /** RPA: Approved steps, which the entry's reads (ENTRY_READS) call: this run's. */
+  approvedSteps?: Ref;
   /** The RPA Step Verification the entry checks approvals with and passes on: this run's, else the entry's own. */
   verify?: Ref;
   /** The RPA Redis the form shares its login breaker through (queue mode): carried with Share Login Breaker Across Workers on. */
@@ -161,6 +166,7 @@ export function entryNodes(old: any | undefined, w: {
       n.parameters.workflowId = { __rl: true, mode: 'list', value: w.approval.id, cachedResultName: w.approval.name };
       delete n.disabled;
     }
+    if (w.approvedSteps && (ENTRY_READS as readonly string[]).includes(n.name)) n.parameters.workflowId = approvedStepsValue(w.approvedSteps);
     if (n.name === ENTRY_NODE.facts) {
       for (const a of n.parameters.assignments.assignments) {
         if (a.name in w.facts) a.value = w.facts[a.name as keyof EntryFacts];
@@ -312,6 +318,8 @@ export async function setupEntry(c: {
   allowPrivateNetwork?: boolean;
   /** --code-workflow: the One-Time Code Workflow it names, on Try steps and Import for approval in place of any other. */
   codeWorkflow?: Ref;
+  /** RPA: Approved steps, as setupApprovedSteps made or found it: the entry's reads call it. */
+  approvedSteps?: Ref;
 }): Promise<{
   id: string; name: string; made: boolean; changed: boolean; changes: string[];
   /** keptLooser: what a person set there that is looser than the template. */ kept: string[];
@@ -357,6 +365,7 @@ export async function setupEntry(c: {
     ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
     ...(formRedis && formSharesRedis ? { redis: formRedis } : {}),
     ...(c.codeWorkflow ? { namedCodeWorkflow: c.codeWorkflow } : {}),
+    ...(c.approvedSteps ? { approvedSteps: c.approvedSteps } : {}),
   });
   const template = loadEntryTemplate();
   const settings = entrySettings(old?.settings ?? template.settings);

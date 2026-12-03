@@ -4,7 +4,7 @@ import { type IDataObject } from 'n8n-workflow';
 import { type TaskResult } from 'n8n-rpa-engine';
 import { nodeOutputs } from '../nodes/Playwright/description/io.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
-import { RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE } from '../nodes/Playwright/rows.js';
+import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { FAILURE_SENTENCE } from '../nodes/Playwright/import/workflow.js';
 import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness } from './harness.js';
@@ -23,7 +23,7 @@ describe('example-scheduled-bot.json', () => {
     expect(sticky(t, 'First run').color).toBe(COLOUR.grey);
     expect(sticky(t, 'Why signed steps').color).toBe(COLOUR.grey);
     const map = sticky(t, 'Set once').content;
-    for (const s of ['**RPA Browser**: Run steps', '**RPA Site Login**: Run steps', '**RPA Step Verification**: Run steps', '**RPA Step Signing**: Sign steps in workflow 3 only', '**Chat model**', '**Alert on failure**', 'RPA: Approve by email', 'the two Data Tables are created on the first run']) {
+    for (const s of ['**RPA Browser**: Run steps', '**RPA Site Login**: Run steps', '**RPA Step Verification**: Run steps', '**RPA Step Signing**: Sign steps in workflow 3 only', '**Chat model**', '**Alert on failure**', 'RPA: Approve by email', 'the run log table is created on the first run', 'In **Get pending** and **Get active steps**, choose **RPA: Approved steps**.']) {
       expect(map).toContain(s);
     }
     // The workflow that runs the bot checks approvals and never holds the key that makes them.
@@ -42,39 +42,26 @@ describe('example-scheduled-bot.json', () => {
   });
   it('Every 6 hours → Settings → Get pending → Get active steps → Run steps, with the chat model on the Model input', () => {
     expect(targets(t, 'Every 6 hours')).toEqual([['Settings']]);
-    // The top branch first (v1 order): both Data Tables, created when they are missing, then the feed.
-    expect(targets(t, 'Settings')).toEqual([['Create steps table', 'Get pending']]);
-    expect(targets(t, 'Create steps table')).toEqual([['Create run log table']]);
+    // The top branch first (v1 order): the run log's table, created when it is missing, then the feed. No steps table:
+    // the approved steps come from RPA: Approved steps.
+    expect(targets(t, 'Settings')).toEqual([['Create run log table', 'Get pending']]);
     expect(targets(t, 'Create run log table')).toEqual([]);
-    expect(byName(t, 'Create steps table').position[1]).toBeLessThan(byName(t, 'Get pending').position[1]);
+    expect(byName(t, 'Create run log table').position[1]).toBeLessThan(byName(t, 'Get pending').position[1]);
+    expect(JSON.stringify(t.nodes.filter((n) => n.type === DATA_TABLE))).not.toContain(STEPS_TABLE);
     expect(targets(t, 'Get pending')).toEqual([['Get active steps']]);
     expect(targets(t, 'Get active steps')).toEqual([['Run steps']]);
     expect(targets(t, 'Chat model', 'ai_languageModel')).toEqual([['Run steps']]);
     expect(byName(t, 'Settings').parameters).toMatchObject({ assignments: { assignments: [{ name: 'name', value: 'example-feed', type: 'string' }] } });
   });
-  it('Get active steps: the newest active row for the Settings name, exactly one item, even on the first run', () => {
+  it('Get active steps: RPA: Approved steps asked for the newest active row of the Settings name (one item, even on the first run)', () => {
     const n = byName(t, 'Get active steps');
-    expect(n).toMatchObject({ type: DATA_TABLE, alwaysOutputData: true, executeOnce: true });
-    expect(table(n)).toMatchObject({
-      resource: 'row', operation: 'get', dataTableId: { mode: 'name', value: STEPS_TABLE }, matchType: 'allConditions',
-      returnAll: false, limit: 1, orderBy: true, orderByColumn: 'version', orderByDirection: 'DESC',
-    });
-    expect(table(n).filters?.conditions).toEqual([
-      { keyName: 'name', condition: 'eq', keyValue: `={{ ${SETTINGS_NAME} }}` },
-      { keyName: 'status', condition: 'eq', keyValue: 'active' },
-    ]);
+    expect(n).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
+    expect(n.parameters).toEqual(approvedStepsCall(undefined, "={{ $('Settings').first().json.name }}", 'active'));
   });
-  it('Get pending: every pending and failed row for the Settings name (every status but active, superseded, rejected and expired), always outputs', () => {
+  it('Get pending: RPA: Approved steps asked for the rows of the Settings name that wait for a decision or failed to sign', () => {
     const n = byName(t, 'Get pending');
-    expect(n).toMatchObject({ type: DATA_TABLE, alwaysOutputData: true });
-    expect(table(n)).toMatchObject({ resource: 'row', operation: 'get', dataTableId: { mode: 'name', value: STEPS_TABLE }, matchType: 'allConditions', returnAll: true });
-    expect(table(n).filters?.conditions).toEqual([
-      { keyName: 'name', condition: 'eq', keyValue: `={{ ${SETTINGS_NAME} }}` },
-      { keyName: 'status', condition: 'neq', keyValue: 'active' },
-      { keyName: 'status', condition: 'neq', keyValue: 'superseded' },
-      { keyName: 'status', condition: 'neq', keyValue: 'rejected' },
-      { keyName: 'status', condition: 'neq', keyValue: 'expired' },
-    ]);
+    expect(n).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2 });
+    expect(n.parameters).toEqual(approvedStepsCall(undefined, `={{ ${SETTINGS_NAME} }}`, 'pending'));
   });
   it('Run steps has exactly the intended parameters: signed steps from the active row, Name and Expected Version, AI Repair off while a pending row is unexpired', () => {
     expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2, onError: 'continueErrorOutput' });
@@ -276,15 +263,15 @@ describe('example-scheduled-bot.json', () => {
       expect(render(alert, scope(plain, []))).toContain('\nWhat to do: see docs/reference/errors.md in the n8n-nodes-rpa repository.\n');
     });
   });
-  it('needs at most 11 working nodes: stickies, the chat model, the two table creations and the destination placeholder not counted', () => {
+  it('needs at most 11 working nodes: stickies, the chat model, the table creation and the destination placeholder not counted', () => {
     const working = t.nodes
       .filter((n) => ![STICKY, '@n8n/n8n-nodes-langchain.lmChatAnthropic', 'n8n-nodes-base.noOp'].includes(n.type) && (n.parameters as { operation?: string }).operation !== 'create')
       .map((n) => n.name);
     expect(working.sort()).toEqual([
       'Alert on failure', 'Approve steps', 'Every 6 hours', 'Get active steps', 'Get pending', 'Log failed run', 'Log run', 'Run steps', 'Settings', 'Stop and Error', 'Write failed run row',
     ]);
-    // 20 nodes in total: 5 stickies, the chat model, the 11 working nodes, the two table creations and the destination placeholder.
-    expect(t.nodes).toHaveLength(20);
+    // 19 nodes in total: 5 stickies, the chat model, the 11 working nodes, the run log's table creation and the destination placeholder.
+    expect(t.nodes).toHaveLength(19);
     expect(t.nodes.filter((n) => n.type === STICKY)).toHaveLength(5);
     expect(t.nodes.filter((n) => n.type === 'n8n-nodes-base.noOp').map((n) => n.name)).toEqual(['Send data to destination']);
   });

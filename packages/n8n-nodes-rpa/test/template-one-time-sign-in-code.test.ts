@@ -4,7 +4,7 @@
 // executions not saved. Its Code nodes are run here as n8n runs them, on mail in the shapes n8n's mail nodes give.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { approvedStepsCall, STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { NODE_TYPE, STICKY, TYPED_CODES_COLUMNS, TYPED_CODES_TABLE, byName, evaluate, expectChecklist, load, sticky, table, targets, type Template } from './template-harness.js';
 
 const t: Template = load('one-time-sign-in-code.json');
@@ -77,7 +77,7 @@ describe('one-time-sign-in-code.json: the contract of a One-Time Code Workflow',
       ['email', '={{ $json.source }}', 'equals', 'email'], ['app', '={{ $json.source }}', 'equals', 'app'], ['typed', '={{ $json.source }}', 'equals', 'typed'],
     ]);
     expect(sw.parameters.options).toMatchObject({ fallbackOutput: 'extra' });
-    expect(targets(t, 'Which source?')).toEqual([['Read new mail'], ['Create steps table'], ['Create typed codes table'], ['Unknown source']]);
+    expect(targets(t, 'Which source?')).toEqual([['Read new mail'], ['Get app steps'], ['Create typed codes table'], ['Unknown source']]);
     expect(byName(t, 'Unknown source').parameters.errorMessage).toBe('In Settings, source must be email, app or typed.');
   });
 
@@ -329,14 +329,13 @@ describe('one-time-sign-in-code.json: one mailbox for many logins', () => {
 
 describe('one-time-sign-in-code.json: a code from an authenticator app on the Windows machine', () => {
   it('runs the approved desktop steps named appSteps, signed steps required, with the entry for this account', () => {
-    expect(table(byName(t, 'Create steps table'))).toMatchObject({ resource: 'table', operation: 'create' });
-    expect(byName(t, 'Create steps table').parameters).toMatchObject({ tableName: STEPS_TABLE, options: { createIfNotExists: true } });
-    expect((byName(t, 'Create steps table').parameters.columns as { column: { name: string }[] }).column.map((c) => c.name)).toEqual(STEPS_TABLE_COLUMNS.map((c) => c.name));
-    const get = table(byName(t, 'Get app steps'));
-    expect(get.dataTableId.value).toBe(STEPS_TABLE);
-    expect(get.filters?.conditions).toEqual([
-      { keyName: 'name', condition: 'eq', keyValue: "={{ $('Settings').first().json.appSteps }}" }, { keyName: 'status', condition: 'eq', keyValue: 'active' },
-    ]);
+    // The approved steps come from RPA: Approved steps (the newest active row of appSteps), never from a table here: this
+    // workflow makes and reads no playwright_steps (only its own rpa_typed_codes).
+    const get = byName(t, 'Get app steps');
+    expect(get).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
+    expect(get.parameters).toEqual(approvedStepsCall(undefined, "={{ $('Settings').first().json.appSteps }}", 'active'));
+    expect(JSON.stringify(t.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable'))).not.toContain(STEPS_TABLE);
+    expect(targets(t, 'Get app steps')).toEqual([['Read the code from the app']]);
     const run = byName(t, 'Read the code from the app');
     expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2 });
     expect(run).not.toHaveProperty('credentials');
@@ -404,7 +403,7 @@ describe('one-time-sign-in-code.json: what a person reads', () => {
   it('a Set once checklist, in the order a person acts', () => {
     const set = sticky(t, 'Set once').content;
     expectChecklist(set);
-    for (const text of ['`source`', '**Read new mail**', 'docs/samples/authenticator-code.steps.json', '**Type a code**', 'Publish this workflow', '**Options → One-Time Code Workflow**']) expect(set).toContain(text);
+    for (const text of ['`source`', '**Read new mail**', 'docs/samples/authenticator-code.steps.json', '**Type a code**', 'Publish this workflow', '**Options → One-Time Code Workflow**', 'the workflow **RPA: Approved steps** on **Get app steps** (the setup command picks it)']) expect(set).toContain(text);
     // n8n's Import from File drops a workflow's own settings (n8n 2.45, seen live): the note asks for the one that matters.
     expect(set).toContain('set **Save successful production executions** to **Do not save**');
     expect(set.indexOf('Publish this workflow')).toBeLessThan(set.indexOf('One-Time Code Workflow'));

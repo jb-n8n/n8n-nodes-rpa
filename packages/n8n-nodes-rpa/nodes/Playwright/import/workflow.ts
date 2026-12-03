@@ -13,7 +13,7 @@
 import type { DesktopDraft, Draft, FlowNode, UiPathFlow } from 'n8n-rpa-engine';
 import { CREDENTIALS, NODE_VERSION, normalizeHost } from '../config.js';
 import { RPA_NODE_TYPE } from '../node-type.js';
-import { RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../rows.js';
+import { APPROVED_STEPS_WORKFLOW, approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS } from '../rows.js';
 import { SHIPPED_WORKFLOWS } from '../shipped-workflows.js';
 import { STEP_VERIFY_CREDENTIAL } from '../step-credentials.js';
 
@@ -66,6 +66,11 @@ export interface BuildWorkflowOptions {
   desktopDrafts?: DesktopDraft[];
   /** The import's One-Time Code Workflow: each browser Run steps takes its code from it too. */
   codeWorkflow?: { id: string; timeoutSeconds: number };
+  /**
+   * Import Steps' Approved Steps Workflow (RPA: Approved steps), by ID: each Get active steps calls it for the newest
+   * approved row. Not given: the call names the workflow, unpicked, and the note Set once says to pick it there.
+   */
+  approvedStepsWorkflow?: string;
   /**
    * The import's run options that the steps were proven with: Max Seconds (when not the default), Also Allow These Sites,
    * Allow Private Network (only when the import had it on, a literal true: Import Steps refuses an expression there) and
@@ -169,6 +174,7 @@ const T = {
   scheduleTrigger: ['n8n-nodes-base.scheduleTrigger', 1.2],
   sticky: ['n8n-nodes-base.stickyNote', 1],
   dataTable: ['n8n-nodes-base.dataTable', 1.1],
+  executeWorkflow: ['n8n-nodes-base.executeWorkflow', 1.2],
   // Version 2: Signature and Approved By (mapped from the row) on the node's Settings tab, RPA Redis behind a switch.
   rpa: [RPA_NODE_TYPE, NODE_VERSION],
   awsS3: ['n8n-nodes-base.awsS3', 2],
@@ -342,8 +348,6 @@ const LOG = {
   create: 'Create run log table', run: 'Log run', write: 'Write run row', failed: 'Log failed run', writeFailed: 'Write failed run row', stop: 'Stop and Error',
 } as const;
 const LOG_NODES = Object.keys(LOG).length;
-/** Drawn before the run log's table, first after the triggers: every Get active steps reads playwright_steps after it. */
-const STEPS_CREATE = 'Create steps table';
 /** n8n's Data Table insert writing the item it gets, column by column (the item holds only the table's columns). */
 const autoRow = () => ({
   mappingMode: 'autoMapInputData',
@@ -423,6 +427,7 @@ interface BuilderOptions {
   drafts: Map<string, Draft>;
   desktopDrafts: Map<string, DesktopDraft>;
   codeWorkflow?: BuildWorkflowOptions['codeWorkflow'];
+  approvedStepsWorkflow?: string;
   source?: ImportedFrom;
   run?: BuildWorkflowOptions['run'];
   passedOn?: PassedOn;
@@ -471,6 +476,7 @@ class Builder {
   private readonly drafts: Map<string, Draft>;
   private readonly desktopDrafts: Map<string, DesktopDraft>;
   private readonly codeWorkflow?: BuildWorkflowOptions['codeWorkflow'];
+  private readonly approvedStepsWorkflow?: string;
   readonly source: ImportedFrom;
   private readonly run: NonNullable<BuildWorkflowOptions['run']>;
   private readonly passedOn: PassedOn;
@@ -485,6 +491,7 @@ class Builder {
     this.drafts = o.drafts;
     this.desktopDrafts = o.desktopDrafts;
     this.codeWorkflow = o.codeWorkflow;
+    this.approvedStepsWorkflow = literal(o.approvedStepsWorkflow?.trim());
     this.source = o.source ?? 'uipath';
     this.run = o.run ?? {};
     this.passedOn = o.passedOn ?? {};
@@ -745,27 +752,26 @@ class Builder {
       `### ${more} (grey)\n${more}: see the report. This workflow draws only its first ${MAX_WORKFLOW_NODES} nodes: rebuild the rest by hand from the import report (\`report\` on Import steps' Data output) and the UiPath project.`, COLOUR.grey);
   }
 
-  /** Get active steps: the newest active version of the step list `draftName` from the steps table, connected after `tails`. */
+  /**
+   * Get active steps: the newest active version of the step list `draftName`, from RPA: Approved steps (never from the
+   * steps table here: it may be in another project), connected after `tails`. Without the workflow's ID the call names
+   * it unpicked, and the note Set once says where to pick it.
+   */
   private getActiveSteps(draftName: string, tails: Tail[], x: number, y: number): string {
     const get = this.unique(`Get active steps (${draftName})`);
-    this.add(T.dataTable, get, [x, y], {
-      resource: 'row',
-      operation: 'get',
-      dataTableId: { __rl: true, mode: 'name', value: STEPS_TABLE },
-      matchType: 'allConditions',
-      filters: { conditions: [{ keyName: 'name', condition: 'eq', keyValue: draftName }, { keyName: 'status', condition: 'eq', keyValue: 'active' }] },
-      returnAll: false,
-      limit: 1,
-      orderBy: true,
-      orderByColumn: 'version',
-      orderByDirection: 'DESC',
-    }, {
-      alwaysOutputData: true,
+    this.add(T.executeWorkflow, get, [x, y], approvedStepsCall(this.approvedStepsWorkflow, draftName, 'active'), {
       executeOnce: true,
-      notes: `The newest active version of ${draftName}, or one empty item until a version is approved.`,
+      notes: `The newest approved version of ${draftName} from ${APPROVED_STEPS_WORKFLOW}, or one empty item until a version is approved.`,
     });
     this.connect(tails, get);
+    this.getNodes.push(get);
     return get;
+  }
+  /** The Get active steps nodes drawn, each a call of RPA: Approved steps. */
+  readonly getNodes: string[] = [];
+  /** The ID of RPA: Approved steps the calls carry, or undefined: then each call is unpicked. */
+  get approvedStepsPicked(): boolean {
+    return Boolean(this.approvedStepsWorkflow);
   }
 
   /**
@@ -1075,7 +1081,7 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
   }
   const b = new Builder({
     prefix: opts.name, drafts: new Map(drafts.map((d) => [d.name, d])), desktopDrafts: new Map((opts.desktopDrafts ?? []).map((d) => [d.name, d])),
-    codeWorkflow: opts.codeWorkflow, source: opts.source, run: opts.run, passedOn: opts.credentials,
+    codeWorkflow: opts.codeWorkflow, approvedStepsWorkflow: opts.approvedStepsWorkflow, source: opts.source, run: opts.run, passedOn: opts.credentials,
     approvedBeforeHandOver: opts.approvedBeforeHandOver === true, importForm: importFormText(opts.importForm), accounts: opts.accounts === true,
   });
   const from = FROM[b.source];
@@ -1087,28 +1093,21 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
   });
   b.reserve('About this import', 'Set once');
   let start: Tail[] = [{ node: 'Run the bot', output: 0 }, { node: 'On a schedule', output: 0 }];
-  // A flow with a Run steps reads the steps table and keeps a run log: both tables are made when missing, first, as the
-  // templates do, so that on an n8n without them Get active steps finds nothing (Run steps then says so) and the log is written.
+  // A flow with a Run steps keeps a run log: its table is made when missing, first, as the templates do. The approved
+  // steps come from RPA: Approved steps (Get active steps), never from the steps table: this workflow makes no steps table.
   const logged = b.hasBrowser([flow.nodes]);
   if (logged) {
-    b.reserve(STEPS_CREATE, ...Object.values(LOG));
-    b.add(T.dataTable, STEPS_CREATE, [STEP, 0], {
-      resource: 'table', operation: 'create', tableName: STEPS_TABLE, columns: { column: STEPS_TABLE_COLUMNS.map((c) => ({ name: c.name, type: c.type })) }, options: { createIfNotExists: true },
-    }, { notes: `Creates ${STEPS_TABLE} when it is missing, before Get active steps reads it.` });
-    b.add(T.dataTable, LOG.create, [2 * STEP, 0], {
+    b.reserve(...Object.values(LOG));
+    b.add(T.dataTable, LOG.create, [STEP, 0], {
       resource: 'table', operation: 'create', tableName: RUN_TABLE, columns: { column: RUN_TABLE_COLUMNS.map((c) => ({ name: c.name, type: c.type })) }, options: { createIfNotExists: true },
     }, { notes: `Creates the run log ${RUN_TABLE} when it is missing.` });
-    b.connect(start, STEPS_CREATE);
-    b.connect([{ node: STEPS_CREATE, output: 0 }], LOG.create);
+    b.connect(start, LOG.create);
     start = [{ node: LOG.create, output: 0 }];
     b.kept = LOG_NODES - 1;
   }
-  b.overflow(b.walk(flow.nodes, start, logged ? 3 * STEP : STEP, 0));
-  // No Run steps fitted under the cap: no tables, and the triggers start the flow directly.
-  if (logged && !b.allRuns.length) {
-    b.unlink(LOG.create, [STEPS_CREATE]);
-    b.unlink(STEPS_CREATE, ['Run the bot', 'On a schedule']);
-  }
+  b.overflow(b.walk(flow.nodes, start, logged ? 2 * STEP : STEP, 0));
+  // No Run steps fitted under the cap: no table, and the triggers start the flow directly.
+  if (logged && !b.allRuns.length) b.unlink(LOG.create, ['Run the bot', 'On a schedule']);
   b.runLog();
 
   const project = line(flow.name, 120).replace(/^=+/, '').trim() || opts.name;
@@ -1144,6 +1143,7 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
     ? `- ${SECRET_VARIABLES}: n8n selects the one named ${code(SECRET_VARIABLES_NAME)} on the Run steps that name its variables when exactly one has that name; otherwise make one, or add these to the one you have for this app or site, and pick it there. Copy these into it. Type each value there, never in this workflow.\n${secretBlock([...b.secretVariables].slice(0, 10), [...b.secretTargets].slice(0, 10))}`
     : '';
   const toPick = [
+    b.getNodes.length && !b.approvedStepsPicked ? `- The workflow **${APPROVED_STEPS_WORKFLOW}** (Workflow, From list): ${listed(b.getNodes)}. Until it is picked the bot stops there.` : '',
     browserCreds.missing.length ? `- ${and(browserCreds.missing.map((l) => `**${l}**`))}: ${listed(b.runNodes)}` : '',
     desktopCreds.missing.length ? `- ${and(desktopCreds.missing.map((l) => `**${l}**`))}: ${listed(b.desktopRunNodes)}` : '',
     b.credentials && !b.desktopRunNodes.length ? '- UiPath credential lookups (green notes in the flow): the RPA Site Login on Run steps holds that login' : '',

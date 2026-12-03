@@ -11,7 +11,7 @@ import { Workflow, type INodeParameters, type INodeProperties, type INodeTypes }
 import { afterAll, describe, expect, it } from 'vitest';
 import { LOG_FAILED_ROW, LOG_RUN_ROW, STOP_MESSAGE } from '../nodes/Playwright/import/workflow.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
-import { RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { builderOf, buildPattern, readPatterns } from '../scripts/build-patterns.mjs';
 import { EXIT } from '../setup/envelope.mjs';
 import { BOT_NAME, BOT_TOKEN, codeFor, PATTERNS, workflowFor, workflowNew } from '../setup/patterns.mjs';
@@ -140,15 +140,15 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
     const [run] = rpaNodes(w);
     expect(rpaNodes(w)).toHaveLength(1);
     expect(run.name).toBe('Run steps');
-    // Triggers: by hand and on a schedule (on), each through the tables first.
+    // Triggers: by hand and on a schedule (on), each through the run log's table first.
     expect(byName(w, 'On a schedule')).toMatchObject({ type: 'n8n-nodes-base.scheduleTrigger' });
     expect(byName(w, 'On a schedule').disabled).toBeUndefined();
-    for (const t of ['Run the bot', 'On a schedule']) expect(targets(w, t)).toEqual(['Create steps table']);
-    // The approved row: the newest active version of this bot, read once.
-    expect(byName(w, 'Get active steps')).toMatchObject({
-      executeOnce: true,
-      parameters: { dataTableId: { value: STEPS_TABLE }, filters: { conditions: [{ keyName: 'name', condition: 'eq', keyValue: BOT }, { keyName: 'status', condition: 'eq', keyValue: 'active' }] }, limit: 1, orderBy: true, orderByColumn: 'version', orderByDirection: 'DESC' },
-    });
+    for (const t of ['Run the bot', 'On a schedule']) expect(targets(w, t)).toEqual(['Create run log table']);
+    // The approved row: the newest active version of this bot, from RPA: Approved steps, asked once. The bot reads and
+    // makes no steps table.
+    expect(byName(w, 'Get active steps')).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
+    expect(byName(w, 'Get active steps').parameters).toEqual(approvedStepsCall(undefined, BOT, 'active'));
+    expect(JSON.stringify(w.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable'))).not.toContain(STEPS_TABLE);
     expect(run.parameters).toMatchObject({
       operation: 'runSteps',
       steps: "={{ $('Get active steps').first().json.steps ?? '' }}",
@@ -289,7 +289,7 @@ describe('desktop-bot and bot-with-repair', () => {
     const w = flowOf('bot-with-repair');
     expect(targets(w, 'Chat model', 0, 'ai_languageModel')).toEqual(['Run steps']);
     expect(byName(w, 'Run steps').parameters.aiRepair).toBe("={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}");
-    expect(byName(w, 'Get pending').parameters).toMatchObject({ filters: { conditions: [{ keyName: 'name', keyValue: BOT }, { keyName: 'status', keyValue: 'pending' }] } });
+    expect(byName(w, 'Get pending').parameters).toEqual(approvedStepsCall(undefined, BOT, 'pending'));
     expect(targets(w, 'Run steps', 1)).toEqual(['Approve steps']);
     expect(byName(w, 'Approve steps').parameters).toMatchObject({ workflowId: { value: '', cachedResultName: 'RPA: Approve by email' }, options: { waitForSubWorkflow: false } });
     // n8n gives Run steps three outputs here: Data, Repaired Steps and error.
@@ -349,6 +349,15 @@ describe('npx n8n-nodes-rpa workflow new', () => {
     for (const name of ['one-bot-schedule', 'many-logins-code-export', 'bot-with-repair']) {
       const fill = PATTERNS.find((p) => p.name === name)!.fill;
       expect(fill.some((f) => f.node === 'Run steps' && f.field === 'options.codeWorkflowId'), name).toBe(true);
+    }
+  });
+
+  it('every pattern lists RPA: Approved steps to pick on each of its calls, by its id: the bot never reads playwright_steps', () => {
+    for (const p of PATTERNS) {
+      const calls = flowOf(p.name).nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow' && (n.parameters.workflowId as { cachedResultName?: string }).cachedResultName === 'RPA: Approved steps').map((n) => n.name);
+      expect(calls.length, p.name).toBeGreaterThan(0);
+      expect(p.fill.filter((f) => f.field === 'workflowId' && calls.includes(f.node)).map((f) => f.node).sort(), p.name).toEqual(calls.sort());
+      for (const f of p.fill.filter((x) => calls.includes(x.node))) expect(f.why).toContain("RPA: Approved steps, which the setup command made and published: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }");
     }
   });
 

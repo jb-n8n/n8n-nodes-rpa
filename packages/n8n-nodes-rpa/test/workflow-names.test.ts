@@ -9,9 +9,11 @@ import { APPROVAL_NAMES } from '../setup/entry.mjs';
 import { renamedForm, siteFormName, siteFormNames, WORKFLOW_NAMES } from '../setup/template.mjs';
 
 /** The table the renaming follows: the name up to 0.2.0, the name now, and the template's file now. */
-const TABLE = [
+const TABLE: [string | null, string, string][] = [
   ['RPA: 5 Import a bot', 'RPA: Import and approve a bot', 'import-and-approve-a-bot.json'],
   ['RPA: 3 Approve steps', 'RPA: Approve by email', 'approve-by-email.json'],
+  // First shipped in 0.3.0: no name up to 0.2.0.
+  [null, 'RPA: Approved steps', 'approved-steps.json'],
   ['RPA: 7 Agent entry', 'RPA: Coding agent access', 'coding-agent-access.json'],
   ['RPA: 6 One-time code', 'RPA: One-time sign-in code', 'one-time-sign-in-code.json'],
   ['RPA: 2 Data feed', 'RPA example: Scheduled bot with self-repair', 'example-scheduled-bot.json'],
@@ -77,7 +79,7 @@ describe('the shipped workflows\' names', () => {
       'packages/n8n-nodes-rpa/test/fixtures/template-0.1.0-5-import-a-bot.json',
       'packages/n8n-nodes-rpa/test/fixtures/node-v1-description.json',
     ]);
-    const old = new RegExp(`RPA: ?\\d|${TABLE.map(([was]) => was.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}`);
+    const old = new RegExp(`RPA: ?\\d|${TABLE.flatMap(([was]) => (was === null ? [] : [was])).map((was) => was.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}`);
     const files = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter((f) => f && !ALLOWED.has(f) && !/\.(png|jpe?g|gif|ico|webp|mp4|zip|pdf|woff2?|ttf|exe|dll|nupkg)$/i.test(f));
     const found: string[] = [];
     for (const f of files) {

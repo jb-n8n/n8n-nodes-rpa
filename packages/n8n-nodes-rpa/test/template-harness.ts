@@ -39,6 +39,7 @@ export const FILES = {
   'example-connection-check.json': 'RPA example: Connection check',
   'example-scheduled-bot.json': 'RPA example: Scheduled bot with self-repair',
   'approve-by-email.json': 'RPA: Approve by email',
+  'approved-steps.json': 'RPA: Approved steps',
   'import-and-approve-a-bot.json': 'RPA: Import and approve a bot',
   'one-time-sign-in-code.json': 'RPA: One-time sign-in code',
   'coding-agent-access.json': 'RPA: Coding agent access',

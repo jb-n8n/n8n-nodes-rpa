@@ -20,24 +20,8 @@ const onASchedule = trigger({
   },
 });
 
-// The two tables, made when missing, before anything reads them (as the RPA workflows do). Never change their rows.
-const createStepsTable = node({
-  type: 'n8n-nodes-base.dataTable',
-  version: 1.1,
-  config: {
-    name: 'Create steps table',
-    parameters: {
-      resource: 'table', operation: 'create', tableName: 'playwright_steps',
-      columns: { column: [
-        { name: 'name', type: 'string' }, { name: 'version', type: 'number' }, { name: 'steps', type: 'string' }, { name: 'hash', type: 'string' },
-        { name: 'signature', type: 'string' }, { name: 'approvedBy', type: 'string' }, { name: 'approvedAt', type: 'string' }, { name: 'status', type: 'string' },
-        { name: 'expiresAt', type: 'string' },
-      ] },
-      options: { createIfNotExists: true },
-    },
-    notes: 'Creates playwright_steps when it is missing, before Get active steps reads it.',
-  },
-});
+// The run log's table, made when missing, before anything writes it (as the RPA workflows do). The bot never reads or
+// writes playwright_steps: RPA: Approved steps returns its approved version.
 const createRunLogTable = node({
   type: 'n8n-nodes-base.dataTable',
   version: 1.1,
@@ -57,20 +41,30 @@ const createRunLogTable = node({
   },
 });
 
-// The newest approved version of the bot: one row, or one empty item until a version is approved.
+// The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
+const APPROVED_STEPS_INPUTS = [
+  { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
+  { id: 'want', displayName: 'want', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
+];
+// The newest approved version of the bot, from RPA: Approved steps: one row with its signed steps, or one empty item
+// until a version is approved.
 const getActiveSteps = node({
-  type: 'n8n-nodes-base.dataTable',
-  version: 1.1,
+  type: 'n8n-nodes-base.executeWorkflow',
+  version: 1.2,
   config: {
     name: 'Get active steps',
     parameters: {
-      resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' }, matchType: 'allConditions',
-      filters: { conditions: [{ keyName: 'name', condition: 'eq', keyValue: BOT }, { keyName: 'status', condition: 'eq', keyValue: 'active' }] },
-      returnAll: false, limit: 1, orderBy: true, orderByColumn: 'version', orderByDirection: 'DESC',
+      source: 'database',
+      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
+      workflowInputs: {
+        mappingMode: 'defineBelow', value: { name: BOT, want: 'active' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
+        attemptToConvertTypes: false, convertFieldsToString: true,
+      },
+      mode: 'once',
+      options: { waitForSubWorkflow: true },
     },
-    alwaysOutputData: true,
     executeOnce: true,
-    notes: 'The newest active version of the bot, or one empty item until a person approves one.',
+    notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
   },
 });
 // [end shared: triggers, tables and active steps]

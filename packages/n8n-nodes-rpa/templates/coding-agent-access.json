@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "### RPA: Coding agent access (grey: leave as is)\nThe one RPA workflow a coding agent sees through the **n8n MCP** (Available in MCP is on here and off on the approval workflows). The agent starts it with `execute_workflow` (trigger **Agent request**, webhook data `{ body: { action, name, document, startUrl } }`) and reads the one item of **Result** with `get_workflow_execution`. Actions:\n- **try**: the step document up to the first step a try may not run, once, every write blocked; nothing goes to approval\n- **approve**: the import of the steps at the next version, handed to **RPA: Approve by email** (approval by email) without waiting, only when it signs for the Site Login they were imported with; one open approval a bot\n- **status**, **list**, **steps**: what `playwright_steps` holds, the signature checked with **Check Only**\n- **doctor**: what is set up and what is missing\n\n**Nothing here signs.** Its only Sign Steps node, **Check the active version**, has Check Only on: keep it on. The address of **Agent request** answers only a header whose random value the setup command made and nobody keeps.\n\n**npx n8n-nodes-rpa setup** makes and updates this workflow, its credentials and **Set by setup**. **Try steps** and **Import for approval** sign in at most 10 times an hour per account (Options → Sign-Ins Per Hour). For another site, a copy needs its own webhook path and that site's Site Login on Try steps, Import for approval and Check the active version.",
+        "content": "### RPA: Coding agent access (grey: leave as is)\nThe one RPA workflow a coding agent sees through the **n8n MCP** (Available in MCP is on here and off on the approval workflows). The agent starts it with `execute_workflow` (trigger **Agent request**, webhook data `{ body: { action, name, document, startUrl } }`) and reads the one item of **Result** with `get_workflow_execution`. Actions:\n- **try**: the step document up to the first step a try may not run, once, every write blocked; nothing goes to approval\n- **approve**: the import of the steps at the next version, handed to **RPA: Approve by email** (approval by email) without waiting, only when it signs for the Site Login they were imported with; one open approval a bot\n- **status**, **list**, **steps**: what `playwright_steps` holds, as **RPA: Approved steps** returns it, the signature checked with **Check Only**\n- **doctor**: what is set up and what is missing\n\n**Nothing here signs.** Its only Sign Steps node, **Check the active version**, has Check Only on: keep it on. The address of **Agent request** answers only a header whose random value the setup command made and nobody keeps.\n\n**npx n8n-nodes-rpa setup** makes and updates this workflow, its credentials and **Set by setup**, and picks **RPA: Approved steps** on **Rows of the bot**, **Approved rows** and **Every row**. **Try steps** and **Import for approval** sign in at most 10 times an hour per account (Options → Sign-Ins Per Hour). For another site, a copy needs its own webhook path and that site's Site Login on Try steps, Import for approval and Check the active version.",
         "height": 620,
         "width": 500,
         "color": 7
@@ -111,65 +111,6 @@
         0
       ],
       "notes": "Written by npx n8n-nodes-rpa setup each time it runs: whether approval by email is set up (RPA: Approve by email, published, with a mail account and an approver), its approver, whether Notify approvers of the import form mails the approvers, the RPA Site Login the Sign steps of RPA: Approve by email signs for (id and name; empty for none), and the RPA Site Login on Import for approval (id and name; empty for none; npx n8n-nodes-rpa workflow copy-entry writes a copy's). doctor and approve read it."
-    },
-    {
-      "parameters": {
-        "resource": "table",
-        "operation": "create",
-        "tableName": "playwright_steps",
-        "columns": {
-          "column": [
-            {
-              "name": "name",
-              "type": "string"
-            },
-            {
-              "name": "version",
-              "type": "number"
-            },
-            {
-              "name": "steps",
-              "type": "string"
-            },
-            {
-              "name": "hash",
-              "type": "string"
-            },
-            {
-              "name": "signature",
-              "type": "string"
-            },
-            {
-              "name": "approvedBy",
-              "type": "string"
-            },
-            {
-              "name": "approvedAt",
-              "type": "string"
-            },
-            {
-              "name": "status",
-              "type": "string"
-            },
-            {
-              "name": "expiresAt",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {
-          "createIfNotExists": true
-        }
-      },
-      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000008",
-      "name": "Create steps table",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [
-        660,
-        0
-      ],
-      "notes": "Makes playwright_steps when this n8n has none yet, so status, list and steps find a table. Never writes a row."
     },
     {
       "parameters": {
@@ -445,35 +386,60 @@
     },
     {
       "parameters": {
-        "resource": "row",
-        "operation": "get",
-        "dataTableId": {
+        "source": "database",
+        "workflowId": {
           "__rl": true,
-          "mode": "name",
-          "value": "playwright_steps"
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
         },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $('Request').first().json.name }}",
+            "want": "versions"
+          },
+          "matchingColumns": [],
+          "schema": [
             {
-              "keyName": "name",
-              "condition": "eq",
-              "keyValue": "={{ $('Request').first().json.name }}"
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
             }
-          ]
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
         },
-        "returnAll": true
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000022",
       "name": "Rows of the bot",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
         1120,
         -200
       ],
-      "alwaysOutputData": true,
-      "notes": "The rows of playwright_steps with the bot's name: its versions, and whether one waits for the approver."
+      "executeOnce": true,
+      "notes": "From RPA: Approved steps (set by setup): the versions of the bot's name and their states, without steps: the next version, and whether one waits for the approver."
     },
     {
       "parameters": {
@@ -811,34 +777,60 @@
     },
     {
       "parameters": {
-        "resource": "row",
-        "operation": "get",
-        "dataTableId": {
+        "source": "database",
+        "workflowId": {
           "__rl": true,
-          "mode": "name",
-          "value": "playwright_steps"
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
         },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $('Request').first().json.name }}",
+            "want": "status"
+          },
+          "matchingColumns": [],
+          "schema": [
             {
-              "keyName": "name",
-              "condition": "eq",
-              "keyValue": "={{ $('Request').first().json.name }}"
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
             }
-          ]
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
         },
-        "returnAll": true
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000037",
       "name": "Approved rows",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
         1120,
         200
       ],
-      "alwaysOutputData": true
+      "executeOnce": true,
+      "notes": "From RPA: Approved steps (set by setup): the versions of the bot's name and their states, and the newest approved one with its signed steps, for Check the active version."
     },
     {
       "parameters": {
@@ -938,24 +930,60 @@
     },
     {
       "parameters": {
-        "resource": "row",
-        "operation": "get",
-        "dataTableId": {
+        "source": "database",
+        "workflowId": {
           "__rl": true,
-          "mode": "name",
-          "value": "playwright_steps"
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
         },
-        "returnAll": true
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "",
+            "want": "list"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000044",
       "name": "Every row",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
         1120,
         480
       ],
-      "alwaysOutputData": true
+      "executeOnce": true,
+      "notes": "From RPA: Approved steps (set by setup): every bot's versions and their states, without steps."
     },
     {
       "parameters": {
@@ -1029,17 +1057,6 @@
       ]
     },
     "Set by setup": {
-      "main": [
-        [
-          {
-            "node": "Create steps table",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Create steps table": {
       "main": [
         [
           {
