@@ -675,6 +675,19 @@ export function closeSetting(name) {
 }
 
 /**
+ * What the admin command line uses of the settings, and nothing else: the admin listener and the admin key, read by the
+ * same rules as the service. The command line runs beside the service (docker compose exec, kubectl exec) with the
+ * container's environment but not through a start script that fills in other settings (the Compose stack's names the
+ * audit key's file), so it does not check or read a setting it does not use; the service checks every one at start.
+ */
+export function loadAdminCliConfig(env = process.env, { readFile = readSecretFile } = {}) {
+  return Object.freeze({
+    admin: Object.freeze(listen(env, 'RPA_CONTROL_ADMIN_LISTEN', DEFAULT_ADMIN_HOST, DEFAULT_ADMIN_PORT)),
+    adminKey: adminKey(env, readFile),
+  });
+}
+
+/**
  * Reads the settings. Throws ConfigError (a message for the operator, never a secret, a value or a file path) when one
  * is missing or wrong. Returns a frozen object; `warnings` lists the RPA_CONTROL_ names this version ignores and the
  * public host names the TLS certificate does not name, for the service to log at error level. `tls` is the service

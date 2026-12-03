@@ -126,7 +126,9 @@ sends the outbox to that address:
   feed. At most 100 events and 1 MiB per request. `X-RPA-Signature: sha256=<hex>` signs the body
   ([Checking the signature](#checking-the-signature)); `Authorization` carries the value of
   `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE` when it is set (for example `Splunk <token>` for a Splunk HTTP Event
-  Collector, which then needs its raw endpoint). No redirect is followed.
+  Collector, which then needs its raw endpoint). With the chart it is `control.audit.authorizationSecret` (a Secret
+  and key, mounted as that file); with the ECS module, `audit_authorization_secret_arn` (a Secrets Manager secret,
+  written to that file in the task). No redirect is followed.
 - **Accepted** means any `2xx` answer, its body included, within 30 s. The body is read and dropped.
 - **Retries.** Anything else (another status, no answer, a TLS error) is a failed attempt. The same events are sent
   again after a wait that starts at 1 s and doubles with each failure up to 5 minutes (each wait is between half and all
@@ -252,9 +254,10 @@ since the node sends the event before its output exists. To turn them on:
 |---|---|---|
 | `bot.approve` | Sign Steps signed an approval (`outcome: "ok"`), or refused to sign (`refused`). | `bot`; on a refusal `code` |
 | `bot.reject` | Sign Steps recorded a rejection (`ok`), or refused to (`refused`). | `bot`; on a refusal `code` |
-| `bot.sign` | Sign Steps re-signed a 0.2 (HMAC) approval with the key pair, one per version (`ok`; RPA: Approve by email's Re-sign 0.2 approvals page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the new key), `resignedBy` (who confirmed), `approvedBy` (the 0.2 approver it carries over), `migratedFrom` (`pw-steps/2`); on a refusal `code` |
+| `bot.sign` | Sign Steps re-signed a 0.2 (HMAC) approval with the key pair, one per version (`ok`; RPA: Approve by email's Re-sign approvals page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the new key), `resignedBy` (who confirmed), `approvedBy` (the 0.2 approver it carries over), `migratedFrom` (`pw-steps/2`); on a refusal `code` |
+| `bot.rebind` | Sign Steps re-signed for this n8n an approval made on another n8n instance with the same key pair, one per version (`ok`; the same page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the key that signed now), `resignedBy` (who confirmed), `approvedBy` (the approver it carries over), `rebound` (`fromInstance`, `toInstance`, `keyFingerprint` of the key that verified the source approval); on a refusal `code` |
 | `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
-| `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, and through RPA Control `machine` and `channel` |
+| `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, through RPA Control `machine` and `channel`, and for a failed desktop run that returned [failure evidence](errors.md#failure-evidence-of-a-desktop-run) `evidence` (`picture` or `text`: which it returned, never the evidence itself) |
 | `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
 | `operation.run` | Screenshot, Get Page, PDF, Extract, Fill Form or Download started an item (`ok`, just before the browser is reached), or did not because its event was not accepted (`refused`, code `audit_not_accepted`). One per item; an item refused before it starts (a configuration error, an address the node does not open) has none. | `operation`, `service` (the browser service's host and port, or `local` for a browser inside n8n), `site` (the page's scheme and host: never its path, query, the values typed or the elements' names); on a refusal `code` and `about` |
 | `policy.refuse` | The instance policy refused a credential, in any operation, refused a first run (empty steps, all AI) under `ai: "off"`, refused a Run Steps item or a Fill and Submit Form item under `signing.required`, held back a desktop run's AI repair under `signing.required` (the item keeps its own failure), or refused an RPA Queue Trigger's RPA Control address when it starts or before a poll (`operation` `rpaQueueTrigger`). | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`, `signing.required`, or `ai`), `bot` when known |
@@ -276,7 +279,7 @@ happen: the item is refused with a message that names the receiver's host and wh
 
 | `required` | What waits for its event | When it is not accepted |
 |---|---|---|
-| `approvals` | Sign Steps: each approval, each rejection, and each re-signing of a 0.2 approval (`bot.approve`, `bot.reject`, `bot.sign`). | The decision or the new signature is not output, so no workflow stores it. |
+| `approvals` | Sign Steps: each approval, each rejection, and each re-signing (`bot.approve`, `bot.reject`, `bot.sign`, `bot.rebind`). | The decision or the new signature is not output, so no workflow stores it. |
 | `runs` | Run Steps: the start of each run and its end (`bot.run`). Screenshot, Get Page, PDF, Extract, Fill Form and Download: the start of each item (`operation.run`). | The run or the item does not start. The end of a run is waited for but never fails it: the run has happened. |
 | `all` | Both rows above. | As above. |
 

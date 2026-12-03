@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkFillForm, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
   policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, signingRequiredFor, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
@@ -315,6 +315,9 @@ describe('instance policy: the schema', () => {
       [{ version: 1, services: { browser: [{ url: 1 }] } }, 'services.browser[0].url must be text'],
       [{ version: 1, services: { browser: [{ url: 'wss://b', fingerprints: 'x' }] } }, 'services.browser[0].fingerprints must be a list'],
       [{ version: 1, desktop: { direct: 'false' } }, 'desktop.direct must be true or false'],
+      [{ version: 1, desktop: { evidence: false } }, 'desktop.evidence must be "on" or "off", or left out (which is "on")'],
+      [{ version: 1, desktop: { evidence: 'text' } }, 'desktop.evidence must be "on" or "off", or left out (which is "on")'],
+      [{ version: 1, desktop: { evidence: 'OFF' } }, 'desktop.evidence must be "on" or "off", or left out (which is "on")'],
       [{ version: 1, signing: { required: 'true' } }, 'signing.required must be true or false'],
       [{ version: 1, signing: { required: 1 } }, 'signing.required must be true or false'],
       [{ version: 1, signing: { required: null } }, 'signing.required must be true or false'],
@@ -513,7 +516,7 @@ describe('instance policy: the rules', () => {
     for (const check of [
       () => checkFillForm(invalid), () => signingRequiredFor(invalid),
       () => checkSigningRequired(invalid, { requireSignedSteps: true, allowUnsignedWrites: false }),
-      () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid),
+      () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid), () => desktopEvidenceOn(invalid),
       () => checkBrowserEndpoint(invalid, { mode: 'playwright', wsUrl: 'ws://browser:3000/' }), () => checkControlAddress(invalid, { url: 'https://c' }),
     ]) {
       expect(check).toThrow(PolicyInvalidError);
@@ -623,6 +626,14 @@ describe('instance policy: the rules', () => {
     expect(check(await at([a, b]), [a, b])).not.toThrow();
     // No pins on the address: any CA certificate the credential trusts will do.
     expect(check(await valid({ services: { control: [{ url: 'https://control.example.com' }] } }), [a, b])).not.toThrow();
+  });
+
+  it('desktop.evidence: failure evidence is on unless the policy says "off"', async () => {
+    expect(desktopEvidenceOn(unset)).toBe(true);
+    const [absent, on, off] = [await valid({}), await valid({ desktop: { evidence: 'on' } }), await valid({ desktop: { evidence: 'off' } })];
+    expect([desktopEvidenceOn(absent), desktopEvidenceOn(on), desktopEvidenceOn(off)]).toEqual([true, true, false]);
+    expect(policyOf(absent)).not.toHaveProperty('desktopEvidence');
+    expect(policyOf(off).desktopEvidence).toBe('off');
   });
 
   it('refuses a direct desktop runner only when desktop.direct is false', async () => {

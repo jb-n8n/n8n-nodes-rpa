@@ -13,7 +13,8 @@ namespace Rpa.Supervisor;
 /// A file only SYSTEM and Administrators may open (connection.json, which decides where the machine connects): owned by
 /// Administrators, nothing inherited from its folder. The rule is the machine key's (MachineKey.AccessProblem) with the
 /// accounts SYSTEM and Administrators. Write never takes over a file someone else made: it writes a new file of a random
-/// name and moves it into place, then reads the file's owner and access list back. Read checks them on the handle it
+/// name, checks that file's owner, access list and names, moves it into place only when they are right (so a file that
+/// is wrong never replaces the one there), then reads them back at the name. Read checks them on the handle it
 /// reads from, so a file anyone else may change is never read; the name is opened without following a link, and a link
 /// or a file with a second name (a hard link) is refused, so the name cannot lead to another file.
 /// </summary>
@@ -26,8 +27,9 @@ internal static class ProtectedFile
         [new(WellKnownSidType.LocalSystemSid, null), new(WellKnownSidType.BuiltinAdministratorsSid, null)];
 
     /// <summary>Writes text (UTF-8) to path for SYSTEM and Administrators only. The new file gets a name nobody can
-    /// know before (path.&lt;8 random hex&gt;.new), is created only if no file has that name, and replaces path. Throws
-    /// IOException when path is not protected afterwards, after removing the file it wrote.</summary>
+    /// know before (path.&lt;8 random hex&gt;.new), is created only if no file has that name, and replaces path only
+    /// when it is protected: when it is not, it is removed and IOException says path was not written (path stays as it
+    /// was). Throws IOException when path is not protected after the move, after removing the file it wrote.</summary>
     internal static void Write(string path, string text)
     {
         var security = new FileSecurity();
@@ -40,6 +42,10 @@ internal static class ProtectedFile
         }
         try
         {
+            string? made;
+            using (var written = OpenNotFollowing(temporary))
+                made = Problem(written);
+            if (made is not null) throw new IOException($"{path} was not written: the new file was not protected ({made}). {path} stays as it was.");
             File.Move(temporary, path, overwrite: true);
         }
         catch
@@ -58,7 +64,7 @@ internal static class ProtectedFile
     /// <summary>The text of path (UTF-8), read only when the file is protected as Write makes it. Throws
     /// InvalidDataException that says what is wrong when it is not, FileNotFoundException when it is missing.</summary>
     internal static string Read(string path) =>
-        ReadChecked(path, Accounts, null, problem => $"{path} is not protected as rpa enroll writes it: {problem}. It was not read; run rpa enroll again.");
+        ReadChecked(path, Accounts, null, problem => $"{path} is not protected as rpa enroll writes it: {problem}. It was not read. Enroll the machine anew: release its name on RPA Control's side (control release <name>), then run rpa enroll.");
 
     /// <summary>The text of a file the runner writes for the RPA Supervisor (its certificate fingerprint), read only when
     /// it is protected as the runner writes it: owned by SYSTEM, Administrators or the bot user, its protected access

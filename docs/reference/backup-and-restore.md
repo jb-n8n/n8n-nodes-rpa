@@ -59,7 +59,37 @@ reference's [If the signing key is lost or changed](security.md#if-the-signing-k
 n8n as the same instance: a key-pair approval names n8n's instance id, and Run Steps refuses it on an n8n with another
 instance id (`script_untrusted`, reason `bind_mismatch`). n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so
 restoring n8n's database keeps it. With a new database and no `N8N_INSTANCE_ID`, n8n sets its id again, and it can
-differ from the old one: then every key-pair approval refuses with `bind_mismatch`, and each bot must be approved again.
+differ from the old one: then every key-pair approval refuses with `bind_mismatch` until it is re-signed
+([below](#rebuilt-on-a-new-database)).
+
+### Rebuilt on a new database
+
+When n8n is rebuilt on a new database and the rows of `playwright_steps` are brought back into it, the rows are the
+same but n8n's instance id is new, so every key-pair approval refuses with `bind_mismatch`. Nothing needs to be
+approved again, and nothing is copied from the old n8n beyond what you restored:
+
+1. Keep the same key pair, a requirement: the private key that made the approvals in **RPA Step Signing** and its
+   public key in **RPA Step Verification** (and in the instance policy's `signing.trustedKeys` when it lists any).
+   Only an approval made with the key pair of that RPA Step Signing is re-signed: one made with any other key, even a
+   key the new n8n trusts, is approved again instead.
+2. Set up **RPA: Approve by email** ([Templates](templates.md#rpa-approve-by-email)) with those credentials and the
+   RPA Site Login of each group of bots.
+3. Open its **Re-sign approvals** page ([Templates](templates.md#re-sign-approvals)). It lists the active rows made on
+   another instance with that same key pair whose approval verifies for their steps, name and version, unexpired and
+   not in **Revoked Versions**, apart from any 0.2 rows. Read the list, and choose **Re-sign these approvals**. Each is signed
+   again for this instance and the page's Site Login: the same steps, approver and AI choices, an expiry no later than
+   before, and the instance it came from. Its row keeps everything but `signature`. A row whose steps that Site Login
+   does not allow is refused and named on the last page; re-sign it from the copy of the workflow that has its Site
+   Login.
+
+Each re-signing is a `bot.rebind` audit event ([Audit events](audit-events.md)). The same page brings rows over from
+another n8n, on one condition: their approvals were made there with the same key pair as RPA Step Signing here.
+Download `playwright_steps` as CSV there, import the file into an empty
+`playwright_steps` here, then open the page. Against n8n 2.45 the CSV download and import keep every value an approval
+signs byte for byte, steps with quotes, commas, line breaks, edge spaces and leading `=`, `+`, `@` or `-` included; an
+empty `approvedAt` or `expiresAt` comes back empty (null). Import into an empty table: a bot with two `active` rows is
+not listed until one of them is left. The instance id is a guard against mistakes between environments, not a wall
+([Security](security.md#signing-and-approval)).
 
 ### After a restore to an earlier point
 
@@ -226,7 +256,7 @@ them as they are. Keep them in your secret store. Its other settings, which are 
 |---|---|
 | The admin key (`RPA_CONTROL_ADMIN_KEY_FILE`) | Make a new one ([Changing the admin key](../../images/control/README.md#changing-the-admin-key)). Nothing else depends on it. |
 | The audit key (`RPA_CONTROL_AUDIT_HMAC_KEY_FILE`), and the `Authorization` value | Make a new key and give the receiver the same one. Events wait in the outbox while the receiver refuses them; after 7 days of failed delivery they are marked abandoned and kept ([Delivery](audit-events.md#delivery)). |
-| The TLS certificate and key | A new certificate for the same name. A machine that pinned a CA accepts only a certificate that chains to that CA; for another CA it must enroll again ([Pinning RPA Control's CA](../install/windows-proxy.md#3-pinning-rpa-controls-ca)). |
+| The TLS certificate and key | A new certificate for the same name. A machine that pinned a CA accepts only a certificate that chains to that CA; for another CA, pin that CA with `rpa set-route -ControlCa` ([Changing the route](../install/windows-proxy.md#6-changing-the-route)). |
 | The database URL or password | Set a new password for the role in Postgres and write it into the file. |
 | The console's client secret | Make a new one at the identity provider. |
 

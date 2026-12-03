@@ -186,6 +186,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Desktop bots through RPA Control](docs/install/rpa-control.md) | RPA Control with the compose stack, from nothing to a run on a pool of machines |
 | [RPA Control on Kubernetes and Amazon ECS](docs/install/rpa-control-kubernetes.md) | The chart and Terraform, two replicas, and [the console with single sign-on](docs/install/rpa-control-console.md) |
 | [Windows fleet](docs/install/windows-fleet.md) | The MSI: silent installs with Intune or Configuration Manager, enrollment; [proxies](docs/install/windows-proxy.md) and [domain bot users](docs/install/windows-domain.md) |
+| [No internet access](docs/install/offline-mirror.md) | Installing and upgrading from your own mirror: which files and images, how to check them, how each installer takes them |
 | [Audit events](docs/reference/audit-events.md) | What RPA Control and the node record, and how to send it to your SIEM |
 | [Instance policy](docs/reference/instance-policy.md) | For whoever runs n8n: the approval keys and services every RPA run on the instance may use |
 | [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, fifteen operations and the RPA Queue Trigger |

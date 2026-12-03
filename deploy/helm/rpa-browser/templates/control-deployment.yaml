@@ -131,6 +131,10 @@ spec:
               value: {{ $c.audit.url | quote }}
             - name: RPA_CONTROL_AUDIT_HMAC_KEY_FILE
               value: /run/secrets/rpa-control/audit/hmac-key
+            {{- if $c.audit.authorizationSecret.name }}
+            - name: RPA_CONTROL_AUDIT_AUTHORIZATION_FILE
+              value: /run/secrets/rpa-control/audit-authorization/authorization
+            {{- end }}
             {{- if $c.audit.caConfigMap.name }}
             - name: RPA_CONTROL_AUDIT_CA_FILE
               value: /etc/rpa-control/audit-ca/ca.crt
@@ -221,6 +225,11 @@ spec:
             - name: audit-hmac-key
               mountPath: /run/secrets/rpa-control/audit
               readOnly: true
+            {{- if $c.audit.authorizationSecret.name }}
+            - name: audit-authorization
+              mountPath: /run/secrets/rpa-control/audit-authorization
+              readOnly: true
+            {{- end }}
             {{- if $c.audit.caConfigMap.name }}
             - name: audit-ca
               mountPath: /etc/rpa-control/audit-ca
@@ -295,6 +304,15 @@ spec:
             items:
               - key: {{ $c.audit.hmacKeySecret.key }}
                 path: hmac-key
+        {{- if $c.audit.authorizationSecret.name }}
+        - name: audit-authorization
+          secret:
+            secretName: {{ $c.audit.authorizationSecret.name }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ $c.audit.authorizationSecret.key }}
+                path: authorization
+        {{- end }}
         {{- if $c.audit.caConfigMap.name }}
         - name: audit-ca
           configMap:

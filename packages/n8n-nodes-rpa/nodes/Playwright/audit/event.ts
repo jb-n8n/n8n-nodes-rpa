@@ -38,6 +38,7 @@ export const NODE_AUDIT_EVENTS = Object.freeze({
   'bot.approve': 'Sign Steps signed an approval (ok), or refused to (refused)',
   'bot.reject': 'Sign Steps recorded a rejection (ok), or refused to (refused)',
   'bot.sign': 'Sign Steps re-signed a 0.2 approval with the key pair, no new decision (ok), or refused to (refused)',
+  'bot.rebind': 'Sign Steps re-signed for this n8n an approval made on another n8n instance with the same key pair, no new decision (ok), or refused to (refused)',
   'bot.run': 'Run Steps started a run (phase start) and the run ended (phase end), browser and desktop steps alike',
   'bot.refuse': 'Run Steps refused an item before its run started',
   'operation.run': 'a quick operation (Screenshot, Get Page, PDF, Extract, Fill Form, Download) started an item (ok), or refused to (refused)',
@@ -249,13 +250,15 @@ export class RunTrail {
   }
 }
 
-/** What a run's item says about it, besides its outcome: whether a write left, its duration, the machine and channel through RPA Control. */
+/** What a run's item says about it, besides its outcome: whether a write left, its duration, the machine and channel through RPA Control, the failure evidence it carries. */
 function runFacts(json: IDataObject | undefined): Record<string, unknown> {
   if (!json) return {};
   const out: Record<string, unknown> = {};
   if (typeof json.submitted === 'boolean') out.submitted = json.submitted;
   if (typeof json.durationMs === 'number') out.durationMs = json.durationMs;
   for (const k of ['machine', 'channel', 'controlError'] as const) if (typeof json[k] === 'string') out[k] = json[k];
+  // That a failed desktop item carries failure evidence, never the evidence itself.
+  if (json.evidence === 'picture' || json.evidence === 'text') out.evidence = json.evidence;
   return out;
 }
 

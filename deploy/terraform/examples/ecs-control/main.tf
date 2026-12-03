@@ -21,8 +21,7 @@ provider "aws" {
 module "rpa_control" {
   source = "../../modules/aws-ecs-control"
 
-  vpc_id       = var.vpc_id
-  subnet_ids   = var.private_subnet_ids
+  subnet_ids   = var.private_subnet_ids # the module takes the VPC from them
   cluster_arn  = var.cluster_arn
   image        = var.image
   public_hosts = [var.control_host]

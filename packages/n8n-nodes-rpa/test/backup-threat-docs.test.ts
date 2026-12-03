@@ -157,7 +157,28 @@ describe('the backup and restore page', () => {
 
   it("says where n8n's instance id lives, which a key-pair approval names", () => {
     expect(text).toContain("n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so restoring n8n's database keeps it.");
-    expect(text).toContain('every key-pair approval refuses with `bind_mismatch`, and each bot must be approved again.');
+    expect(text).toContain('every key-pair approval refuses with `bind_mismatch` until it is re-signed ([below](#rebuilt-on-a-new-database)).');
+  });
+
+  it('gives the rebuild on a new database its way back: the Re-sign approvals page, no new approval and no transfer', () => {
+    const start = doc.backup.indexOf('### Rebuilt on a new database');
+    expect(start).toBeGreaterThan(-1);
+    const part = flat(doc.backup.slice(start).split('\n### ')[0]);
+    for (const s of ['Nothing needs to be approved again', 'Keep the same key pair, a requirement', 'one made with any other key, even a key the new n8n trusts, is approved again instead',
+      'on one condition: their approvals were made there with the same key pair as RPA Step Signing here','**Re-sign approvals** page', 'an expiry no later than before', '`bot.rebind`', 'not a wall']) {
+      expect(part, s).toContain(s);
+    }
+    // The CSV move is described with what the round trip keeps and what it does not.
+    expect(part).toContain('keep every value an approval signs byte for byte');
+    expect(part).toContain('an empty `approvedAt` or `expiresAt` comes back empty (null)');
+  });
+
+  it('the security reference says what the instance id in an approval guards against, and what it does not', () => {
+    const security = flat(read('docs/reference/security.md'));
+    expect(security).toContain('It guards against mistakes between environments');
+    expect(security).toContain('It is not a wall against someone who runs another n8n with a copy of the `playwright_steps` table and the public key.');
+    expect(security).toContain('Approving anything new needs the private key of RPA Step Signing, so that key is what to protect.');
+    expect(security).toContain('only when it was made with the same key pair as that page\'s RPA Step Signing. Re-signing changes the instance binding and nothing else');
   });
 });
 

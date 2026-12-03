@@ -166,7 +166,7 @@ its `auth`; an HTTP refusal is at most P for a machine (see Reconnecting). S is 
 | `policy_invalid` | 403 | | service | P | S | RPA Control requires a policy hash (see [Worker leg](#worker-leg)) and the worker sent none. |
 | `token_invalid` | 403 | | service | P | S | Enrollment: the token is unknown, expired or used up (one answer for all three). |
 | `proof_invalid` | 400 | | service | P | S | Enrollment: a proof does not verify. |
-| `name_taken` | 409 | | service | P | S | Enrollment: the name belongs to another machine, or to a revoked one not yet released. |
+| `name_taken` | 409 | | service | P | S | Enrollment: the name belongs to another machine, or to a revoked one not yet released, or the key is enrolled under another name. |
 | `no_free_machine` | 409 | 4503 | service | P | S | No machine was free within the wait (409 when RPA Control knows at once, for example `waitMs=0`). |
 | `lock_lost` | 409 | | service | P | S | Work queues: the lock token is not the item's, the item is unknown, or its lock ran out. |
 | `machine_revoked` | 410 | 4410 | service | L | S | The machine was revoked. |
@@ -362,8 +362,8 @@ upgrade of a data channel.
    `auth_timeout`).
 3. RPA Control looks up the machine id and checks the signature against the machine's registered public key. If either
    fails, it closes with `unauthorized`. Only when the signature verifies does it look at the machine's status: a
-   `pending` machine closes with `machine_pending`, a `revoked` one with `machine_revoked`, a `released` one with
-   `machine_released`. So nobody without the machine's key learns anything about it.
+   `pending` machine closes with `machine_pending`, a `revoked` one (or one whose key was revoked under another name)
+   with `machine_revoked`, a `released` one with `machine_released`. So nobody without the machine's key learns anything about it.
 4. If the machine id has another connection, RPA Control pings that one. Without an answer within **5 seconds** it
    closes the old connection and keeps the new one; otherwise it closes the new one with `machine_duplicate` and
    records the event `machine.duplicate`.
@@ -613,8 +613,11 @@ its token is valid. The rules:
   use.
 - A move to a new key (`currentKeyProof`) keeps the machine id, never makes a status `active`, and answers `pending`
   when admins approve new machines.
-- A revoked key is never accepted again. The name of a revoked machine answers `name_taken` until an admin releases
-  it; a released name goes to the first valid enrollment with a token of the same pool.
+- A key belongs to one name: a request for another name with a key that a `pending` or `active` machine holds, or a
+  move to such a key, is refused with `name_taken`. A released name holds no key.
+- A revoked key is never accepted again, under any name: not by enrollment (`machine_revoked`), and not on the machine
+  leg. The name of a revoked machine answers `name_taken` until an admin releases it; a released name goes to the
+  first valid enrollment with a token of the same pool.
 - Every enrollment of an existing name is recorded in the audit log.
 
 The answer is `200`:

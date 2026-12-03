@@ -6,7 +6,8 @@ namespace Rpa.Supervisor.Core.Control;
 
 /// <summary>What an enrolled machine dials: RPA Control's public URL (the audience of every signature comes from it),
 /// the machine id RPA Control gave, and the name of the machine key in the Windows key store. Ca is the CA certificate
-/// pinned at enrollment (PinnedCa, as PEM), Proxy the proxy given then (InstallProxy), ProxyCredential its user name and
+/// pinned for this machine (PinnedCa, as PEM), Proxy its proxy (InstallProxy), both given at enrollment or later with
+/// rpa set-route (RouteChange), ProxyCredential the proxy's user name and
 /// password protected with DPAPI in machine scope (base64), never in clear.</summary>
 public sealed record ConnectionSettings(Uri Url, string MachineId, string KeyName, string? Ca = null, string? Proxy = null, string? ProxyCredential = null);
 

@@ -37,12 +37,13 @@ export interface StepVerifyKey {
 }
 
 /**
- * The verify credential. Its keys come in two lists that are never mixed: This Instance keys verify runs here; Re-Bind
- * Source keys are only the source of approved steps brought from another instance, and never verify a run.
+ * The verify credential. Its keys of Use This Instance verify runs here. A key row saved with any other Use (a value no
+ * release offers) is not trusted for anything: it is listed apart, never read as a key of this instance.
  */
 export interface StepVerify {
   instanceKeys: readonly StepVerifyKey[];
-  rebindKeys: readonly StepVerifyKey[];
+  /** The key rows whose Use is not This Instance: shown by the credential's test, never used to verify. */
+  ignoredKeys: readonly StepVerifyKey[];
   /** Revoked Versions: a bot name's plainBotName → the lowest version that may run (versions below it are revoked). */
   revokedBelow: ReadonlyMap<string, number>;
   /** The Legacy HMAC Key for pw-steps/2 approvals, '' when there is none. No operation signs with it, though it could make pw-steps/2 MACs. */
@@ -142,9 +143,10 @@ function revokedVersions(value: unknown, engine: StepKeyEngine): Map<string, num
 const filled = (v: unknown) => v !== undefined && v !== null && (typeof v !== 'string' || v.trim() !== '');
 
 /**
- * RPA Step Verification → its This Instance keys and its Re-Bind Source keys (two lists, never one), Revoked Versions
- * and the Legacy HMAC Key. Refuses a credential that holds no key at all, more key rows than verification takes
- * (counted before any key is read), a key or Key ID listed twice, and any field that is not as described.
+ * RPA Step Verification → its This Instance keys (a row without a Use is one), the rows of any other Use apart (never
+ * trusted), Revoked Versions and the Legacy HMAC Key. Refuses a credential that holds no key of this instance and no
+ * Legacy HMAC Key, more key rows than verification takes (counted before any key is read), a key or Key ID listed
+ * twice, and any field that is not as described.
  */
 export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): StepVerify {
   const raw = (data.keys as { values?: unknown } | undefined)?.values;
@@ -154,7 +156,7 @@ export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): S
     throw new ConfigError(`The RPA Step Verification credential lists ${count} public keys; Run Steps checks at most ${engine.MAX_CANDIDATE_KEYS}.`);
   }
   const instanceKeys: StepVerifyKey[] = [];
-  const rebindKeys: StepVerifyKey[] = [];
+  const ignoredKeys: StepVerifyKey[] = [];
   const seen: { n: number; kid: string; fingerprint: string }[] = [];
   rows.forEach((row, i) => {
     const n = i + 1;
@@ -164,13 +166,13 @@ export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): S
     const kid = parsed(engine, () => engine.parseKeyId(keyIdText, `Key ID ${n} ${IN_VERIFY}`));
     const key = parsed(engine, () => engine.parseStepPublicKey(publicKeyText, `Public Key ${n} ${IN_VERIFY}`));
     const use = literal(row.use, `Use of key ${n} ${IN_VERIFY}`) || 'instance';
-    if (use !== 'instance' && use !== 'rebind') throw new ConfigError(`Use of key ${n} ${IN_VERIFY} must be This Instance or Re-Bind Source.`);
     const sameKey = seen.find((k) => k.fingerprint === key.fingerprint);
     if (sameKey) throw new ConfigError(`Public Key ${n} ${IN_VERIFY} is the same key as public key ${sameKey.n}: list each key once.`);
     const sameId = seen.find((k) => k.kid === kid);
     if (sameId) throw new ConfigError(`Key ID ${n} ${IN_VERIFY} is the Key ID of public key ${sameId.n} as well: give each key its own.`);
     seen.push({ n, kid, fingerprint: key.fingerprint });
-    (use === 'instance' ? instanceKeys : rebindKeys).push({ kid, pem: key.pem, fingerprint: key.fingerprint });
+    // Any Use but This Instance (such as one a development build offered) trusts the key for nothing.
+    (use === 'instance' ? instanceKeys : ignoredKeys).push({ kid, pem: key.pem, fingerprint: key.fingerprint });
   });
   const legacyLabel = `Legacy HMAC Key ${IN_VERIFY}`;
   const legacyHmacKey = literal(data.legacySecretKey, legacyLabel);
@@ -180,10 +182,10 @@ export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): S
   if (legacyHmacKey && legacyHmacKey.length < MIN_SIGNING_KEY_LENGTH) {
     throw new ConfigError(`${legacyLabel} must be at least ${MIN_SIGNING_KEY_LENGTH} characters: the Signing Key of the HMAC (0.2) RPA Step Signing credential.`);
   }
-  if (seen.length === 0 && !legacyHmacKey) {
+  if (instanceKeys.length === 0 && !legacyHmacKey) {
     throw new ConfigError(`The RPA Step Verification credential holds no key: add the public key of your RPA Step Signing credential under Public Keys.`);
   }
-  return { instanceKeys, rebindKeys, revokedBelow: revokedVersions(data.revokedVersions, engine), legacyHmacKey };
+  return { instanceKeys, ignoredKeys, revokedBelow: revokedVersions(data.revokedVersions, engine), legacyHmacKey };
 }
 
 /** The public keys that verify runs on this instance, as verifySignedSteps and verifyStatement take them in `keys`. */
