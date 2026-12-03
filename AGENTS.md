@@ -220,8 +220,9 @@ an older node, ask the person to upgrade it.
 | `n8n-nodes-rpa help` | lists the commands, or prints the usage of one |
 | `n8n-nodes-rpa setup` | sets up n8n: the person runs it, never you |
 | `n8n-nodes-rpa control` | RPA Control's admin commands (enrollment tokens, machines, client keys): the person runs them with the admin key, never you |
+| `n8n-nodes-rpa machines migrate` | switches the nodes that use a direct RPA Desktop Runner to RPA Control; the person runs it (`--apply` makes the change) |
 
-Only `setup` reaches n8n; the others work offline. With `--json`, every command but `setup` prints one JSON object:
+Only `setup` and `machines migrate` reach n8n; the others work offline. With `--json`, every command but `setup` prints one JSON object:
 `{"ok": true, "command": "<name>", "data": {...}}`, or `{"ok": false, "command": "<name>", "error": {"code",
 "message", "fix", "decidedBy": "agent" | "person"}}`. Ask the person for a fix that `decidedBy` says is theirs. Exit
 codes, for every command except `setup` (which keeps its own exit codes, as in 0.1.0): 0 ok, 1 usage, 2 problems in

@@ -70,7 +70,7 @@ function readFile(path: string, flag: string, secret: boolean): string {
  * (rpa_ck_…@host:port). A key file that already holds that form is taken as it is, and the node refuses it when its
  * address is not the --control address.
  */
-export async function readControl(options: Options, dir: string = PROTOCOL_DIR): Promise<Inputs['control']> {
+export async function readControl(options: Pick<Options, 'control' | 'controlKeyFile' | 'controlCaFile'>, dir: string = PROTOCOL_DIR): Promise<Inputs['control']> {
   if (options.control === undefined) return undefined;
   const key = readFile(options.controlKeyFile as string, '--control-key-file', true).trim();
   redactor.add(key);
