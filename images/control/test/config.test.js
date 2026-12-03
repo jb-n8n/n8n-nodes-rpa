@@ -6,7 +6,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
+import { createPrivateKey } from 'node:crypto';
 import { loadConfig, ConfigError, SETTINGS, KUBERNETES_SERVICE_LINK, closeSetting } from '../src/config.mjs';
+import { testCertificate } from './tls-helpers.js';
 
 // A made-up password that must never appear in an error, a warning or a printed config.
 const PASSWORD = 'wrong-pass-123';
@@ -65,8 +67,9 @@ test('no public host names: refuses to start', () => {
 test('public host names: lowercase, :port only when not 443, as the audience line writes them', () => {
   const c = load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: 'RPA.Example.com, rpa-2.example.com:8443 ,rpa.example.com,10.0.0.5' });
   assert.deepEqual(c.publicHosts, ['rpa.example.com', 'rpa-2.example.com:8443', '10.0.0.5'], 'lowercased, trimmed, duplicates dropped');
+  // :443 is the port a host name without one stands for: kept as the bare name (the Compose profile writes host:port).
+  assert.deepEqual(load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com:443,RPA.example.com' }).publicHosts, ['rpa.example.com']);
   for (const bad of [
-    'rpa.example.com:443',
     'https://rpa.example.com',
     'rpa.example.com/',
     'rpa example.com',
@@ -326,4 +329,94 @@ test('no setting of ours can be mistaken for a Kubernetes service link', () => {
     assert.ok(name.startsWith('RPA_CONTROL_'), name);
     assert.ok(!KUBERNETES_SERVICE_LINK.test(name), `${name} looks like a service link`);
   }
+});
+
+// ---- The service listener's own TLS: RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE ----
+
+const SERVER = testCertificate('rpa.example.com');
+const STRANGER = testCertificate('rpa.example.com');
+const CERT_PATH = '/run/secrets/rpa-control/tls_cert.pem';
+const KEY_PATH = '/run/secrets/rpa-control/tls_key.pem';
+const tlsEnv = { ...base, RPA_CONTROL_TLS_CERT_FILE: CERT_PATH, RPA_CONTROL_TLS_KEY_FILE: KEY_PATH };
+const tlsFiles = (cert = SERVER.cert, key = SERVER.key) => ({ ...baseFiles, [CERT_PATH]: cert, [KEY_PATH]: key });
+/** A line of the private key's base64, which no message, log line or printed config may hold; and one of the certificate's. */
+const KEY_LINE = SERVER.key.split('\n')[1];
+const CERT_LINE = SERVER.cert.split('\n')[1];
+
+/** As refused, and the message holds no part of the key or the certificate either. */
+function refusedTls(fn, re) {
+  refused(fn, re);
+  assert.throws(fn, (err) => !err.message.includes(KEY_LINE) && !err.message.includes(CERT_LINE));
+}
+
+test('TLS: without the two settings the service listener serves plain HTTP (for a TLS proxy in front)', () => {
+  assert.equal(load(base).tls, undefined);
+});
+
+test('TLS: the certificate chain and its key come from files; the key is not shown when the config is printed or serialised', () => {
+  const c = load(tlsEnv, tlsFiles());
+  assert.equal(c.tls.cert, SERVER.cert.trim());
+  assert.equal(c.tls.key, SERVER.key.trim());
+  assert.ok(Object.isFrozen(c.tls));
+  assert.deepEqual(c.warnings, []);
+  for (const text of [JSON.stringify(c), inspect(c, { depth: 10 }), String(c.tls), JSON.stringify(c.tls)]) {
+    assert.ok(!text.includes(KEY_LINE), `no key in ${text.slice(0, 80)}`);
+  }
+  // A chain: the server's certificate first, then the issuers'.
+  const chain = `${SERVER.cert}${STRANGER.cert}`;
+  assert.equal(load(tlsEnv, tlsFiles(chain)).tls.cert, chain.trim());
+});
+
+test('TLS: the certificate and the key are set together or not at all', () => {
+  const { RPA_CONTROL_TLS_KEY_FILE: _key, ...certOnly } = tlsEnv;
+  const { RPA_CONTROL_TLS_CERT_FILE: _cert, ...keyOnly } = tlsEnv;
+  refusedTls(() => load(certOnly, tlsFiles()), /^RPA_CONTROL_TLS_KEY_FILE is required with RPA_CONTROL_TLS_CERT_FILE: set both .*, or neither/);
+  refusedTls(() => load(keyOnly, tlsFiles()), /^RPA_CONTROL_TLS_CERT_FILE is required with RPA_CONTROL_TLS_KEY_FILE: set both .*, or neither/);
+  // The key is a secret: inline it is refused like any other.
+  refused(() => load({ ...base, RPA_CONTROL_TLS_KEY: SERVER.key }), /RPA_CONTROL_TLS_KEY is a secret.*RPA_CONTROL_TLS_KEY_FILE/);
+});
+
+test('TLS: a file that cannot be read, is empty or holds no PEM text names its setting, never its path or content', () => {
+  refusedTls(() => load(tlsEnv, baseFiles), /^cannot read RPA_CONTROL_TLS_CERT_FILE \(ENOENT\)/);
+  refusedTls(() => load(tlsEnv, { ...baseFiles, [CERT_PATH]: SERVER.cert }), /^cannot read RPA_CONTROL_TLS_KEY_FILE \(ENOENT\)/);
+  refusedTls(() => load({ ...tlsEnv, RPA_CONTROL_TLS_KEY_FILE: 'tls_key.pem' }, tlsFiles()), /^RPA_CONTROL_TLS_KEY_FILE must be an absolute path/);
+  refusedTls(() => load(tlsEnv, tlsFiles('\n')), /^RPA_CONTROL_TLS_CERT_FILE is empty/);
+  refusedTls(() => load(tlsEnv, tlsFiles(SERVER.cert, 'not a key')), /^RPA_CONTROL_TLS_KEY_FILE must hold PEM text/);
+  refusedTls(() => load(tlsEnv, tlsFiles(SERVER.cert, Buffer.from(SERVER.key, 'utf16le').toString('latin1'))), /^RPA_CONTROL_TLS_KEY_FILE must hold PEM text/);
+  // Swapped files: each is PEM, of the wrong kind.
+  refusedTls(() => load(tlsEnv, tlsFiles(SERVER.key, SERVER.cert)), /^RPA_CONTROL_TLS_CERT_FILE must hold a PEM certificate/);
+  refusedTls(() => load(tlsEnv, tlsFiles(SERVER.cert, SERVER.cert)), /^RPA_CONTROL_TLS_KEY_FILE must hold a PEM private key/);
+  // A chain may be larger than a secret file, up to 64 KiB; the key is held to the secret files' 8 KiB.
+  refusedTls(() => load(tlsEnv, tlsFiles(SERVER.cert.repeat(200))), /^RPA_CONTROL_TLS_CERT_FILE is larger than 65536 bytes/);
+  refusedTls(() => load(tlsEnv, tlsFiles(SERVER.cert, SERVER.key.repeat(40))), /^RPA_CONTROL_TLS_KEY_FILE is larger than 8192 bytes/);
+});
+
+test('TLS: from disk, a certificate chain over 8 KiB is read, and the key file is held to the secret files\' rules', () => {
+  const dir = tempDir();
+  const dbUrl = join(dir, 'db-url');
+  writeFileSync(dbUrl, URL_WITH_PASSWORD);
+  const chain = join(dir, 'chain.pem');
+  writeFileSync(chain, SERVER.cert + STRANGER.cert.repeat(20));
+  assert.ok(SERVER.cert.length + 20 * STRANGER.cert.length > 8192);
+  const onDisk = { ...base, RPA_CONTROL_DATABASE_URL_FILE: dbUrl, RPA_CONTROL_TLS_CERT_FILE: chain, RPA_CONTROL_TLS_KEY_FILE: SERVER.keyFile };
+  assert.equal(loadConfig(onDisk).tls.key, SERVER.key.trim());
+  refused(() => loadConfig({ ...onDisk, RPA_CONTROL_TLS_KEY_FILE: dir }), /RPA_CONTROL_TLS_KEY_FILE must name a regular file/);
+  if (process.platform !== 'win32') {
+    refused(() => loadConfig({ ...onDisk, RPA_CONTROL_TLS_CERT_FILE: '/dev/zero' }), /RPA_CONTROL_TLS_CERT_FILE must name a regular file/);
+  }
+});
+
+test('TLS: a key that does not fit the certificate, or that is encrypted, stops the start with one clear line', () => {
+  refusedTls(() => load(tlsEnv, tlsFiles(SERVER.cert, STRANGER.key)), /^RPA_CONTROL_TLS_KEY_FILE does not fit the certificate in RPA_CONTROL_TLS_CERT_FILE/);
+  // The chain in the wrong order: the first certificate is not the server's own.
+  refusedTls(() => load(tlsEnv, tlsFiles(`${STRANGER.cert}${SERVER.cert}`)), /^RPA_CONTROL_TLS_KEY_FILE does not fit the certificate in RPA_CONTROL_TLS_CERT_FILE/);
+  const encrypted = createPrivateKey(SERVER.key).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: PASSWORD });
+  refusedTls(() => load(tlsEnv, tlsFiles(SERVER.cert, encrypted)), /^RPA_CONTROL_TLS_KEY_FILE holds an encrypted key/);
+});
+
+test('TLS: a certificate that does not name a public host name is reported at start, and the start goes on', () => {
+  const c = load({ ...tlsEnv, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com,other.example.com:8443' }, tlsFiles());
+  assert.deepEqual(c.warnings, [
+    'the certificate in RPA_CONTROL_TLS_CERT_FILE does not name other.example.com, a host of RPA_CONTROL_PUBLIC_HOSTS: machines and n8n that dial it refuse the connection',
+  ]);
 });

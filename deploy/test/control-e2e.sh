@@ -2,9 +2,12 @@
 # End to end on Linux: a desktop run started from the RPA node in n8n goes through RPA Control to a machine and comes
 # back. The queue-mode compose stack (docker-compose.yml, docker-compose.queue.yml, profile desktop) with
 # deploy/test/control-e2e.compose.yml on top: n8n's main process and two workers with the RPA node, RPA Control and its
-# database, a TLS front with a test CA made here, and three fake Windows machines (deploy/test/fake-machine.mjs).
+# database, and three fake Windows machines (deploy/test/fake-machine.mjs). RPA Control serves TLS itself, set up as
+# .env.example says: RPA_CONTROL_HOST, and tls_cert.pem and tls_key.pem next to database_password in the secrets folder,
+# from a private CA made here with .env.example's commands. Its one address, https://RPA_CONTROL_HOST:<port>, is what the
+# machines dial, what RPA_CONTROL_PUBLIC_HOSTS holds and what n8n's credential names.
 #
-#   1. The stack is up; RPA Control answers through the TLS front.
+#   1. The stack is up; n8n reaches RPA Control at its one address, trusting the test CA.
 #   2. The admin API makes an enrollment token for the pool and a client key scoped to it, bound to its address.
 #   3. Three fake machines enroll with the token and connect: the admin API lists three online.
 #   4. n8n gets an RPA Control credential and workflows (Run Steps, desktop steps, Through RPA Control), made with
@@ -27,8 +30,9 @@ control_port="${RPA_E2E_CONTROL_PORT:-41790}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 here="$root/deploy/test"
 base="http://127.0.0.1:$n8n_port"
-# The address of RPA Control for n8n's workers and the machines: the TLS front, by its service name.
-control_host="control-tls:8443"
+# RPA Control's one address, for n8n's workers and the machines: RPA_CONTROL_HOST and the queue stack's port.
+rpa_control_host="rpa-control.e2e.test"
+control_host="$rpa_control_host:$control_port"
 control_url="https://$control_host"
 pool="e2e"
 machines="e2e-machine-1 e2e-machine-2 e2e-machine-3"
@@ -40,7 +44,7 @@ done
 umask 077
 work="$(mktemp -d "${TMPDIR:-/tmp}/rpa-control-e2e.XXXXXX")"
 out="$work/out"
-mkdir -p "$out" "$work/ca" "$work/tls-front" "$work/machine" "$work/exports" "$work/secrets"
+mkdir -p "$out" "$work/ca" "$work/machine" "$work/exports" "$work/secrets"
 env_file="$work/env"
 jar="$work/cookies"
 
@@ -77,57 +81,60 @@ finish() {
   fi
   if [ "${RPA_E2E_KEEP:-}" != 1 ] && [ "$started" = 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
   rm -f "$env_file" "$jar" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/machine/enroll_token" \
-    "$work/tls-front/key.pem" "$work/ca/ca-key.pem" "$out/token.json" "$out/client-key.json"
+    "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem" "$out/token.json" "$out/client-key.json"
   exit "$status"
 }
 trap finish EXIT
 trap 'echo "control-e2e: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-step "0. secrets, the test CA and the TLS front's certificate"
+step "0. secrets, the test CA and RPA Control's certificate"
 encryption_key="$(openssl rand -hex 32)"
 mask "$encryption_key"
 admin_expires="$(node -e 'process.stdout.write(new Date(Date.now() + 2 * 3600e3).toISOString())')"
-printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QUEUE_N8N_PORT=%s\nRPA_QUEUE_CONTROL_PORT=%s\nRPA_EXPORTS_DIR=%s\nRPA_CONTROL_SECRETS_DIR=%s\nRPA_CONTROL_PUBLIC_HOSTS=%s\nRPA_CONTROL_ADMIN_KEY_FILE=/run/secrets/rpa-control/admin_key\nRPA_CONTROL_ADMIN_KEY_EXPIRES=%s\nRPA_E2E_UID=%s\nRPA_E2E_GID=%s\nRPA_E2E_REPO=%s\nRPA_E2E_WORK=%s\n' \
-  "$project" "$encryption_key" "$(openssl rand -hex 32)" "$n8n_port" "$control_port" "$work/exports" "$work/secrets" "$control_host" \
+printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QUEUE_N8N_PORT=%s\nRPA_QUEUE_CONTROL_PORT=%s\nRPA_EXPORTS_DIR=%s\nRPA_CONTROL_SECRETS_DIR=%s\nRPA_CONTROL_HOST=%s\nRPA_CONTROL_ADMIN_KEY_FILE=/run/secrets/rpa-control/admin_key\nRPA_CONTROL_ADMIN_KEY_EXPIRES=%s\nRPA_E2E_UID=%s\nRPA_E2E_GID=%s\nRPA_E2E_REPO=%s\nRPA_E2E_WORK=%s\n' \
+  "$project" "$encryption_key" "$(openssl rand -hex 32)" "$n8n_port" "$control_port" "$work/exports" "$work/secrets" "$rpa_control_host" \
   "$admin_expires" "$(id -u)" "$(id -g)" "$root" "$work" >"$env_file"
 unset encryption_key
-# RPA Control's secrets folder, as .env.example says: read by the database's user and by RPA Control's (two users).
-openssl rand -hex 32 | tr -d '\n' >"$work/secrets/database_password"
-node -e 'process.stdout.write("rpa_ak_" + require("node:crypto").randomBytes(32).toString("base64url") + "\n")' >"$work/secrets/admin_key"
-chmod 755 "$work" "$work/secrets"
-chmod 644 "$work/secrets/database_password" "$work/secrets/admin_key"
-mask "$(cat "$work/secrets/database_password")"
-mask "$(cat "$work/secrets/admin_key")"
+# RPA Control's secrets folder, with .env.example's commands: read by the database's user and by RPA Control's (two users).
+secrets="$work/secrets"
+openssl rand -hex 32 | tr -d '\n' >"$secrets/database_password"
+printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/admin_key"
+chmod 755 "$work" "$secrets"
+chmod 644 "$secrets/database_password" "$secrets/admin_key"
+mask "$(cat "$secrets/database_password")"
+mask "$(cat "$secrets/admin_key")"
 # The workers (uid 1000 in the n8n image) write the exports folder.
 chmod 777 "$work/exports"
-# A test CA and a server certificate for control-tls, made for this run only.
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 2 -subj "/CN=RPA end-to-end test CA" \
-  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
-  -keyout "$work/ca/ca-key.pem" -out "$work/machine/ca.pem" 2>/dev/null
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -subj "/CN=control-tls" \
-  -keyout "$work/tls-front/key.pem" -out "$work/ca/server.csr" 2>/dev/null
-printf 'subjectAltName=DNS:control-tls\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' >"$work/ca/server.ext"
-openssl x509 -req -sha256 -days 2 -in "$work/ca/server.csr" -CA "$work/machine/ca.pem" -CAkey "$work/ca/ca-key.pem" \
-  -CAcreateserial -CAserial "$work/ca/ca.srl" -extfile "$work/ca/server.ext" -out "$work/tls-front/cert.pem" 2>/dev/null
-chmod 755 "$work/machine" "$work/tls-front"
-chmod 644 "$work/machine/ca.pem" "$work/tls-front/cert.pem"
-echo "made the secrets folder, the test CA and a certificate for control-tls"
+# A private CA and RPA Control's certificate for RPA_CONTROL_HOST, with .env.example's trial commands, for this run only.
+# The CA's certificate is the one the machines and n8n's credential trust.
+ca="$work/ca"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 825 -subj "/CN=RPA trial CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout "$ca/rpa-ca-key.pem" -out "$ca/rpa-ca.pem" 2>/dev/null
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -subj "/CN=$rpa_control_host" -keyout "$secrets/tls_key.pem" -out "$ca/rpa.csr" 2>/dev/null
+printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' "$rpa_control_host" >"$ca/rpa.ext"
+openssl x509 -req -sha256 -days 397 -in "$ca/rpa.csr" -CA "$ca/rpa-ca.pem" -CAkey "$ca/rpa-ca-key.pem" -CAcreateserial -extfile "$ca/rpa.ext" -out "$secrets/tls_cert.pem" 2>/dev/null
+chmod 644 "$secrets/tls_cert.pem" "$secrets/tls_key.pem"
+cp "$ca/rpa-ca.pem" "$work/machine/ca.pem"
+chmod 755 "$work/machine"
+chmod 644 "$work/machine/ca.pem"
+echo "made the secrets folder, a private CA and RPA Control's certificate for $rpa_control_host"
 
 step "1. the queue-mode stack with the desktop profile"
 started=1
 compose build n8n control
-compose up -d --no-build --wait --wait-timeout 420 n8n n8n-worker-1 n8n-worker-2 control control-tls \
-  || fail "the stack did not come up healthy (n8n, its two workers, RPA Control, its database, the TLS front)"
+compose up -d --no-build --wait --wait-timeout 420 n8n n8n-worker-1 n8n-worker-2 control \
+  || fail "the stack did not come up healthy (n8n, its two workers, RPA Control, its database)"
 for _ in $(seq 1 60); do
   curl -fsS "$base/healthz/readiness" >/dev/null 2>&1 && break
   sleep 2
 done
 curl -fsS "$base/healthz/readiness" >/dev/null || fail "n8n did not get ready on $base"
-compose exec -T -e NODE_EXTRA_CA_CERTS=/ca/ca.pem control-tls node -e '
-  fetch(process.argv[1] + "/healthz").then(
-    (r) => { console.log(`RPA Control answers through the TLS front: GET /healthz ${r.status}`); process.exit(r.status === 200 ? 0 : 1); },
-    (e) => { console.error(`RPA Control does not answer through the TLS front: ${e.cause?.code ?? e.message}`); process.exit(1); });
-' "$control_url" || fail "RPA Control is not reachable at $control_url with the test CA"
+# From n8n's container, at the address its credential names, trusting only the test CA (the name is checked).
+RPA_E2E_CA="$(cat "$work/machine/ca.pem")" compose exec -T -e RPA_E2E_CA n8n node -e '
+  require("node:https").get(process.argv[1] + "/healthz", { ca: process.env.RPA_E2E_CA }, (r) => {
+    console.log(`n8n reaches RPA Control at ${process.argv[1]} over TLS ${r.socket.getProtocol()}: GET /healthz ${r.statusCode}`);
+    process.exit(r.statusCode === 200 ? 0 : 1);
+  }).on("error", (e) => { console.error(`n8n does not reach RPA Control at ${process.argv[1]}: ${e.code ?? e.message}`); process.exit(1); });
+' "$control_url" || fail "n8n does not reach RPA Control at $control_url with the test CA"
 
 step "2. the admin API: an enrollment token for pool $pool and a client key scoped to it"
 admin token --pool "$pool" --uses 3 --hours 1 >"$out/token.json" || fail "the admin API made no enrollment token"
