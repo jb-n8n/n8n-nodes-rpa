@@ -10,6 +10,9 @@
 //   GET  /v1/admin/items/<id>                                          one item, with its payload and result
 //   POST /v1/admin/items/<id>/resolve  { to: new | done | failed }      decides an item in review
 //
+// The console's Queues page (console/pages/queues.mjs) decides an item in review through the same resolve, its event
+// naming the person signed in rather than the admin key.
+//
 // Who may: a client key reaches the queues its list names (names compared without ASCII case), and nothing else. The
 // key is looked up before anything else of the request is read (401 unauthorized). An audit key, which only posts
 // audit events, is refused by name right after (403 forbidden), whatever its lists hold. A queue the key does not name and a
@@ -80,7 +83,12 @@ const RETRY_AFTER = Object.freeze({ 'Retry-After': '1' });
 /** A database item id: a positive bigint written without a leading zero. Any other id of the format is no item. */
 const ITEM_ID = /^[1-9][0-9]{0,18}$/;
 const MAX_BIGINT = 9223372036854775807n;
-const isItemId = (id) => ITEM_ID.test(id) && BigInt(id) <= MAX_BIGINT;
+/** Whether a path's id can be an item's: digits with no leading zero, within a bigint. */
+export const isItemId = (id) => typeof id === 'string' && ITEM_ID.test(id) && BigInt(id) <= MAX_BIGINT;
+/** What an item in review is resolved to. */
+export const RESOLVE_TO = Object.freeze(['new', 'done', 'failed']);
+/** The admin API's resolve, as its event names it: the admin key, reason admin. */
+const ADMIN_RESOLVE = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), reason: 'admin' });
 
 /** Whether two lock tokens are the same, in constant time for tokens of the same length. */
 function sameToken(stored, given) {
@@ -568,6 +576,45 @@ export function createQueues({ pool, writes, log, lookupClientKey, audit, leadin
     timer.unref?.();
   }
 
+  // ---- resolving an item in review (the admin API's route and the console's page)
+
+  /**
+   * Decides an item in review: new (claimed again, as its next attempt), done, or failed (its failure kind kept, else
+   * system). In one transaction on `db`, the leader's checked writes: the item, locked FOR UPDATE, and the audit event
+   * queue.item.resolve with `by`'s fields and reason, as its last statement. A claim waiting on its queue is woken when
+   * it is new again. A claimer's late complete out of review is complete's, not this (reason late_complete).
+   * @param {{ query: Function, connect: Function }} db
+   * @param {string} id the item's id as a path holds it
+   * @param {'new' | 'done' | 'failed'} to
+   * @param {{ fields: { actor: string }, reason: string }} by who decides, as the event names them: the admin key
+   *   (ADMIN_RESOLVE) or a person signed in to the console (their fields, reason console)
+   * @returns {Promise<{ item: object } | { error: 404 | 409, code: string, message: string, queue?: string, status?: string }>}
+   *   queue and status: the item's, when it is not in review
+   */
+  async function resolve(db, id, to, by) {
+    if (!RESOLVE_TO.includes(to)) throw new TypeError(`an item is resolved to new, done or failed, not ${to}`);
+    if (!isItemId(id)) return { error: 404, code: 'not_found', message: 'There is no such item.' };
+    const result = await inTransaction(db, async (c) => {
+      const { rows } = await c.query('SELECT id, queue, reference, status, attempts, failure_kind FROM items WHERE id = $1 FOR UPDATE', [id]);
+      const row = rows[0];
+      if (row === undefined) return { error: 404, code: 'not_found', message: 'There is no such item.' };
+      if (row.status !== 'review') return { error: 409, code: 'invalid_state', message: 'Only an item in review can be resolved.', queue: row.queue, status: row.status };
+      const failureKind = to === 'failed' ? row.failure_kind ?? 'system' : null;
+      const { rows: [updated] } = await c.query(
+        `UPDATE items SET status = $2, failure_kind = $3, locked_until = NULL, defer_until = NULL, updated_at = now() WHERE id = $1
+          RETURNING id, queue, reference, status, attempts, failure_kind, error, created_at, updated_at, locked_until, defer_until`,
+        [row.id, to, failureKind],
+      );
+      await recordEvent(c, 'queue.item.resolve', {
+        ...by.fields, queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, from: 'review', to, attempt: row.attempts,
+        reason: by.reason,
+      });
+      return { item: updated };
+    });
+    if (result.item?.status === 'new') notify(result.item.queue);
+    return result;
+  }
+
   // ---- the admin API's review routes
 
   /**
@@ -614,26 +661,9 @@ export function createQueues({ pool, writes, log, lookupClientKey, audit, leadin
     admin.route('POST', { prefix: '/v1/admin/items/' }, guarded('items.resolve', withBody(async (body, ctx) => {
       const m = RESOLVE.exec(ctx.path);
       if (!m || !isItemId(m[1])) return ctx.error(404, 'not_found', 'There is no such item.');
-      if (!['new', 'done', 'failed'].includes(body?.to)) return ctx.error(400, 'invalid_message', 'to must be new, done or failed.');
-      const result = await inTransaction(db, async (c) => {
-        const { rows } = await c.query('SELECT id, queue, reference, status, attempts, failure_kind FROM items WHERE id = $1 FOR UPDATE', [m[1]]);
-        const row = rows[0];
-        if (row === undefined) return { error: 404, code: 'not_found', message: 'There is no such item.' };
-        if (row.status !== 'review') return { error: 409, code: 'invalid_state', message: 'Only an item in review can be resolved.' };
-        const failureKind = body.to === 'failed' ? row.failure_kind ?? 'system' : null;
-        const { rows: [updated] } = await c.query(
-          `UPDATE items SET status = $2, failure_kind = $3, locked_until = NULL, defer_until = NULL, updated_at = now() WHERE id = $1
-            RETURNING id, queue, reference, status, attempts, failure_kind, error, created_at, updated_at, locked_until, defer_until`,
-          [row.id, body.to, failureKind],
-        );
-        await recordEvent(c, 'queue.item.resolve', {
-          actor: 'admin-key', queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, from: 'review', to: body.to, attempt: row.attempts,
-          reason: 'admin',
-        });
-        return { item: updated };
-      });
+      if (!RESOLVE_TO.includes(body?.to)) return ctx.error(400, 'invalid_message', 'to must be new, done or failed.');
+      const result = await resolve(db, m[1], body.to, ADMIN_RESOLVE);
       if (result.error) return ctx.error(result.error, result.code, result.message);
-      if (result.item.status === 'new') notify(result.item.queue);
       return ctx.json(200, { ...listed(result.item), queue: result.item.queue });
     })));
   }
@@ -660,6 +690,8 @@ export function createQueues({ pool, writes, log, lookupClientKey, audit, leadin
     /** POST /v1/items/<id>/complete, /extend and /defer. */
     itemRoute,
     adminRoutes,
+    /** resolve(db, id, to, by): decides an item in review (the console's Resolve). */
+    resolve,
     sweep,
     notify,
     /** Claims waiting now (all keys). */

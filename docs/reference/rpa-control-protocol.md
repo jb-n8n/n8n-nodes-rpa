@@ -698,6 +698,10 @@ answer is `200`:
 connection) can add its items a second time: nothing tells the two adds apart. With a reference, the second add skips
 the items the first one added and reports their ids.
 
+**A reference is not private.** It is shown to everyone who may sign in to the RPA Control console, whatever their
+role, and written to audit events and log lines. Use a business id such as an invoice or order number: never a secret,
+and never personal data such as a person's name or email address.
+
 A reference stays taken as long as its item is kept: RPA Control deletes items that are `done` or `failed` after the
 queue's retention time (30 days by default), and keeps items in `review` until an admin resolves them.
 
@@ -815,7 +819,7 @@ a lock), `done`, `failed` and `review` (a person decides). A failed item has a `
 | `in_progress` | Deferred | `deferred`, the attempt given back |
 | `in_progress` | Its lock runs out with no result | `review`, whatever the attempts, with an audit event saying the lock ran out |
 | `review`, after its lock ran out, not completed since | Completed with the item's lock token | as from `in_progress` |
-| `review` | An admin resolves it | `new`, `done` or `failed` (a repeat of the claimer's complete, if one was applied, still answers `200` with the item as it is) |
+| `review` | An admin resolves it (the console's Queues page, or the admin API) | `new`, `done` or `failed` (a repeat of the claimer's complete, if one was applied, still answers `200` with the item as it is) |
 
 **Review on lock expiry.** An item whose lock runs out never goes back to `new` by itself: nobody reported a result,
 so a write may have gone out, and a second run could make it again, or run beside a slow claimer still at work. The

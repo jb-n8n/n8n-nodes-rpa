@@ -260,7 +260,7 @@ export function createControl({
   queues.adminRoutes(admin, { ...adminApi, db: writes });
   closers.push(() => queues.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
-  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry, workerLeg });
+  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry, workerLeg, queues });
   if (consoleUi) closers.push(() => consoleUi.close());
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
