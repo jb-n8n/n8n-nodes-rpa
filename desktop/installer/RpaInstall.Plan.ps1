@@ -487,6 +487,13 @@ function Get-RpaInstallPlan {
     elseif ($machineName -and -not (Test-RpaMachineName $machineName)) { $refusals.Add(('-Name {0} is not a machine name RPA Control takes: 1 to 63 of A-Z a-z 0-9 . _ - that start with a letter or a digit.' -f $machineName)) }
     if ($enroll) {
       if (-not (Test-RpaControlUrl $controlUrl)) { $refusals.Add(("-ControlUrl {0} is not RPA Control's address. Give its https address, such as https://rpa.example.com." -f $controlUrl)) }
+      elseif ($Facts.ControlProblem -and -not $upgrade) {
+        # The address did not answer before the first step (ControlProblem says why): the enrollment, the last step,
+        # would fail the same way.
+        $port = '443'
+        if ($controlUrl -match ':([0-9]+)/?$') { $port = $Matches[1] }
+        $refusals.Add(("RPA Control could not be reached at {0} ({1}). Check the name, that this machine can reach port {2} there, and that it trusts the authority that issued RPA Control's certificate. Invoke-WebRequest -UseBasicParsing {0}/healthz shows the same." -f $controlUrl.TrimEnd('/'), $Facts.ControlProblem, $port))
+      }
       if ($tokenGiven -and $tokenFileGiven) { $refusals.Add('Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.') }
       elseif (-not $tokenGiven -and -not $tokenFileGiven) { $refusals.Add("-ControlUrl needs the enrollment token RPA Control made for this machine: -EnrollmentTokenFile <file>, or -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString).") }
       # rpa enroll is the way to switch an install: it keeps the inbound rules until the enrollment went through.
