@@ -12,7 +12,7 @@ import { CANCELLED, clampBudget, laneFailure, type LaneSuccess } from '../lane/s
 import type { AgentActionSummary, TaskFailure } from '../lane/task.js';
 import { hasSignature, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
 import {
-  DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, runnerOtherProtocol, runnerTooOld, secretAppNotListed,
+  DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed,
   UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, versionMismatch, AGENT_OUT_OF_BUDGET, REPAIR_ALREADY_RAN, WENT_IN_CIRCLES, withCost,
 } from '../messages.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
@@ -26,7 +26,7 @@ import { parseDesktopScript } from '../steps/parse.js';
 import { sleep } from '../steps/poll.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
 import type { DesktopScript, DownloadedFile, ErrorCode, PortalPolicy, RunState, Script, Step, StepLogEntry, StepOutput } from '../types.js';
-import { connectRunner, RUNNER_CONNECT_TIMEOUT_MS, type Lease, type RunnerClient, type RunnerEndpoint } from './client.js';
+import { connectRunner, helloRefusal, RUNNER_CONNECT_TIMEOUT_MS, type Lease, type RunnerClient, type RunnerEndpoint } from './client.js';
 import {
   CONTROL_FIRST_HELLO_MS, CONTROL_NOTHING_RAN, ControlConnectError, controlMachineNotReady, controlOutcomeUnknown, ControlTransport, type ControlClock, type ControlEndpoint,
 } from './control-client.js';
@@ -34,8 +34,8 @@ import { CONTROL_LIMITS } from './control-protocol.js';
 import type { ResumeBudget } from './resumable.js';
 import { peerText } from './peer-text.js';
 import {
-  DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, OLDEST_RUNNER_VERSION, PolicyRefusedError, PROTOCOL_VERSION,
-  RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError, RUNNER_ERROR_CODES, runnerVersionTooOld,
+  DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, PolicyRefusedError,
+  RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError, RUNNER_ERROR_CODES,
 } from './protocol.js';
 import { createDesktopSurface, DesktopDriftError, MIN_MASKED_TYPED, RunnerTooOldError, type DesktopSurface } from './surface.js';
 import './handlers.js';
@@ -538,13 +538,9 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
     for (;;) {
       const hello = await greet(client);
       // The protocol number comes from the runner (through RPA Control, from a machine): shown cut and cleaned.
-      if (hello.protocol !== PROTOCOL_VERSION) {
-        const newer = typeof hello.protocol === 'number' && hello.protocol > PROTOCOL_VERSION;
-        return fail('runner_unavailable', runnerOtherProtocol(peerText(String(hello.protocol), 20), PROTOCOL_VERSION, newer), ids);
-      }
-      // The node runs on the Windows package of its own minor version and of the one before: an older runner is refused.
-      const runnerVersion = hello.runner?.version;
-      if (runnerVersionTooOld(runnerVersion)) return fail('runner_unavailable', runnerTooOld(peerText(String(runnerVersion ?? 'none'), 40), OLDEST_RUNNER_VERSION), ids);
+      // Another protocol, or a Windows package older than the previous minor version (the credential test asks the same).
+      const refused = helloRefusal(hello);
+      if (refused) return fail('runner_unavailable', refused, ids);
       const session = hello.runner?.session;
       if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
       try {

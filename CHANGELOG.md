@@ -34,12 +34,6 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   sign-in code and the examples) keep their old names: you may rename them in n8n, and nothing breaks if you don't,
   because every lookup by name accepts both. Form and webhook addresses, node names, credential types and Data Tables
   do not change.
-- **A node runs on the Windows package of its own minor version and of the one before.** It refuses a desktop runner
-  older than 0.2.0, or one that reports no version, with `runner_unavailable`, before any step runs. That message, and
-  the one for a runner with another protocol, say what to upgrade: the Windows package on that machine, or the node.
-  AI repair checks a control's name against the write and destructive words of every language itself before it opens or
-  selects the control, so a 0.2 runner, which knows the English words only, is held the same way. The upgrade order and
-  what a 0.2 machine does not do are in [Compatibility](docs/reference/compatibility.md#the-windows-package).
 
 ## 0.2.0 (2026-12-01)
 

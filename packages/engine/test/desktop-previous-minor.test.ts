@@ -4,6 +4,7 @@
 // older runner, or one with another protocol, is refused before any run begins, with what to upgrade.
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { probeRunner } from '../src/desktop/client.js';
 import { OLDEST_RUNNER_VERSION, PROTOCOL_VERSION, runnerVersionTooOld } from '../src/desktop/protocol.js';
 import { runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
 import { runnerOtherProtocol, runnerTooOld } from '../src/messages.js';
@@ -144,10 +145,10 @@ describe('a 0.3 node on a 0.2.0 runner', () => {
 
 describe('a runner the node does not run on is refused before any run begins', () => {
   it('a runner older than 0.2.0, or one without a version, is runner_unavailable and names the Windows package upgrade', async () => {
-    for (const version of ['0.1.9', '0.0.0', '0.0.0-fake', 'dev']) {
+    for (const version of ['0.1.9', '0.0.0', '0.0.0-fake', 'dev', null]) {
       const r = await runPlain({ version });
       if (r.ok) throw new Error(`expected a refusal for ${version}`);
-      expect({ code: r.code, message: r.message }).toEqual({ code: 'runner_unavailable', message: runnerTooOld(version, OLDEST_RUNNER_VERSION) });
+      expect({ code: r.code, message: r.message }).toEqual({ code: 'runner_unavailable', message: runnerTooOld(version ?? undefined, OLDEST_RUNNER_VERSION) });
       expect(r.message).toContain('upgrade the Windows package on that machine');
       expect(runner!.methods()).toEqual(['hello']);
       await runner!.close();
@@ -166,6 +167,22 @@ describe('a runner the node does not run on is refused before any run begins', (
     if (older.ok) throw new Error('expected a refusal');
     expect({ code: older.code, message: older.message }).toEqual({ code: 'runner_unavailable', message: runnerOtherProtocol('0', PROTOCOL_VERSION, false) });
     expect(older.message).toContain('upgrade the Windows package on that machine');
+  });
+
+  it('the credential test (probeRunner) refuses the same runners with the same sentences, and closes', async () => {
+    for (const [opts, message] of [
+      [{ version: '0.1.0' }, runnerTooOld('0.1.0', OLDEST_RUNNER_VERSION)],
+      [{ version: null }, runnerTooOld(undefined, OLDEST_RUNNER_VERSION)],
+      [{ protocol: 2 }, runnerOtherProtocol('2', PROTOCOL_VERSION, true)],
+    ] as const) {
+      runner = await FakeRunner.start(opts);
+      await expect(probeRunner(runner.endpoint)).rejects.toThrow(message);
+      expect(runner.methods()).toEqual(['hello']);
+      await runner.close();
+      runner = undefined;
+    }
+    runner = await FakeRunner.start(AS_0_2_0);
+    expect((await probeRunner(runner.endpoint)).runner.version).toBe('0.2.0');
   });
 
   it('reads a version as major.minor.patch: 0.2.0 and later run, a pre-release or build of 0.2.0 too', () => {

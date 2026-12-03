@@ -296,8 +296,8 @@ export interface FakeRunnerOptions {
   lookRefusal?: string;
   /** The authenticator's web view helper does not descend from the app (some other program started it). */
   helperOutsideRun?: boolean;
-  /** What hello reports: the runner's version (default 0.3.0-fake) and protocol (default 1). */
-  version?: string;
+  /** What hello reports: the runner's version (default 0.3.0-fake; null: no version field) and protocol (default 1). */
+  version?: string | null;
   protocol?: number;
   /**
    * A runner of an earlier release: the methods it has, each with the params it reads. Any other method answers -32601,
@@ -349,7 +349,7 @@ export class FakeRunner {
   readonly noLookMethod: boolean;
   lookRefusal: string | undefined;
   readonly helperOutsideRun: boolean;
-  readonly version: string;
+  readonly version: string | null;
   readonly protocol: number;
   readonly release: Record<string, readonly string[]> | undefined;
   /** The clipboard's text (the authenticator's Copy buttons set it through copy(); tests may too). */
@@ -401,7 +401,7 @@ export class FakeRunner {
     this.noLookMethod = opts.noLookMethod ?? false;
     this.lookRefusal = opts.lookRefusal;
     this.helperOutsideRun = opts.helperOutsideRun ?? false;
-    this.version = opts.version ?? '0.3.0-fake';
+    this.version = opts.version === undefined ? '0.3.0-fake' : opts.version;
     this.protocol = opts.protocol ?? 1;
     this.release = opts.release;
     this.cert = selfSignedCert();
@@ -713,7 +713,7 @@ export class FakeRunner {
     if (forced) throw new RpcError(forced.code, forced.message);
     switch (method) {
       case 'hello':
-        return { protocol: this.protocol, runner: { version: this.version, os: 'Windows Server 2022 (fake)', session: { ...this.session } } };
+        return { protocol: this.protocol, runner: { ...(this.version === null ? {} : { version: this.version }), os: 'Windows Server 2022 (fake)', session: { ...this.session } } };
       case 'run.begin': {
         if (!this.session.interactive || this.session.locked) throw new RpcError(E.desktop_unavailable, 'the workstation is locked');
         if (this.run) throw new RpcError(E.runner_busy, 'another run holds the runner');

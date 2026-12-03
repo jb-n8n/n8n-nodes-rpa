@@ -53,7 +53,7 @@ A node runs bots on the Windows package of its own minor version and of the mino
 0.3 and 0.2 machines.
 
 When the node connects, the desktop runner reports its protocol and its version. Before any step runs, the node refuses
-with `runner_unavailable`:
+with `runner_unavailable`, and the RPA Desktop Runner credential's test fails with the same message:
 - a runner with another protocol: "the desktop runner speaks protocol …". When the runner's protocol is newer, the
   message says to upgrade the node in n8n; otherwise it says to upgrade the Windows package on that machine.
 - a runner older than 0.2.0, or one that reports no version: "the desktop runner on that machine reports version …;

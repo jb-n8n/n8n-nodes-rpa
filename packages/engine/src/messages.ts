@@ -470,9 +470,9 @@ export const RUNNER_BUSY = 'the desktop runner is busy with another run';
 export const runnerOtherProtocol = (shown: string, needed: number, newer: boolean) => newer
   ? `the desktop runner speaks protocol ${shown}, newer than this node's ${needed}: upgrade the RPA node (n8n-nodes-rpa) in n8n to the version of the Windows package on that machine`
   : `the desktop runner speaks protocol ${shown}; this node needs ${needed}: upgrade the Windows package on that machine to this node's version`;
-/** hello named a runner version older than the oldest this node runs on, or none (`shown`: the runner's value, cleaned). */
-export const runnerTooOld = (shown: string, oldest: string) =>
-  `the desktop runner on that machine reports version ${shown}; this node needs the Windows package ${oldest} or later: upgrade the Windows package on that machine to this node's version`;
+/** hello named a runner version older than the oldest this node runs on (`shown`: the runner's value, cleaned), or none. */
+export const runnerTooOld = (shown: string | undefined, oldest: string) =>
+  `the desktop runner on that machine reports ${shown === undefined ? 'no version' : `version ${shown}`}; this node needs the Windows package ${oldest} or later: upgrade the Windows package on that machine to this node's version`;
 /** clipboard.read answered "method not found": the runner predates clipboard reads. */
 export const RUNNER_TOO_OLD_FOR_CLIPBOARD = 'the desktop runner is older than clipboard reads (clipboard.read): update the runner to read the clipboard';
 /** app.launch answered not_found: the allowed app is not installed where the runner's policy says. */
