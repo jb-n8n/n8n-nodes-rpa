@@ -347,6 +347,22 @@ describe('a failed run', () => {
     expect(trigger[0].text).toBe('Workflow: Hourly (id w-8)\nExecution: none, its trigger failed\nError code: busy');
   });
 
+  it("RPA: Operations' own failed pass or check (n8n runs a workflow with an Error Trigger as its own error workflow): its name, the node, no code, no message", async () => {
+    // As n8n 2.45 and 2.49 hand it over (execute-error-workflow.ts): a failed scheduled run of this workflow, here the
+    // retention pass stopped by Cutoff.
+    const own = {
+      execution: {
+        id: '88', url: 'https://n8n.example.com/workflow/w-ops/executions/88', retryOf: undefined, lastNodeExecuted: 'Cutoff', mode: 'trigger',
+        error: { message: 'retentionDays in Retention days must be a whole number of days from 1 to 3650. Nothing was deleted.', name: 'Error', node: { name: 'Cutoff' } },
+      },
+      workflow: { id: 'w-ops', name: 'RPA: Operations' },
+    };
+    expect(await runCode('Failed run', [own], {}, {})).toEqual([{
+      subject: 'RPA run failed: RPA: Operations',
+      text: 'Workflow: RPA: Operations (id w-ops)\nExecution: 88, https://n8n.example.com/workflow/w-ops/executions/88\nStopped at: Cutoff\nError code: none from the RPA node: open the execution for the message',
+    }]);
+  });
+
   it('at most one mail an hour per workflow; the next one counts the failures not mailed', async () => {
     const staticData: Json = {};
     expect(await runCode('Failed run', [failure()], {}, staticData)).toHaveLength(1);
@@ -402,7 +418,8 @@ describe('npx n8n-nodes-rpa setup --alerts <address>', () => {
     // The rest is the template's.
     expect(w.nodes.map((n: { name: string }) => n.name)).toEqual(t.nodes.map((n) => n.name));
     expect(w.settings).toMatchObject({ saveDataSuccessExecution: 'none', availableInMCP: false });
-    expect(r.stdout).toContain(`Alerts: "RPA: Operations" (id ${w.id}) is published, and mails ops-team@example.com.`);
+    expect(r.stdout).toContain(`Alerts: "RPA: Operations" (id ${w.id}) is published, and mails ops-team@example.com.\n`
+      + '  It also deletes run rows, and rejected or superseded step rows, older than 90 days, every day at 3:00 (Retention days in the workflow).\n');
     expect(r.stdout).toContain('Error Workflow');
     // Nothing else was made or changed: no credential, no other workflow.
     expect(fake.state.credentials.map((c) => c.id)).toEqual(['c-smtp', 'c-control']);
@@ -419,6 +436,8 @@ describe('npx n8n-nodes-rpa setup --alerts <address>', () => {
     expect(operationsOf(fake)).toHaveLength(1);
     expect(nodeOf(w, 'Send alert').parameters.toEmail).toBe('night-shift@example.com');
     expect(nodeOf(w, 'Retention days').parameters.assignments.assignments[0].value).toBe(30);
+    // What it deletes, as the workflow it published says: the operator's 30 days.
+    expect(r.stdout).toContain('  It also deletes run rows, and rejected or superseded step rows, older than 30 days, every day at 3:00 (Retention days in the workflow).');
     expect(fake.posts().slice(-2).map((p) => `${p.method} ${p.path}`)).toEqual([`PUT /api/v1/workflows/${w.id}`, `POST /api/v1/workflows/${w.id}/activate`]);
     const before = fake.posts().length;
     const same = await alerts(fake.url, '--alerts', 'night-shift@example.com');

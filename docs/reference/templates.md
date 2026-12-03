@@ -461,7 +461,11 @@ runs (not between runs by hand in the editor).
   `superseded`) version of their name, and **Delete step rows** deletes them one by one, by id, never a row that is
   `active`. It never deletes an `active`, `pending`, `failed` or `expired` row, or the highest approved version of a
   name. **Retention done** gives the counts (`runRowsDeleted`, `stepRowsDeleted`) and keeps the last 30 passes in the
-  static data (`retention`).
+  static data (`retention`). A `superseded` or `rejected` row is also the table's record of who approved or rejected
+  that version (`approvedBy`, `approvedAt`). Once the pass deletes it, that record is only in your audit receiver, as
+  the events `bot.approve` and `bot.reject` (and `bot.sign` for a re-signed 0.2 approval), whose `actor` names the
+  approver, and only when the instance policy has `audit` ([Audit events](audit-events.md)). An instance without
+  `audit` that must keep that record longer raises `retentionDays`.
 - **Every 5 minutes**, the check. Each state is mailed once when it begins and once when it ends, in one mail per check
   that lists what began and what ended (at most 50 lines each). The states: a machine that is `active` and not online
   for over 5 minutes; a machine on an older version than this package; an enrollment waiting for approval in RPA
@@ -475,7 +479,11 @@ runs (not between runs by hand in the editor).
 - **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
   workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at,
   and the RPA node's error code (such as `script_untrusted`); never the error message, which can hold a page's text or
-  a typed value. At most one mail an hour per workflow: the next one says how many failures were not mailed.
+  a typed value. At most one mail an hour per workflow: the next one says how many failures were not mailed. A
+  failed pass or check of **RPA: Operations** itself is mailed the same way: when a workflow holds an Error Trigger and
+  has no **Error Workflow** set, n8n runs it as its own error workflow after a failed production run (n8n 2.45.3 and
+  2.49.9 do). It does not for a run by hand, and not again when that error run fails, such as when the mail
+  cannot be sent.
 
 A mail holds machine, pool and bot names, versions, times and counts: never a key, a token, a policy, an error message,
 a typed value or a step.

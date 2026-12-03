@@ -44,6 +44,20 @@ async function approvalSmtp(c: { client: Inputs['client']; workflows: any[]; cre
 }
 
 /**
+ * What the published workflow deletes, as the workflow that was written says it: retentionDays from Retention days and
+ * the hour from Every day, each left out when it cannot be read there.
+ */
+export function retentionLine(nodes: any[]): string {
+  const assignments = nodeIn({ nodes }, 'Retention days')?.parameters?.assignments?.assignments;
+  const days = Array.isArray(assignments) ? assignments.find((a: any) => a?.name === 'retentionDays')?.value : undefined;
+  const hour = nodeIn({ nodes }, 'Every day')?.parameters?.rule?.interval?.[0]?.triggerAtHour;
+  const when = Number.isInteger(hour) && hour >= 0 && hour <= 23 ? `every day at ${hour}:00` : 'every day';
+  return Number.isInteger(days) && days >= 1 && days <= 3650
+    ? `It also deletes run rows, and rejected or superseded step rows, older than ${days} days, ${when} (Retention days in the workflow).`
+    : `It also deletes run rows, and rejected or superseded step rows, ${when}, after the number of days in the workflow (see Retention days).`;
+}
+
+/**
  * Makes or updates RPA: Operations and publishes it. Returns the exit code: 0 when it is published, 2 when it has no SMTP
  * account to send with (it is there with the address, not published). `check` checks n8n and the node first.
  */
@@ -135,6 +149,7 @@ export async function setupAlerts(inputs: Inputs, check: () => Promise<void>): P
   }
   for (const note of notes) say(`Note: ${note}`);
   say(alert && isMail(alert) ? `Alerts: ${shown} is published, and mails ${address}.` : `Alerts: ${shown} is published.`);
+  say(`  ${retentionLine(nodes)}`);
   say(`  To hear about a failed run, set ${OPERATIONS_NAME} as the Error Workflow of each bot workflow (its Settings → Error Workflow).`);
   return 0;
 }
