@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -37,14 +38,14 @@ public sealed class ProtectedFileWindowsTests : IDisposable
 
     private string Target => Path.Combine(_folder, "connection.json");
 
-    private static string ThisAccount => WindowsIdentity.GetCurrent().User!.Value;
+    internal static string ThisAccount => WindowsIdentity.GetCurrent().User!.Value;
 
     // What another account could leave there: owned by it, and it may change the file.
     private static string SomeoneElses => $"O:{ThisAccount}D:P(A;;FA;;;{ThisAccount})(A;;FA;;;SY)(A;;FA;;;BA)";
 
     // A DACL given unprotected ("D:(") is made protected at the create (Windows stores a DACL given there as it is)
     // and then unprotected, so the file takes the entries of the folder as any file made there without its own would.
-    private static void Plant(string path, string sddl, string text)
+    internal static void Plant(string path, string sddl, string text)
     {
         var inherits = sddl.Contains("D:(", StringComparison.Ordinal);
         var security = new FileSecurity();
@@ -155,7 +156,7 @@ public sealed class ProtectedFileWindowsTests : IDisposable
     // the runner's user (here this account, standing for the bot user), nothing inherited.
     private static string AsTheRunnerWritesIt => $"O:{ThisAccount}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{ThisAccount})";
 
-    private static SecurityIdentifier BotUser => new(ThisAccount);
+    internal static SecurityIdentifier BotUser => new(ThisAccount);
 
     [WindowsFact]
     public void A_file_the_runner_wrote_for_the_bot_user_is_read()
@@ -196,4 +197,72 @@ public sealed class ProtectedFileWindowsTests : IDisposable
 
         Assert.Contains($"its owner is {ThisAccount}, not SYSTEM or Administrators or S-1-5-32-546", refused.Message);
     }
+
+    // As the installer writes the runner's token (New-RpaProtectedFile in RpaInstall.Machine.ps1): owned by
+    // Administrators, nothing inherited, SYSTEM and Administrators in full and the bot user (here this account) reading.
+    internal static string AsTheInstallerWritesIt => $"O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{ThisAccount})";
+
+    private string TokenPath => Path.Combine(_folder, "token");
+
+    [WindowsFact]
+    public void The_runners_token_as_the_installer_writes_it_is_read()
+    {
+        Plant(TokenPath, AsTheInstallerWritesIt, "the token");
+
+        Assert.Equal("the token", ProtectedFile.ReadInstalledForBotUser(TokenPath, BotUser));
+    }
+
+    // {me} is this account's SID, the bot user here. The bot user may read the token but must not own it: the installer
+    // makes it, so a token file the bot user owns was put there by someone else.
+    [WindowsTheory]
+    [InlineData("O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{me})(A;;FR;;;BU)", "its access list lets S-1-5-32-545 use it")]
+    [InlineData("O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{me})(A;;FR;;;WD)", "its access list lets S-1-1-0 use it")]
+    [InlineData("O:{me}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{me})", "its owner is {me}, not SYSTEM or Administrators. It was not read")]
+    [InlineData("O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{me})", "its access list takes entries from the folder it is in")]
+    public void A_runners_token_file_another_account_may_use_or_made_is_not_read(string sddl, string problem)
+    {
+        sddl = sddl.Replace("{me}", ThisAccount, StringComparison.Ordinal);
+        problem = problem.Replace("{me}", ThisAccount, StringComparison.Ordinal);
+        Plant(TokenPath, sddl, "the token");
+        var planted = Descriptor(TokenPath).GetSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
+
+        var refused = Record.Exception(() => ProtectedFile.ReadInstalledForBotUser(TokenPath, BotUser));
+
+        Assert.True(refused is InvalidDataException, $"a file planted as {sddl} and stored as {planted} was read ({refused?.GetType().Name})");
+        Assert.Contains(problem, refused!.Message);
+        Assert.Contains("is not protected as the installer writes it", refused.Message);
+        Assert.DoesNotContain("the token", refused.Message);
+    }
+
+    [WindowsFact]
+    public void A_link_at_the_tokens_name_is_not_followed()
+    {
+        var elsewhere = Path.Combine(_folder, "elsewhere");
+        Plant(elsewhere, AsTheInstallerWritesIt, "another file's text");
+        File.CreateSymbolicLink(TokenPath, elsewhere);
+
+        var refused = Record.Exception(() => ProtectedFile.ReadInstalledForBotUser(TokenPath, BotUser));
+
+        Assert.True(refused is InvalidDataException, $"the link was followed ({refused?.GetType().Name})");
+        Assert.Contains("it is a link (a reparse point)", refused!.Message);
+        Assert.DoesNotContain("another file", refused.Message);
+    }
+
+    [WindowsFact]
+    public void A_second_name_of_another_file_at_the_tokens_name_is_not_read()
+    {
+        var elsewhere = Path.Combine(_folder, "elsewhere");
+        Plant(elsewhere, AsTheInstallerWritesIt, "another file's text");
+        Assert.True(CreateHardLinkW(TokenPath, elsewhere, IntPtr.Zero), $"the hard link was not made (error {Marshal.GetLastWin32Error()})");
+
+        var refused = Record.Exception(() => ProtectedFile.ReadInstalledForBotUser(TokenPath, BotUser));
+
+        Assert.True(refused is InvalidDataException, $"a file with two names was read ({refused?.GetType().Name})");
+        Assert.Contains("it has 2 names (a hard link)", refused!.Message);
+        Assert.DoesNotContain("another file", refused.Message);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string newName, string existing, IntPtr security);
 }

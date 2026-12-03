@@ -62,15 +62,24 @@ if ($Command -eq 'policy' -and $Action -eq 'apply' -and $File -and $given.Count 
   exit $LASTEXITCODE
 }
 if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -eq 0 -and $ControlUrl) {
-  # The token: one line piped in, else typed without being shown. It goes to the program on its input only.
-  if ([Console]::IsInputRedirected) { $token = [Console]::In.ReadLine() }
-  else {
+  # The token: the first line piped in, else typed without being shown. A piped line is read as UTF-8, not in the
+  # console's code page, which would turn a byte order mark into other characters; a leading byte order mark and white
+  # space around it are removed, nothing else.
+  # It goes to the program on its input only, as UTF-8 without a byte order mark.
+  if ([Console]::IsInputRedirected) {
+    $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding $false), $true)
+    try { $token = $reader.ReadLine() } finally { $reader.Dispose() }
+    if ($null -eq $token) { $token = '' }
+    if ($token.Length -gt 0 -and $token[0] -eq [char]0xFEFF) { $token = $token.Substring(1) }
+    $token = $token.Trim()
+  } else {
     $secure = Read-Host -AsSecureString 'Enrollment token from RPA Control'
     $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
   }
   $arguments = @('enroll', '--url', $ControlUrl)
   if ($Name) { $arguments += @('--name', $Name) }
+  $OutputEncoding = New-Object Text.UTF8Encoding $false
   $token | & (Join-Path (Join-Path $installDir 'runner') 'RpaSupervisor.exe') @arguments
   $code = $LASTEXITCODE
   $token = $null

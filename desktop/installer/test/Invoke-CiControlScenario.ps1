@@ -1,0 +1,201 @@
+# The protocol scenario through RPA Control, on the desktop workflow's Windows runner (PowerShell 7), against an install
+# with -Unattended whose service RPA Supervisor runs. It proves the whole route on a real Windows machine:
+#
+#   1. RPA Control from this checkout (images/control, Node 22) on the PostgreSQL the hosted image carries (its service
+#      is started; the image cannot run Linux containers), with the owner and runtime roles the service documents, the
+#      migrations applied as the owner, and a break-glass admin key that expires within hours.
+#   2. A TLS front (deploy/test/tls-front.mjs) on https://127.0.0.1:8443 with a certificate of a test CA made here, and
+#      that CA in the machine's trusted roots: the RPA Supervisor checks RPA Control's certificate against the Windows
+#      trust store, and so does the scenario's client. RPA Control's public host is 127.0.0.1:8443, the name in the
+#      certificate and the URL given to rpa enroll.
+#   3. An enrollment token and a client key made through the admin API (shown once, masked in the log, kept in memory).
+#   4. rpa enroll with the token on standard input; the supervisor restarts, dials out and is welcomed.
+#   5. The scenario as an n8n worker: the worker leg with the client key, RPA Control's ready, then every step goes
+#      worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
+#
+# Secrets (database passwords, the admin key) are files under -Work only the job's account uses; none is put on a
+# command line. Every process started here is stopped in the finally block. Exit code: the scenario's, or 1 when a
+# check of this script fails.
+param(
+  [Parameter(Mandatory)][string]$Install,
+  [Parameter(Mandatory)][string]$Scenario,
+  [Parameter(Mandatory)][string]$Out,
+  [Parameter(Mandatory)][string]$Work,
+  [string]$Workspace = $env:GITHUB_WORKSPACE,
+  [string]$MachineName = 'ci-machine',
+  [string]$Pool = 'ci'
+)
+$ErrorActionPreference = 'Stop'
+function Assert([bool]$ok, [string]$what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
+function New-Secret([string]$prefix = '') {
+  $bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  $secret = $prefix + [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+  Write-Host "::add-mask::$secret"
+  $secret
+}
+function Write-SecretFile([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false)) }
+
+$public = '127.0.0.1:8443'
+$controlUrl = "https://$public"
+$admin = 'http://127.0.0.1:8081'
+$data = Join-Path $env:ProgramData 'RPA Runner'
+$controlDir = Join-Path $Workspace 'images\control'
+New-Item -ItemType Directory -Force $Work, $Out | Out-Null
+$processes = @()
+$caThumbprint = $null
+try {
+  # ---- 1. PostgreSQL and RPA Control
+  $postgres = Get-Service -Name 'postgresql*' | Select-Object -First 1
+  Assert ($null -ne $postgres -and $env:PGBIN) 'the hosted image has a PostgreSQL service and PGBIN'
+  Set-Service -Name $postgres.Name -StartupType Manual
+  Start-Service -Name $postgres.Name
+  $psql = Join-Path $env:PGBIN 'psql.exe'
+  $ownerPassword = New-Secret; $appPassword = New-Secret
+  Write-SecretFile "$Work\owner-password" $ownerPassword
+  Write-SecretFile "$Work\app-password" $appPassword
+  # As the image's superuser (PGUSER and PGPASSWORD of the image); the SQL comes on the input, never the command line.
+  @"
+CREATE ROLE rpa_control_owner LOGIN PASSWORD '$ownerPassword' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE rpa_control_app LOGIN PASSWORD '$appPassword' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE DATABASE rpa_control OWNER rpa_control_owner;
+REVOKE ALL ON DATABASE rpa_control FROM PUBLIC;
+GRANT CONNECT ON DATABASE rpa_control TO rpa_control_app;
+\connect rpa_control
+ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT USAGE ON SCHEMAS TO rpa_control_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO rpa_control_app;
+"@ | & $psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -d postgres -q -f -
+  Assert ($LASTEXITCODE -eq 0) 'the roles and the database rpa_control are made'
+  $ownerPassword = $null; $appPassword = $null
+  # RPA Control refuses PGPASSWORD in its environment (a secret in the environment).
+  Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+
+  Push-Location $controlDir
+  try {
+    & npm ci --ignore-scripts --no-audit --no-fund
+    Assert ($LASTEXITCODE -eq 0) 'npm ci in images/control'
+  } finally { Pop-Location }
+
+  $adminKey = New-Secret 'rpa_ak_'
+  Write-SecretFile "$Work\admin-key" $adminKey
+  $env:RPA_CONTROL_PUBLIC_HOSTS = $public
+  $env:RPA_CONTROL_SERVICE_LISTEN = '127.0.0.1:8080'
+  $env:RPA_CONTROL_ADMIN_LISTEN = '127.0.0.1:8081'
+  $env:RPA_CONTROL_DATABASE_URL = 'postgres://rpa_control_owner@127.0.0.1:5432/rpa_control'
+  $env:RPA_CONTROL_DATABASE_PASSWORD_FILE = "$Work\owner-password"
+  & node --disable-sigusr1 (Join-Path $controlDir 'src\migrate.mjs')
+  Assert ($LASTEXITCODE -eq 0) 'the migrations are applied as the owner role'
+  $env:RPA_CONTROL_DATABASE_URL = 'postgres://rpa_control_app@127.0.0.1:5432/rpa_control'
+  $env:RPA_CONTROL_DATABASE_PASSWORD_FILE = "$Work\app-password"
+  $env:RPA_CONTROL_ADMIN_KEY_FILE = "$Work\admin-key"
+  $env:RPA_CONTROL_ADMIN_KEY_EXPIRES = (Get-Date).ToUniversalTime().AddHours(2).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+  $processes += Start-Process -FilePath node -ArgumentList '--disable-sigusr1', (Join-Path $controlDir 'src\server.mjs') -WindowStyle Hidden -PassThru `
+    -RedirectStandardOutput "$Out\control.log" -RedirectStandardError "$Out\control-stderr.log"
+
+  # ---- 2. The test CA, RPA Control's certificate and the TLS front
+  $now = [DateTimeOffset]::UtcNow
+  $curve = [Security.Cryptography.ECCurve+NamedCurves]::nistP256
+  $caKey = [Security.Cryptography.ECDsa]::Create($curve)
+  $caRequest = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=RPA CI test CA', $caKey, [Security.Cryptography.HashAlgorithmName]::SHA256)
+  $caRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true, $true, 0, $true))
+  $caRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new('KeyCertSign, CrlSign', $true))
+  $ca = $caRequest.CreateSelfSigned($now.AddDays(-1), $now.AddDays(2))
+  $key = [Security.Cryptography.ECDsa]::Create($curve)
+  $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=127.0.0.1', $key, [Security.Cryptography.HashAlgorithmName]::SHA256)
+  $names = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+  $names.AddIpAddress([Net.IPAddress]::Loopback)
+  $request.CertificateExtensions.Add($names.Build())
+  $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false, $false, 0, $true))
+  $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new('DigitalSignature', $true))
+  $usages = [Security.Cryptography.OidCollection]::new(); [void]$usages.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'))
+  $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($usages, $false))
+  $serial = [byte[]]::new(16); [Security.Cryptography.RandomNumberGenerator]::Fill($serial); $serial[0] = $serial[0] -band 0x7F
+  $certificate = $request.Create($ca, $now.AddDays(-1), $now.AddDays(1), $serial)
+  [IO.File]::WriteAllText("$Work\control-cert.pem", $certificate.ExportCertificatePem())
+  [IO.File]::WriteAllText("$Work\control-key.pem", $key.ExportPkcs8PrivateKeyPem())
+  [IO.File]::WriteAllBytes("$Work\ca.cer", $ca.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+  $caThumbprint = $ca.Thumbprint
+  Import-Certificate -FilePath "$Work\ca.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+  Assert (Test-Path "Cert:\LocalMachine\Root\$caThumbprint") "the test CA is in the machine's trusted roots"
+  $processes += Start-Process -FilePath node -ArgumentList (Join-Path $Workspace 'deploy\test\tls-front.mjs'), '--listen', $public, '--to', '127.0.0.1:8080', '--cert', "$Work\control-cert.pem", '--key', "$Work\control-key.pem" `
+    -WindowStyle Hidden -PassThru -RedirectStandardOutput "$Out\tls-front.log" -RedirectStandardError "$Out\tls-front-stderr.log"
+
+  # Up when its health answers through the TLS front, the certificate checked against the trust store.
+  $up = $false
+  for ($i = 0; $i -lt 60 -and -not $up; $i++) {
+    Start-Sleep -Milliseconds 500
+    try { $up = (Invoke-WebRequest -Uri "$controlUrl/healthz" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200 } catch { $up = $false }
+  }
+  Assert $up "RPA Control answers /healthz on $controlUrl, its certificate trusted through the test CA"
+
+  # ---- 3. A token and a client key through the admin API
+  $headers = @{ Authorization = "Bearer $adminKey" }
+  $made = Invoke-RestMethod -Method Post -Uri "$admin/v1/admin/tokens" -Headers $headers -ContentType 'application/json' -Body (@{ pool = $Pool; uses = 1; hours = 1 } | ConvertTo-Json)
+  $token = $made.token
+  Write-Host "::add-mask::$token"
+  Assert ($token -like 'rpa_et_*') "an enrollment token for pool $Pool"
+  $made = Invoke-RestMethod -Method Post -Uri "$admin/v1/admin/client-keys" -Headers $headers -ContentType 'application/json' -Body (@{ name = 'ci-scenario'; pools = @($Pool); queues = @() } | ConvertTo-Json)
+  $bound = $made.clientKey
+  $clientKey = $bound.Split('@')[0]
+  Write-Host "::add-mask::$bound"; Write-Host "::add-mask::$clientKey"
+  Assert ($bound -eq "$clientKey@$public" -and $clientKey -like 'rpa_ck_*') "a client key for pool $Pool, bound to $public"
+
+  # ---- 4. rpa enroll, the token on standard input
+  # First the way in, shown with a made-up value of the token's form (not a secret): what Windows PowerShell started as
+  # rpa.cmd starts it reads from this pipe, and what a .NET program reads from Windows PowerShell's pipe, both read as
+  # rpa enroll read them before it took UTF-8 and dropped a byte order mark ([Console]::In, Console.In). Lengths and
+  # code points only.
+  $probeDir = Join-Path $Work 'probe'
+  New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+  Set-Content -LiteralPath (Join-Path $probeDir 'probe.cmd') -Encoding Ascii -Value @(
+    '@echo off'
+    '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0probe.ps1" %*'
+    'exit /b %ERRORLEVEL%')
+  Set-Content -LiteralPath (Join-Path $probeDir 'probe.ps1') -Encoding Ascii -Value @'
+param([string]$Scenario)
+$line = [Console]::In.ReadLine()
+if ($null -eq $line) { $said = 'no line' } else {
+  $odd = @(for ($i = 0; $i -lt $line.Length; $i++) { $c = [int]$line[$i]; if (-not (($c -ge 48 -and $c -le 57) -or ($c -ge 65 -and $c -le 90) -or ($c -ge 97 -and $c -le 122) -or $c -eq 45 -or $c -eq 95)) { 'U+{0:X4} at {1}' -f $c, $i } })
+  $said = '{0} characters, outside A-Za-z0-9-_: {1}' -f $line.Length, $(if ($odd.Count) { $odd -join ', ' } else { 'none' })
+}
+'Windows PowerShell [Console]::In.ReadLine(): {0}; InputEncoding {1}, OutputEncoding {2}' -f $said, [Console]::InputEncoding.WebName, $OutputEncoding.WebName
+$line | & dotnet $Scenario --describe-input
+'@
+  $probe = 'rpa_et_' + ('A' * 43)
+  Write-Host ("  this PowerShell {0}: OutputEncoding {1} (byte order mark of {2} bytes)" -f $PSVersionTable.PSVersion, $OutputEncoding.WebName, $OutputEncoding.GetPreamble().Length)
+  @($probe | & (Join-Path $probeDir 'probe.cmd') (Resolve-Path $Scenario).Path 2>&1) | ForEach-Object { Write-Host "  probe | $_" }
+  $said = @($token | & (Join-Path $Install 'rpa.cmd') enroll -ControlUrl $controlUrl -Name $MachineName 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $token = $null
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 0) "rpa enroll exits 0 (it was $code)"
+  $record = Get-Content -Raw -LiteralPath (Join-Path $Install 'install.json') -Encoding UTF8 | ConvertFrom-Json
+  Assert ($record.connection -eq 'outbound') 'install.json says the machine dials out'
+  Assert (Test-Path -LiteralPath (Join-Path $data 'connection.json')) 'connection.json is written'
+  Assert (@(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count -eq 0) 'the inbound firewall rules are gone'
+
+  $online = $null
+  for ($i = 0; $i -lt 90 -and -not $online; $i++) {
+    Start-Sleep -Seconds 1
+    $online = @((Invoke-RestMethod -Uri "$admin/v1/admin/machines" -Headers $headers).machines | Where-Object { $_.name -eq $MachineName -and $_.online -and $_.status -eq 'active' }) | Select-Object -First 1
+  }
+  Get-Content (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "  log | $_" }
+  Assert ($null -ne $online) "$MachineName is enrolled, active and online on RPA Control (the supervisor dialed out and was welcomed)"
+
+  # ---- 5. The scenario as an n8n worker, through RPA Control
+  $env:RPA_CONTROL_CLIENT_KEY = $clientKey
+  $env:RPA_SCENARIO_OTHER_SESSION = '1'
+  & dotnet $Scenario --control $controlUrl --pool $Pool `
+    --app (Join-Path $Install 'erp-demo\v1\ErpDemo.exe') --app-v2 (Join-Path $Install 'erp-demo\v2\ErpDemo.exe') --out "$Out\control-scenario"
+  $code = $LASTEXITCODE
+  $env:RPA_CONTROL_CLIENT_KEY = $null
+  $log = Get-Content (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue
+  $log | Select-Object -Last 30 | ForEach-Object { Write-Host "  log | $_" }
+  Assert ($code -eq 0) "the protocol scenario passes through RPA Control (exit code $code)"
+  Assert ([bool]($log | Select-String 'The data channel [0-9a-f]+ is open\.')) 'the supervisor served the run on a data channel'
+  Assert (-not ($log -join "`n").Contains($clientKey)) 'the supervisor log holds no client key'
+  exit 0
+} finally {
+  foreach ($p in $processes) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+  if ($caThumbprint) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$caThumbprint" -ErrorAction SilentlyContinue }
+  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
+}

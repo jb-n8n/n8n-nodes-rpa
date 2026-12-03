@@ -197,7 +197,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 55
+    timeout-minutes: 70
     permissions:
       contents: read
     outputs:
@@ -1254,6 +1254,28 @@ jobs:
           Write-Host "quser.exe's exit code with no session left: $LASTEXITCODE"
           $global:LASTEXITCODE = 0
 
+      # The same install through RPA Control: RPA Control from this checkout on the image's PostgreSQL behind a TLS front
+      # with a test CA (in the machine's trusted roots for this step only), a token and a client key from its admin API,
+      # rpa enroll with the token on the input, and the protocol scenario as an n8n worker on the worker leg: each step
+      # goes worker -> RPA Control -> RPA Supervisor -> runner and back, the bot user signed in for the data channel.
+      # Invoke-CiControlScenario.ps1 says each check; every process it starts is stopped when it ends.
+      - name: Run the scenario through RPA Control (enroll, the supervisor dials out, the run comes on a data channel)
+        timeout-minutes: 15
+        run: |
+          & desktop/installer/test/Invoke-CiControlScenario.ps1 -Install (Join-Path $env:ProgramFiles 'RPA Runner') `
+            -Scenario desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
+            -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control"
+          exit $LASTEXITCODE
+
+      # The test CA leaves the machine's trusted roots whatever happened above (the script removes it too, unless it was
+      # stopped before its finally block ran).
+      - name: Remove the test CA of RPA Control from the trusted roots
+        if: always()
+        timeout-minutes: 2
+        run: |
+          Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq 'CN=RPA CI test CA' } | Remove-Item
+          if (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq 'CN=RPA CI test CA' }).Count) { throw 'the test CA is still in the trusted roots' }
+
       # The uninstall puts back what -Unattended changed: the service, the group membership, Remote Desktop as found. Then
       # an install without a mode for the same bot user is refused (the password stored for it is gone).
       - name: Uninstall the install with -Unattended
@@ -1308,6 +1330,7 @@ jobs:
             out/install-logs
             out/install-scenario
             out/unattended-scenario
+            out/control
             out/logs/browser-smoke*.log
           retention-days: 14
           if-no-files-found: ignore
