@@ -331,8 +331,11 @@ variable "n8n_url" {
 variable "control" {
   description = <<-EOT
     RPA Control, the service the Windows machines dial out to, installed by the same release (the chart's control
-    section; docs/install/rpa-control-kubernetes.md). Null: not installed. One replica. Every secret is named by an
-    existing Secret (or ConfigMap) and key, never given: the chart mounts it as a file.
+    section; docs/install/rpa-control-kubernetes.md). Null: not installed. Every secret is named by an existing Secret
+    (or ConfigMap) and key, never given: the chart mounts it as a file.
+    replicas: 1 (the default), or 2 of which one leads and the other takes over when it stops or is lost (needs
+    network_policy_enabled: the admin hop between them runs behind it). More than 2 is refused: one replica serves at a
+    time, so a third adds no capacity.
     image: the rpa-control image: tag and/or digest; repository defaults to ghcr.io/jb-n8n/rpa-control.
     public_hosts: the host names the machines dial; the first is the one address, https://<first>.
     tls_mode: pod (RPA Control serves TLS with the kubernetes.io/tls Secret tls_secret_name) or proxy (TLS ends at an
@@ -352,6 +355,7 @@ variable "control" {
     address's port; required while network_policy_enabled). Null (the default): events stay in RPA Control's database.
   EOT
   type = object({
+    replicas = optional(number, 1)
     image = object({
       repository = optional(string, "ghcr.io/jb-n8n/rpa-control")
       tag        = optional(string, "")
@@ -433,6 +437,12 @@ variable "control" {
   default = null
 
   # Terraform 1.11 evaluates both sides of || and &&, so each rule starts with a null check in a conditional.
+  validation {
+    condition = var.control == null ? true : (
+      contains([1, 2], var.control.replicas) && (var.control.replicas == 1 || var.network_policy_enabled)
+    )
+    error_message = "control.replicas must be 1 or 2 (one replica leads at a time, so a third adds no capacity), and 2 needs network_policy_enabled: the replica that does not lead passes admin requests on to the leader's admin listener, which is on the pod's address only behind the NetworkPolicy."
+  }
   validation {
     condition = var.control == null ? true : (
       length(var.control.image.repository) > 0 && (length(var.control.image.tag) > 0 || length(var.control.image.digest) > 0) &&

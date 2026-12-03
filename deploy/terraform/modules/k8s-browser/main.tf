@@ -33,7 +33,7 @@ locals {
       tag        = var.control.image.tag
       digest     = var.control.image.digest
     }
-    replicas       = 1
+    replicas       = var.control.replicas
     publicHosts    = var.control.public_hosts
     tls            = { mode = var.control.tls_mode, existingSecret = var.control.tls_secret_name }
     trustedProxies = var.control.trusted_proxies
