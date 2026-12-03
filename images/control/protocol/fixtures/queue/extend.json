@@ -1,0 +1,94 @@
+{
+  "description": "POST /v1/items/<id>/extend: the request body. parseQueueExtend(text). The lock asked for from now, 30 to 3,600 seconds; RPA Control grants at most the queue's own lock setting and answers what it granted.",
+  "cases": [
+    {
+      "name": "extend",
+      "message": {
+        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockSeconds": 600
+      },
+      "expect": {
+        "value": {
+          "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+          "lockSeconds": 600
+        }
+      }
+    },
+    {
+      "name": "the shortest lock",
+      "message": {
+        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockSeconds": 30
+      },
+      "expect": {
+        "value": {
+          "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+          "lockSeconds": 30
+        }
+      }
+    },
+    {
+      "name": "the largest lock",
+      "message": {
+        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockSeconds": 3600
+      },
+      "expect": {
+        "value": {
+          "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+          "lockSeconds": 3600
+        }
+      }
+    },
+    {
+      "name": "lock seconds 29",
+      "message": {
+        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockSeconds": 29
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockSeconds"
+        }
+      }
+    },
+    {
+      "name": "lock seconds 3601",
+      "message": {
+        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockSeconds": 3601
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockSeconds"
+        }
+      }
+    },
+    {
+      "name": "no lock token",
+      "message": {
+        "lockSeconds": 600
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockToken"
+        }
+      }
+    },
+    {
+      "name": "lockToken is checked before lockSeconds",
+      "message": {
+        "lockSeconds": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockToken"
+        }
+      }
+    }
+  ]
+}

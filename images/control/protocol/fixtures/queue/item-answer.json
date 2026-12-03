@@ -1,0 +1,221 @@
+{
+  "description": "POST /v1/items/<id>/complete, /extend and /defer: the 200 answer. parseQueueItemAnswer(text). The item's status and attempt; failureKind once it failed, or went to review by a failure; lockedUntil and lockSeconds while in_progress; deferUntil while deferred.",
+  "cases": [
+    {
+      "name": "done",
+      "message": {
+        "id": "9001",
+        "status": "done",
+        "attempt": 1
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "done",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "a business failure",
+      "message": {
+        "id": "9001",
+        "status": "failed",
+        "attempt": 1,
+        "failureKind": "business"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "failed",
+          "attempt": 1,
+          "failureKind": "business"
+        }
+      }
+    },
+    {
+      "name": "a system failure tried again",
+      "message": {
+        "id": "9001",
+        "status": "new",
+        "attempt": 1
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "new",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "a system failure after a write",
+      "message": {
+        "id": "9001",
+        "status": "review",
+        "attempt": 2,
+        "failureKind": "system"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "review",
+          "attempt": 2,
+          "failureKind": "system"
+        }
+      }
+    },
+    {
+      "name": "extended",
+      "message": {
+        "id": "9001",
+        "status": "in_progress",
+        "attempt": 1,
+        "lockedUntil": "2026-12-02T10:05:00.000Z",
+        "lockSeconds": 600
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "in_progress",
+          "attempt": 1,
+          "lockedUntil": "2026-12-02T10:05:00.000Z",
+          "lockSeconds": 600
+        }
+      }
+    },
+    {
+      "name": "deferred, the attempt given back",
+      "message": {
+        "id": "9001",
+        "status": "deferred",
+        "attempt": 0,
+        "deferUntil": "2026-12-03T06:00:00.000Z"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "deferred",
+          "attempt": 0,
+          "deferUntil": "2026-12-03T06:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "lock fields with another status are ignored",
+      "message": {
+        "id": "9001",
+        "status": "done",
+        "attempt": 1,
+        "lockedUntil": "2026-12-02T10:05:00.000Z",
+        "lockSeconds": 600
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "done",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "in progress without its lock time",
+      "message": {
+        "id": "9001",
+        "status": "in_progress",
+        "attempt": 1,
+        "lockSeconds": 600
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockedUntil"
+        }
+      }
+    },
+    {
+      "name": "deferred without its time",
+      "message": {
+        "id": "9001",
+        "status": "deferred",
+        "attempt": 0
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "deferUntil"
+        }
+      }
+    },
+    {
+      "name": "abandoned is not a status",
+      "message": {
+        "id": "9001",
+        "status": "abandoned",
+        "attempt": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "status"
+        }
+      }
+    },
+    {
+      "name": "a status this version does not have",
+      "message": {
+        "id": "9001",
+        "status": "cancelled",
+        "attempt": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "status"
+        }
+      }
+    },
+    {
+      "name": "a failure kind this version does not have",
+      "message": {
+        "id": "9001",
+        "status": "failed",
+        "attempt": 1,
+        "failureKind": "other"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "failureKind"
+        }
+      }
+    },
+    {
+      "name": "attempt -1",
+      "message": {
+        "id": "9001",
+        "status": "done",
+        "attempt": -1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "attempt"
+        }
+      }
+    },
+    {
+      "name": "id is checked before status",
+      "message": {
+        "id": 1,
+        "status": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "id"
+        }
+      }
+    }
+  ]
+}

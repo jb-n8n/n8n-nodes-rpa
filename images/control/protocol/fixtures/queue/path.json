@@ -1,12 +1,23 @@
 {
-  "description": "A queue claim: POST /v1/queues/<queue>/next. parseQueuePath(path): the name taken as written, never percent-decoded; queue names are compared without ASCII case, like machine and pool names.",
+  "description": "A queue path: POST /v1/queues/<queue>/next (claim) or /items (add). parseQueuePath(path) gives { queue, action }: the name taken as written, never percent-decoded; queue names are compared without ASCII case, like machine and pool names.",
   "cases": [
     {
       "name": "a queue",
       "path": "/v1/queues/invoices/next",
       "expect": {
         "value": {
-          "queue": "invoices"
+          "queue": "invoices",
+          "action": "next"
+        }
+      }
+    },
+    {
+      "name": "adding to a queue",
+      "path": "/v1/queues/invoices/items",
+      "expect": {
+        "value": {
+          "queue": "invoices",
+          "action": "items"
         }
       }
     },
@@ -15,7 +26,8 @@
       "path": "/v1/queues/in.voice-s_2/next",
       "expect": {
         "value": {
-          "queue": "in.voice-s_2"
+          "queue": "in.voice-s_2",
+          "action": "next"
         }
       }
     },
@@ -24,7 +36,8 @@
       "path": "/v1/queues/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/next",
       "expect": {
         "value": {
-          "queue": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+          "queue": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+          "action": "next"
         }
       }
     },
@@ -101,6 +114,26 @@
     {
       "name": "the watch path that does not exist",
       "path": "/v1/queues/invoices/watch",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "an item action on a queue path",
+      "path": "/v1/queues/invoices/complete",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "items in another case",
+      "path": "/v1/queues/invoices/Items",
       "expect": {
         "error": {
           "code": "invalid_message",
