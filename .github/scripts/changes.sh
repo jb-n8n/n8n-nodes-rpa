@@ -15,7 +15,7 @@ set -euo pipefail
 # Byte-wise globs: in a UTF-8 locale, bash 5.3's `*` does not match a path holding a byte that is not UTF-8.
 export LC_ALL=C
 
-KEYS="engine acceptance packages deploy browser_image images n8n_image control_db control_image"
+KEYS="engine acceptance packages deploy browser_image images n8n_image control_db control_image control_e2e"
 
 # input_of KEY PATH: is PATH an input of KEY's job?
 input_of() {
@@ -84,6 +84,15 @@ input_of() {
     control_image)
       case "$path" in
         images/control/*) return 0 ;;
+      esac ;;
+    # The end-to-end test through RPA Control (deploy/test/control-e2e.sh): the service, its protocol module and the
+    # reference machine (images/control), the test's own files (deploy/test), the compose files it starts, the n8n image
+    # it builds (docker/), and the n8n side of the route: the engine's desktop transport and the node's RPA Control code.
+    control_e2e)
+      case "$path" in
+        images/control/* | deploy/test/* | docker-compose.yml | docker-compose.queue.yml | docker/* | packages/engine/src/desktop/* | \
+          packages/n8n-nodes-rpa/nodes/Playwright/control.ts | packages/n8n-nodes-rpa/nodes/Playwright/operations/runDesktopSteps.ts | \
+          packages/n8n-nodes-rpa/nodes/Playwright/operations/runStepsParams.ts) return 0 ;;
       esac ;;
     *)
       echo "changes.sh: unknown class $key" >&2
