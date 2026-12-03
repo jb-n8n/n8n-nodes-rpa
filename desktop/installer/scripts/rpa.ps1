@@ -281,10 +281,11 @@ function Protect-RpaDiagText([string]$Text, [string[]]$Known) {
   @{ Text = $Text; Count = $count }
 }
 
-# RpaDiagFiles.Read: the last -Max bytes of a file as text, read without following a link and without keeping its
-# writer from writing or rotating it (it shares reading, writing and deleting), or null when nothing is there. A link
-# or junction (a reparse point), a file with a second name (a hard link, which the bot user could make in logs\ to a
-# file only administrators can read) and a folder are not read: problem says why. The text is UTF-8, or UTF-16 when it
+# RpaDiagFiles.Read: the last -Max bytes of a file as text (from the first whole line in them, cut set, when the file is
+# longer), read without following a link and without keeping its writer from writing or rotating it (it shares
+# reading, writing and deleting), or null when nothing is there. A link or junction (a reparse point), a file reached
+# through one on its way, a file with a second name (a hard link, which the bot user could make in logs\ to a file only
+# administrators can read) and a folder are not read: problem says why. The text is UTF-8, or UTF-16 when it
 # starts with its byte order mark or looks like it; NUL characters are removed, so a secret written as UTF-16 that was
 # read as UTF-8 is whole again for the rules.
 function Add-RpaDiagTypes {
@@ -309,7 +310,27 @@ public static class RpaDiagFiles {
   static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
-  public static string Read(string path, long max, out string problem) {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint length, uint flags);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint length);
+  // The path of the file the handle is open on, every link and junction on the way resolved; or null.
+  static string FinalPath(SafeFileHandle handle) {
+    StringBuilder path = new StringBuilder(1024);
+    uint length = GetFinalPathNameByHandle(handle, path, (uint)path.Capacity, 0);
+    if (length >= path.Capacity) { path = new StringBuilder((int)length + 1); length = GetFinalPathNameByHandle(handle, path, (uint)path.Capacity, 0); }
+    return length == 0 || length >= path.Capacity ? null : Plain(path.ToString());
+  }
+  // The path with its short (8.3) names written out, no link resolved; or null.
+  static string LongPath(string name) {
+    StringBuilder path = new StringBuilder(1024);
+    uint length = GetLongPathName(@"\\?\" + name, path, (uint)path.Capacity);
+    if (length >= path.Capacity) { path = new StringBuilder((int)length + 1); length = GetLongPathName(@"\\?\" + name, path, (uint)path.Capacity); }
+    return length == 0 || length >= path.Capacity ? null : Plain(path.ToString());
+  }
+  static string Plain(string path) { return path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path.Substring(4) : path; }
+  public static string Read(string path, long max, out bool cut, out string problem) {
+    cut = false;
     problem = null;
     // GENERIC_READ, shared for reading, writing and deleting, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
     using (SafeFileHandle handle = CreateFile(@"\\?\" + path, 0x80000000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero)) {
@@ -323,6 +344,11 @@ public static class RpaDiagFiles {
       if ((information.Attributes & 0x400) != 0) { problem = "it is a link (a reparse point), which is not followed"; return null; }
       if ((information.Attributes & 0x10) != 0) { problem = "it is a folder"; return null; }
       if (information.NumberOfLinks != 1) { problem = string.Format("it has {0} names (a hard link), so it could be another file", information.NumberOfLinks); return null; }
+      // The bot user may rename logs\ and put a junction in its place, also after rpa diag looked at the folder: the
+      // file opened must be the one at path, not one a link or junction on the way leads to.
+      string expected = LongPath(path);
+      string found = FinalPath(handle);
+      if (expected == null || found == null || !string.Equals(expected, found, StringComparison.OrdinalIgnoreCase)) { problem = "it is reached through a link or junction in its folder, which is not followed"; return null; }
       using (FileStream stream = new FileStream(handle, FileAccess.Read)) {
         long length = stream.Length;
         long start = length > max ? length - max : 0;
@@ -335,7 +361,13 @@ public static class RpaDiagFiles {
           if (n == 0) break;
           read += n;
         }
-        return Decode(bytes, read).Replace("\0", "");
+        string text = Decode(bytes, read).Replace("\0", "");
+        if (start == 0) return text;
+        // Cut in the middle of a line: that line is left out whole, since a secret's tail without its head (rpa_ck_,
+        // Bearer, a URL's scheme://user:) matches no rule. Without a line end nothing is kept.
+        cut = true;
+        int end = text.IndexOf('\n');
+        return end < 0 ? "" : text.Substring(end + 1);
       }
     }
   }
@@ -353,13 +385,15 @@ public static class RpaDiagFiles {
 '@
 }
 
-# A file as RpaDiagFiles.Read reads it: @{ Text }, @{ Problem } (why it was not read), or nothing when it is not there.
+# A file as RpaDiagFiles.Read reads it: @{ Text; Cut } (Cut: the file was longer than -Max, so only its whole lines in
+# the last -Max bytes are there), @{ Problem } (why it was not read), or nothing when it is not there.
 function Read-RpaDiagFile([string]$Path, [long]$Max) {
   $problem = $null
-  try { $text = [RpaDiagFiles]::Read($Path, $Max, [ref]$problem) } catch { return @{ Problem = $_.Exception.GetBaseException().Message } }
+  $cut = $false
+  try { $text = [RpaDiagFiles]::Read($Path, $Max, [ref]$cut, [ref]$problem) } catch { return @{ Problem = $_.Exception.GetBaseException().Message } }
   if ($problem) { return @{ Problem = $problem } }
   if ($null -eq $text) { return $null }
-  @{ Text = $text }
+  @{ Text = $text; Cut = $cut }
 }
 
 # A URL without what can hold a secret: no user name or password, no query or fragment, and with -NoPath no path
@@ -763,6 +797,7 @@ if ($Command -eq 'diag' -and -not $File -and $given.Count -eq 0 -and -not $enrol
         $read = Read-RpaDiagFile (Join-Path $set.Folder $name) (51MB)
         if (-not $read) { continue }
         if ($read.Problem) { $notes.Add(('{0}\{1}: not read: {2}' -f $set.Folder, $name, $read.Problem)); continue }
+        if ($read.Cut) { $notes.Add(('{0}\{1}: cut to its last 51 MB, from the first whole line in them' -f $set.Folder, $name)) }
         $clean = Protect-RpaDiagText $read.Text $known
         $redacted += $clean.Count
         Add-RpaDiagEntry ('{0}/{1}' -f $set.Into, $name) $clean.Text

@@ -5788,6 +5788,20 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       Write-Utf8 (Join-Path $logs 'start-runner.log') ('starting with {0}' -f $s['enrollment token'])
       Write-Utf8 (Join-Path $logs 'browser.err.log') ('RPA browser: Bearer {0}' -f $s['bearer token'])
       Write-Utf8 (Join-Path $logs 'runner-20261101.log') ('an earlier version with {0}' -f $s['admin key'])
+      # An earlier daily file (they had no cap) above the 51 MB that rpa diag reads, with a client key laid across the
+      # cut: its head (the line's start, rpa_ck_ and 20 characters) is before it, its tail after it. Without its head
+      # the tail matches no rule, so the cut line must be left out whole.
+      $script:CutSecret = New-MadeUpSecret 'rpa_ck_'
+      $script:CutTail = $script:CutSecret.Substring(27)
+      $line = [Text.Encoding]::ASCII.GetBytes(('2026-11-02T08:00:00.000Z WARN client {0}' -f $script:CutSecret) + "`n")
+      $filler = [Text.Encoding]::ASCII.GetBytes((('x' * 1023) + "`n") * 1024)
+      $big = [IO.File]::Open((Join-Path $logs 'runner-20261102.log'), 'CreateNew', 'Write', 'None')
+      try {
+        $big.Write($line, 0, $line.Length)
+        for ($i = 0; $i -lt 51; $i++) { $big.Write($filler, 0, $filler.Length) }
+        # The read starts 51 MB before the end: at byte 64, which is 27 characters into the key.
+        $big.SetLength(64 + 51MB)
+      } finally { $big.Dispose() }
       # What only administrators should read, which no rule knows the shape of, reached through logs\: a link and a hard
       # link the bot user could make there.
       $secretText = '{0} {1} {2}' -f $s['bot user password'], $s['machine key'], $s['typed value']
@@ -5857,6 +5871,9 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $script:DiagSaid = Invoke-RpaDiag @($script:DiagOut)
       $script:DiagCode = $LASTEXITCODE
       $script:DiagZip = @(Get-ChildItem -LiteralPath $script:DiagOut -Filter '*.zip')
+      # Once: the zip holds 51 MB of the cut file.
+      $script:DiagBytes = $null
+      if ($script:DiagZip.Count -eq 1) { $script:DiagBytes = Get-ZipBytes $script:DiagZip[0].FullName }
     }
     AfterAll {
       $env:RPA_TEST_NOT_ADMIN = $null
@@ -5876,11 +5893,24 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       @{ Kind = 'runner token' }, @{ Kind = 'browser token' }, @{ Kind = 'bearer token' }, @{ Kind = 'basic credential' }, @{ Kind = 'proxy password' }
       @{ Kind = 'PAC key' }, @{ Kind = 'bot user password' }, @{ Kind = 'machine key' }, @{ Kind = 'typed value' }
     ) {
-      $bytes = Get-ZipBytes $script:DiagZip[0].FullName
+      $bytes = $script:DiagBytes
+      $bytes | Should -Not -BeNullOrEmpty
       $latin = [Text.Encoding]::GetEncoding(28591)
       $secret = $script:Planted[$Kind]
       $bytes.Contains($latin.GetString([Text.Encoding]::UTF8.GetBytes($secret))) | Should -BeFalse
       $bytes.Contains($latin.GetString([Text.Encoding]::Unicode.GetBytes($secret))) | Should -BeFalse
+    }
+
+    It 'leaves out the line a file above 51 MB is cut in, so a secret laid across the cut leaves no tail, and says so' {
+      $latin = [Text.Encoding]::GetEncoding(28591)
+      $script:DiagBytes.Contains($latin.GetString([Text.Encoding]::UTF8.GetBytes($script:CutTail))) | Should -BeFalse
+      $script:DiagBytes.Contains($latin.GetString([Text.Encoding]::Unicode.GetBytes($script:CutTail))) | Should -BeFalse
+      # The whole lines after the cut are there.
+      $cut = Get-ZipText $script:DiagZip[0].FullName 'logs/runner-20261102.log'
+      $cut.Length | Should -BeGreaterThan 50MB
+      $cut.StartsWith(('x' * 1023) + "`n") | Should -BeTrue
+      $summary = (Get-ZipText $script:DiagZip[0].FullName 'rpa-diag.txt') -split "`r`n"
+      $summary | Should -Contain ('  {0}: cut to its last 51 MB, from the first whole line in them' -f (Join-Path (Join-Path $script:DiagData 'logs') 'runner-20261102.log'))
     }
 
     It 'holds the logs it can read safely, and the JSON files with their named fields only' {
@@ -5888,7 +5918,7 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $zip = New-Object IO.Compression.ZipArchive([IO.File]::OpenRead($script:DiagZip[0].FullName), [IO.Compression.ZipArchiveMode]::Read)
       try { $names = [string[]]@($zip.Entries | ForEach-Object { $_.FullName }) } finally { $zip.Dispose() }
       [Array]::Sort($names, [StringComparer]::Ordinal)
-      $names | Should -BeExactly @('connection.json', 'install.json', 'install/install.log', 'logs/browser.err.log', 'logs/runner-20261101.log', 'logs/runner.err.log', 'logs/runner.log', 'logs/runner.out.log', 'logs/start-runner.log', 'policy.json', 'rpa-diag.txt', 'supervisor-state.json', 'supervisor/supervisor.log')
+      $names | Should -BeExactly @('connection.json', 'install.json', 'install/install.log', 'logs/browser.err.log', 'logs/runner-20261101.log', 'logs/runner-20261102.log', 'logs/runner.err.log', 'logs/runner.log', 'logs/runner.out.log', 'logs/start-runner.log', 'policy.json', 'rpa-diag.txt', 'supervisor-state.json', 'supervisor/supervisor.log')
       $path = $script:DiagZip[0].FullName
 
       $runnerLog = Get-ZipText $path 'logs/runner.log'
@@ -5924,6 +5954,31 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $summary | Should -Contain ('  {0}: not read: it is a link (a reparse point), which is not followed' -f (Join-Path (Join-Path $script:DiagData 'logs') 'runner.1.log'))
       $summary | Should -Contain ('  {0}: not read: it has 2 names (a hard link), so it could be another file' -f (Join-Path (Join-Path $script:DiagData 'logs') 'runner.2.log'))
       $script:DiagSaid | Should -Contain ('{0}: not read: it is a link (a reparse point), which is not followed' -f (Join-Path (Join-Path $script:DiagData 'logs') 'runner.1.log'))
+    }
+
+    It 'reads no file through a junction put in the place of its folder after rpa diag looked at the folder' {
+      $ast = [Management.Automation.Language.Parser]::ParseFile($script:RpaScript, [ref]$null, [ref]$null)
+      $definition = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Add-RpaDiagTypes' }, $true))[0]
+      . ([scriptblock]::Create($definition.Extent.Text))
+      Add-RpaDiagTypes
+      $root = Join-Path $script:RpaRoot 'junction-check'
+      $logs = Join-Path $root 'logs'
+      $other = Join-Path $root 'other'
+      New-Item -ItemType Directory -Force -Path $logs, $other | Out-Null
+      Set-Content -LiteralPath (Join-Path $logs 'runner.log') -Value 'the log' -NoNewline
+      Set-Content -LiteralPath (Join-Path $other 'runner.log') -Value 'another file' -NoNewline
+      $cut = $false
+      $problem = $null
+      # The folder as rpa diag found it (under TEMP, whose path may hold a short 8.3 name).
+      $text = [RpaDiagFiles]::Read((Join-Path $logs 'runner.log'), 1MB, [ref]$cut, [ref]$problem)
+      $text | Should -BeExactly 'the log'
+      $problem | Should -BeNullOrEmpty
+      # The bot user may rename logs\ and put a junction in its place.
+      Rename-Item -LiteralPath $logs -NewName 'logs-before'
+      New-Item -ItemType Junction -Path $logs -Target $other | Out-Null
+      $text = [RpaDiagFiles]::Read((Join-Path $logs 'runner.log'), 1MB, [ref]$cut, [ref]$problem)
+      $text | Should -BeNullOrEmpty
+      $problem | Should -BeExactly 'it is reached through a link or junction in its folder, which is not followed'
     }
 
     It 'refuses <Why>, and writes nothing' -ForEach @(
