@@ -11,7 +11,7 @@
         -380
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Signing; and the Goal, in plain words.\n- **Chat model**: the model provider's credential.\n- **Approve steps**: RPA: Approve by email, picked from the list.\nRepaired steps never run until a person approves them there. Never turn off Require Signed Steps.\nAI repair repairs a download only in steps with one download step: steps with several run without it.",
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Verification; and the Goal, in plain words.\n- **Chat model**: the model provider's credential.\n- **Approve steps**: RPA: Approve by email, picked from the list.\nRepaired steps never run until a person approves them there. Never turn off Require Signed Steps.\nAI repair repairs a download only in steps with one download step: steps with several run without it.",
         "color": 4,
         "width": 480,
         "height": 300

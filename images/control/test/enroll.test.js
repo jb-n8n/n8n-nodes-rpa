@@ -457,13 +457,15 @@ test('a client key is looked up by its hash: id and scopes, nothing when unknown
       const { secret, hash } = issueSecret('clientKey');
       const { rows } = await pool.query(
         `INSERT INTO client_keys (hash, name, pools, queues, created_by, created_at, revoked_at, expires_at)
-         VALUES ($1, 'n8n', ARRAY['Finance'], ARRAY['invoices'], 'test', now() - interval '1 hour', ${revokedAt}, ${expiresAt}) RETURNING id`,
+         VALUES ($1, 'n8n', ARRAY['Finance'], ARRAY['invoices'], 'test', now() - interval '1 hour', ${revokedAt}, ${expiresAt}) RETURNING id, value_id, expires_at`,
         [hash],
       );
-      return { secret, id: rows[0].id };
+      return { secret, id: rows[0].id, valueId: rows[0].value_id, expiresAt: rows[0].expires_at };
     };
     const good = await add('NULL', "now() + interval '1 hour'");
-    assert.deepEqual(await lookupClientKey(pool, good.secret), { id: good.id, name: 'n8n', pools: ['Finance'], queues: ['invoices'] });
+    assert.deepEqual(await lookupClientKey(pool, good.secret), {
+      id: good.id, name: 'n8n', pools: ['Finance'], queues: ['invoices'], valueId: good.valueId, expiresAt: good.expiresAt.toISOString(),
+    });
     const revoked = await add('now()');
     const expired = await add('NULL', "now() - interval '1 second'");
     for (const key of [revoked.secret, expired.secret, issueSecret('clientKey').secret]) assert.equal(await lookupClientKey(pool, key), undefined);

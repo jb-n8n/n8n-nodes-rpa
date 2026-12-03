@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The MSI's custom actions (RpaMsiActions.cs): a .NET Framework library that WiX's DTF tools pack into
+       RpaMsiActions.CA.dll, which Windows Installer runs. Not part of Rpa.Desktop.sln: Build-Msi.ps1 builds it on
+       Windows, where the packing tool runs. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>RpaMsiActions</AssemblyName>
+    <RootNamespace>Rpa.Msi</RootNamespace>
+    <!-- x64: the 64-bit custom action host (SfxCA.dll of that platform), which starts the 64-bit Windows PowerShell. -->
+    <Platform>x64</Platform>
+    <PlatformTarget>x64</PlatformTarget>
+    <!-- The SDK's implicit usings name assemblies .NET Framework does not reference by default. -->
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="5.0.2" />
+    <!-- The .NET Framework reference assemblies, so that the build needs no targeting pack on the machine. -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="CustomAction.config" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

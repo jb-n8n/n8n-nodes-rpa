@@ -13,6 +13,7 @@ import { workflowNew } from './patterns.mjs';
 import { siteLoginSheet } from './site-login-sheet.mjs';
 import { controlCommand } from './control-admin.mjs';
 import { machinesCommand } from './machines.mjs';
+import { keysCommand } from './keys.mjs';
 import { readArgs } from './command.mjs';
 import { respond, usageError, type Outcome } from './envelope.mjs';
 import { CLI_USAGE, COMMANDS, HELP_USAGE } from './options.mjs';
@@ -36,7 +37,7 @@ function help(argv: string[]): Outcome {
 
 const HELP_FLAGS = new Set(['help', '--help', '-h']);
 /** The words that start the other commands: a `setup` after one of them is that command's argument, not setup. */
-const COMMAND_WORDS = new Set(['steps', 'explain', 'guide', 'workflow', 'site-login', 'control', 'machines', ...HELP_FLAGS]);
+const COMMAND_WORDS = new Set(['steps', 'explain', 'guide', 'workflow', 'site-login', 'control', 'machines', 'keys', ...HELP_FLAGS]);
 
 /**
  * Runs one command line (without node and the script) and returns its exit code. `commands.setup` is setup's own run
@@ -65,6 +66,7 @@ export async function runCli(argv: string[], commands: { setup?: (argv: string[]
   }
   else if (first === 'control') outcome = await controlCommand(argv.slice(1));
   else if (first === 'machines') outcome = await machinesCommand(argv.slice(1), { protocolDir: commands.protocolDir });
+  else if (first === 'keys') outcome = await keysCommand(argv.slice(1));
   else if (first === 'site-login') outcome = second === 'sheet' ? siteLoginSheet(argv.slice(2)) : usageError('site-login', 'Unknown command: the site-login command is site-login sheet.');
   else outcome = usageError('unknown', 'Unknown command.');
   return respond(outcome.env, json, outcome.text);

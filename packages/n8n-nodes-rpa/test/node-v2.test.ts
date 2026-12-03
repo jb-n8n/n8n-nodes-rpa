@@ -28,7 +28,13 @@ const BEFORE: INodeTypeDescription = { ...d, version: 1, credentials: base.crede
 const OPERATIONS = Object.keys(DISPATCH).filter((o) => o !== 'listMachines');
 const TYPES = Object.values(CREDENTIALS);
 /** The slots of credential types added after version 2, which both versions show: shown in addition to those of before. */
-const SLOTS_ADDED_SINCE = ['RPA Control', 'RPA Step Verification'];
+const SLOTS_ADDED_SINCE = ['RPA Control', 'RPA Step Verification', 'RPA Step Verification (only passed on to the workflow file)'];
+/**
+ * The one slot taken away since: RPA Step Signing on Import Steps, which only passed the key on to the workflow file. A
+ * workflow that runs bots must not hold the key that approves them, so Import Steps passes on RPA Step Verification instead.
+ */
+const DROPPED_ON_IMPORT = CREDENTIALS.signing;
+const DROPPED_SLOT = 'RPA Step Signing (only passed on to the workflow file)';
 /** Fields only version 2 has. */
 const V2_ONLY = [SHARE_ACROSS_WORKERS];
 const RUNS_ON_VALUES: (string | undefined)[] = [undefined, 'browserAndDesktop', 'browser', 'desktop', '={{ "desktop" }}'];
@@ -99,7 +105,8 @@ describe('a stored version 1 node shows, keeps and runs what it did before versi
         // has no Runs On (only a hand-written file holds one). n8n's save rule read that hidden value and dropped RPA
         // Browser (quick operations) or RPA Site Login (Sign Steps), which the run reads; now Runs On has a field per
         // version, and n8n ignores a hidden one on save as the run does. Kept is now what the run reads.
-        expect(before.filter((t) => !now.includes(t)), `${JSON.stringify(parameters)} ${mix.join(',')}`).toEqual([]);
+        // The one loss on purpose: Import Steps no longer passes RPA Step Signing on (DROPPED_ON_IMPORT).
+        expect(before.filter((t) => !now.includes(t) && !(parameters.operation === 'importSteps' && t === DROPPED_ON_IMPORT)), `${JSON.stringify(parameters)} ${mix.join(',')}`).toEqual([]);
         for (const t of now.filter((x) => !before.includes(x))) {
           gained.add(`${String(parameters.operation)} ${String(parameters.runsOn)} ${t}`);
           expect(readable(stored(parameters, 1, TYPES), t, BEFORE)).toBe(true);
@@ -118,7 +125,7 @@ describe('a stored version 1 node shows, keeps and runs what it did before versi
     for (const parameters of scenarios()) {
       const what = JSON.stringify(parameters);
       // Every slot shown before shows as it did, in the same order; only the slots of credential types added since may show too.
-      expect(slots(parameters, 1).filter((s) => !SLOTS_ADDED_SINCE.includes(s)), what).toEqual(slots(parameters, 1, BEFORE));
+      expect(slots(parameters, 1).filter((s) => !SLOTS_ADDED_SINCE.includes(s)), what).toEqual(slots(parameters, 1, BEFORE).filter((s) => s !== DROPPED_SLOT));
       const now = fields(parameters, 1);
       const before = fields(parameters, 1, BEFORE);
       // Fields another change adds later may show too; every field shown before shows as it did (but hiddenSince), and no
@@ -178,10 +185,10 @@ describe('version 2: a new node shows less', () => {
 
   it('Import Steps the same, with its slots only passed on', () => {
     const imp = (p: INodeParameters = {}) => slots({ operation: 'importSteps', ...p }, 2);
-    expect(imp()).toEqual(['RPA Browser', 'RPA Site Login', passOn('RPA Step Signing')]);
-    expect(imp({ runsOn: 'browserAndDesktop' })).toEqual(['RPA Browser', 'RPA Site Login', passOn('RPA Step Signing'), passOn('RPA Desktop Runner')]);
-    expect(imp({ runsOn: 'desktop' })).toEqual([passOn('RPA Step Signing'), passOn('RPA Desktop Runner')]);
-    expect(imp({ runsOn: 'browserAndDesktop', [SHARE_ACROSS_WORKERS]: true })).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Signing'), passOn('RPA Desktop Runner')]);
+    expect(imp()).toEqual(['RPA Browser', 'RPA Site Login', passOn('RPA Step Verification')]);
+    expect(imp({ runsOn: 'browserAndDesktop' })).toEqual(['RPA Browser', 'RPA Site Login', passOn('RPA Step Verification'), passOn('RPA Desktop Runner')]);
+    expect(imp({ runsOn: 'desktop' })).toEqual([passOn('RPA Step Verification'), passOn('RPA Desktop Runner')]);
+    expect(imp({ runsOn: 'browserAndDesktop', [SHARE_ACROSS_WORKERS]: true })).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Verification'), passOn('RPA Desktop Runner')]);
   });
 
   it('Sign Steps and the quick operations show what they show in version 1', () => {
@@ -273,7 +280,7 @@ describe('the templates\' RPA nodes are version 2, and that changes nothing they
   });
 
   it('every RPA node of every template is version 2; Import steps keeps Browser and desktop apps, typed', () => {
-    expect(rpaNodes.length).toBe(12);
+    expect(rpaNodes.length).toBe(14);
     for (const { file, node } of rpaNodes) expect(node.typeVersion, `${file} ${node.name}`).toBe(2);
     const imp = rpaNodes.find(({ file, node }) => file === 'import-and-approve-a-bot.json' && node.parameters.operation === 'importSteps')!.node;
     expect(imp.parameters.runsOn).toBe('browserAndDesktop');

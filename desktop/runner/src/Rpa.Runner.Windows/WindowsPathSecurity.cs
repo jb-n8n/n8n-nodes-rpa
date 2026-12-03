@@ -76,6 +76,8 @@ public sealed class WindowsPathSecurity : IPathSecurity
         }
     }
 
+    public string? NonAdminWriteAccess(string path) => PolicyFileCheck.ProgramPlaceProblem(path);
+
     private static bool Grants(FileSystemSecurity acl, HashSet<SecurityIdentifier> sids, FileSystemRights rights, SecurityIdentifier user)
     {
         // The owner can always rewrite the ACL.

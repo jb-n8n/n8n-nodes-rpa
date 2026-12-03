@@ -11,7 +11,7 @@
         -320
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Signing.\n- Connect what uses the rows or files to the Data output of **Run steps**.\nNever turn off Require Signed Steps: the bot runs only what a person approved.",
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Verification.\n- Connect what uses the rows or files to the Data output of **Run steps**.\nNever turn off Require Signed Steps: the bot runs only what a person approved.",
         "color": 4,
         "width": 460,
         "height": 240

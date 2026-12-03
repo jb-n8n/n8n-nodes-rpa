@@ -20,8 +20,11 @@
 // counted (openTimeouts, for /metrics). A worker that closes with runner_busy keeps that machine from being offered
 // until its next heartbeat. RPA Control never forwards a peer's close code.
 //
-// Client keys: the option lookupClientKey(presentedKey) resolves to { id, name, pools, queues } or undefined; the
-// service passes lookupClientKey(db, presentedKey) of secrets.mjs, which reads the client_keys table.
+// Client keys: the option lookupClientKey(presentedKey) resolves to { id, name, pools, queues, valueId, expiresAt } or
+// undefined; the service passes lookupClientKey(db, presentedKey) of secrets.mjs, which reads the client_keys table. A
+// key may have two values (client-keys.mjs): every connection remembers the value it authenticated with, so revoking
+// one value (endKey with valueId) ends only the connections that value opened, and a connection whose value reaches its
+// expiry ends within EXPIRY_SWEEP_MS, as for a revoked key.
 //
 // Channel records. Every data channel is recorded by the service itself as two audit events bot.run (audit.mjs): phase
 // start, written once the machine has opened the channel and before the worker is sent `ready` (nothing is read from
@@ -72,6 +75,9 @@ export const WORKER_LEG_LIMITS = Object.freeze({
   /** Data channels of one client key open at once. */
   maxChannelsPerKey: 100,
 });
+
+/** How often the connections are checked for a client key value that has reached its expiry. */
+export const EXPIRY_SWEEP_MS = 1_000;
 
 /**
  * Adds a channel id to the ids a machine leg was sent opens for (its heartbeat's `channel` claim is checked against
@@ -131,12 +137,16 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
   const active = new Map();
   const pools = createPools({ registry, open });
   /**
-   * Client keys revoked on this replica: key id -> the sequence number of its revocation. A connect notes the counter
-   * before it looks its key up and is refused if its key was revoked after that, so a connect in flight while the key
-   * is revoked never reaches the wait. Only revoked keys are kept (a few ids, never cleared).
+   * Client keys and client key values revoked on this replica: key or value id -> the sequence number of its
+   * revocation. A connect notes the counter before it looks its key up and is refused if its key or the value it used was
+   * revoked after that, so a connect in flight while either is revoked never reaches the wait. Only revoked ids are kept
+   * (a few, never cleared).
    */
   let revocations = 0;
   const revokedAt = new Map();
+  const revokedSince = (client, noted) => (revokedAt.get(client.id) ?? 0) > noted || (client.valueId !== undefined && (revokedAt.get(client.valueId) ?? 0) > noted);
+  /** Whether the value a connection authenticated with has reached its expiry (this process's clock). */
+  const expired = (client, at) => typeof client.expiresAt === 'string' && Date.parse(client.expiresAt) <= at;
   /** Opens a machine did not answer with its data channel in time, since the start. */
   let openTimeouts = 0;
   /** A key into `active` for each joined connection (a channel and its resumes are joined one after the other). */
@@ -188,6 +198,14 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
   records?.onEnd((rec) => {
     if (rec.waiter) endWait(rec.waiter, 'channel_unknown');
   });
+
+  // A client key value that reaches its expiry while its connections are open: they end as for a revoked value.
+  const sweep = setInterval(() => {
+    const at = Date.now();
+    const ended = endWhere((client) => expired(client, at));
+    if (ended > 0) log.info('a client key value expired: its connections were ended', { ended });
+  }, EXPIRY_SWEEP_MS);
+  sweep.unref?.();
 
   async function connect(req, socket, head, ctx) {
     socket.on('error', () => {});
@@ -252,7 +270,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     if (socket.destroyed) return undefined;
     // The last checks after the last await: the key may have been revoked, or this replica may have stopped leading (and
     // closed its connections), while this connect looked things up.
-    if ((revokedAt.get(client.id) ?? 0) > noted) return refuse(socket, 'unauthorized');
+    if (revokedSince(client, noted) || expired(client, Date.now())) return refuse(socket, 'unauthorized');
     if (!leading()) return refuse(socket, 'not_leader');
     if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || !isWebSocketKey(req.headers['sec-websocket-key'])) {
       return refuse(socket, 'invalid_message');
@@ -284,7 +302,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     if (!found || found.record.keyId !== client.id) return refuse(socket, 'channel_unknown');
     if (overCap(client.id)) return refuse(socket, 'rate_limited');
     if (socket.destroyed) return undefined;
-    if ((revokedAt.get(client.id) ?? 0) > noted) return refuse(socket, 'unauthorized');
+    if (revokedSince(client, noted) || expired(client, Date.now())) return refuse(socket, 'unauthorized');
     if (!leading()) return refuse(socket, 'not_leader');
     if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || !isWebSocketKey(req.headers['sec-websocket-key'])) {
       return refuse(socket, 'invalid_message');
@@ -488,7 +506,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       actor: `client-key:${keyId}`,
       channel,
       machine: { id: entry.machineId, name: entry.name, pool: entry.pool },
-      clientKey: { id: keyId, name: waiter.client.name },
+      clientKey: { id: keyId, name: waiter.client.name, value: waiter.client.valueId },
       run: waiter.run,
       policyHash: waiter.policyHash,
       address: waiter.address,
@@ -506,6 +524,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     const slot = {
       machineId: entry.machineId,
       keyId,
+      client: waiter.client,
       handle: {
         close: (code = CLOSE.goingAway, options = {}) => {
           if (options.ends) ends = true;
@@ -593,35 +612,51 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       return openTimeouts;
     },
     /**
-     * A client key was revoked: its waiting connects and resumes and its open channels on this replica end with the
-     * close code and reason of unauthorized, the same refusal a worker gets for a key RPA Control does not know, and
-     * its resumable channels' records end. The machine of a channel is closed with going away. Returns how many
-     * connections ended.
+     * A client key was revoked, or one value of it (valueId): its waiting connects and resumes and its open channels on
+     * this replica (only those that value opened) end with the close code and reason of unauthorized, the same refusal
+     * a worker gets for a key RPA Control does not know, and the records of those channels end (for a key: all its
+     * resumable channels' records). The machine of a channel is closed with going away. Returns how many connections
+     * ended.
      */
-    endKey(keyId) {
-      const { code, reason } = closeFor('unauthorized');
-      revokedAt.set(keyId, ++revocations);
-      let ended = 0;
-      for (const w of [...waiters]) {
-        if (w.client.id !== keyId) continue;
-        endWait(w, 'unauthorized');
-        ended++;
-      }
-      for (const [, a] of [...active]) {
-        if (a.keyId !== keyId) continue;
-        a.handle.close(code, { reason, machineCode: CLOSE.goingAway, ends: true });
-        ended++;
-      }
-      records?.endKey(keyId);
+    endKey(keyId, { valueId } = {}) {
+      revokedAt.set(valueId ?? keyId, ++revocations);
+      const ended = endWhere((client) => client.id === keyId && (valueId === undefined || client.valueId === valueId));
+      if (valueId === undefined) records?.endKey(keyId);
       return ended;
+    },
+    /** The waiting connects and open channels on this replica that a client key value opened. */
+    valueConnections(valueId) {
+      let n = 0;
+      for (const w of waiters) if (w.client.valueId === valueId) n++;
+      for (const [, a] of active) if (a.client.valueId === valueId) n++;
+      return n;
     },
     endAll,
     /** The stop: endAll, and the line of waiters ends for good. */
     async close() {
+      clearInterval(sweep);
       endAll();
       pools.close();
     },
   };
+
+  /** Ends the waits and channels whose client key matches, as unauthorized. Returns how many. */
+  function endWhere(matches) {
+    const { code, reason } = closeFor('unauthorized');
+    let ended = 0;
+    for (const w of [...waiters]) {
+      if (!matches(w.client)) continue;
+      endWait(w, 'unauthorized');
+      ended++;
+    }
+    for (const [, a] of [...active]) {
+      if (!matches(a.client)) continue;
+      // For good: the channel's record ends with it, so it cannot be resumed.
+      a.handle.close(code, { reason, machineCode: CLOSE.goingAway, ends: true });
+      ended++;
+    }
+    return ended;
+  }
 
   /**
    * This replica stopped leading (or stops): waiters and channels are closed with not_leader's close code, pending

@@ -128,6 +128,142 @@ function Read-RpaEnrollmentTokenFile([string]$Path) {
   $secure
 }
 
+# The MSI's properties (msi\Rpa.wxs in the source tree), in the order its deferred action hands them to
+# Install-Rpa.ps1 -FromMsi on the input: NAME=value for each, joined by ;. The hidden ones come last, the bot user's
+# password at the very end, so that no value needs escaping: each value runs up to ;<the next name>=, the last to the
+# end. A value that holds ;<the next name>= ends early and leaves that text in the next value, so a value that holds
+# ;<its own name>= is refused. Each proxy and CA parameter of Install-Rpa.ps1 has its property (a test holds the
+# two together): CONTROL_CA (-ControlCa), PROXY (-Proxy), PROXYUSER and PROXYPASSWORD (-ProxyCredential, and
+# -ProxyCredentialFile, the other way to give it).
+$script:MsiProperties = @('CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'CONTROL_CA', 'ENROLLMENT_TOKEN', 'PROXY', 'PROXYUSER', 'PROXYPASSWORD', 'BOTPASSWORD')
+# Hidden in the MSI (MsiHiddenProperties): no MSI log shows them, and here they are SecureStrings. PROXY too, since a
+# PAC file's URL can hold a key in its query (and an address a password, which the plan refuses); the proxy's user
+# name with its password: neither appears in a message or a log.
+$script:MsiHiddenProperties = @('ENROLLMENT_TOKEN', 'PROXY', 'PROXYUSER', 'PROXYPASSWORD', 'BOTPASSWORD')
+
+# The MSI's properties from -Reader (the installer's input, which the MSI's action writes), as a hashtable by name:
+# text for each property, a SecureString or nothing for a hidden one. Input in another form, or over 64 KiB, is
+# refused without showing any of it. The text goes through no command and no pipeline (PowerShell's module logging
+# records both): the reader is the only argument, and every step is a method call.
+function Read-RpaMsiInput([IO.TextReader]$Reader) {
+  $form = 'The MSI handed its properties to the installer in a form this installer does not read. Install the MSI that came with this package.'
+  $text = $Reader.ReadToEnd()
+  if ($text.Length -gt 65536) { $text = $null; throw 'The MSI handed over more than 64 KiB of properties.' }
+  if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+  $names = $script:MsiProperties
+  $result = @{}
+  $at = 0
+  for ($i = 0; $i -lt $names.Count; $i++) {
+    $prefix = $names[$i] + '='
+    if ($i -gt 0) { $prefix = ';' + $prefix }
+    if ($text.Length -lt $at + $prefix.Length -or [string]::CompareOrdinal($text, $at, $prefix, 0, $prefix.Length) -ne 0) { $text = $null; throw $form }
+    $start = $at + $prefix.Length
+    if ($i -eq $names.Count - 1) { $end = $text.Length }
+    else {
+      $end = $text.IndexOf(';' + $names[$i + 1] + '=', $start, [StringComparison]::Ordinal)
+      if ($end -lt 0) { $text = $null; throw $form }
+    }
+    if ($i -gt 0 -and $text.IndexOf(';' + $names[$i] + '=', $start, $end - $start, [StringComparison]::Ordinal) -ge 0) {
+      $text = $null
+      throw ('A value given to the MSI holds ;{0}=, which cannot be told from where {0} starts. Leave that text out of the values.' -f $names[$i])
+    }
+    if ($script:MsiHiddenProperties -contains $names[$i]) {
+      $secure = $null
+      if ($end -gt $start) {
+        $secure = New-Object Security.SecureString
+        for ($k = $start; $k -lt $end; $k++) { $secure.AppendChar($text[$k]) }
+        $secure.MakeReadOnly()
+      }
+      $result[$names[$i]] = $secure
+    } else { $result[$names[$i]] = $text.Substring($start, $end - $start) }
+    $at = $end
+  }
+  $text = $null
+  $result
+}
+
+# Install-Rpa.ps1's parameters from the MSI's properties (-Properties, what Read-RpaMsiInput returns) and the install
+# that is there (-Install, install.json as an object, or nothing). Returns Parameters (User, UserPassword, ControlUrl,
+# EnrollmentToken, Name, Proxy, ProxyCredential, ProxyCredentialGiven, ControlCa, Unattended, UnattendedGiven,
+# AutoSignIn, WithBrowser, Force), Refusals and Notes. The MSI installs machines that dial out to RPA Control only. A
+# first install enrolls with CONTROL_URL and ENROLLMENT_TOKEN, by the route PROXY, PROXYUSER, PROXYPASSWORD and
+# CONTROL_CA give (the plan checks them as it checks -Proxy, -ProxyCredential and -ControlCa); an upgrade of such a
+# machine keeps its connection with its route, user and data, and uses none of them. Nobody answers a question under
+# msiexec /qn, so Force is always on. SIGNINMODE is unattended unless it says otherwise.
+function Get-RpaMsiParameters([hashtable]$Properties, $Install) {
+  $refusals = New-Object Collections.Generic.List[string]
+  $notes = New-Object Collections.Generic.List[string]
+  $parameters = @{
+    User = 'rpa-runner'; UserPassword = $Properties.BOTPASSWORD; ControlUrl = ''; EnrollmentToken = $null; Name = ''
+    Proxy = ''; ProxyCredential = $null; ProxyCredentialGiven = $false; ControlCa = ''
+    Unattended = $true; UnattendedGiven = $true; AutoSignIn = $false; WithBrowser = $false; Force = $true
+  }
+  $user = ([string]$Properties.BOTUSER).Trim()
+  if ($user) { $parameters.User = $user }
+  elseif ($Install -and [string]$Install.user) { $parameters.User = [string]$Install.user }
+  $mode = ([string]$Properties.SIGNINMODE).Trim()
+  switch ($mode) {
+    '' { }
+    'unattended' { }
+    'autosignin' { $parameters.Unattended = $false; $parameters.AutoSignIn = $true }
+    'signedin' { $parameters.Unattended = $false }
+    default { $refusals.Add(('SIGNINMODE={0} is not a sign-in mode: unattended (the default), autosignin or signedin.' -f $mode)) }
+  }
+  $browser = ([string]$Properties.WITHBROWSER).Trim()
+  if ($browser -eq '1') { $parameters.WithBrowser = $true }
+  elseif ($browser -and $browser -ne '0') { $refusals.Add(('WITHBROWSER={0} is not 0 or 1.' -f $browser)) }
+  $url = ([string]$Properties.CONTROL_URL).Trim()
+  $name = ([string]$Properties.MACHINENAME).Trim()
+  # PROXY as text, as -Proxy takes it, through a method call only (not a command that logging records).
+  $proxy = ''
+  if ($null -ne $Properties.PROXY) { $proxy = [Net.NetworkCredential]::new('', $Properties.PROXY).Password.Trim() }
+  $ca = ([string]$Properties.CONTROL_CA).Trim()
+  $proxyUser = $Properties.PROXYUSER
+  $proxyPassword = $Properties.PROXYPASSWORD
+  if ($Install) {
+    if ([string]$Install.connection -ne 'outbound') {
+      $refusals.Add('RPA is installed on this machine, and n8n connects to it directly. The MSI installs and upgrades only machines that dial out to RPA Control: switch this one with rpa enroll first, or upgrade it with Get-Rpa.ps1.')
+    } elseif ($url -or $name -or $proxy -or $ca -or $null -ne $Properties.ENROLLMENT_TOKEN -or $null -ne $proxyUser -or $null -ne $proxyPassword) {
+      $notes.Add('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN, PROXYUSER and PROXYPASSWORD are not used, and the token keeps its uses.')
+    }
+  } elseif (-not $url) {
+    $refusals.Add('The MSI installs a machine that dials out to RPA Control: give CONTROL_URL (its https address) and ENROLLMENT_TOKEN. To install a machine that n8n connects to, use Get-Rpa.ps1.')
+  } else {
+    $parameters.ControlUrl = $url
+    $parameters.EnrollmentToken = $Properties.ENROLLMENT_TOKEN
+    $parameters.Name = $name
+    $parameters.Proxy = $proxy
+    # The certificate's file on this machine, by its full path: the installer runs in the package's folder, not where
+    # msiexec was started.
+    if ($ca -and -not [IO.Path]::IsPathRooted($ca)) { $refusals.Add(('CONTROL_CA={0} is not a full path: give the full path of the CA certificate''s file on this machine.' -f $ca)) }
+    $parameters.ControlCa = $ca
+    # The user name as text (a PSCredential holds it so), through method calls only, not a command that logging records.
+    $userName = ''
+    if ($null -ne $proxyUser) { $userName = [Net.NetworkCredential]::new('', $proxyUser).Password.Trim() }
+    if ([bool]$userName -ne ($null -ne $proxyPassword)) {
+      $refusals.Add("PROXYUSER and PROXYPASSWORD go together: give both for a proxy that asks for them, or neither, and the proxy gets this machine's account.")
+    } elseif ($userName) {
+      $parameters.ProxyCredential = [Management.Automation.PSCredential]::new($userName, $proxyPassword)
+      $parameters.ProxyCredentialGiven = $true
+    }
+    $userName = $null
+  }
+  @{ Parameters = $parameters; Refusals = $refusals.ToArray(); Notes = $notes.ToArray() }
+}
+
+# The line Install-Rpa.ps1 -FromMsi says first (it goes into the MSI log): each property of -Properties (what
+# Read-RpaMsiInput returns) with its value, and for a hidden one only whether it was given.
+function Format-RpaMsiProperties([hashtable]$Properties) {
+  $parts = foreach ($name in $script:MsiProperties) {
+    $value = $Properties[$name]
+    if ($script:MsiHiddenProperties -contains $name) {
+      if ($null -ne $value) { '{0} given' -f $name } else { '{0} not given' -f $name }
+    } elseif ($value) { '{0} {1}' -f $name, $value }
+    else { '{0} not given' -f $name }
+  }
+  'From the MSI: {0}.' -f ($parts -join ', ')
+}
+
 # The refusal for something found in the data directory that the installer will not use, or nothing. -State is what
 # Get-RpaPathState returns. A link is refused always, and so is a file with more than one name: the installer gives
 # what it finds under these names its own owner and access rules, and a second name for another file would hand that
@@ -612,6 +748,10 @@ function Get-RpaInstallPlan {
         if ($Facts.DataFiles) { $state = $Facts.DataFiles[$name] }
         $fileRefusal = Get-RpaPathRefusal ('{0}\{1}' -f $Facts.DataDir, $name) $state $true
         if ($fileRefusal) { $refusals.Add($fileRefusal) }
+      }
+      # A kept policy the new runner would not start with (its policy tool says the runner's own refusal).
+      if ($Facts.PolicyProblem) {
+        $refusals.Add(('The runner of this package would not start with the policy that is there: {0}. Change the policy, then run the installer again.' -f $Facts.PolicyProblem))
       }
       # The policy tool keeps its backups here and trusts the folder; the bot user could have made it first.
       $backupsRefusal = Get-RpaPathRefusal $Facts.PolicyBackupsDir $Facts.PolicyBackupsState $true

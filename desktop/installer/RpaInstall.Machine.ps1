@@ -417,6 +417,7 @@ function Get-RpaMachineFacts {
     SupervisorDirState         = $null
     ControlProblem             = $null
     ControlSettingsProblem     = $null
+    PolicyProblem              = $null
   }
   $package = Get-RpaBrowserPackageFacts $SourceDir
   foreach ($name in $package.Keys) { $facts[$name] = $package[$name] }
@@ -557,6 +558,14 @@ function Get-RpaMachineFacts {
   $facts.PolicyChangesState = Get-RpaPathState $layout.ChangesDir
   $facts.SupervisorDirState = Get-RpaPathState $layout.SupervisorDir
   foreach ($name in $script:DataFiles.Keys) { $facts.DataFiles[$name] = Get-RpaPathState (Join-Path $layout.DataDir $name) }
+  # A policy that is kept: whether this package's runner starts with it (a policy file the plan refuses by itself is not
+  # handed to a program).
+  $policy = $facts.DataFiles['policy.json']
+  if ($policy.Exists -and -not $policy.IsLink -and $policy.OwnerTrusted -and $policy.Links -le 1) {
+    $exe = $null
+    if ($SourceDir) { $exe = Join-Path (Join-Path $SourceDir 'runner') 'RpaPolicy.exe' }
+    $facts.PolicyProblem = Get-RpaPolicyProblem $exe
+  }
   # Everything else that is in a data directory that is there already.
   if ($facts.DataDirState.Exists -and -not $facts.DataDirState.IsLink -and $facts.DataDirState.OwnerTrusted) {
     $facts.DataDirEntries = Get-RpaDataEntries $layout.DataDir
@@ -1883,6 +1892,17 @@ function Unregister-RpaTask([string]$Name) {
   Unregister-ScheduledTask -TaskPath $script:TaskPath -TaskName $Name -Confirm:$false -ErrorAction SilentlyContinue
 }
 
+# Removes the two tasks, and the \RPA\ task folder when nothing else is in it.
+function Remove-RpaTasks {
+  Unregister-RpaTask $script:RunnerTask
+  Unregister-RpaTask $script:BrowserTask
+  try {
+    $scheduler = New-Object -ComObject Schedule.Service
+    $null = $scheduler.Connect()
+    $null = $scheduler.GetFolder('\').DeleteFolder($script:TaskPath.Trim('\'), 0)
+  } catch { }
+}
+
 # What install.json holds. autoSignIn says that the installer turned automatic sign-in on, in this run or an earlier
 # one (it is written before the sign-in steps run). allowFrom is what the firewall rules let in (a list of addresses
 # and ranges, or the word any) and publicNetwork whether they also apply on Public networks; a run that makes no rule
@@ -2308,6 +2328,33 @@ function Get-RpaControlProblem([string]$Url, [string]$Exe, [string]$Proxy, [Mana
   @{ Problem = $why.TrimEnd('.'); Settings = $null }
 }
 
+# Whether the runner starts with the policy file that is there, before the install changes anything: -Exe (the
+# package's RpaPolicy.exe) check runs the new runner's own start checks of %ProgramData%\RPA Runner\policy.json (who
+# can change it, its text, the folders of its helper process patterns), 60 s at most. Returns nothing when it would
+# start, else why not: the runner's refusal as the tool printed it, its rows put together again. A tool that is not
+# there or does not answer is a reason too: the install does not go on without the answer.
+function Get-RpaPolicyProblem([string]$Exe) {
+  if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return ('the package has no {0} to check it with' -f $Exe) }
+  try { $result = Invoke-RpaSupervisorProgram $Exe 'check' @() 60 'the check of the policy did not finish.' }
+  catch { return $_.Exception.Message.Trim().TrimEnd('.') }
+  if ($result.Code -eq 0) { return $null }
+  $why = (Join-RpaToolRows ('{0}{1}{2}' -f $result.Output, "`n", $result.Error)).TrimEnd('.')
+  if (-not $why) { $why = 'RpaPolicy.exe check ended with exit code {0}' -f $result.Code }
+  $why
+}
+
+# What RpaPolicy.exe printed as one line of text: it prints a long line in rows, and every row after the first starts
+# with eight spaces (put together without them, the rows are the line: a row broken after a space ends with it);
+# lines are joined with a space, and its "Press Enter to close." is left out.
+function Join-RpaToolRows([string]$Text) {
+  $lines = New-Object Collections.Generic.List[string]
+  foreach ($row in ($Text -split "`r?`n")) {
+    if ($row.StartsWith('        ') -and $lines.Count -gt 0) { $lines[$lines.Count - 1] += $row.Substring(8) }
+    elseif ($row.Trim() -and $row.Trim() -ne 'Press Enter to close.') { $lines.Add($row.TrimStart()) }
+  }
+  (@($lines | ForEach-Object { $_.Trim() }) -join ' ').Trim()
+}
+
 # Runs -Exe (RpaSupervisor.exe, the program rpa enroll runs) as `enroll --url <-Url> [--name <-Name>]` and the route
 # arguments (Get-RpaRouteArguments), with the enrollment token as the first line of its input, then the proxy and,
 # with -Credential, its user name and password (Get-RpaRouteLines; Invoke-RpaSupervisorProgram: none is ever an
@@ -2434,7 +2481,8 @@ function Restore-RpaModeBefore([hashtable]$Run) {
 # After a failed step: puts back the sign-in changes this run made and removes a user this run created, with what the
 # run made for that user in the data directory (Remove-RpaRunUserData), so that the installer can be run again with the
 # same parameters. A first install that got as far as install.json loses it again; an upgrade keeps it, without this
-# run's sign-in records and with the mode it had before.
+# run's sign-in records and with the mode it had before. Under the MSI a first install also loses its tasks, its
+# program files and a data directory it created.
 # When a change cannot be put back, nothing more is removed: install.json stays and keeps the records of what could
 # not be put back (and says that automatic sign-in is not on), so that Uninstall-Rpa.ps1 and a later run still know
 # what was there before; and a user this run created stays, because those records and what is left in Windows name it.
@@ -2478,6 +2526,21 @@ function Undo-RpaFailedRun([hashtable]$Run) {
       Remove-Item -LiteralPath $Run.Layout.InstallFile -Force -ErrorAction SilentlyContinue
     }
   }
+  # Under the MSI (-FromMsi) a failed first install also removes the rest of what it made: the scheduled tasks, the
+  # program files and a data directory it created. Windows Installer registers no product then, so there is no
+  # uninstall to run, and a management tool's next attempt finds the machine as it was. An upgrade keeps all of them.
+  $msiFirstInstall = $Run.FromMsi -and -not $Run.Upgrade
+  if ($msiFirstInstall) {
+    Write-Host '  undo: remove the scheduled tasks and the program files, which this run made'
+    try {
+      Stop-RpaServices $Run.Layout.InstallDir
+      Remove-RpaTasks
+      Remove-RpaProgramFiles $Run.Layout
+    } catch {
+      Write-Host ('    could not remove: {0}' -f $_.Exception.Message)
+      $result.Left += '{0}, which this run made: {1}' -f $Run.Layout.InstallDir, $_.Exception.Message
+    }
+  }
   if ($Run.CreatedUser) {
     # The RPA Supervisor signed the user in during the run. Its sessions end first, so that no program of it holds a
     # file in the data directory open and its profile can go with it.
@@ -2487,7 +2550,10 @@ function Undo-RpaFailedRun([hashtable]$Run) {
       Write-Host ('    could not remove {0}: {1}' -f $Run.Account.Display, $_.Exception.Message)
       $result.Left += 'the user {0}, which this run created ({1}). Remove it with Remove-LocalUser -Name {2}.' -f $Run.Account.Display, $_.Exception.Message.Trim().TrimEnd('.'), $Run.Account.Name
     }
-    # What the run made for that user in the data directory: the next run would refuse it as another account's.
+  }
+  if ($Run.CreatedUser -or ($msiFirstInstall -and -not $Run.DataDirBefore)) {
+    # What the run made for that user in the data directory (the next run would refuse it as another account's), and
+    # the data directory as a whole when this run created it.
     $data = Remove-RpaRunUserData $Run
     if ($data) {
       Write-Host ('    could not remove: {0}' -f $data)
@@ -2617,6 +2683,8 @@ function Invoke-RpaInstallPlan {
     DataDirBefore    = (Get-RpaPathState $layout.DataDir).Exists
     WroteInstallFile = $false
     LeftoversRead    = $false
+    # Run by the MSI (Install-Rpa.ps1 -FromMsi): a failed first install leaves nothing it made (Undo-RpaFailedRun).
+    FromMsi          = [bool]$Parameters.FromMsi
   }
   # The user's security identifier goes into permissions by number, so no name can be misread. A user that the plan
   # does not create must exist now (an upgrade keeps the user of the first install).
@@ -3012,14 +3080,7 @@ function Invoke-RpaUninstall {
     Remove-RpaTree $layout.DataDir
   }
   Write-Host '  remove the tasks'
-  Unregister-RpaTask $script:RunnerTask
-  Unregister-RpaTask $script:BrowserTask
-  # The \RPA\ task folder goes too when nothing else is in it.
-  try {
-    $scheduler = New-Object -ComObject Schedule.Service
-    $null = $scheduler.Connect()
-    $null = $scheduler.GetFolder('\').DeleteFolder($script:TaskPath.Trim('\'), 0)
-  } catch { }
+  Remove-RpaTasks
   Write-Host '  remove the firewall rules'
   Remove-NetFirewallRule -Name $script:RunnerRule, $script:BrowserRule -ErrorAction SilentlyContinue
   # The Start menu shortcut is no sign-in setting: its record is put back on its own.

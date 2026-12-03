@@ -18,6 +18,11 @@ public sealed class RunState
     }
 
     public string RunId { get; }
+
+    /// <summary>Helper programs (by full path) whose place passed WindowScope's check in this run. Only an
+    /// administrator can change such a place, so a pass holds for the rest of the run; a refusal is never kept.</summary>
+    internal System.Collections.Concurrent.ConcurrentDictionary<string, bool> ProtectedHelpers { get; } = new(StringComparer.Ordinal);
+
     public string ExportDir { get; }
     public TimeSpan Lease { get; }
     internal DateTimeOffset Deadline { get; set; }

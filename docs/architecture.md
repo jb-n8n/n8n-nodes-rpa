@@ -80,7 +80,7 @@ graph LR
     WF[Bot workflow<br/>schedule, Get active steps]
     RS[Run Steps<br/>RPA node]
     ENG[RPA engine<br/>policy, masking, traces]
-    VER[Signature check<br/>RPA Step Signing]
+    VER[Signature check<br/>RPA Step Verification]
     MODEL[Chat model node]
     LOG[(playwright_runs)]
     STEPS[(playwright_steps)]

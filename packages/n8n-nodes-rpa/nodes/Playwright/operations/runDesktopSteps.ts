@@ -3,6 +3,7 @@ import type { ControlEndpoint, DesktopRepairInput, DesktopTaskResult, RepairStop
 import { ConfigError, CREDENTIALS, desktopRunnerConfig } from '../config.js';
 import type { NodeContext } from '../context.js';
 import { loadControlProtocol, RPA_CONTROL_CREDENTIAL, rpaControlConfig } from '../control.js';
+import { verifiedKeyFingerprint, type RunTrail } from '../audit/event.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
 import { noteRepairRan, repairAlreadyRan } from '../execute.js';
@@ -86,7 +87,7 @@ export const DESKTOP_NO_ROW_CHECKS = 'Row checks (ID Pattern, Stated Total Patte
  * of the app, and the repaired version comes out on Repaired Steps (never run until it is approved and signed); a repair
  * that failed is not tried again until a new version, a new Goal or a new AI Repair Reset Key (repair-stop.ts).
  */
-export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: number, p: RunStepsParams, deps: GuardStoreDeps = {}): Promise<ItemOutcome> {
+export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: number, p: RunStepsParams, deps: GuardStoreDeps = {}, trail?: RunTrail): Promise<ItemOutcome> {
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
   const raw = p.steps.kind === 'steps' ? p.steps.raw : undefined;
@@ -148,6 +149,13 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
 
   approvalHints(ctx, engine, p, keys);
   const trust = trustInput(p, keys);
+  // The audit event of the start (Run Steps sends the end): under audit.required runs, not accepted means not run.
+  if (trail) {
+    const fp = raw === undefined ? undefined : verifiedKeyFingerprint(engine, raw, trust);
+    const secrets = [keys.key, ...p.secretVars.map((n) => p.vars[n])];
+    const refused = await trail.start({ bot: { ...id, ...(fp ? { keyFingerprint: fp } : {}) }, surface: 'desktop', secrets });
+    if (refused) return configError(refused);
+  }
   const signal = ctx.getExecutionCancelSignal();
   let r: DesktopTaskResult;
   try {

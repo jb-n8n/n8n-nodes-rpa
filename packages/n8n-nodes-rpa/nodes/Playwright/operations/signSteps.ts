@@ -2,6 +2,7 @@ import { NodeOperationError, type IDataObject, type INodeExecutionData, type IPa
 import type { DesktopProposal, IntentChange, PortalPolicy, Proposal, Script, Step, StepSigner, TrustInput } from 'n8n-rpa-engine';
 import { checkUrl, ConfigError, CREDENTIALS, policyFor, readPostLabelLocal, siteLoginConfig, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
+import { auditNotAccepted, emitAudit, requiresAudit, workflowActor } from '../audit/event.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, errorJson } from '../errors.js';
 import {
@@ -12,9 +13,9 @@ import { configErrorItem } from '../output.js';
 import { executionPolicy } from '../policy-gate.js';
 import { acceptHmacUntilFor, approvalDaysFor } from '../policy.js';
 import { rejectedRecord, signedRecord, type StepsRecord } from '../rows.js';
-import { stepSigningConfig } from '../step-credentials.js';
+import { STEP_VERIFY_CREDENTIAL, stepSigningConfig } from '../step-credentials.js';
 import { asBoolean, asString, checkMaxItems, credentialId, errorMessage, isObject, literalRaw, SITE_LOGIN_NO_ID, siteLoginData, splitList } from './common.js';
-import { trustedSet } from './runStepsParams.js';
+import { approvalKeysFor, trustedSet } from './runStepsParams.js';
 
 export const WRITE_STEPS_BROWSER = 'Write Steps applies to desktop steps only: clear it for browser steps.';
 export const NOT_REPAIRED_STEPS = 'The input item is not a Repaired steps item from Run Steps or Import Steps (it has no digest). Only Repaired steps items can be signed.';
@@ -74,6 +75,20 @@ export const REVIEW_STEPS_CHANGED = 'the steps shown for approval are not the st
 export const CHOICES_DESKTOP = 'Optional Groups and Allowed Requests apply to browser steps only: clear them for desktop steps.';
 export const PARTLY_EVIDENCE_INVALID =
   'the evidence says the test run stopped after it blocked a request, but it is not shaped as an import makes it (a first version, no rows or files, the step it stopped at, and a blocked request at or before it)';
+export const RESIGN_NEEDS_KEY_PAIR = 'Re-Sign a 0.2 Approval needs an RPA Step Signing credential with Key Type Ed25519: an HMAC key cannot re-sign';
+export const RESIGN_NEEDS_VERIFY =
+  'Re-Sign a 0.2 Approval needs an RPA Step Verification credential whose Legacy HMAC Key holds the 0.2 signing key: only a row that verifies with it is re-signed';
+export const RESIGN_NOT_CONFIRMED = 'the re-signing was not confirmed (Approved is off): nothing was re-signed';
+export const RESIGN_NOT_ACTIVE = 'the row is not active: only an active row is re-signed';
+export const RESIGN_NOT_HMAC = 'the row carries no HMAC (0.2) approval: only those are re-signed';
+export const RESIGN_DOES_NOT_VERIFY =
+  "the row's 0.2 approval does not verify with this node's RPA Step Verification (its Legacy HMAC Key, Revoked Versions and acceptHmacUntil) and RPA Site Login, as a run checks it: it is not re-signed";
+const HMAC_SIGNATURE = /^[0-9a-f]{64}$/;
+/**
+ * The AI choices of a re-signed 0.2 approval, whatever this node's AI Repair and Pictures say: a 0.2 approval bound
+ * neither, and runs repaired with AI, so repair stays allowed; pictures are new, and only a fresh approval grants them.
+ */
+export const RESIGNED_AI: Readonly<{ repair: boolean; pictures: boolean }> = Object.freeze({ repair: true, pictures: false });
 /** Site Login secrets shorter than this are not looked for in records (the engine's MIN_SECRET_LEN_FOR_LITERAL_CHECK). */
 const MIN_SECRET_LEN = 4;
 
@@ -288,7 +303,8 @@ export function signingPolicy(engine: Pick<Engine, 'effectivePolicy'>, script: S
 }
 
 type SignOutcome =
-  | { kind: 'record'; record: StepsRecord }
+  /** keyFingerprint: of the key pair that signed (none for an HMAC key or a rejection's record). */
+  | { kind: 'record'; record: StepsRecord; keyFingerprint?: string }
   | { kind: 'error'; item: INodeExecutionData; error: NodeOperationError };
 
 function refusal(ctx: NodeContext, i: number, reasons: string[], name: string | null, version: number | null): SignOutcome {
@@ -494,6 +510,114 @@ async function approvalSigner(ctx: NodeContext, engine: Engine, i: number): Prom
   return { kid: signing.kid, key: signing.key, instance: ctx.getInstanceId(), days, ai };
 }
 
+/**
+ * What every signing path checks first, and who approves: the execution mode, a workflow the MCP cannot see, an RPA
+ * Step Signing credential, the literal Approver Allowlist, and the approver (who signed in on the approval form page,
+ * or Approved By). Throws ConfigError.
+ */
+function readApprover(ctx: NodeContext, i: number): { approverId: string; signInPage: string | undefined; allowlist: string[] } {
+  const mode = ctx.getMode();
+  if (!SIGNING_MODES.includes(mode)) throw new ConfigError(noSigningIn(mode));
+  // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
+  if (typeof ctx.getWorkflowSettings !== 'function' || ctx.getWorkflowSettings().availableInMCP === true) throw new ConfigError(NO_SIGNING_IN_MCP);
+  // n8n cannot make a credential required for one operation only: checked here.
+  if (credentialId(ctx, CREDENTIALS.signing) === undefined) throw new ConfigError(SIGN_NEEDS_KEY);
+  // Who may approve is part of the security configuration: never taken from the incoming data.
+  // No address contains "{{". Not literalString: that also refuses a raw object or boolean, which is read as text here.
+  literalRaw(ctx, 'approverAllowlist', 'Approver Allowlist');
+  // Read here, inside the caller's try: a parameter whose expression fails is a configuration error item, never a raw throw.
+  const listed = splitList(asString(ctx.getNodeParameter('approverAllowlist', i, '')));
+  const allowlist = listed.map((a) => a.toLowerCase());
+  const approverFrom = asString(ctx.getNodeParameter('approverFrom', i, 'approvedBy'));
+  if (approverFrom === 'formSignIn') {
+    // Which page is the approval is part of the security configuration: a literal, like the allowlist.
+    literalRaw(ctx, 'approvalFormPage', 'Approval Form Page');
+    const signInPage = asString(ctx.getNodeParameter('approvalFormPage', i, 'Review and approve')).trim();
+    if (!signInPage || /[{}]/.test(signInPage)) throw new ConfigError(APPROVAL_FORM_PAGE_INVALID);
+    // The person n8n signed in, never a typed or mapped value: no default from the allowlist, and Approved By is not read.
+    return { approverId: formSubmitter(ctx, signInPage, i), signInPage, allowlist };
+  }
+  if (approverFrom !== 'approvedBy') throw new ConfigError(APPROVER_FROM_UNKNOWN);
+  let approverId = asString(ctx.getNodeParameter('approverId', i, '')).trim();
+  // The approver typed once: with one address on the (literal) allowlist, an empty Approved By is that address, as
+  // the allowlist spells it. Any Approved By that is given must still be on the allowlist (approverProblem).
+  if (!approverId && new Set(allowlist).size === 1) approverId = listed[0];
+  return { approverId, signInPage: undefined, allowlist };
+}
+
+/** Why the approver may not approve here, or undefined. */
+function approverProblem(approverId: string, signInPage: string | undefined, allowlist: string[]): string | undefined {
+  if (signInPage !== undefined) {
+    if (!approverId) return notSignedIn(signInPage);
+    if (!allowlist.includes(approverId.toLowerCase())) return SIGNED_IN_NOT_ALLOWED;
+  }
+  if (!approverId && allowlist.length > 1) return APPROVER_NEEDED;
+  if (!approverId || !allowlist.includes(approverId.toLowerCase())) return APPROVER_NOT_ALLOWED;
+  return undefined;
+}
+
+/** A row re-signed with the key pair: what the steps table's row gets (its signature), and what the page shows. */
+export interface ResignedRow {
+  id: unknown;
+  name: string;
+  version: number;
+  signature: string;
+  approvedBy: string;
+  migratedFrom: 'pw-steps/2';
+  resignedBy: string;
+}
+
+/**
+ * Re-Sign a 0.2 Approval: an active row whose HMAC (pw-steps/2) approval verifies, exactly as a run checks it with
+ * this node's RPA Step Verification and Site Login (checkOne), gets a key-pair approval (pw-steps/3) of the same steps,
+ * name, version and approver, with migratedFrom, and the AI choices RESIGNED_AI (never this node's). The steps are the
+ * row's own, parsed once and never rewritten: only the signature changes. Approved is the confirmation; who confirms
+ * must be on the Approver Allowlist, as to approve, and is the output's resignedBy (not in the statement or the row).
+ */
+async function resignOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<{ kind: 'resigned'; row: ResignedRow } | Extract<SignOutcome, { kind: 'error' }>> {
+  const paired: IPairedItemData[] = [{ item: i }];
+  let key: StepSigner;
+  let approverId: string;
+  let signInPage: string | undefined;
+  let allowlist: string[];
+  let approved: boolean;
+  try {
+    literalRaw(ctx, 'resignHmac', 'Re-Sign a 0.2 Approval');
+    ({ approverId, signInPage, allowlist } = readApprover(ctx, i));
+    approved = asBoolean(ctx.getNodeParameter('approved', i, false), false);
+    if (credentialId(ctx, STEP_VERIFY_CREDENTIAL) === undefined) throw new ConfigError(RESIGN_NEEDS_VERIFY);
+    const signer = await approvalSigner(ctx, engine, i);
+    if (typeof signer === 'string') throw new ConfigError(RESIGN_NEEDS_KEY_PAIR);
+    // Never this node's AI Repair and Pictures: a re-signed approval grants nothing the 0.2 one did not (RESIGNED_AI).
+    key = { ...signer, ai: { ...RESIGNED_AI } };
+  } catch (error) {
+    const message = errorMessage(error);
+    return { kind: 'error', item: configErrorItem(message, null, paired), error: configNodeError(ctx.getNode(), message, i) };
+  }
+  const name = typeof json.name === 'string' ? json.name : null;
+  const version = wholeNumber(json.version);
+  const refuse = (reason: string) => refusal(ctx, i, [reason], name, version) as Extract<SignOutcome, { kind: 'error' }>;
+  const notAllowed = approverProblem(approverId, signInPage, allowlist);
+  if (notAllowed) return refuse(notAllowed);
+  if (!approved) return refuse(RESIGN_NOT_CONFIRMED);
+  if (json.status !== 'active') return refuse(RESIGN_NOT_ACTIVE);
+  const signature = typeof json.signature === 'string' ? json.signature.trim() : '';
+  if (!HMAC_SIGNATURE.test(signature)) return refuse(RESIGN_NOT_HMAC);
+  // The same check as Check Only, with this node's RPA Step Verification: never the HMAC key of RPA Step Signing.
+  const check = await checkOne(ctx, engine, i, json, at);
+  if (check.approvedVersion?.signatureFits !== true || name === null || version === null) return refuse(RESIGN_DOES_NOT_VERIFY);
+  const steps = parseOnce(json.steps);
+  const siteLoginId = engine.isDesktopDocument(steps) ? undefined : credentialId(ctx, CREDENTIALS.siteLogin) || undefined;
+  const approvedBy = asString(json.approvedBy).trim();
+  let signed: { signature: string };
+  try {
+    signed = engine.signApproval(steps, key, { approvedBy, ...(siteLoginId ? { siteLoginId } : {}), at, migratedFrom: engine.MAC_DOMAIN });
+  } catch (error) {
+    return refuse(errorMessage(error));
+  }
+  return { kind: 'resigned', row: { id: json.id, name, version, signature: signed.signature, approvedBy, migratedFrom: engine.MAC_DOMAIN, resignedBy: approverId } };
+}
+
 async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<SignOutcome> {
   const paired: IPairedItemData[] = [{ item: i }];
   const siteLoginId = credentialId(ctx, CREDENTIALS.siteLogin);
@@ -508,32 +632,7 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   let groupsText: string;
   let allowText: string;
   try {
-    const mode = ctx.getMode();
-    if (!SIGNING_MODES.includes(mode)) throw new ConfigError(noSigningIn(mode));
-    // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
-    if (typeof ctx.getWorkflowSettings !== 'function' || ctx.getWorkflowSettings().availableInMCP === true) throw new ConfigError(NO_SIGNING_IN_MCP);
-    // n8n cannot make a credential required for one operation only: checked here.
-    if (credentialId(ctx, CREDENTIALS.signing) === undefined) throw new ConfigError(SIGN_NEEDS_KEY);
-    // Who may approve is part of the security configuration: never taken from the incoming data.
-    // No address contains "{{". Not literalString: that also refuses a raw object or boolean, which is read as text here.
-    literalRaw(ctx, 'approverAllowlist', 'Approver Allowlist');
-    // Read here, inside the try: a parameter whose expression fails is a configuration error item, never a raw throw.
-    const listed = splitList(asString(ctx.getNodeParameter('approverAllowlist', i, '')));
-    allowlist = listed.map((a) => a.toLowerCase());
-    const approverFrom = asString(ctx.getNodeParameter('approverFrom', i, 'approvedBy'));
-    if (approverFrom === 'formSignIn') {
-      // Which page is the approval is part of the security configuration: a literal, like the allowlist.
-      literalRaw(ctx, 'approvalFormPage', 'Approval Form Page');
-      signInPage = asString(ctx.getNodeParameter('approvalFormPage', i, 'Review and approve')).trim();
-      if (!signInPage || /[{}]/.test(signInPage)) throw new ConfigError(APPROVAL_FORM_PAGE_INVALID);
-      // The person n8n signed in, never a typed or mapped value: no default from the allowlist, and Approved By is not read.
-      approverId = formSubmitter(ctx, signInPage, i);
-    } else if (approverFrom === 'approvedBy') {
-      approverId = asString(ctx.getNodeParameter('approverId', i, '')).trim();
-      // The approver typed once: with one address on the (literal) allowlist, an empty Approved By is that address, as
-      // the allowlist spells it. Any Approved By that is given must still be on the allowlist (below).
-      if (!approverId && new Set(allowlist).size === 1) approverId = listed[0];
-    } else throw new ConfigError(APPROVER_FROM_UNKNOWN);
+    ({ approverId, signInPage, allowlist } = readApprover(ctx, i));
     // An unknown answer (for example a send-and-wait that timed out) is a rejection, never an approval.
     approved = asBoolean(ctx.getNodeParameter('approved', i, false), false);
     // Desktop steps only: the steps the approver declares writes. An expression (the approval form's answer) is expected.
@@ -562,8 +661,9 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   const shownName = p.name === null ? null : masker.mask(p.name);
   const refuse = (reasons: string[]): SignOutcome => refusal(ctx, i, reasons.map((r) => masker.mask(r)), shownName, p.version);
   // A record goes into the Data Table as is (masking would break the signature), so one carrying a secret is refused.
+  const signedWith = typeof key === 'string' ? {} : { keyFingerprint: key.key.fingerprint };
   const record = (r: StepsRecord): SignOutcome =>
-    recordMasker.containsSecret(JSON.stringify({ name: r.name, steps: r.steps })) ? refuse([RECORD_HOLDS_SECRET]) : { kind: 'record', record: r };
+    recordMasker.containsSecret(JSON.stringify({ name: r.name, steps: r.steps })) ? refuse([RECORD_HOLDS_SECRET]) : { kind: 'record', record: r, ...(r.status === 'active' ? signedWith : {}) };
 
   // An empty id would be bound as "no Site Login" (Run Steps refuses the same credential).
   if (siteLoginId === '') return refuse([SITE_LOGIN_NO_ID]);
@@ -572,12 +672,8 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   if (importedWith && importedWith.id !== (siteLoginId ?? '')) return refuse([otherSiteLogin(importedWith.name, credentialName(ctx, CREDENTIALS.siteLogin))]);
   if (!p.digest) return refuse([NOT_REPAIRED_STEPS]);
   if (p.name === null || p.version === null) return refuse([MISSING_NAME_OR_VERSION]);
-  if (signInPage !== undefined) {
-    if (!approverId) return refuse([notSignedIn(signInPage)]);
-    if (!allowlist.includes(approverId.toLowerCase())) return refuse([SIGNED_IN_NOT_ALLOWED]);
-  }
-  if (!approverId && allowlist.length > 1) return refuse([APPROVER_NEEDED]);
-  if (!approverId || !allowlist.includes(approverId.toLowerCase())) return refuse([APPROVER_NOT_ALLOWED]);
+  const notAllowed = approverProblem(approverId, signInPage, allowlist);
+  if (notAllowed) return refuse([notAllowed]);
   if (!approved) {
     // The approval-by-email workflow marks the row with this hash rejected, so the hash must be the hash of these
     // steps.
@@ -753,8 +849,9 @@ export interface SigningCheck {
   /**
    * The approved version the item carries (an active row of the steps table: steps, signature, approvedBy), or null
    * when it carries no signature. `signatureFits` is what the run's own check (engine verifyApproval) says with this
-   * node's Step Signing key and, for browser steps, its Site Login: null when this node has no key to check with (no
-   * credential, or one of the other kind: an HMAC key cannot check a key-pair approval, nor a key pair an HMAC one).
+   * node's keys (its RPA Step Verification, else its RPA Step Signing) and, for browser steps, its Site Login: null when
+   * this node has no key to check with (no credential, or none of the right kind: an HMAC key cannot check a key-pair
+   * approval, nor a public key an HMAC one).
    */
   approvedVersion: { version: number | null; desktop: boolean; signatureFits: boolean | null } | null;
 }
@@ -771,8 +868,9 @@ function credentialName(ctx: NodeContext, type: string): string | null {
 
 /**
  * Check Only: signs and records nothing. Names the RPA Site Login this node signs for and, when the item carries an
- * approved version, says whether its signature verifies with this node's Step Signing key and Site Login, with the
- * verification a run makes (engine verifyApproval): a browser signature binds the Site Login's id, a desktop signature
+ * approved version, says whether its signature verifies with this node's keys and Site Login, with the verification a
+ * run makes (engine verifyApproval). The keys are those of its RPA Step Verification when it has one (approvalKeysFor,
+ * as Run Steps reads them), else of its RPA Step Signing (checkKeys). A browser signature binds the Site Login's id, a desktop signature
  * binds none (signDesktop), and the row's name and version must be those its steps were signed with, as a run checks
  * them. The Site Login's data is never read. Never an error: a missing key gives null.
  */
@@ -782,9 +880,17 @@ async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IData
   if (typeof signature !== 'string' || signature.trim() === '') return { checkOnly: true, siteLogin, approvedVersion: null };
   const steps = parseOnce(json.steps);
   const desktop = engine.isDesktopDocument(steps);
-  let keys: Pick<TrustInput, 'key' | 'verify' | 'acceptHmacUntil'> | undefined;
+  let keys: Pick<TrustInput, 'key' | 'verify' | 'revokedBelow' | 'acceptHmacUntil'> | undefined;
   try {
-    keys = credentialId(ctx, CREDENTIALS.signing) === undefined ? undefined : await checkKeys(ctx, engine, i, signature);
+    if (credentialId(ctx, STEP_VERIFY_CREDENTIAL) !== undefined) {
+      // With the verify credential, exactly the keys a run checks this row with (its public keys, Legacy HMAC Key and
+      // Revoked Versions); the private key is not read. An HMAC key that would come from RPA Step Signing is not one:
+      // the workflows that run steps do not hold it, so a row only it verifies does not fit.
+      const { keyFromSigning, key, ...run } = await approvalKeysFor(ctx, engine, i, signature, steps);
+      keys = keyFromSigning || key === undefined ? run : { ...run, key };
+    } else {
+      keys = credentialId(ctx, CREDENTIALS.signing) === undefined ? undefined : await checkKeys(ctx, engine, i, signature);
+    }
   } catch {
     keys = undefined;
   }
@@ -817,6 +923,36 @@ async function checkKeys(ctx: NodeContext, engine: Engine, i: number, signature:
 }
 
 /**
+ * The audit event of one Sign Steps decision (audit/event.ts): bot.approve for a signed record, bot.reject for a
+ * rejection, and the one the node was asked for (Approved) with outcome refused when it refused. With audit.required
+ * approvals (or all), a record waits for its event to be accepted; when it is not, the outcome becomes a refusal that
+ * says what to check, and a second event says the decision was not stored (`about` the first).
+ */
+async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome): Promise<SignOutcome> {
+  if (r.kind === 'error') {
+    let approved = true;
+    try {
+      approved = asBoolean(ctx.getNodeParameter('approved', i, false), false);
+    } catch {
+      approved = true;
+    }
+    const c = r.error.context as IDataObject;
+    await emitAudit(ctx, approved ? 'bot.approve' : 'bot.reject', {
+      actor: workflowActor(ctx), outcome: 'refused', code: c.configError === true ? 'config_error' : 'sign_refused',
+      bot: { name: typeof c.name === 'string' ? c.name : null, version: typeof c.version === 'number' ? c.version : null },
+    });
+    return r;
+  }
+  const event = r.record.status === 'active' ? 'bot.approve' : 'bot.reject';
+  const bot = { name: r.record.name, version: r.record.version, hash: r.record.hash, ...(r.keyFingerprint ? { keyFingerprint: r.keyFingerprint } : {}) };
+  const wait = await requiresAudit(ctx, 'approvals');
+  const sent = await emitAudit(ctx, event, { actor: `approver:${r.record.approvedBy}`, outcome: 'ok', bot }, { wait });
+  if (sent.accepted) return r;
+  await emitAudit(ctx, event, { actor: workflowActor(ctx), outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}), bot });
+  return refusal(ctx, i, [auditNotAccepted('approval', sent.host ?? 'the audit address')], r.record.name, r.record.version);
+}
+
+/**
  * Sign Steps: one steps-table record per input item, `active` (signed) or `rejected`. No browser is opened.
  * Refusals and configuration errors are error items under continue-on-fail (n8n routes them to the error output).
  * With Check Only on, one SigningCheck per item instead (checkOne): nothing is signed.
@@ -833,13 +969,23 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
         out.push({ json: { ...(await checkOne(ctx, engine, i, items[i].json, now())) }, pairedItem: [{ item: i }] });
         continue;
       }
-      r = await signOne(ctx, engine, i, items[i].json, now());
+      if (asBoolean(ctx.getNodeParameter('resignHmac', i, false), false)) {
+        const re = await resignOne(ctx, engine, i, items[i].json, now());
+        if (re.kind === 'resigned') {
+          out.push({ json: { ...re.row } as IDataObject, pairedItem: [{ item: i }] });
+          continue;
+        }
+        r = re;
+      } else r = await signOne(ctx, engine, i, items[i].json, now());
     } catch (error) {
       // signOne turns every expected problem into an outcome; anything else is a configuration error item, as in
       // executeQuickOp, never a throw under continue-on-fail (n8n would copy the input items to the output).
       const message = errorMessage(error);
       r = { kind: 'error', item: configErrorItem(message, null, [{ item: i }]), error: error instanceof NodeOperationError ? error : configNodeError(ctx.getNode(), message, i) };
     }
+    // The decision's audit event, before its record exists: under audit.required approvals, a record whose event the
+    // receiver did not accept is not output, so no workflow can store it.
+    r = await auditDecision(ctx, i, r);
     if (r.kind === 'record') {
       out.push({ json: { ...r.record }, pairedItem: [{ item: i }] });
       continue;

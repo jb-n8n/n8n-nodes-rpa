@@ -137,8 +137,9 @@ public interface IDesktop
     /// process of its owner window, null when no window owns it) and its sequence number. <paramref name="check"/>
     /// throws to refuse; then no text is read. Otherwise returns the clipboard's Unicode text, at most
     /// <paramref name="maxChars"/> + 1 characters (so the caller can tell longer text), or null when it holds no text.
-    /// Throws <see cref="RetryableActionException"/> while another application holds the clipboard open. Callers never
-    /// log the text.
+    /// Throws <see cref="RetryableActionException"/> while another application holds the clipboard open, and a timeout
+    /// (<see cref="TimedCall"/>, not retried) when the read takes too long or an earlier one is still blocked. Callers
+    /// never log the text.
     /// </summary>
     string? ReadClipboardText(int maxChars, Action<ClipboardState> check);
 }
@@ -166,9 +167,16 @@ public interface IProcessHost
     /// <summary>
     /// True when the process descends from one of the roots (processes this host started). Windows answers from the
     /// job object each launched process was placed in; elsewhere parent links count only when the parent started
-    /// before the child, so a reused process id cannot pose as a parent.
+    /// before the child, so a reused process id cannot pose as a parent, and a root counts only while its id still
+    /// belongs to the process this host started (<see cref="IsLaunched"/>).
     /// </summary>
     bool IsDescendantOf(int pid, IReadOnlyCollection<int> roots);
+
+    /// <summary>
+    /// True while the id belongs to the process this host started with it: false once that process has ended (another
+    /// process may get the id), when its start cannot be read, and for a process this host did not start.
+    /// </summary>
+    bool IsLaunched(int pid);
 
     /// <summary>
     /// Asks the process to close the way a person closing its windows would (a close request to its top-level

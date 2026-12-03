@@ -1,17 +1,19 @@
 // RPA: Approve by email, and its emails.
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { changeList, reviewChanges, reviewSteps } from '../nodes/Playwright/format.js';
 import { describeStep, stepChanges } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
 import { type IDataObject } from 'n8n-workflow';
-import { parseScript, scriptHash, type Proposal, type Script } from 'n8n-rpa-engine';
+import { parseScript, scriptHash, signScript, verifySignedSteps, type Proposal, type Script } from 'n8n-rpa-engine';
 import { nodeOutputs } from '../nodes/Playwright/description/io.js';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
+import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import { RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { fakeEngine } from './fake-engine.js';
 import { harness } from './harness.js';
-import { COLOUR, LEFT_OUT_HEADING, NODE_TYPE, NOT_REPLAYED_LINE, SETTINGS_NAME, STICKY, byName, evaluate, expectChecklist, jsonFormFields, load, loadInN8n, render, sticky, table, targets } from './template-harness.js';
+import { COLOUR, LEFT_OUT_HEADING, NODE_TYPE, NOT_REPLAYED_LINE, SETTINGS_NAME, STICKY, byName, evaluate, expectChecklist, jsonFormFields, load, loadInN8n, render, signedIn, sticky, table, targets } from './template-harness.js';
 
 /** The approval-by-email workflow's Supersede filter: up to the approved version, or every version for a first version (no base). */
 const SUPERSEDE_UP_TO = "={{ $('Repaired steps received').item.json.baseVersion === null ? 2147483647 : $('Repaired steps received').item.json.version }}";
@@ -24,6 +26,16 @@ const SETTINGS_APPROVER = "={{ $('Settings').item.json.approver }}";
  * programs do not make a link of it: a zero-width space (U+200B) inside "://" and after each ".".
  */
 const unlinked = (address: string) => address.split('://').join(':\u200b//').split('.').join('.\u200b');
+/**
+ * The AI choices both approval forms end with, as Sign Steps' own defaults: AI Repair ticked, Pictures not. Each a tick
+ * box whose one option says in plain words what it allows.
+ */
+const AI_REPAIR = 'Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them';
+const PICTURES = 'Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any';
+const AI_FIELDS = [
+  { fieldLabel: 'AI Repair', fieldType: 'checkbox', fieldOptions: { values: [{ option: AI_REPAIR }] }, defaultValue: AI_REPAIR },
+  { fieldLabel: 'Pictures', fieldType: 'checkbox', fieldOptions: { values: [{ option: PICTURES }] } },
+];
 /** $('…') of a node that did not run, for an email rendered without the nodes before it. */
 const NOT_RUN = () => ({ isExecuted: false, all: () => [] });
 
@@ -59,7 +71,7 @@ describe('approve-by-email.json', () => {
     expect(targets(t, 'The approved version')).toEqual([['Check the approved version']]);
     expect(targets(t, 'Check the approved version')).toEqual([['The active version']]);
     expect(targets(t, 'The active version')).toEqual([]);
-    // Desktop steps: one email (its form asks for the writes). Browser steps: the review email with the screenshots, then Approve / Reject.
+    // Desktop steps: one email (its form asks for the writes). Browser steps: the review email with the screenshots, then a form.
     expect(targets(t, 'Desktop steps?')).toEqual([['Higher than the version in use?'], ['Partly replayed?']]);
     // Browser steps the import's test run stopped in (partly replayed) are approved on the import form only.
     expect(targets(t, 'Partly replayed?')).toEqual([['Record refusal'], ['Email repaired steps']]);
@@ -69,9 +81,10 @@ describe('approve-by-email.json', () => {
     expect(targets(t, 'Record refusal')).toEqual([['Email refusal']]);
     expect(targets(t, 'Email refusal')).toEqual([['Not a higher version']]);
     expect(targets(t, 'Email repaired steps')).toEqual([['Ask for approval']]);
-    expect(targets(t, 'Ask for approval')).toEqual([['Timed out?']]);
-    expect(targets(t, 'Ask for approval (desktop steps)')).toEqual([['Desktop answer']]);
-    expect(targets(t, 'Desktop answer')).toEqual([['Timed out?']]);
+    // Both forms answer through one node, in one shape.
+    expect(targets(t, 'Ask for approval')).toEqual([['Answer']]);
+    expect(targets(t, 'Ask for approval (desktop steps)')).toEqual([['Answer']]);
+    expect(targets(t, 'Answer')).toEqual([['Timed out?']]);
     // After the answer, the active rows are read again: an approved repair lower than a version approved meanwhile is not signed.
     expect(targets(t, 'Timed out?')).toEqual([['Record expiry'], ['Versions in use now']]);
     expect(targets(t, 'Versions in use now')).toEqual([['Still higher than the version in use?']]);
@@ -189,9 +202,13 @@ describe('approve-by-email.json', () => {
   it('Ask for approval waits at most approvalTimeoutHours; Timed out? is true when send-and-wait resumed without an answer', () => {
     const ask = byName(t, 'Ask for approval').parameters;
     expect(ask).toMatchObject({
-      operation: 'sendAndWait', approvalOptions: { values: { approvalType: 'double' } },
-      options: { limitWaitTime: { values: { limitType: 'afterTimeInterval', resumeAmount: "={{ $('Settings').item.json.approvalTimeoutHours }}", resumeUnit: 'hours' } } },
+      operation: 'sendAndWait', responseType: 'customForm', defineForm: 'json',
+      options: {
+        messageButtonLabel: 'Review and decide', responseFormTitle: 'Approve steps',
+        limitWaitTime: { values: { limitType: 'afterTimeInterval', resumeAmount: "={{ $('Settings').item.json.approvalTimeoutHours }}", resumeUnit: 'hours' } },
+      },
     });
+    expect(ask).not.toHaveProperty('approvalOptions');
     expect(String(ask.message)).toContain("Review digest: {{ ((s, lines) => String(s ?? '')");
     const timedOut = byName(t, 'Timed out?').parameters as { conditions: { conditions: { leftValue: string; operator: unknown }[]; combinator: string } };
     expect(timedOut.conditions.combinator).toBe('and');
@@ -206,6 +223,7 @@ describe('approve-by-email.json', () => {
     expect(sign.parameters).toEqual({
       operation: 'signSteps', approved: "={{ $('Timed out?').item.json.data.approved }}", approverId: SETTINGS_APPROVER, approverAllowlist: APPROVER,
       writeSteps: "={{ $('Timed out?').item.json.data.writeSteps ?? '' }}",
+      aiRepairAllowed: "={{ $('Timed out?').item.json.data.aiRepair === true }}", picturesAllowed: "={{ $('Timed out?').item.json.data.pictures === true }}",
     });
     expect(nodeOutputs('signSteps', undefined)).toHaveLength(1);
     expect(loadInN8n(sign).outputs).toEqual(['Success', 'Error']);
@@ -246,8 +264,8 @@ describe('approve-by-email.json', () => {
     expect(await run(false)).toMatchObject({ status: 'rejected', name: 'example-feed', version: 2, hash: received.hash, approvedBy: APPROVER });
     expect(await run(true)).toMatchObject({ status: 'active', name: 'example-feed', version: 2, hash: received.hash, approvedBy: APPROVER });
   });
-  const answer0 = () => String(byName(t, 'Desktop answer').parameters.jsonOutput);
-  it('desktop steps get one email whose form has Decision and the candidate writes as tick boxes, none ticked; Desktop answer gives Sign steps approved and the ticked and typed numbers', () => {
+  const answer0 = () => String(byName(t, 'Answer').parameters.jsonOutput);
+  it('desktop steps get one email whose form has Decision and the candidate writes as tick boxes, none ticked; Answer gives Sign steps approved and the ticked and typed numbers', () => {
     const branch = byName(t, 'Desktop steps?').parameters as { conditions: { conditions: { leftValue: string }[] } };
     const isDesktop = (steps: unknown) => evaluate(branch.conditions.conditions[0].leftValue, { $: () => ({ item: { json: { steps } } }) });
     expect(isDesktop({ surface: 'desktop', app: { exe: 'ErpDemo.exe' }, steps: [] })).toBe(true);
@@ -307,7 +325,7 @@ describe('approve-by-email.json', () => {
     const byRow = [{ intent: 'Click Vendor Row 1', click: { uia: { path: [{ controlType: 'DataItem', name: 'Vendor Row 1' }] } } }, misleading[0]];
     expect(shownSteps({ ...fromNode, steps: { ...received.steps, steps: byRow }, reviewSteps: reviewSteps(byRow, { desktop: true }) }))
       .toBe('1. Click Vendor Row 1 (found by its row: at each run it acts on whatever is in that row)\n2. Click Post ⚠ (described differently as: Read the total)');
-    expect(message).toContain('tick the steps that save, send or submit (none is ticked for you), then approve or reject.');
+    expect(message).toContain('tick the steps that save, send or submit (none is ticked for you), choose whether AI Repair and Pictures are allowed, then approve or reject.');
     expect(message).toContain('Ticked steps are allowed to save or send. Allow this app… in the recorder protects the ticked buttons it recorded that have an id of their own, not the standard buttons of Windows dialogs (such as Save in a Save As dialog, OK or Yes), so leave such a step ticked: an unticked step is stopped when it presses a protected button, or a key other than Tab, arrows, Home, End, PageUp, PageDown or Escape in a window that holds one. While the policy of the app protects no button, nothing is stopped.');
     // The full detail below: the item's own change list, evidence and flags.
     expect(message).toContain('Details of every step (how each one finds its control):\nEvidence: Not replayed\nSafety flags: desktop app: "ErpDemo.exe"\nStep 1: Wait for the window\nStep 2: Click Save \u2039b\u203a\n');
@@ -320,9 +338,11 @@ describe('approve-by-email.json', () => {
       // A second person decides unprompted: no defaultValue, so nothing is ticked.
       { fieldLabel: 'Steps that save, send or submit', fieldType: 'checkbox', fieldOptions: { values: [{ option: 'Step 2: Click Save; then $& close' }, { option: 'Step 7: Press Enter' }] } },
       { fieldLabel: 'Any other step that saves, sends or submits (its number)', fieldType: 'text', placeholder: '7, 9' },
+      ...AI_FIELDS,
     ]);
     // No candidate: no tick boxes.
-    expect(jsonFormFields(String(ask.jsonOutput), { $: () => ({ item: { json: { ...received, safetyFlags: [] } } }) }).map((f) => f.fieldLabel)).toEqual(['Decision', 'Any other step that saves, sends or submits (its number)']);
+    expect(jsonFormFields(String(ask.jsonOutput), { $: () => ({ item: { json: { ...received, safetyFlags: [] } } }) }).map((f) => f.fieldLabel))
+      .toEqual(['Decision', 'Any other step that saves, sends or submits (its number)', 'AI Repair', 'Pictures']);
     // Steps the steps given marked as writes that the rule does not flag (Import steps' writeCandidates, `marked`: a
     // stored row's marks when a bot is signed again after a new key) are tick boxes too, after the rule's, never ticked:
     // this form cannot check such a mark. The text above the form says to tick them again.
@@ -334,13 +354,13 @@ describe('approve-by-email.json', () => {
     expect(markedFields[2]).toEqual(fields[2]);
     expect(render(String((ask.options as IDataObject).responseFormDescription), { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : marked } }) }))
       .toBe(description.replace('; none is ticked for you.', '; none is ticked for you. Steps 4 and 5 are marked as a write in the steps given, which this form cannot check: tick them again if they save, send or submit.'));
-    expect(evaluate(answer0(), { $json: { data: { Decision: 'Approve and sign', 'Steps that save, send or submit': ['Step 5: Read the count'], respondedAt: 'x' } } })).toEqual({ data: { approved: true, writeSteps: '5' } });
+    expect(evaluate(answer0(), { $json: { data: { Decision: 'Approve and sign', 'Steps that save, send or submit': ['Step 5: Read the count'], respondedAt: 'x' } } })).toEqual({ data: { approved: true, writeSteps: '5', aiRepair: false, pictures: false } });
     // send-and-wait answers are keyed by label (emailSend 2.1); a checkbox answers with the labels ticked.
     const answer = answer0();
     const data = (d: IDataObject) => ({ $json: { data: { ...d, respondedAt: 'x' } } });
-    expect(evaluate(answer, data({ Decision: 'Approve and sign', 'Steps that save, send or submit': ['Step 7: Press Enter'], 'Any other step that saves, sends or submits (its number)': '9' }))).toEqual({ data: { approved: true, writeSteps: '7 9' } });
-    expect(evaluate(answer, data({ Decision: 'Approve and sign', 'Steps that save, send or submit': [], 'Any other step that saves, sends or submits (its number)': '' }))).toEqual({ data: { approved: true, writeSteps: '' } });
-    expect(evaluate(answer, data({ Decision: 'Reject' }))).toEqual({ data: { approved: false, writeSteps: '' } });
+    expect(evaluate(answer, data({ Decision: 'Approve and sign', 'Steps that save, send or submit': ['Step 7: Press Enter'], 'Any other step that saves, sends or submits (its number)': '9' }))).toEqual({ data: { approved: true, writeSteps: '7 9', aiRepair: false, pictures: false } });
+    expect(evaluate(answer, data({ Decision: 'Approve and sign', 'Steps that save, send or submit': [], 'Any other step that saves, sends or submits (its number)': '' }))).toEqual({ data: { approved: true, writeSteps: '', aiRepair: false, pictures: false } });
+    expect(evaluate(answer, data({ Decision: 'Reject' }))).toEqual({ data: { approved: false, writeSteps: '', aiRepair: false, pictures: false } });
     expect(evaluate(answer, { $json: { name: 'feed', hash: 'h' } })).toEqual({});
     const timedOut = (byName(t, 'Timed out?').parameters as { conditions: { conditions: { leftValue: string }[] } }).conditions.conditions[0].leftValue;
     expect(evaluate(timedOut, { $json: {} })).toBe(true);
@@ -350,13 +370,54 @@ describe('approve-by-email.json', () => {
     expect(evaluate(String(sign.writeSteps), fromTimedOut({ data: { approved: true, respondedAt: 'x' } }))).toBe('');
     expect(evaluate(String(sign.approved), fromTimedOut({ data: { approved: true, writeSteps: '' } }))).toBe(true);
   });
+  it('browser steps: Ask for approval is a form with Decision, AI Repair (ticked) and Pictures (not), as Sign Steps defaults them, and Answer gives Sign steps the choices', () => {
+    const ask = byName(t, 'Ask for approval').parameters;
+    const received = { version: 3, name: 'feed<b>' };
+    const $ = (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : received } });
+    expect(jsonFormFields(String(ask.jsonOutput), { $ })).toEqual([
+      { fieldLabel: 'Decision', fieldType: 'dropdown', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] }, requiredField: true },
+      ...AI_FIELDS,
+    ]);
+    expect(render(String((ask.options as IDataObject).responseFormDescription), { $ }))
+      .toBe('Steps version 3 for feed&lt;b&gt;, as listed in the email. Approve and sign: these exact steps are signed with the AI choices below. Reject: nothing is signed.');
+    expect(render(String(ask.message), { $ })).toContain('\nClick Review and decide, choose whether AI Repair and Pictures are allowed, then approve or reject. Approve and sign: these exact steps are signed');
+    // The node's own defaults, which the forms start from.
+    const fields = new Playwright().description.properties;
+    expect(fields.find((p) => p.name === 'aiRepairAllowed')?.default).toBe(true);
+    expect(fields.find((p) => p.name === 'picturesAllowed')?.default).toBe(false);
+    // A tick gives a yes only for the option the form offered; anything else, or no answer to the field, is a no.
+    const answer = String(byName(t, 'Answer').parameters.jsonOutput);
+    const data = (d: IDataObject) => ({ $json: { data: { Decision: 'Approve and sign', ...d, respondedAt: 'x' } } });
+    expect(evaluate(answer, data({ 'AI Repair': [AI_REPAIR], Pictures: [PICTURES] }))).toEqual({ data: { approved: true, writeSteps: '', aiRepair: true, pictures: true } });
+    expect(evaluate(answer, data({ 'AI Repair': [], Pictures: [] }))).toEqual({ data: { approved: true, writeSteps: '', aiRepair: false, pictures: false } });
+    expect(evaluate(answer, data({ 'AI Repair': ['yes'], Pictures: 'true' }))).toEqual({ data: { approved: true, writeSteps: '', aiRepair: false, pictures: false } });
+    const sign = byName(t, 'Sign steps').parameters;
+    const fromTimedOut = (json: unknown) => ({ $: (name: string) => { expect(name).toBe('Timed out?'); return { item: { json } }; } });
+    expect(evaluate(String(sign.aiRepairAllowed), fromTimedOut({ data: { approved: true, aiRepair: true, pictures: false } }))).toBe(true);
+    expect(evaluate(String(sign.picturesAllowed), fromTimedOut({ data: { approved: true, aiRepair: true, pictures: false } }))).toBe(false);
+    // An answer without the choices (an older form): no AI, as nothing was chosen.
+    expect(evaluate(String(sign.aiRepairAllowed), fromTimedOut({ data: { approved: true } }))).toBe(false);
+  });
+  it('no Run Steps holds RPA Step Signing: the templates that run bots name RPA Step Verification, and only Sign Steps nodes sign', () => {
+    for (const file of ['approve-by-email.json', 'example-scheduled-bot.json', 'import-and-approve-a-bot.json', 'coding-agent-access.json']) {
+      const w = load(file);
+      for (const n of w.nodes.filter((x) => x.type === NODE_TYPE)) {
+        expect(n, `${file}: ${n.name}`).not.toHaveProperty(['credentials', 'playwrightScriptSigningApi']);
+        if (n.parameters.operation === 'runSteps') expect(JSON.stringify(n), `${file}: ${n.name}`).not.toContain('Step Signing');
+      }
+    }
+    const notes = sticky(load('example-scheduled-bot.json'), 'Set once').content;
+    expect(notes).toContain('**RPA Step Verification**: Run steps');
+    expect(notes).not.toContain('**RPA Step Signing**: Run steps');
+  });
   it('types the approver address in Settings and in the Approver Allowlist only; every other approver field reads Settings', () => {
     const typed: string[] = [];
     for (const n of t.nodes.filter((x) => x.type !== STICKY)) {
       const { fromEmail: _sender, ...rest } = n.parameters; // the sender is not an approver
       for (const e of JSON.stringify(rest).match(/[^\s,'"<>\\]+@[^\s,'"<>\\]+/g) ?? []) typed.push(`${n.name}: ${e}`);
     }
-    expect(typed.sort()).toEqual([`Settings: ${APPROVER}`, `Sign steps: ${APPROVER}`]);
+    // Re-sign: who may confirm re-signing 0.2 approvals, typed there as on Sign steps (its form page names who confirmed).
+    expect(typed.sort()).toEqual([`Re-sign: ${APPROVER}`, `Settings: ${APPROVER}`, `Sign steps: ${APPROVER}`]);
     expect(byName(t, 'Sign steps').parameters.approverAllowlist).toBe(APPROVER);
     for (const name of ['Email repaired steps', 'Ask for approval', 'Ask for approval (desktop steps)', 'Email signed steps']) expect(byName(t, name).parameters.toEmail, name).toBe(SETTINGS_APPROVER);
     expect(byName(t, 'Sign steps').parameters.approverId).toBe(SETTINGS_APPROVER);
@@ -436,10 +497,10 @@ describe('the approval-by-email workflow approval email', () => {
   it('says what Approve and Reject cause, and prints the change list, so the email stands on its own', () => {
     const withChanges = render(message, { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : { ...item, changeList: 'step 2 now clicks "Next"\n<div>' } } }) });
     expect(withChanges).toContain('What changed (as reported by the run):\nstep 2 now clicks "Next"\n\u2039div\u203a');
-    expect(out).toContain('Approve: these exact steps are signed and n8n runs them with the stored login, without asking again, until the site changes.');
+    expect(out).toContain('Approve and sign: these exact steps are signed and n8n runs them with the stored login, without asking again, until the site changes.');
     expect(out).toContain('Reject: nothing is signed; the version in use, if any, stays in use.');
     expect(out).not.toContain('previous email');
-    expect(out.indexOf('Approve: these exact steps')).toBeLessThan(out.indexOf('Hash:'));
+    expect(out.indexOf('Approve and sign: these exact steps')).toBeLessThan(out.indexOf('Hash:'));
     expect(out.indexOf('Hash:')).toBeLessThan(out.indexOf('Review digest:'));
   });
 
@@ -625,7 +686,7 @@ describe('the approval-by-email workflow emails lead with what browser steps do 
     const imported = { ...item, changes: steps.map((s) => ({ was: null, now: String(s.intent) })) };
     expect(render(html, { $: NOT_RUN, $json: imported })).not.toContain('What changed');
     expect(ask(imported)).not.toContain('What changed');
-    expect(ask(imported)).toContain(`\nSafety flags: host: ${unlinked('a.example')}\n\nApprove: `);
+    expect(ask(imported)).toContain(`\nSafety flags: host: ${unlinked('a.example')}\n\nClick Review and decide, `);
     // Without the step list (an item from Run Steps), or with one that does not fit, the change list stays as before.
     const { reviewSteps: _r, ...older } = imported;
     expect(render(html, { $: NOT_RUN, $json: older })).toContain('<b>What changed (as reported by the run):</b><br>Added: Type the first day');
@@ -647,7 +708,7 @@ describe('the approval-by-email workflow emails lead with what browser steps do 
       + `Added: step 3, Open ${unlinked('a.example/list')} <i style="color:#7e8186">(the author calls it: Open the list)</i></p>`);
     expect(ask(repair)).toContain('\nWhat changed (as reported by the run):\n'
       + 'Changed: step 2, Click Delete ⚠ (described differently as: Read the total) (was: Click Export (click role "button" name "Export"))\n'
-      + `Added: step 3, Open ${unlinked('a.example/list')} (the author calls it: Open the list)\n\nApprove: `);
+      + `Added: step 3, Open ${unlinked('a.example/list')} (the author calls it: Open the list)\n\nClick Review and decide, `);
     // A removed step keeps the run's words: there is no step to build a sentence from.
     const removed = stepChanges(parseScript(now), parseScript(base));
     const back = reviewChanges({ describeStep }, base.steps, removed, { shownUrl: (u: string) => u });
@@ -777,7 +838,7 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
     expect(byName(t3, 'Check the approved version')).toMatchObject({
       type: NODE_TYPE, onError: 'continueRegularOutput', parameters: { operation: 'signSteps', checkOnly: true },
     });
-    expect(sticky(t3, 'Set once').content).toContain('Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the ones Run steps uses).');
+    expect(sticky(t3, 'Set once').content).toContain('Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the Site Login Run steps uses). Only this workflow holds RPA Step Signing: Run steps holds **RPA Step Verification**.');
   });
 
   it('a verified row: the review email lists every step, labels the model\'s descriptions as the AI\'s, and says what changed as the review page does', async () => {
@@ -798,7 +859,7 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
       + '2. Click Remind me later (the AI describes it as: Dismiss Remind me later)\n'
       + '3. Click Resources (the AI describes it as: Open Resources)\n'
       + '4. Read the notices\nEvidence (as reported by the run): Proven in a fresh browser: 7 of 7 rows\n');
-    expect(out).toContain(`\nWhat changed: ${COMPARED}\n\nApprove: `);
+    expect(out).toContain(`\nWhat changed: ${COMPARED}\n\nClick Review and decide, `);
   });
 
   it('no comparison from a row nothing verified: an edited row, a rejected or pending row, a row with no signature, no row, no check', async () => {
@@ -1045,5 +1106,148 @@ describe('approve-by-email.json: what cannot be approved by email, a signature S
     }
     // And once active, the same steps are not sent again.
     expect(taken()).toBe(true);
+  });
+});
+
+describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
+  const t = load('approve-by-email.json');
+  const engine = fakeEngine(() => {
+    throw new Error('Sign Steps never opens a browser');
+  });
+  const NOW = new Date('2026-12-03T09:00:00.000Z');
+  // Made here, PEM text at run time: no file holds a key block (the secret scan reads every literal).
+  const pair = generateKeyPairSync('ed25519');
+  const PRIVATE = pair.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
+  const PUBLIC = pair.publicKey.export({ format: 'pem', type: 'spki' }) as string;
+  const LEGACY_KEY = 'legacy-0-2-signing-key-0123456789abcdef';
+  const LEGACY = 'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.';
+  const CREDENTIALS = {
+    playwrightScriptSigningApi: { keyType: 'ed25519', keyId: 'approvals-2026-12-03', privateKey: PRIVATE },
+    rpaStepVerifyApi: { keys: { values: [{ keyId: 'approvals-2026-12-03', publicKey: PUBLIC, use: 'instance' }] }, legacySecretKey: LEGACY_KEY },
+    playwrightSiteLoginApi: { loginUrl: 'https://erp.example.com/login', username: 'u', password: 'p' },
+  };
+  const IDS = { playwrightSiteLoginApi: 'site-a', rpaStepVerifyApi: 'verify-1', playwrightScriptSigningApi: 'signing-1' };
+  const doc = (name: string, version: number): Script => ({
+    name, version, startUrl: 'https://erp.example.com/list', steps: [{ intent: 'Open the list', goto: 'https://erp.example.com/list' }],
+  });
+  /** An active row as the steps table holds it: the steps as text (indented, as some 0.2 rows are), signed with HMAC `key` for `siteLoginId`. */
+  const hmacRow = (id: number, name: string, version: number, key = LEGACY_KEY, siteLoginId = 'site-a'): IDataObject => {
+    const steps = doc(name, version);
+    const { hash, signature } = signScript(steps, key, { approvedBy: APPROVER, siteLoginId });
+    return { id, name, version, steps: JSON.stringify(steps, null, 2), hash, signature, approvedBy: APPROVER, approvedAt: '2026-05-01T08:00:00.000Z', status: 'active' };
+  };
+  const ROWS: IDataObject[] = [
+    hmacRow(1, 'orders', 3),
+    hmacRow(2, 'stock', 1, 'another-0-2-key-0123456789abcdef'),
+    hmacRow(3, 'prices', 2, LEGACY_KEY, 'site-b'),
+    { ...hmacRow(4, 'invoices', 5), steps: JSON.stringify(doc('invoices', 6)) },
+  ];
+  const params = (name: string, $: unknown) => Object.fromEntries(Object.entries(byName(t, name).parameters).map(([k, v]) => [k, typeof v === 'string' && v.startsWith('=') ? evaluate(v, { $ }) : v]));
+  const run = async (name: string, items: IDataObject[], $: (n: string) => unknown) => (await executeSignSteps(harness({
+    params: params(name, $), rawParameters: byName(t, name).parameters, items: items.map((json) => ({ json })), continueOnFail: true,
+    credentials: CREDENTIALS, credentialIds: IDS, credentialNames: { playwrightSiteLoginApi: 'ERP login' },
+    evaluateExpression: (expression) => evaluate(expression, { $ }),
+  }), engine, () => NOW))[0].map((i) => i.json);
+  /** $('…') for the nodes that ran, each with its items. */
+  const ran = (outputs: Record<string, IDataObject[]>) => (name: string) => {
+    const items = outputs[name];
+    if (!items) throw new Error(`${name} has not run`);
+    return { isExecuted: true, first: () => ({ json: items[0] }), all: () => items.map((json) => ({ json })) };
+  };
+
+  it('is a form with n8n sign-in that makes the steps table, then reads every active row and checks each with Check Only', () => {
+    const form = byName(t, 'Re-sign 0.2 approvals');
+    expect(form.type).toBe('n8n-nodes-base.formTrigger');
+    expect(form.parameters).toMatchObject({ authentication: 'n8nUserAuth', requireExecuteAccess: true });
+    expect(JSON.stringify(form.parameters.formFields)).toContain(LEGACY);
+    // An address with values for its fields is refused first (n8n would fill the confirmation from it).
+    expect(targets(t, 'Re-sign 0.2 approvals')).toEqual([['Plain address?']]);
+    expect(targets(t, 'Plain address?')).toEqual([['Steps table'], ['Address with values']]);
+    const plain = (byName(t, 'Plain address?').parameters as { conditions: { conditions: { leftValue: string }[] } }).conditions.conditions[0].leftValue;
+    expect(evaluate(plain, { $json: { formQueryParameters: {} } })).toBe(true);
+    expect(evaluate(plain, { $json: { formQueryParameters: { resign: 'Re-sign these approvals' } } })).toBe(false);
+    expect(byName(t, 'Steps table').parameters).toEqual(byName(t, 'Create steps table').parameters);
+    expect(targets(t, 'Steps table')).toEqual([['Active approvals']]);
+    expect(table(byName(t, 'Active approvals'))).toMatchObject({ operation: 'get', returnAll: true, filters: { conditions: [{ keyName: 'status', condition: 'eq', keyValue: 'active' }] } });
+    expect(byName(t, 'Check 0.2 approvals').parameters).toMatchObject({ operation: 'signSteps', checkOnly: true });
+    expect(targets(t, 'Any to re-sign?')).toEqual([['Confirm re-signing'], ['Nothing to re-sign']]);
+    expect(targets(t, 'Confirmed?')).toEqual([['Rows to re-sign'], ['Nothing re-signed']]);
+    expect(targets(t, 'Re-sign')).toEqual([['Save re-signed']]);
+    // A save that fails, for any reason, goes to Not saved, never on to Re-signed.
+    expect(byName(t, 'Save re-signed').onError).toBe('continueErrorOutput');
+    expect(targets(t, 'Save re-signed')).toEqual([['Re-signed'], ['Not saved']]);
+    expect(byName(t, 'Re-sign').parameters).toMatchObject({ resignHmac: true, approverFrom: 'formSignIn', approvalFormPage: 'Confirm re-signing', approverAllowlist: APPROVER });
+    expect(byName(t, 'Nothing to re-sign').parameters.completionMessage).toContain(LEGACY);
+  });
+
+  it('lists only the active 0.2 rows that verify, re-signs them on one confirmation with migratedFrom, and writes only the signature: the steps stay byte-identical', async () => {
+    // A key-pair row is never listed, though it verifies.
+    const keyPairRow: IDataObject = { id: 5, ...(await run('Re-sign', [ROWS[0]], ran({ 'Confirm re-signing': [{ resign: 'Re-sign these approvals', user: signedIn(APPROVER) }] })))[0], steps: ROWS[0].steps, status: 'active' };
+    expect(String(keyPairRow.signature)).toMatch(/^pw3\./);
+    const active = [...ROWS, keyPairRow];
+    const checks = await run('Check 0.2 approvals', active, ran({}));
+    expect(checks.map((c) => (c.approvedVersion as IDataObject).signatureFits)).toEqual([true, false, false, false, true]);
+    const $list = ran({ 'Active approvals': active, 'Check 0.2 approvals': checks });
+    const { rows } = evaluate(String(byName(t, '0.2 approvals that verify').parameters.jsonOutput), { $: $list }) as { rows: IDataObject[] };
+    expect(rows).toEqual([ROWS[0]]);
+    const any = byName(t, 'Any to re-sign?').parameters as { conditions: { conditions: { leftValue: string }[] } };
+    expect(evaluate(any.conditions.conditions[0].leftValue, { $json: { rows } })).toBe(true);
+    expect(evaluate(any.conditions.conditions[0].leftValue, { $json: { rows: [] } })).toBe(false);
+
+    // The page: the rows, what re-signing changes, what the Legacy HMAC Key still allows, and one question.
+    const $page = ran({ '0.2 approvals that verify': [{ rows }] });
+    const fields = jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: $page });
+    expect(fields.map((x) => x.fieldName ?? x.fieldType)).toEqual(['html', 'resign']);
+    expect(fields[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER} at 2026-05-01T08:00:00.000Z</li>`);
+    for (const other of ['stock', 'prices', 'invoices']) expect(fields[0].html).not.toContain(other);
+    expect(fields[0].html).toContain(LEGACY);
+    expect(fields[0].html).toContain('The steps are not changed.');
+    // Where the operator decides: whose trust re-signing carries over, and what to do with an approval not recognised.
+    expect(fields[0].html).toContain("Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any approval listed here, with any approver's name.");
+    expect(fields[0].html).toContain('If you do not recognise one, choose Change nothing, add it to Revoked Versions in RPA Step Verification');
+    expect(fields[0].html).toContain('with AI Repair allowed and Pictures not');
+    expect(fields[0].html).not.toContain('resignedBy');
+    // A row without an approval time lists none.
+    const noTime = jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ '0.2 approvals that verify': [{ rows: [{ ...ROWS[0], approvedAt: '' }] }] }) });
+    expect(noTime[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER}</li>`);
+    expect(fields[1]).toMatchObject({ fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'Re-sign these approvals' }, { option: 'Change nothing' }] } });
+    const confirmed = byName(t, 'Confirmed?').parameters as { conditions: { conditions: { leftValue: string }[] } };
+    expect(evaluate(confirmed.conditions.conditions[0].leftValue, { $json: { resign: 'Change nothing' } })).toBe(false);
+    const answer = { resign: 'Re-sign these approvals', user: signedIn(APPROVER) };
+    expect(evaluate(confirmed.conditions.conditions[0].leftValue, { $json: answer })).toBe(true);
+
+    // One row each, re-signed by who confirmed.
+    const $sign = ran({ '0.2 approvals that verify': [{ rows }], 'Confirm re-signing': [answer] });
+    expect(evaluate(String(byName(t, 'Rows to re-sign').parameters.jsonOutput), { $: $sign })).toEqual({ rows });
+    expect(byName(t, 'One row each').parameters).toEqual({ fieldToSplitOut: 'rows', options: {} });
+    const out = await run('Re-sign', rows, $sign);
+    expect(out).toEqual([{ id: 1, name: 'orders', version: 3, signature: expect.stringMatching(/^pw3\./), approvedBy: APPROVER, migratedFrom: 'pw-steps/2', resignedBy: APPROVER }]);
+
+    // Save re-signed: the row of that id while it is still active, and only its signature.
+    const save = table(byName(t, 'Save re-signed'));
+    expect(save.filters?.conditions.map((c) => [c.keyName, c.condition, String(c.keyValue).startsWith('=') ? evaluate(String(c.keyValue), { $json: out[0] }) : c.keyValue])).toEqual([['id', 'eq', 1], ['status', 'eq', 'active']]);
+    expect(Object.keys(save.columns?.value ?? {})).toEqual(['signature']);
+    const after: IDataObject = { ...ROWS[0], signature: evaluate(String(save.columns?.value.signature), { $json: out[0] }) as string };
+    expect(after.steps).toBe(ROWS[0].steps);
+    // The row keeps its id, name, version, approver and approval time; who confirmed is not stored in it.
+    expect(after).toEqual({ ...ROWS[0], signature: after.signature });
+    // A run reads it as it reads any key-pair approval, from the same stored text.
+    const checked = verifySignedSteps(JSON.parse(String(after.steps)), String(after.signature), { keys: [PUBLIC], trusted: 'any-candidate', siteLogin: 'site-a', instance: 'instance-1', now: NOW });
+    expect(checked.ok && checked.statement).toMatchObject({ migratedFrom: 'pw-steps/2', name: 'orders', version: 3, by: APPROVER, hash: ROWS[0].hash });
+    // A refused row (an error item) matches no row.
+    expect(evaluate(String(save.filters?.conditions[0].keyValue), { $json: { error: 'x', message: 'y' } })).toBe(0);
+
+    // The last page: what was re-signed, what was not, and what to do with the Legacy HMAC Key.
+    const refused = await run('Re-sign', [ROWS[1]], $sign);
+    const message = evaluate(String(byName(t, 'Re-signed').parameters.completionMessage), { $: ran({ 'Re-sign': [...out, ...refused] }) }) as string;
+    // Who confirmed, once: the output's resignedBy, which the row does not store.
+    expect(message).toContain(`Re-signed 1: orders version 3. Confirmed by ${APPROVER}.`);
+    expect(message).toContain('Not re-signed, still a 0.2 approval: Sign Steps refused: ');
+    expect(message).toContain(`${LEGACY.slice(0, -1)}: remove it once every 0.2 approval is re-signed.`);
+
+    // A save that fails: n8n's reason, and those rows keep their 0.2 approval.
+    const failedSave = [{ error: 'The data table "playwright_steps" was not found' }, { error: 'The data table "playwright_steps" was not found' }];
+    const notSaved = evaluate(String(byName(t, 'Not saved').parameters.completionMessage), { $input: { all: () => failedSave.map((json) => ({ json })) } }) as string;
+    expect(notSaved).toBe('Not saved: 2 rows keep their 0.2 approval. n8n said: The data table &quot;playwright_steps&quot; was not found.\nOpen this form again once that is fixed: only the rows still listed are re-signed.');
   });
 });

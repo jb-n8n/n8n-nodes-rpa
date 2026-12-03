@@ -158,6 +158,20 @@ must_fail 'control: a ServiceMonitor without the NetworkPolicy (the admin listen
   --set networkPolicy.enabled=false
 must_fail 'control: a metadata range as the database' 'control.networkPolicy.database.to.*metadata' "${CONTROL[@]}" \
   --set 'control.networkPolicy.database.to[0].ipBlock.cidr=0.0.0.0/0'
+# Audit delivery: the address, its HMAC key from an existing Secret, HTTPS only and always verified.
+must_fail 'control: an audit address without its key Secret' 'control.audit.hmacKeySecret.name is required with control.audit.url' "${CONTROL[@]}" \
+  --set control.audit.hmacKeySecret.name=
+must_fail 'control: an audit key Secret without the address' 'need control.audit.url' "${CONTROL[@]}" --set control.audit.url=
+must_fail 'control: an audit address over plain HTTP' 'control.audit.url' "${CONTROL[@]}" --set control.audit.url=http://siem.example.com/rpa-audit
+must_fail 'control: an audit address with a query (where a token would be a value)' 'control.audit.url' "${CONTROL[@]}" \
+  --set 'control.audit.url=https://siem.example.com/rpa-audit?token=abc'
+must_fail 'control: an audit HMAC key as a value' 'control.audit.*(hmacKey|additional)' "${CONTROL[@]}" --set control.audit.hmacKey=abcdefabcdefabcdefabcdefabcdefabcdef
+must_fail "control: no switch to skip the collector's certificate check" 'control.audit.*(insecureSkipVerify|additional)' "${CONTROL[@]}" \
+  --set control.audit.insecureSkipVerify=true
+must_fail 'control: an audit address behind the NetworkPolicy without the collector' 'control.networkPolicy.audit.to is required' "${CONTROL[@]}" \
+  --set control.networkPolicy.audit.to=null
+must_fail 'control: a metadata range as the audit collector' 'control.networkPolicy.audit.to.*metadata' "${CONTROL[@]}" \
+  --set 'control.networkPolicy.audit.to[0].ipBlock.cidr=169.254.169.254/32'
 
 echo "== defaults"
 # Two browser pods by default, with a fixed count as with an autoscaler (autoscaling.min, asserted in assert.mjs).
@@ -190,6 +204,16 @@ echo "ok: control.trustedProxies is passed on as given"
 helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/before.yaml"
 ! grep -q 'rpa-control' "$WORK/before.yaml" || { echo "render.sh: control.enabled false must render nothing of RPA Control" >&2; exit 1; }
 echo "ok: control off renders no RPA Control object"
+# Without control.audit.url nothing changes: the render is the same as with no audit values at all.
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.audit.url= --set control.audit.hmacKeySecret.name= \
+  --set control.audit.caConfigMap.name= --set control.networkPolicy.audit.to=null >"$WORK/control-noaudit.yaml"
+! grep -Eq 'RPA_CONTROL_AUDIT_|name: audit-' "$WORK/control-noaudit.yaml" \
+  || { echo "render.sh: without control.audit.url nothing of audit delivery may be rendered" >&2; exit 1; }
+# The collector's port comes from the address: 443 when it names none.
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.audit.url=https://siem.example.com/rpa-audit >"$WORK/control-audit443.yaml"
+grep -A6 'The audit collector, on the port' "$WORK/control-audit443.yaml" | grep -q 'port: 443$' \
+  || { echo "render.sh: an audit address without a port must open egress on 443" >&2; exit 1; }
+echo "ok: audit delivery renders nothing without its address, and its egress port follows the address"
 
 echo "== assert.mjs"
 node "$HERE/assert.mjs" "$WORK"

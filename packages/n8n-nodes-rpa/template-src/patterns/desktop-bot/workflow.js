@@ -7,7 +7,7 @@
 // approval writes. Require Signed Steps stays on.
 //
 // Fill in (workflow new lists these as data.fill): the time on On a schedule; the RPA Desktop Runner and RPA Step
-// Signing on Run steps, each bound by its id; one variable per {{var.name}} the steps use, in Options → Variables
+// Verification on Run steps, each bound by its id; one variable per {{var.name}} the steps use, in Options → Variables
 // (never a secret there: a secret goes in an RPA Secret Variables credential, which the person makes).
 
 const BOT = '__BOT_NAME__';
@@ -97,7 +97,7 @@ const runSteps = node({
     // Bind each by its id (list_credentials), never by type alone.
     credentials: {
       rpaDesktopRunnerApi: newCredential('RPA Desktop Runner'),
-      playwrightScriptSigningApi: newCredential('RPA Step Signing'),
+      rpaStepVerifyApi: newCredential('RPA Step Verification'),
     },
     onError: 'continueErrorOutput',
     notes: 'Runs the approved desktop steps of the bot on the Windows machine. Data: what the steps read. error: a failed run, with details.code and details.guidance.',
@@ -155,7 +155,7 @@ const stopAndError = node({
 
 const fillIn = sticky(`### Fill in
 - **On a schedule**: the time the bot runs.
-- **Run steps**: the RPA Desktop Runner of the Windows machine, and RPA Step Signing.
+- **Run steps**: the RPA Desktop Runner of the Windows machine, and RPA Step Verification.
 - **Run steps → Options → Variables**: one per {{var.name}} the steps use. A secret goes in an RPA Secret Variables credential instead.
 - Connect what uses the values the steps read to the Data output of **Run steps**.
 Never turn off Require Signed Steps: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 460, height: 280, position: [0, -360] });

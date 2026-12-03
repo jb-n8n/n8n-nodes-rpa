@@ -32,7 +32,8 @@ export const CONTROL_CONNECTED = 'Connected to RPA Control at https://rpa.exampl
 export const CONTROL_REFUSED = 'RPA Control at https://rpa.example.com:443 refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.';
 export const FIELDS: Record<string, string[]> = {
   rpaControlApi: ['about', 'url', 'clientKey', 'ca'],
-  playwrightScriptSigningApi: ['notice', 'secretKey'],
+  playwrightScriptSigningApi: ['keyType', 'ed25519Notice', 'notice', 'keyId', 'privateKey', 'secretKey'],
+  rpaStepVerifyApi: ['about', 'keys', 'revokedVersions', 'legacySecretKey', 'legacyNotice'],
   rpaDesktopRunnerApi: ['about', 'connectionLine', 'url', 'token', 'fingerprint'],
   playwrightBrowserApi: ['notice', 'mode', 'wsUrl', 'token', 'fingerprint', 'privateNetwork', 'headless', 'slowMo'],
   httpBasicAuth: ['user', 'password'],
