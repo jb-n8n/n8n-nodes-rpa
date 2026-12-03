@@ -693,6 +693,24 @@ describe('One Session for All Items', () => {
     expect(writeMayHaveGoneOut(unknown)).toBe(true);
   });
 
+  it('an item refused before the session starts says nothing was written, as one run refused before it starts; a session that threw does not', async () => {
+    runner = await FakeRunner.start();
+    // Item 3 differs: every item is refused before anything connects, and Complete Queue Item gives each back to the queue.
+    const [refused] = await executeRunSteps(sessionCtx(creds(), USERS, (i) => (i === 2 ? { approvedBy: 'someone@example.com' } : {})), fakeEngine(() => scriptOk()));
+    for (const d of refused) {
+      expect(details(d.json)).toMatchObject({ configError: true, nothingWritten: true });
+      expect(writeMayHaveGoneOut(d.json)).toBe(false);
+    }
+    expect(runner.tcpConnections).toBe(0);
+    // The session threw: the node cannot know what ran, so a write may have gone out.
+    const [threw] = await executeRunSteps(sessionCtx(creds(), USERS), { ...fakeEngine(() => scriptOk()), runDesktopSession: async () => Promise.reject(new Error('the runner went away')) });
+    for (const d of threw) {
+      expect(details(d.json).configError).toBe(true);
+      expect('nothingWritten' in details(d.json)).toBe(false);
+      expect(writeMayHaveGoneOut(d.json)).toBe(true);
+    }
+  });
+
   it('without Continue On Fail, the first failed item stops the execution with its own error', async () => {
     runner = await FakeRunner.start();
     const error = await executeRunSteps(sessionCtx(creds(), [USERS[0], RIGHT, USERS[2]], undefined, false), fakeEngine(() => scriptOk())).then(() => undefined, (e: unknown) => e as NodeOperationError);

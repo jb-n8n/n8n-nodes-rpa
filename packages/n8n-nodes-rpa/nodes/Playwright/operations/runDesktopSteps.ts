@@ -290,12 +290,17 @@ function sessionKey(engine: Engine, r: ReadyItem): [string, string][] {
   ];
 }
 
-/** A configuration error item of a session's item; `facts`: through RPA Control, its refusal's code and the machine. */
-function sessionConfigError(ctx: NodeContext, i: number, message: string, name: string | null, facts: IDataObject = {}): ItemOutcome {
+/**
+ * A configuration error item of a session's item; `facts`: through RPA Control, its refusal's code and the machine.
+ * `wrote` as for an item run by itself: 'no' (the default) for a refusal before the session; the engine's refusal says
+ * it by its own result (noWrite); 'unknown' when the node cannot know (the session threw).
+ */
+function sessionConfigError(ctx: NodeContext, i: number, message: string, name: string | null, facts: IDataObject = {}, wrote: 'no' | 'unknown' = 'no'): ItemOutcome {
   const item = configErrorItem(message, name, [{ item: i }]);
   Object.assign(item.json.details as IDataObject, facts);
   const error = configNodeError(ctx.getNode(), message, i);
   Object.assign(error.context, facts);
+  if (wrote === 'no') markNothingWritten(item, error);
   return { kind: 'error', item, error };
 }
 
@@ -311,13 +316,13 @@ async function sessionOutcome(ctx: NodeContext, i: number, id: Identity, r: Desk
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
   };
   if (!r.ok) {
-    if (r.configError) return sessionConfigError(ctx, i, r.message, id.name, controlFacts(r));
+    if (r.configError) return sessionConfigError(ctx, i, r.message, id.name, controlFacts(r), noWrite(r) ? 'no' : 'unknown');
     // Counted towards the node run's share of failure evidence, as for an item run by itself.
     noteEvidence(ctx, r);
     return failed({ ...r, message: withVariableHint(r.message) });
   }
   // A session runs without AI repair (runDesktopSession refuses it): only a script run comes back.
-  if (r.lane === 'agent') return sessionConfigError(ctx, i, ONE_SESSION_NO_AI_REPAIR, id.name);
+  if (r.lane === 'agent') return sessionConfigError(ctx, i, ONE_SESSION_NO_AI_REPAIR, id.name, {}, noWrite(r) ? 'no' : 'unknown');
   try {
     const data: INodeExecutionData = { ...(await dataItem(ctx, r, id)), pairedItem: paired };
     Object.assign(data.json, controlFacts(r));
@@ -390,7 +395,7 @@ export async function runDesktopSession(ctx: NodeContext, engine: Engine, count:
     // whole session within its own limit of 10 minutes.
     const budgetMs = first.p.common.maxSeconds * 1000 + (first.connection.kind === 'control' ? first.connection.waitMs : 0);
     const signal = ctx.getExecutionCancelSignal();
-    let results: DesktopTaskResult[];
+    let results: DesktopTaskResult[] | undefined;
     try {
       results = await engine.runDesktopSession({
         script: first.raw, trust, ...first.way, items: run.map((i) => ready[i].p.vars),
@@ -399,11 +404,13 @@ export async function runDesktopSession(ctx: NodeContext, engine: Engine, count:
         ...evidenceInput(ctx, await executionPolicy(ctx)),
       });
     } catch (error) {
-      results = run.map(() => ({ ok: false, code: 'incomplete', message: errorMessage(error), configError: true, lane: 'script', log: [], durationMs: 0, violations: [], blockedRequests: [] }) as DesktopTaskResult);
+      // The node cannot know what ran: as for an item run by itself whose run threw, never "nothing written".
+      for (const i of run) outcomes[i] = sessionConfigError(ctx, i, errorMessage(error), ready[i].id.name, {}, 'unknown');
     }
     for (const [k, i] of run.entries()) {
+      if (!results) break;
       const r = results[k];
-      outcomes[i] = r ? await sessionOutcome(ctx, i, ready[i].id, r) : sessionConfigError(ctx, i, 'One Session for All Items gave no result for this item.', ready[i].id.name);
+      outcomes[i] = r ? await sessionOutcome(ctx, i, ready[i].id, r) : sessionConfigError(ctx, i, 'One Session for All Items gave no result for this item.', ready[i].id.name, {}, 'unknown');
     }
   }
   return trails.map((trail, i) => ({ trail, outcome: outcomes[i]! }));
