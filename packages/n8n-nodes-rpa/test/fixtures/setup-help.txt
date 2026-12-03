@@ -61,7 +61,14 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
                          project owns is reused.
   --reuse-project-credentials  in a shared project, use the credentials and the workflow of these names found there
                          without asking (anyone in the project could have made them).
-  --verbose              print every step: what was found, reused, made, published and tested.
+  --profile enterprise   a new n8n laid out so that the people who edit bots cannot approve them: the projects "RPA
+                         approvals" (the form and RPA Step Signing) and "RPA bots" (every other credential this run makes,
+                         once, and the coding agent's workflow), made or reused by name; Require Instance Policy on a
+                         secret it makes; the instance policy written to RPA_POLICY_FILE when nothing is there yet. It ends
+                         with "Left for you": each step outside what n8n's API can do, with the value to set and where.
+                         Needs the API key way (scopes project:list, project:create). Without n8n's projects it says so and
+                         does the rest in your project. Not with --project-id.
+  --verbose             print every step: what was found, reused, made, published and tested.
   --new-workflow         leave a "RPA: Import and approve a bot" that differs from the template alone and make a fresh one, with the date in its name.
                          With --site-login: a second form for that Site Login (see --site-login).
 

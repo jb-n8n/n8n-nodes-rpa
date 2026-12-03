@@ -60,6 +60,8 @@ export interface Options {
   deleteCredentials?: boolean;
   /** Workflows the API key cannot see (not listed), whose forms still hold their paths. */
   hiddenForms?: Wf[];
+  /** GET and POST /projects: with n8n's projects licence, or a 403 as n8n answers without it. */
+  projects?: 'licensed' | 'unlicensed';
 }
 
 // The fake's projects, as n8n 2.45 describes them: two personal projects and a team project.
@@ -84,6 +86,7 @@ export async function fakeN8n(o: Options = {}) {
     credentials: (o.credentials ?? []).map((c) => ({ projectId: HOME, ...c })) as Cred[],
     workflows: (o.workflows ?? []).map((w) => ({ projectId: HOME, ...w })) as Wf[],
     requests: [] as { method: string; path: string; body: string }[],
+    projects: { ...PROJECTS } as typeof PROJECTS,
   };
   let n = 0;
   const server = createServer((req, res) => {
@@ -114,9 +117,9 @@ export async function fakeN8n(o: Options = {}) {
       // n8n lists each project a credential is in: its owner, and those it is only shared into (credential:user).
       const credItem = ({ data: _d, projectId, sharedWith, ...c }: Cred) => ({
         ...c,
-        ...(own ? { shared: [{ id: projectId, name: PROJECTS[projectId!]?.name, role: 'credential:owner' }, ...(sharedWith ?? []).map((p) => ({ id: p, name: PROJECTS[p]?.name, role: 'credential:user' }))] } : {}),
+        ...(own ? { shared: [{ id: projectId, name: state.projects[projectId!]?.name, role: 'credential:owner' }, ...(sharedWith ?? []).map((p) => ({ id: p, name: state.projects[p]?.name, role: 'credential:user' }))] } : {}),
       });
-      const project = (id: string) => (id === 'P-team' && o.teamName !== undefined ? { ...PROJECTS[id], name: o.teamName } : PROJECTS[id]);
+      const project = (id: string) => (id === 'P-team' && o.teamName !== undefined ? { ...PROJECTS[id], name: o.teamName } : state.projects[id]);
       const wfItem = ({ projectId, ...w }: Wf, full = false) => ({
         ...w,
         ...(own ? { shared: [{ role: 'workflow:owner', workflowId: w.id, projectId, ...(full ? { project: project(projectId!) } : {}) }] } : {}),
@@ -131,6 +134,14 @@ export async function fakeN8n(o: Options = {}) {
       if ((m = /^GET \/api\/v1\/users\/([\w-]+)$/.exec(route))) {
         if (o.users === false) return send(403, { message: 'Forbidden' });
         return m[1] === 'u-owner' ? send(200, { id: 'u-owner', email: 'owner@example.com', firstName: 'O', lastName: 'Wner' }) : send(404, { message: 'Not Found' });
+      }
+      if (o.projects && (route === 'GET /api/v1/projects' || route === 'POST /api/v1/projects')) {
+        // n8n 2.45 without the projects licence: 403 with FeatureNotLicensedError's message.
+        if (o.projects === 'unlicensed') return send(403, { message: 'Your license does not allow for feat:projectRole:admin. To enable feat:projectRole:admin, please upgrade to a license that supports this feature.' });
+        if (req.method === 'GET') return send(200, page(Object.values(state.projects)));
+        const made = { id: `P-${++n}`, name: JSON.parse(body).name, type: 'team', creatorId: 'u-owner' };
+        state.projects[made.id] = made;
+        return send(201, { ...made, role: 'project:admin' });
       }
       if (route === 'GET /api/v1/credentials') return send(200, page(state.credentials.map(credItem)));
       if (route === 'POST /api/v1/credentials') {
