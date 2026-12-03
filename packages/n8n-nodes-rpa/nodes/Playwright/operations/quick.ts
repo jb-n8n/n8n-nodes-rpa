@@ -8,6 +8,8 @@ import type { Engine } from '../engine.js';
 import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
 import { runOne, type RunOneResult } from '../execute.js';
 import { configErrorItem, failureItem } from '../output.js';
+import { checkFillForm } from '../policy.js';
+import { executionPolicy } from '../policy-gate.js';
 import { browserEndpoint, checkMaxItems, errorMessage, isObject, readCommonOptions, refuseCdpDownload, type CommonOptions } from './common.js';
 import { compileGetPage, getPageOutput } from './quick/getPage.js';
 import { compilePdf, pdfOutput } from './quick/pdf.js';
@@ -129,6 +131,9 @@ async function runQuickItem(ctx: NodeContext, engine: Engine, op: QuickOp, i: nu
   let common: CommonOptions;
   let endpoint: BrowserEndpoint;
   try {
+    // Under the instance policy's signing.required a form submitted with steps nobody approved is refused: before any
+    // credential is read, a browser reached or the item's operation.run event sent.
+    if (op === 'fillForm') checkFillForm(await executionPolicy(ctx));
     params = readQuickParams(ctx, i, op);
     compiled = compileQuickOp(op, params);
     common = readCommonOptions(ctx, i);

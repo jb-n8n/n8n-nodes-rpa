@@ -113,6 +113,29 @@ describe('keys trust, retire and revoke: signing.trustedKeys of the instance pol
     expect(readFileSync(wrong, 'utf8')).toBe(before);
   });
 
+  it('reads a policy with signing.required as the node does: trust and retire keep it, a wrong value leaves the file as it is', async () => {
+    const file = policyFile({ version: 1, signing: { required: true, trustedKeys: [fp(A)] } });
+    const r = await keys(['trust', fp(B), '--policy-file', file]);
+    expect(r.code, r.err).toBe(EXIT.ok);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, signing: { required: true, trustedKeys: [fp(A), fp(B)] } });
+    const retired = await keys(['retire', fp(A), '--policy-file', file]);
+    expect(retired.code, retired.err).toBe(EXIT.ok);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, signing: { required: true, trustedKeys: [fp(B)] } });
+    // Without trustedKeys every key of RPA Step Verification counts: nothing to add, and the file stays as it is.
+    const open = policyFile({ version: 1, signing: { required: true } });
+    const openBefore = readFileSync(open, 'utf8');
+    const unchanged = await keys(['trust', fp(B), '--policy-file', open, '--json']);
+    expect(unchanged.env).toMatchObject({ ok: true });
+    expect(String(unchanged.env.data?.changed)).toMatch(/^nothing: the policy lists no trusted keys/);
+    expect(readFileSync(open, 'utf8')).toBe(openBefore);
+    const wrong = policyFile({ version: 1, signing: { required: 'yes', trustedKeys: [fp(A)] } });
+    const before = readFileSync(wrong, 'utf8');
+    const refused = await keys(['trust', fp(B), '--policy-file', wrong]);
+    expect(refused.code).not.toBe(EXIT.ok);
+    expect(`${refused.out}${refused.err}`).toContain('signing.required must be true or false');
+    expect(readFileSync(wrong, 'utf8')).toBe(before);
+  });
+
   it('trust changes nothing when the policy lists no trusted keys: every key is trusted already, and one listed key would leave the rest out', async () => {
     const file = policyFile({ version: 1 });
     const before = readFileSync(file, 'utf8');
