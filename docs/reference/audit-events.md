@@ -5,7 +5,10 @@ and the use of the admin key. Each record is an **audit event**, a JSON object. 
 database (the audit outbox) and, when you configure an address, delivered to your SIEM over HTTPS as signed JSON lines.
 
 This page is for the people who run the SIEM or answer an auditor: what each event means, its fields, how delivery
-works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up, see
+works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up: with compose,
+[the install page](../install/rpa-control.md#11-afterwards) (one setting in `.env`); with the Helm chart,
+[Audit delivery](../install/rpa-control-kubernetes.md#audit-delivery); on Amazon ECS,
+[the module's audit inputs](../install/rpa-control-kubernetes.md#amazon-ecs). The settings themselves:
 [Audit delivery](../../images/control/README.md#audit-delivery) in the RPA Control README.
 
 ## Event format

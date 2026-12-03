@@ -400,6 +400,10 @@ module "rpa_control" {
   `aws ssm start-session --document-name AWS-StartPortForwardingSessionToRemoteHost`, and run
   `npx n8n-nodes-rpa control machines --admin-key-file admin-key` against `http://127.0.0.1:8081`, with the admin key
   in a file only you can read. Remove `admin_security_group_ids` again when you are done.
+- **Audit delivery.** Set `audit_url` (the collector's `https://` address), `audit_hmac_key_secret_arn` (a secret
+  holding the key of [section 3](#3-the-secrets)) and `audit_cidrs` (where the collector is: the task's only egress to
+  it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued. Without
+  `audit_url` the events stay in RPA Control's database.
 - **Upgrade.** Change `image` to the new version and apply. The task's `migrate` container runs the migrations with the
   owner role first; the old task stops before the new one starts, as on Kubernetes. Roll back by one release with the
   previous `image` and `allow_newer_schema = true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`), and set it back to `false` when
