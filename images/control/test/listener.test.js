@@ -48,7 +48,7 @@ test('a route cannot be put on the other listener: registering one throws', () =
   const handler = () => {};
   assert.throws(() => control.service.route('GET', '/v1/admin/machines', handler), /admin listener/);
   assert.throws(() => control.service.route('GET', '/metrics', handler), /admin listener/);
-  assert.throws(() => control.service.route('GET', '/console', handler), /not a path of the service listener/);
+  assert.throws(() => control.service.route('GET', '/console', handler), /admin listener/);
   assert.throws(() => control.admin.route('POST', '/v1/enroll', handler), /service listener/);
   assert.throws(() => control.admin.route('GET', { prefix: '/v1/data/' }, handler), /service listener/);
   assert.throws(() => control.admin.upgrade('/v1/machine', handler), /service listener/);

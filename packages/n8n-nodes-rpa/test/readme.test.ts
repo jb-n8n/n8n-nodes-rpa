@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CONTROL_ERRORS, DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
-  BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
+  BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, browserPolicyRequired, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
   IMPORT_EMPTY, IMPORT_NEEDS_SITE_LOGIN, IMPORT_NOT_ADOPTABLE, IMPORT_PROOF_FAILED, IMPORT_REFUSES_WRITES, IMPORT_UNSUPPORTED_TARGET,
 } from 'n8n-rpa-engine';
 import { SANDBOX } from 'n8n-rpa-sandbox/testing.js';
@@ -35,6 +35,7 @@ const PAGES = {
   errors: 'docs/reference/errors.md',
   security: 'docs/reference/security.md',
   operator: 'docs/reference/operator.md',
+  instancePolicy: 'docs/reference/instance-policy.md',
   compatibility: 'docs/reference/compatibility.md',
   templates: 'docs/reference/templates.md',
   npm: 'packages/n8n-nodes-rpa/README.md',
@@ -620,6 +621,41 @@ describe('the errors reference', () => {
     expect(messages.every((m) => typeof m === 'string' && m.length > 20)).toBe(true);
     for (const m of messages) expect(doc.errors, m).toContain(`\`browser_unavailable\`: \`${m}\``);
     expect(doc.errors.match(/When the certificate is that of the configured address itself, no request and no token was sent\./g)).toHaveLength(2);
+  });
+});
+
+describe('requiring an instance policy', () => {
+  const SECRET_REFUSED =
+    'policy_invalid: The RPA Site Login credential has Require Instance Policy on, so it requires an instance policy, and this n8n process has none (RPA_POLICY_FILE and RPA_POLICY are not set). Nothing ran.';
+  const flat = (heading: string) => section(doc.instancePolicy, heading).replace(/\s+/g, ' ');
+
+  it('the instance policy page says what the secret switch covers and what it does not, with the message the node gives', () => {
+    const s = section(doc.instancePolicy, '## Secrets that require a policy');
+    expect(s).toContain(SECRET_REFUSED);
+    for (const text of ['**Require Instance Policy**', '**RPA Site Login**', '**RPA Secret Variables**', 'off by default', 'every credential saved before the switch existed',
+      'goes through this one check', 'with AI Repair', 'Import Steps and its try', 'Sign Steps', '**Check Only** never reads the Site Login', '`details.code` `policy_invalid`',
+      'n8n hands a node a credential as a whole, decrypted', 'no value of it is used']) expect(flat('## Secrets that require a policy'), text).toContain(text);
+  });
+
+  it('the instance policy page names both service switches and says what a policy hash proves and what it does not', () => {
+    const s = section(doc.instancePolicy, '## Services that require a policy');
+    expect(s).toContain(browserPolicyRequired('ws://browser:3000/'));
+    for (const text of ['`X-RPA-Policy-Hash`', '`BROWSER_GATE_REQUIRE_POLICY=1`', '`RPA_CONTROL_REQUIRE_POLICY=1`', 'Helm: `requirePolicy: true`', 'Terraform: `require_policy = true`',
+      'Helm: `control.requirePolicy: true`', 'after the token check', 'Both are off by default', 'some policy, and which one', 'do not verify it', 'It is not a secret',
+      'it is not authentication', 'The browser token and the RPA Control client key decide who may connect, and TLS protects them', 'the gate logs neither']) {
+      expect(flat('## Services that require a policy'), text).toContain(text);
+    }
+  });
+
+  it('the errors reference and the operator guide name them, as the code says them', () => {
+    expect(doc.errors).toContain(`\`browser_unavailable\`: \`${browserPolicyRequired('ws://browser:3000/')}\``);
+    expect(doc.errors.replace(/\s+/g, ' ')).toContain('**Require Instance Policy** on, on an n8n process without a policy');
+    expect(section(doc.operator, '## Where the browser runs').replace(/\s+/g, ' ')).toContain('`BROWSER_GATE_REQUIRE_POLICY=1` makes the gate refuse (`403`)');
+    const gate = read('images/browser/gate/gate.mjs');
+    expect(gate).toContain("process.env.BROWSER_GATE_REQUIRE_POLICY");
+    expect(read('deploy/helm/rpa-browser/templates/deployment.yaml')).toContain('- name: BROWSER_GATE_REQUIRE_POLICY');
+    expect(read('deploy/terraform/modules/aws-ecs-browser/main.tf')).toContain('{ name = "BROWSER_GATE_REQUIRE_POLICY", value = var.require_policy ? "1" : "0" }');
+    expect(read('deploy/terraform/modules/k8s-browser/main.tf')).toContain('requirePolicy      = var.require_policy');
   });
 });
 

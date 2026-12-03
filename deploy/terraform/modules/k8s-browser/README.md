@@ -123,6 +123,7 @@ The variable's description lists every field. What to create first, the TLS choi
 | `token_secret_key` | `string` | `"token"` | The key in that Secret. |
 | `sessions_per_replica` | `number` | `4` | Sessions per pod, 1 to 64. |
 | `drain_seconds` | `number` | `600` | Drain time on scale-in, 1 to 86400 seconds; at least the longest run. The grace period is this plus 30 (see [Drain and evictions](#drain-and-evictions)). |
+| `require_policy` | `bool` | `false` | Refuse a browser session that sends no instance policy hash (`BROWSER_GATE_REQUIRE_POLICY`), so an n8n worker started without its policy reaches no browser. See [Services that require a policy](../../../../docs/reference/instance-policy.md#services-that-require-a-policy). |
 | `autoscaling` | `object` | `{}` | `mode` (`keda`, `hpa-cpu`, `none`, or `""` to let the chart pick), `min` (1), `max` (10), `target` (0.7), `cpu_target_percent` (70), `prometheus_server`, `authentication_ref` (`{name, kind}`, kind defaults to `TriggerAuthentication`), `prometheus_extra_metadata` (for example `awsRegion`). `min`, `max` and `cpu_target_percent` are whole numbers, and `min` must not exceed `max`. With `mode = "none"`, `min` is the fixed pod count. |
 | `network_policy_enabled` | `bool` | `true` | Render the NetworkPolicy. |
 | `n8n_pod_selector` | `map(string)` | `{}` | matchLabels of the n8n pods that open sessions. Required while the NetworkPolicy is on. |

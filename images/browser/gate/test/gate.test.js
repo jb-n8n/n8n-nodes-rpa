@@ -1380,3 +1380,87 @@ test('the request deadline changes no HTTP timeout, with or without tls', async 
   await sleep(1200);
   assert.equal(closed, false);
 });
+
+// ---- Requiring the policy hash (BROWSER_GATE_REQUIRE_POLICY). ----
+
+const POLICY_HASH = 'a'.repeat(64);
+
+test('with requirePolicy an authorised upgrade without a policy hash gets 403 policy_invalid and never reaches the run-server', async (t) => {
+  const { gate: g, port, upstream: up } = await ownGate(t, { requirePolicy: true });
+  const answer = parseRaw(await raw(port, AUTHORISED_UPGRADE));
+  assert.equal(answer.statusLine, 'HTTP/1.1 403 Forbidden');
+  assert.equal(answer.headers['x-rpa-browser'], 'policy_invalid');
+  assert.equal(answer.body, 'rpa-browser policy_invalid\n');
+  for (const hash of ['', 'A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), `${'a'.repeat(63)}g`]) {
+    assert.equal((await upgrade(port, { ...AUTH, 'X-RPA-Policy-Hash': hash })).status, 403, JSON.stringify(hash));
+  }
+  // Two headers arrive joined ("h, h"): refused like any other value that is not one hash.
+  const twice = await raw(port, AUTHORISED_UPGRADE.replace('\r\n\r\n', `\r\nX-RPA-Policy-Hash: ${POLICY_HASH}\r\nX-RPA-Policy-Hash: ${POLICY_HASH}\r\n\r\n`));
+  assert.match(twice, /^HTTP\/1\.1 403 /);
+  assert.equal(up.seen.connections, 0, 'nothing reached the run-server');
+  assert.equal(g.stats().refused.forbidden, 7);
+  assert.equal(g.stats().sessionsTotal, 0);
+});
+
+test('with requirePolicy an upgrade with the token and a policy hash is forwarded as today', async (t) => {
+  const { port, upstream: up } = await ownGate(t, { requirePolicy: true });
+  const { status, socket } = await upgrade(port, { ...ENGINE_HEADERS, 'X-RPA-Policy-Hash': POLICY_HASH }, '/');
+  assert.equal(status, 101);
+  socket.write('ping');
+  const [chunk] = await once(socket, 'data');
+  assert.equal(chunk.toString(), 'ping');
+  socket.destroy();
+  assert.equal(up.seen.requests[0].url, UPSTREAM_PATH);
+  assert.equal(up.seen.requests[0].headers.authorization, undefined, 'the token is still not passed on');
+});
+
+test('with requirePolicy the token is checked first, and the other checks still apply', async (t) => {
+  const { port, upstream: up } = await ownGate(t, { requirePolicy: true, maxSessions: 1 });
+  // Without the token the caller learns nothing about the policy rule: 401 with or without a hash.
+  assert.equal((await upgrade(port)).status, 401);
+  assert.equal((await upgrade(port, { Authorization: 'Bearer nope', 'X-RPA-Policy-Hash': POLICY_HASH })).status, 401);
+  const withHash = { ...AUTH, 'X-RPA-Policy-Hash': POLICY_HASH };
+  assert.equal((await upgrade(port, { ...withHash, 'x-playwright-proxy': '*' })).status, 403);
+  assert.equal((await upgrade(port, { ...withHash, Upgrade: 'h2c' })).status, 400);
+  const held = await upgrade(port, withHash);
+  t.after(() => held.socket.destroy());
+  assert.equal(held.status, 101);
+  assert.equal((await upgrade(port, withHash)).status, 503, 'the session limit still applies');
+  assert.equal(up.seen.requests.length, 1);
+});
+
+test('without requirePolicy (the default) an upgrade without a policy hash is accepted as before', async (t) => {
+  for (const options of [{}, { requirePolicy: false }]) {
+    const { port } = await ownGate(t, options);
+    const { status, socket } = await upgrade(port, AUTH);
+    assert.equal(status, 101, JSON.stringify(options));
+    socket.destroy();
+  }
+  assert.throws(() => createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH, requirePolicy: 'true' }), /requirePolicy must be true or false/);
+});
+
+test('BROWSER_GATE_REQUIRE_POLICY: 1 turns the rule on and says so at start, 0 or unset leaves it off, anything else exits 1', async (t) => {
+  const up = await fakeUpstream();
+  t.after(() => close(up.server));
+  const on = await spawnGate(t, { BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_REQUIRE_POLICY: '1' });
+  assert.match(on.log(), /listening on .*, refusing a session without a policy hash \(X-RPA-Policy-Hash\)/);
+  assert.equal((await upgrade(on.port, AUTH)).status, 403);
+  const accepted = await upgrade(on.port, { ...AUTH, 'X-RPA-Policy-Hash': POLICY_HASH });
+  assert.equal(accepted.status, 101);
+  accepted.socket.destroy();
+  for (const value of ['0', '', undefined]) {
+    const off = await spawnGate(t, { BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_REQUIRE_POLICY: value });
+    assert.doesNotMatch(off.log(), /policy hash/, JSON.stringify(value));
+    const plain = await upgrade(off.port, AUTH);
+    assert.equal(plain.status, 101, JSON.stringify(value));
+    plain.socket.destroy();
+  }
+  for (const value of ['true', 'on', 'yes', '2']) {
+    const run = spawnSync(process.execPath, [GATE_FILE], {
+      env: { ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_UPSTREAM_PORT: '1', BROWSER_GATE_REQUIRE_POLICY: value },
+      encoding: 'utf8', timeout: 10_000,
+    });
+    assert.equal(run.status, 1, value);
+    assert.match(run.stderr, /browser-gate: BROWSER_GATE_REQUIRE_POLICY must be 1 or 0/, value);
+  }
+});

@@ -650,9 +650,11 @@ body, and stores each source, instance and seq once.
 ## Availability
 
 RPA Control can run as two replicas, of which one leads. Both answer `GET /healthz`. The replica that does not lead
-answers every other request (the machine leg, the worker leg, data channels, enrollment, the work queue API, the
-admin API) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
-connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader.
+answers every other request of the service listener (the machine leg, the worker leg, data channels, enrollment, the
+work queue API) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
+connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader. On
+the admin listener (the admin API) the replica that does not lead passes the request on to the leader and returns its
+answer; it answers `503` `not_leader` only when no replica leads or the leader's admin listener cannot be reached.
 
 ## Resumable data channel
 

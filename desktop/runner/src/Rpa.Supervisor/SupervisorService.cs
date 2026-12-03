@@ -93,7 +93,7 @@ internal sealed class SupervisorService : ServiceBase
         }
 
         var sessions = new WindowsSessions();
-        _manager = new SessionManager(sessions, new RdpHostProcess(sessions, _log), new RemoteDesktopService(), options, _log,
+        _manager = new SessionManager(sessions, new RdpHostProcess(sessions, _log, options.ScreenWidth, options.ScreenHeight), new RemoteDesktopService(), options, _log,
             TimeProvider.System);
         // RunAsync binds every listener before its first wait, so a port it cannot listen on fails the start.
         var proxy = new PortProxy(_manager, options, _log).RunAsync(_stop.Token);
@@ -103,7 +103,8 @@ internal sealed class SupervisorService : ServiceBase
 
         var ports = string.Join(", ", options.Ports.Select(p => $"{p.ListenPort} to 127.0.0.1:{p.TargetPort}"));
         _log.Info($"The RPA Supervisor started for {options.User}: it listens on {string.Join(", ", options.ListenAddresses)} " +
-            $"and passes port {ports}; the session is signed out after {options.IdleSeconds} s without a connection.");
+            $"and passes port {ports}; the session is signed out after {options.IdleSeconds} s without a connection; its desktop is " +
+            $"{options.ScreenWidth} x {options.ScreenHeight}.");
         if (outbound) StartConnector(options, options.Ports[0].TargetPort, BotUserOf(install));
     }
 
@@ -114,24 +115,34 @@ internal sealed class SupervisorService : ServiceBase
         return document.RootElement.TryGetProperty(InstallFile.RunnerPort, out var port) && port.TryGetInt32(out var value) ? value : 0;
     }
 
-    // The bot user's account from install.json's user (name, .\name or MACHINE\name), or null when it names no local
-    // account of this machine.
-    private static SecurityIdentifier? BotUserOf(string install)
+    // The bot user's account from install.json's user (name, .\name or MACHINE\name for a local user, DOMAIN\name for
+    // a domain user), found when it is first needed and kept once found: a domain user is found through the domain, which
+    // may not answer yet while Windows starts. Null while it names no account Windows can find.
+    private static Func<SecurityIdentifier?> BotUserOf(string install)
     {
         using var document = System.Text.Json.JsonDocument.Parse(install);
-        if (!document.RootElement.TryGetProperty(InstallFile.User, out var user) || user.ValueKind != System.Text.Json.JsonValueKind.String) return null;
+        if (!document.RootElement.TryGetProperty(InstallFile.User, out var user) || user.ValueKind != System.Text.Json.JsonValueKind.String) return () => null;
         var name = user.GetString()!;
-        if (name.Split('\\') is [var prefix, var bare] && (prefix == "." || string.Equals(prefix, Environment.MachineName, StringComparison.OrdinalIgnoreCase)))
+        var domain = Environment.MachineName;
+        if (name.Split('\\') is [var prefix, var bare])
+        {
+            if (prefix != "." && !string.Equals(prefix, Environment.MachineName, StringComparison.OrdinalIgnoreCase)) domain = prefix;
             name = bare;
-        if (name.Length == 0 || name.Contains('\\') || name.Contains('@')) return null;
-        try
-        {
-            return new NTAccount(Environment.MachineName, name).Translate(typeof(SecurityIdentifier)) as SecurityIdentifier;
         }
-        catch (Exception e) when (e is IdentityNotMappedException or SystemException)
+        if (name.Length == 0 || domain.Length == 0 || name.Contains('\\') || name.Contains('@')) return () => null;
+        SecurityIdentifier? found = null;
+        return () =>
         {
-            return null;
-        }
+            if (found is not null) return found;
+            try
+            {
+                return found = new NTAccount(domain, name).Translate(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            }
+            catch (Exception e) when (e is IdentityNotMappedException or SystemException)
+            {
+                return null;
+            }
+        };
     }
 
     // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector), with
@@ -144,7 +155,7 @@ internal sealed class SupervisorService : ServiceBase
     // the runner on 127.0.0.1:runnerPort (DataChannels), after the bot user is signed in when the supervisor signs it in
     // (unattended mode), to the runner whose certificate fingerprint the runner wrote (RunnerDialer); the sign-in and
     // the runner's dial get ReadySeconds together.
-    private void StartConnector(SupervisorOptions? unattended, int runnerPort, SecurityIdentifier? botUser)
+    private void StartConnector(SupervisorOptions? unattended, int runnerPort, Func<SecurityIdentifier?> botUser)
     {
         var path = Program.ConnectionFilePath;
         if (!File.Exists(path))
@@ -155,7 +166,7 @@ internal sealed class SupervisorService : ServiceBase
         _connector = RunConnectorAsync(path, unattended, runnerPort, botUser);
     }
 
-    private async Task RunConnectorAsync(string path, SupervisorOptions? unattended, int runnerPort, SecurityIdentifier? botUser)
+    private async Task RunConnectorAsync(string path, SupervisorOptions? unattended, int runnerPort, Func<SecurityIdentifier?> botUser)
     {
         try
         {

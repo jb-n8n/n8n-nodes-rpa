@@ -55,6 +55,7 @@ describe('npx n8n-nodes-rpa site-login sheet', () => {
       expect(f).not.toHaveProperty('add');
     }
     expect(field(fields, 'approversMayAllowRequests').value).toBe(false);
+    expect(field(fields, 'requireInstancePolicy').value).toBe(false);
     expect(r.text).toMatch(/^Password \(secret: the person types it, never shares it\)$/m);
     expect(r.text).toMatch(/^Username \(typed by the person\)$/m);
     expect(sheet()).toEqual(fields);

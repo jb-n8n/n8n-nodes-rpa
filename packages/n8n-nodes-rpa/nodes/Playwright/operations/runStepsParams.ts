@@ -5,7 +5,7 @@ import { ConfigError, CREDENTIALS, secretTargetsConfig, secretVariablesConfig, s
 import type { NodeContext } from '../context.js';
 import { WAIT_FOR_MACHINE_DEFAULT_S, WAIT_FOR_MACHINE_MAX_S } from '../description/runSteps.js';
 import type { Engine } from '../engine.js';
-import { executionPolicy } from '../policy-gate.js';
+import { executionPolicy, secretCredential } from '../policy-gate.js';
 import { acceptHmacUntilFor, trustedKeysFor, type PolicyState } from '../policy.js';
 import { instanceKeyPems, plainBotName, STEP_VERIFY_CREDENTIAL, stepVerifyConfig } from '../step-credentials.js';
 import { codeWorkflowOptions } from './codeWorkflow.js';
@@ -125,7 +125,8 @@ export const SECRET_VARIABLE_TWICE = (name: string) =>
  */
 export async function withSecretVariables(ctx: NodeContext, i: number, p: RunStepsParams): Promise<RunStepsParams> {
   if (credentialId(ctx, CREDENTIALS.secretVariables) === undefined) return p;
-  const data = await ctx.getCredentials(CREDENTIALS.secretVariables, i);
+  // Through the instance policy's check: with Require Instance Policy on and no valid policy, policy_invalid, nothing used.
+  const data = await secretCredential(ctx, CREDENTIALS.secretVariables, i);
   const secret = secretVariablesConfig(data);
   const secretTargets = secretTargetsConfig(data, Object.values(secret));
   for (const name of Object.keys(secret)) if (Object.hasOwn(p.vars, name)) throw new ConfigError(SECRET_VARIABLE_TWICE(name));
