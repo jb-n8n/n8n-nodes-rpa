@@ -298,6 +298,40 @@ test('a lock that runs out goes to review, never new; extend and defer are lock_
     assert.equal((await post(`/v1/items/${c.id}/defer`, { lockToken: c.lockToken, until: ahead(600) })).json.error, 'lock_lost');
     const late = await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done' });
     assert.deepEqual(late.json, { id: c.id, status: 'done', attempt: 1 });
+    // The late complete ended the review: recorded as a resolve by the claimer's key.
+    const [resolved] = await events('queue.item.resolve');
+    assert.deepEqual(
+      [resolved.actor.startsWith('client-key:'), resolved.item, resolved.from, resolved.to, resolved.attempt, resolved.reason, 'status' in resolved],
+      [true, { id: c.id, reference: 'slow' }, 'review', 'done', 1, 'late_complete', false],
+    );
+    // Its repeat is answered from the stored outcome and records nothing again.
+    assert.deepEqual((await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done' })).json, late.json);
+    assert.equal((await events('queue.item.resolve')).length, 1);
+  });
+});
+
+test('a late complete out of review: failed and new each end the review; a system failure after a write stays, with no second event', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, post, pool, control, item, events }) => {
+    await addItems([{ payload: {} }, { payload: {} }, { payload: {} }]);
+    const [a, b, c] = await claimItems();
+    await pool.query("UPDATE items SET locked_until = now() - interval '1 second'");
+    assert.equal((await control.queues.sweep()).review, 3);
+    assert.deepEqual((await post(`/v1/items/${a.id}/complete`, { lockToken: a.lockToken, outcome: 'business', error: 'Blocked.' })).json,
+      { id: a.id, status: 'failed', attempt: 1, failureKind: 'business' });
+    assert.deepEqual((await post(`/v1/items/${b.id}/complete`, { lockToken: b.lockToken, outcome: 'system', submitted: false })).json,
+      { id: b.id, status: 'new', attempt: 1 });
+    assert.deepEqual((await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'system', submitted: true })).json,
+      { id: c.id, status: 'review', attempt: 1, failureKind: 'system' });
+    assert.equal((await item(c.id)).status, 'review');
+    const resolves = await events('queue.item.resolve');
+    assert.deepEqual(resolves.map((e) => [e.item.id, e.to, e.reason]).sort(), [[a.id, 'failed', 'late_complete'], [b.id, 'new', 'late_complete']].sort());
+    assert.deepEqual((await events('queue.item.failed')).map((e) => [e.item.id, e.failureKind]), [[a.id, 'business']]);
+    // One review event per stay: the three of the sweeper, none for c's complete.
+    const reviews = await events('queue.item.review');
+    assert.deepEqual(reviews.map((e) => e.reason), ['lock_expired', 'lock_expired', 'lock_expired']);
+    // The item given back is claimed again as its next attempt.
+    const [again] = await claimItems({ watcher: 'w2' });
+    assert.deepEqual([again.id, again.attempt], [b.id, 2]);
   });
 });
 
@@ -381,7 +415,7 @@ test('admin: list a queue\'s items by status without payload, read one with it, 
     const resolved = await adminCall('POST', `/v1/admin/items/${a.id}/resolve`, { to: 'new' });
     assert.deepEqual([resolved.status, resolved.json.status], [200, 'new']);
     const [event] = await events('queue.item.resolve');
-    assert.deepEqual([event.actor, event.item.id, event.from, event.to], ['admin-key', a.id, 'review', 'new']);
+    assert.deepEqual([event.actor, event.item.id, event.from, event.to, event.reason], ['admin-key', a.id, 'review', 'new', 'admin']);
     const [again] = await claimItems({ watcher: 'w2' });
     assert.deepEqual([again.id, again.attempt], [a.id, 2]);
     // Without the admin key, or with a client key: 401.

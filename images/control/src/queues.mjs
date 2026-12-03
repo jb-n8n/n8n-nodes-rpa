@@ -416,7 +416,15 @@ export function createQueues({ pool, writes, log, lookupClientKey, audit, leadin
         actor: `client-key:${client.id}`, queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, status, attempt: row.attempts,
       };
       if (status === 'failed') await recordEvent(c, 'queue.item.failed', { ...fields, failureKind });
-      else if (status === 'review') await recordEvent(c, 'queue.item.review', { ...fields, reason: 'submitted', failureKind, alert: true });
+      if (row.status === 'review') {
+        // The item was in review because its lock ran out: the claimer's late complete ends that review. A system failure
+        // after a write keeps it in review, the same stay: its queue.item.review (lock_expired) stands, none is added.
+        if (status !== 'review') {
+          await recordEvent(c, 'queue.item.resolve', { ...fields, from: 'review', to: status, reason: 'late_complete', status: undefined });
+        }
+      } else if (status === 'review') {
+        await recordEvent(c, 'queue.item.review', { ...fields, reason: 'submitted', failureKind, alert: true });
+      }
       freed = row.queue;
       log.info('queue item completed', { queue: row.queue, item: String(row.id), outcome: request.outcome, status, attempt: row.attempts, lockRanOut });
       return itemAnswer(updated);
@@ -609,6 +617,7 @@ export function createQueues({ pool, writes, log, lookupClientKey, audit, leadin
         );
         await recordEvent(c, 'queue.item.resolve', {
           actor: 'admin-key', queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, from: 'review', to: body.to, attempt: row.attempts,
+          reason: 'admin',
         });
         return { item: updated };
       });
