@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
+using System.Security.Cryptography;
 using Rpa.Supervisor.Core;
+using Rpa.Supervisor.Core.Control;
 
 namespace Rpa.Supervisor;
 
@@ -28,6 +30,8 @@ internal sealed class SupervisorService : ServiceBase
     private readonly FileSupervisorLog _log = new(LogFile, TimeProvider.System);
     private SessionManager? _manager;
     private Task? _proxy;
+    private Task? _connector;
+    private IMachineKey? _machineKey;
     private int _stopped;
 
     public SupervisorService()
@@ -52,7 +56,7 @@ internal sealed class SupervisorService : ServiceBase
 
     private static string StateFile => Path.Combine(SupervisorDirectory, "supervisor-state.json");
 
-    private static string LogFile => Path.Combine(SupervisorDirectory, "supervisor.log");
+    internal static string LogFile => Path.Combine(SupervisorDirectory, "supervisor.log");
 
     protected override void OnStart(string[] args)
     {
@@ -77,7 +81,7 @@ internal sealed class SupervisorService : ServiceBase
         {
             throw Refuse($"The RPA Supervisor did not start: {InstallFilePath} could not be read: {e.Message}");
         }
-        if (outbound) StartConnector();
+        if (outbound) StartConnector(unattended: options is not null);
         if (options is null)
         {
             if (!outbound)
@@ -99,11 +103,75 @@ internal sealed class SupervisorService : ServiceBase
             $"and passes port {ports}; the session is signed out after {options.IdleSeconds} s without a connection.");
     }
 
-    // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector). The
-    // connector needs the machine's enrollment, RPA Control's URL and the machine id with the machine key, which this
-    // version cannot make yet: an outbound install is told so and does not dial.
-    private void StartConnector() =>
-        _log.Failure(null, $"{InstallFilePath} sets {InstallFile.Connection} to \"{InstallFile.Outbound}\", but this machine is not enrolled with RPA Control; the RPA Supervisor does not connect to it.");
+    // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector), with
+    // the settings rpa enroll wrote (connection.json, read only when SYSTEM and Administrators alone may change it,
+    // ProtectedFile) and the machine key they name. Without them, or with a file or key that
+    // is refused, it says so and does not dial; the rest of the service goes on.
+    private void StartConnector(bool unattended)
+    {
+        var path = Program.ConnectionFilePath;
+        if (!File.Exists(path))
+        {
+            _log.Failure(null, $"{InstallFilePath} sets {InstallFile.Connection} to \"{InstallFile.Outbound}\", but this machine is not enrolled with RPA Control ({path} is missing); the RPA Supervisor does not connect to it. Run: rpa enroll -ControlUrl <RPA Control's URL>");
+            return;
+        }
+        ConnectionSettings settings;
+        IMachineKey key;
+        try
+        {
+            settings = ConnectionFile.Read(ProtectedFile.Read(path));
+            key = MachineKey.Open(settings.KeyName);
+        }
+        catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException or MachineKeyException)
+        {
+            _log.Failure(null, $"The RPA Supervisor does not connect to RPA Control: {e.Message}");
+            return;
+        }
+        var version = typeof(SupervisorService).Assembly.GetName().Version ?? new Version(0, 0, 0);
+        var options = new ControlConnectorOptions(settings.Url, settings.MachineId, key.Sign, $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}");
+        var connector = new ControlConnector(options, new ControlWebSocketFactory(ControlWebSocketFactory.DefaultHandler()),
+            new ServiceMachineStatus(unattended), null, _log, TimeProvider.System, Random.Shared.NextDouble);
+        _machineKey = key;
+        _connector = RunConnectorAsync(connector);
+    }
+
+    private async Task RunConnectorAsync(ControlConnector connector)
+    {
+        try
+        {
+            await connector.RunAsync(_stop.Token);
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+        {
+        }
+        catch (Exception e)
+        {
+            _log.Failure(null, $"The connection to RPA Control stopped: {e.GetType().Name}.");
+        }
+    }
+
+    /// <summary>The machine's state for heartbeats: the mode from install.json, the policy file's hash. The bot user's
+    /// session and whether a run is held come with the data channels.</summary>
+    private sealed class ServiceMachineStatus(bool unattended) : IMachineStatus
+    {
+        private static readonly string PolicyFile =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", "policy.json");
+
+        public MachineStatus Read()
+        {
+            byte[] policy;
+            try
+            {
+                policy = File.ReadAllBytes(PolicyFile);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                policy = [];
+            }
+            return new MachineStatus(unattended ? HeartbeatModes.Unattended : HeartbeatModes.SignedIn, HeartbeatSessions.Other, false,
+                Convert.ToHexString(SHA256.HashData(policy)).ToLowerInvariant());
+        }
+    }
 
     // The folder must be there, be a folder and not a link (a reparse point), and be owned by SYSTEM or Administrators,
     // as the installer creates it. Its access rules are not read.
@@ -159,7 +227,16 @@ internal sealed class SupervisorService : ServiceBase
 
     private void Shutdown()
     {
-        if (_manager is null || Interlocked.Exchange(ref _stopped, 1) == 1) return;
+        if (Interlocked.Exchange(ref _stopped, 1) == 1) return;
+        if (_manager is null)
+        {
+            // Only the connector (or nothing) runs: it closes the machine leg on the stop.
+            _stop.Cancel();
+            _connector?.Wait(StopLimit);
+            _machineKey?.Dispose();
+            if (_connector is not null) _log.Info("The RPA Supervisor stopped.");
+            return;
+        }
         var stopping = Stopwatch.StartNew();
         TimeSpan Left() => StopLimit - stopping.Elapsed is var left && left > TimeSpan.Zero ? left : TimeSpan.Zero;
         try
@@ -171,6 +248,8 @@ internal sealed class SupervisorService : ServiceBase
             // Not in a state that takes more time (the machine is shutting down); go on within what Windows gives.
         }
         _stop.Cancel();
+        _connector?.Wait(Left());
+        _machineKey?.Dispose();
         try
         {
             _proxy?.Wait(Left());
