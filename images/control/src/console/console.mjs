@@ -177,7 +177,7 @@ const userOf = (s) => ({ subject: s.subject, name: s.name, role: s.role });
  * (nothing is registered), else { route, close }.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
  * @param {{ pool: any, config: ReturnType<typeof import('../config.mjs').loadConfig>, log: any,
- *   audit: { emit: Function }, now?: () => number }} options pool: the database the admin routes use
+ *   audit: { emit: Function }, now?: () => number }} options pool: where the console writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and connect)
  */
 export function consoleRoutes(admin, { pool, config, log, audit, now = Date.now }) {
   const settings = config.console;

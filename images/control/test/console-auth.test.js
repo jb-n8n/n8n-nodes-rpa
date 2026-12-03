@@ -10,6 +10,7 @@ import { secretHash } from '../protocol/messages.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
 import { createAudit } from '../src/audit.mjs';
 import { migrate } from '../src/db.mjs';
+import { createLeader, NotLeaderError } from '../src/leader.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
 import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS } from '../src/console/console.mjs';
@@ -208,6 +209,62 @@ test('the console is absent on the service listener, and no console route can be
   const service = createListener('service', { log: memoryLog().log, proxies: proxyList([]) });
   assert.throws(() => service.route('GET', '/console', () => {}), /admin listener/);
   assert.throws(() => service.route('GET', { prefix: '/console/' }, () => {}), /admin listener/);
+});
+
+// ---- Two replicas: only the leader serves the console
+
+/** A replica's leadership as a test sets it (leader.mjs's shape); its writes go to pool unchecked. */
+const standInLeader = (pool, state) => ({ isLeader: () => state.leading, fenced: pool, subscribe: () => () => {}, start: async () => {}, release: async () => {}, close: () => {} });
+/** The leader's checked writes after another replica took over: every write is refused with not_leader. */
+const fencedOut = () => ({
+  query: async () => {
+    throw new NotLeaderError();
+  },
+  connect: async () => ({
+    query: async (text) => {
+      if (/^\s*(BEGIN|START)/i.test(text)) throw new NotLeaderError();
+      return { rows: [], rowCount: 0 };
+    },
+    release: () => {},
+  }),
+});
+const assertNotLeader = (r, where) => {
+  assert.equal(r.status, 503, where);
+  assert.equal(r.headers.get('retry-after'), '1', where);
+  assert.equal(JSON.parse(r.body).error, 'not_leader', where);
+  assert.equal(r.headers.get('cache-control'), 'no-store', where);
+  assert.equal(r.headers.get('set-cookie'), null, `${where}: no cookie`);
+};
+const aSession = `rpa_cs_${'A'.repeat(43)}`;
+
+test('a replica that does not lead answers every console path with 503 not_leader and Retry-After: 1', async () => {
+  const state = { leading: false };
+  const pool = fakePool();
+  const control = createControl({ config: config(), pool, log: memoryLog().log, leader: standInLeader(pool, state) });
+  await control.listen(LOOPBACK);
+  try {
+    const admin = control.address('admin');
+    for (const path of ['/console', '/console/login', '/console/callback?code=x&state=y', '/console/signed-out', '/console/console.css', '/console/anything']) {
+      assertNotLeader(await get(admin, path, withSession(aSession)), path);
+    }
+    assertNotLeader(await post(admin, '/console/logout', aSession, { csrf: csrfToken(aSession) }), 'POST /console/logout');
+    state.leading = true;
+    assert.equal((await get(admin, '/console')).status, 303, 'the leader serves (no session: sign in)');
+  } finally {
+    await control.close(0);
+  }
+});
+
+test('a session write refused because the replica stopped leading meanwhile answers 503 not_leader, not 500', async () => {
+  await withConsole(async ({ base, mem }) => {
+    // The session check (a write: it touches last_seen) on a page, and on sign-out.
+    assertNotLeader(await get(base, '/console', withSession(aSession)), 'a page');
+    assertNotLeader(await post(base, '/console/logout', aSession, { csrf: csrfToken(aSession) }), 'sign-out');
+    // A sign-in whose session cannot be written: no session cookie.
+    const r = await signIn(base, { user: { sub: 'user-1', name: 'Ada', roles: ['admin'] } });
+    assertNotLeader(r.callback, 'the callback');
+    assert.doesNotMatch(mem.text(), /request failed/, 'not logged as a failure');
+  }, { pool: fencedOut() });
 });
 
 // ---- Starting a sign-in
@@ -623,6 +680,52 @@ test('two instances on one database: a sign-in begun on one completes on the oth
     assert.equal((await get(b, '/console', withSession(r.session))).status, 303);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM sessions')).rows[0].n, 0);
   }, { instances: 2 });
+});
+
+test('a takeover: the old leader\'s session write is refused (503), and a sign-in begun there completes on the new leader, where the sessions work', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const a = createLeader({ pool, log: memoryLog().log, holder: 'test-host/a' });
+    const b = createLeader({ pool, log: memoryLog().log, holder: 'test-host/b' });
+    const mems = [memoryLog(), memoryLog()];
+    const controls = [
+      createControl({ config: config(), pool, log: mems[0].log, deliverAudit: false, leader: a }),
+      createControl({ config: config(), pool, log: mems[1].log, deliverAudit: false, leader: b }),
+    ];
+    try {
+      for (const c of controls) await c.listen(LOOPBACK);
+      const [onA, onB] = controls.map((c) => c.address('admin'));
+      await a.tick();
+      await b.tick();
+      assert.ok(a.isLeader() && !b.isLeader());
+      const first = await signIn(onA, { user: { sub: 'u-1', name: 'Ada', roles: ['admin'] } });
+      assert.equal(first.callback.status, 303, first.callback.body);
+      assert.equal((await get(onA, '/console', withSession(first.session))).status, 200);
+      assertNotLeader(await get(onB, '/console', withSession(first.session)), 'the replica that does not lead');
+      // A sign-in begun on a; then b takes over (the lease ran out on the database's clock).
+      const login = await get(onA, '/console/login');
+      await pool.query("UPDATE leader SET renewed_at = renewed_at - interval '1 hour'");
+      await b.tick();
+      assert.ok(b.isLeader());
+      assert.ok(a.isLeader(), "a's own clock has not passed the fence: it still thinks it leads");
+      assertNotLeader(await get(onA, '/console', withSession(first.session)), 'the old leader, whose write is refused');
+      assert.equal(a.isLeader(), false, 'the refusal tells a it lost the lease');
+      assert.doesNotMatch(mems[0].text(), /request failed/);
+      // The browser comes back to the console's address, now served by b: the sign-in completes there.
+      const back = new URL(issuer.authorize(login.headers.get('location')));
+      const cookie = `${SIGN_IN_COOKIE}=${setCookies(login)[SIGN_IN_COOKIE].value}`;
+      const done = await get(onB, `${back.pathname}${back.search}`, { headers: { cookie } });
+      assert.equal(done.status, 303, done.body);
+      const second = setCookies(done)[SESSION_COOKIE].value;
+      assert.equal((await get(onB, '/console', withSession(second))).status, 200);
+      assert.equal((await get(onB, '/console', withSession(first.session))).status, 200, 'the session made on a works on b');
+      assertNotLeader(await get(onA, '/console', withSession(second)), 'a no longer serves');
+    } finally {
+      for (const c of controls) await c.close(0);
+      a.close();
+      b.close();
+    }
+  });
 });
 
 test('a refused sign-in is an audit event with its reason; ones that never reached the provider are counted per reason', { skip: dbSkip, timeout: 60_000 }, async () => {
