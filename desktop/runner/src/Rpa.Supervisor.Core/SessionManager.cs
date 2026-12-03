@@ -210,9 +210,10 @@ public sealed class SessionManager : Control.IRunSession
     {
         if (!await SignOutOursAsync())
             throw new SessionException(SessionFailure.HostExited, _state.LastFailure ?? "Signing the session out failed.");
-        if (_sessions.ForUser(_options.User).FirstOrDefault() is { } other)
+        // Any account of the bot user's name counts here: listing too much refuses, it never takes a person's session.
+        if (_sessions.WithName(_options.User).FirstOrDefault() is { } other)
             throw Fail(new SessionException(SessionFailure.UserSignedIn,
-                $"{_options.User} has a session the RPA Supervisor did not create (session {other.Id}, {other.State}). " +
+                $"{_options.User} has a session the RPA Supervisor did not create (session {other.Id} of {other.Account}, {other.State}). " +
                 "It is left alone and the connection is refused until that session is signed out."));
     }
 
@@ -234,20 +235,22 @@ public sealed class SessionManager : Control.IRunSession
     }
 
     // Called after a failure that can leave a half-made session (Timeout, HostExited, a cancelled attempt, an
-    // unexpected exception). Just before the attempt the user had no session. A session listed now is inferred to be
-    // the attempt's, and signed out, only when it is the user's only session, it began at or after the attempt started,
-    // and it is not Active (nobody connected to a desktop is signed out). Anything else is left alone and logged; the
-    // next check refuses it with UserSignedIn.
+    // unexpected exception). Just before the attempt no user of that name had a session. A session listed now is
+    // inferred to be the attempt's, and signed out, only when it is the only session of a user of that name, it is the
+    // bot user's own account (not another of the same name), it began at or after the attempt started, and it is not
+    // Active (nobody connected to a desktop is signed out). Anything else is left alone and logged; the next check
+    // refuses it with UserSignedIn.
     private async Task SignOutLeftoverAsync(DateTimeOffset startedAt)
     {
         // A session of ours whose sign-out failed is signed out before the next attempt (ClearSessionsAsync).
         if (_state.SessionId is not null) return;
-        var listed = _sessions.ForUser(_options.User);
+        var listed = _sessions.WithName(_options.User);
         if (listed.Count == 0) return;
-        if (listed is not [{ State: not SessionState.Active } left] || left.LogonTime < startedAt)
+        if (listed is not [{ State: not SessionState.Active } left] || left.LogonTime < startedAt
+            || !_sessions.ForUser(_options.User).Any(s => s.Id == left.Id && s.LogonTime == left.LogonTime))
         {
             _log.Info($"After the failed sign-in {_options.User} has a session the RPA Supervisor does not take as its own " +
-                $"(session {listed[0].Id}, {listed[0].State}); it is left alone.");
+                $"(session {listed[0].Id} of {listed[0].Account}, {listed[0].State}); it is left alone.");
             return;
         }
         Save(_state with { SessionId = left.Id, LogonTime = left.LogonTime });

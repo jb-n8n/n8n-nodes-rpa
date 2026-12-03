@@ -26,8 +26,10 @@ internal static class Program
     {
         switch (args)
         {
-            case [RdpHostMode]:
-                return RdpHostWindow.Run();
+            case [RdpHostMode, var width, var height]
+                when int.TryParse(width, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var w)
+                && int.TryParse(height, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var h):
+                return RdpHostWindow.Run(w, h);
             case [EnrollMode, .. var rest]:
                 return Enroll(rest);
             case [CheckMode, .. var rest]:

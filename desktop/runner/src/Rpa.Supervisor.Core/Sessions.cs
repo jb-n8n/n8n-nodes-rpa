@@ -2,15 +2,38 @@ namespace Rpa.Supervisor.Core;
 
 public enum SessionState { Active, Disconnected, Other }
 
-/// <summary>A Windows session of a user. Windows reuses session ids, so a session is told apart by its id and its
-/// logon time together.</summary>
-public sealed record SessionInfo(uint Id, string User, SessionState State, DateTimeOffset LogonTime);
+/// <summary>A Windows session of a user: User is the user's name, Domain the domain Windows lists it with (for a local
+/// user, the machine's name). Windows reuses session ids, so a session is told apart by its id and its logon time
+/// together.</summary>
+public sealed record SessionInfo(uint Id, string User, SessionState State, DateTimeOffset LogonTime, string Domain = "")
+{
+    /// <summary>The account as Windows lists it: DOMAIN\name, or MACHINE\name for a local user.</summary>
+    public string Account => Domain.Length == 0 ? User : $"{Domain}\\{User}";
+
+    /// <summary>Whether the session's user has the name of user (a local user's name, or DOMAIN\name), whatever its
+    /// domain.</summary>
+    public bool HasName(string user) => string.Equals(User, InstallFile.Account(user).Name, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether the session is user's own: the same name and the same domain, a local user's domain being
+    /// machineName. Another account of the same name (a local bot and CORP\bot) is not.</summary>
+    public bool IsOf(string user, string machineName)
+    {
+        var (domain, _) = InstallFile.Account(user);
+        if (domain == InstallFile.LocalDomain) domain = machineName;
+        return HasName(user) && string.Equals(Domain, domain, StringComparison.OrdinalIgnoreCase);
+    }
+}
 
 /// <summary>The sessions on this machine (Windows: WTSEnumerateSessions and WTSLogoffSession).</summary>
 public interface ISessions
 {
-    /// <summary>Every session of the user, in any state.</summary>
+    /// <summary>Every session of the user's account (SessionInfo.IsOf), in any state: the sessions the supervisor may
+    /// take as its own.</summary>
     IReadOnlyList<SessionInfo> ForUser(string user);
+
+    /// <summary>Every session of a user of that name (SessionInfo.HasName), of this machine or of any domain, in any
+    /// state: what makes the supervisor refuse.</summary>
+    IReadOnlyList<SessionInfo> WithName(string user);
 
     /// <summary>Signs the session out and returns when it is gone.</summary>
     Task SignOutAsync(uint sessionId, CancellationToken ct);

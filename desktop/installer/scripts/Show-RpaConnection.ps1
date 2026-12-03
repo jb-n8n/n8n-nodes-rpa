@@ -331,7 +331,7 @@ if ($install.mode -eq 'unattended' -and -not $Short) {
     $started = $null
     try { $started = (Get-Process -Id $service.ProcessId -ErrorAction Stop).StartTime } catch { }
     if (-not $started -or [IO.File]::GetLastWriteTime($stateFile) -ge $started) {
-      Write-Output "Supervisor: sign-ins are blocked until the service is restarted. Store the right password with Install-Rpa.ps1 -Unattended -UserPassword, which restarts it, or fix the cause and run: Restart-Service 'RPA Supervisor'"
+      Write-Output "Supervisor: sign-ins are blocked until the service is restarted. Store the right password with rpa set-password, which restarts it, or fix the cause and run: Restart-Service 'RPA Supervisor'"
     }
   }
   Write-Output ('Supervisor log: {0}' -f (Join-Path $supervisorDir 'supervisor.log'))
