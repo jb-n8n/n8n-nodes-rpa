@@ -449,6 +449,8 @@ test('admin: list a queue\'s items by status without payload, read one with it, 
     assert.deepEqual([resolved.status, resolved.json.status], [200, 'new']);
     const [event] = await events('queue.item.resolve');
     assert.deepEqual([event.actor, event.item.id, event.from, event.to, event.reason], ['admin-key', a.id, 'review', 'new', 'admin']);
+    // The admin key decides as the admin key: no person, not via the console (those are the console's resolve).
+    assert.deepEqual([event.queue, event.item.reference, event.attempt, 'user' in event, 'via' in event], ['invoices', 'X-1', 1, false, false]);
     const [again] = await claimItems({ watcher: 'w2' });
     assert.deepEqual([again.id, again.attempt], [a.id, 2]);
     // Without the admin key, or with a client key: 401.
@@ -457,6 +459,24 @@ test('admin: list a queue\'s items by status without payload, read one with it, 
       assert.equal((await call(admin, 'GET', `/v1/admin/items/${a.id}`, { auth })).status, 401);
       assert.equal((await call(admin, 'POST', `/v1/admin/items/${b.id}/resolve`, { auth, body: { to: 'done' } })).status, 401);
     }
+  });
+});
+
+test('resolve(db, id, to, by): records by\'s fields and reason; only new, done or failed; an id that is no item is 404', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, post, pool, control, events, item }) => {
+    await addItems([{ reference: 'R-1', payload: {} }]);
+    const [a] = await claimItems();
+    await post(`/v1/items/${a.id}/complete`, { lockToken: a.lockToken, outcome: 'system', submitted: true });
+    await assert.rejects(control.queues.resolve(pool, a.id, 'review', { fields: { actor: 'x' }, reason: 'x' }), TypeError);
+    for (const id of ['0', '01', 'x', '9'.repeat(20)]) assert.equal((await control.queues.resolve(pool, id, 'done', { fields: { actor: 'x' }, reason: 'x' })).error, 404, id);
+    const by = { fields: { actor: 'user:s-1', user: { subject: 's-1', name: 'Ada', role: 'admin' }, via: 'console' }, reason: 'console' };
+    const done = await control.queues.resolve(pool, a.id, 'done', by);
+    assert.equal(done.item.status, 'done');
+    assert.equal((await item(a.id)).failure_kind, null);
+    const again = await control.queues.resolve(pool, a.id, 'new', by);
+    assert.deepEqual([again.error, again.code, again.queue, again.status], [409, 'invalid_state', 'invoices', 'done']);
+    const [event] = await events('queue.item.resolve');
+    assert.deepEqual([event.actor, event.user, event.via, event.reason, event.to], ['user:s-1', by.fields.user, 'console', 'console', 'done']);
   });
 });
 

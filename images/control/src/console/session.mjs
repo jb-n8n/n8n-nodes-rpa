@@ -25,16 +25,18 @@ export const SESSION_COOKIE = '__Host-rpa_console';
 
 /**
  * What each role may do in the console, by action. A viewer sees every page and changes nothing. An operator runs the
- * fleet day to day: approves a machine that enrolled with a token an admin made, releases a machine's name so it can
- * enroll again (only with such a token), and works the queues' items. An admin also does what grants or takes away
+ * fleet day to day: approves a machine that enrolled with a token an admin made, and releases a machine's name so it can
+ * enroll again (only with such a token). An admin also does what grants or takes away
  * access for good: makes and ends enrollment tokens and client keys (each a secret that lets something in), revokes a
- * machine (its key is never accepted again), makes queues, and ends a person's console sessions. A page that changes
+ * machine (its key is never accepted again), makes queues, resolves a queue item in review (whether a write that may
+ * have gone out runs again), and ends a person's console sessions. A page that changes
  * something checks its action here (route(..., { role: CONSOLE_RIGHTS[action] })).
  */
 export const CONSOLE_RIGHTS = Object.freeze({
   view: 'viewer',
   'items.retry': 'operator',
-  'items.resolve': 'operator',
+  // Resolving an item in review decides whether a write that may have gone out runs again: an admin's call.
+  'items.resolve': 'admin',
   'items.delete': 'operator',
   'machines.approve': 'operator',
   'machines.release': 'operator',
