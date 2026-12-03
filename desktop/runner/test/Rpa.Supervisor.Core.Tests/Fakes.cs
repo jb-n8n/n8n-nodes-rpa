@@ -48,8 +48,15 @@ public sealed class FakeSessions(List<string> events) : ISessions
 
     public IReadOnlyList<SessionInfo> All { get { lock (_sessions) return _sessions.ToArray(); } }
 
+    private int _forUserCalls;
+
+    /// <summary>How often ForUser was asked. The manager asks once when it finds the session already open, so a test
+    /// can tell that a connection has passed that check without waiting on time.</summary>
+    public int ForUserCalls => Volatile.Read(ref _forUserCalls);
+
     public IReadOnlyList<SessionInfo> ForUser(string user)
     {
+        Interlocked.Increment(ref _forUserCalls);
         lock (_sessions) return _sessions.Where(s => s.IsOf(user, MachineName)).ToArray();
     }
 
