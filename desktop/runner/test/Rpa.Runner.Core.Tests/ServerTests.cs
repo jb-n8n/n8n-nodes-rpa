@@ -196,6 +196,34 @@ public sealed class ServerTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task The_runner_does_not_start_with_a_helper_pattern_in_a_folder_others_than_administrators_can_change()
+    {
+        var dir = Directory.CreateTempSubdirectory("rpa-server-helper-").FullName;
+        try
+        {
+            var pattern = Path.Combine(dir, "EdgeWebView", "Application", "*", "msedgewebview2.exe");
+            var policy = Path.Combine(dir, "policy.json");
+            File.WriteAllText(policy, $$"""{ "helperProcesses": [{ "exe": "msedgewebview2.exe", "pathPattern": {{System.Text.Json.JsonSerializer.Serialize(pattern)}} }] }""");
+            var options = RunnerOptions.Parse(["--port", "0", "--bind", "127.0.0.1", "--data-dir", dir, "--policy", policy],
+                name => name == "RPA_RUNNER_TOKEN" ? GoodToken : null);
+            var paths = new FakePathSecurity();
+            paths.NonAdmin[Path.Combine(dir, "EdgeWebView", "Application")] = "BUILTIN\\Users can create files or folders in it";
+            var e = await Assert.ThrowsAsync<Rpa.Runner.Core.Policy.RunnerPolicy.InvalidPolicyException>(() =>
+                RunnerHost.StartAsync(options, _desktop, new FakeProcessHost(), new NoKeyProtection(), TimeProvider.System, RunnerLog.Silent, "0.1.0-test", paths));
+            Assert.StartsWith($"{policy}: the helper process pattern \"{pattern}\" is refused because BUILTIN\\Users can create files or folders in it;", e.Message);
+
+            // The same policy starts when only administrators can change the folder.
+            paths.NonAdmin.Clear();
+            await using var started = await RunnerHost.StartAsync(options, _desktop, new FakeProcessHost(), new NoKeyProtection(), TimeProvider.System, RunnerLog.Silent, "0.1.0-test", paths);
+            Assert.Contains(Path.Combine(dir, "EdgeWebView", "Application"), paths.AskedNonAdmin);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     private static async Task<JsonObject> Call(ClientWebSocket ws, string request)
     {
         await Send(ws, request);

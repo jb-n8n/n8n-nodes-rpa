@@ -244,7 +244,24 @@ public sealed class FakeDesktop : IDesktop
 
     public uint GetClipboardSequenceNumber() => ClipboardSequence;
 
+    /// <summary>When set, reads go through <see cref="ClipboardCall"/>, as the Windows driver's do, and each waits for
+    /// this event inside it before it opens the clipboard (an owner that does not hand over its text).</summary>
+    public ManualResetEventSlim? ClipboardHang { get; set; }
+
+    /// <summary>The one-at-a-time, time-limited call the Windows driver reads the clipboard through (a short limit here).</summary>
+    public TimedCall ClipboardCall { get; } = TimedCall.Clipboard(TimeSpan.FromMilliseconds(300));
+
     public string? ReadClipboardText(int maxChars, Action<ClipboardState> check)
+    {
+        if (ClipboardHang is not { } hang) return ReadClipboardNow(maxChars, check);
+        return ClipboardCall.Run(() =>
+        {
+            hang.Wait();
+            return ReadClipboardNow(maxChars, check);
+        });
+    }
+
+    private string? ReadClipboardNow(int maxChars, Action<ClipboardState> check)
     {
         ClipboardReads++;
         if (ClipboardBusy > 0)
@@ -289,13 +306,19 @@ public sealed class FakeProcessHost : IProcessHost
     public string? GetExePath(int pid) => Paths.TryGetValue(pid, out var p) ? p : null;
     public int? GetParentPid(int pid) => Parents.TryGetValue(pid, out var p) ? p : null;
 
+    /// <summary>Ids that now belong to another process: the process the run launched with that id ended and the id was
+    /// given out again (the real host tells them apart by start time).</summary>
+    public HashSet<int> Reused { get; } = [];
+
+    public bool IsLaunched(int pid) => !Reused.Contains(pid);
+
     public bool IsDescendantOf(int pid, IReadOnlyCollection<int> roots)
     {
         int? cur = pid;
         for (var i = 0; i < 16 && cur is int c; i++)
         {
             cur = GetParentPid(c);
-            if (cur is int p && roots.Contains(p)) return true;
+            if (cur is int p && roots.Contains(p) && !Reused.Contains(p)) return true;
         }
         return false;
     }
@@ -344,6 +367,18 @@ public sealed class FakePathSecurity : IPathSecurity
     }
 
     public bool IsWritableByRunnerUser(string file) => Writable;
+
+    /// <summary>What <see cref="NonAdminWriteAccess"/> answers for a path (none: only administrators can change it).</summary>
+    public Dictionary<string, string> NonAdmin { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Every path <see cref="NonAdminWriteAccess"/> was asked about, in order.</summary>
+    public List<string> AskedNonAdmin { get; } = [];
+
+    public string? NonAdminWriteAccess(string path)
+    {
+        AskedNonAdmin.Add(path);
+        return NonAdmin.TryGetValue(path, out var why) ? why : null;
+    }
 
     public void WritePrivateFile(string path, string text) => new DefaultPathSecurity().WritePrivateFile(path, text);
 }

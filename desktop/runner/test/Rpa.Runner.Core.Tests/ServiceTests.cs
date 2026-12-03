@@ -1470,6 +1470,59 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_launched_process_id_counts_only_while_it_belongs_to_the_process_the_run_launched()
+    {
+        using var h = new Harness(helpers: true);
+        WithWebView(h, 2000);
+        var app = h.Processes.Names.Keys.Single(k => k != 2000);
+        h.Processes.Names[2000] = "msedgewebview2.exe";
+        h.Processes.Paths[2000] = h.HelperPath();
+        h.Processes.Parents[2000] = app;
+        var main = new { window = new { title = "ERP Demo - Line items" }, path = new object[] { new { automationId = "btnSignIn" } } };
+        h.Ok("resolve", new { runId = Harness.RunId, target = main, timeoutMs = 0 });
+        h.Ok("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 });
+
+        // The app ended and another process got its id: neither that process's window (even one of the same pinned
+        // executable) nor a helper under it is the run's.
+        h.Processes.Reused.Add(app);
+        var e = h.Err("resolve", new { runId = Harness.RunId, target = main, timeoutMs = 0 }, RpcErrors.PolicyRefusedCode);
+        Assert.Contains("that this run did not start", e["message"]!.GetValue<string>());
+        h.Err("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 }, RpcErrors.NotFoundCode);
+    }
+
+    [Fact]
+    public void A_helper_program_someone_other_than_an_administrator_can_change_is_not_the_runs()
+    {
+        using var h = new Harness(helpers: true, fileLog: true);
+        WithWebView(h, 2000);
+        var app = h.Processes.Names.Keys.Single(k => k != 2000);
+        h.Processes.Names[2000] = "msedgewebview2.exe";
+        h.Processes.Paths[2000] = h.HelperPath();
+        h.Processes.Parents[2000] = app;
+        h.Ok("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 });
+        // Its version folder and the program itself are what is asked about.
+        var version = Path.GetDirectoryName(h.HelperPath())!;
+        Assert.Contains(version, h.Paths.AskedNonAdmin);
+        Assert.Contains(h.HelperPath(), h.Paths.AskedNonAdmin);
+
+        // Someone other than an administrator can add files to its folder, or change the program: never the run's,
+        // and the log says why (once).
+        h.Paths.NonAdmin[version] = "BUILTIN\\Users can create files or folders in the version folder";
+        h.Err("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 }, RpcErrors.NotFoundCode);
+        h.Err("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 }, RpcErrors.NotFoundCode);
+        var log = h.LogText();
+        Assert.Contains("BUILTIN\\Users can create files or folders in the version folder", log);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(log, "is not counted as the run's"));
+        h.Paths.NonAdmin.Clear();
+        h.Paths.NonAdmin[h.HelperPath()] = "BOT\\bot can change or replace the program";
+        h.Err("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 }, RpcErrors.NotFoundCode);
+
+        // Back to administrators only: the run's again.
+        h.Paths.NonAdmin.Clear();
+        h.Ok("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 });
+    }
+
+    [Fact]
     public void Without_helper_processes_in_the_policy_a_web_view_child_is_another_application()
     {
         var (_, copy) = WithWebView(_h, 2000);
@@ -1701,6 +1754,32 @@ public sealed class ServiceTests : IDisposable
         h.Desktop.ClipboardBusy = int.MaxValue;
         var e = h.Err("clipboard.read", new { runId = Harness.RunId }, RpcErrors.TimeoutCode);
         Assert.Contains("clipboard", e["message"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_clipboard_owner_that_does_not_answer_ends_the_read_with_a_timeout_that_is_not_retried_and_one_thread()
+    {
+        using var h = new Harness(policyExtra: ", \"clipboardRead\": true");
+        h.BeginWithApp();
+        CopyInApp(h, Code);
+        using var hang = new ManualResetEventSlim();
+        h.Desktop.ClipboardHang = hang;
+        var e = h.Err("clipboard.read", new { runId = Harness.RunId }, RpcErrors.TimeoutCode);
+        Assert.Contains("did not hand over its text", e["message"]!.GetValue<string>());
+        // Not tried again within the request, although the busy clipboard's 2 seconds had not passed.
+        Assert.Equal(1, h.Desktop.ClipboardCall.ThreadsStarted);
+        // While that read still waits, the next is refused at once: no second thread.
+        e = h.Err("clipboard.read", new { runId = Harness.RunId }, RpcErrors.TimeoutCode);
+        Assert.Contains("an earlier clipboard read", e["message"]!.GetValue<string>());
+        Assert.Equal(1, h.Desktop.ClipboardCall.ThreadsStarted);
+        Assert.DoesNotContain(Code, e.ToJsonString());
+
+        // Once the owner answers, the waiting read ends and reads work again.
+        hang.Set();
+        Assert.True(SpinWait.SpinUntil(() => !h.Desktop.ClipboardCall.Busy, TimeSpan.FromSeconds(10)));
+        CopyInApp(h, Code);
+        Assert.Equal(Code, h.Ok("clipboard.read", new { runId = Harness.RunId })["text"]!.GetValue<string>());
+        Assert.Equal(2, h.Desktop.ClipboardCall.ThreadsStarted);
     }
 
     [Fact]
