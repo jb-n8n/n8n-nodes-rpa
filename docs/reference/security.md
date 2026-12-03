@@ -388,7 +388,8 @@ both signs and checks signatures, so the member's workflows cannot hold a Run St
 in a sub-workflow the owner owns, and let the member's workflows call it (its settings → **This workflow can be called
 by**). The agent then builds and tests workflows, and only a person who can use the key approves. With key pairs the
 sub-workflow is not needed: Run Steps needs only RPA Step Verification, which cannot approve, as long as its Legacy
-HMAC Key is empty.
+HMAC Key is empty. On a new n8n with projects, `npx n8n-nodes-rpa setup --profile enterprise` sets this layout up in
+two projects and lists what is left for you; [Check your layout](#check-your-layout) shows what is still open.
 
 **Key pairs and the Legacy HMAC Key.** With Key Type **Ed25519**, RPA Step Signing holds the private key and signs,
 and the **RPA Step Verification** credential holds only public keys, which cannot approve anything: a workflow that has
@@ -437,17 +438,96 @@ can be called by**:
 - **Workflows in the same project** (as shipped). Only the workflows of the project that holds the approvals read
   them. When everything is in one project, as the setup command puts it, every caller is there and nothing else is
   let in.
-- **Workflows in a list.** A bot in another project is let in by its workflow id, one by one. Each new bot workflow
-  there is added to the list before it can run; until then its call fails with n8n's own message. The list is the
-  record of which workflows read approved steps.
+- **Workflows in a list.** Each caller is let in by its workflow id, one by one; n8n then lets in only the workflows
+  on the list, those of the reader's own project too. Each new bot workflow is added to the list before it can run;
+  until then its call fails with n8n's own message. The list is the record of which workflows read approved steps.
+  `npx n8n-nodes-rpa setup --profile enterprise` puts the agent entry on it, and `npx n8n-nodes-rpa check layout --fix`
+  each other workflow that calls the reader and is not on it, after you read the list and type `CHANGE`.
 - **Any workflow.** Every workflow of every user of this n8n can then read every bot's steps and its approver. On an
-  n8n several teams share, one team can read another team's processes. The setup command never chooses it; it keeps
-  what a person chose.
+  n8n several teams share, one team can read another team's processes. No command of this package chooses it, and
+  `check layout` reports it.
 
 The rows hold no secret: a signature fits only its Site Login and the key it was signed with, and running the steps
 still needs the credentials on the bot's own Run Steps node. What a caller learns is the process and the approver's
 address. Each `want` returns only what its caller needs: only `active` and `status` give steps, a signature and the
 approver, for the one version that runs.
+
+### Check your layout
+
+`npx n8n-nodes-rpa check layout` reads n8n through its public API, with the API key in `N8N_API_KEY` (`--url` for
+n8n's address), and says whether the people who edit bots can approve them, and whether each bot can get its approved
+steps. It changes nothing, and it never prints a key, a secret or a credential's data: it reads none, and names what it
+finds. Each finding is one sentence: what is wrong, where (the workflow, node, credential, project or person, by name),
+and the one thing to do. It finds:
+
+- a Run Steps node that holds RPA Step Signing;
+- an approval workflow and bot workflows in one project;
+- RPA Step Signing in, or shared with, a project that holds bot workflows;
+- a person in the project of the approval workflows and the signing key who edits in a project of bots;
+- the coding agent's workflow (Available in MCP on) in the personal project of an owner or admin, or in a project that
+  holds the signing key or an approval workflow;
+- an RPA Site Login or RPA Secret Variables credential with **Require Instance Policy** off while an
+  [instance policy](instance-policy.md) is in force (read from `RPA_POLICY_FILE` or `RPA_POLICY` where the command
+  runs, as the node reads it). n8n's API never shows a credential's data, so this is read from n8n's own test of the
+  credential, which ends with `Require Instance Policy: on.` or `off.`;
+- an n8n without projects: "This n8n has no projects, so approvals and bots cannot be separated here.";
+- a copy of **RPA: Approved steps** (by its name, or by the stamp it was copied with) outside the approvals side, the
+  projects that hold an approval workflow or own RPA Step Signing: it answers from its own project's
+  `playwright_steps`, which no approval writes. Delete or rename it, and point its callers at the one of the approvals
+  project. Its callers are not checked, and `--fix` never writes its list;
+- **RPA: Approved steps** that any workflow may call;
+- a workflow that calls **RPA: Approved steps** and is not let in by its **This workflow can be called by**: it cannot
+  run;
+- a workflow outside the approvals project that uses `playwright_steps` itself, other than the import form,
+  **RPA: Approve by email**, **RPA: Approved steps** and **RPA: Operations**: it gets that project's own table, which
+  no approval writes;
+- an Import Steps node of the import form or of **RPA: Coding agent access** that hands a bot over with no
+  **Approved Steps Workflow** picked.
+
+What n8n's API does not show is listed apart under **Could not check**, with what to look at by hand, and does not
+change the exit code: which n8n user the MCP connects as, project members the API key may not list, a test that does
+not say, and who may call an **RPA: Approved steps** whose settings do not say (this n8n's default,
+`N8N_WORKFLOW_CALLER_POLICY_DEFAULT_OPTION`, decides, which n8n's API does not show; its callers are then not checked).
+Exit codes: 0 no finding, 1 findings, 2 it could not look (no API key, n8n refused it or would not list what it
+reads, a usage error). `--json` prints the findings, what could not be checked and the notes as one JSON object.
+
+`--fix` lists every change it would make, asks once, at a terminal (type `CHANGE`), then makes them:
+
+- On every Run Steps node that holds RPA Step Signing, it puts RPA Step Verification in its place, and changes nothing
+  else. It picks the RPA Step Verification of the workflow's own project (owned by or shared with it), and refuses a
+  workflow, with the reason, when the project has none or several, when the signing key is not an HMAC key (0.2), or
+  when that RPA Step Verification has no Legacy HMAC Key: n8n's test of each credential tells. Run Steps checks a 0.2
+  approval with the Legacy HMAC Key first, so the bots keep running, but n8n never gives a key back: making sure the
+  Legacy HMAC Key is the 0.2 signing key is yours.
+- On the list of callers of **RPA: Approved steps**, it adds each workflow that calls it and is not let in. Its **This
+  workflow can be called by** becomes the workflows in a list, with every workflow that calls it and was let in before,
+  those of its own project too, so that no running workflow is shut out; `setup --profile enterprise` follows the same
+  rule. It never chooses **any workflow**, never takes a caller off, and never adds a workflow that does not
+  call it. Adding a caller decides who may read approved steps, so the list names each workflow, its project and when
+  it last changed; n8n's API does not say who changed it, so look at each in n8n before you type `CHANGE`.
+
+Each published workflow gets a new version and is published again, as Publish in n8n does (its triggers are registered
+again; running executions are not stopped). Each workflow is read again right before it is written and read back after;
+one that n8n did not keep as written is counted as not changed. An API key that may not publish a workflow leaves it
+saved as a draft, still live with the old version: publish it in n8n. It goes on after a workflow that fails and ends
+with the counts (changed, saved as a draft, refused, failed); it exits 1 unless every listed change was made.
+
+### From 0.2 to key-pair approvals
+
+1. Replace the signing key: `npx n8n-nodes-rpa setup --replace-signing-key` makes a key pair in RPA Step Signing and
+   puts its public key in RPA Step Verification. It also makes **RPA: Approved steps** and picks it on the import form.
+2. Paste the 0.2 signing key as the **Legacy HMAC Key** of RPA Step Verification, so that the bots approved with it
+   keep running.
+3. Run `npx n8n-nodes-rpa check layout --fix`, so that no Run Steps node holds RPA Step Signing and every bot that
+   calls **RPA: Approved steps** may call it, and act on what else it finds. A 0.2 bot reads `playwright_steps`
+   itself, which works only in the project of the approvals: before you move it to another project, hand it over
+   again from the import form.
+4. When the instance policy lists trusted keys (`signing.trustedKeys`), add the new key:
+   `npx n8n-nodes-rpa keys trust <fingerprint>`, with the fingerprint setup printed.
+5. Set up **RPA: Approve by email** ([Templates](templates.md#rpa-approve-by-email)).
+6. Re-sign the 0.2 approvals on its **Re-sign 0.2 approvals** page, after reading the list.
+7. Empty the Legacy HMAC Key of RPA Step Verification. Bots approved only in the 0.2 format then stop until they are
+   approved again.
 
 ## Secret variables
 

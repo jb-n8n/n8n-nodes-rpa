@@ -65,12 +65,13 @@ import {
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { entryFailed, entryLine, setupEntry } from './entry.mjs';
-import { approvedStepsOn, approvedStepsValue, setupApprovedSteps } from './approved-steps.mjs';
+import { approvedStepsOn, approvedStepsValue, letCallersIn, setupApprovedSteps } from './approved-steps.mjs';
 import { setupAlerts } from './alerts.mjs';
 import { differenceLines, judge, syncShipped, SYNCED, type Verdict } from './sync.mjs';
 import { SHIPPED_WORKFLOWS, stampOf } from '../nodes/Playwright/shipped-workflows.js';
 import { offerBrowser, removeBrowserTrial } from './browser.mjs';
 import { closingControl, readControl, setupControl } from './control.mjs';
+import { leftForYou, NO_PROJECTS, placePolicy, profilePolicy, profileProjects } from './profile.mjs';
 import {
   type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010,
   formSettings, isOwnForm, loadTemplate, NODE, OLD_WORKFLOW_NAME, renamedForm,
@@ -91,7 +92,7 @@ const CLI_HOW = "Run this as n8n's user where n8n runs, with n8n's settings (wit
  * it provably works on the database of the n8n that runs here (checkSameN8n); else the API key way, with the reason.
  */
 function chooseWay(options: Options, env: NodeJS.ProcessEnv): { command: string; database: string } | { why: string; chosen: boolean } {
-  if (options.apiKey) return { why: '--api-key was given', chosen: true };
+  if (options.apiKey) return { why: options.profile ? '--profile enterprise needs it' : '--api-key was given', chosen: true };
   if ((env.N8N_API_KEY ?? '').trim()) return { why: 'N8N_API_KEY is set', chosen: true };
   const command = findN8n(env);
   if (!command) return { why: 'the command n8n is not here', chosen: false };
@@ -433,7 +434,7 @@ async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], h
     if (r.json.isArchived === true) continue;
     // Read again, from the workflow itself: it is used only when it still belongs to this project.
     const notMine = ownerProject(r.json, 'workflow') !== home ? 'n8n does not say it belongs to your project' : undefined;
-    const credentialWhy = notMine ?? credentialProblem(r.json, credentials, home as string);
+    const credentialWhy = notMine ?? credentialProblem(r.json, credentials, home as string, inputs.profileBots);
     const changes = credentialWhy ? undefined : templateChanges(r.json);
     if (!credentialWhy && !changes) {
       if (formAuthentication(r.json) === FORM_AUTH[options.formLogin]) {
@@ -674,7 +675,12 @@ async function run(inputs: Inputs): Promise<number> {
   // The project this run works in. Without --project-id, the key owner's personal project, learned from a workflow that
   // lives there; when none does, it is learned from the workflow this run makes, before any credential is chosen. Through
   // n8n's command line, the personal project that holds these workflows, when the person says it is theirs.
-  const projectId = options.projectId;
+  // --profile enterprise: its two projects, made or reused by name (profile.mts); without n8n's projects, said once.
+  const profile = options.profile ? await profileProjects(client, inputs.userId) : undefined;
+  if (profile === 'none') say(NO_PROJECTS);
+  const projects = profile && profile !== 'none' ? profile : undefined;
+  if (projects) inputs.profileBots = projects.bots.id;
+  const projectId = projects?.approvals.id ?? options.projectId;
   shared.reuse = options.reuseProject;
   // Through n8n's command line, its owner's personal project, named by n8n's own tables (readInputs): what its import uses
   // by default. A project found holding these names is never taken for this run's: what another project holds goes
@@ -682,10 +688,18 @@ async function run(inputs: Inputs): Promise<number> {
   const own = inputs.cli?.ownership;
   let home = projectId ?? (own ? own.ownerProject.id : await personalProject(client, workflows.items, inputs.userId));
   if (own) setProject(projectId ? own.projects.get(projectId) : own.ownerProject, home as string, inputs.userId, !projectId);
-  else if (projectId) setProject(await projectOf(client, workflows.items, projectId), projectId, inputs.userId);
+  else if (projectId) setProject(projects ? { ...projects.approvals, type: 'team' } : await projectOf(client, workflows.items, projectId), projectId, inputs.userId);
+  // The profile keeps every credential but the signing key and the form's login in "RPA bots", where the bots run: found
+  // there (sideOf) and made there (createIn). Without the profile both are this run's project, as before.
+  const bots = projects?.bots.id;
+  const botsSide = (spec: { name: string }) => bots !== undefined && spec !== SIGNING && spec !== FORM;
+  const sideOf = (spec: { name: string }) => (botsSide(spec) ? bots : home);
+  const createIn = (spec: { name: string }) => (botsSide(spec) ? bots : projectId);
   // Every other shipped workflow the project has (RPA: Approve by email, One-time sign-in code, Operations, the examples):
-  // brought up to this version when it is an older version's copy, asked about when somebody changed it (sync.mts).
+  // brought up to this version when it is an older version's copy, asked about when somebody changed it (sync.mts). With
+  // the profile, those of "RPA bots" too.
   await syncShipped({ client, workflows: workflows.items, home }, SYNCED);
+  if (bots !== undefined) await syncShipped({ client, workflows: workflows.items, home: bots }, SYNCED);
   // --code-workflow: found by its name before anything is made, as a literal pick (never an expression).
   const code = options.codeWorkflow !== undefined ? codeWorkflowRef(workflows.items, options.codeWorkflow, home) : undefined;
   // The project is not known yet (no workflow tells it): the one of that name is used only when n8n says it is in the
@@ -740,14 +754,14 @@ async function run(inputs: Inputs): Promise<number> {
         }));
       } else if (spec === VERIFY) {
         // RPA Step Verification, by its type: the project's only one; of several none is guessed, and none is made beside them.
-        found.set(spec.name, await byType(list.items, VERIFY, home, {
+        found.set(spec.name, await byType(list.items, VERIFY, sideOf(VERIFY), {
           noPick: (all) => {
             verifyNotPicked = all;
             return undefined;
           },
         }));
       } else if (spec === BROWSER) {
-        found.set(spec.name, await byType(list.items, BROWSER, home, {
+        found.set(spec.name, await byType(list.items, BROWSER, sideOf(BROWSER), {
           preferId: browserOnForm(),
           noPick: (all) => {
             if (inputs.browser) return `Your project has several RPA Browser credentials, ${all}, and this command does not pick one by guess. Run this at a terminal to pick one, or delete the ones you do not use in n8n. Nothing was changed.`;
@@ -757,7 +771,7 @@ async function run(inputs: Inputs): Promise<number> {
         }));
       } else if (spec === CONTROL) {
         // RPA Control, by its type as the browser: the project's only one is kept, of several none is guessed.
-        found.set(spec.name, await byType(list.items, CONTROL, home, {
+        found.set(spec.name, await byType(list.items, CONTROL, sideOf(CONTROL), {
           noPick: (all) => `Your project has several RPA Control credentials, ${all}, and this command does not pick one by guess. Run this at a terminal to pick one, or delete the ones you do not use in n8n. Nothing was changed.`,
         }));
       } else if (spec === FORM) {
@@ -768,15 +782,15 @@ async function run(inputs: Inputs): Promise<number> {
         const login = byName.mine || onForm === undefined || onForm === null ? undefined : projectCredentials(list.items, FORM.type, home).find((c) => String(c.id) === String(onForm));
         found.set(spec.name, login ? { mine: login, others: byName.others } : byName);
       } else {
-        found.set(spec.name, sameName(list.items, spec, home));
+        found.set(spec.name, sameName(list.items, spec, sideOf(spec)));
       }
     }
     onlyRunner = undefined;
     // The sample site's Site Login is made when the project has none of its name; any other is only picked.
-    if (SITE && !options.sampleSite && !found.get(SITE.name)?.mine) throw new Stop(noSiteLogin(SITE.name, list.items, home), 2);
-    if (DESKTOP && !found.get(DESKTOP.name)?.mine) throw new Stop(noDesktopRunner(DESKTOP.name, list.items, home), 2);
+    if (SITE && !options.sampleSite && !found.get(SITE.name)?.mine) throw new Stop(noSiteLogin(SITE.name, list.items, sideOf(SITE)), 2);
+    if (DESKTOP && !found.get(DESKTOP.name)?.mine) throw new Stop(noDesktopRunner(DESKTOP.name, list.items, sideOf(DESKTOP)), 2);
     if (!inputs.line && !DESKTOP) {
-      runners = projectCredentials(list.items, RUNNER.type, home);
+      runners = projectCredentials(list.items, RUNNER.type, sideOf(RUNNER));
       if (runners.length === 1) onlyRunner = { mine: runners[0], others: [] };
     }
   };
@@ -789,7 +803,7 @@ async function run(inputs: Inputs): Promise<number> {
   const useNoneFound = () => { for (const f of allFound()) { if (f.mine) f.others.push(f.mine); f.mine = undefined; } };
   // The RPA Desktop Runners a new line may be for: the project's own, whatever their names; in a shared project only the
   // one of this command's name, when the person said to use what was found there.
-  const lineCandidates = (): Ref[] => (shared.is ? [found.get(RUNNER.name)?.mine].filter(Boolean) : projectCredentials(list.items, RUNNER.type, home))
+  const lineCandidates = (): Ref[] => (shared.is ? [found.get(RUNNER.name)?.mine].filter(Boolean) : projectCredentials(list.items, RUNNER.type, sideOf(RUNNER)))
     .map((c: any) => ({ id: String(c.id), name: String(c.name) }));
   if (home) await findAll();
 
@@ -940,7 +954,7 @@ async function run(inputs: Inputs): Promise<number> {
   if (verifyNotPicked) {
     say(`not picked: your project has several RPA Step Verification credentials, ${verifyNotPicked}, and without a terminal this run picks none. Pick one on "${NODE.importSteps}" in n8n.`);
   } else if (of(VERIFY).mine || madeKey) {
-    const verify = await credential(client, of(VERIFY), projectId, VERIFY, () => verifyData(pair), 'its public keys stay as they are');
+    const verify = await credential(client, of(VERIFY), createIn(VERIFY), VERIFY, () => verifyData(pair), 'its public keys stay as they are');
     verifyRef = verify.ref;
     addPublicKey = madeKey !== undefined && !verify.created;
   }
@@ -958,7 +972,7 @@ async function run(inputs: Inputs): Promise<number> {
   if (inputs.line) {
     const line = inputs.line;
     const replaceOn = async (had: Ref, answered = false) => {
-      const offered = await offerLine(inputs, had, line, projectId, answered);
+      const offered = await offerLine(inputs, had, line, createIn(RUNNER), answered);
       runnerRef = offered.ref;
       runnerLine = offered.replaced;
     };
@@ -974,7 +988,7 @@ async function run(inputs: Inputs): Promise<number> {
     } else {
       const candidates = lineCandidates();
       if (!candidates.length) {
-        runnerRef = (await credential(client, of(RUNNER), projectId, RUNNER, () => ({ connectionLine: line }), '')).ref;
+        runnerRef = (await credential(client, of(RUNNER), createIn(RUNNER), RUNNER, () => ({ connectionLine: line }), '')).ref;
         runnerLine = line;
       } else if (!interactive()) {
         // Never a guess: another machine, or a new line for one the project has, is the person's answer.
@@ -983,7 +997,7 @@ async function run(inputs: Inputs): Promise<number> {
       } else {
         const answer = await askMachine(candidates, line);
         if (answer === 'new') {
-          runnerRef = (await credential(client, of(MACHINE as NonNullable<typeof MACHINE>), projectId, MACHINE as NonNullable<typeof MACHINE>, () => ({ connectionLine: line }), '')).ref;
+          runnerRef = (await credential(client, of(MACHINE as NonNullable<typeof MACHINE>), createIn(RUNNER), MACHINE as NonNullable<typeof MACHINE>, () => ({ connectionLine: line }), '')).ref;
           runnerLine = line;
           newMachine = true;
         } else if (answer) {
@@ -1010,19 +1024,20 @@ async function run(inputs: Inputs): Promise<number> {
   let browserRef: Ref | undefined;
   if (inputs.browser) {
     const { href, token } = inputs.browser;
-    const browser = await credential(client, of(BROWSER), projectId, BROWSER, () => browserCredentialData(href, token), 'its address and token change only when you say so at a terminal');
+    const browser = await credential(client, of(BROWSER), createIn(BROWSER), BROWSER, () => browserCredentialData(href, token), 'its address and token change only when you say so at a terminal');
     browserRef = browser.ref;
     // One the project had: kept as it is, said in the normal output, and replaced only when the person says so at a
     // terminal and the new values pass the node's own test (offerBrowser).
-    if (!browser.created) await offerBrowser(inputs, browser.ref, inputs.browser, projectId);
+    if (!browser.created) await offerBrowser(inputs, browser.ref, inputs.browser, createIn(BROWSER));
   } else if (of(BROWSER).mine) {
     browserRef = { id: String(of(BROWSER).mine.id), name: String(of(BROWSER).mine.name ?? BROWSER.name) };
   }
   // --control: the RPA Control credential, made or kept, and tested.
-  const control = inputs.control ? await setupControl(inputs, of(CONTROL), projectId) : undefined;
-  // The sample site's Site Login, with the sample values, when the project has none of its name (never rewritten).
+  const control = inputs.control ? await setupControl(inputs, of(CONTROL), createIn(CONTROL)) : undefined;
+  // The sample site's Site Login, with the sample values, when the project has none of its name (never rewritten). The
+  // profile turns on Require Instance Policy in it, as on every secret it makes.
   if (SITE && options.sampleSite && !of(SITE).mine) {
-    const made = await credential(client, of(SITE), projectId, SITE, () => ({ ...SAMPLE_SITE.data }), '');
+    const made = await credential(client, of(SITE), createIn(SITE), SITE, () => ({ ...SAMPLE_SITE.data, ...(options.profile ? { requireInstancePolicy: true } : {}) }), '');
     found.set(SITE.name, { ...of(SITE), mine: { id: made.ref.id, name: SITE.name } });
   }
   // The Site Login is only picked: by id and name, never its values. In a shared project whose set was not used, it is not.
@@ -1247,7 +1262,7 @@ async function run(inputs: Inputs): Promise<number> {
   if (!siteForm) {
     try {
       const e = await setupEntry({
-        client, credentials: list.items, workflows: workflows.items, home, projectId, signing: signing.ref, verify: verifyRef, browser: browserRef, site: siteRef, form: workflow,
+        client, credentials: list.items, workflows: workflows.items, home: bots ?? home, projectId: bots ?? projectId, signing: signing.ref, verify: verifyRef, browser: browserRef, site: siteRef, form: workflow,
         allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}), approvedSteps: reader,
       });
       entry = e;
@@ -1264,12 +1279,31 @@ async function run(inputs: Inputs): Promise<number> {
     }
   }
 
+  // --profile enterprise: the agent entry, in "RPA bots", reads approved steps through RPA: Approved steps, in "RPA
+  // approvals": it goes on the reader's list of callers (approved-steps.mts letCallersIn). Never "any workflow".
+  if (projects && entry) {
+    try {
+      const line = await letCallersIn(client, reader, [entry], workflows.items);
+      if (line) say(line);
+    } catch (err) {
+      warn(err instanceof Stop ? err.message : clean(redact((err as Error)?.message)));
+    }
+  }
+
   const keptLogin = formRef && formRef.name !== FORM.name ? formRef : undefined;
   const codeOn = code && codeWorkflowOn(workflow) === code.ref.id ? code.ref : undefined;
   closingLines(inputs, {
     workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef,
     newMachine, approver: !reused || made010 ? approver : undefined, codeOn, ...(entry ? { entry } : {}), ...(control ? { control } : {}),
   });
+  // --profile enterprise: the instance policy, then every step outside n8n's API in one list (profile.mts).
+  if (options.profile) {
+    const policy = profilePolicy({ fingerprint: madeKey?.fingerprint, browserUrl: inputs.browser?.href, controlUrl: inputs.control?.data.url });
+    const policyStep = await placePolicy(policy, madeKey?.fingerprint, process.env);
+    // What the approval workflows use of the credentials in "RPA bots": shared with "RPA approvals" by the person.
+    const share = projects ? [verifyRef, browserRef, control?.ref, runnerRef, siteRef].filter((r): r is Ref => r !== undefined) : [];
+    for (const line of leftForYou({ ...(projects ? { projects } : {}), share, ...(projects && entry ? { entry } : {}), policyStep })) say(line);
+  }
   return 0;
 }
 
