@@ -75,14 +75,21 @@ export const REVIEW_STEPS_CHANGED = 'the steps shown for approval are not the st
 export const CHOICES_DESKTOP = 'Optional Groups and Allowed Requests apply to browser steps only: clear them for desktop steps.';
 export const PARTLY_EVIDENCE_INVALID =
   'the evidence says the test run stopped after it blocked a request, but it is not shaped as an import makes it (a first version, no rows or files, the step it stopped at, and a blocked request at or before it)';
-export const RESIGN_NEEDS_KEY_PAIR = 'Re-Sign a 0.2 Approval needs an RPA Step Signing credential with Key Type Ed25519: an HMAC key cannot re-sign';
+export const RESIGN_NEEDS_KEY_PAIR = 'Re-Sign an Approval needs an RPA Step Signing credential with Key Type Ed25519: an HMAC key cannot re-sign';
 export const RESIGN_NEEDS_VERIFY =
-  'Re-Sign a 0.2 Approval needs an RPA Step Verification credential whose Legacy HMAC Key holds the 0.2 signing key: only a row that verifies with it is re-signed';
+  'Re-Sign an Approval needs an RPA Step Verification credential: its Legacy HMAC Key checks a 0.2 approval, its public keys an approval made on another n8n instance, and only a row that verifies with it is re-signed';
 export const RESIGN_NOT_CONFIRMED = 'the re-signing was not confirmed (Approved is off): nothing was re-signed';
 export const RESIGN_NOT_ACTIVE = 'the row is not active: only an active row is re-signed';
-export const RESIGN_NOT_HMAC = 'the row carries no HMAC (0.2) approval: only those are re-signed';
 export const RESIGN_DOES_NOT_VERIFY =
   "the row's 0.2 approval does not verify with this node's RPA Step Verification (its Legacy HMAC Key, Revoked Versions and acceptHmacUntil) and RPA Site Login, as a run checks it: it is not re-signed";
+export const RESIGN_NOT_ELSEWHERE =
+  "the row's key-pair approval is not one made on another n8n instance that verifies with this node's RPA Step Verification (its public keys this instance trusts, Revoked Versions) for these steps, unexpired: it is not re-signed";
+/**
+ * A key-pair approval made on another instance with another key than this node's RPA Step Signing: re-signing changes
+ * only the instance binding, never moves an approval from one key to another.
+ */
+export const resignOtherKey = (fingerprint: string): string =>
+  `the row's approval was made with another key pair (fingerprint ${fingerprint.slice(0, 16)}...) than this node's RPA Step Signing: only an approval of the same key pair is re-signed; approve the steps again here`;
 const HMAC_SIGNATURE = /^[0-9a-f]{64}$/;
 /**
  * The AI choices of a re-signed 0.2 approval, whatever this node's AI Repair and Pictures say: a 0.2 approval bound
@@ -556,27 +563,37 @@ function approverProblem(approverId: string, signInPage: string | undefined, all
   return undefined;
 }
 
-/** A row re-signed with the key pair: what the steps table's row gets (its signature), and what the page shows. */
+/**
+ * A row re-signed with the key pair: what the steps table's row gets (its signature), and what the page shows. A 0.2
+ * approval has migratedFrom; one made on another n8n instance has reboundFrom, that instance's id.
+ */
 export interface ResignedRow {
   id: unknown;
   name: string;
   version: number;
   signature: string;
   approvedBy: string;
-  migratedFrom: 'pw-steps/2';
+  migratedFrom?: 'pw-steps/2';
+  reboundFrom?: string;
   resignedBy: string;
 }
 
 /**
- * Re-Sign a 0.2 Approval: an active row whose HMAC (pw-steps/2) approval verifies, exactly as a run checks it with
- * this node's RPA Step Verification and Site Login (checkOne), gets a key-pair approval (pw-steps/3) of the same steps,
- * name, version and approver, with migratedFrom, and the AI choices RESIGNED_AI (never this node's). The steps are the
- * row's own, parsed once and never rewritten: only the signature changes. Approved is the confirmation; who confirms
- * must be on the Approver Allowlist, as to approve, and is the output's resignedBy (not in the statement or the row).
+ * Re-Sign an Approval: an active row whose approval verifies, but not for this n8n as it is, gets a key-pair approval
+ * (pw-steps/3) of the same steps, name, version and approver. The steps are the row's own, parsed once and never
+ * rewritten: only the signature changes. Approved is the confirmation; who confirms must be on the Approver Allowlist,
+ * as to approve, and is the output's resignedBy (not in the statement or the row). Two kinds:
+ * - an HMAC (pw-steps/2) approval that verifies exactly as a run checks it with this node's RPA Step Verification and
+ *   Site Login (checkOne): signed with migratedFrom and the AI choices RESIGNED_AI (never this node's);
+ * - a key-pair approval made on another n8n instance (a restore to a new database, steps brought over from an n8n with
+ *   the same key pair) that verifies with this node's RPA Step Verification as a run here would, but for its instance
+ *   (engine approvalFromElsewhere): signed for this instance and this node's Site Login, with `rebound` (the source
+ *   approval), its approver and AI choices, and an expiry no later than its own. Its steps must pass this node's Site
+ *   Login as an approval's do (signingPolicy). Nothing re-binds an approval of this instance to another Site Login.
  */
 async function resignOne(
   ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date,
-): Promise<{ kind: 'resigned'; row: ResignedRow; hash: string; keyFingerprint: string } | Extract<SignOutcome, { kind: 'error' }>> {
+): Promise<{ kind: 'resigned'; row: ResignedRow; hash: string; keyFingerprint: string; rebound?: { from: string; to: string; keyFingerprint: string } } | Extract<SignOutcome, { kind: 'error' }>> {
   const paired: IPairedItemData[] = [{ item: i }];
   let key: Exclude<StepSigner, string>;
   let approverId: string;
@@ -584,13 +601,13 @@ async function resignOne(
   let allowlist: string[];
   let approved: boolean;
   try {
-    literalRaw(ctx, 'resignHmac', 'Re-Sign a 0.2 Approval');
+    literalRaw(ctx, 'resignHmac', 'Re-Sign an Approval');
     ({ approverId, signInPage, allowlist } = readApprover(ctx, i));
     approved = asBoolean(ctx.getNodeParameter('approved', i, false), false);
     if (credentialId(ctx, STEP_VERIFY_CREDENTIAL) === undefined) throw new ConfigError(RESIGN_NEEDS_VERIFY);
     const signer = await approvalSigner(ctx, engine, i);
     if (typeof signer === 'string') throw new ConfigError(RESIGN_NEEDS_KEY_PAIR);
-    // Never this node's AI Repair and Pictures: a re-signed approval grants nothing the 0.2 one did not (RESIGNED_AI).
+    // Never this node's AI Repair and Pictures: a re-signed approval grants nothing the one it carries over did not.
     key = { ...signer, ai: { ...RESIGNED_AI } };
   } catch (error) {
     const message = errorMessage(error);
@@ -604,7 +621,8 @@ async function resignOne(
   if (!approved) return refuse(RESIGN_NOT_CONFIRMED);
   if (json.status !== 'active') return refuse(RESIGN_NOT_ACTIVE);
   const signature = typeof json.signature === 'string' ? json.signature.trim() : '';
-  if (!HMAC_SIGNATURE.test(signature)) return refuse(RESIGN_NOT_HMAC);
+  if (engine.isKeyPairSignature(signature)) return rebindOne(ctx, engine, i, json, at, { key, approverId, refuse });
+  if (!HMAC_SIGNATURE.test(signature)) return refuse(RESIGN_DOES_NOT_VERIFY);
   // The same check as Check Only, with this node's RPA Step Verification: never the HMAC key of RPA Step Signing.
   const check = await checkOne(ctx, engine, i, json, at);
   if (check.approvedVersion?.signatureFits !== true || name === null || version === null) return refuse(RESIGN_DOES_NOT_VERIFY);
@@ -626,19 +644,84 @@ async function resignOne(
 }
 
 /**
- * The audit event of one re-signed version (bot.sign), before its row is output: who confirmed (resignedBy), the 0.2
- * approver it carries over, the version's hash, the fingerprint of the key pair that signed it and migratedFrom. Under
- * audit.required approvals (or all) it is waited for, exactly as an approval's: when it is not accepted the item is a
- * refusal that says what to check, so the page stores no signature, and a second event says so (`about` the first).
- * Undefined when the row may be output.
+ * Re-Sign an Approval, a key-pair approval made on another n8n instance (resignOne). The keys are those a run here
+ * checks with (approvalKeysFor: this node's RPA Step Verification, the policy's trusted keys, this instance, Revoked
+ * Versions); the row's name and version columns must be its steps', as a run reads them. The source approval must be
+ * of this node's own key pair (RPA Step Signing): another trusted key's is refused (resignOtherKey).
  */
-async function auditResigned(ctx: NodeContext, i: number, re: { row: ResignedRow; hash: string; keyFingerprint: string }): Promise<Extract<SignOutcome, { kind: 'error' }> | undefined> {
+async function rebindOne(
+  ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date,
+  o: { key: Exclude<StepSigner, string>; approverId: string; refuse: (reason: string) => Extract<SignOutcome, { kind: 'error' }> },
+): Promise<{ kind: 'resigned'; row: ResignedRow; hash: string; keyFingerprint: string; rebound: { from: string; to: string; keyFingerprint: string } } | Extract<SignOutcome, { kind: 'error' }>> {
+  const { refuse } = o;
+  const signature = String(json.signature).trim();
+  const steps = parseOnce(json.steps);
+  const desktop = engine.isDesktopDocument(steps);
+  const siteLoginId = desktop ? undefined : credentialId(ctx, CREDENTIALS.siteLogin) || undefined;
+  let source: ReturnType<Engine['approvalFromElsewhere']>;
+  let siteLogin: SiteLogin | undefined;
+  try {
+    const { keyFromSigning: _k, key: _h, ...keys } = await approvalKeysFor(ctx, engine, i, signature, steps);
+    source = engine.approvalFromElsewhere(steps, { required: true, signature, ...keys, expect: siteLoginId ? { siteLoginId } : {} }, at);
+    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i), { loginOptional: true });
+  } catch (error) {
+    return refuse(errorMessage(error));
+  }
+  const doc = isObject(steps) ? steps : {};
+  const sameRow = doc.name === json.name && doc.version === wholeNumber(json.version);
+  if (!source || !sameRow) return refuse(RESIGN_NOT_ELSEWHERE);
+  // Only the instance binding changes: an approval of another trusted key is never carried over to this node's key,
+  // which would keep it alive after that key is taken out of the trusted keys.
+  if (source.fingerprint !== o.key.key.fingerprint) return refuse(resignOtherKey(source.fingerprint));
+  const s = source.statement;
+  // As an approval's: browser steps must keep to this node's Site Login (or, without one, to their own start).
+  if (!desktop) {
+    let script: Script;
+    try {
+      script = engine.parseScript(steps);
+    } catch (error) {
+      return refuse(errorMessage(error));
+    }
+    const allowed = signingPolicy(engine, script, siteLogin);
+    if (!allowed.ok) return refuse(allowed.reason);
+    const violations = engine.validateScript(script, { policy: allowed.policy, secrets: siteLogin?.secrets, mode: 'load' }).violations;
+    if (violations.length) return refuse(engine.createMasker([siteLogin?.secrets?.username, siteLogin?.secrets?.password, siteLogin?.secrets?.totpSecret]).mask(violations.join('; ')));
+  }
+  let signed: { signature: string };
+  try {
+    // Its own approver and AI choices, never this node's; no later expiry than its own.
+    signed = engine.signApproval(steps, { ...o.key, ai: { ...s.ai } }, { approvedBy: s.by, ...(siteLoginId ? { siteLoginId } : {}), at, rebound: source, notAfter: s.exp });
+  } catch (error) {
+    return refuse(errorMessage(error));
+  }
+  return {
+    kind: 'resigned', row: { id: json.id, name: s.name, version: s.version, signature: signed.signature, approvedBy: s.by, reboundFrom: s.bind.instance, resignedBy: o.approverId },
+    hash: s.hash, keyFingerprint: o.key.key.fingerprint, rebound: { from: s.bind.instance, to: o.key.instance, keyFingerprint: source.fingerprint },
+  };
+}
+
+/**
+ * The audit event of one re-signed version, before its row is output: bot.sign for a 0.2 approval (with migratedFrom),
+ * bot.rebind for one made on another instance (with rebound: that instance, this one and the fingerprint of the key
+ * that verified the source approval). Both carry who confirmed (resignedBy), the approver it carries over, the
+ * version's hash and the fingerprint of the key pair that signed it. Under audit.required approvals (or all) it is
+ * waited for, exactly as an approval's: when it is not accepted the item is a refusal that says what to check, so the
+ * page stores no signature, and a second event says so (`about` the first). Undefined when the row may be output.
+ */
+async function auditResigned(
+  ctx: NodeContext, i: number, re: { row: ResignedRow; hash: string; keyFingerprint: string; rebound?: { from: string; to: string; keyFingerprint: string } },
+): Promise<Extract<SignOutcome, { kind: 'error' }> | undefined> {
   const { row } = re;
-  const fields = { resignedBy: row.resignedBy, approvedBy: row.approvedBy, migratedFrom: row.migratedFrom, bot: { name: row.name, version: row.version, hash: re.hash, keyFingerprint: re.keyFingerprint } };
+  const event = re.rebound ? 'bot.rebind' : 'bot.sign';
+  const fields = {
+    resignedBy: row.resignedBy, approvedBy: row.approvedBy,
+    ...(re.rebound ? { rebound: { fromInstance: re.rebound.from, toInstance: re.rebound.to, keyFingerprint: re.rebound.keyFingerprint } } : { migratedFrom: row.migratedFrom }),
+    bot: { name: row.name, version: row.version, hash: re.hash, keyFingerprint: re.keyFingerprint },
+  };
   const wait = await requiresAudit(ctx, 'approvals');
-  const sent = await emitAudit(ctx, 'bot.sign', { actor: `approver:${row.resignedBy}`, outcome: 'ok', ...fields }, { wait });
+  const sent = await emitAudit(ctx, event, { actor: `approver:${row.resignedBy}`, outcome: 'ok', ...fields }, { wait });
   if (sent.accepted) return undefined;
-  await emitAudit(ctx, 'bot.sign', { actor: workflowActor(ctx), outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}), ...fields });
+  await emitAudit(ctx, event, { actor: workflowActor(ctx), outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}), ...fields });
   return refusal(ctx, i, [auditNotAccepted('approval', sent.host ?? 'the audit address')], row.name, row.version) as Extract<SignOutcome, { kind: 'error' }>;
 }
 
@@ -877,7 +960,11 @@ export interface SigningCheck {
    * this node has no key to check with (no credential, or none of the right kind: an HMAC key cannot check a key-pair
    * approval, nor a public key an HMAC one).
    */
-  approvedVersion: { version: number | null; desktop: boolean; signatureFits: boolean | null } | null;
+  approvedVersion: {
+    version: number | null; desktop: boolean; signatureFits: boolean | null;
+    /** Present (true) only for a key-pair approval made on another n8n instance that fits here but for its instance. */
+    otherInstance?: true;
+  } | null;
 }
 
 /**
@@ -891,12 +978,28 @@ function credentialName(ctx: NodeContext, type: string): string | null {
 }
 
 /**
+ * The fingerprint of the public key of this node's RPA Step Signing when it is an Ed25519 key pair; undefined without
+ * one (no credential, an HMAC key, a credential that cannot be read). Only the fingerprint leaves this function.
+ */
+async function ownKeyFingerprint(ctx: NodeContext, engine: Engine, i: number): Promise<string | undefined> {
+  if (credentialId(ctx, CREDENTIALS.signing) === undefined) return undefined;
+  try {
+    const signing = stepSigningConfig(await ctx.getCredentials(CREDENTIALS.signing, i), engine);
+    return signing.keyType === 'ed25519' ? signing.key.fingerprint : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Check Only: signs and records nothing. Names the RPA Site Login this node signs for and, when the item carries an
  * approved version, says whether its signature verifies with this node's keys and Site Login, with the verification a
  * run makes (engine verifyApproval). The keys are those of its RPA Step Verification when it has one (approvalKeysFor,
  * as Run Steps reads them), else of its RPA Step Signing (checkKeys). A browser signature binds the Site Login's id, a desktop signature
  * binds none (signDesktop), and the row's name and version must be those its steps were signed with, as a run checks
- * them. The Site Login's data is never read. Never an error: a missing key gives null.
+ * them. The Site Login's data is never read. Never an error: a missing key gives null. otherInstance needs this
+ * node's RPA Step Signing (Key Type Ed25519), whose public key fingerprint the source approval must have
+ * (ownKeyFingerprint): without one, no row is offered for re-signing.
  */
 async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<SigningCheck> {
   const siteLogin = credentialName(ctx, CREDENTIALS.siteLogin);
@@ -925,7 +1028,11 @@ async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IData
   const sameRow = (json.version === undefined || doc.version === wholeNumber(json.version)) && (typeof json.name !== 'string' || doc.name === json.name);
   const trust: TrustInput | undefined = keys && { required: true, signature, approvedBy: asString(json.approvedBy), ...keys, expect: siteLoginId ? { siteLoginId } : {} };
   const signatureFits = trust === undefined ? null : sameRow && engine.verifyApproval(steps, trust, at).ok;
-  return { checkOnly: true, siteLogin, approvedVersion: { version: wholeNumber(json.version), desktop, signatureFits } };
+  // An approval made on another n8n instance that would fit here but for its instance, with the key pair of this node's
+  // RPA Step Signing: Re-Sign an Approval takes it (and refuses one of another key, so it is not offered).
+  const elsewhere = signatureFits === false && sameRow && trust !== undefined ? engine.approvalFromElsewhere(steps, trust, at) : undefined;
+  const otherInstance = elsewhere !== undefined && elsewhere.fingerprint === (await ownKeyFingerprint(ctx, engine, i));
+  return { checkOnly: true, siteLogin, approvedVersion: { version: wholeNumber(json.version), desktop, signatureFits, ...(otherInstance ? { otherInstance: true } : {}) } };
 }
 
 /**
@@ -949,11 +1056,11 @@ async function checkKeys(ctx: NodeContext, engine: Engine, i: number, signature:
 /**
  * The audit event of one Sign Steps decision (audit/event.ts): bot.approve for a signed record, bot.reject for a
  * rejection, and the one the node was asked for (Approved) with outcome refused when it refused (bot.sign when it was
- * asked to re-sign: auditResigned sends the event of a re-signed row). With audit.required
+ * asked to re-sign a 0.2 approval, bot.rebind one made on another n8n: auditResigned sends the event of a re-signed row). With audit.required
  * approvals (or all), a record waits for its event to be accepted; when it is not, the outcome becomes a refusal that
  * says what to check, and a second event says the decision was not stored (`about` the first).
  */
-async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome, resigning = false): Promise<SignOutcome> {
+async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome, resigning: false | 'bot.sign' | 'bot.rebind' = false): Promise<SignOutcome> {
   if (r.kind === 'error') {
     let approved = true;
     try {
@@ -962,8 +1069,9 @@ async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome, resign
       approved = true;
     }
     const c = r.error.context as IDataObject;
-    // A re-signing that was refused is bot.sign whatever Approved says: it made no decision.
-    await emitAudit(ctx, resigning ? 'bot.sign' : approved ? 'bot.approve' : 'bot.reject', {
+    // A re-signing that was refused is bot.sign (a 0.2 row) or bot.rebind (a key-pair row) whatever Approved says: it
+    // made no decision.
+    await emitAudit(ctx, resigning || (approved ? 'bot.approve' : 'bot.reject'), {
       actor: workflowActor(ctx), outcome: 'refused', code: c.configError === true ? 'config_error' : 'sign_refused',
       bot: { name: typeof c.name === 'string' ? c.name : null, version: typeof c.version === 'number' ? c.version : null },
     });
@@ -990,7 +1098,8 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
   const out: INodeExecutionData[] = [];
   for (let i = 0; i < items.length; i++) {
     let r: SignOutcome;
-    let resigning = false;
+    /** The audit event of a re-signing: bot.rebind for a key-pair row (one made on another instance), else bot.sign. */
+    let resigning: false | 'bot.sign' | 'bot.rebind' = false;
     /** The item's audit events were sent already (a re-signing whose event was not accepted). */
     let audited = false;
     try {
@@ -998,8 +1107,8 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
         out.push({ json: { ...(await checkOne(ctx, engine, i, items[i].json, now())) }, pairedItem: [{ item: i }] });
         continue;
       }
-      resigning = asBoolean(ctx.getNodeParameter('resignHmac', i, false), false);
-      if (resigning) {
+      if (asBoolean(ctx.getNodeParameter('resignHmac', i, false), false)) {
+        resigning = engine.isKeyPairSignature(String(items[i].json.signature ?? '').trim()) ? 'bot.rebind' : 'bot.sign';
         const re = await resignOne(ctx, engine, i, items[i].json, now());
         if (re.kind === 'resigned') {
           // Its audit event before its row is output, as an approval's below.
