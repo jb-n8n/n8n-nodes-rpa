@@ -559,19 +559,19 @@ tags too.
    nothing is built. The notes are uploaded as an artifact, and their SHA-256 and the artifact's id are kept for
    step 4.
 2. It runs the `desktop` workflow, which builds the package, tests it, installs it on `windows-latest` and drives it,
-   then builds the MSI from that package, installs it and runs this workflow's checks of the MSI on it. When any of
-   its jobs fails, nothing is released.
+   then builds the MSI from that package and reads its tables (`desktop/installer/test/Test-CiMsi.ps1`): its version
+   must be the package's version as an MSI version (section 1 of `docs/install/windows-fleet.md`), its name
+   `RPA Runner <version>`, its upgrade code the one of every RPA MSI, and its files those of the package's zip, by path
+   and size. Then it installs, upgrades and removes the MSI. When any of its jobs fails, nothing is released.
 3. It checks the package it built. It downloads the package by the artifact id the `desktop` workflow reports, not by
    the artifact's name, so an artifact of the same name uploaded by another job of the run is not taken; the download
    fails if the archive differs from the digest GitHub recorded for that artifact (when it recorded one). It compares
    each zip's SHA-256 with the hash the `desktop` workflow computed when it staged the zip (not with the `.sha256` file
    in the artifact), checks that each `.sha256` file holds that same hash, that the `VERSION` file in the package's zip
    and `browser/VERSION` in the browser's zip are the tag's version, and that `Get-Rpa.ps1` names the version and both
-   hashes. It downloads the MSI the same way, by its artifact id, compares its SHA-256 with the hash the `desktop`
-   workflow computed, and reads the MSI's tables: its version must be the tag's version as an MSI version (section 1
-   of `docs/install/windows-fleet.md`), its name `RPA Runner <version>`, its upgrade code the one of every RPA MSI, and
-   its files the package's zip, file by file. Its custom action must report the tag's version. The MSI is never built
-   again here.
+   hashes. It downloads the MSI the same way, by its artifact id, and compares its SHA-256 with the hash the `desktop`
+   workflow computed when it built the MSI. It does not read the MSI again: that hash makes it the file step 2
+   checked. The MSI is never built here.
 4. It waits until a required reviewer of the `desktop-release` environment approves the release (see "Before the
    first release" for what that approval covers). Then it downloads and checks the package again in the same way,
    downloads the notes by the id from step 1 (not by name) and compares them with the SHA-256 from step 1, checks

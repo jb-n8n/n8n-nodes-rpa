@@ -58,19 +58,6 @@ export function versionProblem(version) {
 }
 
 /**
- * The MSI version of a package version (desktop/installer/msi/RpaMsi.Version.ps1, ConvertTo-RpaMsiVersion): a release
- * X.Y.Z is X.Y.Z, a beta X.Y.0-beta.N comes before it as X.(Y-1).(9000+N), and X.0.0-beta.N as (X-1).255.(9000+N).
- * Throws for a version versionProblem refuses. The release workflow's msi_version (bash) gives the same answers.
- */
-export function msiVersion(version) {
-  const problem = versionProblem(version);
-  if (problem) throw new Error(problem);
-  const [, major, minor, patch, beta] = /^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-beta\.([0-9]+))?$/.exec(version).map(Number);
-  if (Number.isNaN(beta)) return `${major}.${minor}.${patch}`;
-  return minor > 0 ? `${major}.${minor - 1}.${9000 + beta}` : `${major - 1}.255.${9000 + beta}`;
-}
-
-/**
  * Checks the ref against the props version. Returns the tag name and whether it makes a prerelease, or throws an
  * Error whose message says why the ref (or the version) is refused.
  */
