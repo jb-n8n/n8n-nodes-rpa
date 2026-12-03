@@ -13,8 +13,9 @@ public interface IRunnerDialer
 }
 
 /// <summary>
-/// Connects to the runner at wss://127.0.0.1:&lt;port&gt;/rpa/v1 with its bearer token (read when it connects, from the
-/// file only SYSTEM, Administrators and the bot user can read; it goes into the Authorization header only). The runner's
+/// Connects to the runner at wss://127.0.0.1:&lt;port&gt;/rpa/v1 with its bearer token (read at each attempt, from the
+/// file only SYSTEM, Administrators and the bot user can read; it goes into the Authorization header only, and only in
+/// the form the installer makes it: 48 of A-Z a-z 0-9 - _, IsRunnerToken; anything else and no attempt is made). The runner's
 /// certificate is pinned: the TLS handshake succeeds only when the SHA-256 of the certificate presented is the
 /// fingerprint the runner wrote at its start (read at each attempt, so a restarted runner's is taken), compared in
 /// constant time. Without a fingerprint, or with another certificate, nothing is sent: the upgrade request, and with it
@@ -24,10 +25,12 @@ public interface IRunnerDialer
 public sealed class RunnerDialer : IRunnerDialer
 {
     public const string RunnerPath = "/rpa/v1";
+    /// <summary>The length of the runner's token as the installer makes it (New-RpaSecret -Length 48).</summary>
+    public const int RunnerTokenLength = 48;
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(250);
 
     private readonly int _port;
-    private readonly Func<string> _token;
+    private readonly Func<string?> _token;
     private readonly Func<string?> _fingerprint;
     private readonly TimeProvider _time;
     private readonly TimeSpan _ready;
@@ -39,7 +42,8 @@ public sealed class RunnerDialer : IRunnerDialer
 
     /// <param name="fingerprint">The runner's certificate fingerprint as it writes it (SHA-256, hex, colons allowed), or
     /// null when there is none to trust.</param>
-    public RunnerDialer(int port, Func<string> token, Func<string?> fingerprint, TimeProvider time, TimeSpan ready)
+    /// <param name="token">The runner's token as the file holds it, or null when it could not be read.</param>
+    public RunnerDialer(int port, Func<string?> token, Func<string?> fingerprint, TimeProvider time, TimeSpan ready)
     {
         _port = port;
         _token = token;
@@ -76,14 +80,19 @@ public sealed class RunnerDialer : IRunnerDialer
                 string why;
                 _pin = Pin(_fingerprint());
                 _refused = false;
-                if (_pin is null)
+                var token = _token()?.Trim();
+                if (token is null || !IsRunnerToken(token))
+                {
+                    why = "the runner's token could not be read";
+                }
+                else if (_pin is null)
                 {
                     why = "no fingerprint of the runner's certificate could be read";
                 }
                 else
                 {
                     var socket = new ClientWebSocket();
-                    socket.Options.SetRequestHeader("Authorization", $"Bearer {_token()}");
+                    socket.Options.SetRequestHeader("Authorization", $"Bearer {token}");
                     try
                     {
                         await socket.ConnectAsync(Url, _invoker, ct);
@@ -122,6 +131,11 @@ public sealed class RunnerDialer : IRunnerDialer
         if (!matches) _refused = true;
         return matches;
     }
+
+    /// <summary>Whether token has the form the installer gives the runner's token: RunnerTokenLength characters of
+    /// A-Z a-z 0-9 - _ (no white space, control character or anything else that could change the header).</summary>
+    public static bool IsRunnerToken(string token) =>
+        token.Length == RunnerTokenLength && token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
     // The fingerprint's 32 bytes, or null when it is not a SHA-256 in hex.
     private static byte[]? Pin(string? text)
