@@ -244,6 +244,8 @@ export async function failureItem(
 ): Promise<INodeExecutionData> {
   const full = 'ok' in f ? f : undefined;
   let binary = full ? await failureBinary(ctx, full, details.name ?? '') : undefined;
+  // A desktop run's failure evidence: the control list beside the masked picture (binary screenshot, as a browser's).
+  if (full?.controls) binary = { ...binary, controls: await ctx.helpers.prepareBinaryData(Buffer.from(full.controls, 'utf8'), `${slug(details.name ?? '')}-controls.txt`, 'text/plain') };
   // The files earlier steps downloaded before the failure, under the binary names a success gives them.
   const files: IDataObject[] = [];
   for (const file of full?.files ?? []) {
@@ -270,6 +272,8 @@ export async function failureItem(
     ...(full?.missingControls?.length ? { missingControls: full.missingControls.map((c) => ({ ...c, offered: [...c.offered] })) } : {}),
     ...(files.length ? { files } : {}),
     ...(full?.repairOff ? { repairOff: full.repairOff } : {}),
+    ...(full?.evidence ? { evidence: full.evidence } : {}),
+    ...(full?.noPicture ? { noPicture: full.noPicture } : {}),
   };
   return { json: errorJson(`${f.code}: ${message}`, message, d), pairedItem: paired, ...(binary ? { binary } : {}) };
 }

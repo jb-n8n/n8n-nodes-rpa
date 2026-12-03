@@ -1,0 +1,270 @@
+{
+  "description": "POST /v1/items/<id>/complete, /extend and /defer: the 200 answer. parseQueueItemAnswer(text). The item's status and attempt; failureKind once it failed, or went to review by a failure; lockedUntil and lockSeconds while in_progress; deferUntil while deferred. status and failureKind are open enumerations: a value this version does not know, 1 to 32 of a-z 0-9 _ starting with a letter, is kept as given, so a newer RPA Control never breaks an older client after its write was applied. RPA Control's own request parsers stay strict.",
+  "cases": [
+    {
+      "name": "done",
+      "message": {
+        "id": "9001",
+        "status": "done",
+        "attempt": 1
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "done",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "a business failure",
+      "message": {
+        "id": "9001",
+        "status": "failed",
+        "attempt": 1,
+        "failureKind": "business"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "failed",
+          "attempt": 1,
+          "failureKind": "business"
+        }
+      }
+    },
+    {
+      "name": "a system failure tried again",
+      "message": {
+        "id": "9001",
+        "status": "new",
+        "attempt": 1
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "new",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "a system failure after a write",
+      "message": {
+        "id": "9001",
+        "status": "review",
+        "attempt": 2,
+        "failureKind": "system"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "review",
+          "attempt": 2,
+          "failureKind": "system"
+        }
+      }
+    },
+    {
+      "name": "extended",
+      "message": {
+        "id": "9001",
+        "status": "in_progress",
+        "attempt": 1,
+        "lockedUntil": "2026-12-02T10:05:00.000Z",
+        "lockSeconds": 600
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "in_progress",
+          "attempt": 1,
+          "lockedUntil": "2026-12-02T10:05:00.000Z",
+          "lockSeconds": 600
+        }
+      }
+    },
+    {
+      "name": "deferred, the attempt given back",
+      "message": {
+        "id": "9001",
+        "status": "deferred",
+        "attempt": 0,
+        "deferUntil": "2026-12-03T06:00:00.000Z"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "deferred",
+          "attempt": 0,
+          "deferUntil": "2026-12-03T06:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "lock fields with another status are ignored",
+      "message": {
+        "id": "9001",
+        "status": "done",
+        "attempt": 1,
+        "lockedUntil": "2026-12-02T10:05:00.000Z",
+        "lockSeconds": 600
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "done",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "in progress without its lock time",
+      "message": {
+        "id": "9001",
+        "status": "in_progress",
+        "attempt": 1,
+        "lockSeconds": 600
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockedUntil"
+        }
+      }
+    },
+    {
+      "name": "deferred without its time",
+      "message": {
+        "id": "9001",
+        "status": "deferred",
+        "attempt": 0
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "deferUntil"
+        }
+      }
+    },
+    {
+      "name": "a status this version does not know is kept as given",
+      "message": {
+        "id": "9001",
+        "status": "on_hold",
+        "attempt": 1
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "on_hold",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "an unknown status has none of the lock or time fields",
+      "message": {
+        "id": "9001",
+        "status": "on_hold",
+        "attempt": 1,
+        "lockedUntil": "x",
+        "deferUntil": "x"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "on_hold",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "a status that is not a word",
+      "message": {
+        "id": "9001",
+        "status": "In Progress",
+        "attempt": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "status"
+        }
+      }
+    },
+    {
+      "name": "a status that is not a string",
+      "message": {
+        "id": "9001",
+        "status": 1,
+        "attempt": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "status"
+        }
+      }
+    },
+    {
+      "name": "a failure kind this version does not know is kept as given",
+      "message": {
+        "id": "9001",
+        "status": "failed",
+        "attempt": 1,
+        "failureKind": "timeout"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "failed",
+          "attempt": 1,
+          "failureKind": "timeout"
+        }
+      }
+    },
+    {
+      "name": "a failure kind of 33 characters",
+      "message": {
+        "id": "9001",
+        "status": "failed",
+        "attempt": 1,
+        "failureKind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "failureKind"
+        }
+      }
+    },
+    {
+      "name": "attempt -1",
+      "message": {
+        "id": "9001",
+        "status": "done",
+        "attempt": -1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "attempt"
+        }
+      }
+    },
+    {
+      "name": "id is checked before status",
+      "message": {
+        "id": 1,
+        "status": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "id"
+        }
+      }
+    }
+  ]
+}

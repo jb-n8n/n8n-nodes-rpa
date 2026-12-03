@@ -1,5 +1,5 @@
 {
-  "description": "POST /v1/queues/<queue>/next: the request body. parseQueueClaim(text).",
+  "description": "POST /v1/queues/<queue>/next: the request body. parseQueueClaim(text). Up to max items, waiting up to waitMs for one; each locked for lockSeconds (RPA Control grants at most the queue's own lock setting, 900 seconds unless set otherwise). limit: how many items this watcher may hold in progress at once, counted by RPA Control. peek: answer at once with up to max items that are new, unlocked and unchanged (audited); a peek ignores waitMs, lockSeconds and limit, which must still be valid, and is not counted among the key's waiting claims.",
   "cases": [
     {
       "name": "a claim",
@@ -21,7 +21,7 @@
       }
     },
     {
-      "name": "a claim with a claim id",
+      "name": "a claim id is a field this version does not know: ignored",
       "message": {
         "max": 10,
         "waitMs": 25000,
@@ -38,8 +38,7 @@
           "lockSeconds": 300,
           "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
           "limit": 20,
-          "peek": false,
-          "claimId": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+          "peek": false
         }
       }
     },
@@ -380,57 +379,6 @@
       }
     },
     {
-      "name": "a claim id in uppercase",
-      "message": {
-        "max": 10,
-        "waitMs": 25000,
-        "lockSeconds": 300,
-        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
-        "limit": 20,
-        "claimId": "6F1C2A9E-3B4D-4E5F-8A7B-9C0D1E2F3A4B"
-      },
-      "expect": {
-        "error": {
-          "code": "invalid_message",
-          "field": "claimId"
-        }
-      }
-    },
-    {
-      "name": "a claim id without dashes",
-      "message": {
-        "max": 10,
-        "waitMs": 25000,
-        "lockSeconds": 300,
-        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
-        "limit": 20,
-        "claimId": "6f1c2a9e3b4d4e5f8a7b9c0d1e2f3a4b"
-      },
-      "expect": {
-        "error": {
-          "code": "invalid_message",
-          "field": "claimId"
-        }
-      }
-    },
-    {
-      "name": "a claim id of null",
-      "message": {
-        "max": 10,
-        "waitMs": 25000,
-        "lockSeconds": 300,
-        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
-        "limit": 20,
-        "claimId": null
-      },
-      "expect": {
-        "error": {
-          "code": "invalid_message",
-          "field": "claimId"
-        }
-      }
-    },
-    {
       "name": "no max",
       "message": {
         "waitMs": 25000,
@@ -532,24 +480,6 @@
         "error": {
           "code": "invalid_message",
           "field": "limit"
-        }
-      }
-    },
-    {
-      "name": "claim: peek is checked before claimId",
-      "message": {
-        "max": 10,
-        "waitMs": 25000,
-        "lockSeconds": 300,
-        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
-        "limit": 20,
-        "peek": "x",
-        "claimId": 1
-      },
-      "expect": {
-        "error": {
-          "code": "invalid_message",
-          "field": "peek"
         }
       }
     }

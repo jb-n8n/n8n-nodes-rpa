@@ -36,6 +36,16 @@ regexes = [
   '''^approvals-[0-9]{4}-[0-9]{2}-[0-9]{2}$''',
 ]
 
+# The made-up lock token of the first work queue fixtures (pull request #283's first commit), before they used
+# low-entropy tokens as the other fixtures do (images/control/test/secret-scan.test.js checks that they stay so). Only
+# that value, only in those three files: a key anywhere else, or another value there, is still reported.
+[[allowlists]]
+description = "The made-up lock token of the first work queue fixtures"
+condition = "AND"
+regexTarget = "line"
+regexes = ['''0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f''']
+paths = ['''^images/control/protocol/fixtures/queue/(complete|extend|defer)\.json$''']
+
 # The product's own secrets (docs/reference/rpa-control-protocol.md, Secrets): a type prefix and 32 random bytes in
 # base64url. A real one has an entropy of about 4.5 bits per character; the synthetic values in the protocol fixtures
 # stay under 2 (images/control/test/secret-scan.test.js checks that they stay under 3), so they are not reported.

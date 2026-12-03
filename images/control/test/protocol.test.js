@@ -9,15 +9,16 @@ import { inspect } from 'node:util';
 import {
   AUDIT_LIMITS, BOT_NAME_REFUSED, CONTROL_BYTES, CONTROL_ENUMS, CONTROL_ERRORS, CONTROL_FORMATS, CONTROL_HEADERS, CONTROL_LIMITS,
   CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_PURPOSES, CONTROL_SECRET_PREFIXES, FAILURE_KINDS, MACHINE_CLOSES, QUEUE_ITEM_STATUSES,
-  QUEUE_LIMITS, QUEUE_NEXT,
+  QUEUE_LIMITS, QUEUE_NEXT, QUEUE_OUTCOMES,
 } from '../protocol/limits.mjs';
 import { ControlProtocolError, ERROR_CODES } from '../protocol/errors.mjs';
 import { leaderBackoffMs } from '../protocol/resumable.mjs';
 import {
   audienceOf, closeFor, connectQuery, dataAuthorization, dataPath, encodeRunMetadata, errorAnswer, keyFingerprint, matchesFormat, message,
   nameKey, newChannelId, notLeaderAgainMs, newMachineId, newNonce, newSecret, parseClientKey, parseConnectRequest, parseDataRequest, parseEnrollAnswer,
-  parseEnrollRequest, parseErrorAnswer, parseMachineMessage, parseQueueClaim, parseQueueClaimAnswer, parseQueuePath, parseRunMetadata,
-  parseSecret, parseServiceMessage, parseWorkerMessage, publicKeyObject, publicKeyText, queuePath, reconnectAction, reconnectDelayMs,
+  parseEnrollRequest, parseErrorAnswer, parseItemPath, parseMachineMessage, parseQueueAdd, parseQueueAddAnswer, parseQueueClaim,
+  parseQueueClaimAnswer, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueueItemAnswer, parseQueuePath, parseRunMetadata,
+  parseSecret, parseServiceMessage, parseWorkerMessage, publicKeyObject, publicKeyText, itemPath, queuePath, reconnectAction, reconnectDelayMs,
   retryAfterSeconds, secretHash, signedText, signText, verifySignature,
 } from '../protocol/messages.mjs';
 
@@ -51,9 +52,16 @@ const RUNNERS = {
   'enroll-request.json': (c) => outcome(() => parseEnrollRequest(textOf(c))),
   'enroll-answer.json': (c) => outcome(() => parseEnrollAnswer(textOf(c))),
   'error-answer.json': (c) => outcome(() => parseErrorAnswer(textOf(c))),
-  'queue-path.json': (c) => outcome(() => parseQueuePath(c.path)),
-  'queue-claim.json': (c) => outcome(() => parseQueueClaim(textOf(c))),
-  'queue-claim-answer.json': (c) => outcome(() => parseQueueClaimAnswer(textOf(c))),
+  'queue/path.json': (c) => outcome(() => parseQueuePath(c.path)),
+  'queue/item-path.json': (c) => outcome(() => parseItemPath(c.path)),
+  'queue/add.json': (c) => outcome(() => parseQueueAdd(textOf(c))),
+  'queue/add-answer.json': (c) => outcome(() => parseQueueAddAnswer(textOf(c))),
+  'queue/claim.json': (c) => outcome(() => parseQueueClaim(textOf(c))),
+  'queue/claim-answer.json': (c) => outcome(() => parseQueueClaimAnswer(textOf(c))),
+  'queue/complete.json': (c) => outcome(() => parseQueueComplete(textOf(c))),
+  'queue/extend.json': (c) => outcome(() => parseQueueExtend(textOf(c))),
+  'queue/defer.json': (c) => outcome(() => parseQueueDefer(textOf(c))),
+  'queue/item-answer.json': (c) => outcome(() => parseQueueItemAnswer(textOf(c))),
   'secrets.json': (c) => outcome(() => secretHash(parseSecret(c.kind, c.secret))),
   'signatures.json': (c) => {
     const text = outcome(() => signedText(c.purpose, c.fields));
@@ -70,7 +78,9 @@ const RUNNERS = {
   }),
 };
 
-const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && f !== 'constants.json').sort();
+// The top level (what the machine side runs too) and queue/ (the service and the workers only).
+const jsonIn = (dir) => readdirSync(new URL(dir, FIXTURES)).filter((f) => f.endsWith('.json')).map((f) => dir + f);
+const files = [...jsonIn(''), ...jsonIn('queue/')].filter((f) => f !== 'constants.json').sort();
 
 test('every fixture file has a runner, and every runner a file', () => {
   assert.deepEqual(files, Object.keys(RUNNERS).sort());
@@ -104,6 +114,7 @@ test('the constants are the ones constants.json fixes', () => {
   assert.deepEqual(CONTROL_PURPOSES, k.purposes);
   assert.deepEqual(QUEUE_ITEM_STATUSES, k.queueItemStatuses);
   assert.deepEqual(FAILURE_KINDS, k.failureKinds);
+  assert.deepEqual(QUEUE_OUTCOMES, k.queueOutcomes);
   assert.deepEqual(QUEUE_NEXT, k.queueNext);
   assert.deepEqual(QUEUE_LIMITS, k.queueLimits);
   assert.deepEqual(AUDIT_LIMITS, k.auditLimits);
@@ -180,7 +191,13 @@ test('what the builders make, the parsers read back', () => {
   assert.deepEqual(parseErrorAnswer(errorAnswer('no_free_machine', 'none free')), { error: 'no_free_machine', message: 'none free' });
   assert.equal(dataPath(channel), `/v1/data/${channel}`);
   assert.equal(queuePath('invoices'), '/v1/queues/invoices/next');
-  assert.deepEqual(parseQueuePath(queuePath('invoices')), { queue: 'invoices' });
+  assert.deepEqual(parseQueuePath(queuePath('invoices')), { queue: 'invoices', action: 'next' });
+  assert.equal(queuePath('invoices', 'items'), '/v1/queues/invoices/items');
+  assert.deepEqual(parseQueuePath(queuePath('invoices', 'items')), { queue: 'invoices', action: 'items' });
+  for (const action of ['complete', 'extend', 'defer']) {
+    assert.equal(itemPath('9001', action), `/v1/items/9001/${action}`);
+    assert.deepEqual(parseItemPath(itemPath('9001', action)), { id: '9001', action });
+  }
 });
 
 test('the client key of a connect request stays out of JSON and logs', () => {
@@ -211,6 +228,9 @@ test('the builders refuse what the parsers would refuse', () => {
   assert.throws(() => connectQuery({ pool: 'b', waitMs: 1.5 }), ControlProtocolError);
   assert.throws(() => errorAnswer('Bad Code', 'x'), ControlProtocolError);
   assert.throws(() => queuePath('a/b'), ControlProtocolError);
+  assert.throws(() => queuePath('invoices', 'watch'), ControlProtocolError);
+  assert.throws(() => itemPath('9.1', 'complete'), ControlProtocolError);
+  assert.throws(() => itemPath('9001', 'release'), ControlProtocolError);
   assert.throws(() => dataAuthorization('a.b', 'A'.repeat(86)), ControlProtocolError);
 });
 
@@ -309,7 +329,8 @@ test('every error code names a machine and a worker action; nothing stops a mach
 test('constants.json has no section this suite does not read, and every format has samples both ways', () => {
   assert.deepEqual(Object.keys(k).sort(), [
     'auditLimits', 'botNameRefused', 'bytes', 'description', 'enums', 'errors', 'failureKinds', 'formats', 'headers', 'limits',
-    'machineCloses', 'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'secretPrefixes',
+    'machineCloses', 'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'queueOutcomes',
+    'secretPrefixes',
   ]);
   for (const [name, f] of Object.entries(k.formats)) {
     assert.ok(Array.isArray(f.accept) && f.accept.length > 0, `${name} has accept samples`);
@@ -336,4 +357,20 @@ test('a queue claim answer is read up to 16 MiB of UTF-8 bytes, not characters; 
   };
   assert.equal(parseQueueClaimAnswer(answerOf(limit)).items.length, 50);
   assert.deepEqual(outcome(() => parseQueueClaimAnswer(answerOf(limit + 1))), { error: { code: 'too_large', field: '$' } });
+});
+
+test('a queue add is read up to 16 MiB of UTF-8 bytes in all; one byte more is too large', () => {
+  const limit = QUEUE_LIMITS.maxAddBytes;
+  assert.equal(limit, 16 * 1024 * 1024);
+  // 64 items of 262,000 bytes of payload each stay under the limit; the rest is a field this version does not know.
+  const items = Array.from({ length: 64 }, () => ({ payload: { d: 'x'.repeat(262_000) } }));
+  const addOf = (bytes) => {
+    const head = JSON.stringify({ items }).slice(0, -1) + ',"pad":"';
+    const room = bytes - Buffer.byteLength(head) - 2;
+    const text = head + 'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2) + '"}';
+    assert.equal(Buffer.byteLength(text), bytes);
+    return text;
+  };
+  assert.equal(parseQueueAdd(addOf(limit)).items.length, 64);
+  assert.deepEqual(outcome(() => parseQueueAdd(addOf(limit + 1))), { error: { code: 'too_large', field: '$' } });
 });
