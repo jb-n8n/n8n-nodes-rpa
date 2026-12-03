@@ -6,7 +6,10 @@ import {
   describeInterrupt, describeStep, MAX_ENVELOPE_LENGTH, proposalDigest, scriptHash, verifyScript, verifySignedSteps, type Proposal, type Script,
 } from 'n8n-rpa-engine';
 import { changeList, evidenceLine, fullSafetyFlags, safetyLine } from '../nodes/Playwright/format.js';
-import { CHANGE_LIST_MISMATCH, executeSignSteps, parseRepairedSteps, READ_POSTS_NOT_LISTED } from '../nodes/Playwright/operations/signSteps.js';
+import {
+  APPROVER_NOT_ALLOWED, CHANGE_LIST_MISMATCH, executeSignSteps, parseRepairedSteps, READ_POSTS_NOT_LISTED, RESIGN_DOES_NOT_VERIFY, RESIGN_NEEDS_KEY_PAIR, RESIGN_NEEDS_VERIFY,
+  RESIGN_NOT_ACTIVE, RESIGN_NOT_CONFIRMED, RESIGN_NOT_HMAC,
+} from '../nodes/Playwright/operations/signSteps.js';
 import { desktopRepairedStepsJson, repairedStepsItem, repairedStepsJson } from '../nodes/Playwright/output.js';
 import { STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { fakeEngine } from './fake-engine.js';
@@ -1294,5 +1297,56 @@ describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step S
     // An HMAC row fits through the Legacy HMAC Key only, never through the signing credential beside it.
     expect(await check(hmacRow, { rpaStepVerifyApi: { ...VERIFY, legacySecretKey: KEY } })).toMatchObject({ approvedVersion: { signatureFits: true } });
     expect(await check(hmacRow, { rpaStepVerifyApi: VERIFY, ...SIGNING })).toMatchObject({ approvedVersion: { signatureFits: false } });
+  });
+
+  describe('Re-Sign a 0.2 Approval', () => {
+    const VERIFY = { keys: { values: [{ keyId: 'approvals-2026', publicKey: PUBLIC, use: 'instance' }] }, legacySecretKey: KEY };
+    /** An active 0.2 row as the steps table holds it, signed with the HMAC key `key` for the Site Login `siteLoginId`. */
+    const hmacRow = async (key = KEY, siteLoginId?: string): Promise<IDataObject> => ({
+      id: 7,
+      ...only(await sign(repairedItem(STEPS), {
+        credentials: { playwrightScriptSigningApi: { secretKey: key }, ...(siteLoginId ? { playwrightSiteLoginApi: SITE_LOGIN } : {}) },
+        ...(siteLoginId ? { credentialIds: { playwrightSiteLoginApi: siteLoginId } } : {}),
+      })).json,
+    });
+    const resign = async (row: IDataObject, o: { credentials?: Record<string, ICredentialDataDecryptedObject>; params?: Record<string, unknown>; siteLoginId?: string } = {}) =>
+      (await executeSignSteps(harness({
+        params: params({ resignHmac: true, approverId: '', approverAllowlist: APPROVER, ...o.params }), items: [{ json: row }], continueOnFail: true,
+        credentials: o.credentials ?? { ...ED, rpaStepVerifyApi: VERIFY, ...(o.siteLoginId ? { playwrightSiteLoginApi: SITE_LOGIN } : {}) },
+        credentialIds: { rpaStepVerifyApi: 'verify-1', ...(o.siteLoginId ? { playwrightSiteLoginApi: o.siteLoginId } : {}) },
+      }), engine, () => NOW))[0][0].json;
+
+    it('a row that verifies with the Legacy HMAC Key gets a key-pair approval of the same steps, name, version and approver, marked migratedFrom', async () => {
+      const row = await hmacRow(KEY, 'site-a');
+      const out = await resign(row, { siteLoginId: 'site-a' });
+      expect(out).toEqual({ id: 7, name: 'items', version: 2, signature: expect.stringMatching(/^pw3\.approvals-2026\./), approvedBy: APPROVER, migratedFrom: 'pw-steps/2', resignedBy: APPROVER });
+      // Checked against the row's own steps text, as a run reads it: nothing in it changed.
+      const statement = statementOf({ steps: row.steps, signature: out.signature }, { siteLogin: 'site-a' });
+      expect(statement).toMatchObject({ d: 'pw-steps/3', migratedFrom: 'pw-steps/2', name: 'items', version: 2, hash: scriptHash(JSON.parse(String(row.steps))), by: APPROVER, bind: { siteLogin: 'site-a' } });
+      expect(JSON.stringify(out)).not.toContain(KEY);
+    });
+    it('refuses a row that does not verify: another HMAC key, another Site Login, a key-pair row, a row that is not active, steps changed', async () => {
+      const reasonOf = (json: IDataObject) => String(json.message);
+      expect(reasonOf(await resign(await hmacRow('another-signing-key-0123456789abcdef', 'site-a'), { siteLoginId: 'site-a' }))).toContain(RESIGN_DOES_NOT_VERIFY);
+      expect(reasonOf(await resign(await hmacRow(KEY, 'site-a'), { siteLoginId: 'site-b' }))).toContain(RESIGN_DOES_NOT_VERIFY);
+      const row = await hmacRow(KEY);
+      expect(reasonOf(await resign({ ...row, status: 'superseded' }))).toContain(RESIGN_NOT_ACTIVE);
+      expect(reasonOf(await resign({ ...row, steps: String(row.steps).replace('Open the list', 'Open the lists') }))).toContain(RESIGN_DOES_NOT_VERIFY);
+      const pw3Row = { id: 8, ...only(await sign(repairedItem(STEPS), { credentials: ED })).json };
+      expect(reasonOf(await resign(pw3Row))).toContain(RESIGN_NOT_HMAC);
+      // Without the Legacy HMAC Key, nothing verifies: the HMAC key of RPA Step Signing is never used for it.
+      const { legacySecretKey: _k, ...noLegacy } = VERIFY;
+      expect(reasonOf(await resign(row, { credentials: { ...ED, rpaStepVerifyApi: noLegacy } }))).toContain(RESIGN_DOES_NOT_VERIFY);
+    });
+    it('needs the confirmation, an allowed approver, a key pair and RPA Step Verification', async () => {
+      const row = await hmacRow(KEY);
+      expect(String((await resign(row, { params: { approved: false } })).message)).toContain(RESIGN_NOT_CONFIRMED);
+      expect(String((await resign(row, { params: { approverId: 'someone@example.com', approverAllowlist: `${APPROVER}, lead@example.com` } })).message)).toContain(APPROVER_NOT_ALLOWED);
+      expect((await resign(row, { credentials: { ...SIGNING, rpaStepVerifyApi: VERIFY } })).message).toBe(RESIGN_NEEDS_KEY_PAIR);
+      const noVerify = (await executeSignSteps(harness({
+        params: params({ resignHmac: true, approverId: '', approverAllowlist: APPROVER }), items: [{ json: row }], continueOnFail: true, credentials: ED,
+      }), engine, () => NOW))[0][0].json;
+      expect(noVerify.message).toBe(RESIGN_NEEDS_VERIFY);
+    });
   });
 });

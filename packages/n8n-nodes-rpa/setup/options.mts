@@ -278,6 +278,36 @@ export const MACHINES_USAGE = [
   'Desktop Connection, Machine or Pool, Machine Name and the credential; Import Steps nodes, which only pass the runner on, are left.',
 ].join('\n');
 
+export const KEYS_USAGE = [
+  'Usage: npx n8n-nodes-rpa keys <command> [--json]',
+  '',
+  "The approval keys: a key pair's private key is in RPA Step Signing (on the approval workflows only), its public key in",
+  'RPA Step Verification (on every Run Steps). These commands work on files only: nothing is sent to n8n, which never',
+  'gives a key back. Each says what it changed and what is still to do by hand in n8n.',
+  '',
+  '  keys rotate --out <file>',
+  '                         makes a new key pair. Its private key goes only into the new file (readable by this user',
+  '                         only, never over a file): paste it into RPA Step Signing, then delete the file. Prints the',
+  '                         Key ID, the fingerprint and the public key to add to RPA Step Verification.',
+  '  keys trust <fingerprint> [--policy-file <file>]',
+  '                         adds a key to signing.trustedKeys of the instance policy, when the policy lists trusted keys.',
+  '  keys retire <fingerprint> [--policy-file <file>]',
+  '                         takes an old key out of signing.trustedKeys, once its bots are approved again with the new',
+  '                         key: bots still approved only with it stop.',
+  '  keys revoke <fingerprint> [--policy-file <file>]',
+  '                         takes a key that is no longer secret out of signing.trustedKeys now: every bot approved',
+  '                         with it stops until approved again.',
+  '',
+  '  --policy-file <file>   the instance policy file n8n reads (default: RPA_POLICY_FILE). It is checked before and after,',
+  '                         and written again as formatted JSON in one step; n8n reads it again on the next run.',
+  '  --json                 print one JSON object (see npx n8n-nodes-rpa help).',
+  '',
+  'A private key is never printed, and never taken on the command line. The last trusted key is never taken out.',
+  'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it',
+  'after re-signing ends that (RPA: Approve by email, Re-sign 0.2 approvals); so does an earlier acceptHmacUntil in the',
+  'policy, or Revoked Versions.',
+].join('\n');
+
 /** The commands, in the order help lists them: the name, what it does in one line, and its usage text. */
 export const COMMANDS = [
   { name: 'setup', summary: 'sets up n8n for importing a bot (npx n8n-nodes-rpa setup --help for its options).', help: USAGE },
@@ -289,6 +319,7 @@ export const COMMANDS = [
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
   { name: 'control', summary: "RPA Control's admin commands: enrollment tokens (make, list, revoke), machines, client keys (create, list, revoke), the audit outbox.", help: CONTROL_USAGE },
   { name: 'machines migrate', summary: 'switches the nodes that use a direct RPA Desktop Runner to RPA Control, by machine name (--apply).', help: MACHINES_USAGE },
+  { name: 'keys', summary: 'approval keys: make a key pair (rotate), trust, retire or revoke a key in the instance policy.', help: KEYS_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
 

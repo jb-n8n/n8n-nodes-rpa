@@ -841,7 +841,17 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // Send-and-wait renders its custom form with an empty query (n8n 2.45 utils/sendAndWait/utils.ts 392 and 460), and
     // its Approve and Reject links are signed resume links. The scheduled bot example has no form node at all.
     const t3 = load('approve-by-email.json');
-    expect(t3.nodes.filter((n) => /\.form(Trigger)?$/.test(n.type))).toEqual([]);
+    // Its only forms are the Re-sign 0.2 approvals page's, whose first stop refuses an address with values as the import
+    // form does, by the same condition, before anything is read.
+    expect(t3.nodes.filter((n) => /\.form(Trigger)?$/.test(n.type)).map((n) => n.name).sort()).toEqual(
+      ['Address with values', 'Confirm re-signing', 'Nothing re-signed', 'Nothing to re-sign', 'Re-sign 0.2 approvals', 'Re-signed'],
+    );
+    expect(targets(t3, 'Re-sign 0.2 approvals')).toEqual([['Plain address?']]);
+    expect(targets(t3, 'Plain address?')).toEqual([['Steps table'], ['Address with values']]);
+    expect(targets(t3, 'Address with values')).toEqual([]);
+    const conditionOf = (w: typeof t3) => (byName(w, 'Plain address?').parameters as { conditions: { conditions: { leftValue: string; operator: unknown }[] } }).conditions.conditions.map(({ leftValue, operator }) => ({ leftValue, operator }));
+    expect(conditionOf(t3)).toEqual(conditionOf(t));
+    expect((byName(t3, 'Address with values').parameters as { completionMessage: string }).completionMessage).toBe("This address carries values for the form's fields. Open the form by its plain address: the address up to the question mark.\nNothing was read or re-signed.");
     expect(t3.nodes.filter((n) => n.parameters.operation === 'sendAndWait').map((n) => n.type)).toEqual(['n8n-nodes-base.emailSend', 'n8n-nodes-base.emailSend']);
     expect(load('example-scheduled-bot.json').nodes.filter((n) => /form/i.test(n.type) || n.parameters.operation === 'sendAndWait')).toEqual([]);
   });

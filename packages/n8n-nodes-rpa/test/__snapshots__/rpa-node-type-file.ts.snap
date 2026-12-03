@@ -540,12 +540,19 @@ export interface PlaywrightV2Params {
  */
     picturesAllowed?: boolean | Expression<boolean>;
 /**
- * Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Signing key and Site Login. RPA: Import and approve a bot does this before its review page.
+ * Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Verification (without one, its RPA Step Signing key) and Site Login. RPA: Import and approve a bot does this before its review page.
  * @hint On signs and records nothing
  * @displayOptions.show { operation: ["signSteps"] }
  * @default false
  */
     checkOnly?: boolean | Expression<boolean>;
+/**
+ * Whether the input item is an active row of the steps table approved with an HMAC key (0.2) to re-sign with this node's key pair (RPA Step Signing with Key Type Ed25519). Only a row that verifies as a run checks it, with this node's RPA Step Verification (its Legacy HMAC Key) and RPA Site Login, is re-signed: same steps, name, version and approver, marked as migrated from pw-steps/2. Approved is the confirmation, and the one who confirms must be on the Approver Allowlist. RPA: Approve by email's Re-sign 0.2 approvals page does this. Must be set directly, not with an expression.
+ * @hint On re-signs an HMAC row with the key pair, steps unchanged
+ * @displayOptions.show { operation: ["signSteps"] }
+ * @default false
+ */
+    resignHmac?: boolean;
 /**
  * What the file holds
  * @builderHint Imported steps make no form submissions or writes; Requests That Only Read still pass. Each step list runs once and is replayed in a fresh browser, so allow about twice Options → Max Seconds per step list. On sites with an authenticator code, the import needs either the TOTP Secret in the Site Login or Options → One-Time Code Workflow, and Max Seconds must leave room for up to a 30 s wait. What passes comes out on Repaired Steps for approval and Sign Steps. Desktop steps (from a UiPath project, a step document or an RPA recording) are not replayed: they go to approval as written.

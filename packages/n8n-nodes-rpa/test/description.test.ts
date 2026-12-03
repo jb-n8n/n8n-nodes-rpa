@@ -181,10 +181,10 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(field('steps').placeholder).toBe(STEPS_PLACEHOLDER);
     expect(parseScript(JSON.parse(STEPS_PLACEHOLDER)).steps).toHaveLength(3);
   });
-  it('Sign Steps shows Approved (hint "Off records a rejection"), Approver, Approval Form Page, Approved By, Approver Allowlist, Write Steps, Optional Groups, Allowed Requests, AI Repair, Pictures and Check Only', () => {
+  it('Sign Steps shows Approved (hint "Off records a rejection"), Approver, Approval Form Page, Approved By, Approver Allowlist, Write Steps, Optional Groups, Allowed Requests, AI Repair, Pictures, Check Only and Re-Sign a 0.2 Approval', () => {
     const sign = d.properties.filter((p) => p.displayOptions?.show?.operation?.includes('signSteps') && p.name !== 'options').map((p) => p.name);
     expect(sign).toEqual([
-      'signInputNotice', 'approved', 'approverFrom', 'approvalFormPage', 'approverId', 'approverAllowlist', 'writeSteps', 'optionalGroups', 'allowedRequests', 'aiRepairAllowed', 'picturesAllowed', 'checkOnly',
+      'signInputNotice', 'approved', 'approverFrom', 'approvalFormPage', 'approverId', 'approverAllowlist', 'writeSteps', 'optionalGroups', 'allowedRequests', 'aiRepairAllowed', 'picturesAllowed', 'checkOnly', 'resignHmac',
     ]);
     // The approver's AI choices from the review page, signed in a key-pair approval: AI repair on and pictures off unless chosen.
     expect(field('aiRepairAllowed')).toMatchObject({ displayName: 'AI Repair', type: 'boolean', default: true, hint: 'Key-pair approvals only' });
@@ -192,6 +192,8 @@ describe('Run Steps and Sign Steps fields', () => {
     // Check Only hides nothing: the template sets it with an expression, and n8n drops a field an expression's value hides.
     expect(field('checkOnly')).toMatchObject({ displayName: 'Check Only', type: 'boolean', default: false, hint: 'On signs and records nothing', displayOptions: { show: { operation: ['signSteps'] } } });
     expect(d.properties.filter((p) => p.displayOptions?.show?.checkOnly !== undefined || p.displayOptions?.hide?.checkOnly !== undefined)).toEqual([]);
+    // Re-signing a 0.2 approval is a mode of signing, so it is set directly, as the allowlist is.
+    expect(field('resignHmac')).toMatchObject({ displayName: 'Re-Sign a 0.2 Approval', type: 'boolean', default: false, noDataExpression: true, displayOptions: { show: { operation: ['signSteps'] } } });
     // Approved By stays the default, so a node saved before the choice existed keeps working as it did.
     expect(field('approverFrom')).toMatchObject({ displayName: 'Approver', type: 'options', default: 'approvedBy' });
     expect((field('approverFrom').options as { value: string }[]).map((o) => o.value)).toEqual(['approvedBy', 'formSignIn']);

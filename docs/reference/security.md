@@ -393,6 +393,27 @@ of a 0.2 RPA Step Signing credential so that bots approved with it keep running 
 key pair, and a key that checks those approvals can also make them. Whoever can use a verify credential whose Legacy
 HMAC Key is filled can approve steps in the 0.2 format, and runs accept them while the key is set. Approving and
 running are separate only when that field is empty: approve every 0.2 bot again with a key pair, then empty it.
+**While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** The **Re-sign 0.2 approvals** page of **RPA: Approve by email** re-signs every active 0.2 approval that
+verifies in one confirmation, steps unchanged ([Templates](templates.md#re-sign-02-approvals)). Until the key is
+removed, an earlier `acceptHmacUntil` in the [instance policy](instance-policy.md), or **Revoked Versions**, limits
+what it can approve.
+
+**Key commands.** `npx n8n-nodes-rpa keys` works on files only; n8n's API never gives a key back, so each command
+says what is left to do by hand in n8n:
+
+- `keys rotate --out <file>` makes a key pair. The private key goes only into that new file, readable by its user
+  only: paste it into RPA Step Signing, then delete the file. It prints the Key ID, the fingerprint and the public key
+  to add to RPA Step Verification → Public Keys, where the old key stays until its bots are approved again.
+- `keys trust <fingerprint>` adds a key to `signing.trustedKeys` of the instance policy file (`--policy-file`, or
+  `RPA_POLICY_FILE`), when the policy lists trusted keys.
+- `keys retire <fingerprint>` takes an old key out of that list once its bots are approved again: bots approved only
+  with it stop.
+- `keys revoke <fingerprint>` takes a key whose private key is no longer secret out at once: every bot approved with
+  it stops until approved again. Remove it from RPA Step Verification at once too, and replace RPA Step Signing if it
+  holds it.
+
+No command prints a private key or takes one on its command line. The last trusted key is never taken out. The policy
+file is checked before and after, and written again in one step; n8n reads it again on the next run.
 
 ## Secret variables
 

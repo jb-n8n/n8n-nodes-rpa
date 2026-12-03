@@ -238,6 +238,13 @@ No browser opens. Template **RPA: Import and approve a bot** and template **RPA:
   ([Security](security.md#signing-and-approval)). Either goes in the record's `signature`.
 - **AI Repair** (on by default) and **Pictures** (off by default): the approver's choices on the review page, signed
   into a key-pair approval as its `ai`. An answer that is not a yes or a no counts as no. An HMAC approval carries none.
+- **Re-Sign a 0.2 Approval** (off by default; type it, not as an expression): the input item is an `active` row of the
+  steps table with an HMAC approval. Only a row that verifies as a run checks it, with the node's RPA Step Verification
+  (its Legacy HMAC Key, Revoked Versions and `acceptHmacUntil`) and RPA Site Login, gets a key-pair approval of the same
+  steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`. It needs RPA Step Signing with Key Type
+  Ed25519. **Approved** is the confirmation, and whoever confirms must be on the **Approver Allowlist**. The output is
+  `{ id, name, version, signature, approvedBy, migratedFrom, resignedBy }`: only `signature` goes back into the row.
+  Template **RPA: Approve by email**'s **Re-sign 0.2 approvals** page uses it.
 - **Approver**: where the approver comes from. **Approved By** (the default), or **Who Signed In to n8n on the Approval
   Form**: the n8n user who submitted the form page named in **Approval Form Page** (`Review and approve`), as n8n's
   form reports it. That form must use n8n User Auth. Nobody signed in there is refused, even with one address on the

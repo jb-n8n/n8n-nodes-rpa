@@ -331,6 +331,30 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
   its mail in the `mailpit_data` volume, across a restart or an upgrade (`docker compose down -v` deletes it). If an
   approval email is lost, wait for `expiresAt`, or delete the `pending` row.
 
+### Re-sign 0.2 approvals
+
+Bots approved with an HMAC key (RPA 0.2) run only while RPA Step Verification holds that key as its **Legacy HMAC
+Key**, and until the instance policy's `acceptHmacUntil`. The form **Re-sign 0.2 approvals** (n8n sign-in) signs them
+again with a key pair:
+
+1. An address that carries values for the form's fields is refused first (**Plain address?**), as on the import
+   form. Then **Steps table** and **Active approvals** read every `active` row of `playwright_steps`, and **Check 0.2
+   approvals** (Sign Steps with **Check Only**) checks each as a run does.
+2. The next page lists the rows with an HMAC signature that verify (name, version, approver) and asks once: **Re-sign
+   these approvals** or **Change nothing**. Rows signed for another RPA Site Login, or with another key, are not listed:
+   re-sign them on the copy of this workflow that has that Site Login.
+3. **Re-sign** (Sign Steps with **Re-Sign a 0.2 Approval**) checks each row again and signs it with the key pair: the
+   same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`. **Save re-signed** writes only the
+   new `signature` into that row while it is still `active`: its steps stay byte for byte as they were.
+4. The last page names what was re-signed, and each row that was not, with the reason.
+
+On **Check 0.2 approvals** and **Re-sign**, pick RPA Step Signing (Key Type Ed25519), RPA Step Verification (with the
+0.2 key in its Legacy HMAC Key) and the RPA Site Login of **Sign steps**, and type who may confirm in **Re-sign →
+Approver Allowlist**.
+
+**While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** Remove it once every 0.2 approval is re-signed. Until then, an earlier `acceptHmacUntil` in the instance
+policy, or **Revoked Versions**, limits what it can approve.
+
 ## RPA: One-time sign-in code
 
 The RPA node starts it when the site asks for a one-time code, with `{ requestedAt, account }` (`account` is the
