@@ -85,7 +85,7 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
 Secrets never go in flags. The command asks for them, or reads them from the environment (RPA Control's client key: from
 the file --control-key-file names):
   N8N_API_KEY            the n8n API key (the API key way only). Make an API key in n8n: Settings → n8n API → Create API key (as the owner or an admin), with Scopes All and the shortest expiry, and revoke it when the setup is done.
-                         The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read
+                         The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read
   RPA_CONNECTION_LINE    the rpa-runner:// line of a Windows machine (optional, as --windows asks for it): creates the RPA
                          Desktop Runner credential; with one your project has, it asks as --windows says.
   RPA_BROWSER_TOKEN      the browser service token, with --browser-url.

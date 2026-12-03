@@ -52,8 +52,12 @@ const OWN_NAMES = [FORM.name, SIGNING.name, VERIFY.name, RUNNER.name, BROWSER.na
 export const WHERE_LINE = 'The installer offers the Connection Line at its end. Or, on the Windows machine, in an administrator PowerShell: & "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens';
 
 export const WHERE_KEYS = 'Make an API key in n8n: Settings → n8n API → Create API key (as the owner or an admin), with Scopes All and the shortest expiry, and revoke it when the setup is done.';
-/** The stricter key: only the scopes this command uses, as n8n names them under Scopes → Custom. */
-const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read';
+/**
+ * The stricter key: only the scopes this command uses, as n8n names them under Scopes → Custom. The two Data Table
+ * scopes: --replace-signing-key checks a 0.2 key against the stored approvals (replace-key.mts: GET /data-tables and
+ * GET /data-tables/{id}/rows); without them it says so and uses the key as pasted.
+ */
+const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read';
 export const USAGE = [
   'Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]',
   '',
