@@ -3592,17 +3592,21 @@ Describe 'A failed install' {
   # Under the MSI nothing is registered after a failed first install, so nobody has an uninstall to run: the undo
   # leaves nothing the run made. An upgrade keeps its programs, tasks and data.
   Context 'run by the MSI (-FromMsi)' {
+    # RPA_TEST_NOT_PUT_BACK: a setting could not be put back. RPA_TEST_IN_USE: the program files cannot be removed.
     BeforeEach {
       $env:RPA_TEST_ORDER = ''
-      Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
+      Mock -ModuleName RpaInstall Restore-RpaSignInChanges { if ($env:RPA_TEST_NOT_PUT_BACK) { @(@{ Text = 'the registry value B'; Change = $null }) } else { @() } }
       Mock -ModuleName RpaInstall Stop-RpaRunUser { }
       Mock -ModuleName RpaInstall Remove-RpaUser { $env:RPA_TEST_ORDER += 'user;' }
       Mock -ModuleName RpaInstall Stop-RpaServices { $env:RPA_TEST_ORDER += 'stop;' }
       Mock -ModuleName RpaInstall Remove-RpaTasks { $env:RPA_TEST_ORDER += 'tasks;' }
-      Mock -ModuleName RpaInstall Remove-RpaProgramFiles { $env:RPA_TEST_ORDER += 'programs;' }
+      Mock -ModuleName RpaInstall Remove-RpaProgramFiles {
+        if ($env:RPA_TEST_IN_USE) { throw 'Could not remove C:\Program Files\RPA Runner\runner (in use). Close what is using it and run this again.' }
+        $env:RPA_TEST_ORDER += 'programs;'
+      }
       Mock -ModuleName RpaInstall Remove-RpaRunUserData { $env:RPA_TEST_ORDER += 'data;' }
     }
-    AfterEach { $env:RPA_TEST_ORDER = $null }
+    AfterEach { $env:RPA_TEST_ORDER = $null; $env:RPA_TEST_NOT_PUT_BACK = $null; $env:RPA_TEST_IN_USE = $null }
 
     It 'a first install for a user it did not create removes the tasks, the programs and the data directory it created' {
       $run = New-FailedRun (Join-Path $TestDrive 'msi-existing-user.json')
@@ -3638,7 +3642,7 @@ Describe 'A failed install' {
     }
 
     It 'names the program files when they cannot be removed, and still removes the data directory' {
-      Mock -ModuleName RpaInstall Remove-RpaProgramFiles { throw 'Could not remove C:\Program Files\RPA Runner\runner (in use). Close what is using it and run this again.' }
+      $env:RPA_TEST_IN_USE = '1'
       $run = New-FailedRun (Join-Path $TestDrive 'msi-in-use.json')
       $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $false
       $run.Layout.InstallDir = 'C:\Program Files\RPA Runner'
@@ -3648,7 +3652,7 @@ Describe 'A failed install' {
     }
 
     It 'removes nothing more when a setting could not be put back' {
-      Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @(@{ Text = 'the registry value B'; Change = $null }) }
+      $env:RPA_TEST_NOT_PUT_BACK = '1'
       $run = New-FailedRun (Join-Path $TestDrive 'msi-not-put-back.json')
       $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $false
       $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
