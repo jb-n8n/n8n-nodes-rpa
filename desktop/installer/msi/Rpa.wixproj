@@ -1,0 +1,11 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <!-- rpa-windows-x64.msi from Rpa.wxs. Build-Msi.ps1 builds it and gives the four properties below: the staged package
+       folder, the release version, the numeric MSI version and the custom action's RpaMsiActions.CA.dll. -->
+  <PropertyGroup>
+    <OutputName>rpa-windows-x64</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <DefineConstants>RpaPackageDir=$(RpaPackageDir);RpaVersion=$(RpaVersion);RpaMsiVersion=$(RpaMsiVersion);RpaActionsDll=$(RpaActionsDll)</DefineConstants>
+    <!-- ICE61 warns about AllowSameVersionUpgrades, which Rpa.wxs sets on purpose: a rebuild of a version replaces it. -->
+    <SuppressIces>ICE61</SuppressIces>
+  </PropertyGroup>
+</Project>
