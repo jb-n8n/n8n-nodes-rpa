@@ -4,7 +4,7 @@
 # deploy/test/control-e2e.compose.yml on top: n8n's main process and two workers with the RPA node, RPA Control and its
 # database, and three fake Windows machines (deploy/test/fake-machine.mjs). RPA Control serves TLS itself, set up as
 # .env.example says: RPA_CONTROL_HOST, and tls_cert.pem and tls_key.pem next to database_password in the secrets folder,
-# from a private CA made here with .env.example's commands. Its one address, https://RPA_CONTROL_HOST:<port>, is what the
+# from a private CA made here with the trial commands of docs/install/rpa-control.md (step 2). Its one address, https://RPA_CONTROL_HOST:<port>, is what the
 # machines dial, what RPA_CONTROL_PUBLIC_HOSTS holds and what n8n's credential names.
 #
 #   1. The stack is up; n8n reaches RPA Control at its one address, trusting the test CA.
@@ -105,13 +105,14 @@ mask "$(cat "$secrets/database_password")"
 mask "$(cat "$secrets/admin_key")"
 # The workers (uid 1000 in the n8n image) write the exports folder.
 chmod 777 "$work/exports"
-# A private CA and RPA Control's certificate for RPA_CONTROL_HOST, with .env.example's trial commands, for this run only.
+# A private CA and RPA Control's certificate for RPA_CONTROL_HOST, with the trial commands of docs/install/rpa-control.md
+# (step 2), for this run only.
 # The CA's certificate is the one the machines and n8n's credential trust.
 ca="$work/ca"
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 825 -subj "/CN=RPA trial CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout "$ca/rpa-ca-key.pem" -out "$ca/rpa-ca.pem" 2>/dev/null
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -subj "/CN=$rpa_control_host" -keyout "$secrets/tls_key.pem" -out "$ca/rpa.csr" 2>/dev/null
-printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' "$rpa_control_host" >"$ca/rpa.ext"
-openssl x509 -req -sha256 -days 397 -in "$ca/rpa.csr" -CA "$ca/rpa-ca.pem" -CAkey "$ca/rpa-ca-key.pem" -CAcreateserial -extfile "$ca/rpa.ext" -out "$secrets/tls_cert.pem" 2>/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=RPA trial CA" -addext basicConstraints=critical,CA:TRUE -keyout "$ca/rpa-ca-key.pem" -out "$ca/rpa-ca.pem" 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj "/CN=$rpa_control_host" -keyout "$secrets/tls_key.pem" -out "$ca/rpa.csr" 2>/dev/null
+printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$rpa_control_host" >"$ca/rpa.ext"
+openssl x509 -req -in "$ca/rpa.csr" -CA "$ca/rpa-ca.pem" -CAkey "$ca/rpa-ca-key.pem" -CAcreateserial -days 365 -extfile "$ca/rpa.ext" -out "$secrets/tls_cert.pem" 2>/dev/null
 chmod 644 "$secrets/tls_cert.pem" "$secrets/tls_key.pem"
 cp "$ca/rpa-ca.pem" "$work/machine/ca.pem"
 chmod 755 "$work/machine"
