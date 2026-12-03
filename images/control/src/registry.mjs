@@ -14,7 +14,7 @@
 // - dropMachine(machineId, code): closes a machine's leg; `machine_revoked` first sends `revoked` (on revoke), and
 //   `machine_released` closes with its close code (on release). Resolves to whether there was a leg;
 // - list(): every stored machine with its state: online (a leg whose last heartbeat is within offlineAfterMs), busy (as
-//   its heartbeat says, or holding a channel the service opened), lastSeen (the latest of the stored and the live time);
+//   its heartbeat says, or holding a channel the service opened), lastSeen (the latest of the stored and the live time), policyHash (from its last heartbeat);
 // - record(event): an event of the machine leg (machine.duplicate) is logged and handed to onEvent.
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { foldName, foldSql } from './names.mjs';
@@ -235,6 +235,8 @@ export function createRegistry({
           online: isOnline,
           busy: isOnline && (entry.heartbeat?.busy === true || entry.channel !== undefined),
           lastSeen: latest ? latest.toISOString() : null,
+          // As the machine's last heartbeat declared it (declared, not verified); undefined until it sent one.
+          policyHash: entry?.heartbeat?.policyHash,
         };
       });
     },

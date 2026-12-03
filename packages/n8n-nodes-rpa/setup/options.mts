@@ -248,6 +248,31 @@ export const SITE_LOGIN_SHEET_USAGE = [
   '  --json                 print one JSON object: data.fields, each with field, key, secret, value or add, and how.',
 ].join('\n');
 
+export const MACHINES_USAGE = [
+  'Usage: npx n8n-nodes-rpa machines migrate [--apply] --control <url> --control-key-file <file> [--machine "<runner>=<machine>"]… [options]',
+  '',
+  'Moves workflows that reach a Windows machine directly, with the RPA Desktop Runner credential, to RPA Control: every Run',
+  'Steps node that uses the runner directly is switched to Desktop Connection: Through RPA Control, Machine or Pool: One',
+  "Machine, with the machine's name, through n8n's API. Without --apply it only lists what it would do.",
+  '',
+  '  --machine "<runner>=<machine>"  the enrolled machine a runner credential is: the credential\'s name (or id) in n8n, then the',
+  "                         machine's name in RPA Control (control machines shows them). Once per credential. A name RPA",
+  '                         Control does not list is reported and left alone: it is never guessed.',
+  '  --apply                make the switch. A published workflow is published again.',
+  '  --control <url>        the address of RPA Control.',
+  '  --control-key-file <f> a file holding a client key (rpa_ck_…) of the pools the machines are in: it is only used to read',
+  '                         the list of machines, as the node\'s List Machines does. The admin key is never needed.',
+  '  --control-ca-file <f>  the PEM certificate of the authority that made RPA Control\'s certificate, if it is your own.',
+  '  --control-credential <name>  which RPA Control credential in n8n, by name, when a workflow\'s project has several. Only a credential the',
+  '                         workflow\'s project owns or has shared in is used; none is ever shared or moved by this command.',
+  `  --url <address>        n8n's address (default ${DEFAULT_URL}). http:// only on this machine.`,
+  '  --json                 print one JSON object: data.uses, each with workflow, node, credential, machine and result.',
+  '',
+  'The n8n API key (owner or admin; scopes workflow:list, workflow:read, workflow:update, workflow:activate, credential:list)',
+  'goes in N8N_API_KEY. A key or token on the command line is refused. Only Run Steps nodes are changed, and on them only',
+  'Desktop Connection, Machine or Pool, Machine Name and the credential; Import Steps nodes, which only pass the runner on, are left.',
+].join('\n');
+
 /** The commands, in the order help lists them: the name, what it does in one line, and its usage text. */
 export const COMMANDS = [
   { name: 'setup', summary: 'sets up n8n for importing a bot (npx n8n-nodes-rpa setup --help for its options).', help: USAGE },
@@ -258,6 +283,7 @@ export const COMMANDS = [
   { name: 'workflow copy-entry', summary: 'turns the agent entry into SDK code for a copy on another Site Login.', help: WORKFLOW_COPY_ENTRY_USAGE },
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
   { name: 'control', summary: "RPA Control's admin commands: enrollment tokens (make, list, revoke), machines, client keys (create, list, revoke), the audit outbox.", help: CONTROL_USAGE },
+  { name: 'machines migrate', summary: 'switches the nodes that use a direct RPA Desktop Runner to RPA Control, by machine name (--apply).', help: MACHINES_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
 

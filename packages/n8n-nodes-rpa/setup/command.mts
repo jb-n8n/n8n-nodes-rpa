@@ -7,8 +7,10 @@ import { usageError, type EnvelopeError, type Outcome } from './envelope.mjs';
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-type Flag = { type: 'string' } | { type: 'boolean' };
-type Values<F extends Record<string, Flag>> = { [K in keyof F]?: F[K]['type'] extends 'string' ? string : boolean } & { json?: boolean; help?: boolean };
+type Flag = { type: 'string'; multiple?: boolean } | { type: 'boolean' };
+type Values<F extends Record<string, Flag>> = {
+  [K in keyof F]?: F[K] extends { multiple: true } ? string[] : F[K]['type'] extends 'string' ? string : boolean;
+} & { json?: boolean; help?: boolean };
 
 /**
  * A command's flags: its own (`flags`), with --json and --help (-h), which every command takes. A usage error when a

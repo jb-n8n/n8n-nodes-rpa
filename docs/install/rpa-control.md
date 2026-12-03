@@ -220,6 +220,9 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
   `Authorization` value from a file in `control-secrets/` named by `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE`, and one whose
   certificate a private CA issued needs that CA in `RPA_CONTROL_AUDIT_CA_FILE`, set the same way. `control audit` shows
   the backlog and the last delivery error. The events, their fields and how to check their signature: [Audit events](../reference/audit-events.md).
+- **A workflow that still reaches a machine directly**: [Moving from a direct runner](../reference/operations.md#moving-from-a-direct-runner)
+  switches its nodes to RPA Control, and the List Machines operation ([operations](../reference/operations.md#list-machines)) lists
+  the machines a client key sees.
 - **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
   in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
   `docker compose exec control node -e "fetch('http://127.0.0.1:8081/metrics').then((r) => r.text()).then(console.log)"`.

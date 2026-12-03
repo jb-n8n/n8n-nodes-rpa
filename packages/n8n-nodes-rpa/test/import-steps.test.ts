@@ -241,7 +241,8 @@ describe('Import Steps: the description', () => {
     expect((d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation: 'importSteps' }, c, null, d)).map((c) => c.name)).toEqual([
       'playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'playwrightScriptSigningApi', 'rpaDesktopRunnerApi',
     ]);
-    expect((OPERATIONS.options as INodePropertyOptions[]).at(-1)).toEqual({
+    // List Machines closes the menu (docs/reference/operations.md): Import Steps is found by its value.
+    expect((OPERATIONS.options as INodePropertyOptions[]).find((o) => o.value === 'importSteps')).toEqual({
       name: 'Import Steps', value: 'importSteps', action: 'Import steps from a recording, code or a UiPath bot',
       description: 'Advanced: turn a Chrome Recorder export, Playwright code, a UiPath project, an RPA recording or a step document into steps for approval',
     });

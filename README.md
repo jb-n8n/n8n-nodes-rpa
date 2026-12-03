@@ -182,7 +182,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [AGENTS.md](AGENTS.md) | For coding agents: the rules, the agent entry, the `n8n-nodes-rpa` command, the recipe |
 | [Windows guide](docs/install/windows.md) | For the administrator: install, sign-in modes, the `rpa` command, allowing apps, upgrades |
 | [Desktop bots through RPA Control](docs/install/rpa-control.md) | RPA Control with the compose stack, from nothing to a run on a pool of machines |
-| [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, nine operations |
+| [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, ten operations |
 | [Steps](docs/reference/steps.md) | Every browser and desktop step, locators, conditions, sign-in, AI repair |
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |

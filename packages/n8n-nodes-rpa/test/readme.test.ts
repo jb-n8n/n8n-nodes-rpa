@@ -9,12 +9,14 @@ import {
 } from 'n8n-rpa-engine';
 import { SANDBOX } from 'n8n-rpa-sandbox/testing.js';
 import { RpaControlApi } from '../credentials/RpaControlApi.credentials.js';
+import { CONTROL_MACHINE_FIELDS } from '../nodes/Playwright/control.js';
 import { desktopConnectionProperties } from '../nodes/Playwright/description/runSteps.js';
 import { GUIDANCE } from '../nodes/Playwright/errors.js';
 import { NOT_REPLAYED_EVIDENCE_LINE } from '../nodes/Playwright/format.js';
+import { LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL } from '../nodes/Playwright/operations/listMachines.js';
 import { MISSING_VARIABLE_HINT } from '../nodes/Playwright/operations/runStepsParams.js';
 import { RUN_TABLE_COLUMNS, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
-import { readOptions } from '../setup/options.mjs';
+import { MACHINES_USAGE, readOptions } from '../setup/options.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -336,6 +338,29 @@ describe('the RPA Control install page', () => {
   });
 });
 
+describe('List Machines and machines migrate in the docs', () => {
+  it('the operations page names the fields the operation outputs, and the install page links the move', () => {
+    const s = section(doc.operations, '## List Machines');
+    const fields = [...s.matchAll(/^\| (`[^|]+`) \|/gm)].flatMap((m) => [...m[1].matchAll(/`([A-Za-z]+)`/g)].map((x) => x[1]));
+    expect(fields).toEqual([...CONTROL_MACHINE_FIELDS]);
+    expect(s).toContain('never the admin key');
+    expect(doc.rpaControl).toContain('(../reference/operations.md#moving-from-a-direct-runner)');
+    expect(doc.rpaControl).toContain('(../reference/operations.md#list-machines)');
+  });
+
+  it('the move names the command and only options it has, and says what it never does', () => {
+    const s = section(doc.operations, '### Moving from a direct runner');
+    expect(s).toContain('npx n8n-nodes-rpa machines migrate');
+    for (const flag of new Set([...s.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)].map((m) => m[0]))) expect(MACHINES_USAGE, flag).toContain(flag);
+    for (const text of ['NOT ENROLLED', 'never replaced by a similar one', '`--apply`', 'published again']) expect(s, text).toContain(text);
+  });
+
+  it('the errors reference has the messages List Machines gives, as the code says them', () => {
+    const s = section(doc.errors, '### List Machines');
+    for (const text of [LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL, 'refused the client key (unauthorized)', 'has no machine list (not_found)', 'did not answer as RPA Control']) expect(s, text).toContain(text);
+  });
+});
+
 describe('the RPA Control codes in the Windows guide and the errors reference', () => {
   it('the Windows guide splits a refused enrollment by RPA Control\'s code, as the machine prints it', () => {
     const rows = section(doc.windows, '## 11. When something fails');
@@ -389,13 +414,13 @@ describe('the move-a-bot guide', () => {
 
 describe('the operations reference', () => {
   it('names every operation with its action text, in order', () => {
-    const names = ['Screenshot', 'Get Page', 'Save as PDF', 'Extract Data', 'Fill and Submit Form', 'Download File', 'Run Steps', 'Sign Steps', 'Import Steps'];
+    const names = ['Screenshot', 'Get Page', 'Save as PDF', 'Extract Data', 'Fill and Submit Form', 'Download File', 'Run Steps', 'Sign Steps', 'Import Steps', 'List Machines'];
     const at = names.map((n) => doc.operations.indexOf(`| **${n}** |`));
     expect(at.every((i) => i > -1)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     for (const text of ['Take a screenshot of a page', 'Get the text, HTML or title of a page', 'Save a page as PDF', 'Extract a table or list from a page',
       'Fill in and submit a form', 'Download a file from a page', 'Run a list of browser or desktop steps', 'Sign a repaired step list',
-      'Import steps from a recording, code or a UiPath bot']) expect(doc.operations).toContain(text);
+      'Import steps from a recording, code or a UiPath bot', 'List the Windows machines of RPA Control']) expect(doc.operations).toContain(text);
     for (const n of names) expect(doc.operations, n).toMatch(new RegExp(`^##+ ${n}$`, 'm'));
   });
 
