@@ -276,6 +276,12 @@ jobs:
         timeout-minutes: 10
         run: dotnet build desktop/Rpa.Desktop.sln -c Release
 
+      # TEMPORARY (removed before merge): what a password field exposes through UI Automation, and whether a value
+      # pattern clear can land after the keystrokes behind it.
+      - name: TEMPORARY password fill probe
+        timeout-minutes: 10
+        run: ./desktop/runner/test/password-fill-probe.ps1
+
       # The spike: can UI Automation (the OS's own client, not our code) see a WinForms window on this runner? If this
       # fails, the hosted runner has no usable desktop and nothing after it can work.
       - name: UI Automation spike (Windows PowerShell's UIAutomationClient sees the ERP Demo sign-in window)
