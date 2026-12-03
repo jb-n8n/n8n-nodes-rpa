@@ -130,6 +130,9 @@ internal sealed class PolicyFiles : IPolicyFiles
 
     public IReadOnlyList<string> Problems(string path) => PolicyFileCheck.Problems(path);
 
+    // The tool runs elevated; the runner of an install runs as a bot user that is no administrator.
+    public string? HelperFolderProblem(string folder) => PolicyFileCheck.ProgramPlaceProblem(folder, trustSelf: false);
+
     /// <summary>A link (a junction, for one) is refused whatever it points to: the old policy would be copied into
     /// its target.</summary>
     public IReadOnlyList<string> BackupFolderProblems(string folder) =>

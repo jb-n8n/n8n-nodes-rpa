@@ -26,6 +26,11 @@ public interface IPolicyFiles
     /// an administrator owns them or can change them); empty when it would pass.</summary>
     IReadOnlyList<string> Problems(string path);
 
+    /// <summary>Why the runner would refuse a helper process pattern whose fixed folder this is, as it checks at start
+    /// for a runner that is not an administrator (someone else can change the folder or one above it); null when it
+    /// would pass.</summary>
+    string? HelperFolderProblem(string folder);
+
     /// <summary>What is wrong with an existing backup folder: it is a link, or someone other than an administrator
     /// owns it, can change it or can create files or folders in it. Empty when the tool would use it.</summary>
     IReadOnlyList<string> BackupFolderProblems(string folder);
@@ -174,9 +179,11 @@ public static class PolicyCommand
 
     public const string Usage = """
         Usage: RpaPolicy show [--policy <path>]
+               RpaPolicy check [--policy <path>]
                RpaPolicy apply <change.json> [--yes] [--close-on-success] [--policy <path>]
                RpaPolicy allow-app <path-to-exe> [--pin-hash] [--yes] [--policy <path>]
           show          Print the policy file
+          check         Say whether the runner starts with the policy file (exit code 1 when not)
           apply         Add what a change file lists to the policy (from a copy the tool keeps in
                         policy-changes beside the policy file)
           allow-app     Add an application to the policy's allowedApps
@@ -347,6 +354,7 @@ public static class PolicyCommand
         return arguments.Command switch
         {
             "show" => Show(arguments.PolicyPath, output, files),
+            "check" => Check(arguments.PolicyPath, output, files),
             "apply" => Change(CopiedChange(arguments.Target!, arguments.PolicyPath, files), arguments, input, output, files, restartRunner, console, ending),
             _ => Change(AllowApp(arguments, files), arguments, input, output, files, restartRunner, console, ending),
         };
@@ -360,8 +368,9 @@ public static class PolicyCommand
     /// <summary>The command, its one file argument (none for show) and its options, or null for anything else.</summary>
     private static Arguments? Parse(string[] args)
     {
-        if (args.Length == 0 || args[0] is not ("show" or "apply" or "allow-app")) return null;
+        if (args.Length == 0 || args[0] is not ("show" or "check" or "apply" or "allow-app")) return null;
         var command = args[0];
+        var reads = command is "show" or "check";
         string? target = null, policy = null;
         bool yes = false, pinHash = false, closeOnSuccess = false;
         for (var i = 1; i < args.Length; i++)
@@ -369,14 +378,14 @@ public static class PolicyCommand
             switch (args[i])
             {
                 case "--policy" when i + 1 < args.Length: policy = args[++i]; break;
-                case "--yes" when command != "show": yes = true; break;
+                case "--yes" when !reads: yes = true; break;
                 case "--pin-hash" when command == "allow-app": pinHash = true; break;
                 case "--close-on-success" when command == "apply": closeOnSuccess = true; break;
-                case var a when !a.StartsWith("--", StringComparison.Ordinal) && target is null && command != "show": target = a; break;
+                case var a when !a.StartsWith("--", StringComparison.Ordinal) && target is null && !reads: target = a; break;
                 default: return null;
             }
         }
-        if (target is null && command != "show") return null;
+        if (target is null && !reads) return null;
         return new Arguments(command, target, policy, yes, pinHash, closeOnSuccess);
     }
 
@@ -395,6 +404,24 @@ public static class PolicyCommand
         // and a long line is printed in rows.
         foreach (var line in text.TrimEnd('\r', '\n').Split('\n')) PrintRows(output, line.TrimEnd('\r'));
         PolicyChange.Parse(text, policyPath);
+        return 0;
+    }
+
+    /// <summary>
+    /// The runner's own start checks of the policy file, before anything is changed (the installer runs this before an
+    /// upgrade): who can change the file and its folder, its text, and the fixed folders of its helper process patterns.
+    /// A refusal is the runner's sentence (Run prints it, exit code 1). No file is nothing to check: the runner's
+    /// installer writes one.
+    /// </summary>
+    private static int Check(string policyPath, TextWriter output, IPolicyFiles files)
+    {
+        if (ExistingPolicy(policyPath, files) is not { } bytes)
+        {
+            Print(output, $"There is no policy file at {policyPath} to check.");
+            return 0;
+        }
+        RunnerPolicy.Parse(Text(bytes, bytes.Length), policyPath).CheckHelperFolders(files.HelperFolderProblem, policyPath);
+        PrintRows(output, $"The runner can start with the policy at {policyPath}.");
         return 0;
     }
 
@@ -582,6 +609,9 @@ public static class PolicyCommand
             ending.Clean = notes.Count == 0;
             return 0;
         }
+        // The runner would not start with a helper pattern whose folder others can change: refused before anything is
+        // written, in the runner's own words.
+        RunnerPolicy.Parse(result.Json, arguments.PolicyPath).CheckHelperFolders(files.HelperFolderProblem, arguments.PolicyPath);
         // The notes come first: the lines that widen what may run stay below them, near the prompt.
         var rows = notes.Concat(PolicyChange.Printed(result.Summary)).ToList();
         if (rows.Prepend(Visible(first)).Sum(row => row.Length + 1) > MaxSummaryLength)

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Time.Testing;
 using Rpa.Runner.Core.Protocol;
 using Rpa.Runner.Core.Runs;
+using Rpa.Runner.Core.Ui;
 
 namespace Rpa.Runner.Core.Tests;
 
@@ -239,5 +240,54 @@ public sealed class RunManagerTests : IDisposable
         File.WriteAllText(Path.Combine(stale, "old.csv"), "x");
         _runs.SweepStaleExportDirs();
         Assert.False(Directory.Exists(stale));
+    }
+}
+
+/// <summary>The time-limited call the Windows driver reads the clipboard through: a blocked read cannot hold up a run,
+/// and blocked threads cannot pile up.</summary>
+public sealed class TimedCallTests
+{
+    [Fact]
+    public void A_call_that_runs_out_of_time_fails_for_good_and_no_second_thread_starts_while_it_is_blocked()
+    {
+        var call = TimedCall.Clipboard(TimeSpan.FromMilliseconds(200));
+        using var release = new ManualResetEventSlim();
+        var e = Assert.Throws<RpcException>(() => call.Run<string?>(() => { release.Wait(); return "late"; }));
+        Assert.Equal(RpcErrors.TimeoutCode, e.Code);
+        Assert.Equal(
+            "timeout: the application that owns the clipboard did not hand over its text within 0.2 seconds (clipboard.read); " +
+            "check that the app the run started still responds",
+            e.Message);
+        Assert.True(call.Busy);
+
+        // While the first call is still blocked, the next one is refused at once and starts no thread.
+        var ran = false;
+        e = Assert.Throws<RpcException>(() => call.Run<string?>(() => { ran = true; return "x"; }));
+        Assert.Equal(RpcErrors.TimeoutCode, e.Code);
+        Assert.Equal(
+            "timeout: an earlier clipboard read still waits for the application that owns the clipboard (clipboard.read); " +
+            "it ends when that application answers or closes, and the end of the run closes it",
+            e.Message);
+        Assert.False(ran);
+        Assert.Equal(1, call.ThreadsStarted);
+
+        // Once it ends, calls run again.
+        release.Set();
+        Assert.True(SpinWait.SpinUntil(() => !call.Busy, TimeSpan.FromSeconds(10)));
+        Assert.Equal("x", call.Run<string?>(() => "x"));
+        Assert.Equal(2, call.ThreadsStarted);
+    }
+
+    [Fact]
+    public void A_failure_inside_the_call_comes_out_as_it_is()
+    {
+        var call = TimedCall.Clipboard(TimeSpan.FromSeconds(10));
+        // A busy clipboard stays retryable (clipboard.read tries again for 2 seconds); a refusal stays a refusal.
+        var busy = Assert.Throws<RetryableActionException>(() => call.Run<string?>(() => throw new RetryableActionException("another application holds the clipboard")));
+        Assert.Equal("another application holds the clipboard", busy.Message);
+        var refused = Assert.Throws<RpcException>(() => call.Run<string?>(() => throw RpcErrors.PolicyRefused("no")));
+        Assert.Equal(RpcErrors.PolicyRefusedCode, refused.Code);
+        Assert.False(call.Busy);
+        Assert.Null(call.Run<string?>(() => null));
     }
 }

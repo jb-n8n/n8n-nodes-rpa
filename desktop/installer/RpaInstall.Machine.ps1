@@ -417,6 +417,7 @@ function Get-RpaMachineFacts {
     SupervisorDirState         = $null
     ControlProblem             = $null
     ControlSettingsProblem     = $null
+    PolicyProblem              = $null
   }
   $package = Get-RpaBrowserPackageFacts $SourceDir
   foreach ($name in $package.Keys) { $facts[$name] = $package[$name] }
@@ -557,6 +558,14 @@ function Get-RpaMachineFacts {
   $facts.PolicyChangesState = Get-RpaPathState $layout.ChangesDir
   $facts.SupervisorDirState = Get-RpaPathState $layout.SupervisorDir
   foreach ($name in $script:DataFiles.Keys) { $facts.DataFiles[$name] = Get-RpaPathState (Join-Path $layout.DataDir $name) }
+  # A policy that is kept: whether this package's runner starts with it (a policy file the plan refuses by itself is not
+  # handed to a program).
+  $policy = $facts.DataFiles['policy.json']
+  if ($policy.Exists -and -not $policy.IsLink -and $policy.OwnerTrusted -and $policy.Links -le 1) {
+    $exe = $null
+    if ($SourceDir) { $exe = Join-Path (Join-Path $SourceDir 'runner') 'RpaPolicy.exe' }
+    $facts.PolicyProblem = Get-RpaPolicyProblem $exe
+  }
   # Everything else that is in a data directory that is there already.
   if ($facts.DataDirState.Exists -and -not $facts.DataDirState.IsLink -and $facts.DataDirState.OwnerTrusted) {
     $facts.DataDirEntries = Get-RpaDataEntries $layout.DataDir
@@ -2317,6 +2326,33 @@ function Get-RpaControlProblem([string]$Url, [string]$Exe, [string]$Proxy, [Mana
   }
   if (-not $why) { $why = 'RpaSupervisor.exe check ended with exit code {0}' -f $result.Code }
   @{ Problem = $why.TrimEnd('.'); Settings = $null }
+}
+
+# Whether the runner starts with the policy file that is there, before the install changes anything: -Exe (the
+# package's RpaPolicy.exe) check runs the new runner's own start checks of %ProgramData%\RPA Runner\policy.json (who
+# can change it, its text, the folders of its helper process patterns), 60 s at most. Returns nothing when it would
+# start, else why not: the runner's refusal as the tool printed it, its rows put together again. A tool that is not
+# there or does not answer is a reason too: the install does not go on without the answer.
+function Get-RpaPolicyProblem([string]$Exe) {
+  if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return ('the package has no {0} to check it with' -f $Exe) }
+  try { $result = Invoke-RpaSupervisorProgram $Exe 'check' @() 60 'the check of the policy did not finish.' }
+  catch { return $_.Exception.Message.Trim().TrimEnd('.') }
+  if ($result.Code -eq 0) { return $null }
+  $why = (Join-RpaToolRows ('{0}{1}{2}' -f $result.Output, "`n", $result.Error)).TrimEnd('.')
+  if (-not $why) { $why = 'RpaPolicy.exe check ended with exit code {0}' -f $result.Code }
+  $why
+}
+
+# What RpaPolicy.exe printed as one line of text: it prints a long line in rows, and every row after the first starts
+# with eight spaces (put together without them, the rows are the line: a row broken after a space ends with it);
+# lines are joined with a space, and its "Press Enter to close." is left out.
+function Join-RpaToolRows([string]$Text) {
+  $lines = New-Object Collections.Generic.List[string]
+  foreach ($row in ($Text -split "`r?`n")) {
+    if ($row.StartsWith('        ') -and $lines.Count -gt 0) { $lines[$lines.Count - 1] += $row.Substring(8) }
+    elseif ($row.Trim() -and $row.Trim() -ne 'Press Enter to close.') { $lines.Add($row.TrimStart()) }
+  }
+  (@($lines | ForEach-Object { $_.Trim() }) -join ' ').Trim()
 }
 
 # Runs -Exe (RpaSupervisor.exe, the program rpa enroll runs) as `enroll --url <-Url> [--name <-Name>]` and the route
