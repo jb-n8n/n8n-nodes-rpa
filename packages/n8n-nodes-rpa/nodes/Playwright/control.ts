@@ -222,7 +222,22 @@ export interface RpaControlCheckOptions {
   resolve?: (host: string) => Promise<{ address: string; family: number }>;
 }
 
-interface Answer { status: number; retryAfter?: string; body: string }
+interface Answer { status: number; retryAfter?: string; body: string; keyExchange: string }
+
+/**
+ * The sentence a test adds about the key exchange of the TLS connection that carried a request, from Node's
+ * getEphemeralKeyInfo() on its socket: the group's name, post-quantum when it is an ML-KEM group (X25519MLKEM768 and
+ * the other hybrids). Empty when the runtime names no group: plain http, or Node.js 22, which names a classical group
+ * but not a hybrid one (Node.js 24.19 and later name both). Never a guess.
+ */
+export function keyExchangeSentence(socket: unknown): string {
+  const report = (socket as { getEphemeralKeyInfo?: () => unknown } | null | undefined)?.getEphemeralKeyInfo;
+  if (typeof report !== 'function') return '';
+  const info = attempt(() => report.call(socket));
+  const name = typeof info === 'object' && info !== null ? (info as { name?: unknown }).name : undefined;
+  if (typeof name !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) return '';
+  return ` Key exchange: ${name} (${/MLKEM/i.test(name) ? 'post-quantum' : 'not post-quantum'}).`;
+}
 
 /**
  * A lookup that resolves the host name once and gives that address to every request that asks: both requests of the
@@ -253,7 +268,9 @@ function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHe
     const onAnswer = (res: IncomingMessage) => {
       const chunks: Buffer[] = [];
       let size = 0;
-      const finish = () => done(resolve)({ status: res.statusCode ?? 0, retryAfter: res.headers['retry-after'], body: Buffer.concat(chunks).toString('utf8') });
+      // Read while the connection is open: a closed socket no longer reports its key exchange.
+      const keyExchange = keyExchangeSentence(res.socket);
+      const finish = () => done(resolve)({ status: res.statusCode ?? 0, retryAfter: res.headers['retry-after'], body: Buffer.concat(chunks).toString('utf8'), keyExchange });
       res.on('data', (chunk: Buffer) => {
         size += chunk.length;
         if (size > maxBytes) {
@@ -268,8 +285,9 @@ function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHe
     const req = (tls ? httpsRequest : httpRequest)(url, options, onAnswer);
     // A service that upgrades: the socket is closed at once, nothing is read from it or written to it.
     req.on('upgrade', (res: IncomingMessage, socket) => {
+      const keyExchange = keyExchangeSentence(socket);
       socket.destroy();
-      done(resolve)({ status: res.statusCode ?? 101, body: '' });
+      done(resolve)({ status: res.statusCode ?? 101, body: '', keyExchange });
     });
     req.on('error', (error) => {
       // Nothing more is read or sent on a request that failed: its socket is closed at once.
@@ -347,7 +365,8 @@ export interface RpaControlCheck { status: 'OK' | 'Error'; message: string }
  * accepted the key and refused only the missing target; nothing waits, nothing is opened, no machine is reserved.
  * Only RPA Control's own answers count: 400 invalid_message, or 429 rate_limited (a key at one of its caps), pass;
  * 401 unauthorized is a refused key; 429 too_many_connections, and 503 not_leader after every try, mean busy, with the
- * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown.
+ * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown. A pass names
+ * the key exchange of the connection that carried the key, when the runtime reports it (keyExchangeSentence).
  */
 export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<RpaControlCheck> {
   const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS } = options;
@@ -378,9 +397,9 @@ export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: Co
   const { answer, code, leaderless } = waited;
   if (leaderless) return fail(`${rpaControlReplicasChanging(at)} The client key was not checked.`);
   const status = answer.status;
-  if (status === 400 && code === 'invalid_message') return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.` };
+  if (status === 400 && code === 'invalid_message') return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.${answer.keyExchange}` };
   if (status === 429 && code === 'rate_limited') {
-    return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.` };
+    return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.${answer.keyExchange}` };
   }
   if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
   if (status === 429 && code === 'too_many_connections') {
