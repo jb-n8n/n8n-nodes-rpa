@@ -6186,6 +6186,8 @@ Describe 'Get-Rpa.ps1' {
   It 'downloads from the release it belongs to, at an address written in the script' {
     Get-RpaDownloadUrl '0.3.0' 'rpa-windows-x64.zip' | Should -BeExactly 'https://github.com/jb-n8n/n8n-nodes-rpa/releases/download/desktop-v0.3.0/rpa-windows-x64.zip'
     Get-RpaDownloadUrl '0.3.0' 'rpa-windows-x64.zip.sha256' | Should -BeExactly 'https://github.com/jb-n8n/n8n-nodes-rpa/releases/download/desktop-v0.3.0/rpa-windows-x64.zip.sha256'
+    # A pre-release's version is the whole text, so it names its own release.
+    Get-RpaDownloadUrl '0.3.0-beta.1' 'rpa-windows-x64.zip' | Should -BeExactly 'https://github.com/jb-n8n/n8n-nodes-rpa/releases/download/desktop-v0.3.0-beta.1/rpa-windows-x64.zip'
     # Only the script's own values: no parameter names an address, and the copy in the repository names no release.
     $ast = [Management.Automation.Language.Parser]::ParseFile($script:GetRpa, [ref]$null, [ref]$null)
     @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) | Should -Not -Contain 'Url'
@@ -6728,6 +6730,12 @@ public static class Program {
       @(Get-GhCalls | Where-Object { $_ -like 'attestation*' }).Count | Should -Be 0
     }
 
+    It 'checks the attestation of a pre-release for the tag of its own version' {
+      Set-FakeGh 0 0
+      (Test-RpaAttestation $script:FakeGh 'ready' 'C:\x\rpa-windows-x64.zip' '0.3.0-beta.1' $false $false).Line | Should -BeExactly 'The attestation: gh accepted it (desktop-release.yml of jb-n8n/n8n-nodes-rpa, tag desktop-v0.3.0-beta.1).'
+      (Get-GhCalls)[-1] | Should -BeLike '*--source-ref refs/tags/desktop-v0.3.0-beta.1'
+    }
+
     It 'without a named SHA-256 goes on when a signed-in GitHub CLI accepts the attestation, and stops when it refuses' {
       Set-FakeGh 0 0
       (Test-RpaAttestation $script:FakeGh 'ready' 'C:\x\rpa-windows-x64.zip' '0.3.0' $false $false).Line | Should -BeExactly 'The attestation: gh accepted it (desktop-release.yml of jb-n8n/n8n-nodes-rpa, tag desktop-v0.3.0).'
@@ -6759,7 +6767,7 @@ public static class Program {
     BeforeAll {
       $script:Stage = Join-Path (Join-Path $script:InstallerDir 'build') 'Stage.ps1'
       $ast = [Management.Automation.Language.Parser]::ParseFile($script:Stage, [ref]$null, [ref]$null)
-      foreach ($name in 'Get-ReleaseGetRpa', 'Get-NuGetComponents', 'Get-LicenseFiles', 'Get-ListWithout', 'Get-NoticesIndex', 'Get-NoticesSection', 'Get-PackageNotices') {
+      foreach ($name in 'Get-ReleaseGetRpa', 'Read-DesktopVersion', 'Get-NuGetComponents', 'Get-LicenseFiles', 'Get-ListWithout', 'Get-NoticesIndex', 'Get-NoticesSection', 'Get-PackageNotices') {
         $function = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false))
         if ($function.Count -ne 1) { throw "Stage.ps1 defines no function $name" }
         . ([scriptblock]::Create($function[0].Extent.Text))
@@ -6806,6 +6814,21 @@ public static class Program {
       { Get-ReleaseGetRpa $source '0.3' $hash $browserHash } | Should -Throw
       { Get-ReleaseGetRpa $source '0.3.0' 'abc' $browserHash } | Should -Throw
       { Get-ReleaseGetRpa $source '0.3.0' $hash '' } | Should -Throw
+      (Get-ReleaseGetRpa $source '0.3.0-beta.1' $hash $browserHash) | Should -BeExactly ($source.Replace("`$Version = ''", "`$Version = '0.3.0-beta.1'").Replace("`$PackageSha256 = ''", "`$PackageSha256 = '$hash'").Replace("`$BrowserPackageSha256 = ''", "`$BrowserPackageSha256 = '$browserHash'"))
+      foreach ($bad in '0.3.0-rc.1', '0.3.0-beta', '0.3.0-beta.0', '0.3.0-beta.01', '0.3.0-beta.1.2', '0.3.0+build', "0.3.0`n") {
+        { Get-ReleaseGetRpa $source $bad $hash $browserHash } | Should -Throw -ExpectedMessage '*is not a version.'
+      }
+    }
+
+    It 'reads the one <Version> of Directory.Build.props: major.minor.patch, or major.minor.patch-beta.N' {
+      Read-DesktopVersion '<Project><PropertyGroup><Version>0.2.0</Version></PropertyGroup></Project>' | Should -BeExactly '0.2.0'
+      Read-DesktopVersion "<Project>`r`n  <Version>0.3.0-beta.1</Version>`r`n</Project>" | Should -BeExactly '0.3.0-beta.1'
+      Read-DesktopVersion '<Version>0.3.0-beta.12</Version>' | Should -BeExactly '0.3.0-beta.12'
+      foreach ($bad in '', '<Project/>', '<Version>0.3.0</Version><Version>0.3.0</Version>', '<Version></Version>', '<Version>0.3</Version>', '<Version>0.3.0-rc.1</Version>', '<Version>0.3.0-beta</Version>', '<Version>0.3.0-beta.0</Version>', '<Version>0.3.0-beta.01</Version>', '<Version>0.3.0-beta.1.2</Version>', '<Version>0.3.0+build</Version>', "<Version>0.3.0`n</Version>", '<Version> 0.3.0</Version>') {
+        { Read-DesktopVersion $bad } | Should -Throw -ExpectedMessage '*Version*'
+      }
+      # The file in the repository is read by the same function, and is a version Stage.ps1 accepts.
+      Read-DesktopVersion (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir '../Directory.Build.props')) | Should -Match '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$'
     }
 
     It 'puts rpa.cmd and scripts\rpa.ps1 into the package, and Get-Rpa.ps1 beside the zips' {

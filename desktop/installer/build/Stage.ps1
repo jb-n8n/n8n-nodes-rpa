@@ -63,7 +63,8 @@
 #     records video), and writes the list without its files into browser\ms-playwright.sha256.
 # npm and Playwright's installer run without what the environment could say about where and how to download: the
 # variables in $DownloadVariables are cleared for them (and only for them).
-# VERSION and browser\VERSION are the <Version> of desktop\Directory.Build.props, the version the runner reports: the
+# VERSION and browser\VERSION are the <Version> of desktop\Directory.Build.props (X.Y.Z, or X.Y.Z-beta.N for a
+# pre-release), the version the runner reports: the
 # installer refuses browser files of another version than the package.
 [CmdletBinding()]
 param(
@@ -104,12 +105,22 @@ $browserSource = Join-Path $repo 'images\browser'
 # desktop\installer\Get-Rpa.ps1 as it is published beside the zips: the same text with the version and the SHA-256 of
 # each zip written into its three empty lines for them.
 function Get-ReleaseGetRpa([string]$Source, [string]$Version, [string]$Sha256, [string]$BrowserSha256) {
-  if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw ('{0} is not a version.' -f $Version) }
+  if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?\z') { throw ('{0} is not a version.' -f $Version) }
   foreach ($hash in $Sha256, $BrowserSha256) { if ($hash -notmatch '^[0-9a-f]{64}$') { throw ('{0} is not a SHA-256.' -f $hash) } }
   foreach ($line in "`$Version = ''", "`$PackageSha256 = ''", "`$BrowserPackageSha256 = ''") {
     if (([regex]::Matches($Source, ('(?m)^{0}\r?$' -f [regex]::Escape($line)))).Count -ne 1) { throw ('Get-Rpa.ps1 does not hold the line {0} exactly once.' -f $line) }
   }
   $Source.Replace("`$Version = ''", ("`$Version = '{0}'" -f $Version)).Replace("`$PackageSha256 = ''", ("`$PackageSha256 = '{0}'" -f $Sha256)).Replace("`$BrowserPackageSha256 = ''", ("`$BrowserPackageSha256 = '{0}'" -f $BrowserSha256))
+}
+
+# The one <Version> of desktop\Directory.Build.props (-Properties is the file's text): major.minor.patch, or
+# major.minor.patch-beta.<N> for a pre-release (N from 1, no leading zeros), as the release tag desktop-v<version> names it.
+function Read-DesktopVersion([string]$Properties) {
+  $found = [regex]::Matches($Properties, '<Version>([^<]*)</Version>')
+  if ($found.Count -ne 1) { throw 'desktop\Directory.Build.props must hold exactly one <Version>.' }
+  $version = $found[0].Groups[1].Value
+  if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?\z') { throw ('desktop\Directory.Build.props names the <Version> {0}, not major.minor.patch or major.minor.patch-beta.N.' -f $version) }
+  $version
 }
 
 function Get-Sha256([string]$File) {
@@ -313,9 +324,7 @@ Write-Host 'The installer, the license and the version'
 Copy-Named $installer @('Install-Rpa.ps1', 'Uninstall-Rpa.ps1', 'RpaInstall.psd1', 'RpaInstall.Plan.ps1', 'RpaInstall.SignIn.ps1', 'RpaInstall.Machine.ps1', 'rpa.cmd') $stage
 Copy-Named (Join-Path $installer 'scripts') @('start-loop.ps1', 'start-runner.ps1', 'Show-RpaConnection.ps1', 'rpa.ps1') (Join-Path $stage 'scripts')
 Copy-Named $repo @('LICENSE') $stage
-$properties = Get-Content -Raw -LiteralPath (Join-Path $repo 'desktop\Directory.Build.props')
-if ($properties -notmatch '<Version>(\d+\.\d+\.\d+)</Version>') { throw 'desktop\Directory.Build.props names no <Version>.' }
-$version = $Matches[1]
+$version = Read-DesktopVersion (Get-Content -Raw -LiteralPath (Join-Path $repo 'desktop\Directory.Build.props'))
 [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), $version + "`r`n", [Text.Encoding]::ASCII)
 
 Write-Host 'The runner, the supervisor, the policy tool, the recorder and the demo app'

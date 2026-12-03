@@ -170,8 +170,7 @@ internal sealed class SupervisorService : ServiceBase
             _log.Info($"The RPA Supervisor connects to RPA Control at {audience}: RPA Control's certificate {transport.DescribeCertificate()}.");
             // The route of each connection, the machine leg's and the data channels', logged when it changes.
             var route = new RouteLog(_log, audience);
-            var version = typeof(SupervisorService).Assembly.GetName().Version ?? new Version(0, 0, 0);
-            var options = new ControlConnectorOptions(settings.Url, settings.MachineId, key.Sign, $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}");
+            var options = new ControlConnectorOptions(settings.Url, settings.MachineId, key.Sign, ProductVersion.Of(typeof(SupervisorService).Assembly));
             var channels = new DataChannels(new ControlDataChannelDialer(transport.Handler(route.Routed)),
                 (IRunSession?)_manager ?? new NoRunSession(),
                 new RunnerDialer(runnerPort, SupervisorFiles.RunnerToken(DataDirectory, botUser, _log), SupervisorFiles.RunnerFingerprint(DataDirectory, botUser, _log),

@@ -325,7 +325,7 @@ function Open-RpaBrowserZip([hashtable]$Browser, [string]$Release, [string]$Vers
     }
   }
   $held = Read-RpaZipText $archive 'browser/VERSION'
-  if ($held -notmatch '^\d+\.\d+\.\d+$') { throw ('{0} holds no browser\VERSION with a version. Nothing was unpacked: do not use this zip.' -f $Browser.ZipPath) }
+  if ($held -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?\z') { throw ('{0} holds no browser\VERSION with a version. Nothing was unpacked: do not use this zip.' -f $Browser.ZipPath) }
   if ($held -ne $Version) { throw ('{0} holds the browser of version {1}, and {2} is version {3}. Nothing was unpacked.' -f $Browser.ZipPath, $held, $Of, $Version) }
   $refusal = & $Attest $Browser.ZipPath $Version ([bool]$Browser.Named) ($BrowserPackageName + '.zip')
   if ($refusal) { throw ('{0} Nothing was unpacked.' -f $refusal) }
@@ -355,7 +355,7 @@ function Expand-RpaPackage([string]$ZipPath, [string]$ShaPath, [string]$Named, [
       }
     }
     $held = Read-RpaZipText $archive ($PackageName + '/VERSION')
-    if ($held -notmatch '^\d+\.\d+\.\d+$') { throw ('{0} holds no {1}\VERSION with a version. Nothing was unpacked: do not use this zip.' -f $ZipPath, $PackageName) }
+    if ($held -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?\z') { throw ('{0} holds no {1}\VERSION with a version. Nothing was unpacked: do not use this zip.' -f $ZipPath, $PackageName) }
     if ($Version -and $held -ne $Version) { throw ('{0} holds version {1}, and this Get-Rpa.ps1 is for version {2}. Nothing was unpacked.' -f $ZipPath, $held, $Version) }
     $refusal = & $Attest $ZipPath $held ([bool]$Named) ($PackageName + '.zip')
     if ($refusal) { throw ('{0} Nothing was unpacked.' -f $refusal) }

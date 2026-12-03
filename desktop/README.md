@@ -532,13 +532,14 @@ builds of the runner and the demo app (no .NET install needed).
 The maintainers release the Windows package, `rpa-windows-x64.zip` and the browser package `rpa-browser-windows-x64.zip`,
 from the `Desktop release` workflow
 (`.github/workflows/desktop-release.yml`). Pushing a tag `desktop-v<version>`, where `<version>` is the `<Version>` in
-`desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it. A tag `desktop-v<version>-beta.<N>`
-(for example `desktop-v0.3.0-beta.1`; `<N>` is a number from 1 without leading zeros) releases the same way, with the
-same `<Version>`, and makes the GitHub Release a prerelease; no other suffix is accepted (not `-rc.1`, `-beta`,
-`-beta.01`, `-beta.1.2` or `+build`). The package, its SBOMs and `CHANGELOG.md` keep the plain version, so
-`Get-Rpa.ps1` of a prerelease looks for the release `desktop-v<version>`, not for the prerelease: the release notes
-say so, and a prerelease is installed from its downloaded zips (check them with the commands below, with the tag in
-place of `desktop-v<version>`). The environment's deployment tag rule `desktop-v*` (below) matches beta tags too.
+`desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it. For a pre-release the `<Version>` is
+`<major>.<minor>.<patch>-beta.<N>` (for example `0.3.0-beta.1`; `<N>` is a number from 1 without leading zeros) and the
+tag is `desktop-v0.3.0-beta.1`: the tag is always `desktop-v` and the `<Version>`, nothing else. The GitHub Release of
+a version with `-beta.<N>` is a prerelease; no other suffix is accepted (not `-rc.1`, `-beta`, `-beta.01`, `-beta.1.2`
+or `+build`). A pre-release carries its whole version everywhere: the `VERSION` files, `Get-Rpa.ps1` (which downloads
+its own release), the SBOMs, the version the runner and the RPA Supervisor report, and the `CHANGELOG.md` section
+`## 0.3.0-beta.1`, which becomes its notes. The environment's deployment tag rule `desktop-v*` (below) matches these
+tags too.
 
 1. It checks that the environment `desktop-release` exists and has required reviewers, that the tag names that
    version, that the tagged commit is on `main`, and that `CHANGELOG.md` has a section `## <version>`, which becomes
