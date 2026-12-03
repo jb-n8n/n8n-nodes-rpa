@@ -2,11 +2,14 @@
 // one challenge with its key, sends heartbeats, opens a data channel on `open` with a signature the service checks,
 // runs an in-process runner over it that refuses a second run as busy, follows the order-of-messages rules, and
 // reconnects or stops as the reconnect table says. The stand-in service closes the leg with invalid_message on any
-// message before the welcome other than one auth. node:test, no dependencies.
+// message before the welcome other than one auth. With `frames`, it speaks a resumable channel's frames: its codec and
+// window run every case of protocol/fixtures/resume, and the test plays the worker on the channel. node:test, no
+// dependencies.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { CONTROL_LIMITS, CONTROL_PATHS } from '../protocol/limits.mjs';
 import { ControlProtocolError } from '../protocol/errors.mjs';
@@ -15,7 +18,10 @@ import {
   signedText, verifySignature,
 } from '../protocol/messages.mjs';
 import { acceptKey, acceptUpgrade, encodeFrame, OPCODE, openWebSocket, refuseUpgrade } from '../protocol/ws.mjs';
-import { ChannelGate, FakeMachine, InProcessRunner, SYSTEM_CLOCK } from '../protocol/fake-machine.mjs';
+import {
+  ChannelGate, decodeResumableFrame, encodeResumableFrame, FakeMachine, InProcessRunner, ResumableChannelError, ResumableWindow, SYSTEM_CLOCK,
+} from '../protocol/fake-machine.mjs';
+import { withChannelOffer } from '../protocol/resumable.mjs';
 
 const MACHINE_ID = 'f3c1a8e0-5b7d-4c2e-9a61-0d4e8b2f7c39';
 const POLICY_HASH = 'd'.repeat(64);
@@ -989,4 +995,167 @@ test('an open for a channel id tried before is ignored, also more than a minute 
   assert.equal(service.dataUpgrades, 1, 'the id tried a minute ago is still ignored');
   const next = await service.open();
   assert.ok(await until(() => machine.channel === next.channel), 'a new id is taken');
+});
+
+// ---- the resumable channel's frames (frames: true)
+
+const RESUME_FIXTURES = new URL('../protocol/fixtures/resume/', import.meta.url);
+const resumeCases = (file) => JSON.parse(readFileSync(new URL(file, RESUME_FIXTURES), 'utf8')).cases;
+
+/** { value } or { error: { code, field } }, as the fixtures write an outcome. */
+function outcome(fn) {
+  try {
+    return { value: fn() };
+  } catch (e) {
+    if (e instanceof ResumableChannelError) return { error: { code: e.code, field: e.field } };
+    throw e;
+  }
+}
+
+/** A frame as the fixtures write it: the payload as text or hex, or by its size when the case pads it. */
+function frameJson(f, padded) {
+  if (f.kind === 'resume') return { kind: f.kind, lastReceived: f.lastReceived, secret: f.secret };
+  if (f.kind !== 'data') return { ...f };
+  const head = { kind: f.kind, seq: f.seq, ack: f.ack };
+  if (padded) return typeof f.payload === 'string' ? { ...head, textBytes: Buffer.byteLength(f.payload) } : { ...head, binaryBytes: f.payload.length };
+  return typeof f.payload === 'string' ? { ...head, text: f.payload } : { ...head, binary: Buffer.from(f.payload).toString('hex') };
+}
+
+/** A frame to encode from the fixtures' form. */
+function frameOf(j, pad) {
+  if (j.kind !== 'data') return j;
+  let payload;
+  if (pad) payload = pad.text ? 'A'.repeat(pad.count) : Buffer.alloc(pad.count, Number.parseInt(pad.byte, 16));
+  else if (Array.isArray(j.textUnits)) payload = String.fromCharCode(...j.textUnits);
+  else if (typeof j.text === 'string') payload = j.text;
+  else payload = Buffer.from(j.binary, 'hex');
+  return { kind: 'data', seq: j.seq, ack: j.ack, payload };
+}
+
+const caseBytes = (c) => {
+  const head = Buffer.from(c.hex, 'hex');
+  return c.pad ? Buffer.concat([head, Buffer.alloc(c.pad.count, Number.parseInt(c.pad.byte, 16))]) : head;
+};
+
+test('frames.json: the frame codec reads and writes every case as the engine and the RPA Supervisor do', () => {
+  for (const c of resumeCases('frames.json')) {
+    if (c.op === 'encode') {
+      assert.deepEqual(outcome(() => encodeResumableFrame(frameOf(c.frame, c.pad)).toString('hex')), c.expect, c.name);
+      continue;
+    }
+    assert.deepEqual(outcome(() => frameJson(decodeResumableFrame(caseBytes(c)), c.pad !== undefined)), c.expect, c.name);
+    const value = c.expect.value;
+    if (value && !c.pad) assert.equal(encodeResumableFrame(frameOf(value)).toString('hex'), c.hex, `${c.name}: writes back`);
+    if (value && c.pad) assert.ok(encodeResumableFrame(decodeResumableFrame(caseBytes(c))).equals(caseBytes(c)), `${c.name}: writes back`);
+  }
+});
+
+test('window.json: the window gives every step the result the shared cases say', () => {
+  for (const c of resumeCases('window.json')) {
+    const w = new ResumableWindow({ cap: c.cap, secret: c.secret });
+    c.steps.forEach((s, i) => {
+      const r = outcome(() => {
+        switch (s.op) {
+          case 'send': return w.send(s.bytes);
+          case 'receive': return w.receive(s.seq, s.ack, s.bytes);
+          case 'ack': return w.ack(s.ack);
+          case 'ackDue': return w.ackDue();
+          case 'takeAck': return w.takeAck();
+          case 'drop': return w.drop();
+          case 'reconnect': return w.reconnect();
+          case 'resumed': return w.resumed(s.lastReceived);
+          case 'resume': return w.resume(s.lastReceived, s.secret);
+          case 'giveUp': return w.giveUp();
+          case 'noresume': return w.peerGaveUp();
+          case 'end': return w.end() ?? null;
+          case 'state': return w.state();
+          default: throw new Error(`unknown op ${s.op}`);
+        }
+      });
+      assert.deepEqual(r.error ? r : r.value, s.expect, `${c.name}: step ${i} (${s.op})`);
+    });
+  }
+});
+
+/** The service sends `text(nonce)` (an open or a resume) on the machine leg; resolves with the data channel it opens. */
+function machineOpens(service, channel, text) {
+  const nonce = newNonce();
+  const opened = new Promise((resolve) => service.channels.set(channel, { nonce, resolve }));
+  service.machine.sendText(text(nonce));
+  return opened;
+}
+
+/** The frames the machine sends on a data channel, decoded, as they come. */
+function framesOf(conn) {
+  const got = [];
+  conn.on('binary', (b) => got.push(decodeResumableFrame(b)));
+  return got;
+}
+const sendFrame = (conn, frame) => conn.sendBinary(encodeResumableFrame(frame));
+const rpc = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
+const answerOf = (f) => (f.kind === 'data' ? JSON.parse(f.payload) : undefined);
+
+test('with frames: each request reaches the runner once across a drop; a wrong secret is refused and changes nothing; the resume sends what the worker lacks', async () => {
+  const runner = new InProcessRunner({ methods: { slow: async () => { await sleep(150); return { done: true }; } } });
+  const { machine, service } = await setup({ heartbeatMs: 60_000, features: ['resumable-channel'], frames: true, runner });
+  await machine.connect(service.url);
+  const channel = newChannelId();
+  const secret = newSecret('channelSecret');
+  const first = await machineOpens(service, channel, (nonce) => withChannelOffer(message.open(channel, nonce), { secret }));
+  const got1 = framesOf(first);
+  sendFrame(first, { kind: 'data', seq: 1, ack: 0, payload: rpc(1, 'run.begin', { runId: 'r1', leaseMs: 60_000 }) });
+  assert.ok(await until(() => got1.length === 1));
+  assert.deepEqual([got1[0].kind, got1[0].seq, got1[0].ack, answerOf(got1[0]).id], ['data', 1, 1, 1], 'the answer is data seq 1, acknowledging the request');
+  // The connection drops (a close without an end) while the runner works on the next request.
+  sendFrame(first, { kind: 'data', seq: 2, ack: 1, payload: rpc(2, 'slow', { runId: 'r1' }) });
+  first.close(1001, '');
+  assert.ok(await until(() => machine.held === channel), 'the machine holds the channel');
+  assert.ok(await until(() => service.heartbeats.at(-1)?.channel === channel), 'its heartbeat names the channel');
+  await sleep(200);
+
+  const wrong = await machineOpens(service, channel, (nonce) => message.resume(channel, nonce));
+  const gotWrong = framesOf(wrong);
+  const wrongClosed = once(wrong, 'close');
+  sendFrame(wrong, { kind: 'resume', lastReceived: 1, secret: newSecret('channelSecret') });
+  await wrongClosed;
+  assert.deepEqual(gotWrong, [{ kind: 'refuse', code: 'resume_refused' }]);
+  assert.equal(machine.held, channel, 'a refused resume changes nothing: the channel is still held');
+
+  const second = await machineOpens(service, channel, (nonce) => message.resume(channel, nonce));
+  const got2 = framesOf(second);
+  sendFrame(second, { kind: 'resume', lastReceived: 1, secret });
+  assert.ok(await until(() => got2.length === 2));
+  assert.deepEqual(got2[0], { kind: 'resumed', lastReceived: 2 }, 'the machine had the request of seq 2');
+  assert.deepEqual([got2[1].kind, got2[1].seq, answerOf(got2[1]).result], ['data', 2, { done: true }], 'the answer made while the channel was down is sent');
+  assert.equal(machine.held, undefined);
+  // The worker sends seq 2 again: a duplicate, acknowledged at once, never handed to the runner.
+  sendFrame(second, { kind: 'data', seq: 2, ack: 2, payload: rpc(2, 'slow', { runId: 'r1' }) });
+  assert.ok(await until(() => got2.length === 3));
+  assert.deepEqual(got2[2], { kind: 'ack', ack: 2 });
+  sendFrame(second, { kind: 'data', seq: 3, ack: 2, payload: rpc(3, 'run.end', { runId: 'r1' }) });
+  assert.ok(await until(() => got2.length === 4));
+  assert.deepEqual([got2[3].seq, got2[3].ack, answerOf(got2[3]).result], [3, 3, {}]);
+  const ended = once(second, 'close');
+  sendFrame(second, { kind: 'end' });
+  assert.equal((await ended)[0].code, 1000, 'an end is answered with a close 1000');
+  assert.ok(await until(() => machine.channel === undefined), 'the channel is over');
+  assert.deepEqual(runner.requests.map((r) => r.method), ['run.begin', 'slow', 'run.end'], 'each request reached the runner once');
+});
+
+test('with frames: a resumed connection whose first frame is not the resume is refused, and the channel waits on', async () => {
+  const { machine, service } = await setup({ heartbeatMs: 60_000, features: ['resumable-channel'], frames: true });
+  await machine.connect(service.url);
+  const channel = newChannelId();
+  const secret = newSecret('channelSecret');
+  const first = await machineOpens(service, channel, (nonce) => withChannelOffer(message.open(channel, nonce), { secret }));
+  first.close(1001, '');
+  assert.ok(await until(() => machine.held === channel));
+  const bad = await machineOpens(service, channel, (nonce) => message.resume(channel, nonce));
+  const got = framesOf(bad);
+  const closed = once(bad, 'close');
+  sendFrame(bad, { kind: 'data', seq: 1, ack: 0, payload: rpc(1, 'hello', {}) });
+  assert.equal((await closed)[0].code, 4400);
+  assert.deepEqual(got, [{ kind: 'refuse', code: 'invalid_message' }]);
+  assert.equal(machine.held, channel);
+  assert.deepEqual(machine.runner.requests, [], 'nothing reached the runner');
 });
