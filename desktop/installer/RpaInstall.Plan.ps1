@@ -72,6 +72,45 @@ function Test-RpaMachineName([string]$Text) {
   $Text -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
 }
 
+# ---- proxy settings: begin (the same text in RpaInstall.Plan.ps1, Get-Rpa.ps1 and scripts\rpa.ps1; a test compares
+# them) ----
+# A proxy as -Proxy takes it, before anything is started with it: an http:// address (host and port) or the http(s)://
+# URL of a PAC file, without a user name or password in it, white space, a quote or a control character. What it is in
+# full, RpaSupervisor.exe check says (the RPA Supervisor's own rules); this keeps a password typed into it off any other
+# program's command line, and a quote from ending the argument it is handed over in.
+function Test-RpaProxyText([string]$Text) {
+  $Text = $Text.Trim()
+  $Text.Length -gt 0 -and $Text.Length -le 2048 -and $Text -notmatch '[@"\s\x00-\x1f\x7f]'
+}
+
+# Whether -Proxy is the URL of a PAC file fetched over plain http (an address has no path; without a scheme it is
+# http): the proxy such a file names gets no credential, since anyone on the way could change the file.
+function Test-RpaClearTextPac([string]$Text) {
+  $Text = $Text.Trim()
+  if ($Text -notmatch '://') { $Text = 'http://' + $Text }
+  $uri = $null
+  [Uri]::TryCreate($Text, [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -eq 'http' -and $uri.AbsolutePath -ne '/'
+}
+
+# The proxy's credentials in a file (-ProxyCredentialFile): the user name on its first line (DOMAIN\name, name@domain
+# or name) and the password on its second, as a PSCredential. A file that is missing, longer than 4 KiB, or without
+# exactly those two lines is refused, and no message holds what is in it. The text goes through no command and no
+# pipeline (PowerShell's module logging records both).
+function Read-RpaProxyCredentialFile([string]$Path) {
+  $file = New-Object IO.FileInfo $Path
+  if (-not $file.Exists) { throw 'There is no such file.' }
+  if ($file.Length -gt 4096) { throw 'The file is longer than a user name and a password: put only those in it, one line each.' }
+  $lines = [IO.File]::ReadAllText($file.FullName).TrimEnd("`r", "`n").Split([string[]]@("`r`n", "`n"), [StringSplitOptions]::None)
+  if ($lines.Count -ne 2 -or -not $lines[0].Trim() -or -not $lines[1]) { throw 'The file does not hold the user name on its first line and the password on its second, and nothing else.' }
+  $secure = New-Object Security.SecureString
+  foreach ($char in $lines[1].ToCharArray()) { $secure.AppendChar($char) }
+  $secure.MakeReadOnly()
+  $credential = New-Object Management.Automation.PSCredential ($lines[0].Trim(), $secure)
+  $lines = $null
+  $credential
+}
+# ---- proxy settings: end ----
+
 # The enrollment token in a file (-EnrollmentTokenFile): its one line, without the spaces around it, as a SecureString.
 # A file that is missing, empty, longer than 4 KiB or holds more than one line is refused, and no message holds what
 # is in it. The text goes through no command and no pipeline (PowerShell's module logging records both).
@@ -258,7 +297,7 @@ function Get-RpaBrowserFilesRefusal([hashtable]$Facts, [bool]$Kept) {
 # Decides what an install does. -Parameters holds Install-Rpa.ps1's parameters (User, UserPassword, RunnerPort,
 # BrowserPort, NoBrowser, WithBrowser, NoFirewall, AllowFrom, AllowFromAnyAddress, IncludePublicNetwork, Address,
 # AutoSignIn, Unattended, UnattendedGiven, IdleSeconds, IdleSecondsGiven, ControlUrl, EnrollmentToken,
-# EnrollmentTokenFile, Name, Force); -Facts is what Get-RpaMachineFacts returns. With a
+# EnrollmentTokenFile, Name, Proxy, ProxyCredential, ProxyCredentialGiven, ProxyCredentialFile, ControlCa, Force); -Facts is what Get-RpaMachineFacts returns. With a
 # refusal there are no steps: the installer changes nothing. Questions are what the installer has confirmed with YES before the
 # first step (with -Force they are warnings). AllowFrom in the result is what the firewall rules let in: addresses and
 # ranges, or the one word any, or nothing without rules; PublicNetwork says whether the rules also apply on networks
@@ -483,16 +522,37 @@ function Get-RpaInstallPlan {
     $tokenGiven = $null -ne $Parameters.EnrollmentToken
     $tokenFileGiven = [bool]$Parameters.EnrollmentTokenFile
     if (($tokenGiven -or $tokenFileGiven) -and -not $enroll) { $refusals.Add('-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.') }
+    # The proxy and the pinned CA, which the RPA Supervisor keeps from the enrollment: only with RPA Control's address.
+    # The proxy's credentials come as a PSCredential (-ProxyCredential (Get-Credential)) or in a file, never as text.
+    $proxy = ([string]$Parameters.Proxy).Trim()
+    $proxyCredentialGiven = [bool]$Parameters.ProxyCredentialGiven
+    $proxyCredentialFileGiven = [bool]$Parameters.ProxyCredentialFile
+    $routeGiven = $proxy -or $proxyCredentialGiven -or $proxyCredentialFileGiven -or [bool]$Parameters.ControlCa
+    if ($routeGiven -and -not $enroll) { $refusals.Add('-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.') }
+    elseif ($routeGiven) {
+      if ($proxy -and -not (Test-RpaProxyText $proxy)) { $refusals.Add("-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential.") }
+      if (($proxyCredentialGiven -or $proxyCredentialFileGiven) -and -not $proxy) { $refusals.Add('-ProxyCredential and -ProxyCredentialFile go with -Proxy, the proxy they are for.') }
+      elseif ($proxyCredentialGiven -and $proxyCredentialFileGiven) { $refusals.Add("Give the proxy's credentials one way: -ProxyCredentialFile or -ProxyCredential.") }
+      elseif (($proxyCredentialGiven -or $proxyCredentialFileGiven) -and (Test-RpaClearTextPac $proxy)) { $refusals.Add('-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http: credentials are sent only to a proxy given by its address (-Proxy http://host:port) or named by a PAC file fetched over https://, because a PAC file fetched over http:// can be changed on the way to name another proxy.') }
+    }
     if ($machineName -and -not $enroll) { $refusals.Add("-Name is this machine's name at RPA Control and goes with -ControlUrl.") }
     elseif ($machineName -and -not (Test-RpaMachineName $machineName)) { $refusals.Add(('-Name {0} is not a machine name RPA Control takes: 1 to 63 of A-Z a-z 0-9 . _ - that start with a letter or a digit.' -f $machineName)) }
     if ($enroll) {
       if (-not (Test-RpaControlUrl $controlUrl)) { $refusals.Add(("-ControlUrl {0} is not RPA Control's address. Give its https address, such as https://rpa.example.com." -f $controlUrl)) }
+      elseif ($Facts.ControlSettingsProblem -and -not $upgrade) {
+        # -Proxy, its credentials or -ControlCa cannot be used as the RPA Supervisor would use them.
+        $refusals.Add(('-Proxy, its credentials or -ControlCa cannot be used: {0}' -f $Facts.ControlSettingsProblem))
+      }
       elseif ($Facts.ControlProblem -and -not $upgrade) {
-        # The address did not answer before the first step (ControlProblem says why): the enrollment, the last step,
-        # would fail the same way.
+        # The address did not answer before the first step (ControlProblem says why), by the route and certificate
+        # rule the RPA Supervisor will use: the enrollment, the last step, would fail the same way.
         $port = '443'
         if ($controlUrl -match ':([0-9]+)/?$') { $port = $Matches[1] }
-        $refusals.Add(("RPA Control could not be reached at {0} ({1}). Check the name, that this machine can reach port {2} there, and that it trusts the authority that issued RPA Control's certificate. Invoke-WebRequest -UseBasicParsing {0}/healthz shows the same." -f $controlUrl.TrimEnd('/'), $Facts.ControlProblem, $port))
+        if ($proxy -or $Parameters.ControlCa) {
+          $refusals.Add(("RPA Control could not be reached at {0} ({1}). Check -Proxy and its credentials, that the proxy lets this machine reach port {2} there, and -ControlCa." -f $controlUrl.TrimEnd('/'), $Facts.ControlProblem.TrimEnd('.'), $port))
+        } else {
+          $refusals.Add(("RPA Control could not be reached at {0} ({1}). Check the name, that this machine can reach port {2} there, and that it trusts the authority that issued RPA Control's certificate. Invoke-WebRequest -UseBasicParsing {0}/healthz shows the same." -f $controlUrl.TrimEnd('/'), $Facts.ControlProblem, $port))
+        }
       }
       if ($tokenGiven -and $tokenFileGiven) { $refusals.Add('Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.') }
       elseif (-not $tokenGiven -and -not $tokenFileGiven) { $refusals.Add("-ControlUrl needs the enrollment token RPA Control made for this machine: -EnrollmentTokenFile <file>, or -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString).") }

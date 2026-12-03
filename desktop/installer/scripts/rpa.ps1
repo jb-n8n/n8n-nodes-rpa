@@ -8,13 +8,20 @@
 #   rpa policy apply <file>                                    runner\RpaPolicy.exe apply <file>: it shows the change
 #                                                              and asks before it applies it
 #   rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] runner\RpaSupervisor.exe enroll: enrolls this machine
-#                                                              with RPA Control and switches it to dial out; the
-#                                                              enrollment token is read from the input (piped, or
-#                                                              typed hidden), never from the command line. Only an
+#              [-Proxy <address or PAC URL>                    with RPA Control and switches it to dial out; the
+#              [-ProxyCredentialFile <file> | -ProxyCredential]] enrollment token is read from the input (piped, or
+#              [-ControlCa <file>]                             typed hidden), never from the command line. Only an
 #                                                              install with -Unattended whose service RPA Supervisor
 #                                                              is registered is switched. Without -KeepInbound it
 #                                                              removes the inbound firewall rules, and the RPA
-#                                                              Supervisor then listens on 127.0.0.1 only.
+#                                                              Supervisor then listens on 127.0.0.1 only. -Proxy: the
+#                                                              proxy it reaches RPA Control through (else the
+#                                                              machine's WinHTTP proxy, else directly), with the
+#                                                              proxy's user name and password from a file (two
+#                                                              lines) or asked for (-ProxyCredential), never on the
+#                                                              command line. -ControlCa: the root CA RPA Control's
+#                                                              certificate must chain to (else the Windows trust
+#                                                              store). See docs/install/windows-proxy.md.
 #
 # The programs are found beside this script, in the install folder, which only administrators can change. Each
 # argument is handed on as one argument; none is read as a command.
@@ -26,7 +33,11 @@ param(
   [string]$Address,
   [string]$ControlUrl,
   [string]$Name,
-  [switch]$KeepInbound
+  [switch]$KeepInbound,
+  [string]$Proxy,
+  [string]$ProxyCredentialFile,
+  [switch]$ProxyCredential,
+  [string]$ControlCa
 )
 $ErrorActionPreference = 'Stop'
 
@@ -43,6 +54,146 @@ function Get-RpaTypedPath([string]$Path) {
 }
 
 $installDir = Split-Path -Parent $PSScriptRoot
+
+# ---- proxy settings: begin (the same text in RpaInstall.Plan.ps1, Get-Rpa.ps1 and scripts\rpa.ps1; a test compares
+# them) ----
+# A proxy as -Proxy takes it, before anything is started with it: an http:// address (host and port) or the http(s)://
+# URL of a PAC file, without a user name or password in it, white space, a quote or a control character. What it is in
+# full, RpaSupervisor.exe check says (the RPA Supervisor's own rules); this keeps a password typed into it off any other
+# program's command line, and a quote from ending the argument it is handed over in.
+function Test-RpaProxyText([string]$Text) {
+  $Text = $Text.Trim()
+  $Text.Length -gt 0 -and $Text.Length -le 2048 -and $Text -notmatch '[@"\s\x00-\x1f\x7f]'
+}
+
+# Whether -Proxy is the URL of a PAC file fetched over plain http (an address has no path; without a scheme it is
+# http): the proxy such a file names gets no credential, since anyone on the way could change the file.
+function Test-RpaClearTextPac([string]$Text) {
+  $Text = $Text.Trim()
+  if ($Text -notmatch '://') { $Text = 'http://' + $Text }
+  $uri = $null
+  [Uri]::TryCreate($Text, [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -eq 'http' -and $uri.AbsolutePath -ne '/'
+}
+
+# The proxy's credentials in a file (-ProxyCredentialFile): the user name on its first line (DOMAIN\name, name@domain
+# or name) and the password on its second, as a PSCredential. A file that is missing, longer than 4 KiB, or without
+# exactly those two lines is refused, and no message holds what is in it. The text goes through no command and no
+# pipeline (PowerShell's module logging records both).
+function Read-RpaProxyCredentialFile([string]$Path) {
+  $file = New-Object IO.FileInfo $Path
+  if (-not $file.Exists) { throw 'There is no such file.' }
+  if ($file.Length -gt 4096) { throw 'The file is longer than a user name and a password: put only those in it, one line each.' }
+  $lines = [IO.File]::ReadAllText($file.FullName).TrimEnd("`r", "`n").Split([string[]]@("`r`n", "`n"), [StringSplitOptions]::None)
+  if ($lines.Count -ne 2 -or -not $lines[0].Trim() -or -not $lines[1]) { throw 'The file does not hold the user name on its first line and the password on its second, and nothing else.' }
+  $secure = New-Object Security.SecureString
+  foreach ($char in $lines[1].ToCharArray()) { $secure.AppendChar($char) }
+  $secure.MakeReadOnly()
+  $credential = New-Object Management.Automation.PSCredential ($lines[0].Trim(), $secure)
+  $lines = $null
+  $credential
+}
+# ---- proxy settings: end ----
+
+# ---- supervisor program: begin (the same text in RpaInstall.Machine.ps1 and scripts\rpa.ps1; a test compares the
+# two) ----
+# One argument of RpaSupervisor.exe's command line, in quotes. A value with a quote in it, or one that ends in a
+# backslash (which would escape the closing quote), is refused: it could end the argument and add others.
+function ConvertTo-RpaArgument([string]$Value) {
+  if ($Value.Contains('"') -or $Value.EndsWith('\')) { throw ('{0} cannot be handed to RpaSupervisor.exe as one argument.' -f $Value) }
+  '"{0}"' -f $Value
+}
+
+# The arguments of RpaSupervisor.exe enroll and check for the route to RPA Control: --proxy (-Proxy, one
+# Test-RpaProxyText accepted), --proxy-credential when there are credentials (they go on its input), --ca (the full
+# path of -ControlCa).
+function Get-RpaRouteArguments([string]$Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
+  $arguments = ''
+  if ($Proxy) { $arguments += ' --proxy {0}' -f (ConvertTo-RpaArgument $Proxy.Trim()) }
+  if ($Proxy -and $Credential) { $arguments += ' --proxy-credential' }
+  if ($CaFile) { $arguments += ' --ca {0}' -f (ConvertTo-RpaArgument $CaFile) }
+  $arguments
+}
+
+# Runs -Exe (RpaSupervisor.exe) with -Arguments and -Lines as its input, one line each, and waits for it, -Seconds at
+# most. A line is a string or a SecureString (the enrollment token, the proxy's password): a SecureString is plain text
+# only inside this function, for the write to the program's input, and never an argument of the program, a parameter
+# of a command or part of a pipeline (PowerShell's module logging records both). Returns the exit code (Code) and what
+# the program wrote to its output (Output) and error output (Error), with every copy of a SecureString line (and of a
+# string line of 4 characters or more, such as a user name) replaced by <hidden>, so that no message of the
+# installer, its install log or a transcript can hold it.
+function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]]$Lines, [int]$Seconds, [string]$What) {
+  $start = New-Object Diagnostics.ProcessStartInfo
+  $start.FileName = $Exe
+  $start.Arguments = $Arguments
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  # Process.Start makes the writer of the program's input with the console's input encoding and flushes it at once,
+  # which writes that encoding's byte order mark (UTF-8 at a console set to code page 65001) before anything else: the
+  # first line would then start with it. So the console's input encoding is one without a byte order mark while the
+  # program starts, and goes back afterwards.
+  $consoleEncoding = $null
+  try {
+    $current = [Console]::InputEncoding
+    if ($current.GetPreamble().Length -gt 0) {
+      [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+      $consoleEncoding = $current
+    }
+  } catch { }
+  try { $process = [Diagnostics.Process]::Start($start) }
+  finally { if ($consoleEncoding) { try { [Console]::InputEncoding = $consoleEncoding } catch { } } }
+  $pointers = @()
+  $hidden = @()
+  try {
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $errors = $process.StandardError.ReadToEndAsync()
+    $plainLines = @()
+    foreach ($line in @($Lines)) {
+      if ($line -is [Security.SecureString]) {
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($line)
+        $pointers += $pointer
+        $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
+        $hidden += $plain
+      } else {
+        $plain = [string]$line
+        if ($plain.Length -ge 4) { $hidden += $plain }
+      }
+      $plainLines += $plain
+    }
+    # The lines go as UTF-8 bytes without a byte order mark, straight to the input stream, whatever the encoding of
+    # the writer of StandardInput is. A program that ended before it read its input (wrong arguments) closed it: what
+    # it said tells why.
+    $bytes = (New-Object Text.UTF8Encoding $false).GetBytes((($plainLines -join "`n") + "`n"))
+    $plainLines = $null
+    try {
+      $stdin = $process.StandardInput.BaseStream
+      $stdin.Write($bytes, 0, $bytes.Length)
+      $stdin.Flush()
+      $stdin.Close()
+    } catch { } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+    if (-not $process.WaitForExit($Seconds * 1000)) {
+      try { $process.Kill() } catch { }
+      throw ('{0} did not finish within {1} s: {2}' -f $Exe, $Seconds, $What)
+    }
+    $said = [string]$output.Result
+    $failed = [string]$errors.Result
+    foreach ($text in $hidden) {
+      if ($text) {
+        $said = $said.Replace($text, '<hidden>')
+        $failed = $failed.Replace($text, '<hidden>')
+      }
+    }
+    @{ Code = $process.ExitCode; Output = $said; Error = $failed }
+  } finally {
+    $hidden = $null
+    foreach ($pointer in $pointers) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+    # The writer of StandardInput may try to flush into the stream closed above.
+    try { $process.Dispose() } catch { }
+  }
+}
+# ---- supervisor program: end ----
 
 # ---- enrollment refusals: begin (the same text in scripts\rpa.ps1 and RpaInstall.Machine.ps1; a test compares the
 # two) ----
@@ -67,7 +218,7 @@ $show = Join-Path $PSScriptRoot 'Show-RpaConnection.ps1'
 $given = @{}
 if ($ShowTokens) { $given.ShowTokens = $true }
 if ($Address) { $given.Address = $Address }
-$enrollGiven = [bool]($ControlUrl -or $Name -or $KeepInbound)
+$enrollGiven = [bool]($ControlUrl -or $Name -or $KeepInbound -or $Proxy -or $ProxyCredentialFile -or $ProxyCredential -or $ControlCa)
 
 if ($Command -eq 'connection' -and -not $Action -and -not $File -and -not $enrollGiven) {
   & $show @given
@@ -105,6 +256,27 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
     exit 1
   }
 
+  # The route to RPA Control, checked before the token is read: the same refusals as the installer's. A -Proxy with a
+  # password in it never reaches the program's command line.
+  $proxyText = $Proxy.Trim()
+  $credentialGiven = [bool]($ProxyCredential -or $ProxyCredentialFile)
+  $routeRefusal = $null
+  if ($proxyText -and -not (Test-RpaProxyText $proxyText)) { $routeRefusal = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential." }
+  elseif ($credentialGiven -and -not $proxyText) { $routeRefusal = '-ProxyCredential and -ProxyCredentialFile go with -Proxy, the proxy they are for.' }
+  elseif ($ProxyCredential -and $ProxyCredentialFile) { $routeRefusal = "Give the proxy's credentials one way: -ProxyCredentialFile or -ProxyCredential." }
+  elseif ($credentialGiven -and (Test-RpaClearTextPac $proxyText)) { $routeRefusal = '-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http: credentials are sent only to a proxy given by its address (-Proxy http://host:port) or named by a PAC file fetched over https://, because a PAC file fetched over http:// can be changed on the way to name another proxy.' }
+  if ($routeRefusal) {
+    Write-Output ('{0} Nothing was changed.' -f $routeRefusal)
+    exit 1
+  }
+  $caFile = $null
+  $credential = $null
+  try { if ($ControlCa) { $caFile = Get-RpaTypedPath $ControlCa } } catch { Write-Output ('{0} Nothing was changed.' -f $_.Exception.Message); exit 1 }
+  if ($ProxyCredentialFile) {
+    try { $credential = Read-RpaProxyCredentialFile (Get-RpaTypedPath $ProxyCredentialFile) }
+    catch { Write-Output ("The proxy's credentials could not be read from {0}: {1} Nothing was changed." -f $ProxyCredentialFile, $_.Exception.Message); exit 1 }
+  }
+
   # The token: the first line piped in, else typed without being shown. A piped line is read as UTF-8, not in the
   # console's code page, which would turn a byte order mark into other characters; a leading byte order mark and white
   # space around it are removed, nothing else.
@@ -120,20 +292,30 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
     $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
   }
-  $arguments = @('enroll', '--url', $ControlUrl)
-  if ($Name) { $arguments += @('--name', $Name) }
-  $OutputEncoding = New-Object Text.UTF8Encoding $false
-  # What the program says, its error output too, is read here, so that a refusal can be followed by what to do.
-  $ErrorActionPreference = 'Continue'
-  $said = @($token | & (Join-Path (Join-Path $installDir 'runner') 'RpaSupervisor.exe') @arguments 2>&1 | ForEach-Object { "$_" })
-  $code = $LASTEXITCODE
-  $ErrorActionPreference = 'Stop'
-  $shown = @()
-  foreach ($line in $said) {
-    if ($token) { $line = $line.Replace($token, '<hidden>') }
-    $shown += $line
+  # The proxy's user name and password, asked for after the token, without being shown.
+  if ($ProxyCredential) {
+    $credential = Get-Credential -Message ('The user name and password for the proxy {0}' -f ($proxyText -replace '[?#].*$', ''))
+    if (-not $credential) { Write-Output "No credentials for the proxy were given. Nothing was changed."; exit 1 }
   }
-  $token = $null
+  # The token, and the proxy's user name and password, go to the program on its input only, and every copy of them in
+  # what it says is <hidden> (Invoke-RpaSupervisorProgram); what it says, its error output too, is read here, so that a
+  # refusal can be followed by what to do.
+  $lines = @($token)
+  if ($proxyText -and $credential) { $lines += @($credential.UserName, $credential.Password) }
+  try {
+    $arguments = 'enroll --url {0}' -f (ConvertTo-RpaArgument $ControlUrl)
+    if ($Name) { $arguments += ' --name {0}' -f (ConvertTo-RpaArgument $Name) }
+    $arguments += Get-RpaRouteArguments $proxyText $credential $caFile
+    $result = Invoke-RpaSupervisorProgram (Join-Path (Join-Path $installDir 'runner') 'RpaSupervisor.exe') $arguments $lines 120 ('RPA Control at {0} did not answer.' -f $ControlUrl)
+  } catch {
+    Write-Output ('{0} Nothing was changed.' -f $_.Exception.Message)
+    exit 1
+  } finally {
+    $token = $null
+    $lines = $null
+  }
+  $code = $result.Code
+  $shown = @(($result.Output + "`n" + $result.Error) -split "`r?`n" | Where-Object { $_ })
   foreach ($line in $shown) { Write-Output $line }
   if ($code -ne 0) {
     $advice = Get-RpaEnrollmentAdvice ($shown -join ' ')
@@ -170,4 +352,5 @@ Write-Output '  rpa connection [-ShowTokens] [-Address <name or address>]   the 
 Write-Output '  rpa status                                                 the programs, the mode, the sessions and RPA Control'
 Write-Output '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
 Write-Output '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
+Write-Output '             [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
 exit 1

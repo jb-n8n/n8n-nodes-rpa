@@ -152,6 +152,26 @@ settings cause, as above.
 | `This client key belongs to` | configuration error | The address after `@` in the Client Key is not the RPA Control URL. Nothing was sent. | Give both the one address of RPA Control ([install](../install/rpa-control.md)). |
 | `Desktop Connection is Through RPA Control: attach an RPA Control credential.` | configuration error | The node has no RPA Control credential. | Pick one on the node. |
 
+### The machine's route to RPA Control
+
+A Windows machine behind a proxy, or with RPA Control's CA pinned ([Proxies and the pinned CA](../install/windows-proxy.md)),
+says why it cannot reach RPA Control in `supervisor.log`, in the installer's check before its first step (nothing is
+changed), and in `rpa enroll`. Runs through that machine then fail with `runner_unavailable`. No message holds the
+proxy's password or a PAC file's query.
+
+| The message has | What it means | What to do |
+|---|---|---|
+| `asks for a user name and password (HTTP 407), and did not take this machine's account` | The proxy needs a user name and password, and none was given at enrollment. | Enroll again with `-ProxyCredentialFile` or `-ProxyCredential`. |
+| `did not take the user name and password given at enrollment (HTTP 407)` | The proxy refused them. | Enroll again with the right ones. |
+| `asks for sign-in (HTTP 407), and no credential was sent to it` | A PAC file fetched over `http://` names the proxy: it gets no credential, since anyone on the way could change the file. | Enroll again with `-Proxy` and the proxy's address, or the PAC file's `https://` URL. |
+| `A user name and password go in Basic, in clear, only to a proxy given by its address` | The proxy asks for Basic, and comes from the WinHTTP settings or a PAC file. | Enroll again with `-Proxy http://host:port` and the proxy's user name and password. |
+| `do not go with a PAC file fetched over http` | The installer or `rpa enroll` refused credentials for such a proxy. Nothing was changed. | Give the proxy's address, or the PAC file's `https://` URL. |
+| `only a certificate that chains to the CA pinned at enrollment` | RPA Control's certificate does not chain to the pinned CA: a proxy inspects TLS, or the certificate comes from another CA now. | Put RPA Control's host on the proxy's bypass list, or enroll again with `-ControlCa` and the new CA. |
+| `The PAC file <url> given at enrollment could not be used` or `names no proxy this machine can use` | WinHTTP could not fetch or run the PAC file (its error is named), or its answer has no usable proxy. The machine does not go another way. | Check that the machine can fetch the file, or enroll again with the proxy's address. |
+| `could not be reached (` after the proxy's name | The proxy's address or port is wrong, or the machine cannot reach it. | Check `-Proxy`, or the WinHTTP proxy (`netsh winhttp show proxy`). |
+| `refused to open a connection to RPA Control` | The proxy does not let the machine reach RPA Control's host and port. | Have the proxy allow them. |
+| `-Proxy, its credentials or -ControlCa cannot be used:` | The installer refused a setting before anything changed, such as a CA file that is not a root CA. | Act on the reason that follows. |
+
 ## A repair that stops
 
 Self-repair (AI Repair on Run Steps) stops before it finds the data, with `incomplete`, when:

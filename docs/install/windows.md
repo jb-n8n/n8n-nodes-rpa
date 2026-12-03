@@ -75,8 +75,8 @@ zip you downloaded already (with its `.sha256` beside it).
 ### Through RPA Control
 
 RPA Control's side (the service, its `https://` address and certificate, the enrollment token):
-[Desktop bots through RPA Control](rpa-control.md). This machine needs that address and a token, and must trust
-RPA Control's certificate: one from your own certificate authority needs that authority in its trusted roots first.
+[Desktop bots through RPA Control](rpa-control.md). This machine needs that address and a token, and must trust RPA
+Control's certificate (your own authority in its trusted roots, or pinned): [proxies and the pinned CA](windows-proxy.md).
 
 1. **Save the token** as the one line of a file in the Downloads folder (`notepad token.txt`), then install and
    remove the file:
@@ -448,7 +448,7 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | What you see | What it means | What to do |
 |---|---|---|
 | `runner_unavailable: Could not connect to the desktop runner at ... Is it running, and is the port open?` | n8n cannot reach the runner, or the supervisor could not sign the bot user in. | Run it again once. Then `rpa status`: is the runner listening, and what is the supervisor's last failure? Check the firewall rule (`Get-NetFirewallRule -Name RPA-Runner-In \| Get-NetFirewallAddressFilter`) and the network path. |
-| `RPA Control could not be reached at ...` (the installer's check of `/healthz` before its first step: nothing was changed) or `The enrollment did not go through: RPA Control at ... could not be reached (...)` | This machine cannot open RPA Control's address, or does not trust its certificate. Nothing was enrolled; a refused enrollment undoes the install, so the same command can run again. | Check from here: `Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz` answers `{"status":"ok"}` (not `curl.exe`, which fails on a private authority's certificate without a revocation list). Check the authority in the trusted roots ([RPA Control install](rpa-control.md#8-install-the-windows-machine)), then run the install command again. |
+| `RPA Control could not be reached at ...` (the installer's check of `/healthz` before its first step: nothing was changed) or `The enrollment did not go through: RPA Control at ... could not be reached (...)` | This machine cannot open RPA Control's address, or does not trust its certificate. Nothing was enrolled; a refused enrollment undoes the install, so the same command can run again. | Check from here: `Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz` answers `{"status":"ok"}` (not `curl.exe`, which fails on a private authority's certificate without a revocation list). Check the authority in the trusted roots ([RPA Control install](rpa-control.md#8-install-the-windows-machine)), then run the install command again. Behind a proxy, or with `-ControlCa`: [the reason and what to do](windows-proxy.md#5-when-it-is-refused). |
 | `... refused the enrollment as <name>: HTTP 403 token_invalid` | The token is unknown, expired or used up, or from another RPA Control. Nothing was used. | Make a new token (`control token --pool <pool>`) and run the install command again. |
 | `... refused the enrollment as <name>: HTTP 400 proof_invalid` | The address in `-ControlUrl` (host and port) is not one of RPA Control's public host names (`RPA_CONTROL_PUBLIC_HOSTS`). A new token does not help. | Give `-ControlUrl` the one address of RPA Control ([One address](rpa-control.md)), or correct `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT` there and start RPA Control again. |
 | `... refused the enrollment as <name>: HTTP 409 name_taken` | Another machine, or a revoked one, has this computer's name. | If it is this machine's old entry, free the name on RPA Control's side (`control release <name>`) and use a token of the same pool. Otherwise enroll under another name with `-Name <name>`. |

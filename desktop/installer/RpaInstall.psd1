@@ -17,6 +17,7 @@
     'Read-RpaReachableAddress'
     'Read-RpaYes'
     'Read-RpaEnrollmentTokenFile'
+    'Read-RpaProxyCredentialFile'
     'Get-RpaInstallEnding'
     'Get-RpaInstallLog'
     'Add-RpaInstallLog'

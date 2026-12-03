@@ -2,6 +2,7 @@
 # installer. Run it from an administrator Windows PowerShell (powershell.exe, 64-bit):
 #
 #   .\Get-Rpa.ps1 -ControlUrl <RPA Control's https address> -EnrollmentTokenFile <file> [-Name <machine name>]
+#                 [-Proxy <proxy address or PAC URL> [-ProxyCredentialFile <file>]] [-ControlCa <CA file>]
 #                 [-RequireAttestation] [-Zip <path>] [the other parameters of Install-Rpa.ps1]
 #   .\Get-Rpa.ps1 -AllowFrom <n8n's IP address> [-RequireAttestation] [-Zip <path> [-BrowserZip <path>]]
 #                 [the other parameters of Install-Rpa.ps1, -WithBrowser among them]
@@ -14,6 +15,11 @@
 #      jb-n8n/n8n-nodes-rpa into <your profile>\Downloads\rpa-<version>. The address is written in this script, and the
 #      version and the zip's SHA-256 are written into it when the release is made. With -Zip <path> it takes a zip that
 #      is there already, as it is, and the .sha256 file beside it (<path>.sha256).
+#      With -Proxy the downloads go through that proxy: its address, or the proxy its PAC file names for github.com
+#      (WinHTTP fetches and runs the file; one that cannot be used stops it), with -ProxyCredential or
+#      -ProxyCredentialFile, else this account's credentials if it asks (credentials go to a proxy given by address,
+#      or one a PAC file fetched over https names, and never with one fetched over http). Without -Proxy, as Windows
+#      PowerShell's own settings say.
 #      With the browser (-WithBrowser, or an upgrade of an install that has the browser, without -NoBrowser) it gets
 #      rpa-browser-windows-x64.zip and its .sha256 the same way, from the same release; the release writes that zip's
 #      SHA-256 into this script too. With -Zip it needs -BrowserZip <path>, the browser zip beside its .sha256 file.
@@ -43,7 +49,7 @@
 #      not unpacked from the zip this script names (its rpa-windows-x64.zip.sha256 says another SHA-256, or nothing)
 #      holds another build of the version, one built before the release: it stops and says to remove it first.
 #   6. Starts rpa-windows-x64\Install-Rpa.ps1 from there, in this PowerShell, with the parameters it was given (a
-#      -UserPassword or -EnrollmentToken as the same SecureString). The installer then checks the package itself, as it
+#      -UserPassword or -EnrollmentToken as the same SecureString, a -ProxyCredential as the same credential). The installer then checks the package itself, as it
 #      always does.
 #
 # What it trusts: this script itself (check it before you run it: it prints its own SHA-256 first); the GitHub Release
@@ -76,6 +82,10 @@ param(
   [Security.SecureString]$EnrollmentToken,
   [string]$EnrollmentTokenFile,
   [string]$Name,
+  [string]$Proxy,
+  [Management.Automation.PSCredential]$ProxyCredential,
+  [string]$ProxyCredentialFile,
+  [string]$ControlCa,
   [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -88,7 +98,7 @@ $Repository = 'jb-n8n/n8n-nodes-rpa'
 $PackageName = 'rpa-windows-x64'
 $BrowserPackageName = 'rpa-browser-windows-x64'
 # Install-Rpa.ps1's parameters, in its order: what is passed on, and how it is shown.
-$InstallParameters = @('User', 'UserPassword', 'RunnerPort', 'BrowserPort', 'AllowFrom', 'AllowFromAnyAddress', 'IncludePublicNetwork', 'Address', 'NoBrowser', 'WithBrowser', 'NoFirewall', 'AutoSignIn', 'Unattended', 'IdleSeconds', 'ControlUrl', 'EnrollmentToken', 'EnrollmentTokenFile', 'Name', 'Force')
+$InstallParameters = @('User', 'UserPassword', 'RunnerPort', 'BrowserPort', 'AllowFrom', 'AllowFromAnyAddress', 'IncludePublicNetwork', 'Address', 'NoBrowser', 'WithBrowser', 'NoFirewall', 'AutoSignIn', 'Unattended', 'IdleSeconds', 'ControlUrl', 'EnrollmentToken', 'EnrollmentTokenFile', 'Name', 'Proxy', 'ProxyCredential', 'ProxyCredentialFile', 'ControlCa', 'Force')
 
 # A path the person typed, as a full path: a relative one is resolved against PowerShell's current location (not the
 # process's folder, which .NET uses and which is not where the person is), as the file system would read what was
@@ -120,18 +130,129 @@ function Get-RpaInstallArguments($Bound) {
   $arguments
 }
 
-# The parameters as one line to show, without the password and the enrollment token.
+# The parameters as one line to show, without the passwords and the enrollment token, and a PAC file's URL without its
+# query.
 function Format-RpaInstallArguments($Arguments) {
   $parts = @()
   foreach ($name in $InstallParameters) {
     if (-not $Arguments.Contains($name)) { continue }
     $value = $Arguments[$name]
-    if ($name -eq 'UserPassword' -or $name -eq 'EnrollmentToken') { $parts += '-{0} (given)' -f $name }
+    if ($name -eq 'UserPassword' -or $name -eq 'EnrollmentToken' -or $name -eq 'ProxyCredential') { $parts += '-{0} (given)' -f $name }
     elseif ($value -is [switch] -or $value -is [bool]) { if ([bool]$value) { $parts += "-$name" } else { $parts += "-${name}:`$false" } }
     elseif ($name -eq 'User') { $parts += "-User '{0}'" -f ([string]$value).Replace("'", "''") }
+    elseif ($name -eq 'Proxy') { $parts += '-Proxy {0}' -f (([string]$value).Trim() -replace '[?#].*$', '') }
     else { $parts += '-{0} {1}' -f $name, (@($value) -join ',') }
   }
   $parts -join ' '
+}
+
+# ---- proxy settings: begin (the same text in RpaInstall.Plan.ps1, Get-Rpa.ps1 and scripts\rpa.ps1; a test compares
+# them) ----
+# A proxy as -Proxy takes it, before anything is started with it: an http:// address (host and port) or the http(s)://
+# URL of a PAC file, without a user name or password in it, white space, a quote or a control character. What it is in
+# full, RpaSupervisor.exe check says (the RPA Supervisor's own rules); this keeps a password typed into it off any other
+# program's command line, and a quote from ending the argument it is handed over in.
+function Test-RpaProxyText([string]$Text) {
+  $Text = $Text.Trim()
+  $Text.Length -gt 0 -and $Text.Length -le 2048 -and $Text -notmatch '[@"\s\x00-\x1f\x7f]'
+}
+
+# Whether -Proxy is the URL of a PAC file fetched over plain http (an address has no path; without a scheme it is
+# http): the proxy such a file names gets no credential, since anyone on the way could change the file.
+function Test-RpaClearTextPac([string]$Text) {
+  $Text = $Text.Trim()
+  if ($Text -notmatch '://') { $Text = 'http://' + $Text }
+  $uri = $null
+  [Uri]::TryCreate($Text, [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -eq 'http' -and $uri.AbsolutePath -ne '/'
+}
+
+# The proxy's credentials in a file (-ProxyCredentialFile): the user name on its first line (DOMAIN\name, name@domain
+# or name) and the password on its second, as a PSCredential. A file that is missing, longer than 4 KiB, or without
+# exactly those two lines is refused, and no message holds what is in it. The text goes through no command and no
+# pipeline (PowerShell's module logging records both).
+function Read-RpaProxyCredentialFile([string]$Path) {
+  $file = New-Object IO.FileInfo $Path
+  if (-not $file.Exists) { throw 'There is no such file.' }
+  if ($file.Length -gt 4096) { throw 'The file is longer than a user name and a password: put only those in it, one line each.' }
+  $lines = [IO.File]::ReadAllText($file.FullName).TrimEnd("`r", "`n").Split([string[]]@("`r`n", "`n"), [StringSplitOptions]::None)
+  if ($lines.Count -ne 2 -or -not $lines[0].Trim() -or -not $lines[1]) { throw 'The file does not hold the user name on its first line and the password on its second, and nothing else.' }
+  $secure = New-Object Security.SecureString
+  foreach ($char in $lines[1].ToCharArray()) { $secure.AppendChar($char) }
+  $secure.MakeReadOnly()
+  $credential = New-Object Management.Automation.PSCredential ($lines[0].Trim(), $secure)
+  $lines = $null
+  $credential
+}
+# ---- proxy settings: end ----
+
+# The proxy -Proxy names for -Url, for the downloads: @{ Proxy = 'http://host:port', or $null for DIRECT; Credentials =
+# whether credentials may go to it; Address = whether -Proxy gave it by its address }. An address is used as it is; a PAC file's answer for -Url comes from WinHTTP,
+# which fetches and runs the file (with this account's credentials only over https). Credentials go to a proxy given
+# by its address or named by a PAC file fetched over https, never to one a PAC file fetched over http names, since
+# that file can be changed on the way. Throws when the PAC file cannot be used: the download never goes another way
+# than -Proxy says. A PAC URL's query is never shown.
+function Get-RpaDownloadProxy([string]$Proxy, [string]$Url) {
+  $text = $Proxy.Trim()
+  if ($text -notmatch '://') { $text = 'http://' + $text }
+  $uri = $null
+  if (-not (Test-RpaProxyText $Proxy) -or -not [Uri]::TryCreate($text, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin 'http', 'https' -or $uri.Fragment -or ($uri.AbsolutePath -eq '/' -and ($uri.Scheme -ne 'http' -or $uri.Query))) {
+    throw "-Proxy takes the proxy's http:// address, such as http://proxy.example.com:3128, or the http(s):// URL of its PAC file, without a user name, password, space or quote in it."
+  }
+  if ($uri.AbsolutePath -eq '/') { return @{ Proxy = ('http://{0}' -f $uri.Authority); Credentials = $true; Address = $true } }
+  if (-not ('RpaPac' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+// What a PAC file says for a URL, through WinHTTP (as the RPA Supervisor asks it): the proxy list, or null for DIRECT.
+public static class RpaPac {
+  [StructLayout(LayoutKind.Sequential)] struct Info { public uint AccessType; public IntPtr Proxy; public IntPtr Bypass; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Options { public uint Flags; public uint AutoDetect; [MarshalAs(UnmanagedType.LPWStr)] public string Url; public IntPtr Reserved; public uint ReservedNumber; [MarshalAs(UnmanagedType.Bool)] public bool AutoLogon; }
+  [DllImport("winhttp.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr WinHttpOpen(string agent, uint access, string proxy, string bypass, uint flags);
+  [DllImport("winhttp.dll", SetLastError = true)] static extern bool WinHttpSetTimeouts(IntPtr session, int a, int b, int c, int d);
+  [DllImport("winhttp.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool WinHttpGetProxyForUrl(IntPtr session, string url, ref Options options, out Info info);
+  [DllImport("winhttp.dll")] static extern bool WinHttpCloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr memory);
+  public static string For(string pac, string url) {
+    IntPtr session = WinHttpOpen("RPA Get-Rpa", 1, null, null, 0);
+    if (session == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    try {
+      WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
+      Options options = new Options { Flags = 2, Url = pac, AutoLogon = pac.StartsWith("https://", StringComparison.OrdinalIgnoreCase) };
+      Info info;
+      if (!WinHttpGetProxyForUrl(session, url, ref options, out info)) throw new InvalidOperationException("WinHTTP error " + Marshal.GetLastWin32Error());
+      try { return info.AccessType == 3 ? Marshal.PtrToStringUni(info.Proxy) : null; }
+      finally { if (info.Proxy != IntPtr.Zero) GlobalFree(info.Proxy); if (info.Bypass != IntPtr.Zero) GlobalFree(info.Bypass); }
+    } finally { WinHttpCloseHandle(session); }
+  }
+}
+'@
+  }
+  $shown = '{0}://{1}{2}' -f $uri.Scheme, $uri.Authority, $uri.AbsolutePath
+  try { $list = [RpaPac]::For($uri.AbsoluteUri, $Url) }
+  catch { throw ('The PAC file {0} could not be used for {1} ({2}).' -f $shown, ([Uri]$Url).Host, $_.Exception.GetBaseException().Message) }
+  $credentials = -not (Test-RpaClearTextPac $Proxy)
+  if (-not $list) { return @{ Proxy = $null; Credentials = $false; Address = $false } }
+  foreach ($entry in ($list -split '[;\s]+' | Where-Object { $_ })) {
+    if ($entry -match '^(?:https=)?(?:http://)?([A-Za-z0-9.\[\]:-]+)$') { return @{ Proxy = ('http://{0}' -f $Matches[1]); Credentials = $credentials; Address = $false } }
+  }
+  throw ('The PAC file {0} names no proxy this machine can use for {1}.' -f $shown, ([Uri]$Url).Host)
+}
+
+# What the proxy of the downloads (-Route, from Get-RpaDownloadProxy) gets when it asks to sign in: -Credential (else
+# this account's, in NTLM or Negotiate only) for each scheme, but Basic, which crosses the network in clear, only to a
+# proxy given by its address; nothing at all to one a PAC file fetched over http names.
+function Get-RpaDownloadCredentials([hashtable]$Route, [Management.Automation.PSCredential]$Credential) {
+  # A CredentialCache is a collection: the comma keeps PowerShell from handing on its entries one by one instead.
+  $cache = New-Object Net.CredentialCache
+  if (-not $Route.Proxy -or -not $Route.Credentials) { return ,$cache }
+  if ($Credential) {
+    $schemes = @('Negotiate', 'NTLM', 'Digest')
+    if ($Route.Address) { $schemes += 'Basic' }
+    foreach ($scheme in $schemes) { $cache.Add([Uri]$Route.Proxy, $scheme, $Credential.GetNetworkCredential()) }
+  } else {
+    foreach ($scheme in 'Negotiate', 'NTLM') { $cache.Add([Uri]$Route.Proxy, $scheme, [Net.CredentialCache]::DefaultNetworkCredentials) }
+  }
+  ,$cache
 }
 
 # The SHA-256 of what -Stream holds, read from its start, after it is compared with the .sha256 file -ShaPath and with
@@ -479,6 +600,31 @@ if (-not $Zip) {
 foreach ($drive in $needed.Keys) {
   $free = (New-Object IO.DriveInfo $drive).AvailableFreeSpace / 1GB
   if ($free -lt $needed[$drive]) { Stop-Rpa ('Drive {0} has {1:N1} GB free, and the download, the unpacked package and the install need about {2:N1} GB there.' -f $drive, $free, $needed[$drive]) }
+}
+
+# The downloads go the way -Proxy says (the download takes Windows PowerShell's default proxy): through its proxy,
+# directly when its PAC file says DIRECT. The proxy's credentials (from -ProxyCredential or its file), else this
+# account's, go to it only as the credential rule says: in Basic too to a proxy given by its address, in NTLM, Negotiate
+# or Digest only to one an https PAC file names, and none to one an http PAC file names.
+if ($Proxy -and ($ProxyCredential -or $ProxyCredentialFile) -and (Test-RpaClearTextPac $Proxy)) {
+  Stop-Rpa '-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http: credentials are sent only to a proxy given by its address (-Proxy http://host:port) or named by a PAC file fetched over https://, because a PAC file fetched over http:// can be changed on the way to name another proxy. Nothing was downloaded or unpacked.'
+}
+if ($Proxy -and -not $Zip) {
+  try { $through = Get-RpaDownloadProxy $Proxy (Get-RpaDownloadUrl $Version ($PackageName + '.zip')) } catch { Stop-Rpa ('{0} Nothing was downloaded or unpacked.' -f $_.Exception.Message) }
+  if ($through.Proxy) {
+    $webProxy = New-Object Net.WebProxy ($through.Proxy, $false)
+    $credential = $ProxyCredential
+    if ($through.Credentials -and -not $credential -and $ProxyCredentialFile) {
+      try { $credential = Read-RpaProxyCredentialFile (Get-RpaTypedPath $ProxyCredentialFile) }
+      catch { Stop-Rpa ("The proxy's credentials could not be read from {0}: {1} Nothing was downloaded or unpacked." -f $ProxyCredentialFile, $_.Exception.Message) }
+    }
+    $webProxy.Credentials = Get-RpaDownloadCredentials $through $credential
+    [Net.WebRequest]::DefaultWebProxy = $webProxy
+    Write-Host ('The downloads go through the proxy {0}.' -f ([Uri]$through.Proxy).Authority)
+  } else {
+    [Net.WebRequest]::DefaultWebProxy = New-Object Net.WebProxy
+    Write-Host 'The downloads go directly, as the PAC file says.'
+  }
 }
 
 if (-not $Zip) {
