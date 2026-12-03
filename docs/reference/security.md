@@ -471,6 +471,10 @@ and the one thing to do. It finds:
   runs, as the node reads it). n8n's API never shows a credential's data, so this is read from n8n's own test of the
   credential, which ends with `Require Instance Policy: on.` or `off.`;
 - an n8n without projects: "This n8n has no projects, so approvals and bots cannot be separated here.";
+- a copy of **RPA: Approved steps** (by its name, or by the stamp it was copied with) outside the approvals side, the
+  projects that hold an approval workflow or own RPA Step Signing: it answers from its own project's
+  `playwright_steps`, which no approval writes. Delete or rename it, and point its callers at the one of the approvals
+  project. Its callers are not checked, and `--fix` never writes its list;
 - **RPA: Approved steps** that any workflow may call;
 - a workflow that calls **RPA: Approved steps** and is not let in by its **This workflow can be called by**: it cannot
   run;
@@ -482,7 +486,9 @@ and the one thing to do. It finds:
 
 What n8n's API does not show is listed apart under **Could not check**, with what to look at by hand, and does not
 change the exit code: which n8n user the MCP connects as, project members the API key may not list, a test that does
-not say. Exit codes: 0 no finding, 1 findings, 2 it could not look (no API key, n8n refused it or would not list what it
+not say, and who may call an **RPA: Approved steps** whose settings do not say (this n8n's default,
+`N8N_WORKFLOW_CALLER_POLICY_DEFAULT_OPTION`, decides, which n8n's API does not show; its callers are then not checked).
+Exit codes: 0 no finding, 1 findings, 2 it could not look (no API key, n8n refused it or would not list what it
 reads, a usage error). `--json` prints the findings, what could not be checked and the notes as one JSON object.
 
 `--fix` lists every change it would make, asks once, at a terminal (type `CHANGE`), then makes them:
@@ -494,8 +500,9 @@ reads, a usage error). `--json` prints the findings, what could not be checked a
   approval with the Legacy HMAC Key first, so the bots keep running, but n8n never gives a key back: making sure the
   Legacy HMAC Key is the 0.2 signing key is yours.
 - On the list of callers of **RPA: Approved steps**, it adds each workflow that calls it and is not let in. Its **This
-  workflow can be called by** becomes the workflows in a list, with every workflow that calls it, those of its own
-  project too. It never chooses **any workflow**, never takes a caller off, and never adds a workflow that does not
+  workflow can be called by** becomes the workflows in a list, with every workflow that calls it and was let in before,
+  those of its own project too, so that no running workflow is shut out; `setup --profile enterprise` follows the same
+  rule. It never chooses **any workflow**, never takes a caller off, and never adds a workflow that does not
   call it. Adding a caller decides who may read approved steps, so the list names each workflow, its project and when
   it last changed; n8n's API does not say who changed it, so look at each in n8n before you type `CHANGE`.
 

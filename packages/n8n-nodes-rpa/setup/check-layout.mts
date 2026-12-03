@@ -13,12 +13,16 @@
 //
 // Which workflow is what: an approval workflow has an RPA node that signs (Sign Steps without Check Only); a bot
 // workflow has a Run Steps node and signs nothing; the coding agent's workflows are those with Available in MCP on that
-// hold an RPA node. RPA: Approved steps is found by its stamp, else its name. Archived workflows are not counted.
+// hold an RPA node. RPA: Approved steps is found by its stamp, else its name. Archived workflows are not counted. The
+// approvals side is the projects that hold an approval workflow or own RPA Step Signing; RPA: Approved steps in another
+// project is a copy, a finding of its own, and its callers are not judged. One whose settings do not say who may call it
+// (this n8n's default decides, which the API does not show) goes under "Could not check", and its callers are not judged.
 //
-// --fix, the callers: each workflow of another project that calls RPA: Approved steps (an Execute Workflow node that
-// picks it) and is not let in goes on its list of callers; its setting becomes "workflows in a list", and every id on the
-// list stays (setup/callers.mts). It never chooses "any workflow", never takes a caller off, and never adds a workflow
-// that does not call it. The reader is read again just before its write and read back after.
+// --fix, the callers: each workflow that calls RPA: Approved steps of the approvals side (an Execute Workflow node that
+// picks it) and is not let in goes on its list of callers; its setting becomes "workflows in a list", every id on the list
+// stays, and every workflow that calls it and was let in before goes on it too (setup/callers.mts idsToAdd, the rule
+// setup --profile enterprise follows). It never chooses "any workflow", never takes a caller off, never adds a workflow
+// that does not call it, and never writes a copy's list. The reader is read again just before its write and read back after.
 //
 // --fix, Run Steps: every Run Steps node that holds RPA Step Signing gets the RPA Step Verification of its workflow's
 // project (owned by or shared with it; exactly one, else the workflow is refused) in place of RPA Step Signing. Before it
@@ -38,7 +42,7 @@ import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_ENV, POLICY_FILE_ENV, typ
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { SHIPPED_WORKFLOWS, stampOf, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
-import { ANY, calledIds, callerIdsOf, isReader, LIST, mayCall, withCallers } from './callers.mjs';
+import { ANY, calledIds, callerIdsOf, callersOf, hasPolicy, idsToAdd, isReader, LIST, mayCall, withCallers } from './callers.mjs';
 import { readArgs, readTextFile, usageAnswer } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { redactor } from './io.mjs';
@@ -68,7 +72,7 @@ type Json = Record<string, any>;
 interface Ref { id: string; name: string }
 export interface Finding {
   code: 'signing_on_run_steps' | 'approvals_with_bots' | 'signing_with_bots' | 'approver_edits_bots' | 'agent_wider' | 'secret_without_policy' | 'no_projects'
-    | 'reader_any' | 'reader_caller_not_listed' | 'steps_table_direct' | 'import_without_reader';
+    | 'reader_any' | 'reader_copy' | 'reader_caller_not_listed' | 'steps_table_direct' | 'import_without_reader';
   sentence: string;
   workflow?: Ref;
   node?: string;
@@ -225,27 +229,48 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
     }
   }
 
+  // The approvals side: the projects that hold an approval workflow or own RPA Step Signing. A reader alone does not make
+  // a project one: RPA: Approved steps answers from its own project's playwright_steps, which only the approvals write.
+  const approvalsSide = new Set<string>([
+    ...workflows.filter(isApproval).map((w) => ownerProject(w, 'workflow')).filter((p): p is string => p !== undefined),
+    ...credentials.filter((c) => c?.type === SIGNING).flatMap((c) => projectsOfCredential(c).filter((p) => p.owner).map((p) => p.id)),
+  ]);
+  // RPA: Approved steps (by its stamp, else by its name) in a project of another side is a copy: it reads a table no
+  // approval writes. Only where projects separate the sides and the approvals side is known (not on one project).
+  const copyOf = (w: Json): boolean => {
+    const p = ownerProject(w, 'workflow');
+    return !noProjects && approvalsSide.size > 0 && p !== undefined && !approvalsSide.has(p);
+  };
+  const realReaders = workflows.filter((w) => isReader(w) && !copyOf(w));
+  const readers = new Map<string, Json>(realReaders.map((w) => [String(w.id), w]));
+  const sideNames = andMore([...approvalsSide].map((p) => q(projectName(p))));
+  for (const r of workflows.filter((w) => isReader(w) && copyOf(w))) {
+    const p = ownerProject(r, 'workflow')!;
+    findings.push({
+      code: 'reader_copy', workflow: refOf(r), project: projectRef(p),
+      sentence: `Workflow ${q(r.name, r.id)} in project ${q(projectName(p))} is a copy of RPA: Approved steps outside the approvals side, so it answers from that project's own ${STEPS_TABLE}, which no approval writes, and whoever edits there can change what bots get as approved steps. Fix: in n8n, delete it or rename it, and point the workflows that call it at RPA: Approved steps of project ${sideNames}.`,
+    });
+  }
   // RPA: Approved steps: who may call it, and who calls it.
-  const readers = new Map<string, Json>(workflows.filter(isReader).map((w) => [String(w.id), w]));
-  // Every workflow that calls each reader, and those of them it does not let in.
-  const callersOf = new Map<string, Json[]>();
-  const shutOut = new Map<string, Json[]>();
   for (const r of readers.values()) {
     if (r.settings?.callerPolicy === ANY) {
       findings.push({
         code: 'reader_any', workflow: refOf(r), ...(ownerProject(r, 'workflow') ? { project: projectRef(ownerProject(r, 'workflow')!) } : {}),
         sentence: `${q(r.name, r.id)} can be called by any workflow, so every workflow of every user of this n8n can read every bot's steps and who approved them. Fix: in n8n, set its Settings → This workflow can be called by to the workflows in a list.`,
       });
+    } else if (!hasPolicy(r.settings)) {
+      couldNot.push({ what: `Who may call ${q(r.name, r.id)}`, look: "it has no This workflow can be called by of its own, so this n8n's default (N8N_WORKFLOW_CALLER_POLICY_DEFAULT_OPTION) decides, which n8n's API does not show. Set it in the workflow's settings in n8n: the workflows in a list." });
     }
   }
+  // The workflows each reader shuts out (only where its settings say who may call it).
+  const shutOut = new Map<string, Json[]>();
   for (const w of workflows) {
     const from = ownerProject(w, 'workflow');
     for (const id of calledIds(w)) {
       const r = readers.get(id);
       if (!r || String(r.id) === String(w.id)) continue;
       const at = ownerProject(r, 'workflow');
-      callersOf.set(id, [...(callersOf.get(id) ?? []), w]);
-      if (!from || !at || mayCall(r.settings, String(w.id), from === at)) continue;
+      if (!from || !at || mayCall(r.settings, String(w.id), from === at) !== false) continue;
       shutOut.set(id, [...(shutOut.get(id) ?? []), w]);
       findings.push({
         code: 'reader_caller_not_listed', workflow: refOf(w), project: projectRef(from),
@@ -253,9 +278,8 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
       });
     }
   }
-  // playwright_steps used directly outside the approvals: by a workflow of a project that holds no approval workflow and no
-  // reader, other than the four shipped workflows that are meant to.
-  const approvalsSide = new Set(workflows.filter((w) => isApproval(w) || isReader(w)).map((w) => ownerProject(w, 'workflow')).filter((p): p is string => p !== undefined));
+  // playwright_steps used directly outside the approvals: by a workflow of a project that holds no approval workflow and
+  // owns no RPA Step Signing, other than the four shipped workflows that are meant to (a reader there is a copy, above).
   for (const w of workflows) {
     const p = ownerProject(w, 'workflow');
     if (!p || approvalsSide.has(p) || shippedAs(w, MAY_USE_THE_TABLE) || !nodesOf(w).some(onTheTable)) continue;
@@ -443,14 +467,14 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
       text, exit: 1,
     };
   }
-  // The callers to put on each reader's list: those it shuts out and, when its setting becomes "workflows in a list", those
-  // of its own project that call it now (n8n then lets in only the workflows on the list). One that allows any workflow
-  // shuts nobody out.
-  const lists: ReaderChange[] = [...shutOut.keys()].map((id) => {
+  // The callers to put on each reader's list, by the rule setup --profile enterprise follows (callers.mts idsToAdd): those
+  // it shuts out and, when its setting becomes "workflows in a list", every one that calls it now and was let in before.
+  // Only RPA: Approved steps of the approvals side: a copy's list is never written.
+  const byId = new Map<string, Json>(workflows.map((w) => [String(w.id), w]));
+  const lists: ReaderChange[] = [...shutOut.entries()].map(([id, out]) => {
     const reader = readers.get(id)!;
-    const listed = callerIdsOf(reader.settings);
-    const add = (callersOf.get(id) ?? []).filter((w) => !listed.includes(String(w.id)));
-    return { reader, add, becomesList: reader.settings?.callerPolicy !== LIST, result: 'ready' as Result };
+    const add = idsToAdd(reader.settings, callersOf(reader, workflows), out.map((w) => String(w.id))).map((x) => byId.get(x)!).filter(Boolean);
+    return { reader, add, policy: String(reader.settings?.callerPolicy), becomesList: reader.settings?.callerPolicy !== LIST, result: 'ready' as Result };
   });
   return fixLayout(client, { targets, lists, credentials, projectName, findings, report, lines, deps });
 }
@@ -458,7 +482,7 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
 type Result = 'ready' | 'refused_before' | 'changed' | 'draft' | 'refused' | 'failed';
 interface Change { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify?: Ref; project?: string; result: Result; note?: string }
 /** Workflows that call `reader` to put on its list of callers. */
-interface ReaderChange { reader: Json; add: Json[]; becomesList: boolean; result: Result; note?: string }
+interface ReaderChange { reader: Json; add: Json[]; policy: string; becomesList: boolean; result: Result; note?: string }
 
 /** --fix: the list of every change, the one question, the writes, each read back. */
 async function fixLayout(client: Client, c: {
@@ -679,9 +703,9 @@ async function fixLayout(client: Client, c: {
     }
     const w = fresh.json as Json;
     const was = callerIdsOf(w.settings);
-    // Read again just now: one a person set to any workflow meanwhile is left as it is.
-    if (w.settings?.callerPolicy === ANY) {
-      say('failed', 'not changed: it can be called by any workflow now, as set in n8n meanwhile. Run this again.', 'changed in n8n meanwhile');
+    // Read again just now: one whose setting a person changed meanwhile (to any workflow, to none, or another) is left as it is.
+    if (String(w.settings?.callerPolicy) !== l.policy) {
+      say('failed', 'not changed: its This workflow can be called by changed in n8n since it was read. Run this again.', 'changed in n8n meanwhile');
       continue;
     }
     const settings = withCallers(w.settings, ids);

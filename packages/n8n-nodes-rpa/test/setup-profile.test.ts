@@ -121,6 +121,36 @@ describe('setup --profile enterprise', () => {
     expect(workflowNamed(fake, READER_NAME).settings).toEqual({ executionOrder: 'v1', callerPolicy: 'any' });
   });
 
+  it('a reader in "RPA approvals" for its own project, with a caller there: the list holds that caller and the entry, so no running workflow is shut out', async () => {
+    const fake = await n8n({ projects: 'licensed' });
+    expect((await run(profile(fake.url), ENV)).code).toBe(0);
+    const approvals = projectNamed(fake, 'RPA approvals');
+    const reader = workflowNamed(fake, READER_NAME);
+    const entry = workflowNamed(fake, ENTRY_NAME);
+    // As a reader shipped for its own project is, with a workflow of that project that calls it and a workflow elsewhere
+    // that only names it in an expression (it is not a caller n8n checks, so it is not added).
+    reader.settings = { executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' };
+    const call = (workflowId: unknown) => ({ id: 'x', name: 'Read', type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, position: [0, 0], parameters: { source: 'database', workflowId } });
+    fake.state.workflows.push(
+      { id: 'w-report', name: 'Approvals report', active: true, versionId: 'r1', nodes: [call({ __rl: true, mode: 'id', value: reader.id })], connections: {}, settings: {}, projectId: approvals.id },
+      { id: 'w-other', name: 'Other', active: false, versionId: 'o1', nodes: [call(`={{ '${reader.id}' }}`)], connections: {}, settings: {}, projectId: approvals.id },
+    );
+    const again = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(workflowNamed(fake, READER_NAME).settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: `${entry.id},w-report` });
+  });
+
+  it('a reader whose settings do not say who may call it: left as it is and said', async () => {
+    const fake = await n8n({ projects: 'licensed' });
+    expect((await run(profile(fake.url), ENV)).code).toBe(0);
+    const reader = workflowNamed(fake, READER_NAME);
+    reader.settings = { executionOrder: 'v1' };
+    const again = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain(`"${READER_NAME}" (id ${reader.id}) does not say who may call it, so this n8n's default decides: left as it is.`);
+    expect(workflowNamed(fake, READER_NAME).settings).toEqual({ executionOrder: 'v1' });
+  });
+
   it('a policy file there already is never replaced: only this run\'s key is added when it lists trusted keys', async () => {
     const fake = await n8n({ projects: 'licensed' });
     const policyFile = join(tmp(), 'policy.json');

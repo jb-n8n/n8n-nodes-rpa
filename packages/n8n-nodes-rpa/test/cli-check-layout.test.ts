@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { checkTrust, signScript, type Script, type TaskInput } from 'n8n-rpa-engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
+import { SHIPPED_WORKFLOWS, withStamp } from '../nodes/Playwright/shipped-workflows.js';
 import { runCli } from '../setup/cli.mjs';
 import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { APPROVER } from './fixtures.js';
@@ -32,6 +33,14 @@ const TABLE = 'n8n-nodes-base.dataTable';
 /** Options → Approved Steps Workflow and an Execute Workflow node, as the setup command picks RPA: Approved steps. */
 const READER_PICK = { __rl: true, mode: 'list', value: 'w-reader', cachedResultName: 'RPA: Approved steps' };
 const callReader = (name: string, id = 'w-reader') => node(name, 'n8n-nodes-base.executeWorkflow', { source: 'database', workflowId: { ...READER_PICK, value: id } }, undefined, { typeVersion: 1.2 });
+const STEPS_ROWS = node('Rows', TABLE, { resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } });
+/** A copy of the reader in "RPA bots", by its name; with `stamped`, renamed but carrying the reader's stamp. */
+const readerCopy = (stamped = false): Json => {
+  const w = { id: 'w-copy', name: stamped ? 'Bot steps' : 'RPA: Approved steps', shared: owned('p-bots'), active: true, isArchived: false, versionId: 'c1', activeVersionId: 'c1', settings: { callerPolicy: 'workflowsFromSameOwner' }, connections: {}, nodes: [STEPS_ROWS] };
+  return stamped ? withStamp(w, { id: SHIPPED_WORKFLOWS.approvedSteps.id, version: '0.3.0' }) : w;
+};
+/** A workflow of the owner's personal project that calls the copy, which does not let it in. */
+const copyCaller = (): Json => ({ id: 'w-copy-caller', name: 'Copy reader', shared: owned('p-owner'), active: false, isArchived: false, settings: {}, connections: {}, nodes: [callReader('Read', 'w-copy')] });
 const S1 = { id: 's1', name: 'RPA Step Signing' };
 const V1 = { id: 'v1', name: 'RPA Step Verification' };
 const SITE1 = { id: 'site1', name: 'Portal login' };
@@ -331,6 +340,41 @@ describe('check layout: RPA: Approved steps, who may call it, and who reads play
       'Workflow "RPA: Coding agent access", node "Import for approval": Import Steps names no RPA: Approved steps, so the bot it hands over has nothing to get its approved steps from. Fix: in n8n, pick RPA: Approved steps in its Options → Approved Steps Workflow.',
     ]);
   });
+
+  it('a copy of the reader in the bots project, by its name or by a copied stamp: its own finding, its callers not judged, and playwright_steps used there still found', async () => {
+    const own = { id: 'w-own-table', name: 'Bot with its own table', shared: owned('p-bots'), active: true, isArchived: false, settings: {}, connections: {}, nodes: [STEPS_ROWS] };
+    for (const stamped of [false, true]) {
+      state.workflows = [...goodLayout().workflows, readerCopy(stamped), copyCaller(), own];
+      const f = await findings();
+      expect(f.map((x) => [x.code, x.workflow?.id])).toEqual([['reader_copy', 'w-copy'], ['steps_table_direct', 'w-own-table']]);
+      expect(f[0].sentence).toBe(`Workflow "${stamped ? 'Bot steps' : 'RPA: Approved steps'}" in project "RPA bots" is a copy of RPA: Approved steps outside the approvals side, so it answers from that project's own playwright_steps, which no approval writes, and whoever edits there can change what bots get as approved steps. Fix: in n8n, delete it or rename it, and point the workflows that call it at RPA: Approved steps of project "RPA approvals".`);
+    }
+    // A reader alone does not make a project the approvals side: with the copy "allowing any workflow", only the copy finding.
+    state.workflows = [...goodLayout().workflows, { ...readerCopy(), settings: { callerPolicy: 'any' } }];
+    expect((await findings()).map((x) => x.code)).toEqual(['reader_copy']);
+  });
+
+  it('no copy finding without projects, nor where one project holds it all', async () => {
+    state.workflows.push(readerCopy());
+    state.noProjects = true;
+    expect((await findings()).map((x) => x.code)).not.toContain('reader_copy');
+    state.noProjects = false;
+    for (const w of state.workflows) w.shared = owned('p-appr');
+    for (const c of state.credentials) c.shared = [{ id: 'p-appr', name: 'RPA approvals', role: 'credential:owner' }];
+    expect((await findings()).map((x) => x.code)).not.toContain('reader_copy');
+  });
+
+  it("a reader whose settings do not say who may call it: Could not check (this n8n's default decides), and its callers are not judged", async () => {
+    wf('w-reader').settings = { executionOrder: 'v1', availableInMCP: false };
+    const r = await check(['--json']);
+    const env = JSON.parse(r.out);
+    expect(r.code).toBe(0);
+    expect(env.data.findings).toEqual([]);
+    expect(env.data.couldNotCheck).toContainEqual({ what: 'Who may call "RPA: Approved steps"', look: "it has no This workflow can be called by of its own, so this n8n's default (N8N_WORKFLOW_CALLER_POLICY_DEFAULT_OPTION) decides, which n8n's API does not show. Set it in the workflow's settings in n8n: the workflows in a list." });
+    const fix = await check(['--fix'], 'CHANGE');
+    expect(fix.all).toContain('Nothing to change.');
+    expect(puts()).toEqual([]);
+  });
 });
 
 describe('check layout --fix: the list of callers of RPA: Approved steps', () => {
@@ -372,6 +416,17 @@ describe('check layout --fix: the list of callers of RPA: Approved steps', () =>
     expect(wf('w-reader').settings).toEqual({ executionOrder: 'v1', callerPolicy: 'workflowsFromAList', callerIds: 'w-entry,w-bot,w-new,w-own' });
     // A workflow that does not call it is never added.
     expect(wf('w-reader').settings.callerIds).not.toContain('w-email');
+  });
+
+  it("never writes a copy's list of callers: only the reader of the approvals side changes", async () => {
+    state.workflows.push(readerCopy(true), copyCaller());
+    const r = await check(['--fix'], 'CHANGE');
+    expect(puts().map((q) => q.path)).toEqual(['/workflows/w-reader']);
+    expect(wf('w-copy').settings).toEqual({ callerPolicy: 'workflowsFromSameOwner' });
+    expect(r.all).not.toContain('(id w-copy) of project');
+    expect(r.all).not.toContain('Copy reader');
+    // The copy is still a finding: --fix leaves it to a person.
+    expect(r.code).toBe(1);
   });
 
   it('never narrows "any workflow", and never writes one changed in n8n meanwhile', async () => {

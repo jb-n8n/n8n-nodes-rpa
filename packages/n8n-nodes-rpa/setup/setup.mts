@@ -1283,7 +1283,7 @@ async function run(inputs: Inputs): Promise<number> {
   // approvals": it goes on the reader's list of callers (approved-steps.mts letCallersIn). Never "any workflow".
   if (projects && entry) {
     try {
-      const line = await letCallersIn(client, reader, [entry]);
+      const line = await letCallersIn(client, reader, [entry], workflows.items);
       if (line) say(line);
     } catch (err) {
       warn(err instanceof Stop ? err.message : clean(redact((err as Error)?.message)));
