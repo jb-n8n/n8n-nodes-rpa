@@ -46,6 +46,30 @@ export const MAX_SERVICE_URL = 2048;
 /** JSON nested deeper than this is refused before it is walked. */
 export const MAX_POLICY_DEPTH = 16;
 const SERVICE_SCHEMES = ['ws:', 'wss:', 'http:', 'https:'];
+/** audit.required: which actions refuse unless their audit event was accepted by the receiver. */
+export const AUDIT_REQUIRED = ['approvals', 'runs', 'all'] as const;
+export type AuditRequired = (typeof AUDIT_REQUIRED)[number];
+/** The shortest HMAC key audit.hmacKeyFile may hold, in characters (as RPA Control requires for its own deliveries). */
+export const MIN_AUDIT_KEY_CHARS = 32;
+/** The largest HMAC key file, in bytes. */
+export const MAX_AUDIT_KEY_BYTES = 4096;
+
+/**
+ * Where the node sends its audit events (audit/event.ts, audit/direct.ts): the receiver's https:// address, the file
+ * that holds the key of their X-RPA-Signature, and what refuses unless its event was accepted. The key itself is not
+ * here: readInstancePolicy reads the file on every node run and keeps the key where no JSON or message shows it
+ * (auditKeyOf).
+ */
+export interface AuditPolicy {
+  /** The receiver's address: https:// with a host, maybe a port and a path; no user name, password, query or fragment. */
+  url: string;
+  /** host[:port] of the address: the only part of it a message shows. */
+  host: string;
+  /** The absolute path of the file that holds the HMAC key. */
+  hmacKeyFile: string;
+  /** What refuses unless its event was accepted within 5 s. Absent: nothing; an event that is not delivered is counted. */
+  required?: AuditRequired;
+}
 
 /** A service the node may connect to: its address as scheme://host[:port], and the certificates it must pin. */
 export interface AllowedService {
@@ -68,6 +92,8 @@ export interface InstancePolicy {
   acceptHmacUntil?: string;
   /** How many days an approval Sign Steps makes lasts, 1 to the engine's MAX_APPROVAL_DAYS. Absent: MAX_APPROVAL_DAYS. */
   maxApprovalDays?: number;
+  /** Audit events: where they go and what requires them. Absent: the node sends none. */
+  audit?: AuditPolicy;
 }
 
 export type PolicySource = { kind: 'file'; path: string } | { kind: 'inline' };
@@ -119,6 +145,11 @@ const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes)
 /** The last bytes parsed and their result, so a node run with an unchanged policy does no parsing or key arithmetic. */
 let memo: { hash: string; result: Parsed } | undefined;
 
+/** The audit HMAC key of each valid state that has one: outside the state, so no JSON, item or message of it shows the key. */
+const AUDIT_KEYS = new WeakMap<PolicyState, string>();
+/** The HMAC key read from audit.hmacKeyFile for this state, or undefined (no policy, or no audit in it). */
+export const auditKeyOf = (state: PolicyState): string | undefined => AUDIT_KEYS.get(state);
+
 /**
  * Reads the instance policy as it is now. Never throws and never logs: every failure is the state `invalid`.
  */
@@ -144,17 +175,46 @@ export async function readInstancePolicy(opts: ReadPolicyOptions = {}): Promise<
     const hash = sha256(bytes);
     const result = memo?.hash === hash ? memo.result : await parseInstancePolicy(bytes, opts.engine ?? (await loadEngine()));
     memo = { hash, result };
-    return result.ok ? { state: 'valid', policy: result.policy, hash, source } : invalidState(source, result.problem, hash);
+    if (!result.ok) return invalidState(source, result.problem, hash);
+    const state: PolicyState = { state: 'valid', policy: result.policy, hash, source };
+    if (result.policy.audit) {
+      // Read again on every node run, like the policy: a key that was replaced counts from the next run.
+      const key = await readAuditKey(result.policy.audit.hmacKeyFile);
+      if (typeof key !== 'string') return invalidState(source, key.problem, hash);
+      AUDIT_KEYS.set(state, key);
+    }
+    return state;
   } catch {
     // Only a fault of this code or of the engine's loading lands here: still no policy to run on.
     return invalidState(source, 'it could not be read');
   }
 }
 
-const tooLarge = () => `it is larger than ${MAX_POLICY_BYTES.toLocaleString('en-US')} bytes`;
+const tooLarge = (max = MAX_POLICY_BYTES) => `it is larger than ${max.toLocaleString('en-US')} bytes`;
+
+/**
+ * The HMAC key in audit.hmacKeyFile: its UTF-8 text without white space at either end, one line of at least
+ * MIN_AUDIT_KEY_CHARS characters (as RPA Control reads its own). The problem names the key and never holds the text.
+ */
+async function readAuditKey(path: string): Promise<string | { problem: string }> {
+  const field = 'audit.hmacKeyFile';
+  const read = await readPolicyFile(path, MAX_AUDIT_KEY_BYTES);
+  if (typeof read === 'string') return { problem: `${field}: ${read}` };
+  let text: string;
+  try {
+    text = UTF8.decode(read).trim();
+  } catch {
+    return { problem: `${field} must hold one line of UTF-8 text` };
+  }
+  if (text === '') return { problem: `${field} names an empty file` };
+  // A file saved as UTF-16 holds NUL bytes; a control character inside the key is a mistake.
+  if (/[\u0000-\u001f\u007f]/.test(text)) return { problem: `${field} must hold one line of UTF-8 text` };
+  if (text.length < MIN_AUDIT_KEY_CHARS) return { problem: `${field} must hold at least ${MIN_AUDIT_KEY_CHARS} characters, such as the output of openssl rand -hex 32` };
+  return text;
+}
 
 /** The file's bytes, or why they cannot be used. O_NONBLOCK: opening a FIFO does not wait for a writer. */
-async function readPolicyFile(path: string): Promise<Uint8Array | string> {
+async function readPolicyFile(path: string, max = MAX_POLICY_BYTES): Promise<Uint8Array | string> {
   let handle: FileHandle;
   try {
     handle = await fsp.open(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
@@ -169,16 +229,16 @@ async function readPolicyFile(path: string): Promise<Uint8Array | string> {
       return `the file could not be read (${(error as NodeJS.ErrnoException).code ?? 'error'})`;
     }
     if (!stat.isFile()) return 'it is not a regular file';
-    if (stat.size > MAX_POLICY_BYTES) return tooLarge();
+    if (stat.size > max) return tooLarge(max);
     // One byte more than allowed, so a file that grew after the stat is still caught.
-    const buffer = Buffer.alloc(MAX_POLICY_BYTES + 1);
+    const buffer = Buffer.alloc(max + 1);
     let total = 0;
     try {
       for (;;) {
         const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null);
         if (bytesRead === 0) break;
         total += bytesRead;
-        if (total > MAX_POLICY_BYTES) return tooLarge();
+        if (total > max) return tooLarge(max);
       }
     } catch (error) {
       return `the file could not be read (${(error as NodeJS.ErrnoException).code ?? 'error'})`;
@@ -346,7 +406,8 @@ const refuse = (problem: string): never => {
   throw new SchemaFailure(problem);
 };
 
-const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'acceptHmacUntil', 'maxApprovalDays'] as const;
+const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'acceptHmacUntil', 'maxApprovalDays', 'audit'] as const;
+const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'required'] as const;
 const SIGNING_KEYS = ['trustedKeys'] as const;
 const SERVICES_KEYS = ['browser', 'control'] as const;
 const SERVICE_KEYS = ['url', 'fingerprints'] as const;
@@ -451,6 +512,37 @@ function services(v: Json, path: string): AllowedService[] {
   return out;
 }
 
+/**
+ * The audit key: an https:// receiver (no user name, password, query or fragment: a query may hold a token, and the
+ * receiver checks each delivery by its signature), the absolute path of the HMAC key file, and what is required. A
+ * reason never repeats the address.
+ */
+function auditFrom(v: Json): AuditPolicy {
+  const a = objectAt(v, 'audit', AUDIT_POLICY_KEYS);
+  const url = a.get('url');
+  if (url === undefined) refuse('audit has no "url": give the https:// address of the receiver');
+  const text = textAt(url as Json, 'audit.url');
+  const problem = text.length > MAX_SERVICE_URL ? `it is longer than ${MAX_SERVICE_URL} characters`
+    : /^\s|\s$/.test(text) ? 'it must not start or end with white space'
+      : !URL.canParse(text) ? 'it is not a URL such as https://siem.example.com/rpa'
+        : undefined;
+  if (problem) refuse(`audit.url is not an address the node can use: ${problem}`);
+  const u = new URL(text);
+  if (u.protocol !== 'https:') refuse('audit.url must start with https://: audit events are sent over HTTPS only');
+  if (!/^https:\/\/[^/?#\\]/i.test(text) || !u.hostname || u.hostname.endsWith('.')) refuse('audit.url must name a host');
+  if (u.username || u.password || /^https:\/\/[^/?#]*@/i.test(text)) refuse('audit.url must not hold a user name or password');
+  if (text.includes('?') || text.includes('#')) refuse('audit.url must not hold a query (?) or a fragment (#): the receiver checks each delivery by its X-RPA-Signature');
+  const file = a.get('hmacKeyFile');
+  if (file === undefined) refuse('audit has no "hmacKeyFile": give the absolute path of the file that holds the HMAC key');
+  const path = textAt(file as Json, 'audit.hmacKeyFile');
+  if (!isAbsolute(path)) refuse('audit.hmacKeyFile must be an absolute path');
+  const required = a.get('required');
+  if (required !== undefined && !(typeof required === 'string' && (AUDIT_REQUIRED as readonly string[]).includes(required))) {
+    refuse(`audit.required must be one of ${AUDIT_REQUIRED.map((r) => `"${r}"`).join(', ')}, or left out`);
+  }
+  return Object.freeze({ url: u.href, host: u.host, hmacKeyFile: path, ...(required !== undefined ? { required: required as AuditRequired } : {}) });
+}
+
 function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   const top = objectAt(root, '', TOP_KEYS);
   const version = top.get('version');
@@ -503,6 +595,8 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   if (days !== undefined && !(typeof days === 'number' && Number.isInteger(days) && days >= 1 && days <= engine.MAX_APPROVAL_DAYS)) {
     refuse(`maxApprovalDays must be a whole number of days from 1 to ${engine.MAX_APPROVAL_DAYS.toLocaleString('en-US')}`);
   }
+  const auditKey = top.get('audit');
+  const audit = auditKey === undefined ? undefined : auditFrom(auditKey);
 
   // Frozen all the way down: the reader remembers this object and hands the same one to every node run.
   const frozen = (list: readonly AllowedService[] | undefined) => list && Object.freeze(list.map((e) => Object.freeze({ origin: e.origin, fingerprints: Object.freeze([...e.fingerprints]) })));
@@ -514,6 +608,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     version: POLICY_VERSION, trustedKeys: Object.freeze(trustedKeys), services: lists, desktopDirect,
     ...(hmacDay !== undefined ? { acceptHmacUntil: hmacDay as string } : {}),
     ...(days !== undefined ? { maxApprovalDays: days as number } : {}),
+    ...(audit ? { audit } : {}),
   });
 }
 

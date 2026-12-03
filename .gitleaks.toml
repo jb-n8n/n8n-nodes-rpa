@@ -24,6 +24,8 @@ regexes = [
   # explain's many-logins test (cli-explain.test.ts): three made-up accounts' passwords and TOTP keys.
   '''^Pw-(alpha-7f3k2|bravo-9q1z8|charlie-4m6n0)$''',
   '''^JBSWY3DPEHPK3PX[QRS]$''',
+  # The audit test (audit.test.ts) plants these in credentials and variables and checks no event holds them.
+  '''^(pw|user|var|plain|tok|runner)-Planted-[0-9a-f]{4}(0123456789)?$''',
   # A keyboard chord in a press or key step (`key: 'Ctrl+Shift+End'`): the word "key" makes it look like one.
   '''^(Ctrl|Control|Alt|Shift|Meta|Win)(\+(Ctrl|Control|Alt|Shift|Meta|Win))*\+[A-Za-z0-9]{1,12}$''',
 ]

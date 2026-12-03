@@ -8,6 +8,10 @@ This page is for the people who run the SIEM or answer an auditor: what each eve
 works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up, see
 [Audit delivery](../../images/control/README.md#audit-delivery) in the RPA Control README.
 
+The RPA node in n8n sends its own events in the same format, with the same signature, to the same kind of receiver:
+approvals, rejections, imports, runs and what the instance policy refused. See
+[Events of the RPA node](#events-of-the-rpa-node).
+
 ## Event format
 
 Every event has these fields, then the fields of its kind ([Events](#events)):
@@ -173,3 +177,90 @@ def verify(key: bytes, body: bytes, header: str) -> bool:
 ```
 
 Make the key once, into a file only RPA Control and the receiver can read: `openssl rand -hex 32 > audit_hmac_key`.
+
+## Events of the RPA node
+
+The RPA node in n8n records what Sign Steps approved and rejected, what Import Steps imported, every run of Run Steps
+(browser and desktop steps), and what the instance policy refused. It sends these events straight from each n8n
+process to an HTTPS receiver, in the format above and signed the same way, so one SIEM rule set reads both sources.
+
+The settings are in the [instance policy](instance-policy.md#audit-events), which workflow editors cannot change: no
+node parameter, credential or expression turns an event off, and neither do **Continue On Fail** or an error branch,
+since the node sends the event before its output exists. To turn them on:
+
+1. Make a key and give the same key to the receiver: `openssl rand -hex 32 > rpa-audit-key`. Mount the file
+   read-only into every n8n process that runs workflows (the main instance, each worker and each webhook processor),
+   readable by the user n8n runs as and not writable by it.
+2. Add the `audit` key to the instance policy, with the receiver's address, the key file's path and, if you want it,
+   what is required:
+   `"audit": { "url": "https://siem.example.com/rpa", "hmacKeyFile": "/run/secrets/rpa-audit-key", "required": "approvals" }`.
+3. Approve or run a bot, and check that the receiver got its events and that their `X-RPA-Signature` checks
+   ([Checking the signature](#checking-the-signature)).
+
+**Fields.** Every event has `v`, `id`, `time`, `event` as above, and:
+
+| Field | Value |
+|---|---|
+| `source` | `rpa-node`. |
+| `instance` | A random UUID that each n8n process makes when it starts. |
+| `seq` | The event's number within its `instance`: 0, 1, 2, … in the order the events were made. A gap is an event that was dropped (see `dropped`). |
+| `actor` | `approver:<address>` for an approval or a rejection that was recorded (the approver Sign Steps checked against its allowlist), otherwise `workflow:<workflow id>`. |
+| `workflowId`, `executionId` | The n8n workflow and execution. |
+| `mode` | How the execution started, as n8n names it: `webhook`, `trigger`, `manual` (a test run in the editor), and so on. |
+| `node` | The name of the RPA node in the workflow. |
+| `policyHash` | The [policy hash](instance-policy.md#the-policy-hash) the node ran under. |
+| `outcome` | `ok`, `refused` or `failed`. |
+| `code` | Why, when the outcome is not `ok`: a code of [the errors reference](errors.md), or `config_error` (a configuration error), `sign_refused` (Sign Steps refused the item), `audit_not_accepted` (see `required` below). |
+| `bot` | `name`, and when known `version`, `hash` (the steps' hash) and `keyFingerprint` (the key pair that signed an approval, or whose approval a run verified; an HMAC approval has none). |
+| `dropped` | Only on the first event sent after events were dropped: how many. |
+
+| Event | When | Fields of its kind |
+|---|---|---|
+| `bot.approve` | Sign Steps signed an approval (`outcome: "ok"`), or refused to sign (`refused`). | `bot`; on a refusal `code` |
+| `bot.reject` | Sign Steps recorded a rejection (`ok`), or refused to (`refused`). | `bot`; on a refusal `code` |
+| `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
+| `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, and through RPA Control `machine` and `channel` |
+| `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
+| `policy.refuse` | The instance policy refused a credential, in any operation. | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`), `bot` when known |
+
+An example, an approval and the run of the version it approved:
+
+```json
+{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4702","mode":"webhook","node":"Sign the steps","policyHash":"b1d4…","actor":"approver:lead@example.com","outcome":"ok","bot":{"name":"Invoice export","version":3,"hash":"c0ff…","keyFingerprint":"5e0b…"},"v":1,"id":"0c7d…","time":"2026-12-02T08:51:10.004Z","source":"rpa-node","instance":"77a1…","seq":12,"event":"bot.approve"}
+{"workflowId":"Pq2rS4tUv6wX8yZa","executionId":"4711","mode":"trigger","node":"Run the bot","policyHash":"b1d4…","actor":"workflow:Pq2rS4tUv6wX8yZa","phase":"start","outcome":"ok","surface":"desktop","bot":{"name":"Invoice export","version":3,"hash":"c0ff…","keyFingerprint":"5e0b…"},"v":1,"id":"9a41…","time":"2026-12-02T09:14:02.871Z","source":"rpa-node","instance":"3f6e…","seq":40,"event":"bot.run"}
+```
+
+**No event holds a secret**: no credential value, key, password, token, run variable, step value or signature. Names
+that a workflow editor writes (a bot's name, a node's name) are cut to 256 characters, and an address in them loses its
+user name, password, query and fragment.
+
+**`required`.** With `"required": "approvals"`, Sign Steps waits up to 5 s for the receiver to accept the event of
+each approval and rejection. If it does not, the decision is not stored: the item is refused with a message that names
+the receiver's host and what to check, and a second event (outcome `refused`, code `audit_not_accepted`, `about` the
+first) tells the receiver that the decision was not stored, in case the first arrives late. With `"runs"`, Run Steps
+does the same with the start of each run, which then does not start; the end of a run is waited for too but never fails
+it, since the run has happened. `"all"` is both. Without `required`, sending an event never fails or slows an action:
+an event that cannot be delivered is counted in `dropped`.
+
+**The receiver's certificate.** The node checks it as every HTTPS request of the n8n process is checked: it must chain
+to a CA the process trusts and name the address's host. A receiver whose certificate comes from a private CA is trusted
+through n8n's own `NODE_EXTRA_CA_CERTS` (the path of a PEM file with that CA, set on every n8n process before it
+starts), which the process usually needs already for other internal services. There is no setting that skips the check.
+
+**Delivery.** `POST` over HTTPS to the address (TLS 1.2 or later, the certificate checked as above),
+`Content-Type: application/x-ndjson`, one event per line, at
+most 100 events and 1 MiB per request, signed with `X-RPA-Signature` as above. No `Authorization` header is sent: the
+signature is what proves the sender, so a SIEM that wants a token of its own needs a collector in front of it. Any
+`2xx` answer within 5 s accepts the request; the answer's body is not read, and no redirect is followed. Anything else
+is a failed attempt, tried again after 1 s, then 2, 4, 8 and 16 s, until 60 s after the event was made; then the event
+is dropped. An event that `required` waits for is tried at once, not after that wait (with the events before it). A `413` answer halves the batch and sends it again at once. At most 1,000 events wait; past that the oldest
+are dropped. Every drop is counted, and the count rides on the next event sent as `dropped`, so a gap in `seq` is
+explained.
+
+**In memory only.** Events wait in the memory of the n8n process that made them: events still waiting when that process
+stops (a restart, a worker scaled down) are lost, unless `required` covers that action, which then did not happen
+without its event accepted.
+
+**What sends no event.** Check Only and the operations that need no approval (Screenshot, Get Page, PDF, Extract,
+Fill Form, Download); an n8n process whose policy is not valid (it runs nothing) or that has no policy (put the same
+policy on every process: a process without it carries no `policyHash` on its Run Steps items).
