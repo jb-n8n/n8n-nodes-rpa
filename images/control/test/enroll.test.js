@@ -5,10 +5,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
+import { createServer } from 'node:net';
+import { FakeMachine } from '../protocol/fake-machine.mjs';
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { matchesFormat, publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
 import { migrate } from '../src/db.mjs';
-import { audiences, machineIdOf, uuidOf } from '../src/enroll.mjs';
+import { audiences, newMachineUuid } from '../src/enroll.mjs';
 import { createToken, tokenRequest } from '../src/tokens.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
@@ -77,18 +79,15 @@ test('the audiences of the public host names: the port always written, 443 when 
   assert.deepEqual(audiences(['rpa.example.com', 'rpa.example.com:8443']), ['rpa.example.com:443', 'rpa.example.com:8443']);
 });
 
-test('a machine id is 16 random bytes in base64url, stored as the same 128 bits in a uuid column', () => {
-  const uuid = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0';
-  const id = machineIdOf(uuid);
-  assert.ok(matchesFormat('machineId', id));
-  assert.equal(id.length, 22);
-  assert.equal(uuidOf(id), uuid);
-  for (const bad of ['', 'short', `${id}A`, `${id.slice(0, 21)}=`, `${id.slice(0, 21)}/`, 42, undefined]) assert.equal(uuidOf(bad), undefined, String(bad));
-  // A non-canonical spelling of the same bytes (an unused bit set in the last character) is not an id.
-  const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  const sibling = `${id.slice(0, 21)}${ALPHABET[ALPHABET.indexOf(id.at(-1)) ^ 1]}`;
-  assert.equal(Buffer.from(sibling, 'base64url').equals(Buffer.from(id, 'base64url')), true, 'the same bytes');
-  assert.equal(uuidOf(sibling), undefined);
+test('a machine id is 128 random bits written as a uuid: the stored key the machine leg looks up', () => {
+  const ids = new Set();
+  for (let i = 0; i < 32; i++) {
+    const id = newMachineUuid();
+    assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    assert.ok(matchesFormat('machineId', id));
+    ids.add(id);
+  }
+  assert.equal(ids.size, 32);
 });
 
 test('a token takes 1 to 500 uses (default 1) and 1 to 168 hours (default 24), for a pool name', () => {
@@ -178,7 +177,7 @@ test('enrollment uses one token use and adds an active machine in the token pool
     assert.equal(r.json.status, 'active');
     assert.ok(matchesFormat('machineId', r.json.machineId));
     const row = await machineRow(pool, 'pc-01');
-    assert.equal(row.id, uuidOf(r.json.machineId));
+    assert.equal(row.id, r.json.machineId, 'the stored id is the id the machine signs with');
     assert.equal(row.public_key, key.publicKey);
     assert.equal(await usesLeft(pool, token), 1);
     assert.ok(!mem.text().includes(token), 'the token is in no log line');
@@ -408,6 +407,34 @@ test('every enrollment, a repeat and a move included, is an audit event with the
       assert.equal(event.machine.name, 'pc-01');
       assert.ok(!JSON.stringify(event).includes(token), 'no token in the event');
       assert.ok(!JSON.stringify(event).includes(secretHash(token)), 'nor its hash');
+    }
+  });
+});
+
+test('a machine enrolled here signs in on the machine leg with the id it was given, and is welcomed by it', { skip: dbSkip }, async () => {
+  // The public host name is this listener's own address, so the audience the machine signs for is the one configured.
+  const port = await new Promise((resolve) => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const { port: free } = probe.address();
+      probe.close(() => resolve(free));
+    });
+  });
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const control = createControl({ config: testConfig({ RPA_CONTROL_PUBLIC_HOSTS: `127.0.0.1:${port}` }), pool, log: memoryLog().log });
+    await control.listen({ service: { host: '127.0.0.1', port }, admin: LOOPBACK.admin });
+    const machine = new FakeMachine();
+    try {
+      const base = control.address('service');
+      const token = await newToken(pool);
+      const r = await post(base, machine.enrollBody({ baseUrl: base, token, name: 'PC-01' }));
+      assert.equal(r.status, 200);
+      machine.machineId = r.json.machineId;
+      const welcome = await machine.connect(base);
+      assert.deepEqual([welcome.machineId, welcome.name, welcome.pool], [r.json.machineId, 'PC-01', 'finance']);
+    } finally {
+      machine.close();
+      await control.close(0);
     }
   });
 });

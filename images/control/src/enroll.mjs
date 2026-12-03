@@ -18,12 +18,13 @@
 // A key that was revoked is never accepted again, a repeat included (revoked_keys, or a revoked machine's row):
 // machine_revoked. Names are compared without ASCII case (names.mjs) and kept as first written.
 //
-// Machine ids are 16 random bytes (newMachineId: 128 bits, base64url on the wire); the machines table keeps the same
-// 128 bits in its uuid column (uuidOf, machineIdOf). Every enrollment, a repeat and a move included, is an audit event
+// A machine id is 16 random bytes (128 bits) written as a uuid: the machines table's key, and the id the machine signs
+// with and the machine leg looks up (newMachineUuid). Every enrollment, a repeat and a move included, is an audit event
 // machine.enroll with the alert flag. The token is never logged, put in an event or a message.
+import { randomBytes } from 'node:crypto';
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { nameKey, newMachineId, parseEnrollRequest, signedText, verifySignature } from '../protocol/messages.mjs';
+import { nameKey, parseEnrollRequest, signedText, verifySignature } from '../protocol/messages.mjs';
 import { recordEvent } from './events.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { spendTokenUse } from './tokens.mjs';
@@ -42,17 +43,9 @@ export function audiences(publicHosts) {
   return publicHosts.map((h) => (/:[0-9]+$/.test(h) ? h : `${h}:443`));
 }
 
-/** The wire form of a machine id kept in a uuid column: its 16 bytes in base64url (22 characters). */
-export function machineIdOf(uuid) {
-  return Buffer.from(String(uuid).replace(/-/g, ''), 'hex').toString('base64url');
-}
-
-/** The uuid column value of a machine id, or undefined unless it is 16 bytes in canonical base64url. */
-export function uuidOf(machineId) {
-  if (typeof machineId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(machineId)) return undefined;
-  const raw = Buffer.from(machineId, 'base64url');
-  if (raw.length !== 16 || raw.toString('base64url') !== machineId) return undefined;
-  const h = raw.toString('hex');
+/** A new machine id: 16 random bytes as a uuid (36 characters of the protocol's machine id format). */
+export function newMachineUuid() {
+  const h = randomBytes(16).toString('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
@@ -150,11 +143,11 @@ async function decide(client, request, { audiences: audienceList, approveNewMach
     if (outcome === 'released_name') await client.query('DELETE FROM machines WHERE id = $1', [row.id]);
     const r = await client.query(
       'INSERT INTO machines (id, name, pool, public_key, status, enrolled_by_token) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, pool, status',
-      [uuidOf(newMachineId()), request.name, token.pool, request.publicKey, newStatus, token.id],
+      [newMachineUuid(), request.name, token.pool, request.publicKey, newStatus, token.id],
     );
     machine = r.rows[0];
   }
-  const answer = { machineId: machineIdOf(machine.id), name: machine.name, pool: machine.pool, status: machine.status };
+  const answer = { machineId: machine.id, name: machine.name, pool: machine.pool, status: machine.status };
   await recordEvent(client, 'machine.enroll', {
     actor: `token:${token.id}`,
     outcome,
