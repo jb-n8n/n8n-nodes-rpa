@@ -1,5 +1,5 @@
-// `npx n8n-nodes-rpa check layout [--fix-run-steps]` (setup/check-layout.mts): whether this n8n is laid out so that the
-// people who edit bots cannot approve them. A stand-in for n8n's public API (in memory, on 127.0.0.1) answers as n8n
+// `npx n8n-nodes-rpa check layout [--fix]` (setup/check-layout.mts): whether this n8n is laid out so that the people
+// who edit bots cannot approve them, and whether each bot can get its approved steps from RPA: Approved steps. A stand-in for n8n's public API (in memory, on 127.0.0.1) answers as n8n
 // 2.45 does; each finding has its own fixture. The fix's write is compared with the workflow before it, and the workflow
 // it leaves behind runs a 0.2 HMAC approval on a version 2 node through the Legacy HMAC Key alone.
 import { randomBytes } from 'node:crypto';
@@ -28,6 +28,10 @@ const owned = (projectId: string) => [{ role: 'workflow:owner', projectId }];
 const cred = (id: string, name: string, type: string, owner: string, users: string[] = []) => ({
   id, name, type, shared: [{ id: owner, name: `project ${owner}`, role: 'credential:owner' }, ...users.map((u) => ({ id: u, name: `project ${u}`, role: 'credential:user' }))],
 });
+const TABLE = 'n8n-nodes-base.dataTable';
+/** Options → Approved Steps Workflow and an Execute Workflow node, as the setup command picks RPA: Approved steps. */
+const READER_PICK = { __rl: true, mode: 'list', value: 'w-reader', cachedResultName: 'RPA: Approved steps' };
+const callReader = (name: string, id = 'w-reader') => node(name, 'n8n-nodes-base.executeWorkflow', { source: 'database', workflowId: { ...READER_PICK, value: id } }, undefined, { typeVersion: 1.2 });
 const S1 = { id: 's1', name: 'RPA Step Signing' };
 const V1 = { id: 'v1', name: 'RPA Step Verification' };
 const SITE1 = { id: 'site1', name: 'Portal login' };
@@ -60,7 +64,15 @@ function goodLayout(): { workflows: Json[]; credentials: Json[]; projects: Json[
     workflows: [
       {
         id: 'w-form', name: 'RPA: Import and approve a bot', shared: owned('p-appr'), active: true, isArchived: false, versionId: 'f1', activeVersionId: 'f1', settings: { availableInMCP: false }, connections: {},
-        nodes: [node('Import steps', RPA, { operation: 'importSteps' }, { [VERIFY]: V1 }), node('Sign steps', RPA, { operation: 'signSteps' }, { [SIGNING]: S1, [SITE]: SITE1 })],
+        nodes: [
+          node('Import steps', RPA, { operation: 'importSteps', options: { approvedStepsWorkflowId: READER_PICK } }, { [VERIFY]: V1 }), node('Sign steps', RPA, { operation: 'signSteps' }, { [SIGNING]: S1, [SITE]: SITE1 }),
+          node('Save signed steps', TABLE, { resource: 'row', operation: 'insert', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } }),
+        ],
+      },
+      {
+        id: 'w-reader', name: 'RPA: Approved steps', shared: owned('p-appr'), active: true, isArchived: false, versionId: 'r1', activeVersionId: 'r1', updatedAt: '2026-11-30T10:00:00.000Z',
+        settings: { executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: 'w-entry,w-bot' }, connections: {},
+        nodes: [node('Rows', TABLE, { resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } })],
       },
       {
         id: 'w-email', name: 'RPA: Approve by email', shared: owned('p-appr'), active: true, isArchived: false, versionId: 'e1', activeVersionId: 'e1', settings: { availableInMCP: false }, connections: {},
@@ -68,13 +80,17 @@ function goodLayout(): { workflows: Json[]; credentials: Json[]; projects: Json[
       },
       {
         id: 'w-entry', name: 'RPA: Coding agent access', shared: owned('p-bots'), active: true, isArchived: false, versionId: 'a1', activeVersionId: 'a1', settings: { availableInMCP: true }, connections: {},
-        nodes: [node('Check the active version', RPA, { operation: 'signSteps', checkOnly: true }, { [VERIFY]: V1, [SITE]: SITE1 })],
+        nodes: [
+          node('Check the active version', RPA, { operation: 'signSteps', checkOnly: true }, { [VERIFY]: V1, [SITE]: SITE1 }), callReader('Rows of the bot'),
+          node('Try steps', RPA, { operation: 'importSteps', options: { tryOnly: true } }, { [VERIFY]: V1 }),
+          node('Import for approval', RPA, { operation: 'importSteps', options: { approvedStepsWorkflowId: READER_PICK } }, { [VERIFY]: V1 }),
+        ],
       },
       {
         id: 'w-bot', name: 'Orders bot', shared: owned('p-bots'), active: true, isArchived: false, versionId: 'b1', activeVersionId: 'b1',
         settings: { executionOrder: 'v1', timezone: 'Europe/Berlin', availableInMCP: false },
         connections: { Every: { main: [[{ node: 'Run steps', type: 'main', index: 0 }]] } },
-        nodes: [node('Every', 'n8n-nodes-base.scheduleTrigger', { rule: { interval: [{ field: 'hours' }] } }), node('Run steps', RPA, { operation: 'runSteps', steps: '={{ $json.steps }}', options: { maxSeconds: 90 } }, { [VERIFY]: V1, [SITE]: SITE1 })],
+        nodes: [node('Every', 'n8n-nodes-base.scheduleTrigger', { rule: { interval: [{ field: 'hours' }] } }), node('Run steps', RPA, { operation: 'runSteps', steps: '={{ $json.steps }}', options: { maxSeconds: 90 } }, { [VERIFY]: V1, [SITE]: SITE1 }), callReader('Get active steps')],
       },
       { id: 'w-old', name: 'Archived bot', shared: owned('p-appr'), active: false, isArchived: true, versionId: 'o1', activeVersionId: null, settings: {}, connections: {}, nodes: [node('Run steps', RPA, { operation: 'runSteps' }, { [SIGNING]: S1 })] },
     ],
@@ -196,7 +212,7 @@ describe('check layout: each finding, one sentence, exit 1', () => {
     wf('w-bot').nodes[1].credentials[SIGNING] = S1;
     const r = await check();
     expect(r.code).toBe(1);
-    expect(r.all).toContain('Workflow "Orders bot", node "Run steps": Run Steps holds RPA Step Signing "RPA Step Signing", so the key that approves bots can be used by a workflow that runs them. Fix: npx n8n-nodes-rpa check layout --fix-run-steps (it picks RPA Step Verification there and clears RPA Step Signing).');
+    expect(r.all).toContain('Workflow "Orders bot", node "Run steps": Run Steps holds RPA Step Signing "RPA Step Signing", so the key that approves bots can be used by a workflow that runs them. Fix: npx n8n-nodes-rpa check layout --fix (it picks RPA Step Verification there and clears RPA Step Signing).');
     // An archived workflow is not counted.
     expect(r.all).not.toContain('Archived bot');
     expect(r.asked).toEqual([]);
@@ -279,6 +295,111 @@ describe('check layout: each finding, one sentence, exit 1', () => {
   });
 });
 
+describe('check layout: RPA: Approved steps, who may call it, and who reads playwright_steps', () => {
+  const sentences = async () => (await findings()).map((x) => x.sentence);
+
+  it('the reader callable by any workflow', async () => {
+    wf('w-reader').settings = { executionOrder: 'v1', callerPolicy: 'any' };
+    expect(await sentences()).toEqual(['"RPA: Approved steps" can be called by any workflow, so every workflow of every user of this n8n can read every bot\'s steps and who approved them. Fix: in n8n, set its Settings → This workflow can be called by to the workflows in a list.']);
+  });
+
+  it('a workflow that calls the reader and is not let in: of another project, or of its own when the setting is a list', async () => {
+    wf('w-reader').settings = { callerPolicy: 'workflowsFromAList', callerIds: 'w-entry' };
+    expect(await sentences()).toEqual(['Workflow "Orders bot" in project "RPA bots" calls "RPA: Approved steps" of project "RPA approvals", which does not let it in (This workflow can be called by), so it cannot run. Fix: npx n8n-nodes-rpa check layout --fix (it puts "Orders bot" on the list of callers of "RPA: Approved steps").']);
+    // As shipped (its own project only): the entry and the bot of "RPA bots" are shut out.
+    wf('w-reader').settings = { callerPolicy: 'workflowsFromSameOwner' };
+    expect((await findings()).filter((x) => x.code === 'reader_caller_not_listed').map((x) => x.workflow.id)).toEqual(['w-entry', 'w-bot']);
+    // n8n lets in only the workflows on a list, those of the reader's own project too.
+    wf('w-reader').settings = { callerPolicy: 'workflowsFromAList', callerIds: 'w-entry,w-bot' };
+    state.workflows.push({ id: 'w-own', name: 'Approvals report', shared: owned('p-appr'), active: false, isArchived: false, settings: {}, connections: {}, nodes: [callReader('Read')] });
+    expect((await findings()).map((x) => [x.code, x.workflow?.id])).toEqual([['reader_caller_not_listed', 'w-own']]);
+  });
+
+  it('a workflow outside the approvals project that uses playwright_steps itself; not the four shipped ones that are meant to', async () => {
+    state.workflows.push(
+      { id: 'w-own-table', name: 'Bot with its own table', shared: owned('p-bots'), active: true, isArchived: false, settings: {}, connections: {}, nodes: [node('Get active steps', TABLE, { resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } })] },
+      { id: 'w-ops', name: 'RPA: Operations', shared: owned('p-bots'), active: true, isArchived: false, settings: {}, connections: {}, nodes: [node('Delete old rows', TABLE, { resource: 'row', operation: 'deleteRows', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } })] },
+    );
+    expect(await sentences()).toEqual(['Workflow "Bot with its own table" in project "RPA bots" uses playwright_steps itself, so it gets that project\'s own table, which no approval writes, in place of the approved steps. Fix: in n8n, replace its Data Table node with an Execute Workflow node that calls RPA: Approved steps.']);
+  });
+
+  it('an Import Steps node of the import form or the agent entry that hands a bot over with no reader picked (Try Only hands none over)', async () => {
+    delete wf('w-form').nodes[0].parameters.options.approvedStepsWorkflowId;
+    delete wf('w-entry').nodes[3].parameters.options.approvedStepsWorkflowId;
+    expect(await sentences()).toEqual([
+      'Workflow "RPA: Import and approve a bot", node "Import steps": Import Steps names no RPA: Approved steps, so the bot it hands over has nothing to get its approved steps from. Fix: in n8n, pick RPA: Approved steps in its Options → Approved Steps Workflow.',
+      'Workflow "RPA: Coding agent access", node "Import for approval": Import Steps names no RPA: Approved steps, so the bot it hands over has nothing to get its approved steps from. Fix: in n8n, pick RPA: Approved steps in its Options → Approved Steps Workflow.',
+    ]);
+  });
+});
+
+describe('check layout --fix: the list of callers of RPA: Approved steps', () => {
+  beforeEach(() => {
+    // A bot handed over to "RPA bots" after setup: it calls the reader, which does not have it on its list yet.
+    state.workflows.push({
+      id: 'w-new', name: 'Invoices bot', shared: owned('p-bots'), active: true, isArchived: false, versionId: 'n1', activeVersionId: 'n1', updatedAt: '2026-12-01T09:30:00.000Z',
+      settings: {}, connections: {}, nodes: [callReader('Get active steps'), node('Run steps', RPA, { operation: 'runSteps' }, { [VERIFY]: V1 })],
+    });
+    wf('w-reader').settings = { executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: 'w-entry,w-bot, w-hand-added' };
+  });
+
+  it('names each workflow it lets in, its project and when it last changed; asks once; adds it and keeps every id; nothing else changes', async () => {
+    const before = structuredClone(wf('w-reader'));
+    const others = structuredClone(state.workflows.filter((w) => w.id !== 'w-reader'));
+    const r = await check(['--fix'], 'CHANGE');
+    expect(r.asked).toEqual(['Type CHANGE to change this workflow, anything else to stop: ']);
+    expect(r.all).toContain('"RPA: Approved steps" (id w-reader) of project "RPA approvals"; on its list of callers, these workflows that call it:\n    "Invoices bot" (id w-new) of project "RPA bots", last changed 2026-12-01T09:30:00.000Z');
+    expect(r.all).toContain("n8n's API does not say who changed a workflow last");
+    expect(puts().map((q) => `${q.path}${q.query}`)).toEqual(['/workflows/w-reader?publishIfActive=true']);
+    const after = wf('w-reader');
+    // Only the settings: the list as it was, with the new caller after it; never any workflow.
+    expect(after.settings).toEqual({ ...before.settings, callerIds: 'w-entry,w-bot,w-hand-added,w-new' });
+    expect(JSON.stringify([after.name, after.nodes, after.connections])).toBe(JSON.stringify([before.name, before.nodes, before.connections]));
+    expect(JSON.stringify(state.workflows.filter((w) => w.id !== 'w-reader'))).toBe(JSON.stringify(others));
+    expect(after.activeVersionId).toBe(after.versionId);
+    expect(r.all).toContain('"RPA: Approved steps" (id w-reader) of project "RPA approvals": its list of callers holds "Invoices bot", published again.');
+    expect(r.all).toContain('Changed 1, saved as a draft 0, refused 0, failed 0.');
+    expect(r.code).toBe(0);
+    // Once on the list, nothing is left to do.
+    expect((await check()).code).toBe(0);
+  });
+
+  it('a reader shipped for its own project only becomes a list with every workflow that calls it, those of its own project too', async () => {
+    wf('w-reader').settings = { executionOrder: 'v1', callerPolicy: 'workflowsFromSameOwner' };
+    state.workflows.push({ id: 'w-own', name: 'Approvals report', shared: owned('p-appr'), active: false, isArchived: false, settings: {}, connections: {}, nodes: [callReader('Read')] });
+    const r = await check(['--fix'], 'CHANGE');
+    expect(r.all).toContain('This workflow can be called by becomes the workflows in a list, with every workflow that calls it');
+    expect(wf('w-reader').settings).toEqual({ executionOrder: 'v1', callerPolicy: 'workflowsFromAList', callerIds: 'w-entry,w-bot,w-new,w-own' });
+    // A workflow that does not call it is never added.
+    expect(wf('w-reader').settings.callerIds).not.toContain('w-email');
+  });
+
+  it('never narrows "any workflow", and never writes one changed in n8n meanwhile', async () => {
+    wf('w-reader').settings = { callerPolicy: 'any' };
+    const any = await check(['--fix'], 'CHANGE');
+    expect(puts()).toEqual([]);
+    expect(any.all).toContain('Nothing to change.');
+    // Read again before the write: set to any workflow while the person read the list.
+    wf('w-reader').settings = { callerPolicy: 'workflowsFromAList', callerIds: 'w-entry,w-bot' };
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const code = await runCli(['check', 'layout', '--url', url, '--fix'], {
+      layout: { interactive: () => true, ask: async () => { wf('w-reader').settings = { callerPolicy: 'any' }; return 'CHANGE'; } },
+    });
+    vi.restoreAllMocks();
+    expect(code).toBe(1);
+    expect(puts()).toEqual([]);
+    expect(wf('w-reader').settings).toEqual({ callerPolicy: 'any' });
+  });
+
+  it('without a terminal, or another answer: the list is shown and nothing changes', async () => {
+    expect((await check(['--fix'])).code).toBe(2);
+    expect((await check(['--fix'], 'yes')).code).toBe(1);
+    expect(puts()).toEqual([]);
+    expect(wf('w-reader').settings.callerIds).toBe('w-entry,w-bot, w-hand-added');
+  });
+});
+
 describe('check layout: exit 2 when it could not look', () => {
   it('no API key, a refused key, a key that may not list projects', async () => {
     vi.stubEnv('N8N_API_KEY', '');
@@ -301,7 +422,7 @@ describe('check layout: exit 2 when it could not look', () => {
   });
 });
 
-describe('check layout --fix-run-steps', () => {
+describe('check layout --fix: Run Steps', () => {
   beforeEach(() => {
     wf('w-bot').nodes[1].credentials = { [SITE]: SITE1, [SIGNING]: S1 };
   });
@@ -309,7 +430,7 @@ describe('check layout --fix-run-steps', () => {
   it('lists every workflow and node, asks once, then changes exactly the two credential slots and nothing else', async () => {
     const before = structuredClone(wf('w-bot'));
     const others = structuredClone(state.workflows.filter((w) => w.id !== 'w-bot'));
-    const r = await check(['--fix-run-steps'], 'CHANGE');
+    const r = await check(['--fix'], 'CHANGE');
     expect(r.asked).toHaveLength(1);
     expect(r.all).toContain('"Orders bot" (id w-bot), node "Run steps": RPA Step Signing "RPA Step Signing" -> RPA Step Verification "RPA Step Verification"');
     expect(r.all).toContain('Each published workflow gets a new version and is published again, as Publish in n8n does (its triggers are registered again; running executions are not stopped).');
@@ -333,7 +454,7 @@ describe('check layout --fix-run-steps', () => {
   });
 
   it('the node it leaves runs a 0.2 HMAC approval on a version 2 node with only RPA Step Verification (its Legacy HMAC Key)', async () => {
-    await check(['--fix-run-steps'], 'CHANGE');
+    await check(['--fix'], 'CHANGE');
     const fixed = wf('w-bot').nodes[1];
     expect(fixed.typeVersion).toBe(2);
     expect(Object.keys(fixed.credentials).sort()).toEqual([SITE, VERIFY]);
@@ -360,11 +481,11 @@ describe('check layout --fix-run-steps', () => {
   });
 
   it('without a terminal it lists and changes nothing (exit 2); another answer changes nothing', async () => {
-    const r = await check(['--fix-run-steps']);
+    const r = await check(['--fix']);
     expect(r.code).toBe(2);
     expect(r.all).toContain('needs you at a terminal');
     expect(puts()).toEqual([]);
-    const no = await check(['--fix-run-steps'], 'yes');
+    const no = await check(['--fix'], 'yes');
     expect(no.code).toBe(1);
     expect(puts()).toEqual([]);
     expect(no.all).toContain('Nothing was changed.');
@@ -372,20 +493,20 @@ describe('check layout --fix-run-steps', () => {
 
   it('refuses a workflow whose signing key is not HMAC, whose verify credential has no Legacy HMAC Key, or whose project has none or two', async () => {
     state.tests.s1 = { status: 'OK', message: 'Ed25519 private key accepted. In RPA Step Verification, add Key ID k with this public key: x' };
-    expect((await check(['--fix-run-steps'], 'CHANGE')).all).toContain('NOT CHANGED: RPA Step Signing "RPA Step Signing" is not an HMAC (0.2) key');
+    expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: RPA Step Signing "RPA Step Signing" is not an HMAC (0.2) key');
     state.tests.s1 = { status: 'OK', message: 'Signing key accepted' };
     state.tests.v1 = { status: 'OK', message: 'Valid. Public keys: none. Revoked versions: none. No Legacy HMAC Key.' };
-    expect((await check(['--fix-run-steps'], 'CHANGE')).all).toContain('NOT CHANGED: RPA Step Verification "RPA Step Verification" has no Legacy HMAC Key: paste the 0.2 Signing Key there first');
+    expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: RPA Step Verification "RPA Step Verification" has no Legacy HMAC Key: paste the 0.2 Signing Key there first');
     state.credentials = state.credentials.filter((c) => c.id !== 'v1');
-    expect((await check(['--fix-run-steps'], 'CHANGE')).all).toContain('NOT CHANGED: the project "RPA bots" has no RPA Step Verification');
+    expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: the project "RPA bots" has no RPA Step Verification');
     state.credentials.push(cred('v1', 'RPA Step Verification', VERIFY, 'p-bots'), cred('v2', 'Second verify', VERIFY, 'p-bots'));
-    expect((await check(['--fix-run-steps'], 'CHANGE')).all).toContain('NOT CHANGED: the project "RPA bots" has 2 RPA Step Verification credentials');
+    expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: the project "RPA bots" has 2 RPA Step Verification credentials');
     expect(puts()).toEqual([]);
   });
 
   it('a key that may not publish: saved as a draft, still live with the old version; exit 1', async () => {
     state.publishForbidden = true;
-    const r = await check(['--fix-run-steps'], 'CHANGE');
+    const r = await check(['--fix'], 'CHANGE');
     expect(r.all).toContain('"Orders bot" (id w-bot), node "Run steps": saved as a draft, still live with the old version: publish it in n8n');
     expect(r.all).toContain('Changed 0, saved as a draft 1, refused 0, failed 0.');
     expect(r.code).toBe(1);
@@ -393,12 +514,12 @@ describe('check layout --fix-run-steps', () => {
 
   it('n8n refusing the write, or keeping the node as it was, is reported and nothing is counted as changed', async () => {
     state.putRefused = true;
-    const refused = await check(['--fix-run-steps'], 'CHANGE');
+    const refused = await check(['--fix'], 'CHANGE');
     expect(refused.all).toContain('refused by n8n (HTTP 404: You do not have permission to update this workflow. Ask the owner to share it with you.)');
     expect(refused.code).toBe(1);
     state.putRefused = false;
     state.tamper = true;
-    const kept = await check(['--fix-run-steps'], 'CHANGE');
+    const kept = await check(['--fix'], 'CHANGE');
     expect(kept.all).toContain('not changed: n8n kept the node as it was');
     expect(kept.all).toContain('Changed 0, saved as a draft 0, refused 0, failed 1.');
   });

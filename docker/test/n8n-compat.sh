@@ -11,14 +11,18 @@
 #      with its cutoff moved ahead deletes exactly the run rows and the rejected and superseded step rows
 #      (docker/test/n8n-retention-proof.mjs, inside the container);
 #   5. approvals in the owner's project and a bot in a member's: the member's own read of playwright_steps finds none
-#      of the owner's rows; RPA: Approved steps as shipped refuses the bot, and with the bot on its list of callers gives
-#      it the owner's signed row, which its Run steps runs against the sample site; a row the member writes into its own
-#      playwright_steps is not what runs (docker/test/n8n-compat-tables.mjs, with an invited member's personal project).
+#      of the owner's rows; RPA: Approved steps as shipped refuses the bot; `check layout` (with an API key of the
+#      owner's) names it as shut out, and the member's workflows that use playwright_steps themselves; `check layout
+#      --fix`, answered CHANGE at a terminal script(1) gives it, puts the workflows that call the reader on its list of
+#      callers; then the reader gives the bot the owner's signed row, which its Run steps runs against the sample site,
+#      and a row the member writes into its own playwright_steps is not what runs (docker/test/n8n-compat-tables.mjs,
+#      in two phases around check layout, with an invited member's personal project). n8n here has no licence for team
+#      projects, so `setup --profile enterprise` (which makes them) is not run here.
 # Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
 # Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
 # COMPAT_SANDBOX_PORT and COMPAT_MAILPIT_PORT, the ports published on 127.0.0.1 (default 51078, 51080, 51025);
 # COMPAT_KEEP=1 leaves the stack running. Secrets (the browser token, the encryption key, the owner's password) are
-# made here, kept in a temporary env file and never printed. Needs docker with compose, node, curl and openssl.
+# made here, kept in a temporary env file and never printed. Needs docker with compose, node, curl, openssl and util-linux's script.
 set -euo pipefail
 
 version="${1:?usage: $0 <n8n version, such as 2.49.9>}"
@@ -116,6 +120,53 @@ member_id="$(curl -fsS -b "$jar" -H 'content-type: application/json' -H 'browser
       if (!first?.user?.id) { console.error(`the invitation made no member: ${String(first?.error ?? "no user in the answer").slice(0, 200)}`); process.exit(1); }
       process.stdout.write(String(first.user.id));
     });')"
-MEMBER_ID="$member_id" compose exec -T -e MEMBER_ID n8n node --input-type=module - <docker/test/n8n-compat-tables.mjs
+MEMBER_ID="$member_id" PHASE=before compose exec -T -e MEMBER_ID -e PHASE n8n node --input-type=module - <docker/test/n8n-compat-tables.mjs
+
+echo "== n8n $version: check layout finds the bot RPA: Approved steps shuts out, and --fix lets it in"
+# An API key of the owner's, with every scope n8n gives the owner, made through n8n's own page for it. Kept in a file
+# only this user reads and in the environment of the commands that use it; never printed.
+scopes="$(curl -fsS -b "$jar" -H 'browser-id: n8n-compat' "$base/rest/api-keys/scopes")"
+(
+  umask 077
+  SCOPES="$scopes" node -e 'const s = JSON.parse(process.env.SCOPES); process.stdout.write(JSON.stringify({ label: "n8n-compat", expiresAt: null, scopes: s.data ?? s }))' \
+    | curl -fsS -b "$jar" -H 'content-type: application/json' -H 'browser-id: n8n-compat' --data-binary @- "$base/rest/api-keys" \
+    | node -e 'let s = ""; process.stdin.on("data", (c) => { s += c; }).on("end", () => {
+        const k = JSON.parse(s).data?.rawApiKey;
+        if (typeof k !== "string" || !k) { console.error("n8n made no API key"); process.exit(1); }
+        process.stdout.write(k);
+      });' >"$tmp/api-key"
+)
+cli="/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs"
+state="$(compose exec -T n8n cat /home/node/n8n-compat-tables-state.json)"
+layout_json() {
+  N8N_API_KEY="$(cat "$tmp/api-key")" compose exec -T -e N8N_API_KEY n8n node "$cli" check layout --url http://127.0.0.1:5678 --json >"$tmp/layout.json" || true
+}
+# What check layout says (--json), against the workflows the first phase made: by code and workflow id.
+layout_says() {
+  STATE="$state" node -e '
+    const fs = require("node:fs");
+    const [file, when] = process.argv.slice(1);
+    const env = JSON.parse(fs.readFileSync(file, "utf8"));
+    const s = JSON.parse(process.env.STATE);
+    const found = (code, w) => (env.data?.findings ?? []).some((f) => f.code === code && f.workflow?.id === w.id);
+    const fail = (m) => { console.error(`FAIL: check layout ${when}: ${m}`); process.exit(1); };
+    if (!env.data?.findings) fail(`no findings in its answer: ${JSON.stringify(env).slice(0, 1500)}`);
+    const shutOut = when === "before" ? [s.bot, s.ask] : [];
+    for (const w of [s.bot, s.ask, s.here]) if (found("reader_caller_not_listed", w) !== shutOut.includes(w)) fail(`"${w.name}" ${shutOut.includes(w) ? "is not" : "is"} named as shut out by RPA: Approved steps`);
+    for (const w of [s.look, s.write]) if (!found("steps_table_direct", w)) fail(`"${w.name}", which uses playwright_steps of the member project itself, is not named`);
+    console.log(`tables: check layout ${when} --fix: ${shutOut.length ? shutOut.map((w) => `"${w.name}"`).join(" and ") + " cannot run (not let in by RPA: Approved steps)" : "every workflow that calls RPA: Approved steps may call it"}; the two that use the member project playwright_steps themselves are named`);
+  ' "$tmp/layout.json" "$1"
+}
+layout_json
+layout_says before
+# --fix asks at a terminal: script(1) gives it one, and types CHANGE.
+fix_out="$( { printf 'CHANGE\n'; sleep 15; } | N8N_API_KEY="$(cat "$tmp/api-key")" script -qec \
+  "docker compose --project-directory '$root' -f docker-compose.yml --env-file '$env_file' -p '$project' exec -e N8N_API_KEY n8n node '$cli' check layout --url http://127.0.0.1:5678 --fix" /dev/null || true)"
+grep -q 'Changed 1, saved as a draft 0, refused 0, failed 0.' <<<"$fix_out" || { echo "FAIL: check layout --fix did not change RPA: Approved steps:" >&2; tr -d '\r' <<<"$fix_out" | tail -40 >&2; exit 1; }
+echo "tables: check layout --fix listed the callers to let in, was answered CHANGE, and changed RPA: Approved steps"
+layout_json
+layout_says after
+rm -f "$tmp/api-key" "$tmp/layout.json"
+MEMBER_ID="$member_id" PHASE=after compose exec -T -e MEMBER_ID -e PHASE n8n node --input-type=module - <docker/test/n8n-compat-tables.mjs
 
 echo "== n8n $version: passed"
