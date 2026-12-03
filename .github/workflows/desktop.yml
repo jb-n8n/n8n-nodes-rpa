@@ -757,6 +757,17 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      # From here on PowerShell logs as a company's group policy can have it log, for Windows PowerShell and PowerShell 7:
+      # module logging for every module (event 4103), script block logging (4104) and transcription, and Windows records
+      # each new process with its command line (4688). The steps below plant demo values of the secrets the installer
+      # handles, and the step "No planted value in PowerShell's logs" looks for them (desktop/installer/test/
+      # CiPowerShellLogging.ps1).
+      - name: Turn on PowerShell's module logging, script block logging and transcription
+        timeout-minutes: 5
+        run: |
+          . desktop/installer/test/CiPowerShellLogging.ps1
+          Enable-CiPowerShellLogging 'C:\rpa-ci\logging'
+
       # The account of this job is an administrator, so it cannot be the bot user: the installer creates a standard
       # local user, with a random password that is made here and never printed. The package is unpacked where only
       # administrators can change it. 127.0.0.1 stands for the n8n host. Without -WithBrowser and without the browser
@@ -785,6 +796,8 @@ jobs:
           $passwordText = 'Aa1-' + [Convert]::ToBase64String($bytes)
           foreach ($char in $passwordText.ToCharArray()) { $password.AppendChar($char) }
           $password.MakeReadOnly()
+          . desktop\installer\test\CiPowerShellLogging.ps1
+          Add-CiPlantedValue 'C:\rpa-ci\logging' "the bot user's password (-UserPassword)" $passwordText
 
           $global:LASTEXITCODE = 0
           # What it writes with Write-Host (the information stream), to read its closing lines.
@@ -1402,7 +1415,7 @@ jobs:
           & desktop/installer/test/Invoke-CiControlScenario.ps1 -Install (Join-Path $env:ProgramFiles 'RPA Runner') `
             -Package 'C:\rpa-ci\package\rpa-windows-x64' `
             -Scenario desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
-            -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control"
+            -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control" -Logging 'C:\rpa-ci\logging'
           exit $LASTEXITCODE
 
       # The test CA leaves the machine's trusted roots whatever happened above (the script removes it too, unless it was
@@ -1427,6 +1440,8 @@ jobs:
           $files = @("$install\install.json", (Join-Path $env:ProgramData 'RPA Runner\connection.json'))
           $before = @($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash }) -join ','
           $wrong = 'made-up-' + [guid]::NewGuid().ToString('N')
+          . desktop\installer\test\CiPowerShellLogging.ps1
+          Add-CiPlantedValue 'C:\rpa-ci\logging' 'a password Windows does not accept (rpa set-password)' $wrong
           $global:LASTEXITCODE = 0
           $saidWrong = @($wrong | & "$install\rpa.cmd" set-password | ForEach-Object { "$_" })
           $code = $LASTEXITCODE
@@ -1435,6 +1450,7 @@ jobs:
 
           # Windows' complexity rule refuses a password that holds a part of the user's name or full name (RPA Runner).
           $new = 'Bot-' + [guid]::NewGuid().ToString('N') + '-9Q'
+          Add-CiPlantedValue 'C:\rpa-ci\logging' "the bot user's new password (rpa set-password)" $new
           $secure = New-Object Security.SecureString
           foreach ($char in $new.ToCharArray()) { $secure.AppendChar($char) }
           Set-LocalUser -Name rpa-ci-outbound -Password $secure
@@ -1485,6 +1501,17 @@ jobs:
           Assert (-not (Test-Path -LiteralPath "$install\install.json") -and @(Get-ScheduledTask -TaskPath '\RPA\' -ErrorAction SilentlyContinue).Count -eq 0) 'and it changed nothing: no install.json, no task'
           # The refusal's exit code 1 was expected and checked above: it is not this step's own.
           $global:LASTEXITCODE = 0
+
+      # The values the steps since "Turn on PowerShell's module logging, script block logging and transcription" planted
+      # (the bot user's passwords, the enrollment tokens, the proxy's user name and password) are in none of PowerShell's
+      # event logs, its transcripts and the command lines of the processes started since, and a probe shows that each
+      # kind of logging was on.
+      - name: No planted value in PowerShell's logs, its transcripts or a command line
+        timeout-minutes: 10
+        run: |
+          . desktop/installer/test/CiPowerShellLogging.ps1
+          $problems = Test-CiPowerShellLogs 'C:\rpa-ci\logging' -MinimumValues 7
+          if ($problems.Count -gt 0) { exit 1 }
 
       - name: Collect the installed programs' logs
         if: always()
