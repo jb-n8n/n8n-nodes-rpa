@@ -155,6 +155,31 @@ describe('Run Steps routes by the steps\' surface', () => {
     expect(JSON.stringify(json)).not.toContain(DEMO_PASSWORD);
   });
 
+  it('a readTable step\'s rows go to Data as tables.<as>, beside the read values; the log has only its counts', async () => {
+    runner = await FakeRunner.start();
+    const steps = {
+      ...DESKTOP_STEPS,
+      steps: [...DESKTOP_STEPS.steps.slice(0, 6), { intent: 'Read every order', readTable: { target: uia('gridResults', 'DataGrid'), as: 'orders' } }],
+    };
+    const [data] = await executeRunSteps(
+      ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } }, params(steps)), fakeEngine(() => scriptOk()),
+    );
+    const json = data[0].json;
+    expect(json.error).toBeUndefined();
+    expect(json.values).toEqual({ count: '2 results' });
+    expect(json.tables).toEqual({
+      orders: {
+        columns: ['Order', 'Customer', 'Status', 'Amount'], rowCount: 2,
+        rows: [
+          { Order: 'ORD-1001', Customer: 'ACME', Status: 'Open', Amount: '120.00' },
+          { Order: 'ORD-1002', Customer: 'ACME', Status: 'Closed', Amount: '75.50' },
+        ],
+      },
+    });
+    expect(JSON.stringify(json.log)).not.toContain('ORD-1001');
+    expect(JSON.stringify(json)).not.toContain(DEMO_PASSWORD);
+  });
+
   it('desktop steps without the RPA Desktop Runner credential are refused, naming it, before anything connects', async () => {
     runner = await FakeRunner.start();
     const eng = fakeEngine(() => scriptOk());

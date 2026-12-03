@@ -194,6 +194,10 @@ function desktopAction(step: DesktopStep): string {
   else if ('check' in step) s = `${step.check.checked === false ? 'uncheck' : 'check'} ${reviewDesktopLocator(step.check.field)}`;
   else if ('waitFor' in step) s = `wait for ${reviewDesktopLocator(step.waitFor.target)} to be ${step.waitFor.state ?? 'visible'}`;
   else if ('read' in step) s = 'clipboard' in step.read ? `read the clipboard as ${q(step.read.as)}` : `read ${reviewDesktopLocator(step.read.target)} as ${q(step.read.as)}`;
+  else if ('readTable' in step) {
+    s = `read every row of ${reviewDesktopLocator(step.readTable.target)} as ${q(step.readTable.as)}`;
+    if (step.readTable.maxRows !== undefined) s += `; at most ${step.readTable.maxRows} rows`;
+  }
   else if ('key' in step) s = `press ${q(step.key.key)}${step.key.target ? ` in ${reviewDesktopLocator(step.key.target)}` : ''}`;
   else if ('expectFile' in step) {
     const c = step.expectFile.check;

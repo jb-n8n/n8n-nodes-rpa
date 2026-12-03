@@ -307,7 +307,7 @@ export const QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system']);
  * otherwise, at most maxLockSeconds. A client key holds at most maxWaitingClaims claims waiting at once (a peek is not one).
  */
 export const QUEUE_NEXT = Object.freeze({
-  maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100, defaultLockSeconds: 900, maxWaitingClaims: 100,
+  maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100, defaultLockSeconds: 3600, maxWaitingClaims: 100,
 });
 /**
  * A queue item's payload and result as JSON text (bytes of UTF-8), its error text (UTF-16 code units); over: 413

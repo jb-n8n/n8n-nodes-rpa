@@ -750,6 +750,8 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     public string? ReadClipboardText(int maxChars, Action<ClipboardState> check) =>
         _clipboard.Run(() => ReadClipboardOnThisThread(maxChars, check));
 
+    public IUiGrid? OpenGrid(IUiNode element) => element is UiaNode node ? UiaGrid.Open(_automation, node) : null;
+
     private static string? ReadClipboardOnThisThread(int maxChars, Action<ClipboardState> check)
     {
         if (!Native.OpenClipboard(IntPtr.Zero)) throw new RetryableActionException("another application holds the clipboard");

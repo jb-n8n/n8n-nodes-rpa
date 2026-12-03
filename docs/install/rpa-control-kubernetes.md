@@ -22,8 +22,11 @@ migration Job).
 - **A CNI that enforces NetworkPolicy.** The chart's policies are what keep everything but the machines away from the
   service listener and everything but your named pods away from the admin listener.
 - **A PostgreSQL database for RPA Control alone**, reachable from the cluster, for example a managed one. RPA Control
-  is tested on PostgreSQL 16 and 17; it uses nothing newer than PostgreSQL 13, so 13 to 15 should work but are not
-  tested. The chart does not run a database.
+  is tested on PostgreSQL 16, 17 and 18; it uses nothing newer than PostgreSQL 13, so 13 to 15 should work but are not
+  tested. The chart does not run a database. For post-quantum key exchange on the link to it, use PostgreSQL 18 with
+  `ssl_groups` naming the hybrid group `X25519MLKEM768` first (for example `X25519MLKEM768:X25519:prime256v1`):
+  RPA Control's client offers it. On 16 and 17, which cannot select a hybrid group, that link works and stays
+  classical.
 - **A DNS name** for the one address, and a way in for the machines on TCP 443: a `LoadBalancer` Service (TLS in the
   pod) or your ingress controller (TLS at the ingress). See [4. The values](#4-the-values).
 - **A certificate for that name**, from a public certificate authority or your own. Every Windows machine and n8n must
@@ -182,6 +185,13 @@ control:
 ```
 
 Then pick where TLS ends.
+
+**Post-quantum key exchange.** Where TLS ends decides it. With `control.tls.mode: pod`, RPA Control's own TLS (Node.js
+with OpenSSL 3.5) serves the machines and n8n, and agrees the hybrid group `X25519MLKEM768` on TLS 1.3 with every
+client that offers it; other clients get classical key exchange. With `proxy`, your ingress controller's TLS library and
+settings decide: for post-quantum key exchange it must allow TLS 1.3 and list `X25519MLKEM768` among its supported
+groups (curves). Check your controller's documentation for how; the chart sets nothing there. In both modes a Windows
+machine gets it only if its own TLS stack offers the hybrid group.
 
 ### TLS in the pod
 
@@ -537,6 +547,8 @@ module "rpa_control" {
   `certificate_arn` and appends the address it saw to `X-Forwarded-For`, and the module trusts the load balancer's
   subnets (`RPA_CONTROL_TRUSTED_PROXIES`). The trusted ranges must hold only the load balancer, so the module needs
   `load_balancer.subnet_ids` of its own there, none of the task's `subnet_ids`, and refuses the plan without them.
+  Both offer post-quantum key exchange, as does the RDS database the module makes (PostgreSQL 18 by default):
+  [Post-quantum key exchange](../../deploy/terraform/modules/aws-ecs-control/README.md#post-quantum-key-exchange).
 - **Secrets.** Each secret is a Secrets Manager ARN; no input takes a secret value, so none is in the plan or the state.
   Make them from the files of [section 3](#3-the-secrets) before you remove those, each holding the value alone as its
   whole SecretString: `aws secretsmanager create-secret --name rpa-control-tls-chain --secret-string file://chain.pem`,

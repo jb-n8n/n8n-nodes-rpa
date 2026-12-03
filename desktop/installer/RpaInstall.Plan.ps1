@@ -114,6 +114,56 @@ function Read-RpaProxyCredentialFile([string]$Path) {
   $lines = $null
   $credential
 }
+
+# Why a file the installer is handed (the CA of -ControlCa or CONTROL_CA, -EnrollmentTokenFile, -ProxyCredentialFile)
+# could be one someone other than an administrator put or changed there, or nothing: it is not on a local fixed drive;
+# its owner, or an allow rule on it that lets write, delete or re-permission it, is an account other than
+# Administrators, SYSTEM, TrustedInstaller, a member of Administrators or this administrator; or the same holds for a
+# folder it is in, up to the drive, with the rights to delete, rename or re-permission what is in that folder (the
+# rule the runner applies to its policy file and to the folders of helper programs). Permissions that cannot be read
+# are a reason too, and so is a path that is not one on this machine. A file that is not there is for the reader to
+# say. Run as SYSTEM (the MSI), a file an administrator put in a folder of its own passes, and one in a folder every
+# user may change does not.
+function Get-RpaFilePlaceProblem([string]$Path) {
+  $refuse = '{0} cannot be used: {1}. Put the file in a folder on this machine that only administrators can change, and run this again.'
+  try { $full = [IO.Path]::GetFullPath($Path) } catch { return ($refuse -f $Path, 'it is not a path on this machine') }
+  if (-not [IO.File]::Exists($full)) { return $null }
+  $fixed = $false
+  try { $fixed = -not $full.StartsWith('\\') -and (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($full))).DriveType -eq [IO.DriveType]::Fixed } catch { }
+  if (-not $fixed) { return ($refuse -f $Path, 'it is not on a local drive') }
+  $trusted = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+  try { $trusted += @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | ForEach-Object { $_.SID.Value }) } catch { }
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+  if ((New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $trusted += $me.User.Value }
+  # Write data, append data, delete, change the rules, take ownership, all; for a folder: delete what is in it, delete,
+  # change the rules, take ownership, all.
+  $places = @(@{ Path = $full; Folder = $false; Rights = 0x2 -bor 0x4 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 })
+  for ($folder = [IO.Path]::GetDirectoryName($full); $folder; $folder = [IO.Path]::GetDirectoryName($folder)) {
+    $places += @{ Path = $folder; Folder = $true; Rights = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 }
+  }
+  # Read with .NET, not Get-Acl: Windows PowerShell started through cmd.exe from PowerShell 7 (rpa.cmd typed there)
+  # inherits PowerShell 7's module path and cannot load the module Get-Acl is in.
+  $sections = [Security.AccessControl.AccessControlSections]'Owner, Access'
+  foreach ($place in $places) {
+    try {
+      if ($place.Folder) { $acl = [IO.Directory]::GetAccessControl($place.Path, $sections) } else { $acl = [IO.File]::GetAccessControl($place.Path, $sections) }
+      $who = @()
+      $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
+      if ($trusted -notcontains $owner.Value) { $who += @{ Sid = $owner; Text = '{0} owns {1}' } }
+      foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or ([int64]$rule.FileSystemRights -band $place.Rights) -eq 0) { continue }
+        if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+        if ($trusted -notcontains $rule.IdentityReference.Value) { $who += @{ Sid = $rule.IdentityReference; Text = '{0} can change or replace {1}' } }
+      }
+    } catch { return ($refuse -f $Path, ('the permissions of {0} cannot be read' -f $place.Path)) }
+    if ($who.Count -gt 0) {
+      $name = $who[0].Sid.Value
+      try { $name = $who[0].Sid.Translate([Security.Principal.NTAccount]).Value } catch { }
+      return ($refuse -f $Path, ($who[0].Text -f $name, $place.Path))
+    }
+  }
+  $null
+}
 # ---- proxy settings: end ----
 
 # The proxy of an install's parameters (Proxy), as the plan and the steps hand it on: the SecureString Install-Rpa.ps1

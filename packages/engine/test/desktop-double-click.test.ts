@@ -30,7 +30,7 @@ describe('the doubleClick desktop step', () => {
     expect(parseDesktopScript(doc([step])).steps[0]).toEqual(step);
     expect(issues(doc([{ intent: 'x', doubleClick: 'row1' }]))).toEqual(['steps[0].doubleClick must be a locator object']);
     expect(issues(doc([{ intent: 'x', doubleClick: { css: '#row1' } }]))).toEqual([expect.stringContaining('steps[0].doubleClick')]);
-    expect(issues(doc([{ intent: 'x', doubleClick: uia('row1'), click: uia('row1') }]))).toEqual(['steps[0] must have exactly one action (click, doubleClick, fill, select, check, waitFor, read, key, expectFile)']);
+    expect(issues(doc([{ intent: 'x', doubleClick: uia('row1'), click: uia('row1') }]))).toEqual(['steps[0] must have exactly one action (click, doubleClick, fill, select, check, waitFor, read, readTable, key, expectFile)']);
     // Write may be declared on it, as on a click; not on a read.
     expect(issues(doc([{ intent: 'x', read: { target: uia('a'), as: 'count' }, write: true }]))).toEqual(['steps[0].write is only allowed on click, doubleClick, fill, select, check and key steps']);
   });

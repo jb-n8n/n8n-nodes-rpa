@@ -22,11 +22,12 @@ import { registerSecretVars } from '../secrets/secret-fills.js';
 import { appFileName, appListed, type SecretTargets } from '../secrets/secret-targets.js';
 import { scriptHash } from '../sign.js';
 import { FILE_CHECK_FAILED_PREFIX } from '../steps/file-check.js';
+import { tableHeaders } from '../steps/handlers/capture.js';
 import { runBinaryProblem } from '../steps/limits.js';
 import { parseDesktopScript } from '../steps/parse.js';
 import { sleep } from '../steps/poll.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
-import type { DesktopScript, DownloadedFile, ErrorCode, PortalPolicy, RunState, Script, Step, StepLogEntry, StepOutput } from '../types.js';
+import type { DesktopScript, DesktopTable, DownloadedFile, ErrorCode, PortalPolicy, RunState, Script, Step, StepLogEntry, StepOutput } from '../types.js';
 import { connectRunner, helloRefusal, RUNNER_CONNECT_TIMEOUT_MS, type Lease, type RunnerClient, type RunnerEndpoint } from './client.js';
 import {
   CONTROL_FIRST_HELLO_MS, CONTROL_NOTHING_RAN, ControlConnectError, controlMachineNotReady, controlOutcomeUnknown, ControlTransport, type ControlClock, type ControlEndpoint,
@@ -305,11 +306,19 @@ function maskedLog(log: StepLogEntry[], masker: Masker): StepLogEntry[] {
 function maskedOutputs(outputs: StepOutput[], script: DesktopScript, secrets: (string | undefined)[], surface: DesktopSurface): StepOutput[] {
   const masker = outputMasker(secrets, surface);
   return outputs.map((o) => {
+    if (o.table) return { ...o, table: maskedTable(o.table, masker) };
     if (o.text === undefined) return o;
     const step = script.steps[o.index];
     const clipboard = step !== undefined && 'read' in step && 'clipboard' in step.read;
     return { ...o, text: (clipboard ? outputMasker(secrets, surface, o.text) : masker).mask(o.text) };
   });
+}
+
+/** A table read's columns and cells masked; a column whose name masking changed is named again (tableHeaders), its cells kept in place. */
+function maskedTable(t: DesktopTable, masker: Masker): DesktopTable {
+  const columns = tableHeaders(t.columns.map((c) => masker.mask(c)));
+  const rows = t.rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, masker.mask(r[t.columns[i]] ?? '')])));
+  return { columns, rows, rowCount: t.rowCount, ...(t.hiddenColumns ? { hiddenColumns: [...t.hiddenColumns] } : {}) };
 }
 
 /** run.begin with this id, retrying a busy runner until busyUntil (then RunnerBusyError). */

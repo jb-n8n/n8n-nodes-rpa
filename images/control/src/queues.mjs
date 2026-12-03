@@ -1,0 +1,681 @@
+// Work queues (docs/reference/rpa-control-protocol.md, Work queues): the five routes on the service listener, the long
+// poll of a claim, the sweeper, and the admin API's review routes.
+//
+//   POST /v1/queues/<queue>/items     adds 1 to 100 items in one transaction; a reference the queue holds is skipped
+//   POST /v1/queues/<queue>/next      claims (or peeks at) items, waiting up to waitMs for one
+//   POST /v1/items/<id>/complete      done, business or system (tried again while attempts are left, unless submitted)
+//   POST /v1/items/<id>/extend        sets the lock from now again
+//   POST /v1/items/<id>/defer         gives the item back until a time, and its attempt with it
+//   GET  /v1/admin/queues/<queue>/items?status=<status>[&after=<id>]   the admin API: a queue's items by status
+//   GET  /v1/admin/items/<id>                                          one item, with its payload and result
+//   POST /v1/admin/items/<id>/resolve  { to: new | done | failed }      decides an item in review
+//
+// Who may: a client key reaches the queues its list names (names compared without ASCII case), and nothing else. The
+// key is looked up before anything else of the request is read (401 unauthorized). An audit key, which only posts
+// audit events, is refused by name right after (403 forbidden), whatever its lists hold. A queue the key does not name and a
+// queue that does not exist get the same 403 forbidden; on the item routes, an item of a queue the key does not name
+// gets 409 lock_lost, as an unknown id does, so nothing tells a caller which items exist.
+//
+// Locks. A claim locks each item it hands out for the lock asked, at most the queue's own (visibility_s), with a new
+// random token. The token stays with the item after a complete, with the outcome the claimer reported, until the item
+// is claimed again or deleted: a repeat of the complete with that token and outcome is answered 200 with the item as it
+// is and applied once. A lock that runs out puts the item in review (the sweeper), never back to new: nobody reported
+// a result, so a write may have gone out. The claimer's late complete is still taken (its token shows it is the
+// claimer, and nobody else was handed the item); its extend and defer are lock_lost.
+//
+// The limit. A claim counts the items its client key and watcher hold in progress, inside its transaction, under a
+// transaction-level advisory lock on that pair, so two claims of one watcher at once never hand out more than `limit`
+// together. Items are taken with FOR UPDATE SKIP LOCKED: twenty claimers at once never share one.
+//
+// The long poll runs on the replica that leads (the other answers 503 not_leader before any of this runs) and holds no
+// database connection while it waits: a waiting claim is a promise in memory, woken when an item of its queue may have
+// become ready or one of its items left in_progress (an add, a complete, a defer, the sweeper, an admin's resolve), and
+// tried again; it answers [] when waitMs runs out. A client key holds at most QUEUE_NEXT.maxWaitingClaims claims
+// waiting at once (429 rate_limited); a peek answers at once and is not one of them. A replica that stops leading
+// answers every waiting claim 503 not_leader; a stop answers them [] at once.
+//
+// What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
+// queue.item.review (reason submitted or lock_expired), queue.item.resolve, and queue.peek (written on its own). Events
+// and log lines name the queue, the item's id and reference, its status and attempt: never a payload, a result or an
+// error text, which are kept only in the item's own fields.
+import { timingSafeEqual } from 'node:crypto';
+import { ControlProtocolError } from '../protocol/errors.mjs';
+import { CONTROL_ERRORS, CONTROL_LIMITS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT } from '../protocol/limits.mjs';
+import {
+  parseClientKey, parseItemPath, parseQueueAdd, parseQueueClaim, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueuePath,
+} from '../protocol/messages.mjs';
+import { recordEvent } from './audit.mjs';
+import { readBody, utf8 } from './enroll.mjs';
+import { foldName, foldSql } from './names.mjs';
+
+/** The sweeper: how often it runs on the replica that leads, and how many items each of its steps takes per round. */
+export const SWEEP = Object.freeze({ intervalMs: 5_000, batch: 500 });
+/** The admin API's list: items per page at most. */
+export const ADMIN_PAGE = 100;
+
+export const QUEUE_MESSAGES = Object.freeze({
+  unauthorized: 'The client key is not valid.',
+  forbidden: 'The client key does not reach this queue, or there is no such queue.',
+  audit_key: 'This client key is an audit key: it only posts audit events.',
+  lock_lost: 'The lock token is not this item\'s, there is no such item, or its lock ran out.',
+  rate_limited: `This client key has ${QUEUE_NEXT.maxWaitingClaims} claims waiting already.`,
+  too_large: 'The request body is larger than this route accepts.',
+  internal_error: 'RPA Control could not answer this request.',
+  defer_window: `until must be ${QUEUE_LIMITS.minDeferSeconds} seconds to ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of RPA Control's clock.`,
+  add_window: `deferUntil must be at most ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of RPA Control's clock.`,
+});
+
+/**
+ * Why an item is in review, from its row (status review): `submitted` when its claimer reported a system failure after
+ * a write may have gone out (outcome system), else `lock_expired` (its lock ran out with no result; outcome NULL). These
+ * are the only two ways into review: an item whose attempts run out is failed, never in review. An item whose lock ran
+ * out and whose claimer then reported a system failure after a write is `submitted`: what the claimer said is the
+ * newer word (its audit trail keeps the one queue.item.review of the stay, lock_expired).
+ * @param {{ outcome: string | null }} row
+ * @returns {'submitted' | 'lock_expired'}
+ */
+export const reviewReason = (row) => (row.outcome === 'system' ? 'submitted' : 'lock_expired');
+
+const RETRY_AFTER = Object.freeze({ 'Retry-After': '1' });
+/** A database item id: a positive bigint written without a leading zero. Any other id of the format is no item. */
+const ITEM_ID = /^[1-9][0-9]{0,18}$/;
+const MAX_BIGINT = 9223372036854775807n;
+const isItemId = (id) => ITEM_ID.test(id) && BigInt(id) <= MAX_BIGINT;
+
+/** Whether two lock tokens are the same, in constant time for tokens of the same length. */
+function sameToken(stored, given) {
+  if (typeof stored !== 'string' || typeof given !== 'string') return false;
+  const a = Buffer.from(stored, 'utf8');
+  const b = Buffer.from(given, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const iso = (d) => (d === null || d === undefined ? undefined : d.toISOString());
+
+/** What complete, extend and defer answer: the item as it now is. */
+function itemAnswer(row, lockSeconds) {
+  const answer = { id: String(row.id), status: row.status, attempt: row.attempts };
+  if (row.failure_kind !== null && row.failure_kind !== undefined) answer.failureKind = row.failure_kind;
+  if (row.status === 'in_progress') Object.assign(answer, { lockedUntil: iso(row.locked_until), lockSeconds });
+  if (row.status === 'deferred') answer.deferUntil = iso(row.defer_until);
+  return answer;
+}
+
+/** Runs fn(client) in one transaction on `db` (the leader's checked writes); the client is dropped when it broke. */
+async function inTransaction(db, fn) {
+  const client = await db.connect();
+  let broken = false;
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {
+      broken = true;
+    });
+    throw err;
+  } finally {
+    client.release(broken ? true : undefined);
+  }
+}
+
+/** A refusal of the request's body, in the protocol's words. */
+class Refused extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** The protocol's refusal of a body that does not parse: its code's status, naming the first wrong field. */
+function refusedBody(err) {
+  const where = err.field === '$' ? 'the body is not a JSON object' : `the field ${err.field} is missing or not valid`;
+  return new Refused(CONTROL_ERRORS[err.code].http, err.code, `The request is not valid: ${where}.`);
+}
+
+/** Reads and parses a body of at most maxBytes, or throws Refused. */
+async function parsedBody(req, maxBytes, parse) {
+  const bytes = await readBody(req, maxBytes);
+  if (bytes === undefined) throw new Refused(413, 'too_large', QUEUE_MESSAGES.too_large);
+  const text = utf8(bytes);
+  try {
+    if (text === undefined) throw new ControlProtocolError('invalid_message', '$');
+    return parse(text);
+  } catch (err) {
+    if (err instanceof ControlProtocolError) throw refusedBody(err);
+    throw err;
+  }
+}
+
+/** A size check of the database (a JSON value's stored text is longer than its compact form): 413 at the field. */
+function sizeRefusal(err, field) {
+  if (err?.code === '23514' && /_size$/.test(err.constraint ?? '')) return new Refused(413, 'too_large', `The request is not valid: the field ${field} is too large as stored.`);
+  return undefined;
+}
+
+/**
+ * The work queues.
+ * @param {{ pool: { query: Function }, writes: { query: Function, connect: Function }, log: any,
+ *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[] } | undefined>,
+ *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
+ *   now?: () => number, sweepMs?: number }} options pool: reads; writes: the leader's checked writes (leader.mjs
+ *   fenced); actor: who the sweeper's events name (the replica); now: the wall clock the defer window is checked
+ *   against; sweepMs: how often the sweeper runs (0: only when sweep() is called)
+ */
+export function createQueues({ pool, writes, log, lookupClientKey, audit, leading = () => true, actor = () => 'replica:unknown', now = Date.now, sweepMs = SWEEP.intervalMs }) {
+  /** Waiting claims: { queue (folded name), wake(reason) }. */
+  const waiters = new Set();
+  /** Waiting claims per client key id. */
+  const waitingByKey = new Map();
+  let closed = false;
+
+  /** Wakes the claims waiting on a queue (its stored or folded name): an item may be ready, or a slot free. */
+  function notify(queue) {
+    const folded = foldName(queue);
+    for (const w of [...waiters]) if (w.queue === folded) w.wake('ready');
+  }
+
+  /** The client key of a request, or throws Refused 401 (looked up before anything else of the request). */
+  async function clientOf(req) {
+    let key;
+    try {
+      key = parseClientKey(req.headers);
+    } catch {
+      throw new Refused(401, 'unauthorized', QUEUE_MESSAGES.unauthorized);
+    }
+    let client;
+    try {
+      client = await lookupClientKey(key);
+    } catch (err) {
+      log.error('could not look up a client key', { error: err });
+      throw new Refused(500, 'internal_error', QUEUE_MESSAGES.internal_error);
+    }
+    if (!client) throw new Refused(401, 'unauthorized', QUEUE_MESSAGES.unauthorized);
+    // Refused by name, not left to an empty queue list (false where the database has no audit keys).
+    if (client.audit === true) throw new Refused(403, 'forbidden', QUEUE_MESSAGES.audit_key);
+    return client;
+  }
+
+  const reaches = (client, queue) => client.queues.some((q) => foldName(q) === foldName(queue));
+
+  /** The queue a path names, when the key reaches it: { name, max_attempts, visibility_s }, or throws 403. */
+  async function queueOf(client, name) {
+    if (!reaches(client, name)) throw new Refused(403, 'forbidden', QUEUE_MESSAGES.forbidden);
+    const { rows } = await pool.query(`SELECT name, max_attempts, visibility_s FROM queues WHERE ${foldSql('name')} = $1`, [foldName(name)]);
+    if (rows.length === 0) throw new Refused(403, 'forbidden', QUEUE_MESSAGES.forbidden);
+    return rows[0];
+  }
+
+  /** A route: its refusals as answers, every other error to the listener (500, or 503 when it stopped leading). */
+  const route = (handler) => async (req, res, ctx) => {
+    try {
+      return await handler(req, res, ctx);
+    } catch (err) {
+      if (err instanceof Refused) {
+        if (res.headersSent || res.destroyed) return undefined;
+        const headers = err.status === 401 ? { 'WWW-Authenticate': 'Bearer' } : err.status === 429 ? RETRY_AFTER : undefined;
+        return ctx.error(err.status, err.code, err.message, headers);
+      }
+      throw err;
+    }
+  };
+
+  // ---- adding
+
+  async function add(client, queue, request) {
+    const at = now();
+    const items = request.items.map((item, index) => {
+      const time = item.deferUntil === undefined ? undefined : Date.parse(item.deferUntil);
+      if (time !== undefined && time - at > QUEUE_LIMITS.maxDeferSeconds * 1000) {
+        throw new Refused(400, 'invalid_message', `The request is not valid: items.${index}.deferUntil: ${QUEUE_MESSAGES.add_window}`);
+      }
+      const deferred = time !== undefined && time > at;
+      return { ...item, index, status: deferred ? 'deferred' : 'new', deferUntil: deferred ? item.deferUntil : null };
+    });
+    const answer = await inTransaction(writes, async (c) => {
+      const added = [];
+      const skipped = [];
+      for (const item of items) {
+        const values = [queue.name, item.reference ?? null, JSON.stringify(item.payload), item.priority ?? 0, item.status, item.deferUntil];
+        let rows;
+        try {
+          ({ rows } = await c.query(
+            `INSERT INTO items (queue, reference, payload, priority, status, defer_until) VALUES ($1, $2, $3::jsonb, $4, $5, $6)
+             ON CONFLICT (queue, reference) WHERE reference IS NOT NULL DO NOTHING RETURNING id`,
+            values,
+          ));
+        } catch (err) {
+          throw sizeRefusal(err, `items.${item.index}.payload`) ?? err;
+        }
+        if (rows.length === 1) {
+          added.push({ index: item.index, id: String(rows[0].id) });
+          continue;
+        }
+        // The queue holds the reference: an earlier item, or one of this add.
+        const held = await c.query('SELECT id FROM items WHERE queue = $1 AND reference = $2', [queue.name, item.reference]);
+        if (held.rows.length !== 1) throw new Error('an item reference conflicted, and no item holds it');
+        skipped.push({ index: item.index, reference: item.reference, id: String(held.rows[0].id) });
+      }
+      return { added, skipped };
+    });
+    if (answer.added.length > 0) notify(queue.name);
+    return answer;
+  }
+
+  // ---- claiming
+
+  /** One try at a claim: the items handed out (none when nothing is ready or the watcher holds its limit). */
+  async function claimOnce(client, queue, request, granted) {
+    return inTransaction(writes, async (c) => {
+      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rpa-control queue watcher\n${client.id}\n${request.watcher}`]);
+      const held = await c.query(
+        "SELECT count(*)::int AS n FROM items WHERE claimed_by = $1 AND watcher = $2 AND status = 'in_progress'",
+        [client.id, request.watcher],
+      );
+      const room = Math.min(request.max, request.limit - held.rows[0].n);
+      if (room <= 0) return [];
+      const { rows } = await c.query(
+        `UPDATE items i SET status = 'in_progress', attempts = i.attempts + 1, lock_token = gen_random_uuid(),
+                locked_until = now() + make_interval(secs => $3), claimed_by = $4, watcher = $5, outcome = NULL, updated_at = now()
+          WHERE i.id IN (SELECT id FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT $2 FOR UPDATE SKIP LOCKED)
+          RETURNING i.id, i.reference, i.payload, i.priority, i.attempts, i.lock_token::text AS lock_token, i.locked_until`,
+        [queue.name, room, granted, client.id, request.watcher],
+      );
+      rows.sort((a, b) => b.priority - a.priority || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+      return rows.map((r) => ({
+        id: String(r.id),
+        ...(r.reference !== null ? { reference: r.reference } : {}),
+        payload: r.payload,
+        attempt: r.attempts,
+        lockToken: r.lock_token,
+        lockedUntil: iso(r.locked_until),
+        lockSeconds: granted,
+      }));
+    });
+  }
+
+  /** Gives back the items of a claim whose answer never left: new again, the attempt and the lock undone. */
+  async function unclaim(items) {
+    await writes.query(
+      `UPDATE items SET status = 'new', attempts = attempts - 1, lock_token = NULL, locked_until = NULL, claimed_by = NULL, watcher = NULL, updated_at = now()
+        WHERE id = ANY($1::bigint[]) AND lock_token::text = ANY($2::text[]) AND status = 'in_progress'`,
+      [items.map((i) => i.id), items.map((i) => i.lockToken)],
+    );
+  }
+
+  /** A peek: up to max items that are new, the next ones a claim would take, unchanged and without a lock. */
+  async function peek(client, queue, request) {
+    const { rows } = await pool.query(
+      "SELECT id, reference, payload, attempts FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT $2",
+      [queue.name, request.max],
+    );
+    const items = rows.map((r) => ({ id: String(r.id), ...(r.reference !== null ? { reference: r.reference } : {}), payload: r.payload, attempt: r.attempts + 1 }));
+    audit.emit('queue.peek', { actor: `client-key:${client.id}`, queue: queue.name, watcher: request.watcher, items: items.map((i) => i.id) });
+    return items;
+  }
+
+  /** A claim that waits: tries, and while nothing came and time is left, waits to be woken and tries again. */
+  async function claim(req, res, client, queue, request) {
+    const count = waitingByKey.get(client.id) ?? 0;
+    if (count >= QUEUE_NEXT.maxWaitingClaims) throw new Refused(429, 'rate_limited', QUEUE_MESSAGES.rate_limited);
+    waitingByKey.set(client.id, count + 1);
+    const granted = Math.min(request.lockSeconds, queue.visibility_s);
+    const deadline = performance.now() + request.waitMs;
+    let signalled = false;
+    let ended;
+    let wakeUp = () => {};
+    const waiter = {
+      queue: foldName(queue.name),
+      wake(reason) {
+        signalled = true;
+        if (reason !== 'ready') ended ??= reason;
+        wakeUp();
+      },
+    };
+    const gone = () => waiter.wake('gone');
+    res.once('close', gone);
+    waiters.add(waiter);
+    try {
+      for (;;) {
+        signalled = false;
+        if (ended === 'not_leader') throw Object.assign(new Error('this replica stopped leading'), { code: 'not_leader' });
+        if (ended === 'gone') return undefined;
+        if (ended === 'closing') return [];
+        const items = await claimOnce(client, queue, request, granted);
+        // The caller went away while the items were claimed: the answer never left, so nobody holds their tokens.
+        // They are given back as they were, rather than left to run out into review.
+        if (items.length > 0 && ended === 'gone') {
+          await unclaim(items).catch((err) => log.warn('could not give back the items of a claim whose caller left', { error: err }));
+          return undefined;
+        }
+        const left = deadline - performance.now();
+        if (items.length > 0 || left <= 0 || ended !== undefined || closed) return items;
+        if (!signalled) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(resolve, left);
+            wakeUp = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+          wakeUp = () => {};
+        }
+      }
+    } finally {
+      waiters.delete(waiter);
+      res.removeListener('close', gone);
+      const n = (waitingByKey.get(client.id) ?? 1) - 1;
+      if (n > 0) waitingByKey.set(client.id, n);
+      else waitingByKey.delete(client.id);
+    }
+  }
+
+  // ---- complete, extend, defer
+
+  /** The item a path names, locked FOR UPDATE, with its queue's settings; undefined when there is none the key reaches. */
+  async function lockedItem(c, client, id) {
+    if (!isItemId(id)) return undefined;
+    const { rows } = await c.query(
+      `SELECT i.id, i.queue, i.reference, i.status, i.attempts, i.lock_token::text AS lock_token, i.locked_until, i.locked_until <= now() AS expired,
+              i.outcome, i.failure_kind, i.defer_until, q.max_attempts, q.visibility_s
+         FROM items i JOIN queues q ON q.name = i.queue WHERE i.id = $1 FOR UPDATE OF i`,
+      [id],
+    );
+    const row = rows[0];
+    if (row === undefined || !reaches(client, row.queue)) return undefined;
+    return row;
+  }
+
+  const lockLost = () => new Refused(409, 'lock_lost', QUEUE_MESSAGES.lock_lost);
+  /** Whether the claimer still holds the item: in progress under this token, its lock not run out. */
+  const holds = (row, token) => row !== undefined && row.status === 'in_progress' && !row.expired && sameToken(row.lock_token, token);
+
+  async function complete(client, id, request) {
+    let freed;
+    const answer = await inTransaction(writes, async (c) => {
+      const row = await lockedItem(c, client, id);
+      if (row === undefined || !sameToken(row.lock_token, request.lockToken)) throw lockLost();
+      // A repeat of a complete that was applied: the same outcome is answered with the item as it is, applied once.
+      if (row.outcome !== null) {
+        if (row.outcome !== request.outcome) throw lockLost();
+        return itemAnswer(row);
+      }
+      // In progress (its lock may have run out before the sweeper saw it), or in review because its lock ran out.
+      if (row.status !== 'in_progress' && row.status !== 'review') throw lockLost();
+      const lockRanOut = row.status === 'review' || row.expired;
+      let status;
+      let failureKind = null;
+      if (request.outcome === 'done') status = 'done';
+      else if (request.outcome === 'business') [status, failureKind] = ['failed', 'business'];
+      else if (request.submitted === true) [status, failureKind] = ['review', 'system'];
+      else if (row.attempts < row.max_attempts) status = 'new';
+      else [status, failureKind] = ['failed', 'system'];
+      let updated;
+      try {
+        ({ rows: [updated] } = await c.query(
+          `UPDATE items SET status = $2, failure_kind = $3, outcome = $4, result = $5::jsonb, error = $6, locked_until = NULL, defer_until = NULL,
+                  updated_at = now()
+            WHERE id = $1 RETURNING id, queue, reference, status, attempts, failure_kind, locked_until, defer_until`,
+          [row.id, status, failureKind, request.outcome, request.result === undefined ? null : JSON.stringify(request.result), request.error ?? null],
+        ));
+      } catch (err) {
+        throw sizeRefusal(err, 'result') ?? err;
+      }
+      const fields = {
+        actor: `client-key:${client.id}`, queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, status, attempt: row.attempts,
+      };
+      if (status === 'failed') await recordEvent(c, 'queue.item.failed', { ...fields, failureKind });
+      if (row.status === 'review') {
+        // The item was in review because its lock ran out: the claimer's late complete ends that review. A system failure
+        // after a write keeps it in review, the same stay: its queue.item.review (lock_expired) stands, none is added.
+        if (status !== 'review') {
+          await recordEvent(c, 'queue.item.resolve', { ...fields, from: 'review', to: status, reason: 'late_complete', status: undefined });
+        }
+      } else if (status === 'review') {
+        await recordEvent(c, 'queue.item.review', { ...fields, reason: 'submitted', failureKind, alert: true });
+      }
+      freed = row.queue;
+      log.info('queue item completed', { queue: row.queue, item: String(row.id), outcome: request.outcome, status, attempt: row.attempts, lockRanOut });
+      return itemAnswer(updated);
+    });
+    if (freed !== undefined) notify(freed);
+    return answer;
+  }
+
+  async function extend(client, id, request) {
+    return inTransaction(writes, async (c) => {
+      const row = await lockedItem(c, client, id);
+      if (!holds(row, request.lockToken)) throw lockLost();
+      const granted = Math.min(request.lockSeconds, row.visibility_s);
+      const { rows: [updated] } = await c.query(
+        `UPDATE items SET locked_until = now() + make_interval(secs => $2), updated_at = now() WHERE id = $1
+          RETURNING id, status, attempts, failure_kind, locked_until, defer_until`,
+        [row.id, granted],
+      );
+      return itemAnswer(updated, granted);
+    });
+  }
+
+  async function defer(client, id, request) {
+    const ahead = Date.parse(request.until) - now();
+    if (ahead < QUEUE_LIMITS.minDeferSeconds * 1000 || ahead > QUEUE_LIMITS.maxDeferSeconds * 1000) {
+      throw new Refused(400, 'invalid_message', `The request is not valid: until: ${QUEUE_MESSAGES.defer_window}`);
+    }
+    let freed;
+    const answer = await inTransaction(writes, async (c) => {
+      const row = await lockedItem(c, client, id);
+      if (!holds(row, request.lockToken)) throw lockLost();
+      const { rows: [updated] } = await c.query(
+        `UPDATE items SET status = 'deferred', defer_until = $2, attempts = attempts - 1, locked_until = NULL, outcome = NULL, updated_at = now()
+          WHERE id = $1 RETURNING id, status, attempts, failure_kind, locked_until, defer_until`,
+        [row.id, request.until],
+      );
+      freed = row.queue;
+      return itemAnswer(updated);
+    });
+    notify(freed);
+    return answer;
+  }
+
+  // ---- the routes of the service listener
+
+  const queueRoute = route(async (req, res, ctx) => {
+    const client = await clientOf(req);
+    let path;
+    try {
+      path = parseQueuePath(ctx.path);
+    } catch {
+      return ctx.error(404, 'not_found', 'There is no such route.');
+    }
+    const queue = await queueOf(client, path.queue);
+    if (path.action === 'items') {
+      const request = await parsedBody(req, QUEUE_LIMITS.maxAddBytes, parseQueueAdd);
+      return ctx.json(200, await add(client, queue, request));
+    }
+    const request = await parsedBody(req, CONTROL_LIMITS.maxControlMessageBytes, parseQueueClaim);
+    if (request.peek === true) return ctx.json(200, { items: await peek(client, queue, request) });
+    const items = await claim(req, res, client, queue, request);
+    if (items === undefined) return undefined;
+    return ctx.json(200, { items });
+  });
+
+  const PARSERS = { complete: parseQueueComplete, extend: parseQueueExtend, defer: parseQueueDefer };
+  const ACTIONS = { complete, extend, defer };
+  const itemRoute = route(async (req, res, ctx) => {
+    const client = await clientOf(req);
+    let path;
+    try {
+      path = parseItemPath(ctx.path);
+    } catch {
+      return ctx.error(404, 'not_found', 'There is no such route.');
+    }
+    const request = await parsedBody(req, CONTROL_LIMITS.maxControlMessageBytes, PARSERS[path.action]);
+    return ctx.json(200, await ACTIONS[path.action](client, path.id, request));
+  });
+
+  // ---- the sweeper
+
+  /** One round: locks that ran out go to review, deferred items whose time came to new, finished items past retention away. */
+  async function sweep() {
+    if (!leading()) return { review: 0, ready: 0, deleted: 0 };
+    const expired = await inTransaction(writes, async (c) => {
+      const { rows } = await c.query(
+        `UPDATE items SET status = 'review', locked_until = NULL, updated_at = now()
+          WHERE id IN (SELECT id FROM items WHERE status = 'in_progress' AND locked_until <= now() ORDER BY locked_until LIMIT $1 FOR UPDATE SKIP LOCKED)
+          RETURNING id, queue, reference, attempts`,
+        [SWEEP.batch],
+      );
+      for (const r of rows) {
+        await recordEvent(c, 'queue.item.review', {
+          actor: actor(), queue: r.queue, item: { id: String(r.id), reference: r.reference ?? undefined }, status: 'review', attempt: r.attempts, reason: 'lock_expired', alert: true,
+        });
+      }
+      return rows;
+    });
+    const ready = await writes.query(
+      `UPDATE items SET status = 'new', defer_until = NULL, updated_at = now()
+        WHERE id IN (SELECT id FROM items WHERE status = 'deferred' AND defer_until <= now() ORDER BY defer_until LIMIT $1 FOR UPDATE SKIP LOCKED)
+        RETURNING queue`,
+      [SWEEP.batch],
+    );
+    const deleted = await writes.query(
+      `DELETE FROM items WHERE id IN (
+         SELECT i.id FROM items i JOIN queues q ON q.name = i.queue
+          WHERE i.status IN ('done', 'failed') AND i.updated_at < now() - make_interval(days => q.retention_days)
+          LIMIT $1 FOR UPDATE OF i SKIP LOCKED)`,
+      [SWEEP.batch],
+    );
+    for (const queue of new Set([...expired.map((r) => r.queue), ...ready.rows.map((r) => r.queue)])) notify(queue);
+    if (expired.length > 0) log.warn('queue items went to review: their lock ran out', { count: expired.length });
+    return { review: expired.length, ready: ready.rowCount, deleted: deleted.rowCount };
+  }
+
+  let timer;
+  let running;
+  if (sweepMs > 0) {
+    timer = setInterval(() => {
+      if (running || closed || !leading()) return;
+      running = sweep()
+        .catch((err) => {
+          if (err?.code !== 'not_leader') log.error('the queue sweeper failed', { error: err });
+        })
+        .finally(() => {
+          running = undefined;
+        });
+    }, sweepMs);
+    timer.unref?.();
+  }
+
+  // ---- the admin API's review routes
+
+  /**
+   * Adds the review routes to the admin listener, behind the admin key (guarded, withBody: admin.mjs).
+   * @param {any} admin the admin listener
+   * @param {{ guarded: Function, withBody: Function, db: { query: Function, connect: Function } }} api db: the writes the admin API uses
+   */
+  function adminRoutes(admin, { guarded, withBody, db }) {
+    const ITEMS_OF = /^\/v1\/admin\/queues\/([^/]+)\/items$/;
+    admin.route('GET', { prefix: '/v1/admin/queues/' }, guarded('queues.items', async (req, res, ctx) => {
+      const m = ITEMS_OF.exec(ctx.path);
+      if (!m) return ctx.error(404, 'not_found', 'There is no such item.');
+      const status = ctx.query.get('status');
+      if (!QUEUE_ITEM_STATUSES.includes(status)) return ctx.error(400, 'invalid_message', `status must be one of ${QUEUE_ITEM_STATUSES.join(', ')}.`);
+      const after = ctx.query.get('after') ?? '0';
+      if (after !== '0' && !isItemId(after)) return ctx.error(400, 'invalid_message', 'after must be an item id.');
+      const queue = await pool.query(`SELECT name FROM queues WHERE ${foldSql('name')} = $1`, [foldName(m[1])]);
+      if (queue.rows.length === 0) return ctx.error(404, 'not_found', 'There is no such queue.');
+      const { rows } = await pool.query(
+        `SELECT id, reference, status, attempts, failure_kind, error, created_at, updated_at, locked_until, defer_until FROM items
+          WHERE queue = $1 AND status = $2 AND id > $3 ORDER BY id LIMIT $4`,
+        [queue.rows[0].name, status, after, ADMIN_PAGE + 1],
+      );
+      const page = rows.slice(0, ADMIN_PAGE).map((r) => listed(r));
+      return ctx.json(200, { queue: queue.rows[0].name, status, items: page, ...(rows.length > ADMIN_PAGE ? { next: page[page.length - 1].id } : {}) });
+    }));
+    const ITEM = /^\/v1\/admin\/items\/([^/]+)$/;
+    admin.route('GET', { prefix: '/v1/admin/items/' }, guarded('items.read', async (req, res, ctx) => {
+      const m = ITEM.exec(ctx.path);
+      if (!m || !isItemId(m[1])) return ctx.error(404, 'not_found', 'There is no such item.');
+      const { rows } = await pool.query(
+        `SELECT id, queue, reference, status, attempts, failure_kind, error, created_at, updated_at, locked_until, defer_until, payload, result,
+                priority, outcome, claimed_by, watcher FROM items WHERE id = $1`,
+        [m[1]],
+      );
+      if (rows.length === 0) return ctx.error(404, 'not_found', 'There is no such item.');
+      const r = rows[0];
+      return ctx.json(200, {
+        ...listed(r), queue: r.queue, priority: r.priority, payload: r.payload, result: r.result ?? null, outcome: r.outcome ?? null,
+        claimedBy: r.claimed_by ?? null, watcher: r.watcher ?? null,
+      });
+    }));
+    const RESOLVE = /^\/v1\/admin\/items\/([^/]+)\/resolve$/;
+    admin.route('POST', { prefix: '/v1/admin/items/' }, guarded('items.resolve', withBody(async (body, ctx) => {
+      const m = RESOLVE.exec(ctx.path);
+      if (!m || !isItemId(m[1])) return ctx.error(404, 'not_found', 'There is no such item.');
+      if (!['new', 'done', 'failed'].includes(body?.to)) return ctx.error(400, 'invalid_message', 'to must be new, done or failed.');
+      const result = await inTransaction(db, async (c) => {
+        const { rows } = await c.query('SELECT id, queue, reference, status, attempts, failure_kind FROM items WHERE id = $1 FOR UPDATE', [m[1]]);
+        const row = rows[0];
+        if (row === undefined) return { error: 404, code: 'not_found', message: 'There is no such item.' };
+        if (row.status !== 'review') return { error: 409, code: 'invalid_state', message: 'Only an item in review can be resolved.' };
+        const failureKind = body.to === 'failed' ? row.failure_kind ?? 'system' : null;
+        const { rows: [updated] } = await c.query(
+          `UPDATE items SET status = $2, failure_kind = $3, locked_until = NULL, defer_until = NULL, updated_at = now() WHERE id = $1
+            RETURNING id, queue, reference, status, attempts, failure_kind, error, created_at, updated_at, locked_until, defer_until`,
+          [row.id, body.to, failureKind],
+        );
+        await recordEvent(c, 'queue.item.resolve', {
+          actor: 'admin-key', queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, from: 'review', to: body.to, attempt: row.attempts,
+          reason: 'admin',
+        });
+        return { item: updated };
+      });
+      if (result.error) return ctx.error(result.error, result.code, result.message);
+      if (result.item.status === 'new') notify(result.item.queue);
+      return ctx.json(200, { ...listed(result.item), queue: result.item.queue });
+    })));
+  }
+
+  /** An item as the admin list shows it: never its payload or result. */
+  function listed(r) {
+    return {
+      id: String(r.id),
+      ...(r.reference !== null ? { reference: r.reference } : {}),
+      status: r.status,
+      attempts: r.attempts,
+      ...(r.failure_kind !== null ? { failureKind: r.failure_kind } : {}),
+      ...(r.error !== null ? { error: r.error } : {}),
+      createdAt: iso(r.created_at),
+      updatedAt: iso(r.updated_at),
+      ...(r.locked_until !== null ? { lockedUntil: iso(r.locked_until) } : {}),
+      ...(r.defer_until !== null ? { deferUntil: iso(r.defer_until) } : {}),
+    };
+  }
+
+  return {
+    /** POST /v1/queues/<queue>/items and /next. */
+    queueRoute,
+    /** POST /v1/items/<id>/complete, /extend and /defer. */
+    itemRoute,
+    adminRoutes,
+    sweep,
+    notify,
+    /** Claims waiting now (all keys). */
+    get waiting() {
+      return waiters.size;
+    },
+    /** A replica that stops leading: every waiting claim is answered 503 not_leader. */
+    endAll() {
+      for (const w of [...waiters]) w.wake('not_leader');
+    },
+    /** The stop: the sweeper stops, and every waiting claim is answered at once with what it has (none). */
+    async close() {
+      closed = true;
+      clearInterval(timer);
+      for (const w of [...waiters]) w.wake('closing');
+      await running;
+    },
+  };
+}

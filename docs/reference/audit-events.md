@@ -34,7 +34,8 @@ Every event has these fields, then the fields of its kind ([Events](#events)):
 | `event` | The kind, from the table below. |
 | `actor` | Who did it: `admin-key`, `token:<token id>`, `client-key:<client key id>`, `machine:<machine id>`, `replica:<replica>` (an RPA Control replica: its host name and process instance), `user:<subject>` (a user of the console, by the `sub` claim of the identity provider), or `unknown` (a refused request). |
 
-Names of machines, pools and client keys, ids, the run metadata a worker declares and network addresses are in events.
+Names of machines, pools, queues and client keys, ids, a work queue item's reference, the run metadata a worker declares
+and network addresses are in events. No event holds a work queue item's payload, result or error text.
 **No event holds a secret**: no enrollment token, client key, admin key, password, HMAC key, hash of one of them, or a
 value a bot types or reads. As a second guard, every string RPA Control puts into an event is checked for the shape of
 its own secrets (`rpa_et_…`, `rpa_ck_…`, `rpa_ak_…`, `rpa_cs_…`, `rpa_ch_…`), bearer values and URL passwords, and
@@ -65,6 +66,10 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `console.sign-out` | A user signed out of the console: the session was deleted. | `user` (`subject`, `name`, `role`), `address` |
 | `console.refused` | A console request of a signed-in user was refused: for the user's role (`reason: "role"`) or for a missing or wrong CSRF token, or a request from another site (`reason: "csrf"`). | `user` (`subject`, `name`, `role`), `reason`, `need` (the role the page needs), `method`, `path`, `address` |
 | `console.sessions-end` | An admin ended every console session of a person on the console's Sessions page: they are signed out at their next request. | `user` (`subject`, `name`, `role`: the admin), `via: "console"`, `target` (`subject`, `name`: the person), `count` (the sessions ended), `address` |
+| `queue.item.failed` | A claimer completed a work queue item as failed: a business failure, or a system failure with no attempt left. | `queue`, `item` (`id`, `reference` when it has one), `status: "failed"`, `failureKind` (`business` or `system`), `attempt` |
+| `queue.item.review` | A work queue item went to `review`, where a person decides: a system failure after a write may have gone out (`reason: "submitted"`), or its lock ran out with no result (`reason: "lock_expired"`, written by the replica that leads). An alert. | `queue`, `item`, `status: "review"`, `attempt`, `reason`, `failureKind: "system"` for `submitted`, `alert: true` |
+| `queue.item.resolve` | A work queue item left `review`: an admin decided it (`reason: "admin"`), or the claimer whose lock ran out completed it after all (`reason: "late_complete"`, the actor its client key). A late complete that is a system failure after a write keeps the item in `review` and adds no event. | `queue`, `item`, `from: "review"`, `to` (`new`, `done` or `failed`), `attempt`, `reason` |
+| `queue.peek` | A client key read the ready items of a work queue without claiming them (a manual test in the editor). | `queue`, `watcher`, `items` (the ids it returned) |
 
 `machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create`,
 `client-key.rotate`, `client-key.revoke-value` and `client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,

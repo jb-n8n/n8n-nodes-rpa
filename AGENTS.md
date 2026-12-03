@@ -160,10 +160,11 @@ words, shown in logs, errors and on the review page) and one verb. The full refe
   locator is `{ "text" }`, `{ "label" }`, `{ "role", "name" }`, `{ "testId" }` or `{ "css" }`, with optional `exact`,
   `within`, `frame` and `fallbacks`. It must match exactly one element. Give short names `"exact": true`: `Export`
   also matches `Export layout`.
-- **Desktop verbs.** `click`, `doubleClick`, `fill`, `select`, `check`, `waitFor`, `read`, `key`, `expectFile`. A
-  locator is a UI Automation path: `{ "uia": { "window": { "title": "…" }, "path": [{ "controlType": "Button",
-  "automationId": "…" }] } }`. What works per technology (WinForms, Win32, WPF, WebView2) and what does not, such as
-  a long grid: [Desktop support](docs/reference/desktop-support.md).
+- **Desktop verbs.** `click`, `doubleClick`, `fill`, `select`, `check`, `waitFor`, `read`, `readTable`, `key`,
+  `expectFile`. A locator is a UI Automation path: `{ "uia": { "window": { "title": "…" }, "path": [{ "controlType":
+  "Button", "automationId": "…" }] } }`. `readTable` returns every row of a grid or list, a long one too, in Data
+  `tables`. What works per technology (WinForms, Win32, WPF, WebView2) and what does not:
+  [Desktop support](docs/reference/desktop-support.md).
 - **Sign-in.** A browser sign-in is one `signIn` step: it types the RPA Site Login's username, password and TOTP code,
   only on a page listed under **Pages Where the Password May Be Typed**. Never type them with `fill`. A site that asks
   for the username first uses `next`; a code from a workflow uses `"totp": { …, "source": "workflow" }`. Buttons the

@@ -94,6 +94,15 @@ public sealed class PortProxyTests : IAsyncLifetime
         }
     }
 
+    // The failure the manager recorded; when it is not the expected one, what the proxy logged says why.
+    private void AssertLastFailure(string expected, SessionManager manager)
+    {
+        if (manager.LastFailure == expected) return;
+        Assert.Fail($"Expected the last failure \"{expected}\" but it was \"{manager.LastFailure ?? "null"}\".{Environment.NewLine}" +
+            $"Failures logged: {string.Join(" | ", _log.Failures.Select(f => $"{f.Reason?.ToString() ?? "none"}: {f.Message}"))}{Environment.NewLine}" +
+            $"Infos logged: {string.Join(" | ", _log.Infos)}");
+    }
+
     private sealed class Stopper(TcpListener listener) : IDisposable
     {
         public void Dispose() => listener.Stop();
@@ -193,14 +202,19 @@ public sealed class PortProxyTests : IAsyncLifetime
         await client.GetStream().WriteAsync(new byte[] { 1, 2, 3 });
         Assert.Equal(new byte[] { 1, 2, 3 }, await Read(inner, 3));
 
+        // The fake clock moves only once the proxy has found the session open for this connection: the 45 s run from
+        // when the proxy starts waiting, and a clock that ran ahead of it would end the wait inside the session check.
+        var checks = _sessions.ForUserCalls;
         var browser = await Connect(setup.BrowserListenPort);
         var read = browser.GetStream().ReadAsync(new byte[1]).AsTask();
+        await Wait.PollUntil(() => _sessions.ForUserCalls > checks);
+        Assert.True(_sessions.ForUserCalls > checks, "the proxy did not check the session for the browser connection");
         await Wait.AdvanceUntil(time, () => read.IsCompleted, TimeSpan.FromSeconds(5));
 
         Assert.Equal(0, await read.WaitAsync(Patience));
         var expected = $"Nothing listened on 127.0.0.1:{setup.BrowserTargetPort} within 45 s: the browser host did not start in {Bot}'s session; " +
             $"read %ProgramData%\\RPA Runner\\logs\\browser.err.log. The connection to port {setup.BrowserListenPort} is closed.";
-        Assert.Equal(expected, setup.Manager.LastFailure);
+        AssertLastFailure(expected, setup.Manager);
         Assert.Contains(_log.Failures, f => f.Reason is null && f.Message == expected);
 
         // The runner's connection still passes bytes both ways.
@@ -219,12 +233,15 @@ public sealed class PortProxyTests : IAsyncLifetime
         var client = await Connect(setup.ListenPort);
         var read = client.GetStream().ReadAsync(new byte[1]).AsTask();
 
+        // As above: the clock moves once the session is signed in and the proxy waits for the runner.
+        await Wait.PollUntil(() => _log.Infos.Any(i => i.StartsWith($"Signed {Bot} in", StringComparison.Ordinal)));
+        Assert.Contains(_log.Infos, i => i.StartsWith($"Signed {Bot} in", StringComparison.Ordinal));
         await Wait.AdvanceUntil(time, () => read.IsCompleted, TimeSpan.FromSeconds(5));
 
         Assert.Equal(0, await read.WaitAsync(Patience));
         var expected = $"Nothing listened on 127.0.0.1:{setup.TargetPort} within 45 s: the runner did not start in {Bot}'s session; " +
             $"read %ProgramData%\\RPA Runner\\logs\\runner.out.log. The connection to port {setup.ListenPort} is closed.";
-        Assert.Equal(expected, setup.Manager.LastFailure);
+        AssertLastFailure(expected, setup.Manager);
         Assert.Contains("Nothing listened on 127.0.0.1", File.ReadAllText(stateFile));
         Assert.Contains(_log.Failures, f => f.Reason is null && f.Message == expected);
     }

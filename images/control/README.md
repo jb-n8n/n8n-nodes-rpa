@@ -3,7 +3,7 @@
 The service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package holds its
 Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`): two
 listeners with `/healthz` and `/metrics`, enrollment, the machine leg, the worker leg (n8n's runs on a machine or a
-pool) and the admin API. The work queue API is added in a later release. To install it with the compose stack and run
+pool), the work queues and the admin API. To install it with the compose stack and run
 a first bot through it: [Desktop bots through RPA Control](../../docs/install/rpa-control.md).
 
 ## Running the service
@@ -224,6 +224,18 @@ that key may use (name, pool, status, version, online, busy, last seen and the p
 for the RPA node's List Machines. It never takes the admin key, shows nothing of another pool, and holds no machine id,
 key or address. `src/machines-route.mjs`; the protocol document has the answer.
 
+### Work queues
+
+`POST /v1/queues/<queue>/items` (add), `/v1/queues/<queue>/next` (claim, or peek) and `/v1/items/<id>/complete`,
+`/extend` and `/defer` on the service listener, with a client key that names the queue (an audit key, which only posts
+audit events, is refused 403 `forbidden` by name) ([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
+replica that leads. A waiting claim holds no database connection: it waits in memory and is tried again when an item
+of its queue may be ready. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
+`queue.item.review`, an alert), deferred items whose time came to `new`, and deletes `done` and `failed` items older
+than the queue's retention (30 days). A queue's lock is 3,600 seconds (an item whose work outlasts it goes to `review`); this
+version has no setting to change it, nor a queue's attempts (3) or retention. No log line, metric or audit event holds a payload, a result or an error text.
+`src/queues.mjs`.
+
 ### Admin API
 
 `/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
@@ -231,7 +243,11 @@ key or address. `src/machines-route.mjs`; the protocol document has the answer.
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
 connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
-`queues` (GET, POST `{name}`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
+`queues` (GET, POST `{name}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
+100 at a time by id, with `next` when there are more, each with its reference, attempts, failure kind, error text and
+times but never its payload or result), `items` (GET `items/<id>`: one item with its payload and result; POST
+`items/<id>/resolve` `{to}`: an item in `review` becomes `new`, `done` or `failed`, with the audit event
+`queue.item.resolve`; any other status is `409` `invalid_state`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
 client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound
 to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark

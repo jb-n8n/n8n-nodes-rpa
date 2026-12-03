@@ -32,6 +32,8 @@
 #      the data directory gone; the bot user stays.
 #   1p. A PAC file's address with a key in its query (PROXY), which the reach check cannot fetch: msiexec ends with 1603
 #      and nothing is changed; the key went to RpaSupervisor.exe check on its input only.
+#   1c. CONTROL_CA naming a copy of the CA in a folder every user may change: msiexec ends with 1603, the MSI log says
+#      who can change the file and where to put it, and nothing is changed.
 #   5. Neither the enrollment token, the bot user's password nor the proxy's password is in any MSI log, install.log,
 #      the supervisor's log, the registry Windows Installer keeps for the product, or the command line of any process
 #      started during the test other than msiexec.exe itself, which the administrator gave them to (process creation
@@ -118,6 +120,10 @@ function Complete-Case([string]$Id, [string]$Title, [Management.Automation.Error
 }
 
 New-Item -ItemType Directory -Force $Work, $Out | Out-Null
+# The files handed to the installer (the CA, the token, the proxy's credentials) are taken only from a folder that only
+# administrators can change: -Work is one (Get-RpaFilePlaceProblem).
+& (Join-Path $env:SystemRoot 'System32\icacls.exe') $Work /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE) { throw "icacls could not make $Work a folder only administrators can change" }
 $control = New-CiControl '127.0.0.1:8443'
 $auditStart = Get-Date
 try {
@@ -165,6 +171,7 @@ try {
   $common = "CONTROL_URL=$($control.ControlUrl) MACHINENAME=$Name BOTUSER=$User BOTPASSWORD=`"$password`" CONTROL_CA=`"$ca`" PROXY=http://$proxyAddress PROXYUSER=rpa-ci-proxy PROXYPASSWORD=`"$proxyPassword`""
   $log1 = Join-Path $Out 'msi-1-refused.log'
   $logPac = Join-Path $Out 'msi-1p-pac-refused.log'
+  $logOpenCa = Join-Path $Out 'msi-1c-ca-refused.log'
   $log2 = Join-Path $Out 'msi-2-install.log'
   $logRepair = Join-Path $Out 'msi-2a-repair.log'
   $logFailed = Join-Path $Out 'msi-2b-failed-upgrade.log'
@@ -220,6 +227,25 @@ try {
       Assert (-not (Test-Holds $logPac ($secrets + $madeUp + $pacKey + 'rpa-ci-proxy'))) "the MSI log holds neither the token, the password nor the PAC file's key"
       Complete-Case '1p' $title $null
     } catch { Complete-Case '1p' $title $_ }
+  }
+
+  # ---- 1c. The CA in a folder every user may change: such a file could pick the CA the machine trusts, so it is refused.
+  $title = 'a CA file in a folder every user may change is refused'
+  if (Start-Case '1c' $title) {
+    try {
+      $open = 'C:\rpa-ci-open'
+      New-Item -ItemType Directory -Force $open | Out-Null
+      & (Join-Path $env:SystemRoot 'System32\icacls.exe') $open /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+      Assert ($LASTEXITCODE -eq 0) "every user may change $open"
+      Copy-Item -LiteralPath $ca -Destination (Join-Path $open 'ca.cer') -Force
+      $code = Invoke-Msiexec "/i `"$Msi`" CONTROL_URL=$($control.ControlUrl) MACHINENAME=$Name BOTUSER=$User BOTPASSWORD=`"$password`" CONTROL_CA=`"$open\ca.cer`" PROXY=http://$proxyAddress PROXYUSER=rpa-ci-proxy PROXYPASSWORD=`"$proxyPassword`" ENROLLMENT_TOKEN=$madeUp" $logOpenCa
+      $said = [IO.File]::ReadAllText($logOpenCa)
+      Assert ($code -eq 1603) "an install with that CA file fails with 1603 (it was $code)"
+      Assert ($said.Contains("RPA: $open\ca.cer cannot be used: ") -and $said -match 'Users can change or replace' -and $said.Contains('Put the file in a folder on this machine that only administrators can change, and run this again.') -and $said -match 'RPA: Nothing was changed\.') 'the MSI log says who can change the file, where to put it, and that nothing was changed'
+      Assert ((Get-RpaProducts).Count -eq 0) 'nothing is registered in Programs and Features'
+      foreach ($path in $install, $packageDir, $data) { Assert (-not (Test-Path -LiteralPath $path)) "$path is not left" }
+      Complete-Case '1c' $title $null
+    } catch { Complete-Case '1c' $title $_ }
   }
 
   # ---- 2. The same command with a good token.
@@ -454,7 +480,7 @@ try {
   $title = 'no secret in a log, the registry or a command line'
   if (Start-Case '5' $title) {
     try {
-      foreach ($file in $log1, $logPac, $log2, $logRepair, $logFailed, $log3, $log4, $log4a, $log4aRemove, $log4b, $log4c, $log4cRemove) {
+      foreach ($file in $log1, $logPac, $logOpenCa, $log2, $logRepair, $logFailed, $log3, $log4, $log4a, $log4aRemove, $log4b, $log4c, $log4cRemove) {
         Assert (-not (Test-Holds $file ($secrets + $madeUp + $hiddenRoute + $pacKey))) "$(Split-Path -Leaf $file) holds neither the token, the passwords, the PAC file's key nor the proxy's address and user name"
       }
       foreach ($file in (Join-Path $Out 'install.log'), (Join-Path $Out 'supervisor.log')) {

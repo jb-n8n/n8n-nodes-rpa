@@ -13,7 +13,7 @@
 import { sendError } from './http.mjs';
 
 const MACHINE_STATUSES = ['pending', 'active', 'revoked', 'released'];
-/** Item statuses that are work still to do or to look at; done, failed and abandoned are history. */
+/** Item statuses that are work still to do or to look at; done and failed are history. */
 const QUEUE_STATUSES = ['new', 'deferred', 'in_progress', 'review'];
 
 const HELP = {

@@ -302,7 +302,7 @@ const COMPARE_STEPS =
     const verbs = [
       'goto', 'signIn', 'click', 'fill', 'select', 'check', 'clickAll', 'waitFor', 'paginate', 'extract', 'submit',
       'download', 'popup', 'detect', 'screenshot', 'pdf', 'read', 'extractTable', 'press', 'hover',
-      'doubleClick', 'key', 'expectFile'
+      'doubleClick', 'key', 'expectFile', 'readTable'
     ];
     const kindOf = (st) => (
       st !== null && typeof st === 'object' ? Object.entries(st).map((e) => e[0]).filter((k) => verbs.includes(k)) : []

@@ -33,6 +33,7 @@ function windowsOf(base: DesktopScript): WindowSel[] {
     else if ('check' in step) add(step.check.field);
     else if ('waitFor' in step) add(step.waitFor.target);
     else if ('read' in step) add('target' in step.read ? step.read.target : undefined);
+    else if ('readTable' in step) add(step.readTable.target);
     else if ('key' in step) add(step.key.target);
   }
   return out;

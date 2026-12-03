@@ -393,7 +393,7 @@ jobs:
           $v1 = "$env:OUT\erp-demo\v1\ErpDemo.exe"
           $v2 = "$env:OUT\erp-demo\v2\ErpDemo.exe"
           @{
-            allowedApps   = @(@{ exe = 'ErpDemo.exe'; path = $v1; allowUserWritable = $true },
+            allowedApps   = @(@{ exe = 'ErpDemo.exe'; path = $v1; allowUserWritable = $true; allowedArgs = @(, @('--vendors')) },
                               @{ exe = 'ErpDemo.exe'; path = $v2; allowUserWritable = $true })
             writeControls = @(@{ exe = 'ErpDemo.exe'; automationId = 'btnPost' })
             gatedKeys     = @('Ctrl+S', 'F11')
@@ -417,7 +417,7 @@ jobs:
             if ($line.Line -notmatch 'listening on wss://0\.0\.0\.0:8765/rpa/v1, fingerprint ((?:[0-9A-F]{2}:){31}[0-9A-F]{2})$') { throw "unexpected start line: $($line.Line)" }
             dotnet desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
               --url wss://127.0.0.1:8765/rpa/v1 --fingerprint $Matches[1] `
-              --app $v1 --app-v2 $v2 --out "$env:OUT\scenario"
+              --app $v1 --app-v2 $v2 --vendors on --out "$env:OUT\scenario"
             $code = $LASTEXITCODE
             if ($p.HasExited) { Write-Host "::error::the runner exited during the scenario (code $($p.ExitCode))"; $code = 1 }
             exit $code
@@ -1427,7 +1427,7 @@ jobs:
           & desktop/installer/test/Invoke-CiControlScenario.ps1 -Install (Join-Path $env:ProgramFiles 'RPA Runner') `
             -Package 'C:\rpa-ci\package\rpa-windows-x64' `
             -Scenario desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
-            -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control" -Logging 'C:\rpa-ci\logging'
+            -Out "$env:OUT\control" -Work C:\rpa-ci\control -Logging 'C:\rpa-ci\logging'
           exit $LASTEXITCODE
 
       # The test CA leaves the machine's trusted roots whatever happened above (the script removes it too, unless it was
@@ -1708,7 +1708,7 @@ jobs:
             "$($file.Path) SHA-256 $hash, as built"
           }
           & desktop/installer/test/Invoke-CiMsiScenario.ps1 -Msi out\msi\rpa-windows-x64.msi -NextMsi out\msi-next\rpa-windows-x64-next.msi -Zip out\package\rpa-windows-x64.zip `
-            -Out "$env:GITHUB_WORKSPACE\out\msi-test" -Work "$env:RUNNER_TEMP\rpa-control"
+            -Out "$env:GITHUB_WORKSPACE\out\msi-test" -Work C:\rpa-ci-msi
           exit $LASTEXITCODE
       # The test CA leaves the machine's trusted roots whatever happened above.
       - name: Remove the test CA of RPA Control from the trusted roots

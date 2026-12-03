@@ -74,6 +74,10 @@ $public = $control.Public
 $controlUrl = $control.ControlUrl
 $data = Join-Path $env:ProgramData 'RPA Runner'
 New-Item -ItemType Directory -Force $Work, $Out | Out-Null
+# The files handed to the installer (the CA, the token, the proxy's credentials) are taken only from a folder that only
+# administrators can change: -Work is one (Get-RpaFilePlaceProblem).
+& (Join-Path $env:SystemRoot 'System32\icacls.exe') $Work /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE) { throw "icacls could not make $Work a folder only administrators can change" }
 try {
   # ---- 1 and 2. PostgreSQL, RPA Control, the test CA and the TLS front
   Start-CiControl $control $Work $Out $Workspace
@@ -227,6 +231,10 @@ $line | & dotnet $Scenario --describe-input
   $status | ForEach-Object { Write-Host "  status | $_" }
   Assert ($status -contains "The connection to RPA Control goes $viaProxy.") 'rpa status says the connection goes through the proxy given at the install, signed in'
   Assert (@($status | Where-Object { $_ -like "RPA Control's certificate must chain to the CA pinned for this machine (SHA-256 *); the Windows trust store is not used." }).Count -eq 1) 'rpa status says the certificate must chain to the pinned CA'
+  # Whether Windows TLS has a post-quantum hybrid group on: read with Get-TlsEccCurve (rpa.cmd typed in PowerShell 7,
+  # as here), never changed. The runner image's setting is whatever Windows ships, so only that the line is read.
+  $pq = @($status | Where-Object { $_ -like 'Post-quantum key exchange (Windows TLS): *' })
+  Assert ($pq.Count -eq 1 -and $pq[0] -notlike '*could not be read*') "rpa status says whether Windows TLS has post-quantum key exchange on ($($pq -join ' | '))"
   $supervisorLog = [string](Get-Content -Raw -LiteralPath (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue)
   Assert ($supervisorLog.Contains("goes $viaProxy.") -and $supervisorLog.Contains('must chain to the CA pinned for this machine')) "the supervisor's log names the route and the pinned CA"
   $tunnels = @(Get-ProxyLines | Where-Object { $_ -eq "CONNECT ${public}: tunnel" }).Count
