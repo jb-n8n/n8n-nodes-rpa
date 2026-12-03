@@ -110,6 +110,14 @@ test('the image declares a health check on /healthz', { skip, timeout: TIMEOUT }
   assert.equal(down.status, 1);
 });
 
+test('the image\'s Node is 22.9 or later: the health check pins the TLS certificate with allowPartialTrustChain', { skip, timeout: TIMEOUT }, (t) => {
+  const version = shell('node -p process.versions.node');
+  assert.equal(version.status, 0, version.stderr);
+  t.diagnostic(`node ${version.stdout}`);
+  const [major, minor] = version.stdout.split('.').map(Number);
+  assert.ok(major > 22 || (major === 22 && minor >= 9), version.stdout);
+});
+
 test('it writes only /tmp: the code is root-owned, and a read-only root file system still lets it run', { skip, timeout: TIMEOUT }, () => {
   const inTmp = shell('echo ok > /tmp/probe && cat /tmp/probe');
   assert.equal(inTmp.stdout, 'ok', inTmp.stderr);
