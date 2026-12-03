@@ -8,13 +8,13 @@
       "typeVersion": 1,
       "position": [
         0,
-        -420
+        -440
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Verification.\n- **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.\n- **Run steps → Options → Variables**: one per optional export, true or false from the login's row.\n- **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.\nExecutions are not saved: the passwords are in their items. Read failures from playwright_runs.",
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Verification.\n- **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.\n- **Run steps → Options → Variables**: one per optional export, true or false from the login's row.\n- **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.\n- **Get active steps**: RPA: Approved steps, picked from the list.\nExecutions are not saved: the passwords are in their items. Read failures from playwright_runs.",
         "color": 4,
         "width": 520,
-        "height": 340
+        "height": 360
       }
     },
     {
@@ -29,71 +29,12 @@
       "parameters": {}
     },
     {
-      "id": "b8969af6-34af-496e-8971-e2f0d7c85e6b",
-      "name": "Create steps table",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [
-        224,
-        192
-      ],
-      "parameters": {
-        "resource": "table",
-        "operation": "create",
-        "tableName": "playwright_steps",
-        "columns": {
-          "column": [
-            {
-              "name": "name",
-              "type": "string"
-            },
-            {
-              "name": "version",
-              "type": "number"
-            },
-            {
-              "name": "steps",
-              "type": "string"
-            },
-            {
-              "name": "hash",
-              "type": "string"
-            },
-            {
-              "name": "signature",
-              "type": "string"
-            },
-            {
-              "name": "approvedBy",
-              "type": "string"
-            },
-            {
-              "name": "approvedAt",
-              "type": "string"
-            },
-            {
-              "name": "status",
-              "type": "string"
-            },
-            {
-              "name": "expiresAt",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {
-          "createIfNotExists": true
-        }
-      },
-      "notes": "Creates playwright_steps when it is missing, before Get active steps reads it."
-    },
-    {
       "id": "11c733c8-89a6-406c-8a55-94d842d1551c",
       "name": "Create run log table",
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        448,
+        224,
         192
       ],
       "parameters": {
@@ -167,46 +108,61 @@
       "notes": "Creates the run log playwright_runs when it is missing."
     },
     {
-      "id": "f79c77aa-f650-44be-acde-29d8024bb4a2",
+      "id": "e56783ba-1867-4889-939e-2fc187a94511",
       "name": "Get active steps",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
-        672,
+        448,
         192
       ],
       "parameters": {
-        "resource": "row",
-        "operation": "get",
-        "dataTableId": {
+        "source": "database",
+        "workflowId": {
           "__rl": true,
-          "mode": "name",
-          "value": "playwright_steps"
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
         },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "__BOT_NAME__",
+            "want": "active"
+          },
+          "matchingColumns": [],
+          "schema": [
             {
-              "keyName": "name",
-              "condition": "eq",
-              "keyValue": "__BOT_NAME__"
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
             },
             {
-              "keyName": "status",
-              "condition": "eq",
-              "keyValue": "active"
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
             }
-          ]
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
         },
-        "returnAll": false,
-        "limit": 1,
-        "orderBy": true,
-        "orderByColumn": "version",
-        "orderByDirection": "DESC"
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
       },
-      "notes": "The newest active version of the bot, or one empty item until a person approves one.",
-      "executeOnce": true,
-      "alwaysOutputData": true
+      "notes": "The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.",
+      "executeOnce": true
     },
     {
       "id": "851754c5-d147-4eb7-8232-3e5d38f80801",
@@ -214,7 +170,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        896,
+        672,
         192
       ],
       "parameters": {
@@ -236,7 +192,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        1120,
+        896,
         192
       ],
       "parameters": {
@@ -301,7 +257,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1344,
+        1120,
         0
       ],
       "parameters": {
@@ -317,7 +273,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1568,
+        1344,
         0
       ],
       "parameters": {
@@ -470,7 +426,7 @@
       "type": "n8n-nodes-base.splitOut",
       "typeVersion": 1.1,
       "position": [
-        1344,
+        1120,
         192
       ],
       "parameters": {
@@ -488,7 +444,7 @@
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1.1,
       "position": [
-        1568,
+        1344,
         192
       ],
       "parameters": {
@@ -506,7 +462,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1792,
+        1568,
         192
       ],
       "parameters": {
@@ -522,7 +478,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        2016,
+        1792,
         192
       ],
       "parameters": {
@@ -677,7 +633,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1344,
+        1120,
         384
       ],
       "parameters": {
@@ -693,7 +649,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1568,
+        1344,
         384
       ],
       "parameters": {
@@ -848,7 +804,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        1792,
+        1568,
         384
       ],
       "parameters": {
@@ -860,17 +816,6 @@
   ],
   "connections": {
     "Run the bot": {
-      "main": [
-        [
-          {
-            "node": "Create steps table",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Create steps table": {
       "main": [
         [
           {
@@ -941,7 +886,7 @@
       "main": [
         [
           {
-            "node": "Create steps table",
+            "node": "Create run log table",
             "type": "main",
             "index": 0
           }

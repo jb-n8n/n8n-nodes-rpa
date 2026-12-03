@@ -6,6 +6,7 @@ import type { IDataObject } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { SIGN_IN_BUDGET_CODE } from '../nodes/Playwright/operations/importSteps.js';
+import { approvedStepsCall } from '../nodes/Playwright/rows.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
 import { APPROVER, SIGNING_KEY } from './fixtures.js';
 import { byName, evaluate, load, NODE_TYPE, targets, type Template } from './template-harness.js';
@@ -72,6 +73,18 @@ describe('the entry: its trigger and settings', () => {
     expect(action.parameters.options).toMatchObject({ fallbackOutput: 'extra' });
     expect(targets(t, 'Action')).toEqual([['Try steps'], ['Rows of the bot'], ['Approved rows'], ['Every row'], ['Approved rows'], ['Try steps'], ['Unknown action']]);
     expect(envelope('Unknown action', {}, { Request: [request({ action: 'sign' })] })).toMatchObject({ ok: false, command: 'sign', error: { code: 'UNKNOWN_ACTION', decidedBy: 'agent' } });
+  });
+
+  it('reads approved steps only through RPA: Approved steps, with the least each action needs, and makes no table', () => {
+    expect(targets(t, 'Set by setup')).toEqual([['Action']]);
+    const name = "={{ $('Request').first().json.name }}";
+    // approve: versions and states (the next version, an open approval); status and steps: the same with the newest
+    // approved version's signed steps (Check the active version checks them); list: every bot's versions and states.
+    for (const [node, want, asked] of [['Rows of the bot', 'versions', name], ['Approved rows', 'status', name], ['Every row', 'list', '']] as const) {
+      expect(byName(t, node), node).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
+      expect(byName(t, node).parameters, node).toEqual(approvedStepsCall(undefined, asked, want));
+    }
+    expect(t.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable')).toEqual([]);
   });
 });
 

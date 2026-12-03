@@ -860,6 +860,10 @@ export interface PlaywrightV2Params {
      * @default 120
      */
     codeTimeout?: number | Expression<number>;
+    /** The workflow RPA: Approved steps, which returns the approved version of a bot. The workflow Import Steps writes calls it to get the steps it runs, instead of reading the steps table itself, so that it can run in another project than the approvals. The setup command sets it. Empty: the written workflow names it on its call node, to be picked there. Must be set directly, not with an expression.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     */
+    approvedStepsWorkflowId?: { __rl: true; mode: 'list' | 'id'; value: string | number; cachedResultName?: string; cachedResultUrl?: string };
     /** The version the imported steps get. 1 for a new bot. To change an approved bot, give one more than the highest version any row of its name has in the steps table (active, rejected or superseded), so the new steps are a new version under the same name and no two rows share a name and version: the import form does this. A version in a step document is never used.
      * @displayOptions.show { /operation: ["importSteps"] }
      * @default 1

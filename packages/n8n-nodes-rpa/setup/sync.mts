@@ -119,7 +119,7 @@ const SETTINGS_NODES: Record<string, string[]> = {
 };
 /** On an RPA node, what a person sets: who approves, the switch for queue mode, and the options for their own network and one-time codes. */
 const RPA_KEPT = ['approverAllowlist', 'shareAcrossWorkers'];
-const RPA_KEPT_OPTIONS = ['allowPrivateNetwork', 'codeWorkflowId', 'codeTimeout'];
+const RPA_KEPT_OPTIONS = ['allowPrivateNetwork', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId'];
 
 /**
  * The nodes of `template` (a shipped version of the workflow with stamp id `id`) with what a person sets kept from `old`
@@ -127,7 +127,7 @@ const RPA_KEPT_OPTIONS = ['allowPrivateNetwork', 'codeWorkflowId', 'codeTimeout'
  * - its credentials, its webhook id (a form's or webhook's address) and n8n's id for it;
  * - the values of the workflow's settings node (SETTINGS_NODES), field by field;
  * - on an RPA node, the Approver Allowlist, Share Login Breaker Across Workers, and Options → Allow Private Network,
- *   One-Time Code Workflow and its timeout;
+ *   One-Time Code Workflow and its timeout, and Approved Steps Workflow;
  * - on a mail node, From Email, and To Email where the template has no expression there;
  * - on an Execute Workflow node, the workflow picked; on a schedule, when it runs;
  * - for a node the template ships turned off, whether it is on.

@@ -24,16 +24,26 @@ const basicSetup = (url: string, ...more: string[]) => setup(url, '--form-login'
 type Fake = Awaited<ReturnType<typeof fakeN8n>>;
 /**
  * The workflows and credentials of the fake n8n, the agent entry "RPA: Coding agent access" and its header credential
- * aside: every run makes or keeps them beside the form (their own tests are in "the agent entry").
+ * aside, and RPA: Approved steps: every run makes or keeps them beside the form (their own tests are in "the agent
+ * entry" and "RPA: Approved steps").
  */
 const ENTRY_NAME = 'RPA: Coding agent access';
+const READER_NAME = SHIPPED_WORKFLOWS.approvedSteps.name;
 /** The names of the form and the entry up to 0.2.0. */
 const OLD_FORM = SHIPPED_WORKFLOWS.importForm.was;
 const OLD_ENTRY = SHIPPED_WORKFLOWS.codingAgentAccess.was;
-const formsOf = (fake: { state: Pick<Fake['state'], 'workflows'> }) => fake.state.workflows.filter((w) => w.name !== ENTRY_NAME);
+const besideForm = (w: { name?: string }) => w.name !== ENTRY_NAME && w.name !== READER_NAME;
+const formsOf = (fake: { state: Pick<Fake['state'], 'workflows'> }) => fake.state.workflows.filter(besideForm);
 const credsOf = (fake: { state: Pick<Fake['state'], 'credentials'> }) => fake.state.credentials.filter((c) => c.type !== 'httpHeaderAuth');
 /** The same through n8n's command line (cliN8n's state). */
-const cliForms = (f: { state: () => { workflows: any[] } }) => f.state().workflows.filter((w) => w.name !== ENTRY_NAME);
+const cliForms = (f: { state: () => { workflows: any[] } }) => f.state().workflows.filter(besideForm);
+/** RPA: Approved steps of the fake n8n as Import steps picks it (Options → Approved Steps Workflow). */
+const readerPicked = (fake: { state: Pick<Fake['state'], 'workflows'> }) => {
+  const r = fake.state.workflows.find((w) => w.name === READER_NAME)!;
+  return { __rl: true, mode: 'list', value: r.id, cachedResultName: READER_NAME };
+};
+/** The first workflow a run made with a POST, but RPA: Approved steps (its own tests are in "RPA: Approved steps"). */
+const firstPost = (fake: Fake) => fake.state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/workflows' && JSON.parse(r.body).name !== READER_NAME)!;
 const cliCreds = (f: { state: () => { credentials: any[] } }) => f.state().credentials.filter((c) => c.type !== 'httpHeaderAuth');
 const credOf = (fake: Fake, type: string) => credsOf(fake).find((c) => c.type === type)!;
 /** The private key (PKCS#8 PEM) of the key pair in RPA Step Signing. */
@@ -170,7 +180,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const [wf] = formsOf(fake);
     expect(wf.name).toBe('RPA: Import and approve a bot');
     expect(wf.active).toBe(true);
-    expect(Object.keys(JSON.parse(fake.state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/workflows')!.body)).sort())
+    expect(Object.keys(JSON.parse(firstPost(fake).body)).sort())
       .toEqual(['connections', 'name', 'nodes', 'settings']);
     const node = (name: string) => wf.nodes.find((n) => n.name === name);
     expect(node('Import a bot').credentials).toEqual({ httpBasicAuth: { id: form.id, name: 'RPA import form' } });
@@ -803,7 +813,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       // Typed in beside the template's own Version option, which it keeps.
       const templateOptions = JSON.parse(readFileSync(TEMPLATE, 'utf8')).nodes.find((n: { name: string }) => n.name === 'Import steps').parameters.options;
       expect(templateOptions).toHaveProperty('version');
-      expect(node(wf, 'Import steps').parameters.options).toEqual({ ...templateOptions, allowPrivateNetwork: true });
+      expect(node(wf, 'Import steps').parameters.options).toEqual({ ...templateOptions, allowPrivateNetwork: true, approvedStepsWorkflowId: readerPicked(fake) });
       // Never one of another user or project, never made.
       expect(stdout).toContain('left alone credential "RPA Site Login account" (playwrightSiteLoginApi, id c-other): it belongs to another project or user, so it is not used');
       expect(credsOf(fake).filter((c) => c.type === 'playwrightSiteLoginApi')).toHaveLength(2);
@@ -905,7 +915,7 @@ describe('npx n8n-nodes-rpa setup', () => {
         expect(r.code, r.out).toBe(0);
         const wf = formsOf(fake).find((w) => w.name === 'RPA: Import and approve a bot')!;
         const templateOptions = JSON.parse(readFileSync(TEMPLATE, 'utf8')).nodes.find((n: { name: string }) => n.name === 'Import steps').parameters.options;
-        expect(node(wf, 'Import steps').parameters.options).toEqual({ ...templateOptions, codeWorkflowId: picked });
+        expect(node(wf, 'Import steps').parameters.options).toEqual({ ...templateOptions, codeWorkflowId: picked, approvedStepsWorkflowId: readerPicked(fake) });
         expect(r.stdout).toContain('  One-time codes: from the workflow "RPA: One-time sign-in code" (id w-code), for imports and in the workflow the form hands over.');
         expect(r.stdout).not.toContain('is not published');
         // The code workflow itself is only read.
@@ -1755,7 +1765,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     expect(verify.data).toEqual({ keys: { values: [{ keyId: KEY_ID, publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
     expect(browser.data).toEqual({ mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true });
     expect(s.credentials.find((c) => c.id === 'c-site')!.data, 'never read or changed').toEqual(SITE.data);
-    const [wf] = s.workflows;
+    const [wf] = s.workflows.filter(besideForm);
     expect(wf.activeVersionId).toBe(wf.versionId);
     const node = (name: string) => wf.nodes.find((n: any) => n.name === name);
     expect(node('Sign steps').credentials).toEqual({
@@ -1828,7 +1838,7 @@ describe("setup through n8n's own command line, with no API key", () => {
       const s = f.state();
       const mine = s.credentials.find((c) => c.type === 'playwrightScriptSigningApi' && c.id !== 'c-theirs')!;
       expect(mine.projectId).toBe('P-owner');
-      const made = s.workflows.find((w) => w.id !== 'w-theirs');
+      const made = s.workflows.filter(besideForm).find((w) => w.id !== 'w-theirs');
       expect(made.projectId).toBe('P-owner');
       expect(made.nodes.find((n: any) => n.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).toBe(mine.id);
       expect(s.credentials.find((c) => c.id === 'c-theirs')!.data.secretKey).toBe(THEIRS.data.secretKey);
@@ -1934,7 +1944,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     const f = await cliN8n();
     expect((await run(guide(f), f.env)).code).toBe(0);
     const s = f.state();
-    const [wf] = s.workflows;
+    const [wf] = s.workflows.filter(besideForm);
     wf.nodes.push({ id: 'n1', name: 'Sticky Note', type: 'n8n-nodes-base.stickyNote', typeVersion: 1, position: [0, 0], parameters: { content: 'x' } });
     writeFileSync(f.stateFile, JSON.stringify(s));
     const QUESTION = /Update this form to this version\? \(y\/N\) /;
@@ -2410,7 +2420,7 @@ describe('--sample-site: the sample site\'s Site Login', () => {
     const site = s.credentials.filter((c) => c.type === 'playwrightSiteLoginApi');
     expect(site).toHaveLength(1);
     expect(site[0]).toMatchObject({ name: 'RPA Site Login (sample site)', projectId: 'P-owner', data: { loginUrl: 'http://sandbox:8080/acme/login', username: 'summit-ops', login: 'sandbox:8080/acme/login\nsandbox:8080/acme/mfa', approversMayAllowRequests: true } });
-    const [wf] = s.workflows;
+    const [wf] = s.workflows.filter(besideForm);
     const node = (name: string) => wf.nodes.find((n: any) => n.name === name);
     for (const name of ['Import steps', 'Sign steps']) expect(node(name).credentials.playwrightSiteLoginApi).toEqual({ id: site[0].id, name: 'RPA Site Login (sample site)' });
     expect(node('Import steps').parameters.options.allowPrivateNetwork).toBe(true);
@@ -2757,7 +2767,7 @@ describe('the import form is hidden from the n8n MCP, and its mail to the approv
   it('the API key way: made with availableInMCP false, its mail to the approvers off; an update writes false again and keeps the mail as set', async () => {
     const fake = await n8n({ credentials: [{ id: 'c-smtp', name: 'Mail', type: 'smtp', data: {} }] });
     expect((await run(setup(fake.url), ENV)).code).toBe(0);
-    const post = fake.state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/workflows')!;
+    const post = firstPost(fake);
     expect(JSON.parse(post.body).settings).toEqual(HIDDEN);
     const [wf] = formsOf(fake);
     expect(wf.settings).toEqual(HIDDEN);
@@ -2774,8 +2784,9 @@ describe('the import form is hidden from the n8n MCP, and its mail to the approv
     const guide = ['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com'];
     expect((await run(guide, f.env)).code).toBe(0);
     const s = f.state();
-    expect(s.workflows[0].settings).toEqual(HIDDEN);
-    shownAndChanged(s.workflows[0]);
+    const [form] = s.workflows.filter(besideForm);
+    expect(form.settings).toEqual(HIDDEN);
+    shownAndChanged(form);
     writeFileSync(f.stateFile, JSON.stringify(s));
     const yes = await runAtTerminal(guide, f.env, [[QUESTION, 'y']]);
     expect(yes.code, yes.out).toBe(0);
@@ -3279,7 +3290,7 @@ describe('the agent entry, "RPA: Coding agent access": made and brought up to da
       const r = await run(guide, f.env);
       expect(r.code, r.out).toBe(0);
       const after = f.state().workflows;
-      expect(after.map((w) => [w.id, w.name])).toEqual(s.workflows.map((w) => [w.id, w.name === OLD_ENTRY ? ENTRY_NAME : NEW_FORM]));
+      expect(after.map((w) => [w.id, w.name])).toEqual(s.workflows.map((w) => [w.id, w.name === OLD_ENTRY ? ENTRY_NAME : w.name === OLD_FORM ? NEW_FORM : w.name]));
       for (const w of after) expect(w.activeVersionId, w.name).toBe(w.versionId);
       expect(r.out).toContain(`Renamed the form "${OLD_FORM}"`);
       expect(r.out).toContain(`Renamed the agent entry "${OLD_ENTRY}"`);
@@ -3296,6 +3307,144 @@ describe('the agent entry, "RPA: Coding agent access": made and brought up to da
       // It is never renamed: a person imported it, and may rename it.
       expect(fake.state.workflows.find((w) => w.id === 'w-3')!.name).toBe(SHIPPED_WORKFLOWS.approveByEmail.was);
     });
+  });
+});
+
+describe('RPA: Approved steps: made, published and picked where it is called, on both ways in', () => {
+  const READER_TEMPLATE = () => JSON.parse(readFileSync(new URL('../templates/approved-steps.json', import.meta.url), 'utf8'));
+  const readerOf = (workflows: any[]) => workflows.find((w) => w.name === READER_NAME);
+  const nodeIn = (w: any, name: string) => w.nodes.find((n: any) => n.name === name);
+  const formOf = (fake: Fake) => formsOf(fake).find((w) => w.name === 'RPA: Import and approve a bot')!;
+  const ENTRY_READS = ['Rows of the bot', 'Approved rows', 'Every row'];
+
+  it('the API key way: made from its template in the project, only its own project may call it, published; the form and the entry call it by its id; three workflows in all', async () => {
+    const fake = await n8n();
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    // What the person sees after setup: the reader, the form and the agent entry (before 0.3, the form and the entry).
+    expect(fake.state.workflows.map((w) => w.name).sort()).toEqual([READER_NAME, ENTRY_NAME, 'RPA: Import and approve a bot'].sort());
+    const reader = readerOf(fake.state.workflows);
+    const t = READER_TEMPLATE();
+    expect(reader).toMatchObject({ active: true, projectId: HOME, connections: t.connections });
+    expect(reader.nodes).toEqual(t.nodes);
+    // Least privilege: the workflows of its own project only, and never in the MCP.
+    expect(reader.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
+    expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(readerPicked(fake));
+    for (const name of ENTRY_READS) expect(nodeIn(fake.state.workflows.find((w) => w.name === ENTRY_NAME), name).parameters.workflowId, name).toEqual(readerPicked(fake));
+    // Every Import Steps node that writes a bot (not Try Only) holds the reader: no bot is handed over with its call unpicked.
+    const writers = fake.state.workflows.flatMap((w) => w.nodes.filter((n: any) => n.type === 'n8n-nodes-rpa.playwright' && n.parameters?.operation === 'importSteps' && n.parameters?.options?.tryOnly !== true).map((n: any) => [w.name, n]));
+    expect(writers.map(([w, n]) => `${w}: ${n.name}`).sort()).toEqual([`${ENTRY_NAME}: Import for approval`, 'RPA: Import and approve a bot: Import steps']);
+    for (const [w, n] of writers) expect(n.parameters.options.approvedStepsWorkflowId, `${w}: ${n.name}`).toEqual(readerPicked(fake));
+    expect(r.out).toContain(`created  workflow "${READER_NAME}" (id ${reader.id})`);
+    // A second run writes nothing.
+    const writes = fake.posts().length;
+    const again = await run(setup(fake.url), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(fake.posts().length, 'nothing written').toBe(writes);
+    expect(again.out).toContain(`reused   workflow "${READER_NAME}" (id ${reader.id})`);
+  });
+
+  it('one it has is used as it is, never written over: changed in n8n and unpublished, it is only published again; who may call it stays', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const reader = readerOf(fake.state.workflows);
+    reader.nodes = reader.nodes.filter((n: any) => n.name !== 'Rows');
+    reader.settings = { ...(reader.settings as object), callerPolicy: 'workflowsFromAList', callerIds: 'w-bot-1, w-bot-2' };
+    reader.active = false;
+    const nodes = structuredClone(reader.nodes);
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const after = readerOf(fake.state.workflows);
+    expect(after.id).toBe(reader.id);
+    expect(fake.state.workflows.filter((w) => w.name === READER_NAME)).toHaveLength(1);
+    // Bringing it up to date is the shipped workflows' sync (setup/sync.mts: sync.test.ts), which asks first for one changed.
+    expect(after.nodes).toEqual(nodes);
+    expect(fake.state.requests.some((q) => q.method === 'PUT' && q.path === `/api/v1/workflows/${reader.id}`)).toBe(false);
+    expect(after.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: 'w-bot-1, w-bot-2' });
+    expect(after.active).toBe(true);
+    expect(r.out).toContain(`reused   workflow "${READER_NAME}" (id ${reader.id}): RPA: Approved steps, not published: publishing it`);
+    expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId.value).toBe(reader.id);
+  });
+
+  it('one of another project is never used: this project gets its own', async () => {
+    const t = READER_TEMPLATE();
+    const fake = await n8n({ workflows: [{ id: 'w-theirs', name: READER_NAME, active: true, versionId: 'v-t', nodes: t.nodes, connections: t.connections, settings: t.settings, projectId: 'P-team' }] });
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const mine = fake.state.workflows.filter((w) => w.name === READER_NAME && w.projectId === HOME);
+    expect(mine).toHaveLength(1);
+    expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId.value).toBe(mine[0].id);
+    expect(fake.state.requests.some((q) => q.method !== 'GET' && q.path.includes('w-theirs'))).toBe(false);
+  });
+
+  it('a run again fills it on an installed form where it is empty or names a workflow that is gone, and says so; one picked by hand stays, and is said', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const form = formOf(fake);
+    // A form installed before this version: no Approved Steps Workflow.
+    delete nodeIn(form, 'Import steps').parameters.options.approvedStepsWorkflowId;
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(readerPicked(fake));
+    const reader = readerOf(fake.state.workflows);
+    expect(r.stdout).toContain(`"${READER_NAME}" (id ${reader.id}) in Options → Approved Steps Workflow on "Import steps"`);
+    expect(formOf(fake).active).toBe(true);
+    // Gone: n8n no longer has it.
+    nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId = { __rl: true, mode: 'id', value: 'w-gone' };
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(readerPicked(fake));
+    // Picked by hand: a copy of it in this project, kept.
+    const t = READER_TEMPLATE();
+    fake.state.workflows.push({ id: 'w-copy', name: `${READER_NAME} (copy)`, active: true, versionId: 'v-c', nodes: t.nodes, connections: t.connections, settings: t.settings, projectId: HOME });
+    nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId = { __rl: true, mode: 'id', value: 'w-copy' };
+    const kept = await run(setup(fake.url), ENV);
+    expect(kept.code, kept.out).toBe(0);
+    expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId.value).toBe('w-copy');
+    expect(kept.stdout).toContain('Its Options → Approved Steps Workflow on "Import steps" names the workflow with id w-copy, and was left as it is');
+  });
+
+  it("the agent entry's Import for approval: filled where it is empty, a pick of the person's kept through the entry's update", async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const entry = fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+    const options = () => nodeIn(fake.state.workflows.find((w) => w.name === ENTRY_NAME), 'Import for approval').parameters.options;
+    // An entry of an earlier version: none picked, and a node that differs, so the run brings it up to date.
+    delete nodeIn(entry, 'Import for approval').parameters.options.approvedStepsWorkflowId;
+    entry.nodes = entry.nodes.filter((n: any) => n.name !== 'Unknown action');
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(options().approvedStepsWorkflowId).toEqual(readerPicked(fake));
+    const mine = { __rl: true, mode: 'id', value: 'w-mine' };
+    const now = fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+    nodeIn(now, 'Import for approval').parameters.options.approvedStepsWorkflowId = mine;
+    now.nodes = now.nodes.filter((n: any) => n.name !== 'Unknown action');
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(nodeIn(fake.state.workflows.find((w) => w.name === ENTRY_NAME), 'Unknown action')).toBeDefined();
+    expect(options().approvedStepsWorkflowId).toEqual(mine);
+  });
+
+  it("an update of the form to this version keeps the Approved Steps Workflow it had", () => {
+    const wf = structuredClone(template());
+    const imp = wf.nodes.find((x: any) => x.name === 'Import steps');
+    imp.parameters.options = { ...imp.parameters.options, approvedStepsWorkflowId: { __rl: true, mode: 'id', value: 'w-r' } };
+    expect(updatedNodes(wf).find((x: any) => x.name === 'Import steps')!.parameters.options.approvedStepsWorkflowId).toEqual({ __rl: true, mode: 'id', value: 'w-r' });
+  });
+
+  it("n8n's command line way: the same, made and published once, picked on the form and the entry", async () => {
+    const f = await cliN8n();
+    const guide = ['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com'];
+    const r = await run(guide, f.env);
+    expect(r.code, r.out).toBe(0);
+    const s = f.state();
+    const reader = readerOf(s.workflows);
+    expect(reader.activeVersionId).toBe(reader.versionId);
+    expect(reader.settings).toMatchObject({ availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
+    const picked = { __rl: true, mode: 'list', value: reader.id, cachedResultName: READER_NAME };
+    expect(nodeIn(cliForms(f)[0], 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(picked);
+    for (const name of ENTRY_READS) expect(nodeIn(s.workflows.find((w) => w.name === ENTRY_NAME), name).parameters.workflowId, name).toEqual(picked);
+    expect(nodeIn(s.workflows.find((w) => w.name === ENTRY_NAME), 'Import for approval').parameters.options.approvedStepsWorkflowId).toEqual(picked);
+    const again = await run(guide, f.env);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain(`reused   workflow "${READER_NAME}" (id ${reader.id})`);
+    expect(f.state().workflows.filter((w) => w.name === READER_NAME)).toHaveLength(1);
   });
 });
 
@@ -3416,7 +3565,7 @@ describe('an existing form: empty Browser and Site Login slots, and Allow Privat
     const site = credOf(fake, 'playwrightSiteLoginApi');
     expect(node(after, 'Import steps').credentials).toMatchObject({ playwrightBrowserApi: { id: browser.id, name: 'RPA Browser' }, playwrightSiteLoginApi: { id: site.id, name: 'RPA Site Login (sample site)' } });
     expect(node(after, 'Sign steps').credentials.playwrightSiteLoginApi).toEqual({ id: site.id, name: 'RPA Site Login (sample site)' });
-    expect(node(after, 'Import steps').parameters.options).toEqual({ ...templateOptions(), allowPrivateNetwork: true });
+    expect(node(after, 'Import steps').parameters.options).toEqual({ ...templateOptions(), allowPrivateNetwork: true, approvedStepsWorkflowId: readerPicked(fake) });
     expect(after.active).toBe(true);
     expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === `/api/v1/workflows/${wf.id}/activate`).length).toBeGreaterThan(1);
     expect(lines(r.stdout)).toContain(`Set on the form "RPA: Import and approve a bot" (id ${wf.id}), where it was empty: "RPA Browser" (id ${browser.id}) on "Import steps", "RPA Site Login (sample site)" (id ${site.id}) on "Import steps" and "Sign steps", and Options → Allow Private Network on "Import steps".`);

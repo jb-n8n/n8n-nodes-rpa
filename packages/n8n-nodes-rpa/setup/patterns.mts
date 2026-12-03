@@ -16,7 +16,7 @@ import repairJson from '../template-src/patterns/bot-with-repair/workflow.json?r
 import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
-import { nameAndWas } from '../nodes/Playwright/shipped-workflows.js';
+import { nameAndWas, SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 
 const COMMAND = 'workflow new';
 
@@ -70,13 +70,24 @@ const CODE_WORKFLOW: Fill = {
   decidedBy: 'agent',
 };
 
+/**
+ * The call node that asks RPA: Approved steps for the bot's approved version (want active, or pending on Get pending):
+ * the bot never reads playwright_steps itself, which may be in another project.
+ */
+const approvedSteps = (node: 'Get active steps' | 'Get pending'): Fill => ({
+  node,
+  field: 'workflowId',
+  why: `${SHIPPED_WORKFLOWS.approvedSteps.name}, which the setup command made and published: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never replace this node with a read of playwright_steps.`,
+  decidedBy: 'agent',
+});
+
 export const PATTERNS: readonly Pattern[] = [
   {
     name: 'one-bot-schedule',
     summary: 'one browser bot on a schedule, with a run log.',
     code: oneBotCode,
     json: oneBotJson,
-    fill: [SCHEDULE, BROWSER, siteLogin(), VERIFY, CODE_WORKFLOW],
+    fill: [SCHEDULE, approvedSteps('Get active steps'), BROWSER, siteLogin(), VERIFY, CODE_WORKFLOW],
   },
   {
     name: 'many-logins-code-export',
@@ -91,6 +102,7 @@ export const PATTERNS: readonly Pattern[] = [
         why: 'The table with one row per login (username, password, totpSecret, and a true or false column per optional export), or the person\'s own database node in its place; then the node is turned on. It holds passwords: the person picks it, and you never read it.',
         decidedBy: 'person',
       },
+      approvedSteps('Get active steps'),
       BROWSER,
       siteLogin(' Its Username, Password and TOTP Secret are expressions that read each login\'s item, such as {{ $json.username ?? \'<a test account>\' }}: the person sets them (npx n8n-nodes-rpa site-login sheet).'),
       VERIFY,
@@ -121,6 +133,7 @@ export const PATTERNS: readonly Pattern[] = [
     json: desktopJson,
     fill: [
       SCHEDULE,
+      approvedSteps('Get active steps'),
       { node: 'Run steps', field: 'credentials.rpaDesktopRunnerApi', why: bindById('rpaDesktopRunnerApi', 'The RPA Desktop Runner of the Windows machine the bot runs on.'), decidedBy: 'agent' },
       VERIFY,
       {
@@ -140,6 +153,8 @@ export const PATTERNS: readonly Pattern[] = [
     json: repairJson,
     fill: [
       SCHEDULE,
+      approvedSteps('Get pending'),
+      approvedSteps('Get active steps'),
       BROWSER,
       siteLogin(),
       VERIFY,

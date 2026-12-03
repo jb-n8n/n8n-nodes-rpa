@@ -25,6 +25,8 @@ export const WORKFLOW_NODE_TYPES: Record<string, number> = {
   'n8n-nodes-base.scheduleTrigger': 1.2,
   // The run log's rows (Set at tag n8n@2.41.0 has version 3.4, as the import form's Settings).
   'n8n-nodes-base.set': 3.4,
+  // Get active steps: a call of RPA: Approved steps (Execute Workflow version 1.2, with workflow inputs).
+  'n8n-nodes-base.executeWorkflow': 1.2,
 };
 
 const SIGN_IN_STEPS: Step[] = [

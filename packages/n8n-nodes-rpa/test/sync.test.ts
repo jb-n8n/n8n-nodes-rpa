@@ -118,6 +118,18 @@ describe('what counts as a change somebody made, and what an update keeps', () =
     const was = byName(w, 'Sign steps');
     expect(byName({ nodes, connections: {} }, 'Sign steps')).toMatchObject({ id: was.id, credentials: was.credentials });
   });
+
+  it('an update keeps the Approved Steps Workflow picked on an Import Steps node, and is no change for it', () => {
+    const entry: ShippedWorkflow = 'codingAgentAccess';
+    const te = loadShipped(entry);
+    const w = asInstalled(te, 'w-1');
+    const picked = { __rl: true, mode: 'list', value: 'r-1', cachedResultName: 'RPA: Approved steps' };
+    const node = byName(w, 'Import for approval');
+    node.parameters.options = { ...node.parameters.options, approvedStepsWorkflowId: picked };
+    const nodes = keepOf(entry)(te, w);
+    expect(byName({ nodes, connections: {} }, 'Import for approval').parameters.options.approvedStepsWorkflowId).toEqual(picked);
+    expect(differences(w, { nodes, connections: te.connections })).toBeUndefined();
+  });
 });
 
 describe('syncShipped against n8n: every shipped workflow the setup command syncs', () => {

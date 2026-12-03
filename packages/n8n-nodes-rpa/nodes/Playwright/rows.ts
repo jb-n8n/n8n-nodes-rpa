@@ -1,7 +1,38 @@
 import type { SignedDesktopRow, SignedStepsRow } from 'n8n-rpa-engine';
+import { SHIPPED_WORKFLOWS } from './shipped-workflows.js';
 
 export const STEPS_TABLE = 'playwright_steps';
 export const RUN_TABLE = 'playwright_runs';
+
+/**
+ * What a caller of RPA: Approved steps (templates/approved-steps.json) asks for, with the least it needs: `active` the
+ * newest approved row with its signed steps (what Run Steps takes); `pending` the rows that wait for a decision or failed
+ * to sign, without steps; `versions` and `list` version numbers and states, of one bot or of every bot; `status` the
+ * same as versions, with the newest approved row's signed steps for a check.
+ */
+export const APPROVED_STEPS_WANTS = ['active', 'pending', 'versions', 'status', 'list'] as const;
+export type ApprovedStepsWant = (typeof APPROVED_STEPS_WANTS)[number];
+/** The Execute Workflow node (version 1.2) that calls RPA: Approved steps. */
+export const EXECUTE_WORKFLOW_NODE = { type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2 } as const;
+/**
+ * Its parameters: the workflow by ID when known, else named and unpicked (the person picks it; until then n8n stops at
+ * the node with its own message), and its two inputs, `name` (a literal or an n8n expression) and `want`. It runs once
+ * and waits for the answer.
+ */
+export function approvedStepsCall(workflowId: string | undefined, name: string, want: ApprovedStepsWant): Record<string, unknown> {
+  const input = (id: string) => ({ id, displayName: id, required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false });
+  return {
+    source: 'database',
+    workflowId: workflowId ? { __rl: true, mode: 'id', value: workflowId } : { __rl: true, mode: 'list', value: '', cachedResultName: APPROVED_STEPS_WORKFLOW },
+    workflowInputs: {
+      mappingMode: 'defineBelow', value: { name, want }, matchingColumns: [], schema: [input('name'), input('want')],
+      attemptToConvertTypes: false, convertFieldsToString: true,
+    },
+    mode: 'once',
+    options: { waitForSubWorkflow: true },
+  };
+}
+export const APPROVED_STEPS_WORKFLOW = SHIPPED_WORKFLOWS.approvedSteps.name;
 
 export type ColumnType = 'string' | 'number' | 'boolean';
 export const STEPS_TABLE_COLUMNS: readonly { name: string; type: ColumnType }[] = [

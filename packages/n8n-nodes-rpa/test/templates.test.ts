@@ -100,7 +100,8 @@ describe.each(Object.keys(FILES) as (keyof typeof FILES)[])('%s is a well-formed
 });
 
 describe('every Data Table is made before anything reads or writes it, on every path (a new n8n has none)', () => {
-  it.each(Object.keys(FILES))('%s', (file) => {
+  // RPA: Approved steps makes no table: it reads only behind its check that the table is there (approved-steps.test.ts).
+  it.each(Object.keys(FILES).filter((f) => f !== 'approved-steps.json'))('%s', (file) => {
     expect(tablesNotMadeFirst(load(file))).toEqual([]);
   });
   it('the reads of the import form are covered: the check finds a Data Table that is made after a read', () => {

@@ -10,6 +10,7 @@ import { ERP_PASSWORD, ERP_POLICY, ERP_USER, erpCsv, erpLineItems, FakeRunner } 
 import type { DesktopStep } from 'n8n-rpa-engine';
 import { importAddedSteps, signInKeySteps } from '../nodes/Playwright/format.js';
 import { buildWorkflow } from '../nodes/Playwright/import/workflow.js';
+import { approvedStepsCall } from '../nodes/Playwright/rows.js';
 import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
@@ -141,7 +142,8 @@ describe('Import Steps with a UiPath desktop project', () => {
     expect(wf.nodes.map((n) => n.type)).not.toContain('@n8n/n8n-nodes-langchain.lmChatAnthropic');
     expect(wf.connections['Get active steps (erp-1)'].main).toEqual([[{ node: run.name, type: 'main', index: 0 }]]);
     const get = wf.nodes.find((n) => n.name === 'Get active steps (erp-1)')!;
-    expect(get.parameters).toMatchObject({ dataTableId: { value: 'playwright_steps' }, filters: { conditions: [{ keyName: 'name', keyValue: 'erp-1' }, { keyName: 'status', keyValue: 'active' }] } });
+    // The approved version, from RPA: Approved steps (to be picked on the node: this import named none).
+    expect(get).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', parameters: approvedStepsCall(undefined, 'erp-1', 'active') });
     const gold = wf.nodes.find((n) => n.name === 'Fill in the variables (erp-1)')!;
     expect(String(gold.parameters.content)).toBe('### Fill in the variables (gold)\nOn **erp-1**, Options → Variables: `username`, `in_CompanyCode` (starts as `1000`), `in_DateFrom` (starts as `2026-01-01`), `in_DateTo` (starts as `2026-12-31`). Desktop steps run only once approved: import the project with **RPA: Import and approve a bot** and approve `erp-1` on its review page.\nSecret: put these in an **RPA Secret Variables** credential. n8n selects the one named `RPA Secret Variables account` on **erp-1** when exactly one has that name; otherwise make one, or add these to the one you have for this app, and pick it there. Copy these into it. Type the value there, never here.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: ErpDemo.exe\n```');
     expect(run.notes).toContain('password: put it in an RPA Secret Variables credential. n8n selects the one named "RPA Secret Variables account" here when exactly one has that name; otherwise make one or pick yours.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.');

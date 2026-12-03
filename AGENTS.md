@@ -54,8 +54,9 @@ you. The person trusts you to keep them, as they would trust a person who runs t
    person what it said.
 6. **Keep the run's checks on.** Never turn off **Require Signed Steps**, never turn on **Allow Unsigned Writes**, and
    never put steps inline on a Run Steps node. Run Steps reads the approved row: its **Steps (JSON)**, **Signature**,
-   **Approved By** and **Expected Version** come from the row of `playwright_steps` whose `status` is `active`, as in
-   the workflow the import form hands over. These keep true that no bot runs steps you wrote, and nothing you wrote
+   **Approved By** and **Expected Version** come from the row of `playwright_steps` whose `status` is `active`, as
+   **RPA: Approved steps** returns it, as in the workflow the import form hands over. Never read that table for a bot
+   in its place. These keep true that no bot runs steps you wrote, and nothing you wrote
    sends a write, before a person approved it. A try and an import's test run open the site with every write blocked.
 
 And:
@@ -284,7 +285,8 @@ The calls, in the order a bot needs them:
    MCP may pick another, and a signed bot run with another Site Login fails `script_untrusted`.
 5. `get_sdk_reference` once, then `create_workflow_from_code` in the project the setup command worked in (without an
    API key, the n8n owner's personal project; with one, the key owner's personal project, or the project given with
-   `--project-id`). Data Tables are per project: elsewhere the bot finds no approved row.
+   `--project-id`). A bot gets its approved row from **RPA: Approved steps**, which only the workflows of its own
+   project may call: elsewhere the bot gets no approved row.
 6. `validate_workflow`, then read it back with `get_workflow_details`.
 7. `publish_workflow` when the person agrees. Run the bot with `execute_workflow` and read the run with
    `get_workflow_execution` narrowed to the RPA node; a bot that signs in with many accounts, only from its run log
@@ -624,6 +626,6 @@ The patterns: `one-bot-schedule` (one bot on a schedule), `many-logins-code-expo
 one-time code, optional exports, each file written to disk and a run log; a file it cannot write, such as one in a
 folder that is not there, is a run log row and the other logins go on), `desktop-bot` (a Windows desktop bot) and
 `bot-with-repair` (a bot that repairs itself with AI; the repaired steps go to **RPA: Approve by email** for a person).
-`--bot` is the name the steps were approved under. Every pattern runs only the approved row, signs nothing and holds
-no secret. Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
+`--bot` is the name the steps were approved under. Every pattern runs only the approved row, which it gets from **RPA:
+Approved steps**, signs nothing and holds no secret. Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
 id after `list_credentials`, never by type alone. Then create it in the project the setup command worked in.

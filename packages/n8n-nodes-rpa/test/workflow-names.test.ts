@@ -18,6 +18,7 @@ const TABLE: [string | null, string, string][] = [
   ['RPA: 0 Connection check', 'RPA example: Connection check', 'example-connection-check.json'],
   ['RPA: Hello world', 'RPA example: Hello world', 'example-hello-world.json'],
   [null, 'RPA: Operations', 'operations.json'],
+  [null, 'RPA: Approved steps', 'approved-steps.json'],
 ];
 const TEMPLATES = new URL('../templates/', import.meta.url);
 const ROOT = new URL('../../../', import.meta.url);

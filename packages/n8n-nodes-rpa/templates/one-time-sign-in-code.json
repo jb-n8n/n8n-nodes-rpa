@@ -334,103 +334,60 @@
     },
     {
       "parameters": {
-        "resource": "table",
-        "operation": "create",
-        "tableName": "playwright_steps",
-        "columns": {
-          "column": [
-            {
-              "name": "name",
-              "type": "string"
-            },
-            {
-              "name": "version",
-              "type": "number"
-            },
-            {
-              "name": "steps",
-              "type": "string"
-            },
-            {
-              "name": "hash",
-              "type": "string"
-            },
-            {
-              "name": "signature",
-              "type": "string"
-            },
-            {
-              "name": "approvedBy",
-              "type": "string"
-            },
-            {
-              "name": "approvedAt",
-              "type": "string"
-            },
-            {
-              "name": "status",
-              "type": "string"
-            },
-            {
-              "name": "expiresAt",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {
-          "createIfNotExists": true
-        }
-      },
-      "id": "3d6f1a20-7b4c-4e8a-9c11-00000000060a",
-      "name": "Create steps table",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [
-        660,
-        0
-      ],
-      "notes": "Makes the table when it is missing, as on a new n8n."
-    },
-    {
-      "parameters": {
-        "resource": "row",
-        "operation": "get",
-        "dataTableId": {
+        "source": "database",
+        "workflowId": {
           "__rl": true,
-          "mode": "name",
-          "value": "playwright_steps"
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
         },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $('Settings').first().json.appSteps }}",
+            "want": "active"
+          },
+          "matchingColumns": [],
+          "schema": [
             {
-              "keyName": "name",
-              "condition": "eq",
-              "keyValue": "={{ $('Settings').first().json.appSteps }}"
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
             },
             {
-              "keyName": "status",
-              "condition": "eq",
-              "keyValue": "active"
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
             }
-          ]
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
         },
-        "returnAll": false,
-        "limit": 1,
-        "orderBy": true,
-        "orderByColumn": "version",
-        "orderByDirection": "DESC"
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-00000000060b",
       "name": "Get app steps",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
         880,
         0
       ],
-      "alwaysOutputData": true,
-      "notes": "The approved desktop steps named appSteps in Settings, newest version."
+      "executeOnce": true,
+      "notes": "The approved desktop steps named appSteps in Settings, newest version, from RPA: Approved steps (pick it in Workflow; the setup command picks it). One empty item until a version is approved."
     },
     {
       "parameters": {
@@ -795,7 +752,7 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\n1. In **Settings**, set `source`: `email`, `app` or `typed`.\n2. Email: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to the site's mail address, and `subjectHas`. Check `mailFor`: what ties a code mail to its login (see Per account).\n3. App: upload `docs/samples/authenticator-code.steps.json` on your import form and approve it. Pick **RPA Desktop Runner** on **Read the code from the app**.\n4. Typed: nothing to set. While the bot waits, open the **Type a code** form and type the code.\n5. In **⋯ → Settings**, set **Save successful production executions** to **Do not save**. Publish this workflow.\n6. On the bot's RPA node, choose this workflow in **Options → One-Time Code Workflow**.",
+        "content": "### Set once (green)\n1. In **Settings**, set `source`: `email`, `app` or `typed`.\n2. Email: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to the site's mail address, and `subjectHas`. Check `mailFor`: what ties a code mail to its login (see Per account).\n3. App: upload `docs/samples/authenticator-code.steps.json` on your import form and approve it. Pick **RPA Desktop Runner** on **Read the code from the app**, and the workflow **RPA: Approved steps** on **Get app steps** (the setup command makes it).\n4. Typed: nothing to set. While the bot waits, open the **Type a code** form and type the code.\n5. In **⋯ → Settings**, set **Save successful production executions** to **Do not save**. Publish this workflow.\n6. On the bot's RPA node, choose this workflow in **Options → One-Time Code Workflow**.",
         "height": 300,
         "width": 520,
         "color": 4
@@ -876,7 +833,7 @@
         ],
         [
           {
-            "node": "Create steps table",
+            "node": "Get app steps",
             "type": "main",
             "index": 0
           }
@@ -942,17 +899,6 @@
         [
           {
             "node": "Read new mail",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Create steps table": {
-      "main": [
-        [
-          {
-            "node": "Get app steps",
             "type": "main",
             "index": 0
           }

@@ -17,6 +17,7 @@ export const SHIPPED_WORKFLOWS = {
   connectionCheck: { id: 'example-connection-check', name: 'RPA example: Connection check', was: 'RPA: 0 Connection check', file: 'example-connection-check.json' },
   helloWorld: { id: 'example-hello-world', name: 'RPA example: Hello world', was: 'RPA: Hello world', file: 'example-hello-world.json' },
   operations: { id: 'operations', name: 'RPA: Operations', was: null, file: 'operations.json' },
+  approvedSteps: { id: 'approved-steps', name: 'RPA: Approved steps', was: null, file: 'approved-steps.json' },
 } as const;
 
 export type ShippedWorkflow = keyof typeof SHIPPED_WORKFLOWS;

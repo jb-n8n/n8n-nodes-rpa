@@ -427,6 +427,28 @@ file is checked before and after, and written again in one step; n8n reads it ag
 key in that policy (for `keys rotate`, give it with `--policy-file`), each change is an audit event, and the command
 says whether it was accepted ([Events of the key commands](audit-events.md#events-of-the-key-commands)).
 
+### Who may read approved steps
+
+A bot gets its approved steps from **RPA: Approved steps** ([Templates](templates.md#rpa-approved-steps)), which
+returns rows of `playwright_steps`: how a bot works, step by step, and who approved it. Who may call it decides who
+may read that, so it is a decision for an approver or an administrator, made in its **⋯ → Settings → This workflow
+can be called by**:
+
+- **Workflows in the same project** (as shipped). Only the workflows of the project that holds the approvals read
+  them. When everything is in one project, as the setup command puts it, every caller is there and nothing else is
+  let in.
+- **Workflows in a list.** A bot in another project is let in by its workflow id, one by one. Each new bot workflow
+  there is added to the list before it can run; until then its call fails with n8n's own message. The list is the
+  record of which workflows read approved steps.
+- **Any workflow.** Every workflow of every user of this n8n can then read every bot's steps and its approver. On an
+  n8n several teams share, one team can read another team's processes. The setup command never chooses it; it keeps
+  what a person chose.
+
+The rows hold no secret: a signature fits only its Site Login and the key it was signed with, and running the steps
+still needs the credentials on the bot's own Run Steps node. What a caller learns is the process and the approver's
+address. Each `want` returns only what its caller needs: only `active` and `status` give steps, a signature and the
+approver, for the one version that runs.
+
 ## Secret variables
 
 The **RPA Secret Variables** credential holds name and value pairs for passwords and other secrets that steps type as

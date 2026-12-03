@@ -26,11 +26,13 @@ describe('every shipped workflow carries its stamp: its id and this package vers
     expect(packageVersion()).toBe(PACKAGE_VERSION);
   });
 
-  it.each(Object.values(SHIPPED_WORKFLOWS).map((w) => [w.file, w.id]))('%s: on every RPA node, written by the build', (file, id) => {
+  it.each(Object.values(SHIPPED_WORKFLOWS).map((w) => [w.file, w.id]))('%s: on every RPA node (without one, in its sticky note), written by the build', (file, id) => {
     const t = template(file);
     const rpa = t.nodes.filter((n: any) => n.type === RPA);
-    expect(rpa.length, 'a template without an RPA node carries it in a sticky note').toBeGreaterThan(0);
     for (const n of rpa) expect(n.parameters[SHIPPED_WORKFLOW_PARAMETER], n.name).toEqual({ id, version: PACKAGE_VERSION });
+    // RPA: Approved steps has no RPA node: only Data Table nodes read the table there.
+    const stickies = t.nodes.filter((n: any) => n.name === SHIPPED_WORKFLOW_STICKY);
+    expect(stickies.map((n: any) => n.parameters.content), 'a template without an RPA node carries it in a sticky note').toEqual(rpa.length ? [] : [stampSticky({ id, version: PACKAGE_VERSION })]);
     expect(stampOf(t)).toEqual({ id, version: PACKAGE_VERSION });
   });
 
@@ -60,6 +62,7 @@ describe('every shipped workflow carries its stamp: its id and this package vers
     expect(Object.fromEntries(Object.entries(SHIPPED_WORKFLOWS).map(([k, w]) => [k, w.id]))).toEqual({
       importForm: 'import-and-approve-a-bot', approveByEmail: 'approve-by-email', codingAgentAccess: 'coding-agent-access', oneTimeCode: 'one-time-sign-in-code',
       scheduledBot: 'example-scheduled-bot', connectionCheck: 'example-connection-check', helloWorld: 'example-hello-world', operations: 'operations',
+      approvedSteps: 'approved-steps',
     });
   });
 });

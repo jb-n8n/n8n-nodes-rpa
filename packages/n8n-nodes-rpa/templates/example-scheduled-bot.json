@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "### Self-healing data feed (grey: leave as is)\nEvery 6 hours **Run steps** runs the newest signed step list in `playwright_steps` for the `name` in **Settings**. When the site changes, the chat model repairs the run, a fresh browser proves the repaired steps, and the Repaired steps item goes to **RPA: Approve by email**. Nothing new runs until a person approves it; the next run after approval uses the new version with no model call. A failed run sends **Alert on failure**, writes its run row and ends at **Stop and Error**, so it shows as failed; while steps wait for approval, both say which version waits.",
+        "content": "### Self-healing data feed (grey: leave as is)\nEvery 6 hours **Run steps** runs the newest signed step list for the `name` in **Settings**, as **RPA: Approved steps** returns it from `playwright_steps`. When the site changes, the chat model repairs the run, a fresh browser proves the repaired steps, and the Repaired steps item goes to **RPA: Approve by email**. Nothing new runs until a person approves it; the next run after approval uses the new version with no model call. A failed run sends **Alert on failure**, writes its run row and ends at **Stop and Error**, so it shows as failed; while steps wait for approval, both say which version waits.",
         "height": 300,
         "width": 440,
         "color": 7
@@ -16,7 +16,7 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\nPick credentials (the two Data Tables are created on the first run):\n- **RPA Browser**: Run steps\n- **RPA Site Login**: Run steps here, Sign steps in workflow 3\n- **RPA Step Verification**: Run steps\n- **RPA Step Signing**: Sign steps in workflow 3 only, never Run steps\n- **Chat model**: your model provider\n- **Alert on failure**: your SMTP account, and the address it mails in To Email\n\nIn **Approve steps**, choose **RPA: Approve by email**.",
+        "content": "### Set once (green)\nPick credentials (the run log table is created on the first run):\n- **RPA Browser**: Run steps\n- **RPA Site Login**: Run steps here, Sign steps in workflow 3\n- **RPA Step Verification**: Run steps\n- **RPA Step Signing**: Sign steps in workflow 3 only, never Run steps\n- **Chat model**: your model provider\n- **Alert on failure**: your SMTP account, and the address it mails in To Email\n\nIn **Approve steps**, choose **RPA: Approve by email**. In **Get pending** and **Get active steps**, choose **RPA: Approved steps**.",
         "height": 300,
         "width": 420,
         "color": 4
@@ -92,21 +92,6 @@
       "parameters": {
         "resource": "table",
         "operation": "create",
-        "tableName": "playwright_steps",
-        "columns": { "column": [{ "name": "name", "type": "string" }, { "name": "version", "type": "number" }, { "name": "steps", "type": "string" }, { "name": "hash", "type": "string" }, { "name": "signature", "type": "string" }, { "name": "approvedBy", "type": "string" }, { "name": "approvedAt", "type": "string" }, { "name": "status", "type": "string" }, { "name": "expiresAt", "type": "string" }] },
-        "options": { "createIfNotExists": true }
-      },
-      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000217",
-      "name": "Create steps table",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [440, -160],
-      "notes": "Creates playwright_steps and playwright_runs when they are missing. This branch runs first: it is the top one."
-    },
-    {
-      "parameters": {
-        "resource": "table",
-        "operation": "create",
         "tableName": "playwright_runs",
         "columns": { "column": [{ "name": "name", "type": "string" }, { "name": "code", "type": "string" }, { "name": "message", "type": "string" }, { "name": "guidance", "type": "string" }, { "name": "file", "type": "string" }, { "name": "account", "type": "string" }, { "name": "lane", "type": "string" }, { "name": "version", "type": "number" }, { "name": "hash", "type": "string" }, { "name": "confirmed", "type": "boolean" }, { "name": "rowCount", "type": "number" }, { "name": "durationMs", "type": "number" }, { "name": "llmTokens", "type": "number" }, { "name": "executionId", "type": "string" }] },
         "options": { "createIfNotExists": true }
@@ -115,59 +100,59 @@
       "name": "Create run log table",
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
-      "position": [660, -160]
+      "position": [440, -160],
+      "notes": "Creates playwright_runs when it is missing. This branch runs first: it is the top one."
     },
     {
       "parameters": {
-        "resource": "row",
-        "operation": "get",
-        "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
-            { "keyName": "status", "condition": "neq", "keyValue": "active" },
-            { "keyName": "status", "condition": "neq", "keyValue": "superseded" },
-            { "keyName": "status", "condition": "neq", "keyValue": "rejected" },
-            { "keyName": "status", "condition": "neq", "keyValue": "expired" }
-          ]
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "list", "value": "", "cachedResultName": "RPA: Approved steps" },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": { "name": "={{ $('Settings').item.json.name }}", "want": "pending" },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "name", "displayName": "name", "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "type": "string", "removed": false },
+            { "id": "want", "displayName": "want", "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "type": "string", "removed": false }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
         },
-        "returnAll": true
+        "mode": "once",
+        "options": { "waitForSubWorkflow": true }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000208",
       "name": "Get pending",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [440, 0],
-      "alwaysOutputData": true,
-      "notes": "The rows of this name that may hold AI Repair: pending (waiting for approval) and failed (approved, but Sign steps in RPA: Approve by email could not sign them). None: one empty item."
+      "notes": "From RPA: Approved steps (pick it in Workflow; the setup command picks it): the versions of this name that may hold AI Repair, pending (waiting for approval) and failed (approved, but Sign steps in RPA: Approve by email could not sign them), without their steps. None: one empty item."
     },
     {
       "parameters": {
-        "resource": "row",
-        "operation": "get",
-        "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
-            { "keyName": "status", "condition": "eq", "keyValue": "active" }
-          ]
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "list", "value": "", "cachedResultName": "RPA: Approved steps" },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": { "name": "={{ $('Settings').first().json.name }}", "want": "active" },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "name", "displayName": "name", "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "type": "string", "removed": false },
+            { "id": "want", "displayName": "want", "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "type": "string", "removed": false }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
         },
-        "returnAll": false,
-        "limit": 1,
-        "orderBy": true,
-        "orderByColumn": "version",
-        "orderByDirection": "DESC"
+        "mode": "once",
+        "options": { "waitForSubWorkflow": true }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000209",
       "name": "Get active steps",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [660, 0],
-      "alwaysOutputData": true,
       "executeOnce": true,
-      "notes": "The newest active version, or one empty item on the first run. Execute Once: one run per schedule, however many pending rows came in."
+      "notes": "From RPA: Approved steps (the same workflow): the newest approved version with its signed steps, or one empty item before the first approval. Execute Once: one run per schedule, however many pending rows came in."
     },
     {
       "parameters": {
@@ -346,8 +331,7 @@
   ],
   "connections": {
     "Every 6 hours": { "main": [[{ "node": "Settings", "type": "main", "index": 0 }]] },
-    "Settings": { "main": [[{ "node": "Create steps table", "type": "main", "index": 0 }, { "node": "Get pending", "type": "main", "index": 0 }]] },
-    "Create steps table": { "main": [[{ "node": "Create run log table", "type": "main", "index": 0 }]] },
+    "Settings": { "main": [[{ "node": "Create run log table", "type": "main", "index": 0 }, { "node": "Get pending", "type": "main", "index": 0 }]] },
     "Get pending": { "main": [[{ "node": "Get active steps", "type": "main", "index": 0 }]] },
     "Get active steps": { "main": [[{ "node": "Run steps", "type": "main", "index": 0 }]] },
     "Chat model": { "ai_languageModel": [[{ "node": "Run steps", "type": "ai_languageModel", "index": 0 }]] },
