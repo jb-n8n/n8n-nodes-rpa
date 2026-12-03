@@ -110,6 +110,13 @@ variable "drain_seconds" {
   }
 }
 
+variable "require_policy" {
+  description = "Refuse a browser session that sends no instance policy hash (BROWSER_GATE_REQUIRE_POLICY): an n8n worker started without its policy reaches no browser. The hash is not a secret and authenticates nobody; the token does."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "autoscaling" {
   description = <<-EOT
     How the browser service scales.

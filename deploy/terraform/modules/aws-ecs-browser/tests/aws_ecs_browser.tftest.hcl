@@ -247,6 +247,10 @@ run "deregistration_delay_covers_the_run_time_and_live_connections_are_kept" {
     error_message = "The gate drains for max_run_seconds."
   }
   assert {
+    condition     = contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "BROWSER_GATE_REQUIRE_POLICY", value = "0" })
+    error_message = "The gate takes a session without a policy hash by default."
+  }
+  assert {
     condition     = contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "BROWSER_GATE_ECS_PROTECTION", value = "on" })
     error_message = "The gate protects its task while sessions are open."
   }
@@ -776,4 +780,17 @@ run "refuses_a_secret_arn_that_is_not_one" {
     existing_token_secret_arn = "rpa-browser-token"
   }
   expect_failures = [var.existing_token_secret_arn]
+}
+
+run "require_policy_turns_the_gate_switch_on" {
+  command = plan
+
+  variables {
+    require_policy = true
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "BROWSER_GATE_REQUIRE_POLICY", value = "1" })
+    error_message = "require_policy sets BROWSER_GATE_REQUIRE_POLICY=1."
+  }
 }

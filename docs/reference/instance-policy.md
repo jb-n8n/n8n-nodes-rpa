@@ -5,7 +5,8 @@ use. Workflow editors cannot change it, and it only makes the RPA node stricter.
 
 **Contents:** [What it does](#what-it-does) · [Where it goes](#where-it-goes) · [An example](#an-example) ·
 [The keys](#the-keys) · [How the node reads it](#how-the-node-reads-it) · [The policy hash](#the-policy-hash) ·
-[When the policy is not valid](#when-the-policy-is-not-valid) · [Refusals](#refusals)
+[When the policy is not valid](#when-the-policy-is-not-valid) · [Refusals](#refusals) ·
+[Secrets that require a policy](#secrets-that-require-a-policy) · [Services that require a policy](#services-that-require-a-policy)
 
 ## What it does
 
@@ -17,6 +18,10 @@ policy closes these doors for the whole n8n instance:
 - **Trusted keys**: only approvals signed with these keys run.
 - **Allowed services**: the node connects only to the browsers and RPA Control services listed here.
 - **Direct desktop runners**: you can turn them off.
+
+Two switches outside the file make a policy a condition: a secret credential can refuse to be used, and the browser
+service and RPA Control can refuse a caller, on an n8n process that runs without one (see
+[Secrets that require a policy](#secrets-that-require-a-policy) and [Services that require a policy](#services-that-require-a-policy)).
 
 The policy holds no secret: key fingerprints, public keys and addresses only. Never put a password or token in it.
 
@@ -213,3 +218,59 @@ runs when such a credential is saved: an invalid policy, an address the policy d
 `services.browser` set, or a direct runner with `desktop.direct: false` fails the test before anything connects or
 starts. (n8n fills a blank secret field of the form from the stored credential, so without this a test could send the
 stored token to another address.)
+
+## Secrets that require a policy
+
+**Require Instance Policy** is a switch on the two credentials that hold secrets: **RPA Site Login** (the user name,
+password and TOTP Secret of a sign-in) and **RPA Secret Variables**. Whoever owns the credential sets it. It is off by
+default, and every credential saved before the switch existed reads as off and runs as before.
+
+With it on, the node uses the credential only on an n8n process that runs under a valid instance policy. On a process
+without one (neither `RPA_POLICY_FILE` nor `RPA_POLICY` set), the item stops before any value of the credential is used,
+nothing runs, and the error is:
+
+```text
+policy_invalid: The RPA Site Login credential has Require Instance Policy on, so it requires an instance policy, and this n8n process has none (RPA_POLICY_FILE and RPA_POLICY are not set). Nothing ran.
+```
+
+It is a configuration error of that item with `details.code` `policy_invalid` (under **Continue**, an error item; else the
+execution fails with it). A policy that is set but not valid stops every operation before that, as above.
+
+What it covers: every way the node reads these two credentials goes through this one check: Run Steps with browser
+steps, with desktop steps (where only RPA Secret Variables applies) and with AI Repair, Import Steps and its try, and
+Sign Steps, which reads the Site Login's sites. Sign Steps' **Check Only** never reads the Site Login, so it still
+answers. The credential's own **Test** button and the test n8n runs on save check only the form of its fields and send
+nothing anywhere; they do not look at the switch.
+
+What it does not do: n8n hands a node a credential as a whole, decrypted, so the node receives the data and looks at
+the switch first; it then drops the data, and no value of it is used, typed, masked into a log or sent anywhere. Nor
+does it stop someone who can edit the workflow from attaching another Site Login of their own: they then use their own
+secret, not yours. Use it with a policy on every process that runs workflows, so a worker started without the file
+cannot use the secret.
+
+## Services that require a policy
+
+The node sends the policy hash of the policy it runs under with every session it opens on a browser service in
+**Browser Server** mode (the `X-RPA-Policy-Hash` request header, next to the token) and with every run through RPA
+Control. Without a policy it sends none. Two settings make the services refuse a caller that sends none, so an n8n
+process started without the policy file reaches no browser and no machine:
+
+| Service | Setting | Without a hash |
+|---|---|---|
+| RPA Browser (its gate) | `BROWSER_GATE_REQUIRE_POLICY=1` (`0` or unset: off). Helm: `requirePolicy: true`; Terraform: `require_policy = true`. | The gate answers `403` (`rpa-browser policy_invalid`), after the token check, and the run fails `browser_unavailable` with the message below. |
+| RPA Control | `RPA_CONTROL_REQUIRE_POLICY=1` (`0` or unset: off). Helm: `control.requirePolicy: true`. | `403` `policy_invalid` before a machine is chosen; see [Errors](errors.md#through-rpa-control). |
+
+Both are off by default, and then the services take a caller as before, with or without a hash.
+
+```text
+The browser service at ws://browser:3000/ accepts only an n8n that runs under an instance policy (BROWSER_GATE_REQUIRE_POLICY), and this n8n process has none. Set RPA_POLICY_FILE on every n8n process that runs workflows (docs/reference/instance-policy.md).
+```
+
+**What a hash proves, and what it does not.** The hash shows that the caller says it runs under some policy, and which
+one: a worker that reports another hash runs another file. The services check only that one is there (the gate also
+that it has the form of a SHA-256: 64 lowercase hexadecimal digits); they do not know your policy and do not verify it.
+It is not a secret: anyone who has seen it, or who computes the hash of any file, can send it. So it is not
+authentication. The browser token and the RPA Control client key decide who may connect, and TLS protects them on the
+way; the switch only keeps a well-behaved n8n process that lost its policy file from carrying on without it. The
+services do not log the hash next to a token or key: the gate logs neither, and RPA Control keeps a worker's hash only in
+the run's audit record, as declared, next to the id and name of the client key (never the key).

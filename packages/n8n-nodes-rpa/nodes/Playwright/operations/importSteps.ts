@@ -3,7 +3,7 @@ import type {
   AdoptInput, AdoptResult, BrowserEndpoint, DesktopDraft, Draft, ErrorCode, FlowNode, ImportOptions, ImportReport, ImportSource, Masker, OutputSpec, PortalPolicy, Proposal,
   TryOutcome, UiPathFlow,
 } from 'n8n-rpa-engine';
-import { browserConfig, ConfigError, CREDENTIALS, namedHosts, policyFor, siteLoginConfig, type SiteLogin } from '../config.js';
+import { ConfigError, CREDENTIALS, namedHosts, policyFor, siteLoginConfig, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { CHECKED_NOT_RUN, configNodeError, decisionFor, errorJson, failedOnCode, guidanceFor, shownMessage } from '../errors.js';
@@ -18,7 +18,7 @@ import { lazyChatModel } from '../model.js';
 import { configErrorItem, desktopRepairedStepsJson, plain, repairedStepsItem, repairedStepsJson, slug } from '../output.js';
 import { codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
 import {
-  asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserCredentials, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
+  asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserEndpoint, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
   literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, siteLoginData, slotNote, type CommonOptions,
 } from './common.js';
 import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns, type BudgetRefusal } from '../sign-in-budget.js';
@@ -287,7 +287,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
       source = detected;
     } else source = p.source;
     if (!MAY_BE_DESKTOP.includes(source) || credentialId(ctx, CREDENTIALS.browser) !== undefined) {
-      endpoint = browserConfig(await browserCredentials(ctx, i));
+      endpoint = await browserEndpoint(ctx, i);
       // A CDP connection cannot read downloaded files: refused before anything is read. A step document's downloads carry
       // their own checks and a recording runs no browser: Expected File is not used, so neither refuses one.
       refuseCdpDownload(engine, endpoint, !NO_EXPECTED_FILE.includes(source) && expectedDownload(engine, p.expectedFile) !== undefined);
@@ -570,7 +570,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   }
   try {
     if (credentialId(ctx, CREDENTIALS.browser) === undefined) return refused('BROWSER_MISSING', `${BROWSER_CREDENTIAL_NEEDED}${slotNote(ctx, CREDENTIALS.browser)}`, FIX.browser, 'person');
-    endpoint = browserConfig(await browserCredentials(ctx, i));
+    endpoint = await browserEndpoint(ctx, i);
     if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));
     if (siteLogin && !redisAttached(ctx.getNode()) && isQueueMode(deps)) throw new ConfigError(queueNeedsRedis(ctx.getNode()));
   } catch (error) {

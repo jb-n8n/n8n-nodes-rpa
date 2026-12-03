@@ -135,7 +135,15 @@
     "Discard",
     "Discard changes",
     "Dis\u200bcard all",
-    "D\u0456scard"
+    "D\u0456scard",
+    "Discard all",
+    "DiscardAll",
+    "discardall",
+    "discardchanges",
+    "DiscardChanges",
+    "btn_discardall",
+    "btnDiscardChanges",
+    "btn_discardchanges"
   ],
   "writeWords": {
     "writes": [

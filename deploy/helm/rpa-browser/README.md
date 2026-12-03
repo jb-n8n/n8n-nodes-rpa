@@ -15,6 +15,8 @@ Use the RPA Browser credential in Browser Server mode, with endpoint `ws://<rele
 
 `values.yaml` documents every value. The sections below are the parts that need a decision, or a check on the first install.
 
+`requirePolicy: true` makes the gate refuse a session from an n8n process that sends no instance policy hash (`BROWSER_GATE_REQUIRE_POLICY`; see [Services that require a policy](../../../docs/reference/instance-policy.md#services-that-require-a-policy)). It is off by default.
+
 ## Drain and eviction
 
 On SIGTERM the gate refuses new sessions and `/healthz` turns 503. The pod exits once its sessions end, or once `drainSeconds` has passed. `terminationGracePeriodSeconds` is `drainSeconds + 30` (630 s by default).

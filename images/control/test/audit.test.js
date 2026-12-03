@@ -793,7 +793,9 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       await lead.release();
 
       const events = (await outbox(pool)).map((row) => row.event);
-      assert.deepEqual([...new Set(events.map((e) => e.event))].sort(), Object.keys(AUDIT_EVENTS).sort(), 'every kind of event was written');
+      // The console's events need an identity provider: console-auth.test.js has their masking test.
+      const kinds = Object.keys(AUDIT_EVENTS).filter((e) => !e.startsWith('console.'));
+      assert.deepEqual([...new Set(events.map((e) => e.event))].sort(), kinds.sort(), 'every kind of event was written');
       const secrets = [ADMIN_KEY, token, spare.token, k.key, k.bound, HMAC_KEY, AUTHORIZATION, TEST_PASSWORD];
       for (const s of [...secrets]) secrets.push(secretHash(s));
       const check = (text, where) => {

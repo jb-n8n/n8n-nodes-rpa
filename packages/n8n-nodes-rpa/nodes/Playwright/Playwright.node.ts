@@ -53,7 +53,7 @@ export class Playwright implements INodeType {
     // expression) shows every slot, so n8n keeps every credential it holds. config.ts HIDDEN_BY_RUNS_ON says the same.
     credentials: [
       // Not required: Run Steps with desktop steps needs the RPA Desktop Runner instead. Every operation that runs a browser
-      // refuses at run time, naming RPA Browser, when it is missing (operations/common.ts browserCredentials).
+      // refuses at run time, naming RPA Browser, when it is missing (operations/common.ts browserEndpoint).
       { name: 'playwrightBrowserApi', displayName: 'RPA Browser', required: false, testedBy: 'browserTest', displayOptions: { hide: { operation: ['signSteps', 'listMachines'], runsOn: ['desktop'] } } },
       { name: 'playwrightSiteLoginApi', displayName: 'RPA Site Login', required: false, testedBy: 'siteLoginTest', displayOptions: { show: { operation: ['runSteps', 'signSteps', 'importSteps'] }, hide: { runsOn: ['desktop'] } } },
       // Required at run time for Sign Steps (and Run Steps with a signature); n8n cannot vary `required` by operation.

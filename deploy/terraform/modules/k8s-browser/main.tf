@@ -125,6 +125,7 @@ locals {
       }
       sessionsPerReplica = var.sessions_per_replica
       drainSeconds       = var.drain_seconds
+      requirePolicy      = var.require_policy
       # The chart reads replicas only with autoscaling.mode none: the fixed pod count is autoscaling.min.
       replicas = var.autoscaling.min
       autoscaling = {

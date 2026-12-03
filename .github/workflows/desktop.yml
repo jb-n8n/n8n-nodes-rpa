@@ -1334,6 +1334,43 @@ jobs:
           Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq 'CN=RPA CI test CA' } | Remove-Item
           if (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq 'CN=RPA CI test CA' }).Count) { throw 'the test CA is still in the trusted roots' }
 
+      # rpa set-password on the install made through RPA Control (rpa-ci-outbound, -Unattended), the password on the input:
+      # a made-up one Windows does not accept is tried once and not stored; a new one set for the user is checked once and
+      # stored for the RPA Supervisor. Neither changes install.json or connection.json (the machine id and the name of its
+      # key), and neither password shows in what the command says or in install.log.
+      - name: Store a new password of the bot user with rpa set-password
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          function Assert([bool]$ok, [string]$what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
+          $install = Join-Path $env:ProgramFiles 'RPA Runner'
+          $files = @("$install\install.json", (Join-Path $env:ProgramData 'RPA Runner\connection.json'))
+          $before = @($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash }) -join ','
+          $wrong = 'made-up-' + [guid]::NewGuid().ToString('N')
+          $global:LASTEXITCODE = 0
+          $saidWrong = @($wrong | & "$install\rpa.cmd" set-password | ForEach-Object { "$_" })
+          $code = $LASTEXITCODE
+          $saidWrong | ForEach-Object { Write-Host "  | $_" }
+          Assert ($code -eq 1 -and $saidWrong.Count -eq 1 -and $saidWrong[0] -like 'Windows did not accept the password given for rpa-ci-outbound: *It was tried once and is not stored*') "a password Windows does not accept is not stored (exit code $code)"
+
+          # Windows' complexity rule refuses a password that holds a part of the user's name or full name (RPA Runner).
+          $new = 'Bot-' + [guid]::NewGuid().ToString('N') + '-9Q'
+          $secure = New-Object Security.SecureString
+          foreach ($char in $new.ToCharArray()) { $secure.AppendChar($char) }
+          Set-LocalUser -Name rpa-ci-outbound -Password $secure
+          $global:LASTEXITCODE = 0
+          $saidNew = @($new | & "$install\rpa.cmd" set-password | ForEach-Object { "$_" })
+          $code = $LASTEXITCODE
+          $saidNew | ForEach-Object { Write-Host "  | $_" }
+          Assert ($code -eq 0 -and $saidNew[0] -eq 'Windows accepted the new password of rpa-ci-outbound (checked once).' -and $saidNew -contains 'It is stored for the RPA Supervisor, which signs rpa-ci-outbound in with it from its next sign-in on; a run in progress goes on.') "a new password is checked once and stored for the RPA Supervisor (exit code $code)"
+          Assert ((@($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash }) -join ',') -eq $before) 'install.json and connection.json are unchanged'
+          $log = [IO.File]::ReadAllText("$install\install.log")
+          Assert ($log.Contains('rpa set-password: Windows did not accept the password given for rpa-ci-outbound (tried once, code 1326); nothing was stored.') -and $log.Contains('rpa set-password: Windows accepted a new password of rpa-ci-outbound (checked once); stored for the RPA Supervisor.')) 'install.log says what each did'
+          $all = $log + "`n" + ($saidWrong -join "`n") + "`n" + ($saidNew -join "`n")
+          Assert (-not ($all.Contains($wrong) -or $all.Contains($new))) 'neither password is in install.log or in what the command said'
+          # The refusal's exit code 1 was expected and checked above: it is not this step's own.
+          $global:LASTEXITCODE = 0
+
       # The uninstall of the install made with -ControlUrl (unattended) puts back what -Unattended changed: the service,
       # the group membership, Remote Desktop as found. Then an install without a mode for the same bot user is refused
       # (the password stored for it is gone).
