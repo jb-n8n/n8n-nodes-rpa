@@ -206,5 +206,10 @@ that line needs `BOTPASSWORD` (a domain user's line has it already): without it 
 line names `BOTPASSWORD`, and it changes nothing. For a bot user the install made, nobody knows its password: on the
 machine, set a new one (`Set-LocalUser -Name rpa-runner -Password (Read-Host 'New password' -AsSecureString)`), remove
 `C:\ProgramData\RPA Runner\runner-certificate.pfx.bin` (the runner cannot read it after a new password, and makes a new
-one), and give that password as `BOTPASSWORD`. To remove the data and the user too, follow [section 9 of the Windows
-guide](windows.md#9-upgrade-and-uninstall).
+one), and give that password as `BOTPASSWORD`.
+
+To remove the data too, download `rpa-windows-x64.zip` of the same version (check it as in section 1), unpack it on a
+local drive into a folder only administrators can change, and run in an administrator Windows PowerShell
+`powershell.exe -ExecutionPolicy Bypass -File <folder>\rpa-windows-x64\Uninstall-Rpa.ps1 -RemoveData`. It removes
+`C:\ProgramData\RPA Runner` with `connection.json`, and keeps the bot user and the machine key; remove a local bot user
+with `Remove-LocalUser <name>`.

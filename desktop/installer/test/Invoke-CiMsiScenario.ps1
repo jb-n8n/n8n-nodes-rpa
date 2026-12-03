@@ -27,6 +27,9 @@
 #      machine keys the uninstall kept are as they were.
 #   4c. The way out that line and the page give: a new password for that user, its runner certificate removed, and the
 #      same line with BOTPASSWORD and the token of 4b, which the stop did not use: 0, enrolled and online. Then /x.
+#   4d. What windows-fleet.md (section 9) gives to remove the data too after msiexec /x: Uninstall-Rpa.ps1 -RemoveData
+#      from rpa-windows-x64.zip of the same build (-Zip), unpacked in a folder only administrators can change. Exit 0,
+#      the data directory gone; the bot user stays.
 #   5. Neither the enrollment token, the bot user's password nor the proxy's password is in any MSI log, install.log,
 #      the supervisor's log, the registry Windows Installer keeps for the product, or the command line of any process
 #      started during the test other than msiexec.exe itself, which the administrator gave them to (process creation
@@ -38,6 +41,7 @@
 param(
   [Parameter(Mandatory)][string]$Msi,
   [Parameter(Mandatory)][string]$NextMsi,
+  [Parameter(Mandatory)][string]$Zip,
   [Parameter(Mandatory)][string]$Out,
   [Parameter(Mandatory)][string]$Work,
   [string]$Workspace = $env:GITHUB_WORKSPACE,
@@ -54,6 +58,7 @@ $data = Join-Path $env:ProgramData 'RPA Runner'
 $msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
 $NextMsi = (Resolve-Path -LiteralPath $NextMsi).Path
+$Zip = (Resolve-Path -LiteralPath $Zip).Path
 
 # The products Windows Installer lists in Programs and Features under the MSI's name.
 function Get-RpaProducts {
@@ -383,6 +388,24 @@ try {
       Assert (($code -eq 0 -or $code -eq 3010) -and (Get-RpaProducts).Count -eq 0) "msiexec /x removes it again (exit code $code)"
       Complete-Case '4c' $title $null
     } catch { Complete-Case '4c' $title $_ }
+  }
+
+  # ---- 4d. After msiexec /x, the data too: Uninstall-Rpa.ps1 -RemoveData from the zip of the same build.
+  $title = 'Uninstall-Rpa.ps1 -RemoveData from the zip removes the data directory msiexec /x kept'
+  if (Start-Case '4d' $title '4c') {
+    try {
+      $unpacked = 'C:\rpa-ci-zip'
+      New-Item -ItemType Directory -Force $unpacked | Out-Null
+      & (Join-Path $env:SystemRoot 'System32\icacls.exe') $unpacked /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+      Assert ($LASTEXITCODE -eq 0) "only administrators and SYSTEM can change $unpacked"
+      Expand-Archive -LiteralPath $Zip -DestinationPath $unpacked
+      $said = @(& (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File "$unpacked\rpa-windows-x64\Uninstall-Rpa.ps1" -RemoveData 2>&1 | ForEach-Object { "$_" })
+      $code = $LASTEXITCODE
+      $said | ForEach-Object { Write-Host "  | $_" }
+      Assert ($code -eq 0 -and $said -contains 'RPA is removed.' -and $said -contains "  Removed:   $data") "Uninstall-Rpa.ps1 -RemoveData exits 0 and says it removed $data (exit code $code)"
+      Assert (-not (Test-Path -LiteralPath $data) -and [bool](Get-LocalUser -Name $User -ErrorAction SilentlyContinue)) "$data is gone, and the bot user $User stays"
+      Complete-Case '4d' $title $null
+    } catch { Complete-Case '4d' $title $_ }
   }
 
   # ---- 5. No secret anywhere: in what the cases that ran left (a log a case did not write holds nothing).
