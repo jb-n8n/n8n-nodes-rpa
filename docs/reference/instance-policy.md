@@ -19,7 +19,7 @@ policy closes these doors for the whole n8n instance:
 - **Trusted keys**: only approvals signed with these keys run.
 - **Required approvals**: nothing that no approval covers may write. Run Steps runs only approved steps, Fill and
   Submit Form is refused, and no model acts in a desktop app. What still runs without an approval runs in a browser
-  under the no-write policy.
+  that does not send a request other than GET, HEAD or OPTIONS (a declared sign-in excepted).
 - **Allowed services**: the node connects only to the browsers and RPA Control services listed here.
 - **Direct desktop runners**: you can turn them off.
 - **Audit events**: approvals, imports, runs and refusals go to your SIEM, and approvals or runs can require them.
@@ -106,7 +106,7 @@ runs looser on an older node.
 |---|---|---|
 | `version` | `1` | The format of the file. Required. |
 | `signing.trustedKeys` | A list of keys, each a fingerprint or a public key (see below). 1 to 1,024. | Run Steps accepts only key-pair approvals signed with one of these keys: any other refuses with `key_untrusted`. Leave the key out to accept every This Instance key of the RPA Step Verification credential; an empty list is refused. Sign Steps' **Check Only** checks against the same list. |
-| `signing.required` | `true` or `false` | `true`: nothing that no approval covers may write. **Refused**, before a browser or a machine is reached: a Run Steps node with **Require Signed Steps** off or **Allow Unsigned Writes** on (browser and desktop steps alike), and **Fill and Submit Form**. **Not started**: AI repair of desktop steps, since on a desktop nothing at the network stops a click; the approved steps still run, and a drift says why no repair ran. **Still runs without an approval**, because it cannot send a write: Screenshot, Get Page, PDF, Extract and Download (they read, type nothing and use no Site Login), Import Steps' trial and replay (with or without **Try Only**), and a browser's first run and AI repair. All of these run under the no-write policy: a request other than GET, HEAD or OPTIONS ends the run (a declared sign-in excepted), so does a link whose address sounds destructive, and websockets are closed; their output still needs an approval. What remains in a browser: a link fetched with GET that changes something on the site without sounding destructive, and the real sign-in. What counts as an approval does not change: `signing.trustedKeys` and `acceptHmacUntil` apply as always. Default `false`. |
+| `signing.required` | `true` or `false` | `true`: nothing that no approval covers may write. **Refused**, before a browser or a machine is reached: a Run Steps node with **Require Signed Steps** off or **Allow Unsigned Writes** on (browser and desktop steps alike), and **Fill and Submit Form**. **Not started**: AI repair of desktop steps, since on a desktop nothing at the network stops a click; the approved steps still run, and a drift says why no repair ran. What still runs without an approval, and why it cannot write, is [below the table](#what-signingrequired-still-runs). What counts as an approval does not change: `signing.trustedKeys` and `acceptHmacUntil` apply as always. Default `false`. |
 | `acceptHmacUntil` | A day as `YYYY-MM-DD`, no later than `2027-06-30`. | The last day (UTC) on which Run Steps runs an HMAC approval (`pw-steps/2`, the 0.2 kind); from the next day each run of one refuses. Left out, the last day is 2027-06-30. A later day is refused: a policy can only end HMAC approvals earlier. |
 | `maxApprovalDays` | A whole number from 1 to 3,660. | How many days a key-pair approval Sign Steps makes stays valid; then runs refuse it with `statement_expired` until it is approved again. Left out, 3,660 days. An approval made earlier keeps the end it was signed with. |
 | `services.browser` | A list of services (see below). At most 64. | The RPA Browser credentials the node may use. With the list, a credential whose address is not listed is refused, and so is **Local Browser** (a browser inside n8n's own container). The credential's Endpoint URL may then hold no query (`?`) or fragment (`#`), since a browser server can read options there, such as a proxy to send the bot's traffic through. An empty list allows no browser. |
@@ -116,6 +116,30 @@ runs looser on an older node.
 | `audit.hmacKeyFile` | The absolute path of a file. | The key that signs each delivery (`X-RPA-Signature`): at least 32 characters, such as the output of `openssl rand -hex 32`. Required with `audit`. |
 | `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s: `approvals` Sign Steps' approvals, rejections and re-signings; `runs` Run Steps' runs and the items of Screenshot, Get Page, PDF, Extract, Fill Form and Download; `all` both. Left out, nothing waits. |
 | `ai` | `"off"`, `"text"` or `"on"` | What the node may send to a chat model, for every bot on this instance, whatever a node or an approval says. `"off"`: no AI repair, for browser and desktop steps and in Import Steps (steps still run; a drift says the policy turned repair off, and a first run with empty steps, which is all AI, is refused). `"text"`: AI repair from the text view only, never a screenshot. `"on"`: the node's settings and the approval decide. Left out, `"on"`. A run takes the strictest of this key, the node's **AI Repair** and **Show the Model Screenshots**, and the approval's **AI Repair** and **Pictures**. |
+
+### What `signing.required` still runs
+
+These run without an approval under `signing.required`. In every one of them a websocket is closed as soon as the page
+opens it.
+
+- **Screenshot, Get Page, PDF, Extract and Download.** They type nothing and use no RPA Site Login. A request other
+  than GET, HEAD or OPTIONS is not sent: when it would load a new page in the main window the item ends, otherwise it
+  is logged as a blocked request (`blockedRequests`) and the item goes on. A link on an allowed site is fetched with
+  GET whatever its address says, one that sounds destructive (such as `/delete`) included. Their output is data: what
+  they read (a picture, a page, a PDF, rows, a file) and a copy of the steps they ran, which Run Steps runs only once
+  they are approved.
+- **Import Steps' trial and replay** (with or without **Try Only**), and **a browser's first run and AI repair**. They
+  run under the no-write policy. A request other than GET, HEAD or OPTIONS is not sent, except a sign-in POST to a page
+  the RPA Site Login declares and a request listed in its **Requests That Only Read**. In a first run or an AI repair
+  (Import Steps' included) it ends the run. In Import Steps' trial and replay, one that the steps' own page sends is
+  recorded for the approver and the run goes on, unless it would load a new page in the main window; any other ends
+  the run. A link in the main window whose address sounds destructive is not fetched, and ends the run. The steps they
+  produce run only once approved. Import Steps delivers no rows and no file contents, a first run delivers only its
+  steps, and an AI repair of approved steps may deliver the rows it read.
+
+What remains in both: a link fetched with GET that changes something on the site. In the first group that includes a
+link whose address sounds destructive; in the second, only one that does not. And in the second group, the real
+sign-in with the RPA Site Login.
 
 **A trusted key** is either:
 
