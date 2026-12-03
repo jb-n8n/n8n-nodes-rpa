@@ -19,15 +19,15 @@ internal sealed class WindowsSessions : ISessions
 
     private readonly ConcurrentDictionary<uint, long> _signOuts = new();
 
-    /// <summary>Every session of the user (a local user's name, or DOMAIN\name) in any state, the console session
-    /// included. Sessions are matched by the name alone: a local and a domain user of the same name both count, since
-    /// listing too much makes the supervisor refuse, never sign out a person. Throws when a session that is still listed
-    /// cannot be read.</summary>
-    public IReadOnlyList<SessionInfo> ForUser(string user)
-    {
-        var name = InstallFile.Account(user).Name;
-        return All().Where(s => string.Equals(s.User, name, StringComparison.OrdinalIgnoreCase)).ToArray();
-    }
+    /// <summary>Every session of the user's own account (a local user's name, a local user's domain being this
+    /// machine's name, or DOMAIN\name) in any state, the console session included. Throws when a session that is still
+    /// listed cannot be read.</summary>
+    public IReadOnlyList<SessionInfo> ForUser(string user) =>
+        All().Where(s => s.IsOf(user, Environment.MachineName)).ToArray();
+
+    /// <summary>Every session of a user of that name, of this machine or of any domain, in any state: a local and a
+    /// domain user of the same name both count, since this listing only makes the supervisor refuse.</summary>
+    public IReadOnlyList<SessionInfo> WithName(string user) => All().Where(s => s.HasName(user)).ToArray();
 
     /// <summary>Signs the session out without waiting in Windows, then waits up to 45 s until it is no longer listed,
     /// asking again every 5 s. While it goes away a session can be listed and not readable for a moment; during this
@@ -115,7 +115,7 @@ internal sealed class WindowsSessions : ISessions
         }
     }
 
-    // One session's user, state and logon time, read together; null when it has no user or is gone since the listing.
+    // One session's user, its domain, state and logon time, read together; null when it has no user or is gone since the listing.
     // A session that is going away can fail a read for a moment before it leaves the list, so a failed read is tried
     // again; one that is still listed and still cannot be read throws: it might be the user's.
     private static SessionInfo? Query(uint id)
@@ -139,7 +139,8 @@ internal sealed class WindowsSessions : ISessions
                 WTSDisconnected => SessionState.Disconnected,
                 _ => SessionState.Other,
             };
-            return new SessionInfo(id, info.Data.UserName, state, new DateTimeOffset(DateTime.FromFileTimeUtc(info.Data.LogonTime)));
+            return new SessionInfo(id, info.Data.UserName, state, new DateTimeOffset(DateTime.FromFileTimeUtc(info.Data.LogonTime)),
+                info.Data.DomainName ?? "");
         }
         finally
         {
