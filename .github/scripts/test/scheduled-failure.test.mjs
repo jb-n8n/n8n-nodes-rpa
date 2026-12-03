@@ -27,6 +27,8 @@ const CALL = /^\.github\/scripts\/scheduled-failure\.sh "([^"]+)" "([^"]+)"$/;
 const REPORT_IF = "${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}";
 // Scheduled workflows without such a job, and why.
 const EXEMPT = {
+  'desktop.yml':
+    "desktop-release.yml calls this workflow and grants it contents: read only, and a called workflow's job cannot ask for more than its caller grants: a job with issues: write here would stop the release workflow from starting. A failed nightly run shows only in the Actions tab until the nightly run has a workflow of its own",
   'scorecard.yml':
     "publish_results makes the OpenSSF API verify this workflow file, and its rules for what the file may hold are not ours to test; its result is a score in the Security tab, and a run that fails shows there and on the push to main that changed it",
 };

@@ -281,9 +281,13 @@ export function scan(path, text) {
       return;
     }
     if (cs) {
-      // xUnit's Skip = on [Fact], [Theory] or [InlineData], on the attribute's line or a later one.
-      if (/\bSkip\s*=(?!=)/.test(code)) found.push({ line, kind: 'unconditional', what: 'Skip = … (xUnit)' });
+      // xUnit's Skip = on [Fact], [Theory] or [InlineData], on the attribute's line or a later one; under an if on its
+      // line (a FactAttribute that sets Skip in its constructor on some systems), that if's condition.
       const cond = ifCondition(src, code);
+      if (/\bSkip\s*=(?!=)/.test(code)) {
+        if (cond === null) found.push({ line, kind: 'unconditional', what: 'Skip = … (xUnit)' });
+        else conditional(line, cond);
+      }
       const returns = /\)\s*return\s*;/.test(code) || (/\)\s*\{?\s*$/.test(code) && /^return\s*;/.test(nextCode(i)));
       if (cond && returns && /\b(OperatingSystem|Environment|RuntimeInformation)\./.test(cond)) conditional(line, cond);
       for (const m of code.matchAll(/\b(?:Assert\.Skip(?:When|Unless)?|Skip\.(?:If|IfNot))\s*\(/g)) conditional(line, inParens(src, m.index + m[0].length - 1));

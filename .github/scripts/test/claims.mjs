@@ -4,7 +4,8 @@
 // and `how.run` is a whole command line of the job (a `run:` value, or one line of a `run: |` block) exactly as the
 // workflow writes it, backslashes as slashes. A row's command must appear in at least one step of the job; every step
 // that holds it must have no `if:` but one of STEP_IFS and no `continue-on-error` (nor may the job), unless the row
-// carries `nonGating: '<reason>'`. Package scripts named in a row (`script`, `rootScript`) are pinned whole too.
+// carries `nonGating: '<reason>'`. A ci.yml row whose job does not gate pull requests yet says why with
+// `notRequired: '<reason>'`. Package scripts named in a row (`script`, `rootScript`) are pinned whole too.
 import { jobParts, keyValue, runLines, workflow } from './wiring.mjs';
 
 /** The `if:` a step that runs a claimed command may carry: the event and the change filter's step-level skips. */
@@ -36,14 +37,15 @@ export const CLAIMS = [
   ['deploy/terraform/*/*/tests/chart.sh', 'ci.yml', 'deploy', { run: 'make -C deploy $MAKE_TARGETS', make: 'terraform', recipe: '"$$root/tests/chart.sh"', executable: true }],
   ['deploy/helm/rpa-browser/tests/render.sh', 'ci.yml', 'deploy', { run: 'make -C deploy $MAKE_TARGETS', make: 'helm', recipe: 'helm/rpa-browser/tests/render.sh', executable: true }],
   ['deploy/test/kind-e2e.sh', 'kind-e2e.yml', 'kind-e2e', { run: 'deploy/test/kind-e2e.sh', executable: true }],
+  ['deploy/test/control-e2e.sh', 'ci.yml', 'control-e2e', { run: 'bash deploy/test/control-e2e.sh', notRequired: 'not a required check yet, and not a need of `test`: it gates pull requests once it has proved stable; until then a failure shows on the pull request without blocking it' }],
   ['docker/test/n8n-compat.sh', 'n8n-compat.yml', 'n8n', { run: 'docker/test/n8n-compat.sh "$VERSION" 2>&1 | tee "$RUNNER_TEMP/n8n-compat.log"', executable: true }],
   // The C# unit tests run on Linux here and again in desktop.yml's windows job.
   ['desktop/runner/test/Rpa.Runner.Core.Tests/*', 'desktop.yml', 'core-tests', { run: 'dotnet test desktop/runner/test/Rpa.Runner.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"', project: 'desktop/runner/test/Rpa.Runner.Core.Tests' }],
-  ['desktop/runner/test/Rpa.Supervisor.Core.Tests/*', 'desktop.yml', 'core-tests', { run: 'dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"', project: 'desktop/runner/test/Rpa.Supervisor.Core.Tests' }],
+  ['desktop/runner/test/Rpa.Supervisor.Core.Tests/*', 'desktop.yml', 'core-tests', { run: 'dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build --filter "Category!=Windows" --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"', project: 'desktop/runner/test/Rpa.Supervisor.Core.Tests' }],
   ['desktop/recorder/test/Rpa.Recorder.Core.Tests/*', 'desktop.yml', 'core-tests', { run: 'dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"', project: 'desktop/recorder/test/Rpa.Recorder.Core.Tests' }],
   ['desktop/runner/test/Rpa.Runner.Scenario/*.csproj', 'desktop.yml', 'windows', { run: 'dotnet desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `', project: 'desktop/runner/test/Rpa.Runner.Scenario', nonGating: 'the step that drives the WPF and WebView2 sample apps goes on after a failed scenario, so that the rest of the job (the recorder scenarios, the installer tests) still runs and reports; at the end of the job, "The sample scenarios passed" and "No step with continue-on-error failed" fail the job when that step did not succeed' }],
   ['desktop/recorder/test/Rpa.Recorder.Scenario/*.csproj', 'desktop.yml', 'windows', { run: 'dotnet desktop/recorder/test/Rpa.Recorder.Scenario/bin/Release/net8.0-windows/Rpa.Recorder.Scenario.dll `', project: 'desktop/recorder/test/Rpa.Recorder.Scenario' }],
-  ['desktop/installer/test/*.Tests.ps1', 'desktop.yml', 'windows', { run: 'Invoke-Pester desktop/installer/test -CI' }],
+  ['desktop/installer/test/*.Tests.ps1', 'desktop.yml', 'windows', { run: '$result = Invoke-Pester -Configuration $config' }],
   ['desktop/installer/test/browser-smoke.mjs', 'desktop.yml', 'windows', { run: `-ArgumentList ('"{0}" --fingerprint {1} --hold-ms 8000' -f (Join-Path $env:GITHUB_WORKSPACE 'desktop/installer/test/browser-smoke.mjs'), $browser[0])` }],
 ];
 

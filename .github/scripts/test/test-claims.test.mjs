@@ -15,7 +15,7 @@
 //   - deploy: every leg of the deploy job makes a target that runs the file, and deploy/Makefile's target does;
 //   - a script a workflow or the Makefile starts by its path is executable in git;
 //   - a ci.yml job that runs claimed tests gates pull requests: it is a check branch protection requires, or a need of
-//     `test` that ci-result.mjs is told about.
+//     `test` that ci-result.mjs is told about, unless each of its rows says why not (notRequired) and it gates nothing.
 // What this does NOT prove: that a job runs on the event you care about (a job-level `if:`, a path filter, the change
 // filter or the matrix decide that; for ci.yml, ci-result.mjs fails `test` when a needed job is skipped for any reason
 // but the change filter), that the command succeeds or finds the file at run time (globs are matched here, not by the
@@ -159,6 +159,14 @@ test('every ci.yml job that runs claimed tests gates a pull request', () => {
   const told = call.split('ci-result.mjs')[1]?.trim().split(/\s+/).map((s) => s.split(':')[0]) ?? [];
   const problems = [];
   for (const job of new Set(CLAIMS.filter(([, wf]) => wf === 'ci.yml').map(([, , job]) => job))) {
+    const rows = CLAIMS.filter(([, wf, j]) => wf === 'ci.yml' && j === job);
+    const ungated = rows.every(([, , , how]) => how.notRequired);
+    if (ungated) {
+      // Said to gate nothing: then it must not (a required check, or a need of `test`, contradicts the reason).
+      if (REQUIRED_JOBS.includes(job) || testNeeds.includes(job)) problems.push(`ci.yml ${job}: its rows say notRequired, but it gates pull requests; drop notRequired`);
+      continue;
+    }
+    if (rows.some(([, , , how]) => how.notRequired)) problems.push(`ci.yml ${job}: only some of its rows say notRequired`);
     if (REQUIRED_JOBS.includes(job)) continue;
     if (!testNeeds.includes(job) || !told.includes(job)) problems.push(`ci.yml ${job} runs claimed tests, but is not a need of test that ci-result.mjs is told about (needs: ${testNeeds.join(', ')}; told: ${told.join(', ')}), nor a required check (REQUIRED_JOBS in claims.mjs)`);
   }

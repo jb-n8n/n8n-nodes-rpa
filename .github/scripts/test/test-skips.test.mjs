@@ -2,7 +2,8 @@
 // wiring.mjs finds, outside comments and string literals: vitest's skipIf( and runIf(, node:test's { skip: ... } and
 // { skip } (also `skip:` starting a line of an options object written over several lines), a t.skip( or ctx.skip( (its
 // condition is the if on its line), Pester's -Skip:( ... ) and Set-ItResult -Skipped, a C# early return on
-// OperatingSystem, Environment or RuntimeInformation, xUnit's Assert.Skip and Skip.If, and an early return on the
+// OperatingSystem, Environment or RuntimeInformation, xUnit's Assert.Skip and Skip.If, an xUnit `Skip =` set under an if
+// on its line (an attribute that skips itself on some systems), and an early return on the
 // environment (process.env, or env after `const { env } = process`), with the return on the if's line or the next. A
 // skip is identified by its file and its condition as written, with messages (string literals holding a space)
 // shortened to '…'; a second skip with the same condition in the same file needs no new row. Each row of SKIPS says
@@ -43,6 +44,9 @@ const SKIPS = [
   ['packages/n8n-nodes-rpa/test/cli-input-swap.test.ts', "process.getuid?.() === 0 || process.platform === 'win32'", { job: 'ci.yml packages', os: 'linux', why: 'and the runner is not root' }],
   ['packages/n8n-nodes-rpa/test/cli-input-swap.test.ts', 'process.getuid?.() === 0', { job: 'ci.yml packages', why: 'the runner is not root' }],
   ['packages/n8n-nodes-rpa/test/redis-sentinel.integration.test.ts', '!PROJECT', { job: 'ci.yml packages', env: ['REDIS_SENTINEL_TEST_PROJECT', 'rpa-redis-sentinel'] }],
+  ['packages/n8n-nodes-rpa/test/policy.test.ts', "process.platform === 'win32'", LINUX_PACKAGES],
+  ['packages/n8n-nodes-rpa/test/policy.test.ts', "process.platform === 'win32' || process.getuid?.() === 0", { job: 'ci.yml packages', os: 'linux', why: 'and the runner is not root' }],
+  ['packages/n8n-nodes-rpa/test/site-login-secrets.test.ts', 'noIsolatedVmBuild(engineName)', { job: 'ci.yml packages', why: "the job's Node 24 leg (matrix node 24) has a build of isolated-vm 7, n8n's vm expression engine; the Node 22 leg skips that engine's block" }],
   ['packages/eval/acceptance/acceptance.test.ts', '!LIVE', { none: 'a live model needs ANTHROPIC_API_KEY, and CI holds no secrets by policy (ci.yml and publish.yml set it empty); run by hand' }],
   // node:test
   ['deploy/scripts/test/desktop-testbed.test.mjs', "!PWSH && process.env.RPA_REQUIRE_PWSH !== '1' && '…'", { job: 'ci.yml packages', env: ['RPA_REQUIRE_PWSH', '1'] }],
@@ -53,6 +57,18 @@ const SKIPS = [
   ['images/control/test/migrations.test.js', "lowered !== 'ı'", { job: 'ci.yml control-db', why: 'those servers apply the Turkish ICU locale (the run log shows the test ran)' }],
   ['images/control/test/schema.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/schema.test.js', 'appSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_APP_DATABASE_URL', CONTROL_DB_URL('app')] }],
+  ['images/control/test/admin.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/connect.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/connect-named.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/enroll.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/machine-leg.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/metrics.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/server.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/server.test.js', "!POSIX && '…'", { job: 'ci.yml control-db', os: 'linux' }],
+  ['images/control/test/config.test.js', "process.platform === 'win32' && '…'", { job: 'ci.yml control-db', os: 'linux' }],
+  // control-db runs the whole test folder, where image.test.js skips without an image; control-image builds the image and
+  // runs that file alone with RPA_CONTROL_IMAGE set to it.
+  ['images/control/test/image.test.js', 'skip', { job: 'ci.yml control-image', why: 'the job builds the image and runs this file with RPA_CONTROL_IMAGE set to it (rpa-control:ci)' }],
   ['images/control/test/verify.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/browser/gate/test/ecs.test.js', "process.platform === 'win32' ? '…' : false", LINUX_PACKAGES],
   ['images/browser/gate/test/gate.test.js', "process.platform === 'win32' ? '…' : false", LINUX_PACKAGES],
@@ -70,10 +86,13 @@ const SKIPS = [
   ['desktop/installer/test/RpaInstall.Tests.ps1', "$env:OS -ne 'Windows_NT'", WINDOWS],
   ['desktop/installer/test/RpaInstall.Tests.ps1', '-not $script:Admin', { job: 'desktop.yml windows', why: "the runner's account is an administrator" }],
   ['desktop/installer/test/RpaInstall.Tests.ps1', '-not $admin', { job: 'desktop.yml windows', why: "the runner's account is an administrator" }],
-  ['desktop/installer/test/RpaInstall.Tests.ps1', "$env:OS -eq 'Windows_NT'", { none: 'Pester runs only on the Windows runner, where this test skips: it needs a symbolic link on another system' }],
-  ['desktop/installer/test/RpaInstall.Tests.ps1', '[bool](Get-Command Find-NetRoute -ErrorAction SilentlyContinue)', { none: 'Pester runs only on the Windows runner, which has Find-NetRoute: the case of a machine without it never runs' }],
+  ['desktop/installer/test/RpaInstall.Tests.ps1', "$env:OS -ne 'Windows_NT' -or [bool](Get-Command Get-Service -ErrorAction SilentlyContinue | ForEach-Object { Get-Service -Name '…' -ErrorAction SilentlyContinue })", { job: 'desktop.yml windows', os: 'windows', why: 'and the installer tests run before the job installs, so no RPA Supervisor service is registered (the step fails on any skip)' }],
+  ['desktop/installer/test/RpaInstall.Tests.ps1', "$env:OS -ne 'Windows_NT' -or [bool](Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue | ForEach-Object { Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue }) -or [bool](Get-Command Get-Service -ErrorAction SilentlyContinue | ForEach-Object { Get-Service -Name '…' -ErrorAction SilentlyContinue })", { job: 'desktop.yml windows', os: 'windows', why: "and the installer tests run before the job installs, so neither an install's inbound rules nor its service exist (the step fails on any skip)" }],
   // C#
   ['desktop/runner/test/Rpa.Runner.Core.Tests/PolicyTests.cs', '!OperatingSystem.IsLinux()', { job: 'desktop.yml core-tests', os: 'linux' }],
+  // WindowsFact and WindowsTheory: core-tests (Linux) leaves their Category Windows out; the windows job runs them.
+  ['desktop/runner/test/Rpa.Supervisor.Core.Tests/MachineKeyWindowsTests.cs', '!OperatingSystem.IsWindows()', WINDOWS],
+  ['desktop/runner/test/Rpa.Supervisor.Core.Tests/ProtectedFileWindowsTests.cs', '!OperatingSystem.IsWindows()', WINDOWS],
 ];
 
 /** Every conditional skip of every test file: file -> condition -> line numbers. */
@@ -158,8 +177,6 @@ test('each row names a job that exists, and its condition is false there as far 
 // count of rows or sites is pinned: pull requests built in parallel would each change the same number.
 const NO_JOB = [
   'packages/eval/acceptance/acceptance.test.ts: !LIVE',
-  "desktop/installer/test/RpaInstall.Tests.ps1: $env:OS -eq 'Windows_NT'",
-  'desktop/installer/test/RpaInstall.Tests.ps1: [bool](Get-Command Find-NetRoute -ErrorAction SilentlyContinue)',
 ];
 
 test('no row is listed twice, and the skips no job runs are the ones NO_JOB names', (t) => {

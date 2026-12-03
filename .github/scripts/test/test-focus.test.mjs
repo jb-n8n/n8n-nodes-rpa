@@ -3,7 +3,7 @@
 // that holds in every run (describe/it/test.skip, xit, xdescribe, xtest, `skip: true` or a bare message in an options
 // object on one line or several, a t.skip() or Set-ItResult -Skipped without an if on its line, Pester's bare -Skip or
 // -Pending), no todo (`.todo`, `todo:` in an options object, `t.todo()` in a node:test body), and no xUnit `Skip =`
-// ([Fact], [Theory] or [InlineData], on the attribute's line or a later one). Comment lines, trailing comments and text
+// ([Fact], [Theory] or [InlineData], on the attribute's line or a later one) without an if on its line. Comment lines, trailing comments and text
 // inside string literals are not read (wiring.mjs's scanner). A conditional skip is test-skips.test.mjs's.
 // What this does NOT prove: a focus or skip written in a way the scanner does not know (a mark built at run time, a
 // vitest `--testNamePattern`, a CLI filter in a workflow, a test file excluded from its runner, `describe['only']`), or
@@ -59,8 +59,8 @@ test('the scanner finds each kind of mark on one line, and not the same words in
   ]);
   const ps1 = [mark("It 'a' ", '-Skip', ' {'), mark("It 'b' ", '-Skip:', '$true {'), mark("It 'c' ", '-Skip:', "($env:OS -ne 'Windows_NT') {"), mark('  Set-ItResult ', '-Skipped', " -Because 'x'")];
   assert.deepEqual(kinds('a.Tests.ps1', ps1), ['-Skip', '-Skip:$true', "if $env:OS -ne 'Windows_NT'", 'Set-ItResult without an if on its line']);
-  const cs = [mark('[Fact(', 'Skip', ' = "flaky")]'), mark('if (!OperatingSystem.IsLinux()) ', 'return;')];
-  assert.deepEqual(kinds('ATests.cs', cs), ['Skip = … (xUnit)', 'if !OperatingSystem.IsLinux()']);
+  const cs = [mark('[Fact(', 'Skip', ' = "flaky")]'), mark('if (!OperatingSystem.IsLinux()) ', 'return;'), mark('        if (!OperatingSystem.IsWindows()) ', 'Skip', ' = "needs Windows";')];
+  assert.deepEqual(kinds('ATests.cs', cs), ['Skip = … (xUnit)', 'if !OperatingSystem.IsLinux()', 'if !OperatingSystem.IsWindows()']);
 });
 
 test('the scanner finds marks in ordinary formatted code: objects over lines, chained modifiers, a body, a later line', () => {
