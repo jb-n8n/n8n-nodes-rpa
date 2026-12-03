@@ -117,7 +117,8 @@ one was put in the file, remove it and replace that key pair, since its private 
   `wss://browser.example.com` are the same service, `ws://` and `wss://` are not.
 - `fingerprints` (optional): SHA-256 certificate fingerprints, 64 hexadecimal digits each, with or without a colon
   between pairs. With them, the credential must pin one of them: for RPA Browser its **Certificate Fingerprint** (or
-  the fingerprint in its Connection Line), for RPA Control the CA certificate of its private chain. Without them, any
+  the fingerprint in its Connection Line), for RPA Control the CA certificate of its private chain: every CA certificate
+  in the RPA Control credential's CA Certificate must be listed, since the connection trusts each of them. Without them, any
   certificate the credential accepts will do. Only a `wss://` or `https://` address can have them: a certificate is
   pinned only over TLS.
 
