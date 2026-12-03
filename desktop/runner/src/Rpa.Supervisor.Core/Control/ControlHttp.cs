@@ -151,7 +151,7 @@ public static class ControlHttp
     internal static string PinnedRefusal(PinnedCa ca, Exception e) =>
         $"RPA Control's certificate was refused ({ControlConnector.Explain(e)}): only a certificate that chains to the CA pinned at enrollment (SHA-256 {ca.Fingerprints}) is accepted. " +
         "A proxy that inspects TLS shows this machine a certificate of its own: put RPA Control's host on that proxy's bypass list. " +
-        "If RPA Control's certificate now comes from another CA, enroll again with -ControlCa and that CA's certificate.";
+        "If RPA Control's certificate now comes from another CA, give that CA's certificate with -ControlCa (on a machine that is enrolled, with rpa set-route).";
 
     // The proxy SocketsHttpHandler asks for each request: the route RouteHandler decided for the request's host just
     // before. A request it decided nothing for (none can come any other way) goes to a host that does not exist, so it
@@ -229,13 +229,13 @@ public static class ControlHttp
                         var what = route switch
                         {
                             { CredentialsOffered: false } =>
-                                $"{where} asks for sign-in (HTTP 407), and no credential was sent to it: {InstallProxy.ClearTextPacRule}. Enroll again with -Proxy and the proxy's address, or a PAC file's https:// URL.",
+                                $"{where} asks for sign-in (HTTP 407), and no credential was sent to it: {InstallProxy.ClearTextPacRule}. Give -Proxy the proxy's address, or a PAC file's https:// URL (on a machine that is enrolled, with rpa set-route).",
                             { BasicAllowed: true, WithCredential: true } =>
-                                $"{where} did not take the user name and password given at enrollment (HTTP 407). Enroll again with the right ones (-ProxyCredentialFile or -ProxyCredential).",
+                                $"{where} did not take the user name and password given at enrollment (HTTP 407). Give the right ones with -ProxyCredentialFile or -ProxyCredential (on a machine that is enrolled, with rpa set-route).",
                             { BasicAllowed: true } =>
-                                $"{where} asks for a user name and password (HTTP 407), and did not take this machine's account. Enroll again with -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential).",
+                                $"{where} asks for a user name and password (HTTP 407), and did not take this machine's account. Give -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential; on a machine that is enrolled, with rpa set-route).",
                             _ =>
-                                $"{where} asks for sign-in (HTTP 407), and did not take {(route.WithCredential ? "the user name and password given at enrollment, which go to it in NTLM, Negotiate or Digest only" : "this machine's account")}. A user name and password go in Basic, in clear, only to a proxy given by its address: enroll again with -Proxy http://host:port and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential).",
+                                $"{where} asks for sign-in (HTTP 407), and did not take {(route.WithCredential ? "the user name and password given at enrollment, which go to it in NTLM, Negotiate or Digest only" : "this machine's account")}. A user name and password go in Basic, in clear, only to a proxy given by its address: give -Proxy http://host:port and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential; on a machine that is enrolled, with rpa set-route).",
                         };
                         return new ControlRouteException(ControlRouteProblem.ProxyAuthentication, what, e);
                     }

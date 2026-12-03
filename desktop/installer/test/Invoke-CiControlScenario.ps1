@@ -24,6 +24,11 @@
 #      CA pinned are refused by the reach check before anything changes (HTTP 407; the pinned CA). Afterwards rpa
 #      status and the supervisor's log name the route and the pin, the proxy carried the supervisor's tunnels (the
 #      machine leg and, in step 6, the data channel), and no output, log or connection.json holds the proxy's password.
+#      5b. On that enrolled machine: rpa enroll with a valid token is refused (name_taken, the advice names rpa
+#      set-route, the key it made is removed or said to stay, nothing changed); rpa set-route with a wrong proxy
+#      password is refused by its check (nothing written, the supervisor not restarted, still online); then the
+#      proxy's password changes, rpa set-route gives the new one, and the same machine (name and machine id) is online
+#      again through the proxy, without a token.
 #   6. The scenario as an n8n worker against that install: the worker leg with the client key, RPA Control's ready, then
 #      every step goes worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
 #
@@ -218,6 +223,75 @@ $line | & dotnet $Scenario --describe-input
   Assert ($connectionText -match '"proxy":\s*"http://127\.0\.0\.1:18128/?"' -and $connectionText -match '"proxyCredential":' -and $connectionText -match '"ca":') 'connection.json holds the proxy, its protected credential and the pinned CA'
   $leaked = (& $proxyLeaked ($said -join "`n")) -or (& $proxyLeaked ($status -join "`n")) -or (& $proxyLeaked $installLog) -or (& $proxyLeaked $supervisorLog) -or (& $proxyLeaked $connectionText) -or $connectionText.Contains('rpa-ci-proxy')
   Assert (-not $leaked) "neither what the install and rpa status say, install.log, the supervisor's log nor connection.json holds the proxy's user name or password in clear"
+
+  # ---- 5b. The enrolled machine's route changed without an enrollment (rpa set-route), and rpa enroll on it refused
+  $machine = Wait-CiMachineOnline $control $OutboundName
+  $before = [IO.File]::ReadAllText((Join-Path $data 'connection.json')) | ConvertFrom-Json
+  Assert ($machine.machineId -eq $before.machineId) "RPA Control lists $OutboundName with the machine id of connection.json"
+  $rpaCmd = Join-Path $Install 'rpa.cmd'
+  # rpa enroll on the enrolled machine, with a valid token: RPA Control refuses the name to a new key, the advice
+  # names rpa set-route, the key the refused enrollment made is removed (or said to stay), and nothing changed.
+  $againToken = New-CiToken $control $Pool
+  $said = @($againToken | & $rpaCmd enroll -ControlUrl $controlUrl -Name $OutboundName @route 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $leaked = ($said -join "`n").Contains($againToken)
+  $againToken = $null
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 1 -and @($said | Where-Object { $_ -like "*refused the enrollment as ${OutboundName}: HTTP 409 name_taken.*" }).Count -eq 1) "rpa enroll on the enrolled machine is refused with name_taken (exit code $code)"
+  Assert (@($said | Where-Object { $_ -like "This machine is enrolled with RPA Control already. If $OutboundName is the name it is enrolled under: *run rpa set-route*" }).Count -eq 1) 'its advice is rpa set-route, or releasing the name first'
+  Assert (@($said | Where-Object { $_ -like 'Removed the machine key rpa-machine-* from the Windows key store again: no enrollment uses it.' -or $_ -like 'The machine key rpa-machine-* could not be removed from the Windows key store (*). It stays there, unused: no enrollment uses it.' }).Count -eq 1) 'the key the refused enrollment made is removed, or said to stay'
+  Assert (-not $leaked) 'what rpa enroll says holds no token'
+  Assert ([IO.File]::ReadAllText((Join-Path $data 'connection.json')) -eq $connectionText) 'connection.json is as it was'
+
+  # The proxy's password changes, as a company changes it. First a wrong one: RPA Control is not reached by that
+  # route, nothing is written, the supervisor is not restarted and the machine stays online.
+  $newPassword = New-Secret
+  Write-SecretFile "$Work\proxy-credential-wrong" "rpa-ci-proxy`r`n$(New-Secret)`r`n"
+  Write-SecretFile "$Work\proxy-credential-new" "rpa-ci-proxy`r`n$newPassword`r`n"
+  $supervisorProcess = (Get-CimInstance Win32_Service -Filter "Name = 'RPA Supervisor'").ProcessId
+  $global:LASTEXITCODE = 0
+  $said = @(& $rpaCmd set-route -Proxy $proxyUrl -ProxyCredentialFile "$Work\proxy-credential-wrong" -ControlCa "$Work\ca.cer" 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 1 -and @($said | Where-Object { $_ -like "RPA Control at $public could not be reached by the route given: *HTTP 407*" }).Count -eq 1 -and $said -contains 'Nothing was changed: this machine keeps the route it had, and the RPA Supervisor was not restarted.') "rpa set-route with a wrong proxy password is refused by the check (exit code $code)"
+  Assert ([IO.File]::ReadAllText((Join-Path $data 'connection.json')) -eq $connectionText) 'connection.json is as it was'
+  Assert ($supervisorProcess -and $supervisorProcess -eq (Get-CimInstance Win32_Service -Filter "Name = 'RPA Supervisor'").ProcessId) 'the RPA Supervisor was not restarted'
+  $still = Wait-CiMachineOnline $control $OutboundName
+  Assert ($still.machineId -eq $before.machineId) "$OutboundName is still online, with the same machine id"
+
+  # Then the proxy takes only the new password, and rpa set-route gives it: the same machine is online again through
+  # the proxy with the new password, under the same name and id, and no token was used.
+  Write-SecretFile "$Work\proxy-users" "rpa-ci-proxy`n$newPassword`n"
+  $logBefore = @(Get-Content -LiteralPath (Join-Path $data 'supervisor\supervisor.log')).Count
+  $tunnelsBefore = @(Get-ProxyLines | Where-Object { $_ -eq "CONNECT ${public}: tunnel" }).Count
+  $global:LASTEXITCODE = 0
+  $said = @(& $rpaCmd set-route -Proxy $proxyUrl -ProxyCredentialFile "$Work\proxy-credential-new" -ControlCa "$Work\ca.cer" 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 0) "rpa set-route with the new proxy password exits 0 (it was $code)"
+  # The proxy's address went to the program on its input, so what it says shows it as <hidden>.
+  Assert (@($said | Where-Object { $_ -like 'Proxy: *, as before.' }).Count -eq 1 -and $said -contains "The proxy's user name and password: the ones given now, kept protected for this machine (DPAPI)." -and @($said | Where-Object { $_ -like "RPA Control's certificate: must chain to the pinned CA (SHA-256 *), as before." }).Count -eq 1) 'it says what changed: the proxy and the CA stay, the credentials are new'
+  Assert ($said -contains "This is the same machine: its name, its machine id $($before.machineId) and its key in RPA Control stay as they are, and no enrollment token was used.") 'it says the machine is the same machine'
+  Assert ($said -contains 'The RPA Supervisor was restarted and connects to RPA Control by the new route.') 'it restarted the RPA Supervisor'
+  $after = [IO.File]::ReadAllText((Join-Path $data 'connection.json'))
+  $afterSettings = $after | ConvertFrom-Json
+  Assert ($afterSettings.url -eq $before.url -and $afterSettings.machineId -eq $before.machineId -and $afterSettings.keyName -eq $before.keyName -and $afterSettings.proxy -eq $before.proxy -and $afterSettings.ca -eq $before.ca) 'connection.json keeps the URL, the machine id, the key, the proxy and the CA'
+  Assert ($afterSettings.proxyCredential -and $afterSettings.proxyCredential -ne $before.proxyCredential) 'connection.json holds the new credential, protected'
+  # Connected again after the restart: a new welcome in the supervisor's log, through the proxy with the new password.
+  $welcomed = $false
+  for ($i = 0; $i -lt 90 -and -not $welcomed; $i++) {
+    Start-Sleep -Seconds 1
+    $welcomed = @(Get-Content -LiteralPath (Join-Path $data 'supervisor\supervisor.log') | Select-Object -Skip $logBefore | Where-Object { $_ -like "*The RPA Supervisor is connected to RPA Control at $public as $OutboundName in pool $Pool.*" }).Count -gt 0
+  }
+  Assert $welcomed "the restarted RPA Supervisor is connected again as $OutboundName"
+  $again = Wait-CiMachineOnline $control $OutboundName
+  Assert ($again.machineId -eq $before.machineId) "$OutboundName is online again with the same machine id"
+  Assert (@(Get-ProxyLines | Where-Object { $_ -eq "CONNECT ${public}: tunnel" }).Count -gt $tunnelsBefore) 'the check and the new machine leg went through the proxy, which takes only the new password now'
+  $supervisorLog = [string](Get-Content -Raw -LiteralPath (Join-Path $data 'supervisor\supervisor.log'))
+  $leaked = ($said -join "`n").Contains($newPassword) -or $after.Contains($newPassword) -or $supervisorLog.Contains($newPassword)
+  Assert (-not $leaked) "neither what rpa set-route says, connection.json nor the supervisor's log holds the new proxy password"
+  $connectionText = $after
+  Remove-Item -LiteralPath "$Work\proxy-credential-wrong", "$Work\proxy-credential-new"
 
   # The new install's policy allows no app yet: the two demo apps, as for the install before. Then no session of the
   # new bot user is left from the install's first sign-in, so the run's session is the supervisor's own.

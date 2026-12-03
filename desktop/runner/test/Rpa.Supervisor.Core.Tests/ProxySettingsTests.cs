@@ -278,7 +278,7 @@ public sealed class ProxySettingsTests : IDisposable
         var e = await Assert.ThrowsAsync<ControlRouteException>(() => http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(server.Url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
 
         Assert.Equal(ControlRouteProblem.ProxyAuthentication, e.Problem);
-        Assert.Equal($"the proxy {proxyUri.Authority} that the PAC file http://wpad.example.com/proxy.pac names asks for sign-in (HTTP 407), and no credential was sent to it: {InstallProxy.ClearTextPacRule}. Enroll again with -Proxy and the proxy's address, or a PAC file's https:// URL.", e.Message);
+        Assert.Equal($"the proxy {proxyUri.Authority} that the PAC file http://wpad.example.com/proxy.pac names asks for sign-in (HTTP 407), and no credential was sent to it: {InstallProxy.ClearTextPacRule}. Give -Proxy the proxy's address, or a PAC file's https:// URL (on a machine that is enrolled, with rpa set-route).", e.Message);
         Assert.Equal(0, proxy.Authorizations);
         // What the handler itself would give that proxy, whatever it asks for.
         var given = Assert.IsType<SocketsHttpHandler>(handler.InnerHandler).Proxy!.Credentials!;
@@ -489,7 +489,7 @@ public sealed class ProxySettingsTests : IDisposable
         var e = await Assert.ThrowsAsync<ControlRouteException>(() => http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(server.Url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
 
         Assert.Equal(ControlRouteProblem.ProxyAuthentication, e.Problem);
-        Assert.Equal($"the proxy {new Uri(proxy.Address).Authority} asks for a user name and password (HTTP 407), and did not take this machine's account. Enroll again with -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential).", e.Message);
+        Assert.Equal($"the proxy {new Uri(proxy.Address).Authority} asks for a user name and password (HTTP 407), and did not take this machine's account. Give -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential; on a machine that is enrolled, with rpa set-route).", e.Message);
         Assert.Equal(0, server.Requests);
     }
 
@@ -892,7 +892,7 @@ public sealed class ProxySettingsWindowsTests
         Assert.Equal(@"CORP\rpa-proxy", back.User);
         Assert.Equal(password, back.ToNetworkCredential().Password);
         var e = Assert.Throws<InvalidDataException>(() => MachineSecret.Unprotect(Convert.ToBase64String(RandomNumberGenerator.GetBytes(64))));
-        Assert.Contains("enroll again", e.Message);
+        Assert.Contains("give it again with rpa set-route", e.Message);
     }
 
     [WindowsFact]

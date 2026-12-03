@@ -139,7 +139,7 @@ function Start-CiProxy([hashtable]$Control, [string]$Work, [string]$Out, [string
 function Stop-CiControl([hashtable]$Control, [string]$Work) {
   foreach ($p in @($Control.Processes)) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
   if ($Control.CaThumbprint) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($Control.CaThumbprint)" -ErrorAction SilentlyContinue }
-  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token', 'proxy-users', 'proxy-credential') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
+  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token', 'proxy-users', 'proxy-credential', 'proxy-credential-wrong', 'proxy-credential-new') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
 }
 
 # Waits up to 90 s until RPA Control lists the machine -Name as active and online (the supervisor dialed out and was

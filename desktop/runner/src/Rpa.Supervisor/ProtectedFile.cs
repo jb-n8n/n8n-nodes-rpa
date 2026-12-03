@@ -58,7 +58,7 @@ internal static class ProtectedFile
     /// <summary>The text of path (UTF-8), read only when the file is protected as Write makes it. Throws
     /// InvalidDataException that says what is wrong when it is not, FileNotFoundException when it is missing.</summary>
     internal static string Read(string path) =>
-        ReadChecked(path, Accounts, null, problem => $"{path} is not protected as rpa enroll writes it: {problem}. It was not read; run rpa enroll again.");
+        ReadChecked(path, Accounts, null, problem => $"{path} is not protected as rpa enroll writes it: {problem}. It was not read. Enroll the machine anew: release its name on RPA Control's side (control release <name>), then run rpa enroll.");
 
     /// <summary>The text of a file the runner writes for the RPA Supervisor (its certificate fingerprint), read only when
     /// it is protected as the runner writes it: owned by SYSTEM, Administrators or the bot user, its protected access

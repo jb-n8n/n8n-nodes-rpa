@@ -7,7 +7,8 @@ way. This page is about that route and that check: a proxy between the machine a
 and a pinned certificate authority (CA).
 
 The settings are given when the machine is enrolled: to `Get-Rpa.ps1` or `Install-Rpa.ps1` with `-ControlUrl`, or
-to `rpa enroll`. To change them, enroll again with the new ones.
+to `rpa enroll`. To change them on an enrolled machine, run `rpa set-route` with the new ones
+([section 6](#6-changing-the-route)): no token, and the machine stays the same machine.
 
 ## 1. Which way the machine goes
 
@@ -28,7 +29,7 @@ stops the connection with the reason: the machine never goes another way than th
 port and path of the PAC file's URL are ever shown or logged, never its query.
 
 Where the PAC file's URL holds a key in its query, give it from a variable or a file (`-Proxy (Get-Content .\pac-url.txt)`)
-rather than typing it where the shell's history keeps it. The installer and `rpa enroll` hand `-Proxy` to the
+rather than typing it where the shell's history keeps it. The installer, `rpa enroll` and `rpa set-route` hand `-Proxy` to the
 service's program (`RpaSupervisor.exe`) on its input, never on a command line, which process auditing records.
 
 ## 2. The proxy's user name and password
@@ -44,7 +45,7 @@ Remove-Item .\token.txt, .\proxy.txt
 ```
 
 Or let it ask: `-ProxyCredential (Get-Credential)` for `Get-Rpa.ps1` and `Install-Rpa.ps1`, `-ProxyCredential` for
-`rpa enroll`. A user name or password in `-Proxy` (`http://name:password@...`) is refused: a command line is not a place
+`rpa enroll` and `rpa set-route`. A user name or password in `-Proxy` (`http://name:password@...`) is refused: a command line is not a place
 for a password.
 
 The machine keeps them in `connection.json`, which only SYSTEM and Administrators can read, encrypted for this machine
@@ -76,7 +77,8 @@ from any other CA is refused, also one a proxy makes when it inspects TLS.
 The file holds the root CA at the top of RPA Control's chain, as PEM or DER (`.cer`, `.crt`, `.pem`): a CA that issued
 itself, valid now. An intermediate CA, a server certificate or a private key is refused. The machine keeps it in
 `connection.json`, which only SYSTEM and Administrators can change. When RPA Control's certificate comes from another
-CA, enroll again with that CA. There is no setting that accepts a certificate without these checks.
+CA, pin that CA with `rpa set-route -ControlCa` ([section 6](#6-changing-the-route)). There is no setting that accepts
+a certificate without these checks.
 
 A proxy that inspects TLS shows the machine a certificate of its own, so a pinned machine refuses it and says so. Put
 RPA Control's host on that proxy's bypass (no inspection) list. Without a pin, the machine accepts such a proxy when its
@@ -101,17 +103,43 @@ attestation check runs `gh`, which takes its proxy from `HTTPS_PROXY`.
 
 ## 5. When it is refused
 
+"Give" below means: on an enrolled machine, with `rpa set-route` ([section 6](#6-changing-the-route)); during an
+install or `rpa enroll`, which changed nothing, by running it again with the setting.
+
 | What you see | What to do |
 |---|---|
-| `... asks for a user name and password (HTTP 407), and did not take this machine's account.` | Enroll again with the proxy's user name and password (`-ProxyCredentialFile` or `-ProxyCredential`). |
-| `... did not take the user name and password given at enrollment (HTTP 407).` | Enroll again with the right ones. |
-| `... asks for sign-in (HTTP 407), and no credential was sent to it: credentials are sent only to a proxy given by its address ...` | The proxy is named by a PAC file fetched over `http://`. Enroll again with `-Proxy` and the proxy's address, or the PAC file's `https://` URL. |
-| `... asks for sign-in (HTTP 407), and did not take ... A user name and password go in Basic, in clear, only to a proxy given by its address ...` | The proxy asks for Basic, and comes from the WinHTTP settings or a PAC file. Enroll again with `-Proxy http://host:port` and its user name and password. |
+| `... asks for a user name and password (HTTP 407), and did not take this machine's account.` | Give the proxy's user name and password (`-ProxyCredentialFile` or `-ProxyCredential`) with `-Proxy`. |
+| `... did not take the user name and password given at enrollment (HTTP 407).` | Give the right ones. |
+| `... asks for sign-in (HTTP 407), and no credential was sent to it: credentials are sent only to a proxy given by its address ...` | The proxy is named by a PAC file fetched over `http://`. Give `-Proxy` the proxy's address, or the PAC file's `https://` URL. |
+| `... asks for sign-in (HTTP 407), and did not take ... A user name and password go in Basic, in clear, only to a proxy given by its address ...` | The proxy asks for Basic, and comes from the WinHTTP settings or a PAC file. Give `-Proxy http://host:port` and its user name and password. |
 | `-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http ...` | As above: the proxy's address, or the PAC file's `https://` URL. |
-| `RPA Control's certificate was refused (...): only a certificate that chains to the CA pinned at enrollment ...` | A proxy inspects TLS: put RPA Control's host on its bypass list. Or RPA Control's certificate comes from another CA: enroll again with `-ControlCa` and that CA. |
-| `The PAC file ... given at enrollment could not be used for ...` or `... names no proxy this machine can use for ...` | Check that this machine can fetch the file (the WinHTTP error is named), or enroll again with the proxy's address. |
+| `RPA Control's certificate was refused (...): only a certificate that chains to the CA pinned at enrollment ...` | A proxy inspects TLS: put RPA Control's host on its bypass list. Or RPA Control's certificate comes from another CA: give `-ControlCa` and that CA. |
+| `The PAC file ... given at enrollment could not be used for ...` or `... names no proxy this machine can use for ...` | Check that this machine can fetch the file (the WinHTTP error is named), or give `-Proxy` the proxy's address. |
 | `... could not be reached (...). Check its address and that this machine can reach it.` | The proxy's address or port is wrong, or the network does not let the machine reach it. |
 | `... refused to open a connection to RPA Control (HTTP <status>).` | The proxy does not let the machine reach RPA Control's host and port: ask its administrator to allow them. |
 | `-Proxy, its credentials or -ControlCa cannot be used: ...` | The installer's check refused a setting (a CA file that is not a root CA, for example): the reason follows. |
 
 Each row's text is in [Errors](../reference/errors.md#the-machines-route-to-rpa-control) too.
+
+## 6. Changing the route
+
+On an enrolled machine, `rpa set-route` changes the proxy, its user name and password, and the pinned CA, in an
+administrator PowerShell or from a deployment tool. It takes `-Proxy`, `-ProxyCredentialFile` or `-ProxyCredential`,
+and `-ControlCa` as `rpa enroll` does, with the same refusals, and no token: these settings are the machine's own, and
+RPA Control knows nothing of them. The route given replaces the one kept, whole: give every part to keep. Without
+`-Proxy` the machine goes by its WinHTTP settings or directly, and without `-ControlCa` it uses the trusted roots
+again; the command says each change. It first asks RPA Control's `/healthz` by the new route. When that fails,
+nothing is written, and the machine keeps its route and its connection. Otherwise it writes `connection.json` and
+restarts the RPA Supervisor, which connects by the new route. The machine keeps its key, its name and its machine id.
+
+```powershell
+& "C:\Program Files\RPA Runner\rpa.cmd" set-route -Proxy http://proxy.example.com:3128 -ProxyCredentialFile .\proxy.txt -ControlCa .\rpa-ca.cer
+Remove-Item .\proxy.txt
+```
+
+`rpa enroll` on an enrolled machine is a new enrollment with a new key, not a change of route: RPA Control refuses the
+name the machine is enrolled under (`name_taken`), uses none of the token, and nothing changes on the machine (the key
+that enrollment made is removed again). To enroll the machine anew, release its name first (`control release <name>`,
+[RPA Control](rpa-control.md#11-afterwards)) and enroll it with a token of the same pool: it gets a new machine id,
+and waits for an admin again when RPA Control approves new machines. An upgrade, by the MSI or the installer, keeps the
+route; the MSI does not use `PROXY`, `PROXYUSER`, `PROXYPASSWORD` or `CONTROL_CA` on an enrolled machine.

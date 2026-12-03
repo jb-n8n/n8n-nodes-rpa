@@ -5743,6 +5743,7 @@ public static class Program {
 public static class Program {
   public static int Main(string[] args) {
     foreach (string arg in args) System.Console.WriteLine("[" + arg + "]");
+    if (args.Length > 0 && args[0] == "set-route") return SetRoute(args);
     string line = System.Console.In.ReadLine();
     if (line == "TOKEN") System.Console.WriteLine("token on the input");
     else if (line == null) System.Console.WriteLine("no token on the input: no line");
@@ -5763,6 +5764,22 @@ public static class Program {
     foreach (string arg in args) if (arg.Contains("refused")) return 1;
     return 0;
   }
+  // set-route: no token; the route's lines, then, for a CA file with "refused" in its path, the program's words for
+  // RPA Control not answering by the new route.
+  static int SetRoute(string[] args) {
+    if (System.Array.IndexOf(args, "--proxy") >= 0) System.Console.WriteLine(System.Console.In.ReadLine() == "http://proxy.example.com:3128" ? "proxy on the input" : "no proxy on the input");
+    if (System.Array.IndexOf(args, "--proxy-credential") >= 0) {
+      System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYUSER" ? "proxy user on the input" : "no proxy user on the input");
+      System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYPASSWORD" ? "proxy password on the input" : "no proxy password on the input");
+    }
+    foreach (string arg in args) if (arg.Contains("refused")) {
+      System.Console.Error.WriteLine("RPA Control at rpa.example.com:443 could not be reached by the route given: made up.");
+      System.Console.Error.WriteLine("Nothing was changed: this machine keeps the route it had, and the RPA Supervisor was not restarted.");
+      return 1;
+    }
+    System.Console.WriteLine("route written");
+    return 0;
+  }
 }
 '@).Replace('TOKEN', $script:Token).Replace('PROXYUSER', 'CORP\\bot').Replace('PROXYPASSWORD', $script:RpaProxyPassword)
     }
@@ -5779,9 +5796,26 @@ public static class Program {
       '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
       '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
       '             [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
+      '  rpa set-route [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
+      '                                                             changes how this enrolled machine reaches RPA Control (no token)'
       '  rpa set-password                                           stores a new password of the bot user (read from the input)'
       '  rpa diag [<folder or .zip file>]                           writes one zip for support, without passwords, tokens or keys'
     )
+    # A folder in place of %ProgramData% for rpa.ps1, so that it finds an RPA Runner\connection.json (an enrolled
+    # machine) or none, without touching this machine's.
+    $script:RpaProgramData = Join-Path $script:RpaRoot 'ProgramData'
+    $script:RpaConnectionFile = Join-Path (Join-Path $script:RpaProgramData 'RPA Runner') 'connection.json'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:RpaConnectionFile) | Out-Null
+    # Runs rpa.ps1 with -Arguments and -InputText piped in, with that folder as %ProgramData%; -Enrolled puts a
+    # connection.json there first.
+    function Invoke-RpaWithProgramData([string[]]$Arguments, [string]$InputText, [switch]$Enrolled) {
+      Remove-Item -LiteralPath $script:RpaConnectionFile -ErrorAction SilentlyContinue
+      if ($Enrolled) { [IO.File]::WriteAllText($script:RpaConnectionFile, '{"url":"https://rpa.example.com","machineId":"i8AdfsWD1_s4V5Rk6lEhRg","keyName":"rpa-machine-0a1b2c3d"}') }
+      $saved = $env:ProgramData
+      $env:ProgramData = $script:RpaProgramData
+      try { @($InputText | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript @Arguments) }
+      finally { $env:ProgramData = $saved }
+    }
   }
   AfterAll { Remove-Item -LiteralPath $script:RpaRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
@@ -5812,6 +5846,10 @@ public static class Program {
     @{ Why = 'set-password with a word after it (a password is never an argument)'; Arguments = @('set-password', 'Secret-1') }
     @{ Why = 'set-password with -ShowTokens'; Arguments = @('set-password', '-ShowTokens') }
     @{ Why = 'set-password with -ControlUrl'; Arguments = @('set-password', '-ControlUrl', 'https://rpa.example.com') }
+    @{ Why = 'set-route with -ControlUrl (the enrolled address stays)'; Arguments = @('set-route', '-ControlUrl', 'https://rpa.example.com') }
+    @{ Why = 'set-route with -Name (the name stays)'; Arguments = @('set-route', '-Name', 'BOTPC-01') }
+    @{ Why = 'set-route with a word after it'; Arguments = @('set-route', 'http://proxy.example.com:3128') }
+    @{ Why = 'set-route with -KeepInbound'; Arguments = @('set-route', '-KeepInbound') }
     @{ Why = 'diag with two folders'; Arguments = @('diag', 'a', 'b') }
     @{ Why = 'diag with -ShowTokens'; Arguments = @('diag', '-ShowTokens') }
     @{ Why = 'diag with -Proxy'; Arguments = @('diag', '-Proxy', 'http://proxy.example.com:3128') }
@@ -6342,6 +6380,60 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $output | Should -Contain 'proxy password on the input'
       ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:RpaProxyPassword))
       ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:Token))
+    }
+
+    It 'says, when RPA Control refuses the name of a machine that is enrolled already, to change the route with rpa set-route or release the name first' {
+      $output = Invoke-RpaWithProgramData @('enroll', '-ControlUrl', 'https://taken.example.com', '-Name', 'BOTPC-01') $script:Token -Enrolled
+      $LASTEXITCODE | Should -Be 1
+      $output | Should -Contain 'The enrollment did not go through: RPA Control at taken.example.com:443 refused the enrollment as BOTPC-01: HTTP 409 name_taken.'
+      $output | Should -Contain "This machine is enrolled with RPA Control already. If BOTPC-01 is the name it is enrolled under: to change how it reaches RPA Control (the proxy, its user name and password, the pinned CA), run rpa set-route, which needs no token and keeps the machine, its name and its machine id; to enroll it anew, with a new key, first release the name on RPA Control's side (control release BOTPC-01), then run rpa enroll again. If BOTPC-01 is another machine's name, enroll this one under another name with -Name."
+      @($output | Where-Object { $_ -like 'RPA Control has the name BOTPC-01 already*' }).Count | Should -Be 0
+      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
+    }
+
+    It 'rpa set-route refuses on a machine that is not enrolled, before it reads anything, and runs nothing' {
+      $output = Invoke-RpaWithProgramData @('set-route', '-Proxy', 'http://proxy.example.com:3128', '-ProxyCredential') ''
+      $LASTEXITCODE | Should -Be 1
+      $output | Should -BeExactly @('This machine is not enrolled with RPA Control: rpa set-route changes how an enrolled machine reaches it. Enroll it with rpa enroll -ControlUrl <url>, which takes the same -Proxy, -ProxyCredentialFile, -ProxyCredential and -ControlCa. Nothing was changed.')
+    }
+
+    It 'rpa set-route refuses <Why> as rpa enroll does, before it reads anything, and runs nothing' -ForEach @(
+      @{ Why = 'a password in -Proxy'; Arguments = @('-Proxy', 'http://bot:s3cr3tq@proxy.example.com:3128'); Expected = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential. Nothing was changed." }
+      @{ Why = 'credentials without -Proxy'; Arguments = @('-ProxyCredential'); Expected = '-ProxyCredential and -ProxyCredentialFile go with -Proxy, the proxy they are for. Nothing was changed.' }
+      @{ Why = 'credentials with a PAC file fetched over http'; Arguments = @('-Proxy', 'http://wpad.example.com/proxy.pac', '-ProxyCredential'); Expected = '-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http: credentials are sent only to a proxy given by its address (-Proxy http://host:port) or named by a PAC file fetched over https://, because a PAC file fetched over http:// can be changed on the way to name another proxy. Nothing was changed.' }
+      @{ Why = 'a credential file that is not there'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyCredentialFile', 'C:\nowhere-rpa-test\missing.txt'); Expected = "The proxy's credentials could not be read from C:\nowhere-rpa-test\missing.txt: There is no such file. Nothing was changed." }
+    ) {
+      $output = Invoke-RpaWithProgramData (@('set-route') + $Arguments) '' -Enrolled
+      $LASTEXITCODE | Should -Be 1
+      $output | Should -BeExactly @($Expected)
+    }
+
+    It 'rpa set-route hands -ControlCa (as a full path) as an argument and -Proxy and its credentials on the input only, then restarts the RPA Supervisor, saying so when it cannot' {
+      $file = Join-Path $script:RpaRoot 'proxy credential.txt'
+      [IO.File]::WriteAllText($file, "CORP\bot`r`n$($script:RpaProxyPassword)`r`n")
+      Push-Location $script:RpaRoot
+      try { $output = Invoke-RpaWithProgramData @('set-route', '-Proxy', 'http://proxy.example.com:3128', '-ProxyCredentialFile', $file, '-ControlCa', (Join-Path '.' 'ca.pem')) '' -Enrolled }
+      finally { Pop-Location }
+      $LASTEXITCODE | Should -Be 0
+      $output[0..4] | Should -BeExactly @('[set-route]', '[--proxy]', '[--proxy-credential]', '[--ca]', ('[{0}]' -f (Join-Path $script:RpaRoot 'ca.pem')))
+      $output | Should -Contain 'proxy on the input'
+      $output | Should -Contain 'proxy user on the input'
+      $output | Should -Contain 'proxy password on the input'
+      $output | Should -Contain 'route written'
+      ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:RpaProxyPassword))
+      # The stand-in service RPA Supervisor cannot start: the new route is written all the same, and it says so.
+      @($output | Where-Object { $_ -like "Warning: the new route is written, but the RPA Supervisor could not be restarted (*): it keeps the route it had until it starts next. Restart it with: Restart-Service 'RPA Supervisor'" }).Count | Should -Be 1
+      # The inbound rules and where the RPA Supervisor listens are not the route's business.
+      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
+      @(([IO.File]::ReadAllText($script:RpaInstallFile) | ConvertFrom-Json).listenAddresses) | Should -BeExactly @('0.0.0.0')
+    }
+
+    It 'rpa set-route restarts nothing when RPA Control does not answer by the new route, and says so by its exit code' {
+      $output = Invoke-RpaWithProgramData @('set-route', '-ControlCa', 'C:\refused\ca.pem') '' -Enrolled
+      $LASTEXITCODE | Should -Be 1
+      $output | Should -Contain 'RPA Control at rpa.example.com:443 could not be reached by the route given: made up.'
+      $output | Should -Contain 'Nothing was changed: this machine keeps the route it had, and the RPA Supervisor was not restarted.'
+      @($output | Where-Object { $_ -like '*restart*' -and $_ -notlike 'Nothing was changed*' }).Count | Should -Be 0
     }
 
     It 'keeps the inbound rules when the enrollment is refused, and says so by its exit code' {
