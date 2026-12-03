@@ -5,6 +5,7 @@ import { APPROVER } from './fixtures.js';
 import type { ICredentialTestFunctions, IDataObject, NodeOperationError } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
 import { controlOutcomeUnknown } from '../../engine/src/desktop/control-client.js';
+import { NOT_STARTED_CANCELLED, notStartedAfterFailure, notStartedConnectionEnded, notStartedNoTime } from '../../engine/src/desktop/task.js';
 import { FakeControl, type FakeControlOptions } from '../../engine/test/fake-control.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from '../../engine/test/fake-runner.js';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
@@ -13,6 +14,7 @@ import { loadControlProtocol, rpaControlKeyElsewhere } from '../nodes/Playwright
 import { desktopRunnerTestResult, rpaControlTestResult } from '../nodes/Playwright/credential-tests.js';
 import { readInstancePolicy } from '../nodes/Playwright/policy.js';
 import { MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE } from '../nodes/Playwright/errors.js';
+import { SUBMITTED_DEFAULT } from '../nodes/Playwright/description/queues.js';
 import { DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL } from '../nodes/Playwright/operations/runDesktopSteps.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { CONTROL_TARGET_EMPTY, WAIT_FOR_MACHINE_INVALID } from '../nodes/Playwright/operations/runStepsParams.js';
@@ -636,10 +638,59 @@ describe('One Session for All Items', () => {
     expect(data[0].json.error).toBeUndefined();
     expect(details(data[1].json)).toMatchObject({ code: 'drift_detected', stepIntent: 'Try to sign in' });
     expect(data[2].json.error).toBe("not_started: Item 2 failed, and One Session for All Items stops at a failed item. None of this item's steps ran. Run the rest in another execution or use queue items.");
-    expect(details(data[2].json)).toMatchObject({ code: 'not_started', submitted: false });
+    expect(details(data[2].json)).toMatchObject({ code: 'not_started', submitted: false, nothingWritten: true });
+    // The failed item wrote nothing (no write step) and its outcome is known: nothing written, as for one run.
+    expect(details(data[1].json)).toMatchObject({ submitted: false, nothingWritten: true });
     expect(data[2].pairedItem).toEqual([{ item: 2 }]);
     expect(JSON.stringify(runner.requests)).not.toContain('carol-three');
     expect(JSON.stringify(data)).not.toContain(DEMO_PASSWORD);
+  });
+
+  /** A session whose engine returns these results, one per item, as runDesktopSession builds a failure. */
+  const sessionOf = (results: unknown[]) => ({ ...fakeEngine(() => scriptOk()), runDesktopSession: async () => results as never });
+  const failure = (code: string, message: string, extra: IDataObject = {}) => ({ ok: false, code, message, log: [], durationMs: 0, violations: [], blockedRequests: [], lane: 'script', ...extra });
+  /** Complete Queue Item's default for A Write May Have Gone Out, as n8n evaluates it on the item that comes in. */
+  const writeMayHaveGoneOut = new Function('$json', `return (${/^=\{\{ (.*) \}\}$/.exec(SUBMITTED_DEFAULT)?.[1]});`) as ($json: IDataObject) => unknown;
+
+  it('every not_started item says nothing was written, whatever stopped the session; Complete Queue Item then gives it back to the queue', async () => {
+    runner = await FakeRunner.start();
+    const cases: [string, unknown][] = [
+      [notStartedAfterFailure(1), failure('drift_detected', 'Step 3 (Try to sign in): no element matched', { submitted: true })],
+      [notStartedConnectionEnded(1), scriptOk()],
+      [notStartedNoTime(180_000, 170_000), scriptOk()],
+      [NOT_STARTED_CANCELLED, scriptOk()],
+    ];
+    for (const [why, first] of cases) {
+      const [data] = await executeRunSteps(sessionCtx(creds(), USERS), sessionOf([first, failure('not_started', why), failure('not_started', why)]));
+      for (const d of data.slice(1)) {
+        expect(details(d.json), why).toMatchObject({ code: 'not_started', submitted: false, nothingWritten: true });
+        // A System Failure with nothing written goes back to the queue while it has attempts left.
+        expect(writeMayHaveGoneOut(d.json), why).toBe(false);
+      }
+    }
+    expect(runner.tcpConnections).toBe(0);
+  });
+
+  it('the failed item says nothing was written by the rule of an item run by itself: not after a write, not when its outcome is unknown', async () => {
+    runner = await FakeRunner.start();
+    const failedWith = async (extra: IDataObject) => {
+      const [data] = await executeRunSteps(sessionCtx(creds(), USERS.slice(0, 2)), sessionOf([failure('drift_detected', 'Step 3 (Try to sign in): no element matched', extra), failure('not_started', notStartedAfterFailure(1))]));
+      expect(details(data[1].json)).toMatchObject({ code: 'not_started', nothingWritten: true });
+      return data[0].json;
+    };
+    const none = await failedWith({});
+    expect(details(none)).toMatchObject({ code: 'drift_detected', nothingWritten: true });
+    expect(writeMayHaveGoneOut(none)).toBe(false);
+    // After a write: a System Failure that a write may have gone out sends the item to review.
+    const wrote = await failedWith({ submitted: true });
+    expect(details(wrote)).toMatchObject({ code: 'drift_detected', submitted: true });
+    expect('nothingWritten' in details(wrote)).toBe(false);
+    expect(writeMayHaveGoneOut(wrote)).toBe(true);
+    // The connection ended during the item: the node cannot know, so to review as well.
+    const unknown = await failedWith({ outcomeUnknown: true, machine: 'win-01' });
+    expect(details(unknown)).toMatchObject({ outcomeUnknown: true });
+    expect('nothingWritten' in details(unknown)).toBe(false);
+    expect(writeMayHaveGoneOut(unknown)).toBe(true);
   });
 
   it('without Continue On Fail, the first failed item stops the execution with its own error', async () => {

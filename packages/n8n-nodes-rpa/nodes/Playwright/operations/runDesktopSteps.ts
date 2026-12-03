@@ -303,9 +303,11 @@ function sessionConfigError(ctx: NodeContext, i: number, message: string, name: 
 async function sessionOutcome(ctx: NodeContext, i: number, id: Identity, r: DesktopTaskResult): Promise<ItemOutcome> {
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
+  // As for an item run by itself (noWrite): nothing written when the item's own run reported no write and its outcome is
+  // known. Always so for an item the session did not reach (`not_started`): none of its steps was sent.
   const failed = async (f: Parameters<typeof failureItem>[1], ran?: IDataObject): Promise<ItemOutcome> => {
     const item = await failureItem(ctx, f, id, paired);
-    Object.assign(item.json.details as IDataObject, ran ?? {}, controlFacts(r));
+    Object.assign(item.json.details as IDataObject, ran ?? {}, controlFacts(r), noWrite(r) ? { nothingWritten: true } : {});
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
   };
   if (!r.ok) {
