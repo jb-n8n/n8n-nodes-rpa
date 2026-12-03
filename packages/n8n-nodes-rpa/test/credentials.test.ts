@@ -426,7 +426,6 @@ describe('credential types', () => {
     ]);
     expect((row.values[2].options as OptionLike[]).map((o) => [o.value, o.name, o.description])).toEqual([
       ['instance', 'This Instance', 'Run Steps on this n8n accepts the steps this key signed'],
-      ['rebind', 'Re-Bind Source', 'A key of another n8n instance: only for bringing its approved steps here to be approved again, never for running them'],
     ]);
     expect(revoked).toMatchObject({ displayName: 'Revoked Versions', default: '', noDataExpression: true, placeholder: 'orders-export: below 7' });
     expect(revoked.description).toBe(

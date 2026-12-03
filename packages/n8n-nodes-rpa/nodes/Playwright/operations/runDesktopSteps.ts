@@ -6,6 +6,7 @@ import { loadControlProtocol, RPA_CONTROL_CREDENTIAL, rpaControlConfig } from '.
 import { auditRepairHeldByPolicy, verifiedKeyFingerprint, type RunTrail } from '../audit/event.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
+import { evidenceInput, noteEvidence } from '../evidence.js';
 import { noteRepairRan, repairAlreadyRan } from '../execute.js';
 import type { GuardStoreDeps } from '../guard-store.js';
 import { lazyChatModel } from '../model.js';
@@ -171,6 +172,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
       script: raw, trust, ...way, vars: p.vars, ...(p.secretVars.length ? { secretVars: p.secretVars } : {}), ...(p.secretTargets ? { secretTargets: p.secretTargets } : {}),
       budgetMs, defaultStepTimeoutMs: p.common.timeoutMs, ...(signal ? { signal } : {}),
       ...(repair ? { repair: held ? { ...repair, held } : repair } : {}),
+      ...evidenceInput(ctx, policyState),
     });
   } catch (error) {
     return configError(errorMessage(error));
@@ -193,6 +195,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     const hint = r.code === 'drift_detected' && p.aiRepair && !modelConnected ? ` (${NO_MODEL})` : '';
     const said = `${withVariableHint(r.message)}${hint}`;
     const message = failedRepair ? `${said}${/[.!?]$/.test(said) ? '' : '.'} ${REPAIR_NOT_AGAIN}` : said;
+    noteEvidence(ctx, r);
     const item = await failureItem(ctx, { ...r, message }, id, paired);
     Object.assign(item.json.details as IDataObject, controlFacts(r));
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
