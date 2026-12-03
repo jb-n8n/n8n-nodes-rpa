@@ -60,6 +60,15 @@ on:
       - "packages/engine/src/import/*.ts"
       # The rpa-control/1 cases the RPA Supervisor's ControlMessages tests read in place.
       - "images/control/protocol/fixtures/**"
+      # What the step "Run the scenario through RPA Control" starts from this checkout: the service, its migrations and
+      # protocol module (the limits and messages the C# side agrees with), the packages npm ci installs for it, and the
+      # test's TLS front.
+      - "images/control/src/**"
+      - "images/control/protocol/*.mjs"
+      - "images/control/migrations/**"
+      - "images/control/package.json"
+      - "images/control/package-lock.json"
+      - "deploy/test/tls-front.mjs"
       # Section 10 of the Windows guide, which the installer's Pester tests compare with the installer.
       - "docs/install/windows.md"
       - ".github/workflows/desktop.yml"
@@ -94,9 +103,22 @@ on:
       - "packages/engine/src/import/*.ts"
       # The rpa-control/1 cases the RPA Supervisor's ControlMessages tests read in place.
       - "images/control/protocol/fixtures/**"
+      # What the step "Run the scenario through RPA Control" starts from this checkout: the service, its migrations and
+      # protocol module (the limits and messages the C# side agrees with), the packages npm ci installs for it, and the
+      # test's TLS front.
+      - "images/control/src/**"
+      - "images/control/protocol/*.mjs"
+      - "images/control/migrations/**"
+      - "images/control/package.json"
+      - "images/control/package-lock.json"
+      - "deploy/test/tls-front.mjs"
       # Section 10 of the Windows guide, which the installer's Pester tests compare with the installer.
       - "docs/install/windows.md"
       - ".github/workflows/desktop.yml"
+  # Nightly, like ci.yml's long jobs: the run through RPA Control on Windows is the only proof of the C# side against the
+  # service, and the nightly run catches a path the lists above miss. Offset from ci.yml's run.
+  schedule:
+    - cron: "41 1 * * *"
   workflow_dispatch:
   # For a workflow that needs the package. Any job of the calling run can upload an artifact of the same name, with a
   # .sha256 file that matches its own zip, before the caller downloads it. So a caller downloads the artifact by its
@@ -127,7 +149,7 @@ permissions: {}
 # is the caller's name, so the called run's group is neither the caller's own group nor that of a desktop run of the
 # same ref.
 concurrency:
-  group: desktop-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  group: desktop-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}${{ github.event_name == 'schedule' && ' schedule' || '' }}
   cancel-in-progress: true
 
 env:
