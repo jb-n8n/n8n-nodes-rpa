@@ -284,8 +284,8 @@ changed without a moment where one replica refuses what the other accepts:
 and the second only when the first is refused as unauthorized.
 
 Two command lines use it. Inside the image, next to the service, `entrypoint.sh control <command>` reads the
-service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file. In the
-Compose stack, where the admin listener is on the container's loopback only:
+service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file, and
+no other (the service checks the rest when it starts). In the Compose stack, where the admin listener is on the container's loopback only:
 
 ```sh
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance

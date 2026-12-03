@@ -26,6 +26,7 @@ const ENV = {
 /** Runs the command line with a stand-in fetch that answers `answer(request)`; returns the code, output and requests. */
 async function cli(argv, { env = ENV, answer = () => ({ status: 500, body: {} }) } = {}) {
   const sent = [];
+  const read = [];
   let out = '';
   let err = '';
   const fetchImpl = async (url, init) => {
@@ -35,8 +36,12 @@ async function cli(argv, { env = ENV, answer = () => ({ status: 500, body: {} })
     if (a instanceof Error) throw a;
     return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } });
   };
-  const code = await runAdminCli(argv, { env, readFile: (p) => FILES[p], out: (s) => (out += `${s}\n`), err: (s) => (err += `${s}\n`), fetchImpl });
-  return { code, out, err, sent };
+  const readFile = (p) => {
+    read.push(p);
+    return FILES[p];
+  };
+  const code = await runAdminCli(argv, { env, readFile, out: (s) => (out += `${s}\n`), err: (s) => (err += `${s}\n`), fetchImpl });
+  return { code, out, err, sent, read };
 }
 const count = (text, part) => text.split(part).length - 1;
 
@@ -207,6 +212,26 @@ test('an admin key that has expired is said plainly, with the time, before anyth
   assert.deepEqual(r.sent, []);
   assert.match(r.err, /the admin key expired on 2020-01-01T00:00:00.000Z: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and restart RPA Control/);
   assert.ok(!(r.out + r.err).includes(ADMIN_KEY));
+});
+
+test('the command line reads only what it uses, so a setting the service alone needs cannot stop it (docker compose exec)', async () => {
+  // docker compose exec starts the command line beside the service with the container's environment, not through the
+  // compose file's start script, which is where the audit key's file is named. The service checks every setting when
+  // it starts; the command line needs the admin listener and the admin key, and reads no other secret file.
+  const env = {
+    ...ENV,
+    RPA_CONTROL_AUDIT_URL: 'https://siem.example.com/rpa-audit',
+    RPA_CONTROL_AUDIT_HMAC_KEY_FILE: '',
+    RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: '',
+    RPA_CONTROL_AUDIT_CA_FILE: '',
+  };
+  const answer = () => ({ status: 200, body: { endpoint: 'siem.example.com', backlog: 0, abandoned: 0, lastDeliveredAt: null, lastError: null } });
+  const r = await cli(['audit'], { env, answer });
+  assert.equal(r.err, '');
+  assert.equal(r.code, 0);
+  assert.equal(r.sent[0].url, 'http://127.0.0.1:8081/v1/admin/audit');
+  assert.match(r.out, /^Audit events are delivered to siem\.example\.com\.$/m);
+  assert.deepEqual([...new Set(r.read)], ['/run/secrets/admin-key'], 'the admin key is the only file the command line reads');
 });
 
 const OLD_VALUE = '55555555-5555-4555-8555-555555555555';

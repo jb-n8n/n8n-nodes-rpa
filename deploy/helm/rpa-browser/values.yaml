@@ -168,7 +168,9 @@ control:
   image:
     # The published image, released with rpa-browser under the same version; set it for a mirror of your own.
     repository: ghcr.io/jb-n8n/rpa-control
-    # At least one of tag and digest, as for image above.
+    # Empty tag and digest (the default): the tag is image.tag, the browser service's, since the two are released
+    # under one version. A change of image.tag then also upgrades RPA Control, and the upgrade runs its migration Job
+    # (database.migrate). Set tag or digest to pin RPA Control on its own; set, it wins.
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
@@ -248,6 +250,15 @@ control:
     hmacKeySecret:
       name: ""
       key: hmac-key
+    # For a collector that wants a token: an existing Secret whose key holds the whole Authorization header value sent
+    # with every delivery (RPA_CONTROL_AUDIT_AUTHORIZATION_FILE), one line of printable ASCII with the scheme your
+    # collector names, such as Bearer <token>. It may be another key of the Secret of hmacKeySecret:
+    # kubectl create secret generic rpa-control-audit --from-file=hmac-key=hmac-key --from-file=authorization=authorization
+    # Mounted as a file, read-only, like the HMAC key; never an environment value. Needs url. Empty name (the default):
+    # no Authorization header.
+    authorizationSecret:
+      name: ""
+      key: authorization
     # A ConfigMap holding the PEM certificate of the CA that issued the collector's certificate, when that is not a public
     # one (RPA_CONTROL_AUDIT_CA_FILE). Empty: the public CAs only.
     caConfigMap:
@@ -281,6 +292,10 @@ control:
       key: ca.crt
     # Required while networkPolicy.enabled: where the identity provider is (egress on 443), for example
     # [{ipBlock: {cidr: 0.0.0.0/0}}] for a provider on the internet such as Entra ID, or a podSelector for one in the cluster.
+    # 0.0.0.0/0 reaches public addresses only: the chart cuts the private ranges (10.0.0.0/8, 172.16.0.0/12,
+    # 192.168.0.0/16, 100.64.0.0/10, fc00::/7), the link-local and the metadata ranges (networkPolicy above) out of
+    # each ipBlock as except. For a provider inside your network give its own range (10.20.0.0/24): a block inside a
+    # private range keeps it. A block inside a metadata range is refused.
     identityProviderTo: []
   # A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES).
   approveNewMachines: false
@@ -308,8 +323,11 @@ control:
   networkPolicy:
     service:
       # Required: who else may reach the service listener (8080). tls.mode pod: n8n's pods (n8n.podSelector) are
-      # always admitted; list the machines' or the load balancer's ranges here. tls.mode proxy: only the proxy (your
-      # ingress controller's pods); n8n reaches RPA Control through it, at the one address.
+      # always admitted; list the machines' or the load balancer's ranges here. Empty with tls.mode pod, service.type
+      # LoadBalancer and service.externalTrafficPolicy Local (the pod then sees each machine's own address): the ranges
+      # of service.loadBalancerSourceRanges, the same rule. A load balancer that does not pass the client's address on
+      # (one that proxies TCP) needs its own ranges listed here. tls.mode proxy: only the proxy (your ingress
+      # controller's pods); n8n reaches RPA Control through it, at the one address.
       from: []
     admin:
       # Who may reach the admin listener (8081: admin API, /metrics): named namespaces and pods only (no ipBlock, no

@@ -13,7 +13,7 @@ resource "aws_security_group" "db" {
 
   name        = "${var.name}-db"
   description = "RPA Control database: from the RPA Control task only"
-  vpc_id      = var.vpc_id
+  vpc_id      = local.vpc_id
   tags        = merge(var.tags, { Name = "${var.name}-db" })
 }
 
