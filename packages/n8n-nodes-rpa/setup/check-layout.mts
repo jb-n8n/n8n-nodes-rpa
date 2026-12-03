@@ -1,6 +1,7 @@
-// `npx n8n-nodes-rpa check layout [--fix-run-steps]`: whether this n8n is laid out so that the people who edit bots
-// cannot approve them. It reads n8n's public API with the API key it is given (N8N_API_KEY) and changes nothing, except
-// with --fix-run-steps, and then only two credential slots on Run Steps nodes.
+// `npx n8n-nodes-rpa check layout [--fix]`: whether this n8n is laid out so that the people who edit bots cannot approve
+// them, and whether every bot can get its approved steps. It reads n8n's public API with the API key it is given
+// (N8N_API_KEY) and changes nothing, except with --fix, and then only two credential slots on Run Steps nodes and the
+// list of callers of RPA: Approved steps.
 //
 // What it reads: the workflows (their nodes, owner project and settings), the credentials (type, name, and the projects
 // each is owned by or shared with: never their data), the projects and their members, the users' global roles, and, for
@@ -12,9 +13,14 @@
 //
 // Which workflow is what: an approval workflow has an RPA node that signs (Sign Steps without Check Only); a bot
 // workflow has a Run Steps node and signs nothing; the coding agent's workflows are those with Available in MCP on that
-// hold an RPA node. Archived workflows are not counted.
+// hold an RPA node. RPA: Approved steps is found by its stamp, else its name. Archived workflows are not counted.
 //
-// --fix-run-steps: every Run Steps node that holds RPA Step Signing gets the RPA Step Verification of its workflow's
+// --fix, the callers: each workflow of another project that calls RPA: Approved steps (an Execute Workflow node that
+// picks it) and is not let in goes on its list of callers; its setting becomes "workflows in a list", and every id on the
+// list stays (setup/callers.mts). It never chooses "any workflow", never takes a caller off, and never adds a workflow
+// that does not call it. The reader is read again just before its write and read back after.
+//
+// --fix, Run Steps: every Run Steps node that holds RPA Step Signing gets the RPA Step Verification of its workflow's
 // project (owned by or shared with it; exactly one, else the workflow is refused) in place of RPA Step Signing. Before it
 // asks, n8n's tests of the two credentials must say that the signing key is HMAC (0.2) and that the verify credential has
 // a Legacy HMAC Key (the 0.2 approvals then verify through it, as Run Steps reads that key first). n8n never gives a key
@@ -29,7 +35,10 @@ import { ACCEPT_HMAC_UNTIL } from '../../engine/src/lane/trust.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_ENV, POLICY_FILE_ENV, type PolicyEngine } from '../nodes/Playwright/policy.js';
+import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
+import { SHIPPED_WORKFLOWS, stampOf, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
+import { ANY, calledIds, callerIdsOf, isReader, LIST, mayCall, withCallers } from './callers.mjs';
 import { readArgs, readTextFile, usageAnswer } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { redactor } from './io.mjs';
@@ -46,18 +55,20 @@ const VERIFY = STEP_VERIFY_CREDENTIAL;
 const SECRET_TYPES: Record<string, string> = { [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.secretVariables]: 'RPA Secret Variables' };
 const SECRET_ON_ARGV = /n8n_api_|rpa_(?:ak|ck|et|cs|ch)_|^eyJ[A-Za-z0-9_-]{10,}\./;
 const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
-/** The word the person types to let --fix-run-steps write. */
+/** The word the person types to let --fix write. */
 const CONFIRM_WORD = 'CHANGE';
-const FIX_FLAG = '--fix-run-steps';
+const FIX_FLAG = '--fix';
+const WHO_CHANGED = "n8n's API does not say who changed a workflow last: before you type CHANGE, look at each workflow above in n8n (its history) and make sure it is a bot that may read approved steps.";
 const PUBLISHED_AGAIN = 'Each published workflow gets a new version and is published again, as Publish in n8n does (its triggers are registered again; running executions are not stopped).';
 const SAME_KEYS = "n8n never gives a key back, so this cannot compare the two keys: the Legacy HMAC Key of each RPA Step Verification must be the Signing Key of the RPA Step Signing it takes the place of, or those bots stop with script_untrusted.";
 
-const FLAGS = { url: { type: 'string' }, 'fix-run-steps': { type: 'boolean' } } as const;
+const FLAGS = { url: { type: 'string' }, fix: { type: 'boolean' } } as const;
 
 type Json = Record<string, any>;
 interface Ref { id: string; name: string }
 export interface Finding {
-  code: 'signing_on_run_steps' | 'approvals_with_bots' | 'signing_with_bots' | 'approver_edits_bots' | 'agent_wider' | 'secret_without_policy' | 'no_projects';
+  code: 'signing_on_run_steps' | 'approvals_with_bots' | 'signing_with_bots' | 'approver_edits_bots' | 'agent_wider' | 'secret_without_policy' | 'no_projects'
+    | 'reader_any' | 'reader_caller_not_listed' | 'steps_table_direct' | 'import_without_reader';
   sentence: string;
   workflow?: Ref;
   node?: string;
@@ -94,6 +105,28 @@ const credIdOf = (n: Json, type: string): string | undefined => {
 /** The projects a credential is owned by or shared with (n8n's list item: shared[] = { id, name, role }). */
 const projectsOfCredential = (c: Json): { id: string; name?: string; owner: boolean }[] =>
   (Array.isArray(c?.shared) ? c.shared : []).filter((s: Json) => typeof s?.id === 'string').map((s: Json) => ({ id: s.id, name: typeof s.name === 'string' ? s.name : undefined, owner: s.role === 'credential:owner' }));
+/** A node that names playwright_steps as a value: a Data Table node that makes, reads, writes or lists it. */
+const onTheTable = (n: Json): boolean => {
+  const names = (v: unknown): boolean => v === STEPS_TABLE || (Array.isArray(v) ? v.some(names) : typeof v === 'object' && v !== null && Object.values(v).some(names));
+  return n?.type !== 'n8n-nodes-base.stickyNote' && names(n?.parameters);
+};
+/** The shipped workflows that use playwright_steps themselves: the two approval workflows, the reader and RPA: Operations. */
+const MAY_USE_THE_TABLE: ShippedWorkflow[] = ['importForm', 'approveByEmail', 'approvedSteps', 'operations'];
+/** The shipped workflows whose Import Steps hands a bot over: the import form and the agent entry. */
+const WRITE_BOTS: ShippedWorkflow[] = ['importForm', 'codingAgentAccess'];
+/** Whether a workflow is one of these shipped workflows: by its stamp, else by its name (or its name up to 0.2.0), as the setup command finds them. */
+const shippedAs = (w: Json, keys: ShippedWorkflow[]): boolean => {
+  const stamp = stampOf(w ?? {});
+  if (stamp) return keys.some((k) => SHIPPED_WORKFLOWS[k].id === stamp.id);
+  const name = String(w?.name ?? '');
+  return keys.some((k) => [SHIPPED_WORKFLOWS[k].name, SHIPPED_WORKFLOWS[k].was].some((x) => typeof x === 'string' && (name === x || name.startsWith(`${x} (`))));
+};
+/** Whether Import Steps' Options → Approved Steps Workflow picks a workflow. */
+const readerPicked = (n: Json): boolean => {
+  const raw = n?.parameters?.options?.approvedStepsWorkflowId;
+  const id = typeof raw === 'string' ? raw : raw?.value;
+  return typeof id === 'string' && id.trim() !== '';
+};
 /** "a", "a and b", "a and 2 more". */
 const andMore = (names: string[]) => (names.length <= 1 ? names.join('') : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names[0]} and ${names.length - 1} more`);
 
@@ -136,7 +169,7 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
   const { values, positionals } = read;
   if (values.help) return usageAnswer(COMMAND, CHECK_LAYOUT_USAGE);
   if (positionals.length) return { ...usageError(COMMAND, 'check layout takes no other words: give its flags only.', CHECK_LAYOUT_USAGE), exit: 2 };
-  const fix = values['fix-run-steps'] === true;
+  const fix = values.fix === true;
 
   const n8n = parseN8nUrl(values.url ?? DEFAULT_URL, '--url');
   if (n8n.problem !== undefined) return { ...usageError(COMMAND, n8n.problem, CHECK_LAYOUT_USAGE), exit: 2 };
@@ -188,6 +221,55 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
       findings.push({
         code: 'signing_on_run_steps', workflow: refOf(w), node: String(n.name), credential: signing,
         sentence: `Workflow ${q(w.name, w.id)}, node ${q(n.name)}: Run Steps holds RPA Step Signing ${q(signing.name, signing.id)}, so the key that approves bots can be used by a workflow that runs them. Fix: npx n8n-nodes-rpa check layout ${FIX_FLAG} (it picks RPA Step Verification there and clears RPA Step Signing).`,
+      });
+    }
+  }
+
+  // RPA: Approved steps: who may call it, and who calls it.
+  const readers = new Map<string, Json>(workflows.filter(isReader).map((w) => [String(w.id), w]));
+  // Every workflow that calls each reader, and those of them it does not let in.
+  const callersOf = new Map<string, Json[]>();
+  const shutOut = new Map<string, Json[]>();
+  for (const r of readers.values()) {
+    if (r.settings?.callerPolicy === ANY) {
+      findings.push({
+        code: 'reader_any', workflow: refOf(r), ...(ownerProject(r, 'workflow') ? { project: projectRef(ownerProject(r, 'workflow')!) } : {}),
+        sentence: `${q(r.name, r.id)} can be called by any workflow, so every workflow of every user of this n8n can read every bot's steps and who approved them. Fix: in n8n, set its Settings → This workflow can be called by to the workflows in a list.`,
+      });
+    }
+  }
+  for (const w of workflows) {
+    const from = ownerProject(w, 'workflow');
+    for (const id of calledIds(w)) {
+      const r = readers.get(id);
+      if (!r || String(r.id) === String(w.id)) continue;
+      const at = ownerProject(r, 'workflow');
+      callersOf.set(id, [...(callersOf.get(id) ?? []), w]);
+      if (!from || !at || mayCall(r.settings, String(w.id), from === at)) continue;
+      shutOut.set(id, [...(shutOut.get(id) ?? []), w]);
+      findings.push({
+        code: 'reader_caller_not_listed', workflow: refOf(w), project: projectRef(from),
+        sentence: `Workflow ${q(w.name, w.id)} in project ${q(projectName(from))} calls ${q(r.name, r.id)} of project ${q(projectName(at))}, which does not let it in (This workflow can be called by), so it cannot run. Fix: npx n8n-nodes-rpa check layout ${FIX_FLAG} (it puts ${q(w.name, w.id)} on the list of callers of ${q(r.name, r.id)}).`,
+      });
+    }
+  }
+  // playwright_steps used directly outside the approvals: by a workflow of a project that holds no approval workflow and no
+  // reader, other than the four shipped workflows that are meant to.
+  const approvalsSide = new Set(workflows.filter((w) => isApproval(w) || isReader(w)).map((w) => ownerProject(w, 'workflow')).filter((p): p is string => p !== undefined));
+  for (const w of workflows) {
+    const p = ownerProject(w, 'workflow');
+    if (!p || approvalsSide.has(p) || shippedAs(w, MAY_USE_THE_TABLE) || !nodesOf(w).some(onTheTable)) continue;
+    findings.push({
+      code: 'steps_table_direct', workflow: refOf(w), project: projectRef(p),
+      sentence: `Workflow ${q(w.name, w.id)} in project ${q(projectName(p))} uses ${STEPS_TABLE} itself, so it gets that project's own table, which no approval writes, in place of the approved steps. Fix: in n8n, replace its Data Table node with an Execute Workflow node that calls RPA: Approved steps.`,
+    });
+  }
+  // A shipped Import Steps node that hands a bot over without the reader picked: that bot cannot get its approved steps.
+  for (const w of workflows.filter((x) => shippedAs(x, WRITE_BOTS))) {
+    for (const n of nodesOf(w).filter((x) => isRpa(x) && x.parameters?.operation === 'importSteps' && x.parameters?.options?.tryOnly !== true && !readerPicked(x))) {
+      findings.push({
+        code: 'import_without_reader', workflow: refOf(w), node: String(n.name),
+        sentence: `Workflow ${q(w.name, w.id)}, node ${q(n.name)}: Import Steps names no RPA: Approved steps, so the bot it hands over has nothing to get its approved steps from. Fix: in n8n, pick RPA: Approved steps in its Options → Approved Steps Workflow.`,
       });
     }
   }
@@ -361,18 +443,29 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
       text, exit: 1,
     };
   }
-  return fixRunSteps(client, { targets, credentials, projectName, findings, report, lines, deps });
+  // The callers to put on each reader's list: those it shuts out and, when its setting becomes "workflows in a list", those
+  // of its own project that call it now (n8n then lets in only the workflows on the list). One that allows any workflow
+  // shuts nobody out.
+  const lists: ReaderChange[] = [...shutOut.keys()].map((id) => {
+    const reader = readers.get(id)!;
+    const listed = callerIdsOf(reader.settings);
+    const add = (callersOf.get(id) ?? []).filter((w) => !listed.includes(String(w.id)));
+    return { reader, add, becomesList: reader.settings?.callerPolicy !== LIST, result: 'ready' as Result };
+  });
+  return fixLayout(client, { targets, lists, credentials, projectName, findings, report, lines, deps });
 }
 
 type Result = 'ready' | 'refused_before' | 'changed' | 'draft' | 'refused' | 'failed';
 interface Change { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify?: Ref; project?: string; result: Result; note?: string }
+/** Workflows that call `reader` to put on its list of callers. */
+interface ReaderChange { reader: Json; add: Json[]; becomesList: boolean; result: Result; note?: string }
 
-/** --fix-run-steps: the list, the one question, the writes, each read back. */
-async function fixRunSteps(client: Client, c: {
-  targets: { workflow: Json; node: Json; signing: Ref }[]; credentials: Json[]; projectName: (id: string) => string; findings: Finding[];
+/** --fix: the list of every change, the one question, the writes, each read back. */
+async function fixLayout(client: Client, c: {
+  targets: { workflow: Json; node: Json; signing: Ref }[]; lists: ReaderChange[]; credentials: Json[]; projectName: (id: string) => string; findings: Finding[];
   report: Json; lines: () => string[]; deps: LayoutDeps;
 }): Promise<Outcome> {
-  const { targets, credentials, projectName } = c;
+  const { targets, lists, credentials, projectName } = c;
   // One change per workflow, all its nodes or none.
   const byWorkflow = new Map<string, Change>();
   for (const t of targets) {
@@ -443,24 +536,38 @@ async function fixRunSteps(client: Client, c: {
     ? `  ${where(ch, node)}: RPA Step Signing ${q(signing.name, signing.id)} -> RPA Step Verification ${q(ch.verify!.name, ch.verify!.id)}${ch.workflow.active === true ? ' (published: a new version, published again)' : ''}`
     : `  ${where(ch, node)}: NOT CHANGED: ${ch.note}.`)));
   const ready = changes.filter((ch) => ch.result === 'ready');
+  // Who would read approved steps: each workflow by name, id, project and when it last changed.
+  const projectOf = (w: Json) => { const p = ownerProject(w, 'workflow'); return p ? q(projectName(p)) : 'a project n8n does not name'; };
+  const callerLine = (w: Json) => `    ${q(w.name, w.id)} (id ${clean(w.id)}) of project ${projectOf(w)}${typeof w.updatedAt === 'string' ? `, last changed ${clean(w.updatedAt)}` : ''}`;
+  const readerName = (l: ReaderChange) => `${q(l.reader.name, l.reader.id)} (id ${clean(l.reader.id)}) of project ${projectOf(l.reader)}`;
+  const listsLines = lists.flatMap((l) => [
+    `  ${readerName(l)}${l.becomesList ? ': This workflow can be called by becomes the workflows in a list, with every workflow that calls it' : ''}; on its list of callers, these workflows that call it:`,
+    ...l.add.map(callerLine),
+  ]);
   const head = [
     ...c.lines(),
     '',
     `${FIX_FLAG}: on these Run Steps nodes RPA Step Verification takes the place of RPA Step Signing; nothing else in their workflows changes:`,
     ...(listLines.length ? listLines : ['  (none)']),
+    `${FIX_FLAG}: these workflows may then read approved steps (who approved them, and how each bot works); nobody is taken off a list, and nothing else changes:`,
+    ...(listsLines.length ? [...listsLines, `  ${WHO_CHANGED}`] : ['  (none)']),
   ];
+  const all = () => [...changes, ...lists];
   const summary = () => {
-    const count = (r: Result) => changes.filter((ch) => ch.result === r).length;
+    const count = (r: Result) => all().filter((ch) => ch.result === r).length;
     return { changed: count('changed'), draft: count('draft'), refused: count('refused') + count('refused_before'), failed: count('failed') };
   };
   const finish = (text: string[], asked: boolean): Outcome => {
     const s = summary();
-    const left = c.findings.filter((f) => f.code !== 'signing_on_run_steps').length + changes.filter((ch) => ch.result !== 'changed').reduce((n, ch) => n + ch.nodes.length, 0);
+    const left = c.findings.filter((f) => f.code !== 'signing_on_run_steps' && f.code !== 'reader_caller_not_listed').length
+      + changes.filter((ch) => ch.result !== 'changed').reduce((n, ch) => n + ch.nodes.length, 0) + lists.filter((l) => l.result !== 'changed').length;
+    const outcome = (r: Result) => (r === 'refused_before' ? 'refused' : r);
     const data = {
       ...c.report,
       fix: {
         asked, ...s,
-        workflows: changes.map((ch) => ({ workflow: refOf(ch.workflow), nodes: ch.nodes.map((x) => String(x.node.name)), ...(ch.verify ? { verify: ch.verify } : {}), result: ch.result === 'refused_before' ? 'refused' : ch.result, ...(ch.note ? { note: ch.note } : {}) })),
+        workflows: changes.map((ch) => ({ workflow: refOf(ch.workflow), nodes: ch.nodes.map((x) => String(x.node.name)), ...(ch.verify ? { verify: ch.verify } : {}), result: outcome(ch.result), ...(ch.note ? { note: ch.note } : {}) })),
+        callers: lists.map((l) => ({ workflow: refOf(l.reader), add: l.add.map(refOf), result: outcome(l.result), ...(l.note ? { note: l.note } : {}) })),
       },
     };
     const all = [...text, ...(asked ? [`Changed ${s.changed}, saved as a draft ${s.draft}, refused ${s.refused}, failed ${s.failed}.`] : [])].join('\n');
@@ -468,7 +575,8 @@ async function fixRunSteps(client: Client, c: {
     return { env: { ok: false, command: COMMAND, error: { code: 'FINDINGS', message: `${left} ${left === 1 ? 'finding is' : 'findings are'} left.`, fix: 'Read each line (data.findings and data.fix.workflows): each says the one thing to do.', decidedBy: 'person' }, data }, text: all, exit: 1 };
   };
 
-  if (!ready.length) return finish([...head, 'Nothing to change.'], false);
+  const writes = ready.length + lists.length;
+  if (!writes) return finish([...head, 'Nothing to change.'], false);
   const interactive = c.deps.interactive ?? (() => process.stdin.isTTY === true && process.stderr.isTTY === true);
   if (!interactive()) {
     const text = [...head, `${FIX_FLAG} needs you at a terminal, to type ${CONFIRM_WORD}: run it by hand. Nothing was changed.`].join('\n');
@@ -476,10 +584,10 @@ async function fixRunSteps(client: Client, c: {
   }
   const ask = c.deps.ask ?? askOnTerminal;
   // The list and what the change means, before the one question (on stderr: --json keeps stdout to its one object).
-  process.stderr.write(`${redactor.redact([...head, PUBLISHED_AGAIN, SAME_KEYS].join('\n'))}\n`);
-  const answer = await ask(`Type ${CONFIRM_WORD} to change ${ready.length === 1 ? 'this workflow' : `these ${ready.length} workflows`}, anything else to stop: `);
+  process.stderr.write(`${redactor.redact([...head, PUBLISHED_AGAIN, ...(ready.length ? [SAME_KEYS] : [])].join('\n'))}\n`);
+  const answer = await ask(`Type ${CONFIRM_WORD} to change ${writes === 1 ? 'this workflow' : `these ${writes} workflows`}, anything else to stop: `);
   if (answer !== CONFIRM_WORD) {
-    for (const ch of ready) Object.assign(ch, { result: 'refused_before', note: 'not changed: you did not type CHANGE' });
+    for (const ch of [...ready, ...lists]) Object.assign(ch, { result: 'refused_before', note: 'not changed: you did not type CHANGE' });
     return finish(['Nothing was changed.'], false);
   }
 
@@ -548,6 +656,62 @@ async function fixRunSteps(client: Client, c: {
     const live = !wasLive || (typeof back!.json.activeVersionId === 'string' && back!.json.activeVersionId === back!.json.versionId);
     if (!live) say('draft', `saved as a draft, still live with the old version: publish it in n8n (n8n said: ${said}).`, said);
     else say('changed', wasLive ? 'changed, and published again.' : 'changed.');
+  }
+
+  // The lists of callers: only the reader's settings change; read again just before, read back after.
+  for (const l of lists) {
+    const id = String(l.reader.id);
+    const ids = l.add.map((w) => String(w.id));
+    const say = (result: Result, line: string, note?: string) => {
+      Object.assign(l, { result, ...(note ? { note } : {}) });
+      results.push(`  ${readerName(l)}: ${line}`);
+    };
+    let fresh: ApiResponse | undefined;
+    try {
+      fresh = await client.api('GET', `/workflows/${encodeURIComponent(id)}`);
+    } catch {
+      fresh = undefined;
+    }
+    if (fresh?.status !== 200 || !Array.isArray(fresh.json?.nodes)) {
+      const why = fresh ? client.reason(fresh) : 'no answer';
+      say(fresh?.status === 403 || fresh?.status === 404 ? 'refused' : 'failed', `refused by n8n (${why}): nothing changed.`, why);
+      continue;
+    }
+    const w = fresh.json as Json;
+    const was = callerIdsOf(w.settings);
+    // Read again just now: one a person set to any workflow meanwhile is left as it is.
+    if (w.settings?.callerPolicy === ANY) {
+      say('failed', 'not changed: it can be called by any workflow now, as set in n8n meanwhile. Run this again.', 'changed in n8n meanwhile');
+      continue;
+    }
+    const settings = withCallers(w.settings, ids);
+    let put: ApiResponse | undefined;
+    let putError: string | undefined;
+    if (settings) {
+      try {
+        put = await client.api('PUT', `/workflows/${encodeURIComponent(id)}?publishIfActive=true`, { name: w.name, nodes: w.nodes, connections: w.connections, settings });
+      } catch (err) {
+        putError = clean((err as Error).message);
+      }
+    }
+    let back: ApiResponse | undefined;
+    try {
+      back = await client.api('GET', `/workflows/${encodeURIComponent(id)}`);
+    } catch {
+      back = undefined;
+    }
+    const now = back?.status === 200 ? callerIdsOf(back.json?.settings) : [];
+    const written = back?.status === 200 && back.json?.settings?.callerPolicy === LIST && [...was, ...ids].every((x) => now.includes(x));
+    const said = put ? client.reason(put) : putError ?? 'no answer';
+    if (!written) {
+      if (put && (put.status === 403 || put.status === 404)) say('refused', `refused by n8n (${said}): nothing changed.`, said);
+      else say('failed', `FAILED (${said}): n8n did not keep the list as written.`, said);
+      continue;
+    }
+    const wasLive = w.active === true || (typeof w.activeVersionId === 'string' && w.activeVersionId !== '');
+    const live = !settings || !wasLive || (typeof back!.json.activeVersionId === 'string' && back!.json.activeVersionId === back!.json.versionId);
+    if (!live) say('draft', `saved as a draft, still live with the old version: publish it in n8n (n8n said: ${said}).`, said);
+    else say('changed', `its list of callers holds ${l.add.map((x) => q(x.name, x.id)).join(', ')}${settings && wasLive ? ', published again' : ''}.`);
   }
   // The list was printed before the question: the answer says what became of each.
   return finish(['Done:', ...results], true);

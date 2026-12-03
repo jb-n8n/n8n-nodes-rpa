@@ -65,7 +65,7 @@ import {
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { entryFailed, entryLine, setupEntry } from './entry.mjs';
-import { approvedStepsOn, approvedStepsValue, setupApprovedSteps } from './approved-steps.mjs';
+import { approvedStepsOn, approvedStepsValue, letCallersIn, setupApprovedSteps } from './approved-steps.mjs';
 import { setupAlerts } from './alerts.mjs';
 import { differenceLines, judge, syncShipped, SYNCED, type Verdict } from './sync.mjs';
 import { SHIPPED_WORKFLOWS, stampOf } from '../nodes/Playwright/shipped-workflows.js';
@@ -1276,6 +1276,17 @@ async function run(inputs: Inputs): Promise<number> {
       else if (e.made && reused) record.made.push(`the agent entry "${e.name}"`);
     } catch (err) {
       warn(entryFailed(err instanceof Stop ? err.message : clean(redact((err as Error)?.message))));
+    }
+  }
+
+  // --profile enterprise: the agent entry, in "RPA bots", reads approved steps through RPA: Approved steps, in "RPA
+  // approvals": it goes on the reader's list of callers (approved-steps.mts letCallersIn). Never "any workflow".
+  if (projects && entry) {
+    try {
+      const line = await letCallersIn(client, reader, [entry]);
+      if (line) say(line);
+    } catch (err) {
+      warn(err instanceof Stop ? err.message : clean(redact((err as Error)?.message)));
     }
   }
 
