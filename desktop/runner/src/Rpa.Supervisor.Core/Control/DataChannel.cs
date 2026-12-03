@@ -90,9 +90,10 @@ public sealed class ControlDataChannelDialer(HttpMessageHandler handler) : IData
 /// step that failed and why (RPA Control's HTTP status, the sign-in's reason, the runner dialler's reason, or the
 /// operating system's error: ControlConnector.Explain), never with a token, a signature or anything a peer wrote.
 /// Busy: from an open until its channel ends, and after it while the runner may still hold the run the channel began
-/// (RunWatch).
+/// (RunWatch). A channel whose open agreed the resumable data channel is served by ResumableChannel instead, and lives
+/// through a drop of its connection or of the machine leg until its window passes.
 /// </summary>
-public sealed class DataChannels : IDataChannels
+public sealed partial class DataChannels : IDataChannels
 {
     /// <summary>RPA Control accepts a data channel within OpenTimeoutMs of its open.</summary>
     internal static readonly TimeSpan OpenLimit = TimeSpan.FromMilliseconds(ControlProtocol.OpenTimeoutMs);
@@ -138,7 +139,8 @@ public sealed class DataChannels : IDataChannels
         try
         {
             using var hold = _session.Hold();
-            await ServeChannelAsync(request, opened, watch, ct);
+            if (request.Offer is { Resumable: true, ChannelSecret: { } secret }) await ServeResumableAsync(request, secret, opened, watch, ct);
+            else await ServeChannelAsync(request, opened, watch, ct);
         }
         finally
         {
@@ -236,9 +238,9 @@ public sealed class DataChannels : IDataChannels
         }
     }
 
-    private static string OpenProblem(Exception e) => e switch
+    private static string OpenProblem(Exception e, string after = "open") => e switch
     {
-        OperationCanceledException => $"it was not open within {OpenLimit.TotalSeconds:0} s of the open",
+        OperationCanceledException => $"it was not open within {OpenLimit.TotalSeconds:0} s of the {after}",
         DataChannelRefusedException { Status: 401 } => "RPA Control refused it with HTTP 401 (it takes a data channel only from the machine it offered it to, and only in time)",
         DataChannelRefusedException r => $"RPA Control refused it with HTTP {r.Status}",
         _ => $"RPA Control could not be reached: {ControlConnector.Explain(e)}",

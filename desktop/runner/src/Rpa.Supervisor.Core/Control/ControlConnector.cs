@@ -10,7 +10,8 @@ namespace Rpa.Supervisor.Core.Control;
 /// <param name="Sign">Signs a text with the machine key: ECDSA P-256 over SHA-256 of its UTF-8 bytes, the signature in
 /// the protocol's form (as ControlSignatures.Sign makes it). The key never leaves it.</param>
 /// <param name="Version">The RPA Supervisor's version, for heartbeats (major.minor.patch, optionally a pre-release).</param>
-/// <param name="Features">Feature tokens the machine announces in its heartbeats; version 1 defines none.</param>
+/// <param name="Features">Feature tokens the machine announces in its heartbeats, besides those of its data channels
+/// (IDataChannels.Features).</param>
 public sealed record ControlConnectorOptions(Uri Service, string MachineId, Func<string, string> Sign, string Version, IReadOnlyList<string>? Features = null)
 {
     private bool PrintMembers(StringBuilder builder)
@@ -21,8 +22,9 @@ public sealed record ControlConnectorOptions(Uri Service, string MachineId, Func
 }
 
 /// <summary>A data channel RPA Control asked for with open: where to connect, and the Authorization header that proves
-/// the machine (its signature of the open's nonce, for this channel only). ToString leaves the Authorization out.</summary>
-public sealed record DataChannelRequest(Uri Url, string Channel, string Authorization)
+/// the machine (its signature of the open's nonce, for this channel only), and what the open agreed for the channel
+/// (OpenChannel.Offer; none for a resume). ToString leaves the Authorization and the offer out.</summary>
+public sealed record DataChannelRequest(Uri Url, string Channel, string Authorization, ChannelOffer? Offer = null)
 {
     private bool PrintMembers(StringBuilder builder)
     {
@@ -36,7 +38,7 @@ public interface IDataChannels
 {
     /// <summary>Opens the data channel of request and serves it until it closes; the run ends with it. Calls opened once,
     /// when the channel is open (heartbeats then name it). ct is cancelled when the machine leg closes, and the channel
-    /// closes with it.</summary>
+    /// closes with it; a resumable channel's connection drops with it instead, and the channel waits for a resume.</summary>
     Task ServeAsync(DataChannelRequest request, Action opened, CancellationToken ct);
 
     /// <summary>The machine cannot take a run because of its data channels: one is being served, or the runner may still
@@ -45,6 +47,17 @@ public interface IDataChannels
 
     /// <summary>Busy may have changed: a heartbeat goes soon.</summary>
     event Action? BusyChanged;
+
+    /// <summary>Feature tokens the data channels support, for the heartbeat's features.</summary>
+    IReadOnlyList<string> Features => [];
+
+    /// <summary>The resumable channel the machine holds, with its connection open or dropped, until it ends; heartbeats
+    /// name it, on any machine leg.</summary>
+    string? HeldChannel => null;
+
+    /// <summary>RPA Control's resume for the channel the machine holds: opens it again with request (signed over the
+    /// resume's nonce) and serves that connection until it ends. ct is cancelled when the machine leg closes.</summary>
+    Task ResumeAsync(DataChannelRequest request, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>The connector waits Delay before attempt Attempt (counting from 0): Action is retry, pending or parked
@@ -63,9 +76,11 @@ public sealed record ConnectorParked(string Code, DateTimeOffset Since, DateTime
 /// nonce), counts a welcome only after that auth and only for its own machine id, then sends heartbeats (HeartbeatSchedule),
 /// which say busy while the machine's state (IMachineStatus) or its data channels (IDataChannels.Busy) say so.
 /// A second challenge, a challenge after welcome, a welcome for another machine id or a message that does not parse
-/// closes the connection with invalid_message; a message of a type it does not know, a resume, and a second welcome
-/// are ignored. It acts on open only when welcomed and holding no channel and none being opened, once per channel id
-/// and at most MaxChannelAttemptsPerMinute a minute, never for one of the last RememberedChannelIds it acted on.
+/// closes the connection with invalid_message; a message of a type it does not know and a second welcome are ignored.
+/// It acts on open only when welcomed and holding no channel and none being opened, once per channel id and at most
+/// MaxChannelAttemptsPerMinute a minute, never for one of the last RememberedChannelIds it acted on; on resume only for
+/// the resumable channel its data channels hold (IDataChannels.HeldChannel, which heartbeats name on any leg), within
+/// the same count a minute.
 /// revoked, or a close that says revoked or released, counts only after its auth on that connection. Messages up to
 /// MaxPreAuthMessageBytes are taken before welcome and MaxControlMessageBytes after.
 /// A connection on which nothing arrived (a ping, a pong or a message) for SilenceTimeoutMs, and one not welcomed within
@@ -75,7 +90,7 @@ public sealed record ConnectorParked(string Code, DateTimeOffset Since, DateTime
 /// it for good (in version 1 RPA Control's answers are authenticated by TLS only): told after its auth that the
 /// machine is revoked or released, it is parked (Parked, and a failure log line) and asks again after ParkedRetryMs
 /// plus a random part, for as long as the answer repeats; the next welcome ends that state. Every data channel closes
-/// with the machine leg.
+/// with the machine leg (a resumable one waits for a resume, on this leg or a later one).
 /// Its log lines name codes, statuses and close codes, never a body, a close reason that is not an error code, an
 /// exception's message, a signature or a nonce.
 /// </summary>
@@ -94,6 +109,8 @@ public sealed class ControlConnector
     internal static readonly TimeSpan WelcomeDeadline = TimeSpan.FromMilliseconds(ControlProtocol.WelcomeTimeoutMs);
 
     private readonly ControlConnectorOptions _options;
+    // What heartbeats announce: the options' features and the data channels'.
+    private readonly IReadOnlyList<string>? _features;
     private readonly IControlSocketFactory _sockets;
     private readonly IMachineStatus _status;
     private readonly IDataChannels? _channels;
@@ -118,7 +135,10 @@ public sealed class ControlConnector
         _audience = ControlSignatures.AudienceOf(options.Service);
         if (!ControlFormats.Matches("machineId", options.MachineId)) throw ControlMessages.Invalid("machineId");
         if (!ControlFormats.Matches("version", options.Version)) throw ControlMessages.Invalid("version");
-        if (options.Features is { } features
+        _features = channels?.Features is { Count: > 0 } supported
+            ? (options.Features ?? Array.Empty<string>()).Union(supported, StringComparer.Ordinal).ToArray()
+            : options.Features;
+        if (_features is { } features
             && (features.Count > ControlProtocol.MaxFeatures || features.Any(f => !ControlFormats.Matches("feature", f))))
             throw ControlMessages.Invalid("features");
         _options = options;
@@ -265,15 +285,16 @@ public sealed class ControlConnector
 
     /// <summary>Whether an open for this channel id may be acted on: not one of the last RememberedChannelIds acted on,
     /// and fewer than MaxChannelAttemptsPerMinute in the last minute (on the monotonic timestamp). Counts it when it
-    /// may.</summary>
-    private bool MayTry(string channel)
+    /// may. A resume counts in the attempts a minute only: it opens a channel the machine opened before.</summary>
+    private bool MayTry(string channel, bool resume = false)
     {
         lock (_gate)
         {
             var now = _time.GetTimestamp();
             while (_triedAt.Count > 0 && _time.GetElapsedTime(_triedAt.Peek(), now) >= OneMinute) _triedAt.Dequeue();
-            if (_tried.Contains(channel) || _triedAt.Count >= ControlProtocol.MaxChannelAttemptsPerMinute) return false;
+            if ((!resume && _tried.Contains(channel)) || _triedAt.Count >= ControlProtocol.MaxChannelAttemptsPerMinute) return false;
             _triedAt.Enqueue(now);
+            if (resume) return true;
             _tried.Add(channel);
             _triedInOrder.Enqueue(channel);
             if (_triedInOrder.Count > ControlProtocol.RememberedChannelIds) _tried.Remove(_triedInOrder.Dequeue());
@@ -494,6 +515,10 @@ public sealed class ControlConnector
                     Open(open);
                     return null;
 
+                case ResumeChannel resume:
+                    Resume(resume);
+                    return null;
+
                 case Revoked:
                     lock (_gate)
                     {
@@ -504,7 +529,6 @@ public sealed class ControlConnector
                     return new LegEnd(ControlReconnect.Parked, "it sent revoked", ControlErrors.MachineRevoked);
 
                 default:
-                    // resume: not in version 1.
                     return null;
             }
         }
@@ -514,24 +538,58 @@ public sealed class ControlConnector
             lock (_gate)
             {
                 if (_c._channels is null || _ending || _state != LegState.Welcomed || _channel is not null || _opening is not null) return;
-                if (!_c.MayTry(open.Channel)) return;
+                if (_c._channels.HeldChannel is not null || !_c.MayTry(open.Channel)) return;
                 _opening = open.Channel;
             }
-            DataChannelRequest request;
-            try
+            if (Request(open.Channel, open.Nonce, open.Offer) is not { } request)
             {
-                var options = _c._options;
-                var signature = options.Sign(ControlSignatures.DataText(_c._audience, options.MachineId, open.Channel, open.Nonce));
-                request = new DataChannelRequest(new Uri(options.Service, ControlMessages.DataPathOf(open.Channel)), open.Channel,
-                    ControlMessages.DataAuthorization(options.MachineId, signature));
-            }
-            catch (Exception e)
-            {
-                _c._log.Failure(null, $"The data channel {open.Channel} was not opened: the machine key did not sign ({Describe(e)}).");
                 lock (_gate) _opening = null;
                 return;
             }
             _ = ServeAsync(request);
+        }
+
+        // Acts on resume only for the resumable channel the data channels hold, on any leg.
+        private void Resume(ResumeChannel resume)
+        {
+            lock (_gate)
+            {
+                if (_c._channels is null || _ending || _state != LegState.Welcomed) return;
+                if (_c._channels.HeldChannel != resume.Channel || !_c.MayTry(resume.Channel, resume: true)) return;
+            }
+            if (Request(resume.Channel, resume.Nonce, null) is { } request) _ = ResumeAsync(request);
+        }
+
+        // The data channel's request, signed over the nonce of its open or resume; null when the key did not sign (logged).
+        private DataChannelRequest? Request(string channel, string nonce, ChannelOffer? offer)
+        {
+            try
+            {
+                var options = _c._options;
+                var signature = options.Sign(ControlSignatures.DataText(_c._audience, options.MachineId, channel, nonce));
+                return new DataChannelRequest(new Uri(options.Service, ControlMessages.DataPathOf(channel)), channel,
+                    ControlMessages.DataAuthorization(options.MachineId, signature), offer);
+            }
+            catch (Exception e)
+            {
+                _c._log.Failure(null, $"The data channel {channel} was not opened: the machine key did not sign ({Describe(e)}).");
+                return null;
+            }
+        }
+
+        private async Task ResumeAsync(DataChannelRequest request)
+        {
+            try
+            {
+                await _c._channels!.ResumeAsync(request, _closedToken);
+            }
+            catch (OperationCanceledException) when (_closedToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception e)
+            {
+                _c._log.Failure(null, $"A resume of the data channel {request.Channel} failed ({Describe(e)}).");
+            }
         }
 
         private async Task ServeAsync(DataChannelRequest request)
@@ -574,14 +632,14 @@ public sealed class ControlConnector
             lock (_gate)
             {
                 if (_ending || _state != LegState.Welcomed || _heartbeatInFlight) return;
-                channel = _channel;
+                channel = _channel ?? _c._channels?.HeldChannel;
             }
             string text;
             try
             {
                 var status = _c._status.Read();
                 var busy = status.Busy || _c._channels?.Busy == true;
-                text = ControlMessages.HeartbeatMessage(_c._options.Version, status.Mode, status.Session, busy, channel, status.PolicyHash, _c._options.Features);
+                text = ControlMessages.HeartbeatMessage(_c._options.Version, status.Mode, status.Session, busy, channel, status.PolicyHash, _c._features);
             }
             catch (ControlProtocolException e)
             {
