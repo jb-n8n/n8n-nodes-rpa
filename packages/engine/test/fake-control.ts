@@ -11,6 +11,12 @@
 // (4423) skips the machine until its next heartbeat. When the wait ends the worker's connection closes with
 // no_free_machine (4503). Frames are relayed one by one with back pressure: when one side's socket is full, reading
 // from the other pauses until it drains, so the fake never holds a whole data-channel message.
+//
+// With `resumable`, the fake also plays RPA Control and the machine of a resumable data channel (rpa-control/1,
+// Resumable data channel): a worker that announces the feature gets channelFeatures and a channelSecret in `ready`, and
+// the machine's side of the channel is a ResumableWindow (the shared state machine) in front of the runner's
+// connection, which stays open while the worker's connection is down. resume=<channel> is routed by the fake's own
+// record of the channel; tests drop, cut, stall and refuse through the hooks below.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { createServer, type Server } from 'node:https';
@@ -22,6 +28,9 @@ import {
 } from '../src/desktop/control-protocol.js';
 import { fingerprintOf, MAX_MESSAGE_BYTES } from '../src/desktop/client.js';
 import { RUNNER_PATH } from '../src/desktop/protocol.js';
+import {
+  decodeResumableFrame, encodeResumableFrame, RESUME_ERRORS, RESUME_FEATURE, RESUME_LIMITS, ResumableChannelError, ResumableWindow,
+} from '../src/desktop/resumable.js';
 import { acceptKey, encodeFrame, FrameReader, OPCODE } from '../src/desktop/ws.js';
 import type { FakeRunner } from './fake-runner.js';
 import { selfSignedCert } from './fake-runner-cert.js';
@@ -56,6 +65,10 @@ export interface FakeControlOptions {
   heartbeatMs?: number;
   /** The features the machines declare, sent to the worker in `ready`. */
   features?: string[];
+  /** RPA Control and its machines support the resumable channel: a worker that announces it gets one. */
+  resumable?: boolean;
+  /** How long the machine waits before it acknowledges what it received below 1 MiB (default: the protocol's 1 s). */
+  ackDelayMs?: number;
 }
 
 const REASONS: Record<number, string> = {
@@ -72,7 +85,11 @@ interface Waiter {
   expiry: NodeJS.Timeout;
   /** Reads the worker's frames while it waits (pongs and a close only). */
   onData?: (chunk: Buffer) => void;
+  /** The worker announced the resumable channel (X-RPA-Features). */
+  announced: boolean;
 }
+
+const REFUSAL_STATUS: Record<string, number> = { channel_unknown: RESUME_ERRORS.channel_unknown.http };
 
 export class FakeControl {
   readonly clientKey: string;
@@ -88,6 +105,22 @@ export class FakeControl {
   readonly refusals: { status?: number; close?: number; code: string }[] = [];
   /** Every open the fake tried, in order (the machine's name). */
   readonly opens: string[] = [];
+  /** Every byte the worker sent after `ready`, per channel (all its connections, resumes included). */
+  readonly wire = new Map<string, Buffer[]>();
+  /** The X-RPA-Features value of every request, in order (undefined: none). */
+  readonly announced: (string | undefined)[] = [];
+  /** Every resumable channel, in the order opened. */
+  readonly resumable: FakeResumeChannel[] = [];
+  /** The next resume requests are refused with these codes, one each (over HTTP, as RPA Control refuses). */
+  readonly resumeRefusals: string[] = [];
+  /** The next resume requests get these answers from something in front of RPA Control (a load balancer), one each. */
+  readonly resumeForeign: { status: number; body?: string }[] = [];
+  /** The machine refuses the next `resume` frames with these codes, one each. */
+  readonly machineRefusals: ('resume_refused' | 'resume_lost')[] = [];
+  /** The next this many `resume` frames end their connection instead of an answer (a drop during the exchange). */
+  dropResumeExchanges = 0;
+  /** Armed by cutNextFrame: the next data frame to a worker of at least this size is cut off by a drop. */
+  cutAtBytes: number | undefined;
   private readonly machines: FakeControlMachine[];
   private readonly pools: Set<string>;
   private readonly revoked = new Set<string>();
@@ -140,6 +173,35 @@ export class FakeControl {
     return this.line.length;
   }
 
+  /** The network drops every worker connection of a resumable channel; the machines keep their runners. */
+  dropWorker(): void {
+    for (const c of this.resumable) c.worker?.destroy();
+  }
+
+  /** The next data frame of at least `bytes` to a worker arrives in part only: its connection drops in the middle. */
+  cutNextFrame(bytes = 0): void {
+    this.cutAtBytes = bytes;
+  }
+
+  /** @internal The channel's machine: whether the next frame of this size is the one to cut (and disarms). */
+  takeCut(bytes: number): boolean {
+    if (this.cutAtBytes === undefined || bytes < this.cutAtBytes) return false;
+    this.cutAtBytes = undefined;
+    return true;
+  }
+
+  /** @internal A resumable channel ended: its machine is free again. */
+  release(name: string): void {
+    this.reserved.delete(controlNameKey(name));
+    this.pump();
+  }
+
+  /** @internal Tracks a socket so that close() ends it. */
+  own(socket: Duplex): void {
+    this.sockets.add(socket);
+    socket.on('close', () => this.sockets.delete(socket));
+  }
+
   async close(): Promise<void> {
     clearInterval(this.heartbeats);
     clearInterval(this.ticker);
@@ -149,8 +211,8 @@ export class FakeControl {
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }
 
-  private refuse(socket: Duplex, code: ControlErrorCode, message: string): void {
-    const status = CONTROL_ERRORS[code].http ?? 500;
+  private refuse(socket: Duplex, code: ControlErrorCode | 'channel_unknown', message: string): void {
+    const status = REFUSAL_STATUS[code] ?? CONTROL_ERRORS[code as ControlErrorCode].http ?? 500;
     this.refusals.push({ status, code });
     const body = controlErrorAnswer(code, message);
     const retry = status === 503 || status === 429 ? `Retry-After: ${CONTROL_LIMITS.retryAfterSeconds}\r\n` : '';
@@ -197,8 +259,30 @@ export class FakeControl {
     }
     if (this.opts.requirePolicy && request.policyHash === undefined) { this.refuse(socket, 'policy_invalid', 'This service needs the policy hash.'); return; }
     this.requests.push(request);
+    const features = req.headers['x-rpa-features'];
+    this.announced.push(typeof features === 'string' ? features : undefined);
+    const announced = typeof features === 'string' && features.split(',').some((t) => t.replace(/^[ \t]+|[ \t]+$/g, '') === RESUME_FEATURE);
     const t = request.target;
-    if ('resume' in t) { this.refuse(socket, 'invalid_message', 'Resuming a channel is not accepted in this version.'); return; }
+    if ('resume' in t) {
+      if (!this.opts.resumable) { this.refuse(socket, 'invalid_message', 'Resuming a channel is not accepted in this version.'); return; }
+      const code = this.resumeRefusals.shift();
+      if (code !== undefined) { this.refuse(socket, code as ControlErrorCode, 'Refused for the test.'); return; }
+      const foreign = this.resumeForeign.shift();
+      if (foreign) {
+        this.refusals.push({ status: foreign.status, code: 'foreign' });
+        const body = foreign.body ?? '';
+        const type = body ? 'Content-Type: text/html\r\n' : '';
+        socket.end(`HTTP/1.1 ${foreign.status} ${REASONS[foreign.status] ?? 'Error'}\r\n${type}Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+        return;
+      }
+      // Routed by the fake's own record of the channel, for this client key (the only one), while it has not ended.
+      const channel = this.resumable.find((c) => c.channel === t.resume && !c.ended);
+      if (!channel) { this.refuse(socket, 'channel_unknown', 'No such channel.'); return; }
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(String(req.headers['sec-websocket-key'] ?? ''))}\r\n\r\n`);
+      socket.write(encodeFrame(OPCODE.text, Buffer.from(JSON.stringify({ type: 'ready', machine: channel.machine, channel: channel.channel, channelFeatures: [RESUME_FEATURE] })), false));
+      channel.connect(socket, head);
+      return;
+    }
     const candidates = 'machine' in t
       ? this.machines.filter((m) => controlNameKey(m.name) === controlNameKey(t.machine))
       : this.machines.filter((m) => controlNameKey(m.pool) === controlNameKey(t.pool));
@@ -212,7 +296,7 @@ export class FakeControl {
     // Accepted: 101 at once, then pings while the worker waits in the line.
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(String(req.headers['sec-websocket-key'] ?? ''))}\r\n\r\n`);
     const waiter: Waiter = {
-      socket, request, candidates, deadline: Date.now() + request.waitMs, done: false,
+      socket, request, candidates, deadline: Date.now() + request.waitMs, done: false, announced,
       pinger: setInterval(() => socket.write(encodeFrame(OPCODE.ping, Buffer.alloc(0), false)), this.opts.pingMs ?? CONTROL_LIMITS.pingIntervalMs),
       expiry: setTimeout(() => this.endWait(waiter, 'no_free_machine'), request.waitMs),
     };
@@ -307,6 +391,16 @@ export class FakeControl {
     this.channels.push({ machine: machine.name, channel });
     this.sockets.add(runner.socket);
     w.socket.off('data', w.onData!);
+    const wire: Buffer[] = [];
+    this.wire.set(channel, wire);
+    w.socket.on('data', (c: Buffer) => wire.push(c));
+    if (this.opts.resumable && w.announced) {
+      const secret = `rpa_ch_${randomBytes(32).toString('base64url')}`;
+      const ready = { type: 'ready', machine: machine.name, channel, ...(this.opts.features ? { features: this.opts.features } : {}), channelFeatures: [RESUME_FEATURE], channelSecret: secret };
+      w.socket.write(encodeFrame(OPCODE.text, Buffer.from(JSON.stringify(ready)), false));
+      this.resumable.push(new FakeResumeChannel(this, machine.name, channel, secret, runner, w.socket, this.opts.ackDelayMs ?? RESUME_LIMITS.ackDelayMs));
+      return;
+    }
     w.socket.write(encodeFrame(OPCODE.text, Buffer.from(controlReadyMessage({ machine: machine.name, channel, features: this.opts.features })), false));
     let ended = false;
     const end = (worker: { code: number }, machineSide: { code: number }) => {
@@ -338,6 +432,200 @@ export class FakeControl {
       forward(runner.socket, w.socket, encodeFrame(frame.opcode, frame.payload, false));
     }, () => end({ code: 1001 }, { code: 1002 }), runner.rest);
     runner.socket.resume();
+  }
+}
+
+/** What the machine keeps of a data frame it sent: its bytes, set once the window gave it its seq. */
+interface Held { frame?: Buffer }
+
+/**
+ * The machine's side of one resumable channel, with RPA Control's relay folded in: the runner's connection stays open
+ * while the worker's is down; every runner message becomes a data frame the window numbers and keeps; a worker's data
+ * frame is handed to the runner once. A new connection for the channel must start with `resume` and the secret.
+ */
+export class FakeResumeChannel {
+  readonly window: ResumableWindow<Held>;
+  /** The worker's connection the channel runs on now (undefined while it is down). */
+  worker: Duplex | undefined;
+  /** The kind of every frame from the worker, in order (`text` for a text message, which is not a frame). */
+  readonly fromWorker: string[] = [];
+  /** Resumes accepted. */
+  resumes = 0;
+  /** Data frames sent again after a resume. */
+  replayed = 0;
+  /** Data frames cut by a drop in the middle. */
+  cuts = 0;
+  ended = false;
+  #ackTimer: NodeJS.Timeout | undefined;
+
+  constructor(
+    private readonly control: FakeControl, readonly machine: string, readonly channel: string, readonly secret: string,
+    private readonly runner: { socket: TLSSocket; rest: Buffer }, worker: Duplex, private readonly ackDelayMs: number,
+  ) {
+    this.window = new ResumableWindow<Held>({ secret });
+    this.connect(worker, Buffer.alloc(0), true);
+    runner.socket.on('close', () => this.end());
+    relay(runner.socket, false, (f) => {
+      if (f.opcode === OPCODE.close) { this.end(); return; }
+      if (f.opcode === OPCODE.ping) { runner.socket.write(encodeFrame(OPCODE.pong, f.payload, true)); return; }
+      if (f.opcode === OPCODE.pong) return;
+      this.fromRunner(f.opcode === OPCODE.text, f.payload);
+    }, () => this.end(), runner.rest);
+    runner.socket.resume();
+  }
+
+  /** A worker's connection for this channel: the first one, or one that must resume. */
+  connect(socket: Duplex, head: Buffer, first = false): void {
+    this.control.own(socket);
+    if (first) this.worker = socket;
+    const wire = this.control.wire.get(this.channel)!;
+    if (!first) socket.on('data', (c: Buffer) => wire.push(c));
+    const reader = new FrameReader(true, RESUME_LIMITS.maxFrameBytes);
+    const onData = (chunk: Buffer) => {
+      let frames;
+      try {
+        frames = reader.push(chunk);
+      } catch {
+        socket.destroy();
+        return;
+      }
+      for (const f of frames) {
+        if (socket.destroyed) return;
+        if (f.opcode === OPCODE.close) { closeWith(socket, 1000, ''); this.lost(socket); return; }
+        if (f.opcode === OPCODE.ping) { socket.write(encodeFrame(OPCODE.pong, f.payload, false)); continue; }
+        if (f.opcode === OPCODE.pong) continue;
+        if (f.opcode === OPCODE.text) { this.fromWorker.push('text'); this.refuse(socket, 'invalid_message'); return; }
+        this.fromSocket(socket, f.payload);
+      }
+    };
+    socket.on('data', onData);
+    socket.on('close', () => this.lost(socket));
+    if (head.length) onData(head);
+  }
+
+  /** A connection went: the channel's own is a drop (it waits for a resume, or ends when it cannot resume). */
+  private lost(socket: Duplex): void {
+    if (socket !== this.worker) return;
+    this.worker = undefined;
+    if (this.ended) return;
+    if (!this.window.drop().resume) this.end();
+  }
+
+  private fromSocket(socket: Duplex, message: Buffer): void {
+    let frame;
+    try {
+      frame = decodeResumableFrame(message);
+    } catch (e) {
+      this.refuse(socket, e instanceof ResumableChannelError && e.code === 'too_large' ? 'too_large' : 'invalid_message');
+      return;
+    }
+    this.fromWorker.push(frame.kind);
+    if (socket !== this.worker) {
+      // A new connection: `resume` first, else refused; a refused resume changes nothing on the channel.
+      if (frame.kind !== 'resume') { this.refuse(socket, 'invalid_message'); return; }
+      if (this.control.dropResumeExchanges > 0) { this.control.dropResumeExchanges--; socket.destroy(); return; }
+      const forced = this.control.machineRefusals.shift();
+      if (forced) { this.refuse(socket, forced); return; }
+      let r;
+      try {
+        r = this.window.resume(frame.lastReceived, frame.secret);
+      } catch (e) {
+        const code = e instanceof ResumableChannelError && (e.code === 'resume_refused' || e.code === 'resume_lost') ? e.code : 'invalid_message';
+        this.refuse(socket, code);
+        return;
+      }
+      const old = this.worker;
+      this.worker = socket;
+      old?.destroy();
+      this.resumes++;
+      this.write(encodeResumableFrame({ kind: 'resumed', lastReceived: r.lastReceived }));
+      for (const seq of r.replay) {
+        this.replayed++;
+        this.write(this.window.kept(seq)!.frame!);
+      }
+      return;
+    }
+    try {
+      switch (frame.kind) {
+        case 'data': {
+          if (this.window.receive(frame.seq, frame.ack, message.length) === 'deliver') {
+            const text = typeof frame.payload === 'string';
+            this.runner.socket.write(encodeFrame(text ? OPCODE.text : OPCODE.binary, text ? Buffer.from(frame.payload as string) : Buffer.from(frame.payload as Uint8Array), true));
+          }
+          this.ackIfDue();
+          return;
+        }
+        case 'ack':
+          this.window.ack(frame.ack);
+          return;
+        case 'noresume':
+          this.window.peerGaveUp();
+          return;
+        case 'end':
+        case 'refuse':
+          closeWith(socket, 1000, '');
+          this.end();
+          return;
+        default:
+          this.refuse(socket, 'invalid_message');
+      }
+    } catch {
+      this.refuse(socket, 'invalid_message');
+    }
+  }
+
+  /** A runner message: numbered and kept by the window, and sent when the worker's connection is up. */
+  private fromRunner(text: boolean, payload: Buffer): void {
+    if (this.ended) return;
+    const held: Held = {};
+    const sent = this.window.send(10 + payload.length, held);
+    if (this.window.state().phase === 'ended') { this.end(); return; }
+    if (sent.noresume) this.write(encodeResumableFrame({ kind: 'noresume' }));
+    held.frame = encodeResumableFrame({ kind: 'data', seq: sent.seq, ack: sent.ack, payload: text ? payload.toString('utf8') : payload });
+    this.write(held.frame, true);
+  }
+
+  private write(frame: Buffer, data = false): void {
+    const worker = this.worker;
+    if (!worker || worker.destroyed || this.window.state().phase !== 'open') return;
+    const ws = encodeFrame(OPCODE.binary, frame, false);
+    if (data && this.control.takeCut(frame.length)) {
+      this.cuts++;
+      worker.write(ws.subarray(0, Math.floor(ws.length / 2)), () => worker.destroy());
+      return;
+    }
+    worker.write(ws);
+  }
+
+  private ackIfDue(): void {
+    const due = this.window.ackDue();
+    if (due === 'now') { this.sendAck(); return; }
+    if (due === 'soon' && !this.#ackTimer) this.#ackTimer = setTimeout(() => this.sendAck(), this.ackDelayMs);
+  }
+
+  private sendAck(): void {
+    clearTimeout(this.#ackTimer);
+    this.#ackTimer = undefined;
+    if (this.ended || !this.worker || this.window.ackDue() === 'none') return;
+    this.write(encodeResumableFrame({ kind: 'ack', ack: this.window.takeAck() }));
+  }
+
+  private refuse(socket: Duplex, code: string): void {
+    if (socket.destroyed) return;
+    socket.write(encodeFrame(OPCODE.binary, encodeResumableFrame({ kind: 'refuse', code }), false));
+    closeWith(socket, code === 'invalid_message' ? 4400 : code === 'too_large' ? 1009 : 1000, socket === this.worker ? code : '');
+    if (socket === this.worker) this.end();
+  }
+
+  /** The channel is over: the machine closes its runner connection and the worker's, and is free again. */
+  end(): void {
+    if (this.ended) return;
+    this.ended = true;
+    clearTimeout(this.#ackTimer);
+    this.window.end();
+    closeWith(this.runner.socket, 1000, '', true);
+    if (this.worker) closeWith(this.worker, 1000, '');
+    this.control.release(this.machine);
   }
 }
 
