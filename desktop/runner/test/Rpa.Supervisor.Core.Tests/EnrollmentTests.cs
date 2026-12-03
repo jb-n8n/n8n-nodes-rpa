@@ -14,7 +14,7 @@ namespace Rpa.Supervisor.Core.Tests;
 public sealed class EnrollmentTests : IDisposable
 {
     // A synthetic token in the protocol's format (rpa_et_ and 32 bytes in base64url, of low entropy so the secret scan passes it).
-    private const string Token = "rpa_et_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM";
+    private const string Token = "rpa_et_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM";
     private const string MachineId = "i8AdfsWD1_s4V5Rk6lEhRg";
     private static readonly Uri Service = new("https://RPA.Example.com/");
 
@@ -124,7 +124,7 @@ public sealed class EnrollmentTests : IDisposable
     }
 
     [Theory]
-    [InlineData("rpa_ck_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM")]
+    [InlineData("rpa_ck_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM")]
     [InlineData("rpa_et_short")]
     [InlineData("")]
     public async Task A_token_that_is_not_an_enrollment_token_is_refused_before_anything_is_sent(string token)
