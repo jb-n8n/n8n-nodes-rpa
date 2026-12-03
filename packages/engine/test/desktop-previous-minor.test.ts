@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { probeRunner } from '../src/desktop/client.js';
 import { OLDEST_RUNNER_VERSION, PROTOCOL_VERSION, runnerVersionTooOld } from '../src/desktop/protocol.js';
 import { runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
-import { RUNNER_TOO_OLD_FOR_TABLE, runnerOtherProtocol, runnerTooOld } from '../src/messages.js';
+import { runnerOtherProtocol, runnerTooOld, runnerTooOldFor } from '../src/messages.js';
 import { desktopProposal, signDesktopSteps } from '../src/proposal/desktop.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
 import { signScript } from '../src/sign.js';
@@ -90,9 +90,9 @@ async function runRepair(turns: FakeTurn[]): Promise<DesktopTaskResult> {
 }
 
 describe('the runner protocol has grown since 0.2.0 only by the methods listed', () => {
-  // A method added to the runner answers -32601 on a 0.2 machine: the engine needs a sentence for it (the step that
-  // needs it fails as runner_unavailable, naming the side to upgrade), and the compatibility page a row. Then
-  // RELEASE_0_2_0 stays as it is and ADDED_SINCE_0_2_0 grows.
+  // A method added to the runner answers -32601 on a 0.2 machine: the engine refuses a step set that needs it before
+  // run.begin (needsRunner03 gets a line, the run fails as runner_unavailable, naming the side to upgrade), and the
+  // compatibility page a row. Then RELEASE_0_2_0 stays as it is and ADDED_SINCE_0_2_0 grows.
   it('the runner in this checkout and the engine\'s protocol name the 0.2.0 runner\'s methods and the ones added since', () => {
     const service = readFileSync(new URL('../../../desktop/runner/src/Rpa.Runner.Core/RunnerService.cs', import.meta.url), 'utf8');
     const dispatched = [...service.matchAll(/^\s*"([a-zA-Z.]+)" => /gm)].map((m) => m[1]);
@@ -103,16 +103,35 @@ describe('the runner protocol has grown since 0.2.0 only by the methods listed',
     expect(declared.sort()).toEqual([...Object.keys(RELEASE_0_2_0), ...ADDED_SINCE_0_2_0].sort());
   });
 
-  it('a readTable step on a 0.2.0 runner fails as runner_unavailable and names the Windows package upgrade; nothing else breaks', async () => {
-    const d = doc([...PLAIN.steps.slice(0, 5), { intent: 'Read every order', readTable: { target: uia('gridResults', 'DataGrid'), as: 'orders' } }]);
-    runner = await FakeRunner.start(AS_0_2_0);
-    const r = await runDesktopTask({ script: d, trust: signed(d), runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 2000 });
-    if (r.ok) throw new Error('expected a failure');
-    expect({ code: r.code, message: r.message }).toEqual({ code: 'runner_unavailable', message: `Step 6 (Read every order): ${RUNNER_TOO_OLD_FOR_TABLE}` });
-    expect(r.message).toContain('upgrade the Windows package on that machine');
-    expect(r.log.map((e) => e.status).slice(0, 5)).toEqual(Array(5).fill('ok'));
-    expect(runner.methods().filter((m) => m === 'table.read')).toEqual(['table.read']);
-    expect(runner.methods().at(-1)).toBe('run.end');
+  // A 0.2.0 runner answers table.read "method not found" only when the step runs, and ignores a condition key it does
+  // not know (Model.cs ParseCond at desktop-v0.2.0): a step set that uses either never starts on it.
+  const READ_ORDERS = { intent: 'Read every order', readTable: { target: uia('gridResults', 'DataGrid'), as: 'orders' } };
+  const OPEN_ORDER = { intent: 'Open the order', doubleClick: { uia: { path: [{ controlType: 'DataGrid', automationId: 'gridResults' }, { row: { column: 'Order', equals: 'ORD-1001' } }] } } };
+  for (const [what, step, kind] of [
+    ['a readTable step', READ_ORDERS, 'a readTable step'],
+    ['a row target', OPEN_ORDER, "a row target (a grid row named by a column's value)"],
+  ] as const) {
+    it(`${what} on a 0.2.0 runner is refused before run.begin, naming the step kind and the Windows package it needs; no step runs`, async () => {
+      const d = doc([...PLAIN.steps.slice(0, 5), step]);
+      runner = await FakeRunner.start(AS_0_2_0);
+      const r = await runDesktopTask({ script: d, trust: signed(d), runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 2000 });
+      if (r.ok) throw new Error('expected a failure');
+      expect({ code: r.code, message: r.message }).toEqual({ code: 'runner_unavailable', message: runnerTooOldFor(kind, '0.3.0') });
+      expect(r.message).toContain('upgrade the Windows package on that machine');
+      expect(r.log).toEqual([]);
+      expect(runner.methods()).toEqual(['hello']);
+    });
+  }
+
+  it('a 0.3.0 runner, or a pre-release of it, runs them', async () => {
+    for (const version of ['0.3.0', '0.3.0-rc.1', '0.4.2']) {
+      const d = doc([...PLAIN.steps.slice(0, 5), READ_ORDERS]);
+      runner = await FakeRunner.start({ version });
+      const r = await runDesktopTask({ script: d, trust: signed(d), runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 2000 });
+      expect(r.ok, version).toBe(true);
+      await runner.close();
+      runner = undefined;
+    }
   });
 });
 

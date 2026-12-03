@@ -180,6 +180,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Record a bot](docs/guides/record-a-bot.md) | The RPA Recorder, stage by stage |
 | [Move a bot](docs/guides/move-a-bot.md) | UiPath, recordings, Playwright code, step documents, Power Automate Desktop |
 | [One bot, many accounts](docs/guides/many-accounts.md) | One Site Login, one approval and one workflow for every account of a site |
+| [Many items and long work](docs/guides/long-work.md) | A loop of items, One Session for All Items or a work queue: which to use and what each does on a failure |
 | [Architecture](docs/architecture.md) | Every component and how they talk, for browser and desktop bots |
 | [AGENTS.md](AGENTS.md) | For coding agents: the rules, the agent entry, the `n8n-nodes-rpa` command, the recipe |
 | [Windows guide](docs/install/windows.md) | For the administrator: install, sign-in modes, the `rpa` command, allowing apps, upgrades |
@@ -193,8 +194,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Steps](docs/reference/steps.md) | Every browser and desktop step, locators, conditions, sign-in, AI repair |
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |
-| [Security](docs/reference/security.md) | What a run may do, signing, approval, agents, secrets |
-| [Threat model](docs/reference/threat-model.md) | The parts, their boundaries, the main threats and the control for each |
+| [Security](docs/reference/security.md) | What a run may do, signing, approval, agents, secrets; and the [threat model](docs/reference/threat-model.md): the parts, their boundaries, the main threats and the control for each |
 | [Backup and restore](docs/reference/backup-and-restore.md) | What to back up of n8n, RPA Control and the Windows machines, and how to restore it |
 | [AI data](docs/reference/ai-data.md) | What the node sends to a chat model, when, and how to limit it |
 | [Operator guide](docs/reference/operator.md) | Installing the node, the browser service, queue mode |

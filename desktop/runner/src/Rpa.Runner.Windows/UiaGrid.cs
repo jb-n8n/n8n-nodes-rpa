@@ -114,6 +114,39 @@ internal sealed class UiaGrid : IUiGrid
         return Moved(p, before);
     });
 
+    /// <summary>
+    /// The row on screen through its own ScrollItem pattern (a virtualized row's element stays its item's, so it scrolls
+    /// to it), then read again as <see cref="RowsInView"/> reads it. Null, so that GridReader scrolls from the top
+    /// instead, when the row's element has no ScrollItem, went away, stays off screen or now holds another row.
+    /// </summary>
+    public GridRow? BringIntoView(GridRow row) => UiaNode.Guard<GridRow?>(() =>
+    {
+        if (row.Element is not UiaNode node) return null;
+        var el = node.Element;
+        try
+        {
+            if (el.Properties.IsOffscreen.ValueOrDefault)
+            {
+                if (!el.Patterns.ScrollItem.IsSupported) return null;
+                if (_scroller is not null) _saved ??= _scroller.Patterns.Scroll.Pattern.VerticalScrollPercent.Value;
+                el.Patterns.ScrollItem.Pattern.ScrollIntoView();
+                var until = DateTime.UtcNow + ScrollWait;
+                while (el.Properties.IsOffscreen.ValueOrDefault)
+                {
+                    if (DateTime.UtcNow >= until) return null;
+                    Thread.Sleep(25);
+                }
+            }
+            var rows = new List<GridRow>();
+            Add(rows, el, Children(el).Where(HasGridItem).ToList());
+            return rows is [var now] && now.Index == row.Index ? now : null;
+        }
+        catch (Exception e) when (e is ElementNotAvailableException or COMException or PropertyNotSupportedException or PatternNotSupportedException)
+        {
+            return null;
+        }
+    });
+
     public void Restore()
     {
         if (_scroller is null || _saved is not double saved) return;

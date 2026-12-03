@@ -29,6 +29,9 @@
 #    a pod, enrolls through the Service at its one address and connects: `control machines` lists it online. The
 #    receiver must have verified the machine.enroll and key.use events, `control audit` must come to a backlog of 0, and
 #    no pod log may hold the HMAC key or the collector's token.
+# 10. helm upgrade with control.tls.postQuantum require: RPA Control ready again (the probes are now the image's own
+#    health check), the fake machine connects again and is online, and in the cluster a client offering the hybrid
+#    X25519MLKEM768 is accepted while one offering X25519 alone is refused in the handshake.
 #
 # Env: KIND_NODE_IMAGE (default: the node image of kind v0.33.0, pinned by digest), RPA_BROWSER_IMAGE (skip the build).
 set -euo pipefail
@@ -91,7 +94,7 @@ cleanup() {
     for pod in control-db audit-receiver e2e-machine; do
       k get pod "$pod" >/dev/null 2>&1 && { echo "---- $pod" >&2; k logs "pod/$pod" --tail=40 >&2; }
     done
-    for f in client.err pf-gate.log pf-metrics.log helm-control.log; do
+    for f in client.err pf-gate.log pf-metrics.log helm-control.log helm-pq.log; do
       [ -s "$WORK/$f" ] && { echo "---- $f" >&2; tail -n 30 "$WORK/$f" >&2; }
     done
   fi
@@ -614,6 +617,46 @@ for pod in $(k get pods -o name); do k logs "$pod" --all-containers 2>/dev/null;
 ! grep -qF -f "$WORK/audit-hmac-key" "$WORK/all-logs.txt" || fail "a pod log holds the audit HMAC key"
 ! grep -qF -f "$WORK/audit-token" "$WORK/all-logs.txt" || fail "a pod log holds the collector's token"
 say "PASS no pod log holds the audit HMAC key or the collector's token"
+
+# ---- 10. control.tls.postQuantum require: the probes, the machine and a client of each kind
+WELCOMES="$(k logs pod/e2e-machine 2>/dev/null | grep -c '^\[kind-e2e-machine\] welcome: ' || true)"
+T="$EPOCHREALTIME"
+h upgrade "$RELEASE" "$ROOT/deploy/helm/rpa-browser" -f "$WORK/values.yaml" -f "$WORK/control-values.yaml" \
+  --set control.tls.postQuantum=require --wait --timeout 5m >"$WORK/helm-pq.log" 2>&1 \
+  || fail "helm upgrade with control.tls.postQuantum require failed"
+k rollout status "deploy/$RELEASE-control" --timeout=180s >/dev/null \
+  || fail "RPA Control did not become ready with control.tls.postQuantum require (its probes run the image's health check)"
+PROBE="$(k get "deploy/$RELEASE-control" -o jsonpath='{.spec.template.spec.containers[0].readinessProbe.exec.command}')"
+case "$PROBE" in *healthcheck.mjs*--admin-listener*) ;; *) fail "the readiness probe is not the image's health check: $PROBE" ;; esac
+say "PASS helm upgrade with control.tls.postQuantum require: RPA Control ready on the image's health check ($(since "$T") s)"
+T="$EPOCHREALTIME"
+reconnected() {
+  k logs pod/e2e-machine >"$WORK/e2e-machine.log" 2>/dev/null || return 1
+  [ "$(grep -c '^\[kind-e2e-machine\] welcome: ' "$WORK/e2e-machine.log")" -gt "$WELCOMES" ]
+}
+within 120 reconnected || fail "the fake machine did not connect again within 120 s under control.tls.postQuantum require"
+within 60 online || fail "control machines does not list $MACHINE online under control.tls.postQuantum require"
+say "PASS the fake machine (Node.js of the RPA Control image) connected again and is online ($(since "$T") s)"
+# Two clients in the RPA Control pod, through the Service at the one address, trusting the test CA (the audit CA file):
+# one offering only the hybrid group, one offering only X25519. Each prints one line: accepted <protocol>, or refused.
+# shellcheck disable=SC2016 # JavaScript, not shell
+k exec "deploy/$RELEASE-control" -- node -e '
+  const tls = require("node:tls");
+  const ca = require("node:fs").readFileSync("/etc/rpa-control/audit-ca/ca.crt");
+  const host = process.argv[1];
+  const attempt = (ecdhCurve) => new Promise((resolve) => {
+    const socket = tls.connect({ host, port: 443, servername: host, ca, ecdhCurve });
+    socket.setTimeout(10000, () => { socket.destroy(); resolve(`${ecdhCurve} no answer`); });
+    socket.once("secureConnect", () => { resolve(`${ecdhCurve} accepted ${socket.getProtocol()}`); socket.end(); });
+    socket.once("error", (err) => resolve(`${ecdhCurve} refused ${err.code ?? ""} ${err.message}`));
+  });
+  (async () => { for (const group of ["X25519MLKEM768", "X25519"]) console.log(await attempt(group)); })();' \
+  "$CONTROL_HOST" >"$WORK/pq-clients.txt" 2>&1 || fail "the clients in the RPA Control pod did not run: $(cat "$WORK/pq-clients.txt")"
+grep -qx 'X25519MLKEM768 accepted TLSv1.3' "$WORK/pq-clients.txt" \
+  || fail "a client offering X25519MLKEM768 was not accepted: $(cat "$WORK/pq-clients.txt")"
+grep -Eq '^X25519 refused .*alert' "$WORK/pq-clients.txt" \
+  || fail "a client offering X25519 alone was not refused in the handshake: $(cat "$WORK/pq-clients.txt")"
+say "PASS under require a client offering X25519MLKEM768 is accepted (TLS 1.3) and one offering X25519 alone is refused in the handshake"
 
 OK=1
 say "all checks passed"

@@ -9,6 +9,7 @@ import { canonicalize, scriptHash } from '../sign.js';
 import { DESKTOP_WRITE_VERBS } from '../steps/desktop-vocabulary.js';
 import { desktopVerbOf, parseDesktopScript } from '../steps/parse.js';
 import type { DesktopLocator, DesktopScript, DesktopStep, UiaCond, UiaTarget, WindowSel } from '../types.js';
+import { describeRowCond } from '../desktop/rows.js';
 import { oneLine } from './describe.js';
 import { NO_REVIEW_DIGEST, proposalDigest, signApproval, type IntentChange, type Proposal, type StepSigner } from './proposal.js';
 
@@ -171,6 +172,8 @@ function reviewWindow(w: WindowSel): string {
   ].filter(Boolean).join(' ');
 }
 function reviewCond(c: UiaCond): string {
+  // A grid row named by a column's value, as the signed steps hold it ({{var.name}} stays a template).
+  if (c.row !== undefined) return oneLine(describeRowCond(c.row));
   return [
     c.controlType !== undefined ? q(c.controlType) : '', c.automationId !== undefined ? `id ${q(c.automationId)}` : '', c.name !== undefined ? `name ${q(c.name)}` : '',
     c.className !== undefined ? `class ${q(c.className)}` : '', c.index !== undefined ? `index ${c.index}` : '',

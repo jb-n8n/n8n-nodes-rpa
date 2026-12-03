@@ -10,19 +10,43 @@ public sealed record WindowSel(string? Exe, string? Title, string? TitlePattern,
         ("automationId", AutomationId), ("className", ClassName));
 }
 
-/// <summary>UI Automation properties to match; <c>Index</c> picks among siblings that match the rest (0-based).</summary>
-public sealed record Cond(string? ControlType, string? AutomationId, string? Name, string? ClassName, int? Index)
+/// <summary>UI Automation properties to match; <c>Index</c> picks among siblings that match the rest (0-based).
+/// <c>Row</c> stands alone in its condition: see <see cref="RowCond"/>.</summary>
+public sealed record Cond(string? ControlType, string? AutomationId, string? Name, string? ClassName, int? Index, RowCond? Row = null)
 {
     /// <summary>Matches every element (a search for all descendants).</summary>
     public static readonly Cond Any = new(null, null, null, null, null);
 
-    public override string ToString() => Describe.Fields(("controlType", ControlType), ("automationId", AutomationId),
+    public override string ToString() => Row is not null ? Row.ToString() : Describe.Fields(("controlType", ControlType), ("automationId", AutomationId),
         ("name", Name), ("className", ClassName), ("index", Index?.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 }
 
-/// <summary>A path of conditions matched as descendants in order, with optional fallbacks.</summary>
+/// <summary>A column of a grid: by its header text (exact), or by its index from 0.</summary>
+public sealed record ColumnRef(string? Header, int? Index)
+{
+    /// <summary>As messages name it: <c>"Invoice"</c>, or <c>2 (counted from 0)</c>.</summary>
+    public override string ToString() => Header is not null
+        ? Describe.Quote(Header)
+        : $"{Index!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)} (counted from 0)";
+}
+
+/// <summary>
+/// The one row, of the grid the conditions before it found, whose cell in <c>Column</c> holds exactly <c>Value</c>
+/// (ordinal, the cell's text as a table read returns it); <c>Cell</c> names that row's cell in another column to act on.
+/// The value comes from the bot's input: <see cref="ToString"/>, every message and every log line leave it out.
+/// </summary>
+public sealed record RowCond(ColumnRef Column, string Value, ColumnRef? Cell)
+{
+    public override string ToString() => Cell is null ? $"{{row: column={Column}}}" : $"{{row: column={Column}, cell={Cell}}}";
+}
+
+/// <summary>A path of conditions matched as descendants in order, with optional fallbacks. A path may hold one row
+/// condition (<see cref="RowAt"/>), after the grid's conditions and only in act; it then has no fallbacks.</summary>
 public sealed record Target(WindowSel? Window, IReadOnlyList<Cond> Path, IReadOnlyList<Target> Fallbacks)
 {
+    /// <summary>Where the path's row condition is, or null.</summary>
+    public int? RowAt => Path.Select((c, i) => (c, i)).Where(x => x.c.Row is not null).Select(x => (int?)x.i).FirstOrDefault();
+
     /// <summary>A description for error messages: the window selector and the path, never a typed value.</summary>
     public string Describe()
     {
@@ -98,11 +122,14 @@ public sealed class Params
     public long ReqLong(string name, long min, long max) =>
         OptLong(name, min, max) ?? throw RpcErrors.InvalidParamsError($"{name} is required");
 
-    public Target ReqTarget(string name)
+    /// <summary>The target <paramref name="name"/>. A row condition only where <paramref name="allowRow"/> (act).</summary>
+    public Target ReqTarget(string name, bool allowRow = false)
     {
         if (!_root.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null)
             throw RpcErrors.InvalidParamsError($"{name} is required");
-        return ParseTarget(v, name, depth: 0);
+        var target = ParseTarget(v, name, depth: 0);
+        if (!allowRow && target.RowAt is int at) throw RpcErrors.InvalidParamsError($"{name}.path[{at}]: a row condition is only allowed in act");
+        return target;
     }
 
     public Target? OptTarget(string name) => Has(name) ? ReqTarget(name) : null;
@@ -209,6 +236,10 @@ public sealed class Params
         foreach (var c in p.EnumerateArray()) path.Add(ParseCond(c, $"{where}.path[{i++}]"));
         if (path.Count == 0) throw RpcErrors.InvalidParamsError($"{where}.path must not be empty");
         if (path.Count > MaxPath) throw RpcErrors.InvalidParamsError($"{where}.path has more than {MaxPath} entries");
+        var rows = path.Select((c, k) => (c, k)).Where(x => x.c.Row is not null).Select(x => x.k).ToList();
+        if (rows.Count > 1) throw RpcErrors.InvalidParamsError($"{where}.path has more than one row condition");
+        if (rows.Count == 1 && rows[0] == 0) throw RpcErrors.InvalidParamsError($"{where}.path[0]: a row condition must follow the condition that finds the grid");
+        if (rows.Count == 1 && depth > 0) throw RpcErrors.InvalidParamsError($"{where}.path[{rows[0]}]: a fallback has no row condition");
         var fallbacks = new List<Target>();
         if (v.TryGetProperty("fallbacks", out var f) && f.ValueKind != JsonValueKind.Null)
         {
@@ -218,6 +249,7 @@ public sealed class Params
             foreach (var t in f.EnumerateArray()) fallbacks.Add(ParseTarget(t, $"{where}.fallbacks[{j++}]", depth + 1));
             if (fallbacks.Count > MaxFallbacks) throw RpcErrors.InvalidParamsError($"{where}.fallbacks has more than {MaxFallbacks} entries");
         }
+        if (rows.Count == 1 && fallbacks.Count > 0) throw RpcErrors.InvalidParamsError($"{where}.fallbacks: a target with a row condition has no fallbacks");
         return new Target(window, path, fallbacks);
     }
 
@@ -238,9 +270,22 @@ public sealed class Params
         return sel;
     }
 
+    private static readonly string[] CondKeys = ["controlType", "automationId", "name", "className", "index", "row"];
+    private static readonly string[] RowKeys = ["column", "equals", "cell"];
+
+    /// <summary>A condition. A key it does not know is refused, never ignored (a later condition must not be read as a
+    /// looser one). <c>row</c> stands alone.</summary>
     internal static Cond ParseCond(JsonElement v, string where)
     {
         if (v.ValueKind != JsonValueKind.Object) throw RpcErrors.InvalidParamsError($"{where} must be an object");
+        foreach (var prop in v.EnumerateObject())
+            if (!CondKeys.Contains(prop.Name, StringComparer.Ordinal))
+                throw RpcErrors.InvalidParamsError($"{where} has the unknown key {Describe.Quote(prop.Name)}");
+        if (v.TryGetProperty("row", out var row) && row.ValueKind != JsonValueKind.Null)
+        {
+            if (v.EnumerateObject().Count() != 1) throw RpcErrors.InvalidParamsError($"{where} holds row alone: a row condition takes no other key");
+            return new Cond(null, null, null, null, null, ParseRow(row, where + ".row"));
+        }
         int? index = null;
         if (v.TryGetProperty("index", out var ix) && ix.ValueKind != JsonValueKind.Null)
         {
@@ -257,5 +302,31 @@ public sealed class Params
         if (cond.ControlType is null && cond.AutomationId is null && cond.Name is null && cond.ClassName is null)
             throw RpcErrors.InvalidParamsError($"{where} needs at least one of controlType, automationId, name, className");
         return cond;
+    }
+
+    private static RowCond ParseRow(JsonElement v, string where)
+    {
+        if (v.ValueKind != JsonValueKind.Object) throw RpcErrors.InvalidParamsError($"{where} must be an object");
+        foreach (var prop in v.EnumerateObject())
+            if (!RowKeys.Contains(prop.Name, StringComparer.Ordinal))
+                throw RpcErrors.InvalidParamsError($"{where} has the unknown key {Describe.Quote(prop.Name)}");
+        var column = ParseColumn(v, "column", where) ?? throw RpcErrors.InvalidParamsError($"{where}.column is required");
+        var value = ReadString(v, "equals", required: true, prefix: where + ".")!;
+        // An empty value would match the empty text a hidden cell is read as.
+        if (value.Length == 0) throw RpcErrors.InvalidParamsError($"{where}.equals must not be empty");
+        return new RowCond(column, value, ParseColumn(v, "cell", where));
+    }
+
+    private static ColumnRef? ParseColumn(JsonElement obj, string name, string where)
+    {
+        if (!obj.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null) return null;
+        if (v.ValueKind == JsonValueKind.String)
+        {
+            var header = v.GetString()!;
+            if (header.Length == 0) throw RpcErrors.InvalidParamsError($"{where}.{name} must not be empty");
+            return new ColumnRef(header, null);
+        }
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && n >= 0 && n < Ui.GridReader.MaxColumns) return new ColumnRef(null, n);
+        throw RpcErrors.InvalidParamsError($"{where}.{name} must be a header text or a column index from 0 to {Ui.GridReader.MaxColumns - 1}");
     }
 }

@@ -33,14 +33,14 @@ const EXPECTED_FILE_UNUSED = 'the download steps of a step document carry their 
 
 /**
  * The variables a desktop step set types into a credential field (CREDENTIAL_FIELD: password words, PIN, secret), by
- * the field's own name or automationId, as the recording importer judges a field. They hold a secret, as a recording's
+ * the field's own name or automationId (or a row's cell header), as the recording importer judges a field. They hold a secret, as a recording's
  * secretVariables do: shown as secret and left to RPA Secret Variables. Nothing signed depends on them.
  */
 function secretFieldVariables(script: DesktopScript): string[] {
   return [...new Set(script.steps.flatMap((s) => {
     if (!('fill' in s)) return [];
     const own = s.fill.field.uia.path.at(-1);
-    if (![own?.name, own?.automationId].some((t) => typeof t === 'string' && CREDENTIAL_FIELD.test(t))) return [];
+    if (![own?.name, own?.automationId, own?.row?.cell].some((t) => typeof t === 'string' && CREDENTIAL_FIELD.test(t))) return [];
     return [...s.fill.value.matchAll(/\{\{\s*var\.([A-Za-z0-9_]+)\s*\}\}/g)].map((m) => m[1]);
   }))];
 }

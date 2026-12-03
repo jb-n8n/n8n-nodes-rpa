@@ -10,9 +10,12 @@ namespace WebView2Demo;
 public sealed class HostWindow : Window
 {
     private readonly WebView2 _web = new();
+    private readonly bool _pinColumn;
 
-    public HostWindow()
+    /// <param name="pinColumn">Mark the page so that its table shows the PIN column (--pin-column).</param>
+    public HostWindow(bool pinColumn = false)
     {
+        _pinColumn = pinColumn;
         Title = "WebView2 Demo";
         Width = 960;
         Height = 760;
@@ -51,7 +54,9 @@ public sealed class HostWindow : Window
         };
         using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Page.html")!;
         using var r = new StreamReader(s);
-        _web.NavigateToString(r.ReadToEnd());
+        var page = r.ReadToEnd();
+        if (_pinColumn) page = page.Replace("<html lang=\"en\">", "<html lang=\"en\" data-pin-column=\"on\">", StringComparison.Ordinal);
+        _web.NavigateToString(page);
     }
 
     /// <summary>The page's Save: {"dir": "...", "customer": {...}}. The file name is fixed.

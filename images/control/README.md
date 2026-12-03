@@ -173,13 +173,16 @@ What `require` means for each client of the service listener:
 - **Windows machines** use Windows' own TLS. It offers a hybrid ML-KEM group only on the Windows builds Microsoft lists
   ([Windows 11 24H2 or later and Windows Server 2025](https://learn.microsoft.com/en-us/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)),
   and only after an administrator turned the groups on: they are off by default
-  ([Windows fleet](../../docs/install/windows-fleet.md), section Post-quantum key exchange; `rpa status` on the
-  machine says whether they are on). Every other Windows machine is refused, Windows Server 2019 (which has no TLS 1.3)
+  ([Windows fleet, Post-quantum key exchange](../../docs/install/windows-fleet.md#post-quantum-key-exchange);
+  `rpa status` on the machine says whether they are on). Every other Windows machine is refused, Windows Server 2019 (which has no TLS 1.3)
   included.
-- **The image's health check** is a Node client of the image's own Node: it passes.
-- **Kubernetes probes** over HTTPS come from the kubelet, a client of your cluster's. We have not tested whether it
-  offers a hybrid group; if it does not, the probes fail and the pods are never ready. The Helm chart has no value for
-  this setting and no way to add an environment variable in this version, so it runs with `prefer`.
+- **The image's health check** is a Node client of the image's own Node: it passes. With the one argument
+  `--admin-listener` it asks the same `/healthz` on the admin listener (`RPA_CONTROL_ADMIN_LISTEN`), plain HTTP, and
+  uses no TLS at all; the Docker health check runs it without the argument, on the service listener.
+- **Kubernetes probes** over HTTPS come from the kubelet, a client of your cluster's, which may offer no hybrid group.
+  The Helm chart's value `control.tls.postQuantum: require` sets this setting and makes the probes run the image's
+  health check with `--admin-listener` in place of the kubelet's HTTPS request
+  ([RPA Control on Kubernetes](../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod)).
 - **The AWS network load balancer's HTTPS health check** (Terraform module `aws-ecs-control`, `type = "network"`) is a
   client of AWS's. We have not tested whether it offers a hybrid group; if it does not, every task fails the check and
   ECS replaces it again and again. The module has no input for this setting in this version, so it runs with `prefer`.
@@ -392,8 +395,8 @@ printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > a
 flow and PKCE; there are no local users. A user's role (`admin`, `operator` or `viewer`) comes from the roles claim of
 the ID token; a user with none gets "no access" and no session. Sessions are database rows (only the SHA-256 of the
 cookie's value is stored) that end after 30 minutes without a request or 8 hours after sign-in; every request that
-changes something needs the session's CSRF token. The pages are Machines, Enrollment tokens, Client keys and Sessions
-(`src/console/pages/`); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
+changes something needs the session's CSRF token. The pages are Machines, Enrollment tokens, Client keys, Queues and
+Sessions (`src/console/pages/`); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
 audit events, with the console user as the actor and `via: "console"`. Setting it up with Entra ID or Keycloak, and
 what each role may do: [The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The
 source is `src/console/`; the console's own audit events are `console.sign-in`, `console.sign-in-refused`,

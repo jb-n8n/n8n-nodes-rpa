@@ -98,7 +98,7 @@ function browserSecretFills(steps: unknown[], problems: Problem[], where = (i: n
 }
 
 /**
- * Desktop fills into a credential field (its own name or automationId, as the import judges it) whose value is not
+ * Desktop fills into a credential field (its own name or automationId, or a row's cell header, as the import judges it) whose value is not
  * exactly one {{var.name}}: the secret would be written into the steps.
  */
 function desktopSecretFills(steps: unknown[], problems: Problem[]) {
@@ -106,7 +106,9 @@ function desktopSecretFills(steps: unknown[], problems: Problem[]) {
     const fill = isObj(s) && isObj(s.fill) ? s.fill : undefined;
     const path = fill && isObj(fill.field) && isObj(fill.field.uia) && Array.isArray(fill.field.uia.path) ? fill.field.uia.path : undefined;
     const own: unknown = path?.at(-1);
-    if (!fill || !isObj(own) || ![own.name, own.automationId].some((t) => typeof t === 'string' && CREDENTIAL_FIELD.test(t))) return;
+    // A row's cell is a field of the column its header names: a fill into a "PIN" cell types a credential.
+    const cell = isObj(own) && isObj(own.row) ? own.row.cell : undefined;
+    if (!fill || !isObj(own) || ![own.name, own.automationId, cell].some((t) => typeof t === 'string' && CREDENTIAL_FIELD.test(t))) return;
     if (typeof fill.value === 'string' && SECRET_FILL_VALUE.test(fill.value)) return;
     problems.push({
       step: i + 1,

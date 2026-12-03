@@ -111,7 +111,7 @@ services:
       - "127.0.0.1:38025:8025" # inbox UI; n8n sends to mailpit:1025
 
   postgres:
-    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 # n8n 2.41 supports Postgres 17 and later
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 # for n8n 2.45.3 (docker/n8n.Dockerfile), the oldest n8n this package supports
     restart: unless-stopped
     user: "70:70" # the image's postgres user, so the entrypoint needs no capabilities to switch to it
     environment:

@@ -6,7 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
+import { createServer } from 'node:net';
 import { connect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../src/config.mjs';
@@ -152,9 +154,11 @@ test('require: the listener accepts TLS 1.3 with a hybrid ML-KEM group only, and
 });
 
 test('require: the image\'s health check (a Node client) passes against the listener', { timeout: 15_000 }, async () => {
-  await withControl(async ({ service }) => {
+  await withControl(async ({ service, admin }) => {
     const env = { RPA_CONTROL_TLS_CERT_FILE: SERVER.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_SERVICE_LISTEN: `127.0.0.1:${new URL(service).port}` };
     assert.equal(await healthcheck(env), 0);
+    // The form the Helm chart's probes run under require: the admin listener, plain HTTP.
+    assert.equal(await healthcheck({ ...env, RPA_CONTROL_ADMIN_LISTEN: `127.0.0.1:${new URL(admin).port}` }, ['--admin-listener']), 0, 'the admin listener');
   }, tlsConfig(SERVER, { RPA_CONTROL_TLS_POST_QUANTUM: 'require' }));
 });
 
@@ -193,10 +197,13 @@ test('a WebSocket upgrade over TLS reaches the machine leg, and the stop closes 
   assert.ok(frames.includes(0x88), 'a close frame before the end');
 });
 
-/** Runs the image's health check with `env` (and nothing else of this process's environment); resolves to its exit code. */
-function healthcheck(env) {
+/**
+ * Runs the image's health check with `env` (and nothing else of this process's environment) and `args`; resolves to its
+ * exit code.
+ */
+function healthcheck(env, args = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [HEALTHCHECK], { env, stdio: 'ignore' });
+    const child = spawn(process.execPath, [HEALTHCHECK, ...args], { env, stdio: 'ignore' });
     child.on('error', reject);
     child.on('exit', (code) => resolve(code));
   });
@@ -231,4 +238,40 @@ test('the image\'s health check asks /healthz over HTTPS when the TLS settings a
     assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: at(service) }), 0);
     assert.equal(await healthcheck(env(at(service))), 1);
   }, testConfig());
+});
+
+test('with --admin-listener the health check asks /healthz on the admin listener over plain HTTP, and takes no other argument', { timeout: 30_000 }, async () => {
+  const admin = ['--admin-listener'];
+  // The TLS settings are there, as in the pod: the admin listener ignores them, it never serves TLS.
+  const env = (adminListen) => ({ RPA_CONTROL_TLS_CERT_FILE: SERVER.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_ADMIN_LISTEN: adminListen });
+  await withControl(async ({ service, admin: adminAt }) => {
+    const port = new URL(adminAt).port;
+    assert.match(adminAt, /^http:\/\//, 'the admin listener is plain HTTP');
+    assert.equal(await healthcheck(env(`127.0.0.1:${port}`), admin), 0, '200 from the admin listener');
+    // A port alone, or a wildcard host, is asked at 127.0.0.1, as the chart's 8081 is.
+    assert.equal(await healthcheck(env(port), admin), 0, 'a port alone');
+    assert.equal(await healthcheck(env(`0.0.0.0:${port}`), admin), 0, 'a wildcard host');
+    // Pointed at the TLS service listener it fails: the argument never makes it speak TLS.
+    assert.equal(await healthcheck(env(`127.0.0.1:${new URL(service).port}`), admin), 1, 'plain HTTP to the TLS listener');
+    // The argument rules: one argument, that one, once.
+    assert.equal(await healthcheck(env(`127.0.0.1:${port}`), ['--admin-listeners']), 1, 'an argument it does not know');
+    assert.equal(await healthcheck(env(`127.0.0.1:${port}`), [...admin, '--insecure']), 1, 'a second argument');
+    assert.equal(await healthcheck(env(`127.0.0.1:${port}`), [...admin, ...admin]), 1, 'the argument twice');
+  });
+  // 503 while the process stops.
+  await withControl(async ({ admin: adminAt, control }) => {
+    control.health.stopping();
+    assert.equal(await healthcheck(env(`127.0.0.1:${new URL(adminAt).port}`), admin), 1, 'a 503 from /healthz');
+  });
+  // Nothing listening on the port.
+  const closed = createServer();
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const { port: freePort } = closed.address();
+  await new Promise((resolve) => closed.close(resolve));
+  assert.equal(await healthcheck(env(`127.0.0.1:${freePort}`), admin), 1, 'no listener');
+});
+
+test('the health check never turns certificate validation off', () => {
+  // The option and Node's environment switch (written so that this file does not name them either).
+  assert.doesNotMatch(readFileSync(HEALTHCHECK, 'utf8'), /reject_?[U]nauthorized/i);
 });

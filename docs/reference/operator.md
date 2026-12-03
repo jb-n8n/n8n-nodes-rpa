@@ -38,10 +38,11 @@ and the n8n settings that matter.
 
 ## Upgrade the node
 
-Install the new version as above, then run `npx n8n-nodes-rpa setup` once with the options you set it up with. It
-brings every shipped workflow your project has up to date: the import form, **RPA: Coding agent access**, **RPA:
-Approved steps**, **RPA: Approve by email**, **RPA: One-time sign-in code**, **RPA: Operations** and the examples
-(with `--profile enterprise`, those of both its projects). It finds each one by the
+Install the new version as above, then run `npx n8n-nodes-rpa setup` once with the options you set it up with, but
+`--alerts`, which runs on its own, with only `--url`, `--api-key`, `--no-api-key`, `--allow-http`, `--project-id` and
+`--verbose`. The run without it brings every shipped workflow your project has up to date: the import form, **RPA:
+Coding agent access**, **RPA: Approved steps**, **RPA: Approve by email**, **RPA: One-time sign-in code**, **RPA:
+Operations** and the examples (with `--profile enterprise`, those of both its projects). It finds each one by the
 version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keeps each workflow's name, id, settings and
 credentials, and what its **Set once** note has you set. A copy nobody changed is updated without a question. For a
 copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
@@ -309,7 +310,8 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
   included, and no setting raises it. Work that does not fit goes in queue items, each execution taking a share, or,
   for desktop steps, through **One Session for All Items**, which runs every input item in one session with one
   sign-in and one start of the app, still within those 10 minutes; items it does not reach fail `not_started`
-  ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)).
+  ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). Which to use, and what each does
+  on a failure: [Many items and long work](../guides/long-work.md).
 - **Shutdown**: `N8N_GRACEFUL_SHUTDOWN_TIMEOUT` (30 s) can cut a run short during a deploy. Set it above **Max Seconds**
   if runs must finish.
 - **Binary data**: traces, screenshots, PDFs and files are n8n binary data. Watch the database size, or use n8n's

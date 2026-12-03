@@ -91,6 +91,13 @@ Zip the project folder (the one with `project.json`), or pick one `.xaml` workfl
 **What comes over:**
 - Browser and desktop UI activities: Click (a double click becomes `doubleClick`), Type Into, Select Item, Check,
   Hover (browser), Send Hotkey and Keyboard Shortcuts, and on the desktop Get Text as a `read`. Their selectors become locators.
+- On the desktop, Extract Table Data (and the classic Extract Structured Data) on one table, grid or list becomes a
+  `readTable` step on that element, its rows returned under the name of UiPath's output variable (else `table`). It
+  reads every column and at most 5000 rows: UiPath's own column selection and row limit are not imported, and the
+  report says so on the step. An extraction that pages (a next page link or Max Pages), or whose target is not one
+  table, grid or list (or finds it by position, a wildcard or a variable), is not imported and is reported: a partial
+  or wrong read that looks complete would be worse. The step
+  needs the Windows package 0.3.0 or later ([`readTable`](../reference/steps.md)).
 - Open Application, Use Application and Attach Window give the app the desktop steps start.
 - A file typed into a Save dialog becomes the run's export folder and an `expectFile` step that returns the file.
 - Credentials and Type Secure Text become the Site Login's sign-in (browser) or a secret variable (desktop).
@@ -127,7 +134,8 @@ Zip the project folder (the one with `project.json`), or pick one `.xaml` workfl
   error output to a **Complete Queue Item** set to **System Failure**. The `queue-work-items` pattern shows the whole
   shape ([Workflow patterns](../../AGENTS.md#workflow-patterns)).
 
-**What is left out, and reported:** the browser's Get Text and Extract Data (write an `extract` step), Orchestrator
+**What is left out, and reported:** the browser's Get Text, Extract Data and Extract Table Data (write an `extract` or
+`extractTable` step), Orchestrator
 assets, Catch branches, wildcard and fuzzy selectors, image and computer-vision targets, Java apps, Citrix
 and Remote Desktop windows, and SAP GUI for Windows. A UiPath project gives one step list per sequence, named
 `<name>-1`, `<name>-2`. In the workflow it hands over, each RPA node has the name of its step list.
@@ -152,6 +160,8 @@ what stands in the way, such as a download without a check.
 ## From a recording of a Windows app
 
 Record the work with the RPA Recorder and upload the `.rpa-recording.json` file: [Record a bot](record-a-bot.md).
+A recording gives no table step: to return every row of a grid or list, add a `readTable` step in the step editor or
+the step document.
 
 ## From steps you wrote
 

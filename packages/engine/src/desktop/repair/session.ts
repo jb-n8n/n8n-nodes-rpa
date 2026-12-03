@@ -17,6 +17,7 @@ import { runSteps, type StepContext } from '../../steps/run.js';
 import { shownMessage } from '../../steps/urls.js';
 import type { DesktopLocator, DesktopScript, DesktopStep, ErrorCode, RunState, Step, StepLogEntry, WindowSel } from '../../types.js';
 import { PolicyRefusedError, RunnerError, type RunnerAction, type RunnerWindow } from '../protocol.js';
+import { gridPartOf } from '../rows.js';
 import { runnerTarget, type ChangedStep, type DesktopSurface, type DesktopView } from '../surface.js';
 import { desktopCandidatesFor, TargetError } from './candidates.js';
 import { compileFix, PatchError, unrepairable, type AddedKind, type FailedPart, type Recorded } from './patch.js';
@@ -719,7 +720,8 @@ export class DesktopRepairSession {
       let found = target === undefined;
       if (target) {
         try {
-          await this.surface.client.callWithin('resolve', { runId: this.surface.runId, target: runnerTarget(target), timeoutMs: this.h.ctx.defaultTimeoutMs });
+          // A row step: its grid (the runner takes a row condition in act alone).
+          await this.surface.client.callWithin('resolve', { runId: this.surface.runId, target: runnerTarget(gridPartOf(target)), timeoutMs: this.h.ctx.defaultTimeoutMs });
           found = true;
         } catch (err) {
           if (!(err instanceof RunnerError) || err instanceof PolicyRefusedError) throw err;

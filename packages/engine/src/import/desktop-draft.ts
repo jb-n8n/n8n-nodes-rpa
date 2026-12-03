@@ -29,7 +29,12 @@ export type DesktopEvent =
   | ({ at: string; kind: 'select'; target: UiaTarget; label: string; option: string } & Gated)
   | ({ at: string; kind: 'check'; target: UiaTarget; label: string; checked: boolean } & Gated)
   | ({ at: string; kind: 'key'; target?: UiaTarget; label: string; chord: string } & Gated)
-  | ({ at: string; kind: 'read'; target: UiaTarget; label: string; as: string } & Gated);
+  | ({ at: string; kind: 'read'; target: UiaTarget; label: string; as: string } & Gated)
+  /**
+   * A UiPath Extract Table Data on a desktop table, grid or list (`target`): a readTable step with no maxRows (its
+   * default). `as` is UiPath's output variable, or empty when it has none. Recordings never carry one.
+   */
+  | ({ at: string; kind: 'readTable'; target: UiaTarget; label: string; as: string } & Gated);
 
 /** A run of desktop events: one desktop draft, named `<name>-<number>` like a browser sequence. */
 export interface DesktopSequence {
@@ -197,6 +202,15 @@ export function buildDesktopDraft(seq: DesktopSequence, report: ImportReport, o:
         if (as !== e.as) add(e.at, 'converted', `Read ${name}`, `the value is returned as ${as}${READ_NAME.test(e.as) ? `: ${e.as} is already used by an earlier read` : ': UiPath stores it in no plain variable'}`);
         reads.add(as);
         push({ intent: `Read ${name} as ${as}`, read: { target: desktopLocator(e.target), as } }, e.at);
+        break;
+      }
+      case 'readTable': {
+        // One name space with read: a run's outputs hold each read's and each readTable's `as` once.
+        let as = READ_NAME.test(e.as) ? e.as : 'table';
+        for (let n = 2; reads.has(as); n++) as = `${READ_NAME.test(e.as) ? e.as.slice(0, 60) : 'table'}_${n}`;
+        if (as !== e.as) add(e.at, 'converted', `Read every row of ${name}`, `the rows are returned as ${as}${READ_NAME.test(e.as) ? `: ${e.as} is already used by an earlier read` : ': UiPath stores them in no plain variable'}`);
+        reads.add(as);
+        push({ intent: `Read every row of ${name} as ${as}`, readTable: { target: desktopLocator(e.target), as } }, e.at);
         break;
       }
     }

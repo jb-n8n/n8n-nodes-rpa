@@ -1,0 +1,56 @@
+<Activity mc:Ignorable="sap sap2010" x:Class="Main" mva:VisualBasic.Settings="{x:Null}" sap2010:WorkflowViewState.IdRef="ActivityBuilder_1" xmlns="http://schemas.microsoft.com/netfx/2009/xaml/activities" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:mva="clr-namespace:Microsoft.VisualBasic.Activities;assembly=System.Activities" xmlns:sap="http://schemas.microsoft.com/netfx/2009/xaml/activities/presentation" xmlns:sap2010="http://schemas.microsoft.com/netfx/2010/xaml/activities/presentation" xmlns:scg="clr-namespace:System.Collections.Generic;assembly=mscorlib" xmlns:sd="clr-namespace:System.Data;assembly=System.Data" xmlns:ui="http://schemas.uipath.com/workflow/activities" xmlns:uix="http://schemas.uipath.com/workflow/activities/uix" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <x:Members>
+    <x:Property Name="out_VendorCount" Type="OutArgument(x:String)" />
+  </x:Members>
+  <Sequence DisplayName="Read the vendors" sap2010:WorkflowViewState.IdRef="Sequence_1">
+    <Sequence.Variables>
+      <Variable x:TypeArguments="sd:DataTable" Name="dtVendors" />
+    </Sequence.Variables>
+    <ui:WindowScope ApplicationWindow="{x:Null}" SearchScope="{x:Null}" TimeoutMS="{x:Null}" Window="{x:Null}" DisplayName="Attach Window 'ERP Demo - Vendors'" sap2010:WorkflowViewState.IdRef="WindowScope_1" Selector="&lt;wnd app='erpdemo.exe' cls='WindowsForms10.Window.8.app*' title='ERP Demo - Vendors' /&gt;">
+      <ui:WindowScope.Body>
+        <ActivityAction x:TypeArguments="x:Object">
+          <ActivityAction.Argument>
+            <DelegateInArgument x:TypeArguments="x:Object" Name="ContextTarget" />
+          </ActivityAction.Argument>
+          <Sequence DisplayName="Search and read" sap2010:WorkflowViewState.IdRef="Sequence_2">
+            <ui:Click DelayBefore="{x:Null}" DelayMS="{x:Null}" ClickType="CLICK_SINGLE" DisplayName="Click 'Search'" sap2010:WorkflowViewState.IdRef="Click_1" KeyModifiers="None" MouseButton="BTN_LEFT" SendWindowMessages="False" SimulateClick="True">
+              <ui:Click.Target>
+                <ui:Target ClippingRegion="{x:Null}" Element="{x:Null}" Id="7d2e5a10-3333-4b00-8000-000000000001" Selector="&lt;uia automationid='btnSearch' name='Search' role='button' /&gt;">
+                  <ui:Target.TimeoutMS>
+                    <InArgument x:TypeArguments="x:Int32" />
+                  </ui:Target.TimeoutMS>
+                </ui:Target>
+              </ui:Click.Target>
+            </ui:Click>
+            <ui:GetValue ContinueOnError="{x:Null}" DisplayName="Get Text 'Vendor count'" sap2010:WorkflowViewState.IdRef="GetValue_1">
+              <ui:GetValue.Target>
+                <ui:Target ClippingRegion="{x:Null}" Element="{x:Null}" Id="7d2e5a10-3333-4b00-8000-000000000002" Selector="&lt;uia automationid='lblVendorCount' role='text' /&gt;">
+                  <ui:Target.TimeoutMS>
+                    <InArgument x:TypeArguments="x:Int32" />
+                  </ui:Target.TimeoutMS>
+                </ui:Target>
+              </ui:GetValue.Target>
+              <ui:GetValue.Value>
+                <OutArgument x:TypeArguments="x:String">[out_VendorCount]</OutArgument>
+              </ui:GetValue.Value>
+            </ui:GetValue>
+            <ui:ExtractData ContinueOnError="{x:Null}" DelayBetweenPagesMS="{x:Null}" NextLinkSelector="{x:Null}" DataTable="[dtVendors]" DisplayName="Extract Structured Data 'Vendors'" sap2010:WorkflowViewState.IdRef="ExtractData_1" ExtractMetadata="&lt;extract-table get_columns_name='1' get_empty_columns='1'&gt;&lt;row exact='1'&gt;&lt;ctrl role='list item' /&gt;&lt;/row&gt;&lt;column exact='1' name='Vendor' attr='name'&gt;&lt;ctrl name='V-PLANTED-4711' role='list item' /&gt;&lt;/column&gt;&lt;column exact='1' name='Name' attr='name' /&gt;&lt;column exact='1' name='City' attr='name' /&gt;&lt;column exact='1' name='Status' attr='name' /&gt;&lt;/extract-table&gt;">
+              <ui:ExtractData.Target>
+                <ui:Target ClippingRegion="{x:Null}" Element="{x:Null}" Id="7d2e5a10-3333-4b00-8000-000000000003" Selector="&lt;uia automationid='lstVendors' name='Vendors' role='list' /&gt;">
+                  <ui:Target.TimeoutMS>
+                    <InArgument x:TypeArguments="x:Int32" />
+                  </ui:Target.TimeoutMS>
+                </ui:Target>
+              </ui:ExtractData.Target>
+            </ui:ExtractData>
+            <uix:NExtractData DisplayName="Extract Table Data 'Accounts'" ExtractedData="[dtVendors]" sap2010:WorkflowViewState.IdRef="NExtractData_1" ExtractMetadata="&lt;extract-table get_columns_name='1'&gt;&lt;column exact='1' name='Account' attr='name' /&gt;&lt;column exact='1' name='PIN' attr='name' /&gt;&lt;/extract-table&gt;">
+              <uix:NExtractData.Target>
+                <uix:TargetAnchorable FullSelectorArgument="&lt;uia automationid='gridAccounts' name='Accounts' role='data grid' /&gt;" />
+              </uix:NExtractData.Target>
+            </uix:NExtractData>
+          </Sequence>
+        </ActivityAction>
+      </ui:WindowScope.Body>
+    </ui:WindowScope>
+  </Sequence>
+</Activity>

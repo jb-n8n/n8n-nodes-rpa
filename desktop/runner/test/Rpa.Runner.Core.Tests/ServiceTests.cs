@@ -1961,4 +1961,131 @@ public sealed class ServiceTests : IDisposable
         var e = _h.Err("table.read", TableRead(Id("lstResults"), timeoutMs: 500), RpcErrors.TimeoutCode);
         Assert.StartsWith("timeout: the list changed while it was read (", e["message"]!.GetValue<string>());
     }
+
+    // Row targets: act on the one row of a grid whose cell in a column holds a value (GridReader.FindRow).
+
+    private const string Value = "INV-0042";
+
+    private static object Row(string column, string value, string? cell = null) =>
+        cell is null ? new { row = new { column, equals = value } } : new { row = new { column, equals = value, cell } };
+
+    private static object InGrid(params object[] after) => Harness.T([new { automationId = "lstResults" }, .. after]);
+
+    private static object RowAct(object target, string action, object? extra = null) => Act(target, action, extra ?? new { timeoutMs = 2000 });
+
+    /// <summary>The Results list as a grid of 100 invoices (a row and a cell element each), scrolled to row 30.</summary>
+    private FakeGrid Invoices(Harness h, FakeNode w, int rows = 100)
+    {
+        var g = new FakeGrid(rows) { Headers = ["Invoice", "Vendor", "Status"] };
+        for (var r = 0; r < rows; r++) g.Rows[r] = [$"INV-{r:D4}", $"Vendor {r % 7}", r % 2 == 0 ? "Open" : "Paid"];
+        g.AttachTo(w.Find("lstResults"));
+        g.Top = 30;
+        h.Desktop.Grids[w.Find("lstResults").Id] = g;
+        return g;
+    }
+
+    [Fact]
+    public void A_row_target_acts_on_the_one_row_whose_cell_holds_the_value_and_logs_only_the_counts()
+    {
+        using var h = new Harness(fileLog: true);
+        var w = h.BeginWithApp();
+        var g = Invoices(h, w);
+        h.Ok("act", RowAct(InGrid(Row("Invoice", Value)), "doubleClick"));
+        var op = Assert.Single(h.Desktop.Performed);
+        Assert.Same(g.RowNodes[42], op.Element);
+        Assert.False(op.Element.IsOffscreen);
+        // A cell of that row, read by its column's header.
+        Assert.Equal("Paid", h.Ok("act", RowAct(InGrid(Row("Invoice", "INV-0043", "Status")), "read"))["text"]!.GetValue<string>());
+        // A control below the row: the conditions after the row condition are matched within it.
+        g.RowNodes[44].Child("Button", "Open", "btnOpen");
+        h.Ok("act", RowAct(InGrid(Row("Invoice", "INV-0044"), new { controlType = "Button" }), "click"));
+        Assert.Equal("btnOpen", h.Desktop.Performed[^1].Element.AutomationId);
+        Assert.Contains("row.find candidate=0 rows=100", h.LogText());
+        Assert.DoesNotContain("INV-004", h.LogText());
+    }
+
+    [Fact]
+    public void A_row_target_fails_on_no_row_and_on_several_rows_with_their_count_and_never_says_the_value()
+    {
+        using var h = new Harness(fileLog: true);
+        var w = h.BeginWithApp();
+        var g = Invoices(h, w);
+        var none = h.Err("act", RowAct(InGrid(Row("Invoice", "INV-7777")), "click"), RpcErrors.RowCode);
+        Assert.Equal("row: no row of the list holds the value given in column \"Invoice\"", none["message"]!.GetValue<string>());
+        Assert.Equal("row", none["data"]!["name"]!.GetValue<string>());
+        var several = h.Err("act", RowAct(InGrid(Row("Status", "Paid")), "click"), RpcErrors.RowCode);
+        Assert.StartsWith("row: 50 rows of the list hold the value given in column \"Status\"; a row target acts on one row.", several["message"]!.GetValue<string>());
+        Assert.Empty(h.Desktop.Performed);
+        Assert.Equal(30, g.Top);
+        foreach (var said in new[] { none.ToJsonString(), several.ToJsonString(), h.LogText() })
+        {
+            Assert.DoesNotContain("INV-7777", said);
+            Assert.DoesNotContain("Paid", said);
+        }
+    }
+
+    [Fact]
+    public void A_row_target_refuses_a_hidden_column_before_reading_any_row_and_a_read_of_a_hidden_cell()
+    {
+        using var h = new Harness(fileLog: true);
+        var w = h.BeginWithApp();
+        var g = Invoices(h, w);
+        g.Headers = ["Invoice", "PIN", "Status"];
+        g.Rows[42][1] = "4711";
+        var e = h.Err("act", RowAct(InGrid(Row("PIN", "4711")), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: a row target may not look in column \"PIN\": a table read leaves its values out (a password or credential-like field)", e["message"]!.GetValue<string>());
+        Assert.Equal(0, g.RowReads);
+        // The same refusal for a hidden cell in the column, matched or not.
+        g.Headers = ["Invoice", "Vendor", "Status"];
+        g.CellNodes[(90, 1)].IsPassword = true;
+        Assert.Equal(
+            "policy_refused: a row target may not look in column \"Vendor\": a table read leaves its values out (a password or credential-like field)",
+            h.Err("act", RowAct(InGrid(Row("Vendor", "Vendor 0")), "click"), RpcErrors.PolicyRefusedCode)["message"]!.GetValue<string>());
+        // The PIN cell of a row found by another column: no read of it.
+        g.Headers = ["Invoice", "PIN", "Status"];
+        g.CellNodes[(90, 1)].IsPassword = false;
+        Assert.Equal("policy_refused: reading a password or credential field is not allowed",
+            h.Err("act", RowAct(InGrid(Row("Invoice", Value, "PIN")), "read"), RpcErrors.PolicyRefusedCode)["message"]!.GetValue<string>());
+        Assert.Empty(h.Desktop.Performed);
+        Assert.DoesNotContain("4711", h.LogText());
+    }
+
+    [Fact]
+    public void A_row_target_is_only_for_click_doubleClick_type_check_and_read_of_a_cell_in_step_mode_and_only_in_act()
+    {
+        var w = _h.BeginWithApp();
+        Invoices(_h, w);
+        var row = InGrid(Row("Invoice", Value));
+        Assert.Equal("invalid params: a row target is not allowed with select",
+            _h.Err("act", RowAct(row, "select", new { value = "x", timeoutMs = 2000 }), RpcErrors.InvalidParams)["message"]!.GetValue<string>());
+        _h.Err("act", RowAct(row, "expand"), RpcErrors.InvalidParams);
+        _h.Err("act", RowAct(row, "click", new { mode = "repair", timeoutMs = 2000 }), RpcErrors.PolicyRefusedCode);
+        _h.Err("act", RowAct(row, "click", new { mode = "probe", timeoutMs = 2000 }), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("invalid params: a read of a row reads one of its cells: give cell, and no condition after the row",
+            _h.Err("act", RowAct(row, "read"), RpcErrors.InvalidParams)["message"]!.GetValue<string>());
+        _h.Err("act", RowAct(InGrid(Row("Invoice", Value, "Status"), new { controlType = "Text" }), "read"), RpcErrors.InvalidParams);
+        foreach (var method in new[] { "resolve", "isVisible", "table.read" })
+            Assert.Equal("invalid params: target.path[1]: a row condition is only allowed in act",
+                _h.Err(method, new { runId = Harness.RunId, target = row, maxRows = 10, timeoutMs = 100 }, RpcErrors.InvalidParams)["message"]!.GetValue<string>());
+        Assert.Empty(_h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void A_condition_with_a_key_the_runner_does_not_know_is_refused_never_ignored_and_a_row_condition_stands_alone()
+    {
+        var w = _h.BeginWithApp();
+        Invoices(_h, w);
+        string Refused(object target) => _h.Err("act", RowAct(target, "click"), RpcErrors.InvalidParams)["message"]!.GetValue<string>();
+        Assert.Equal("invalid params: target.path[0] has the unknown key \"visible\"", Refused(Harness.T(new { automationId = "btnPost", visible = true })));
+        Assert.Equal("invalid params: target.path[1] holds row alone: a row condition takes no other key",
+            Refused(InGrid(new { controlType = "DataItem", row = new { column = "Invoice", equals = Value } })));
+        Assert.Equal("invalid params: target.path[1].row has the unknown key \"contains\"", Refused(InGrid(new { row = new { column = "Invoice", contains = "INV" } })));
+        Assert.Equal("invalid params: target.path[0]: a row condition must follow the condition that finds the grid", Refused(Harness.T(Row("Invoice", Value))));
+        Assert.Equal("invalid params: target.path has more than one row condition", Refused(InGrid(Row("Invoice", Value), Row("Status", "Open"))));
+        Assert.Equal("invalid params: target.path[1].row.equals must not be empty", Refused(InGrid(Row("Invoice", ""))));
+        Assert.Equal("invalid params: target.path[1].row.column must be a header text or a column index from 0 to 199", Refused(InGrid(new { row = new { column = 200, equals = Value } })));
+        Assert.Equal("invalid params: target.fallbacks: a target with a row condition has no fallbacks",
+            Refused(new { path = new object[] { new { automationId = "lstResults" }, Row("Invoice", Value) }, fallbacks = new[] { Harness.T(new { automationId = "lstResults" }) } }));
+        Assert.Empty(_h.Desktop.Performed);
+    }
 }

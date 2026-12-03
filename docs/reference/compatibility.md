@@ -66,14 +66,18 @@ with `runner_unavailable`, and the RPA Desktop Runner credential's test fails wi
 | 0.2.0 | `desktop-v0.2.0` | 1 | Windows Server 2019 or later; tested on Windows Server 2022 and 2025 |
 | 0.1.0 | none (no desktop bots) | | |
 
-**Upgrade order.** Upgrade the node in n8n first, then the Windows machines, one by one when it suits you. A machine
+**Upgrade order.** Upgrade the node in n8n first, and the browser image with it, as their Playwright versions must
+match ([The browser service](#the-browser-service)); then the Windows machines, one by one when it suits you. A machine
 you have not upgraded yet keeps running its bots. A Windows package newer than the node is not tested. From 0.2 to 0.3
-that order works too, because the runner's protocol did not change and its one new method serves only a new step
-(`readTable`), but do not count on it for later versions.
+that order works too, because the runner's protocol did not change and what is new on the runner serves only new steps
+(`readTable` and row targets), but do not count on it for later versions.
 
 What a 0.2 machine does not do under a 0.3 node:
-- It cannot run a `readTable` step. The step fails `runner_unavailable` with "the desktop runner is older than readTable
-  steps (table.read): upgrade the Windows package on that machine …"; the steps before it ran as usual.
+- It cannot run a step set with a `readTable` step or a row target (a grid row named by a column's value). Such a step
+  set fails `runner_unavailable` before the run starts, so no step of it runs, with "these steps hold a readTable step,
+  which needs the Windows package 0.3.0 or later on the runner's machine: upgrade the Windows package on that machine
+  to this node's version" (for a row target, "these steps hold a row target …"). A 0.2 runner would ignore a row
+  condition, so the node never sends one there.
 - It does not connect through RPA Control. n8n reaches it directly, with the RPA Desktop Runner credential. Machines
   that connect through RPA Control are new in 0.3, so none of them runs an older version.
 - Its runner knows the English write and destructive words only. AI repair does not depend on that: before it opens,
@@ -86,8 +90,8 @@ A 0.3 runner needs a token of at least 32 characters. The installer writes 48, s
 wrote yourself.
 
 A test runs the node on a fake runner that has only the 0.2.0 runner's methods and parameters
-(`packages/engine/test/desktop-previous-minor.test.ts`): a plain bot, AI repair with its proof, a `readTable` step, and
-the refusals above. The same test fails when the runner gains a method it does not list, so that a fallback for older
+(`packages/engine/test/desktop-previous-minor.test.ts`): a plain bot, AI repair with its proof, the refusal of a
+`readTable` step and of a row target before the run, and the refusals above. The same test fails when the runner gains a method it does not list, so that a fallback for older
 machines and a row here come with it.
 
 ## Node.js

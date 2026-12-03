@@ -93,6 +93,10 @@ default, so a release without it upgrades in place). It adds:
   filesystem and probes on `/healthz`
 - the Service `<release>-control` for the machines' HTTPS address (443 with TLS in the pod, `control.tls.mode: pod`; 80
   behind your ingress, `proxy`), an optional Ingress, and the Service `<release>-control-admin` for the admin listener
+- with TLS in the pod, `control.tls.postQuantum` (default `prefer`): `require` makes RPA Control accept only TLS 1.3
+  with a hybrid post-quantum key exchange, so a machine or n8n that cannot do it cannot connect, and the probes run the
+  image's own health check on the admin listener, plain HTTP on the pod's loopback, in place of the kubelet's HTTPS
+  request ([TLS in the pod](../../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod))
 - one NetworkPolicy per listener: the service listener from n8n and `control.networkPolicy.service.from`, the admin
   listener from the named pods and namespaces of `control.networkPolicy.admin.from` only; and one between RPA Control's
   own pods, on the admin port only, for the admin hop of two replicas
@@ -108,7 +112,8 @@ guide, with the secrets, the values, the TLS choices, audit delivery, the admin 
 ## Checks
 
 `tests/render.sh` needs helm, kubeconform and node, plus the network on the first run to fetch schemas. It runs from any directory and checks:
-- `helm lint --strict` with six value sets, two of them with RPA Control on
+- `helm lint --strict` with seven value sets, three of them with RPA Control on (one with `control.tls.postQuantum:
+  require`)
 - kubeconform with the Kubernetes and CRD schemas
 - the renders that must fail, each with its message
 - `tests/assert.mjs`: the policy facts (metadata ranges, ingress, drain, scalers, token, ports)

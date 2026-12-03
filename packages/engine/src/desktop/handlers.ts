@@ -17,6 +17,7 @@ import { poll } from '../steps/poll.js';
 import type { Handler, StepContext } from '../steps/run.js';
 import type { DesktopLocator, DesktopStep, DesktopStepBase, Row, RunState } from '../types.js';
 import { PolicyRefusedError, RUNNER_ERROR_CODES, type RunnerAction, type Segment } from './protocol.js';
+import { gridPartOf } from './rows.js';
 import { capWait, describeDesktopLocator, DesktopDriftError, runnerTarget, type DesktopSurface } from './surface.js';
 
 type D<K extends string> = Extract<DesktopStep, Record<K, unknown>>;
@@ -66,7 +67,8 @@ async function actOn(
   const t0 = Date.now();
   const target = loc ? runnerTarget(loc) : undefined;
   // Waiting for the control to appear is capped while AI repair runs steps on (capWait); acting keeps the step's timeout.
-  const candidate = target ? (await s.rpc('resolve', { target, timeoutMs: capWait(s, timeout) })).candidate : undefined;
+  // A row target waits for its grid: only act may name the row (gridPartOf), and the row is found when it acts.
+  const candidate = loc ? (await s.rpc('resolve', { target: runnerTarget(gridPartOf(loc)), timeoutMs: capWait(s, timeout) })).candidate : undefined;
   // A recorded menu or selection the repair kept replays in repair mode on an unapproved control: never on one whose
   // name or id (of the candidate that resolved) reads like it deletes, cancels, rejects or signs out. The runner checks
   // the element itself too.

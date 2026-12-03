@@ -29,6 +29,7 @@ const PAGES = {
   desktopBot: 'docs/guides/desktop-bot.md',
   recordBot: 'docs/guides/record-a-bot.md',
   moveBot: 'docs/guides/move-a-bot.md',
+  longWork: 'docs/guides/long-work.md',
   windows: 'docs/install/windows.md',
   rpaControl: 'docs/install/rpa-control.md',
   rpaControlKubernetes: 'docs/install/rpa-control-kubernetes.md',
@@ -86,7 +87,7 @@ describe('the README', () => {
     expect(doc.readme.split('\n').length).toBeLessThanOrEqual(250);
     for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have', '### With a coding agent']) expect(doc.readme).toContain(way);
     expect(doc.readme).toContain('(AGENTS.md)');
-    for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
+    for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot', 'long-work']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
     expect(doc.readme).toContain('Power Automate Desktop has no importer');
   });
 
@@ -125,7 +126,7 @@ describe('every page', () => {
     const keep = ['playwright_steps', 'playwright_runs', 'toema/n8n-playwright', 'mcr.microsoft.com/playwright:v', 'npx playwright install chromium', 'npx playwright codegen',
       'npx playwright@1.63.0', 'playwright@1.63.0', 'playwright-core', 'playwright run-server', 'playwrightGuard', 'Playwright code', 'Playwright Code', 'Playwright recorder',
       'Playwright protocol', 'Playwright server', 'Playwright version', 'Playwright 1.63', 'Playwright trace', 'Playwright\'s', 'Recorder or Playwright'];
-    for (const name of ['readme', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'windows', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
+    for (const name of ['readme', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'longWork', 'windows', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
       let rest = doc[name];
       for (const k of keep) rest = rest.replaceAll(k, '');
       expect(rest.match(/^.*playwright.*$/gim) ?? [], name).toEqual([]);
@@ -289,7 +290,8 @@ describe('the fleet guide (the MSI)', () => {
 
   it('gives the push command, the exit codes and the version rule the build uses', () => {
     expect(doc.fleet).toContain('msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\\Windows\\Temp\\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN=<token>');
-    for (const text of ['**0**', '**3010**', '1603', '`0.3.0-beta.2` is\n`0.2.9002`', 'X.(Y-1).(9000+N)']) expect(doc.fleet, text).toContain(text);
+    for (const text of ['**0**', '**3010**', '1603', 'A release `X.Y.Z`\nis MSI version `X.Y.Z`: `0.3.0` is `0.3.0`']) expect(doc.fleet, text).toContain(text);
+    expect(doc.fleet).not.toMatch(/beta/i);
     expect(build).toContain('0.3.0-beta.1 is 0.2.9001');
     expect(wxs).toContain('<MajorUpgrade AllowSameVersionUpgrades="yes"');
     // A repair runs no installer: the page says so, and the MSI runs it on an install or an upgrade only.
@@ -655,6 +657,19 @@ describe('the work queues in the docs', () => {
     for (const text of ['**About 100 published triggers per client key.**', '**A test run claims nothing.**', '`peeked: true`', 'never follows a redirect', 'before any request, and again before each request']) {
       expect(trigger, text).toContain(text);
     }
+  });
+
+  it('the long work guide names the three ways, the session switch and the queue operations as the node has them', () => {
+    const g = flat(doc.longWork);
+    for (const h of ['Which to use', 'A plain loop of items', 'One Session for All Items', 'Work queues', 'What the audit trail records', 'What RPA does not do']) {
+      expect(doc.longWork, h).toMatch(new RegExp(`^## ${h}$`, 'm'));
+    }
+    expect(g).toContain(`**${desktopConnectionProperties.find((p) => p.name === 'oneSessionForAllItems')?.displayName}**`);
+    for (const { name } of QUEUE_OPERATION_OPTIONS) expect(g, name).toContain(`**${name}**`);
+    expect(g).toContain(`\`${SUBMITTED_DEFAULT.replace(/^=/, '')}\``);
+    expect(g).toContain('`details.nothingWritten: true`');
+    for (const code of ['not_started', 'outcome_unknown', 'lock_lost', 'forbidden']) expect(g, code).toContain(`\`${code}\``);
+    for (const page of [doc.operations, doc.operator, doc.desktopBot, doc.readme]) expect(page).toMatch(/\((?:\.\.\/guides\/|docs\/guides\/)?long-work\.md\)/);
   });
 
   it('the errors page explains lock_lost and the other queue codes, and the Run Steps field nothingWritten', () => {

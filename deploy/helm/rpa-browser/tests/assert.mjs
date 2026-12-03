@@ -98,8 +98,13 @@ const SETS = [
   },
 ];
 
+// The control-pod set again with control.tls.postQuantum require: values/control-pq.yaml on top of values/control-pod.yaml.
+const CONTROL_POD = SETS.find((s) => s.name === 'control-pod');
+SETS.push({ ...CONTROL_POD, name: 'control-pq', values: ['control-pod', 'control-pq'], control: { ...CONTROL_POD.control, postQuantum: 'require' } });
+
 if (process.argv[2] === '--sets') {
-  for (const s of SETS) console.log(`${s.name} ${s.release} ${s.namespace}`);
+  // name, release, namespace, and the value files in order (tests/values/<file>.yaml), comma-separated.
+  for (const s of SETS) console.log(`${s.name} ${s.release} ${s.namespace} ${(s.values ?? [s.name]).join(',')}`);
   process.exit(0);
 }
 
@@ -618,7 +623,10 @@ function controlChecks(set, all, t) {
       assert.deepEqual(fileSource(pod(), container(), e.RPA_CONTROL_TLS_CERT_FILE.value), { kind: 'Secret', name: c.tlsSecret, key: 'tls.crt', mode: 0o440 });
       assert.deepEqual(fileSource(pod(), container(), e.RPA_CONTROL_TLS_KEY_FILE.value), { kind: 'Secret', name: c.tlsSecret, key: 'tls.key', mode: 0o440 });
       assert.equal(e.RPA_CONTROL_TRUSTED_PROXIES, undefined, 'no proxy is trusted when TLS ends in the pod');
+      // prefer, the default, is RPA Control's own default: nothing is set for it.
+      assert.equal(e.RPA_CONTROL_TLS_POST_QUANTUM?.value, c.postQuantum === 'require' ? 'require' : undefined);
     } else {
+      assert.equal(e.RPA_CONTROL_TLS_POST_QUANTUM, undefined, 'TLS ends at the proxy: nothing to require');
       assert.equal(e.RPA_CONTROL_TLS_CERT_FILE, undefined);
       assert.equal(e.RPA_CONTROL_TLS_KEY_FILE, undefined);
       assert.equal(e.RPA_CONTROL_TRUSTED_PROXIES, undefined, 'no proxy is trusted unless control.trustedProxies names it');
@@ -654,7 +662,16 @@ function controlChecks(set, all, t) {
     const scheme = c.tls === 'pod' ? 'HTTPS' : 'HTTP';
     // Readiness too is /healthz, true on the replica that does not lead: a readiness true on the leader only would keep
     // the other out of a rollout's count, and a rolling update would never complete.
-    for (const probe of [ctr.readinessProbe, ctr.livenessProbe]) assert.deepEqual(probe.httpGet, { path: '/healthz', port: 'service', scheme });
+    if (c.postQuantum === 'require') {
+      // The image's health check asks the same /healthz on the admin listener, plain HTTP on the loopback (no TLS in
+      // the probe); 5 s for its own 4 s limit and Node's start; the rest as with the kubelet's probes.
+      const command = ['node', '/opt/rpa-control/healthcheck.mjs', '--admin-listener'];
+      assert.deepEqual(ctr.readinessProbe, { exec: { command }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 2 });
+      assert.deepEqual(ctr.livenessProbe, { exec: { command }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 });
+    } else {
+      assert.deepEqual(ctr.readinessProbe, { httpGet: { path: '/healthz', port: 'service', scheme }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 2 });
+      assert.deepEqual(ctr.livenessProbe, { httpGet: { path: '/healthz', port: 'service', scheme }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 6 });
+    }
     assert.deepEqual(ctr.ports, [{ name: 'service', containerPort: SERVICE_PORT, protocol: 'TCP' }, { name: 'admin', containerPort: ADMIN_PORT, protocol: 'TCP' }]);
   });
 
