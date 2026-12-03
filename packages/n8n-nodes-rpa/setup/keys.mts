@@ -18,8 +18,10 @@ import { ACCEPT_HMAC_UNTIL } from '../../engine/src/lane/trust.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
 import { auditTarget, directRoute } from '../nodes/Playwright/audit/direct.js';
 import { AUDIT_EVENT_VERSION, REQUIRED_WAIT_MS, scrub } from '../nodes/Playwright/audit/format.js';
-import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_FILE_ENV, readAuditKey, type AuditPolicy, type PolicyEngine } from '../nodes/Playwright/policy.js';
+import { loadControlProtocol } from '../nodes/Playwright/control.js';
+import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_FILE_ENV, readAuditSecret, type AuditPolicy, type PolicyEngine } from '../nodes/Playwright/policy.js';
 import { failure, isObj, readArgs, readTextFile, usageAnswer, type Obj } from './command.mjs';
+import { PROTOCOL_DIR } from './control.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { keyIdFor, newKeyPair } from './keypair.mjs';
 import { KEYS_USAGE } from './options.mjs';
@@ -78,14 +80,15 @@ const notSent = (event: CliAuditEvent, why: string, reason: string, more = ''): 
 });
 
 /**
- * Sends one event to the receiver of the policy's audit key, signed with the key in audit.hmacKeyFile, and waits up to
+ * Sends one event by the route of the policy's audit key (to the receiver, signed with the key in audit.hmacKeyFile, or
+ * through RPA Control with the audit key in audit.clientKeyFile), as the node sends its own, and waits up to
  * REQUIRED_WAIT_MS for it to be accepted. Never throws, and never fails the command: the line says what happened. The
  * fields name keys by fingerprint and id, files by path, policies by hash: never a key, a key file's text or a policy's
  * content.
  */
 async function sendAudit(event: CliAuditEvent, audit: AuditPolicy | undefined, fields: Obj): Promise<Audited> {
   if (!audit) return notSent(event, 'the instance policy has no audit key', 'no_audit');
-  const key = await readAuditKey(audit.hmacKeyFile);
+  const key = await readAuditSecret(audit, () => loadControlProtocol(PROTOCOL_DIR));
   if (typeof key !== 'string') {
     return notSent(event, key.problem, 'key_not_read', ' Run this where n8n reads that key file, or record the change in the audit trail by hand.');
   }
@@ -101,14 +104,15 @@ async function sendAudit(event: CliAuditEvent, audit: AuditPolicy | undefined, f
       timer = setTimeout(() => resolve(false), REQUIRED_WAIT_MS);
       timer.unref?.();
     });
-    accepted = await Promise.race([directRoute().send(auditTarget(audit.url, audit.host, key), body, { now: true }), late]);
+    const target = auditTarget(audit.url, audit.host, key, { via: audit.via, ...(audit.pins ? { pins: audit.pins } : {}) });
+    accepted = await Promise.race([directRoute().send(target, body, { now: true }), late]);
     clearTimeout(timer);
   } catch {
     accepted = false;
   }
   if (accepted) return { line: `Audited: the ${event} event ${id} was accepted by ${audit.host}.`, data: { event, sent: true, accepted: true, id, host: audit.host } };
   return {
-    line: `Not audited: the audit receiver at ${audit.host} did not accept the ${event} event within ${REQUIRED_WAIT_MS / 1000} seconds. Record the change in the audit trail by hand.`,
+    line: `Not audited: ${audit.via === 'control' ? 'RPA Control' : 'the audit receiver'} at ${audit.host} did not accept the ${event} event within ${REQUIRED_WAIT_MS / 1000} seconds. Record the change in the audit trail by hand.`,
     data: { event, sent: true, accepted: false, id, host: audit.host },
   };
 }

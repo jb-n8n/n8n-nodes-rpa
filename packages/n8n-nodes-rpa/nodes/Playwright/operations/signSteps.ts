@@ -639,7 +639,7 @@ async function auditResigned(ctx: NodeContext, i: number, re: { row: ResignedRow
   const sent = await emitAudit(ctx, 'bot.sign', { actor: `approver:${row.resignedBy}`, outcome: 'ok', ...fields }, { wait });
   if (sent.accepted) return undefined;
   await emitAudit(ctx, 'bot.sign', { actor: workflowActor(ctx), outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}), ...fields });
-  return refusal(ctx, i, [auditNotAccepted('approval', sent.host ?? 'the audit address')], row.name, row.version) as Extract<SignOutcome, { kind: 'error' }>;
+  return refusal(ctx, i, [auditNotAccepted('approval', sent.host ?? 'the audit address', sent.via)], row.name, row.version) as Extract<SignOutcome, { kind: 'error' }>;
 }
 
 async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<SignOutcome> {
@@ -975,7 +975,7 @@ async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome, resign
   const sent = await emitAudit(ctx, event, { actor: `approver:${r.record.approvedBy}`, outcome: 'ok', bot }, { wait });
   if (sent.accepted) return r;
   await emitAudit(ctx, event, { actor: workflowActor(ctx), outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}), bot });
-  return refusal(ctx, i, [auditNotAccepted('approval', sent.host ?? 'the audit address')], r.record.name, r.record.version);
+  return refusal(ctx, i, [auditNotAccepted('approval', sent.host ?? 'the audit address', sent.via)], r.record.name, r.record.version);
 }
 
 /**

@@ -101,6 +101,7 @@ export function keyForm({ csrf, values = {} }) {
 <div><label for="name">Name</label><input id="name" name="name" required maxlength="63" value="${values.name ?? 'n8n'}" aria-describedby="name-help"><span id="name-help" class="muted">For you: which n8n it is for</span></div>
 <div><label for="pools">Pools</label><input id="pools" name="pools" maxlength="4096" value="${values.pools ?? ''}" aria-describedby="pools-help"><span id="pools-help" class="muted">Comma-separated, for example finance, hr</span></div>
 <div><label for="queues">Queues</label><input id="queues" name="queues" maxlength="4096" value="${values.queues ?? ''}" aria-describedby="queues-help"><span id="queues-help" class="muted">Comma-separated; may be empty</span></div>
+<div><label for="audit">Audit key</label><input id="audit" name="audit" type="checkbox" value="on"${values.audit === 'on' ? html` checked` : ''} aria-describedby="audit-help"><span id="audit-help" class="muted">Posts the RPA node's audit events only (audit.clientKeyFile): no pools or queues</span></div>
 ${expiryField(values.expires)}
 <div><button type="submit">Make key</button></div>
 </form>`;
@@ -124,7 +125,7 @@ export function keysBody({ keys, total, query, session, connections, nowMs = Dat
   const rows = keys.map((k) => {
     const s = keyState(k, nowMs);
     return html`<tr>
-<th scope="row">${k.name}</th><td><code>${k.id}</code></td><td>${list(k.pools)}</td><td>${list(k.queues)}</td>
+<th scope="row">${k.name}</th><td><code>${k.id}</code></td><td>${k.audit ? 'audit events only' : list(k.pools)}</td><td>${list(k.queues)}</td>
 <td>${time(k.createdAt)}<br><span class="muted">by ${k.createdBy}</span></td><td>${valuesCell(k, connections, session, nowMs)}</td>
 <td><span class="state ${s.tone}">${s.word}</span>${s.since ? html`<br><span class="muted">${time(s.since)}</span>` : ''}</td>
 ${canChange ? html`<td class="actions">${keyActions(k, session, nowMs)}</td>` : ''}
@@ -149,6 +150,7 @@ const namesOf = (text) => (text === null || text.trim() === '' ? [] : text.split
 export function keyShown(made, bound, { rotated = false } = {}) {
   const what = rotated
     ? html`The client key <strong>${made.name}</strong> has a second value now (<code>${made.value.id}</code>${made.value.expiresAt ? html`, until ${time(made.value.expiresAt)}` : ''}). Both values work until one of them ends.`
+    : made.audit ? html`The audit key <strong>${made.name}</strong> is made: it posts the RPA node's audit events and nothing else. Put it in the file the instance policy's audit.clientKeyFile names.`
     : html`The client key <strong>${made.name}</strong> is made, for pools ${list(made.pools)} and queues ${list(made.queues)}${made.expiresAt ? html`, until ${time(made.expiresAt)}` : ''}.`;
   const next = rotated
     ? html`<p>Put it into n8n's RPA Control credential in place of the old one. When the list shows no open connection for the old value (<code>${made.oldValue.id}</code>), end it there.</p>`
@@ -205,14 +207,14 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
     let made;
     try {
       made = await createClientKey(pool, {
-        name: f.get('name') ?? '', pools: namesOf(f.get('pools')), queues: namesOf(f.get('queues')), expiresAt: expiryOf(expires),
+        name: f.get('name') ?? '', pools: namesOf(f.get('pools')), queues: namesOf(f.get('queues')), audit: f.get('audit') === 'on', expiresAt: expiryOf(expires),
         by: consoleActor(ctx.session), guard: (client) => spendFormId(client, ctx.secret, f.get('once')), now: now(),
       });
     } catch (err) {
       if (err instanceof ClientKeyError && err.code === 'form_used') return sentAlready(ctx, 'key');
       if (!(err instanceof ClientKeyRequestError)) throw err;
       const message = err.field === 'expiresAt' ? 'The expiry must be a day after today.' : err.message;
-      return ctx.page(400, 'The key was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${keyForm({ csrf: ctx.session.csrf, values: { name: f.get('name'), pools: f.get('pools'), queues: f.get('queues'), expires } })}${back}`, { current: BASE });
+      return ctx.page(400, 'The key was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${keyForm({ csrf: ctx.session.csrf, values: { name: f.get('name'), pools: f.get('pools'), queues: f.get('queues'), audit: f.get('audit'), expires } })}${back}`, { current: BASE });
     }
     log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
     return ctx.page(201, 'Client key made', keyShown(made, boundClientKey(made.secret, config.publicHosts[0])), { current: BASE });

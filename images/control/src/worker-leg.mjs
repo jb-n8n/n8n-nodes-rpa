@@ -1,7 +1,8 @@
 // The worker leg of rpa-control/1: GET /v1/connect on the service listener, where an n8n worker asks for a machine.
 //
 // The checks, in the protocol's order: the client key, looked up before anything else of the request is parsed or
-// decoded (a caller without a valid key gets 401 and learns nothing about the rest); the key's caps on waiting connects
+// decoded (a caller without a valid key gets 401 and learns nothing about the rest); an audit key (403 forbidden: it
+// only posts audit events); the key's caps on waiting connects
 // and open channels (429 rate_limited with Retry-After); the query and headers with the protocol's parser (400; also a
 // malformed or repeated X-RPA-Features); the policy hash when RPA_CONTROL_REQUIRE_POLICY=1 (403 policy_invalid; only
 // its presence is checked); the key's scope (403 forbidden, also for a machine or pool that does not exist; names
@@ -224,6 +225,8 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       return refuse(socket, 'internal_error');
     }
     if (!client) return refuse(socket, 'unauthorized');
+    // An audit key reaches no pool (migration 0009): it only posts audit events.
+    if (client.audit) return refuse(socket, 'forbidden');
     if (overCap(client.id)) return refuse(socket, 'rate_limited');
 
     const q = req.url.indexOf('?');

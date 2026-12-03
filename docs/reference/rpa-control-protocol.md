@@ -685,16 +685,39 @@ changes) is specified with the queue API; version 1 of this protocol fixes only 
 
 ## Audit intake
 
-The body of `POST /v1/audit` is specified with audit delivery. What is fixed: one event is at most 65,536 bytes;
-a sender numbers its events with `instance` (a random UUID it makes each time its process starts) and `seq` (counting
-from 0 within that instance); RPA Control takes the event's source from the authenticated client key, never from the
-body, and stores each source, instance and seq once.
+`POST /v1/audit` on the service listener, with `Authorization: Bearer rpa_ck_…`: an audit key, a client key made for
+this alone (`control key create --audit`). The key is looked up before anything else of the request is read: a
+missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and a key for pools or queues is `403`
+`forbidden`. An audit key is `403` `forbidden` on every other request of this protocol (the worker leg, the machine
+list, the work queues).
+
+The body is JSON lines, `Content-Type: application/x-ndjson`: one event per line, each line ending with a line feed, at
+most 100 events and 1 MiB in all (more: `413` `too_large`). An event is a JSON object of at most 65,536 bytes (more:
+`413`) with these fields, and any others, which RPA Control keeps as sent:
+
+| Field | Value |
+|---|---|
+| `v` | `1`. |
+| `id` | A UUID in lowercase. |
+| `time` | A time. |
+| `instance` | A UUID in lowercase: the sender makes a new one each time its process starts. |
+| `seq` | A whole number from 0, counting the sender's events within `instance`. |
+| `event` | The event's name: two to four parts of lowercase letters, digits and `-`, joined by `.`, such as `bot.run`. |
+
+Anything else, an object nested deeper than 32 levels, or a text with a NUL character, is `400` `invalid_message` for
+the whole request, naming the line. RPA Control takes the event's source from the key, never from the body: it stores
+each event with `source` set to `rpa-node` and the key's `id` and `name` added as `clientKey`, and it stores each
+`instance` and `seq` once per key (a repeat is counted, not stored). It answers `200` with `{"stored": <n>,
+"repeated": <n>}` once every event of the request is in its database, in the order of the lines, and stores nothing of
+a request it refuses. While too many of the key's events wait for delivery (see the audit events page), it answers
+`429` `rate_limited` with `Retry-After`. A sender sends a request again on `429`, `503` and any failure without an
+answer; a request refused with `400` or `413` would be refused again, so it is split or dropped.
 
 ## Availability
 
 RPA Control can run as two replicas, of which one leads. Both answer `GET /healthz`. The replica that does not lead
 answers every other request of the service listener (the machine leg, the worker leg, data channels, enrollment, the
-work queue API) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
+work queue API, the audit intake) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a
 worker's resume and a machine leg by the leader backoff of [Reconnecting](#errors), and a machine sends a data
 channel open or an enrollment again sooner, by the rule for one-shot requests there, as a worker does its connect. A replica that loses the lease
@@ -1034,7 +1057,7 @@ this section's tables with `constants.json`.
 | Enrollment token: uses; lifetime | 500; 168 hours | `enrollmentTokenMaxUses`, `enrollmentTokenMaxHours` |
 | Queue claim: items, wait, lock, limit | 50; 25 s; 30 to 3,600 s; 100 | `queueNext` |
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
-| Audit event | 65,536 bytes | `auditLimits` |
+| Audit intake: event; events, body of one request | 65,536 bytes; 100, 1 MiB | `auditLimits` |
 
 ## Versions
 

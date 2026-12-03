@@ -1,6 +1,6 @@
 // Audit events of the RPA node: the direct route against a local HTTPS stub (the signature, retries, the cap and the
 // dropped count), the instance policy's audit key, and one event per action through the node's own execute().
-import { createHash, createHmac, generateKeyPairSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingHttpHeaders, ServerResponse } from 'node:http';
 import { createServer, type Server } from 'node:https';
@@ -14,7 +14,7 @@ import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
   AUDIT_INSTANCE, AUDIT_SOURCE, auditEvent, NODE_AUDIT_EVENTS, REQUIRED_WAIT_MS,
 } from '../nodes/Playwright/audit/event.js';
-import { auditTarget, DIRECT_DELIVERY, DirectRoute, signBody, type AuditTarget } from '../nodes/Playwright/audit/direct.js';
+import { auditTarget, CONTROL_AUDIT_PATH, DIRECT_DELIVERY, DirectRoute, signBody, type AuditTarget } from '../nodes/Playwright/audit/direct.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
@@ -67,7 +67,7 @@ const KEY_FILE = keyFile('audit-key', `${KEY}\n`);
 interface Stub {
   url: string;
   ca: string;
-  requests: { headers: IncomingHttpHeaders; body: Buffer }[];
+  requests: { headers: IncomingHttpHeaders; body: Buffer; path?: string }[];
   held: ServerResponse[];
   close: () => Promise<void>;
 }
@@ -89,7 +89,7 @@ async function receiver(answer: (n: number, body: Buffer) => Answer): Promise<St
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       const body = Buffer.concat(chunks);
-      const n = stub.requests.push({ headers: req.headers, body }) - 1;
+      const n = stub.requests.push({ headers: req.headers, body, path: req.url }) - 1;
       const a = answer(n, body);
       if (a === 'hang') {
         stub.held.push(res);
@@ -253,6 +253,80 @@ describe('audit: the direct route', () => {
   });
 });
 
+describe('audit: through RPA Control', () => {
+  const AUDIT_KEY = `rpa_ck_${randomBytes(32).toString('base64url')}`;
+  const origin = (stub: Stub) => new URL(stub.url).origin;
+  const control = (stub: Stub, pins: readonly string[] = []) => auditTarget(origin(stub), new URL(stub.url).host, AUDIT_KEY, { via: 'control', pins });
+
+  it("posts to RPA Control's /v1/audit with the audit key as a bearer token, and no signature", async () => {
+    const protocol = JSON.parse(readFileSync(new URL('../../../images/control/protocol/fixtures/constants.json', import.meta.url), 'utf8')) as { paths: { audit: string } };
+    expect(CONTROL_AUDIT_PATH).toBe(protocol.paths.audit);
+    const stub = await receiver(() => 200);
+    const sender = new DirectRoute({ ca: stub.ca });
+    const target = control(stub);
+    expect(await Promise.all([event(1), event(2)].map((e) => sender.send(target, e)))).toEqual([true, true]);
+    expect(stub.requests).toHaveLength(1);
+    const [{ headers, body, path }] = stub.requests;
+    expect(path).toBe('/v1/audit');
+    expect(headers.authorization).toBe(`Bearer ${AUDIT_KEY}`);
+    expect(headers['x-rpa-signature']).toBeUndefined();
+    expect(headers['content-type']).toBe('application/x-ndjson');
+    expect(lines(body).map((e) => e.executionId)).toEqual(['exec-1', 'exec-2']);
+    expect(json(target) + String(target)).not.toContain(AUDIT_KEY);
+    sender.close();
+  });
+
+  it(`keeps events past ${DIRECT_DELIVERY.retryMs / 1000} s while RPA Control is away or refuses more (429), and delivers them in order`, async () => {
+    let answer = 503;
+    const stub = await receiver(() => answer);
+    let now = 1_000_000;
+    const sender = new DirectRoute({ ca: stub.ca, minBackoffMs: 10, maxBackoffMs: 10, now: () => now });
+    const target = control(stub);
+    const first = sender.send(target, event(1));
+    await vi.waitFor(() => expect(stub.requests.length).toBeGreaterThan(1));
+    answer = 429;
+    now += DIRECT_DELIVERY.retryMs * 10;
+    const second = sender.send(target, event(2));
+    await vi.waitFor(() => expect(stub.requests.filter((r) => lines(r.body).length === 2).length).toBeGreaterThan(0));
+    answer = 200;
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(lines(stub.requests[stub.requests.length - 1].body).map((e) => e.executionId)).toEqual(['exec-1', 'exec-2']);
+    expect(sender.stats.dropped).toBe(0);
+    sender.close();
+  });
+
+  it('a request RPA Control refuses as malformed or too large is split, and the one event it refuses alone is dropped and counted', async () => {
+    for (const status of [400, 413]) {
+      const stub = await receiver((_, body) => (lines(body).some((e) => e.executionId === 'exec-2') ? status : 200));
+      const sender = new DirectRoute({ ca: stub.ca, minBackoffMs: 60_000, maxBackoffMs: 60_000 });
+      const target = control(stub);
+      const results = await Promise.all(Array.from({ length: 5 }, (_, n) => sender.send(target, event(n))));
+      expect(results).toEqual([true, true, false, true, true]);
+      const stored = stub.requests.filter((r) => !lines(r.body).some((e) => e.executionId === 'exec-2')).flatMap((r) => lines(r.body));
+      expect(stored.map((e) => e.executionId)).toEqual(['exec-0', 'exec-1', 'exec-3', 'exec-4']);
+      expect(stored.find((e) => e.executionId === 'exec-3')).toMatchObject({ dropped: 1 });
+      // Back to full batches after the refused event.
+      expect(await Promise.all([event(5), event(6)].map((e) => sender.send(target, e)))).toEqual([true, true]);
+      expect(lines(stub.requests[stub.requests.length - 1].body)).toHaveLength(2);
+      sender.close();
+    }
+  });
+
+  it('with fingerprints from services.control, one must be in the chain RPA Control shows; otherwise nothing is sent', async () => {
+    const stub = await receiver(() => 200);
+    const pin = new X509Certificate(stub.ca).fingerprint256.replace(/:/g, '').toLowerCase();
+    const pinned = new DirectRoute({ ca: stub.ca });
+    expect(await pinned.send(control(stub, [pin]), event(1))).toBe(true);
+    pinned.close();
+    const wrong = new DirectRoute({ ca: stub.ca, minBackoffMs: 10, maxBackoffMs: 10 });
+    const lost = wrong.send(control(stub, ['0'.repeat(64)]), event(2));
+    await vi.waitFor(() => expect(wrong.stats.failures).toBeGreaterThan(1));
+    expect(stub.requests).toHaveLength(1);
+    wrong.close();
+    expect(await lost).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The instance policy's audit key
 
@@ -264,12 +338,12 @@ describe('audit: the instance policy', () => {
   it('takes three keys: the address, the HMAC key file and what is required; the key is read, and shown nowhere', async () => {
     const state = await read(withAudit({ url: 'https://siem.example.com:8443/rpa/events', hmacKeyFile: KEY_FILE, required: 'approvals' }));
     expect(state.state).toBe('valid');
-    expect(state.state === 'valid' && state.policy.audit).toEqual({ url: 'https://siem.example.com:8443/rpa/events', host: 'siem.example.com:8443', hmacKeyFile: KEY_FILE, required: 'approvals' });
+    expect(state.state === 'valid' && state.policy.audit).toEqual({ url: 'https://siem.example.com:8443/rpa/events', host: 'siem.example.com:8443', via: 'receiver', hmacKeyFile: KEY_FILE, required: 'approvals' });
     expect(auditKeyOf(state)).toBe(KEY);
     expect(json(state)).not.toContain(KEY);
     // Without `required`, nothing is required.
     const plain = await read(withAudit({ url: 'https://siem.example.com/', hmacKeyFile: KEY_FILE }));
-    expect(plain.state === 'valid' && plain.policy.audit).toEqual({ url: 'https://siem.example.com/', host: 'siem.example.com', hmacKeyFile: KEY_FILE });
+    expect(plain.state === 'valid' && plain.policy.audit).toEqual({ url: 'https://siem.example.com/', host: 'siem.example.com', via: 'receiver', hmacKeyFile: KEY_FILE });
     // Without `audit`, no key.
     expect(auditKeyOf(await read({ version: 1 }))).toBeUndefined();
   });
@@ -292,6 +366,45 @@ describe('audit: the instance policy', () => {
     expect(json(state)).not.toContain('Q-SECRET-1');
   });
 
+  const CONTROL_KEY = `rpa_ck_${randomBytes(32).toString('base64url')}`;
+  const CONTROL_KEY_FILE = keyFile('control-audit-key', `${CONTROL_KEY}@rpa.example.com\n`);
+
+  it('takes an audit key instead (clientKeyFile): RPA Control\'s address alone; the key is read without its address, and shown nowhere', async () => {
+    const state = await read(withAudit({ url: 'https://rpa.example.com', clientKeyFile: CONTROL_KEY_FILE, required: 'runs' }));
+    expect(state.state).toBe('valid');
+    expect(state.state === 'valid' && state.policy.audit).toEqual({ url: 'https://rpa.example.com/', host: 'rpa.example.com', via: 'control', clientKeyFile: CONTROL_KEY_FILE, required: 'runs' });
+    expect(auditKeyOf(state)).toBe(CONTROL_KEY);
+    expect(json(state)).not.toContain(CONTROL_KEY);
+    // A port that is not 443 is part of the address the key belongs to.
+    const ported = await read(withAudit({ url: 'https://rpa.example.com:8443', clientKeyFile: keyFile('ported', `${CONTROL_KEY}@rpa.example.com:8443`) }));
+    expect(auditKeyOf(ported)).toBe(CONTROL_KEY);
+  });
+
+  it('with services.control, the audit address must be one it lists, and its fingerprints are kept for the connection', async () => {
+    const pin = 'ab'.repeat(32);
+    const listed = await read({ version: 1, services: { control: [{ url: 'wss://rpa.example.com', fingerprints: [pin] }] }, audit: { url: 'https://rpa.example.com', clientKeyFile: CONTROL_KEY_FILE } });
+    expect(listed.state === 'valid' && listed.policy.audit?.pins).toEqual([pin]);
+    const other = await read({ version: 1, services: { control: [{ url: 'https://other.example.com' }] }, audit: { url: 'https://rpa.example.com', clientKeyFile: CONTROL_KEY_FILE } });
+    expect(reasonOf(other)).toContain('audit.url is not one of the services.control addresses');
+    // The direct route to a receiver is not RPA Control: services.control does not apply to it.
+    expect((await read({ version: 1, services: { control: [] }, audit: { url: 'https://siem.example.com/', hmacKeyFile: KEY_FILE } })).state).toBe('valid');
+  });
+
+  it.each([
+    ['both key files', { url: 'https://rpa.example.com', hmacKeyFile: KEY_FILE, clientKeyFile: '/run/secrets/audit-key' }, 'audit has both "hmacKeyFile" and "clientKeyFile"'],
+    ['a path after the address', { url: 'https://rpa.example.com/v1/audit', clientKeyFile: '/run/secrets/audit-key' }, 'audit.url must be the address of RPA Control alone'],
+    ['a relative key file', { url: 'https://rpa.example.com', clientKeyFile: 'audit-key' }, 'audit.clientKeyFile must be an absolute path'],
+    ['a key without its address', { url: 'https://rpa.example.com', clientKeyFile: keyFile('unbound', `${'rpa_ck_' + 'Q'.repeat(43)}\n`) }, 'audit.clientKeyFile must hold the audit key with the address'],
+    ['a key for another address', { url: 'https://rpa.example.com', clientKeyFile: keyFile('elsewhere', `${'rpa_ck_' + 'Q'.repeat(43)}@other.example.com\n`) }, 'audit.clientKeyFile holds a key for other.example.com:443, not for rpa.example.com:443 (audit.url)'],
+    ['the admin key', { url: 'https://rpa.example.com', clientKeyFile: keyFile('admin', `${'rpa_ak_' + 'Q'.repeat(43)}@rpa.example.com\n`) }, 'audit.clientKeyFile does not hold a client key'],
+    ['an HMAC key', { url: 'https://rpa.example.com', clientKeyFile: KEY_FILE }, 'audit.clientKeyFile does not hold a client key'],
+    ['a missing key file', { url: 'https://rpa.example.com', clientKeyFile: join(dir, 'none') }, 'audit.clientKeyFile: there is no file at that path'],
+  ])('refuses %s through RPA Control with policy_invalid, and never shows a key', async (_, audit, reason) => {
+    const state = await read(withAudit(audit));
+    expect(reasonOf(state)).toContain(reason);
+    expect(json(state)).not.toContain('Q'.repeat(43));
+  });
+
   it('reads the audit example of the instance policy page as valid, with its key file in place', async () => {
     const page = readFileSync(new URL('../../../docs/reference/instance-policy.md', import.meta.url), 'utf8');
     const example = /```jsonc\n([\s\S]*?)^```/m.exec(page.slice(page.indexOf('\n## Audit events\n')))?.[1];
@@ -299,6 +412,13 @@ describe('audit: the instance policy', () => {
     const policy = JSON.parse(example!) as { audit: { hmacKeyFile: string } };
     policy.audit.hmacKeyFile = KEY_FILE;
     expect((await read(policy)).state).toBe('valid');
+    // The example through RPA Control, with an audit key for its address in place.
+    const through = /```json\n([\s\S]*?)^```/m.exec(page.slice(page.indexOf('**Through RPA Control.**')))?.[1];
+    expect(through).toBeDefined();
+    const viaControl = JSON.parse(through!) as { audit: { url: string; clientKeyFile: string } };
+    viaControl.audit.clientKeyFile = keyFile('page-audit-key', `rpa_ck_${'Q'.repeat(43)}@${new URL(viaControl.audit.url).host}`);
+    const state = await read(viaControl);
+    expect(state.state === 'valid' && state.policy.audit?.via).toBe('control');
   });
 });
 
@@ -415,6 +535,19 @@ describe('audit: Sign Steps', () => {
     // "runs" does not cover approvals.
     route.answer = 'refuse';
     vi.stubEnv('RPA_POLICY', policyWith('runs'));
+    expect((await exec(signCtx()))[0][0].json.status).toBe('active');
+  });
+
+  it('through RPA Control, an approval RPA Control did not store is not stored either, and the sentence says what to check there', async () => {
+    const auditKey = keyFile('sign-audit-key', `rpa_ck_${randomBytes(32).toString('base64url')}@rpa.example.com\n`);
+    vi.stubEnv('RPA_POLICY', json({ version: 1, audit: { url: 'https://rpa.example.com', clientKeyFile: auditKey, required: 'approvals' } }));
+    route.answer = 'refuse';
+    const [[item]] = await exec(signCtx());
+    expect(item.json).not.toHaveProperty('signature');
+    expect(item.json.error).toBe(
+      'Sign Steps refused: RPA Control at rpa.example.com did not store the audit event of this approval within 5 seconds, and the instance policy requires it (audit.required), so the approval was not stored. Check that rpa.example.com answers from this n8n process, that the key in audit.clientKeyFile is an audit key that is not revoked, and with control audit that its events are being delivered (RPA Control refuses more while too many of the key\'s events wait).',
+    );
+    route.answer = 'accept';
     expect((await exec(signCtx()))[0][0].json.status).toBe('active');
   });
 

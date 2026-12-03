@@ -638,3 +638,23 @@ test('through the replica that does not lead, a page and an action both work (pa
     }
   });
 });
+
+test('client keys: an audit key made with the form reaches no pool or queue, is shown once and listed as such', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withPages(async ({ base, pool, signedIn }) => {
+    const a = await signedIn('admin');
+    const form = (await page(base, '/console/client-keys', a)).body;
+    assert.match(form, /<input id="audit" name="audit" type="checkbox" value="on" aria-describedby="audit-help">/);
+    const fields = { name: 'n8n-audit', pools: '', queues: '', audit: 'on', expires: '', once: onceOf(form) };
+    const mixed = await post(base, '/console/client-keys', a, { ...fields, pools: 'finance' });
+    assertPage(mixed, 400, 'an audit key with a pool');
+    assert.match(mixed.body, /<input id="audit" name="audit" type="checkbox" value="on" checked aria-describedby="audit-help">/, 'the box stays ticked');
+    const made = await post(base, '/console/client-keys', a, fields);
+    assertPage(made, 201, 'the audit key, shown');
+    assert.match(made.body, /The audit key <strong>n8n-audit<\/strong> is made/);
+    const key = made.body.match(/rpa_ck_[A-Za-z0-9_-]{43}@rpa\.example\.com/)[0];
+    assert.equal(made.body.split(key).length - 1, 1);
+    const { rows } = await pool.query('SELECT audit, pools, queues FROM client_keys');
+    assert.deepEqual(rows, [{ audit: true, pools: [], queues: [] }]);
+    assert.match((await page(base, '/console/client-keys', a)).body, /<td>audit events only<\/td>/);
+  });
+});

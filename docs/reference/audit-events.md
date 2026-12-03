@@ -13,7 +13,8 @@ works and what it promises, and how to check that a delivery came from RPA Contr
 
 The RPA node in n8n sends its own events in the same format, with the same signature, to the same kind of receiver:
 approvals, rejections, re-signings, imports, runs, the quick operations and what the instance policy refused; so do the
-`keys` commands for each key they make or change in the policy. See [Events of the RPA node](#events-of-the-rpa-node).
+`keys` commands for each key they make or change in the policy. It sends them straight to the receiver, or through RPA
+Control, which stores them and delivers them with its own. See [Events of the RPA node](#events-of-the-rpa-node).
 Both may share one receiver address and one key file: they sign alike and read the key the same way, and `source` tells
 their events apart once the signature is checked. With two keys, give each its own address, since the receiver checks
 the signature before it parses the body.
@@ -214,9 +215,20 @@ Make the key once, into a file only RPA Control and the receiver can read: `open
 
 The RPA node in n8n records what Sign Steps approved, rejected and re-signed, what Import Steps imported, every run of
 Run Steps (browser and desktop steps), every item of the operations that drive a browser without steps (Screenshot,
-Get Page, PDF, Extract, Fill Form, Download), and what the instance policy refused. It sends these events straight from
-each n8n process to an HTTPS receiver, in the format above and signed the same way, so one SIEM rule set reads both
-sources.
+Get Page, PDF, Extract, Fill Form, Download), and what the instance policy refused, in the format above, so one SIEM
+rule set reads both sources. Each n8n process sends them by one of two routes, which the instance policy chooses:
+
+- **Straight to the receiver** (`hmacKeyFile`): each n8n process posts to an HTTPS receiver, signed the same way as RPA
+  Control's deliveries. An event the receiver does not take within 60 s is dropped (counted).
+- **Through RPA Control** (`clientKeyFile`): each n8n process posts to RPA Control with an audit key. RPA Control stores
+  the events in its database and delivers them with its own events, signed with its key, retried for 7 days. See
+  [Through RPA Control](#through-rpa-control).
+
+Pick the route through RPA Control when you run RPA Control and its audit delivery already: the receiver needs no
+second key or address, the events wait out a receiver outage in RPA Control's database rather than in n8n's memory,
+and the n8n processes need to reach RPA Control only, not the SIEM. Pick the direct route without RPA Control, or to
+keep the node's events off RPA Control's database. On both routes an event waits in the memory of the n8n process
+until it is taken (by the receiver, or by RPA Control), and events still waiting when that process stops are lost.
 
 The settings are in the [instance policy](instance-policy.md#audit-events), which workflow editors cannot change: no
 node parameter, credential or expression turns an event off, and neither do **Continue On Fail** or an error branch,
@@ -247,6 +259,7 @@ since the node sends the event before its output exists. To turn them on:
 | `code` | Why, when the outcome is not `ok`: a code of [the errors reference](errors.md), or `config_error` (a configuration error), `sign_refused` (Sign Steps refused the item), `audit_not_accepted` (see `required` below). |
 | `bot` | `name`, and when known `version`, `hash` (the steps' hash) and `keyFingerprint` (the key pair that signed an approval, or whose approval a run verified; an HMAC approval has none). |
 | `dropped` | Only on the first event sent after events were dropped: how many. |
+| `clientKey` | Only through RPA Control: `id` and `name` of the audit key that posted the event. |
 
 | Event | When | Fields of its kind |
 |---|---|---|
@@ -281,7 +294,8 @@ happen: the item is refused with a message that names the receiver's host and wh
 | `all` | Both rows above. | As above. |
 
 Without `required`, sending an event never fails or slows an action: an event that cannot be delivered is counted in
-`dropped`. The `keys` commands never wait on `required` ([below](#events-of-the-key-commands)).
+`dropped`. The `keys` commands never wait on `required` ([below](#events-of-the-key-commands)). Through RPA Control, read "RPA Control
+stores" for "the receiver accepts" ([Through RPA Control](#through-rpa-control)).
 
 **The receiver's certificate.** The node checks it as every HTTPS request of the n8n process is checked: it must chain
 to a CA the process trusts and name the address's host. A receiver whose certificate comes from a private CA is trusted
@@ -299,8 +313,8 @@ are dropped. Every drop is counted, and the count rides on the next event sent a
 explained.
 
 **In memory only.** Events wait in the memory of the n8n process that made them: events still waiting when that process
-stops (a restart, a worker scaled down) are lost, unless `required` covers that action, which then did not happen
-without its event accepted.
+stops (a restart, a worker scaled down) are lost, on either route, unless `required` covers that action, which then did
+not happen without its event accepted.
 
 **What sends no event.** Sign Steps' Check Only and List Machines, which only read; an n8n process whose policy is not
 valid (it runs nothing) or that has no policy (put the same policy on every process: a process without it carries no
@@ -311,11 +325,58 @@ history of workflows and executions. What such a change leads to is recorded: an
 fits is refused when it runs, an older version that runs names its version and hash in `bot.run`, and every operation
 names the browser service it drives.
 
+### Through RPA Control
+
+The instance policy's `audit` key names RPA Control's address and an audit key instead of a receiver and an HMAC key.
+RPA Control then delivers the node's events to the receiver of its own audit delivery, as it delivers its own events.
+To turn it on:
+
+1. Set up RPA Control's [audit delivery](../../images/control/README.md#audit-delivery), if it is not set up yet.
+2. Make an audit key: `control key create --audit` (in the RPA Control image, or `npx n8n-nodes-rpa control key create
+   --audit`), or tick **Audit key** on the console's Client keys page. It is shown once, as `rpa_ck_…@<host>`. An audit
+   key posts audit events and nothing else: it reaches no pool or queue, and RPA Control refuses it on every other
+   request (`403`); a key for pools or queues is refused on audit events.
+3. Save it as it is in a file, mounted read-only into every n8n process that runs workflows, readable by the user n8n
+   runs as and not writable by it.
+4. Add the `audit` key to the instance policy, with RPA Control's address (the one the key ends with), the key file's
+   path and, if you want it, what is required:
+   `"audit": { "url": "https://rpa.example.com", "clientKeyFile": "/run/secrets/rpa-audit-key", "required": "runs" }`.
+   With `services.control` in the policy, the address must be one it lists, and a certificate fingerprint listed there
+   must be in the chain RPA Control shows.
+5. Run a bot, and check with `control audit` that the backlog goes down, then that the receiver got the events.
+
+**What RPA Control stores.** Each event as the node sent it, with `source` set to `rpa-node` (the key decides it,
+never the event) and `clientKey` (the `id` and `name` of the audit key that posted it) added. RPA Control stores an
+event's `instance` and `seq` once per audit key, so a request sent again after a lost answer stores nothing twice. It
+answers `200` only after the events are in its database: from then on they are RPA Control's to deliver, as its own are,
+and the rules of [Delivery](#delivery) hold for them: kept until delivered (abandoned, never deleted, after 7 days of
+failed delivery), deleted the retention days after their delivery, and with no audit address set kept in the outbox
+and not delivered.
+
+**At most 100,000 waiting per key.** While 100,000 events of one audit key wait for delivery there (the receiver is
+down, or no audit address is set), RPA Control refuses that key's next request with `429` and `Retry-After: 60`, and
+stores nothing of it, so one key cannot fill the database. That is about a day of one event a second. The node keeps
+the events in memory and tries again; once the receiver takes events again, RPA Control takes more. `control audit`
+shows the backlog.
+
+**How the node sends them.** The same requests as on the direct route (JSON lines, at most 100 events and 1 MiB, the
+waits between attempts), to `https://<RPA Control>/v1/audit` with `Authorization: Bearer` and the audit key, and no
+`X-RPA-Signature`. The key goes only to the address it ends with: a policy whose `url` is another address is not valid.
+Through RPA Control an event is not dropped after 60 s: it waits until RPA Control takes it (a restart, a change of the
+replica that leads, a `429`). A request RPA Control refuses as malformed or too large (`400`, `413`) is sent again in
+halves, and an event it refuses on its own is dropped. At most 1,000 events wait, and every drop is counted in
+`dropped`, as on the direct route.
+
+**`required` through RPA Control.** The action waits up to 5 s for RPA Control to store its event, and does not happen
+when it does not: RPA Control does not answer, the audit key is revoked, or too many of the key's events wait (`429`).
+The message names RPA Control's address and what to check.
+
 ### Events of the key commands
 
 `npx n8n-nodes-rpa keys` (see [Signing and approval](security.md#signing-and-approval)) runs on an operator's shell, not in n8n. Each
-command that changes something sends one event, in the same format and signed the same way, to the receiver of the
-`audit` key of the instance policy it is given: `--policy-file`, or `RPA_POLICY_FILE` as n8n has it. There is nothing
+command that changes something sends one event, in the same format and by the same route as the node (to the receiver,
+signed the same way, or through RPA Control with the audit key), as the `audit` key of the instance policy it is given
+says: `--policy-file`, or `RPA_POLICY_FILE` as n8n has it. There is nothing
 else to set. It sends the event after the change is made, waits up to 5 s for it, and prints one line: `Audited: …`
 with the event's `id`, or `Not audited: …` with the reason, also with `--json` (`data.audit`). It never refuses or
 undoes a change for its event, whatever `required` says: a revoked key must not wait on a receiver, and whoever runs
