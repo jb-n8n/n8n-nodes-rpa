@@ -40,6 +40,9 @@ on:
     branches: [main]
     paths:
       - "desktop/**"
+      # Prose does not start it, except the README, which the runner's tests read (the policy tool's sample output).
+      - "!desktop/**/*.md"
+      - "desktop/README.md"
       - "images/browser/gate/**"
       - "images/browser/host/**"
       - "images/browser/server/**"
@@ -93,6 +96,9 @@ on:
     branches: [main]
     paths:
       - "desktop/**"
+      # Prose does not start it, except the README, which the runner's tests read (the policy tool's sample output).
+      - "!desktop/**/*.md"
+      - "desktop/README.md"
       - "images/browser/gate/**"
       - "images/browser/host/**"
       - "images/browser/server/**"
