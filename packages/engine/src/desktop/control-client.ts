@@ -6,10 +6,10 @@
 //
 // Before `ready`, a refusal or a close is retried or not as controlReconnectAction says, after controlReconnectDelayMs
 // (full jitter; a longer Retry-After decides, with the same jitter), until the wait for a free machine or the run's time
-// is over. After `ready`, nothing is retried here: a close this end did not send, or a call with no answer, leaves the
-// run's outcome unknown (task.ts says so and stops). The one exception is the runner refusing run.begin as busy before
-// any step was sent: busy() closes with 4423 runner_busy and the next open connects again. Resuming a channel is not in
-// version 1: no `resume` is ever sent.
+// is over. After `ready`, nothing is retried here: a close this end did not send, or a call with no answer, ends the
+// run (task.ts says whether its outcome is unknown: only once run.begin was sent). The one exception is the runner
+// refusing run.begin as busy before any step was sent: busy() closes with 4423 runner_busy and the next open connects
+// again. Resuming a channel is not in version 1: no `resume` is ever sent.
 //
 // The client key is held in a private field: it is written only into the upgrade request, after the TLS handshake
 // verified the service's certificate, and never into a message. Text RPA Control sends (an error message, a close
@@ -138,8 +138,31 @@ export const CONTROL_CA_INVALID = 'The RPA Control CA certificate is not a PEM c
 export const CONTROL_TARGET_INVALID = 'Name exactly one machine or one pool for RPA Control: 1 to 63 letters, digits, dots, hyphens and underscores, starting with a letter or digit.';
 export const CONTROL_WAIT_INVALID = 'Wait for a Free Machine must be a whole number of milliseconds from 0 to 3,600,000.';
 export const CONTROL_RUN_INVALID = 'The run cannot be described to RPA Control: the workflow and execution ids must be 1 to 64 letters, digits, hyphens and underscores.';
-/** Appended to a failure after `ready` when this end did not close the connection, or a call got no answer. */
-export const CONTROL_OUTCOME_UNKNOWN = 'the connection through RPA Control ended or stopped answering during the run, so its outcome is unknown; it is not run again by itself';
+/** The end of controlOutcomeUnknown's text, the same for every machine (the node's guidance matches on its words). */
+export const CONTROL_OUTCOME_UNKNOWN = 'ended or stopped answering during the run, so its outcome is unknown; it is not run again by itself';
+/**
+ * Appended to a failure when, once run.begin was sent on the connection, this end did not close it or a call got no
+ * answer: the machine may have done what it was asked. Names the machine to check.
+ */
+export const controlOutcomeUnknown = (machine: string): string => `the connection through RPA Control to machine "${machine}" ${CONTROL_OUTCOME_UNKNOWN}`;
+/** Appended instead when the connection ended, or a call got no answer, before run.begin was sent: no step can have run. */
+export const CONTROL_NOTHING_RAN = 'no step was sent to the machine, so nothing ran';
+/**
+ * How long the first hello after `ready` waits (never past the run's time). The machine opens its data channel at
+ * once, then signs its bot user in (its RPA Supervisor allows that 90 s) and starts or dials the runner, and only then
+ * does the runner answer; this covers the sign-in and a margin. A choice of this engine: the protocol names no limit.
+ */
+export const CONTROL_FIRST_HELLO_MS = 120_000;
+/** The first hello after `ready` got no answer within its wait (CONTROL_FIRST_HELLO_MS, or less of the run's time). */
+export const controlMachineNotReady = (machine: string, seconds: number): string =>
+  `Machine "${machine}" did not get ready within ${seconds} s: its desktop runner did not answer through RPA Control. The machine signs its bot user in and starts the runner first; check that it can, on the machine itself.`;
+/** The TLS handshake met an answer that is not TLS: the address is a plain http listener or port, not RPA Control's https:// address. */
+export const controlAddressWithoutTls = (shown: string, code: string): string =>
+  `RPA Control at ${shown}: the address answers without TLS (${code}). Use RPA Control's https:// address: the one its certificate names, not a plain http listener or port.`;
+/** A connection error code that says the host name did not resolve (retried: DNS can come back). */
+const NAME_NOT_RESOLVED = new Set(['ENOTFOUND', 'EAI_AGAIN']);
+/** A TLS error code that says the other end does not speak TLS. Not retried. */
+const NOT_TLS = new Set(['ERR_SSL_WRONG_VERSION_NUMBER', 'EPROTO']);
 
 function controlAddress(url: string): ControlAddress {
   const raw = String(url ?? '').trim();
@@ -443,6 +466,11 @@ export class ControlTransport implements RunnerTransport {
         const why = this.#shown(e.message.split('\n')[0]);
         if (typeof e.code === 'string' && CERTIFICATE_ERROR.test(e.code)) {
           done(new ControlConnectError(`The certificate of RPA Control at ${a.shown} is not trusted (${why}): check the RPA Control credential's URL and CA certificate.`, 'stop', { config: true }));
+        } else if (typeof e.code === 'string' && NOT_TLS.has(e.code)) {
+          done(new ControlConnectError(controlAddressWithoutTls(a.shown, e.code), 'stop', { config: true }));
+        } else if (typeof e.code === 'string' && NAME_NOT_RESOLVED.has(e.code)) {
+          // Retried within the wait (a name server can come back), and the last message says what failed.
+          done(new ControlConnectError(`Could not connect to RPA Control at ${a.shown}: the name ${peerText(a.host, MAX_SHOWN_TEXT)} did not resolve (${e.code}).`, 'retry'));
         } else {
           done(new ControlConnectError(`Could not connect to RPA Control at ${a.shown} (${why}).`, 'retry'));
         }

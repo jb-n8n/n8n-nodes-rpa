@@ -898,6 +898,38 @@ describe('RPA Control credential test', () => {
     }
   });
 
+  it('an https:// address that answers without TLS, and a host name that does not resolve, each say so; the client key is not sent', async () => {
+    const protocol = await loadControlProtocol();
+    const sockets = new Set<Socket>();
+    let received = '';
+    // A plain HTTP listener behind an https:// address.
+    const plain = createServer((socket) => {
+      sockets.add(socket);
+      socket.on('data', (chunk: Buffer) => { received += chunk.toString('latin1'); socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); });
+    });
+    await new Promise<void>((resolve) => plain.listen(0, '127.0.0.1', resolve));
+    const url = `https://localhost:${(plain.address() as AddressInfo).port}`;
+    const key = newKey();
+    const [ERR_SSL_WRONG_VERSION_NUMBER, EPROTO] = ['ERR_SSL_WRONG_VERSION_NUMBER', 'EPROTO'];
+    const noTls = (at: string, code: string) =>
+      `RPA Control at ${at}: the address answers without TLS (${code}). Use RPA Control's https:// address: the one its certificate names, not a plain http listener or port.`;
+    try {
+      const r = await rpaControlTestResult({ url, clientKey: boundTo(key, url) }, protocol, { ...quick, resolve: async () => ({ address: '127.0.0.1', family: 4 }) });
+      // Node's https names the handshake's failure EPROTO, its tls ERR_SSL_WRONG_VERSION_NUMBER: either says it.
+      expect(r.status).toBe('Error');
+      expect([ERR_SSL_WRONG_VERSION_NUMBER, EPROTO].map((code) => noTls(url, code))).toContain(r.message);
+      expect(received).not.toContain(key);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => plain.close(() => resolve()));
+    }
+    const nowhere = 'https://control.example.com';
+    const notFound = async () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND control.example.com'), { code: 'ENOTFOUND' }); };
+    expect(await rpaControlTestResult({ url: nowhere, clientKey: boundTo(newKey(), nowhere) }, protocol, { ...quick, resolve: notFound })).toEqual({
+      status: 'Error', message: `Could not reach RPA Control at ${nowhere}:443: its host name did not resolve (ENOTFOUND). Check the address.`,
+    });
+  });
+
   it(`reads at most ${MAX_ANSWER_BYTES} bytes of an answer: a /healthz whose body never ends is read as its status`, async () => {
     const control = await fakeControl({ healthz: () => 'endless' });
     try {
