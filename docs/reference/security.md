@@ -11,7 +11,7 @@ What AI repair sends to a chat model, when, and how to limit it: [What the node 
 [Check your layout](#check-your-layout) · [Secret variables](#secret-variables) ·
 [Secrets from an external secrets store](#secrets-from-an-external-secrets-store) ·
 [If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed) · [Desktop runs](#desktop-runs) ·
-[Accepted risks](#accepted-risks)
+[Post-quantum cryptography](#post-quantum-cryptography) · [Accepted risks](#accepted-risks)
 
 The parts, their boundaries and the main threats: [Threat model](threat-model.md). What to back up, and what a restore does: [Backup and restore](backup-and-restore.md).
 
@@ -812,6 +812,67 @@ the gated keys and the export folder. n8n cannot switch it off.
   address first, and the token is checked afterwards by the runner or the browser. So anyone who can reach those ports
   can cause a sign-in and keep the session open for a while, but cannot run anything without the token. The firewall
   rule's `-AllowFrom` addresses are the only limit on who can do that. Give it only n8n's address.
+
+## Post-quantum cryptography
+
+Traffic recorded today could be decrypted later by a quantum computer large enough to break today's key exchanges.
+TLS 1.3 with a hybrid ML-KEM key exchange protects against that: the group combines ML-KEM (FIPS 203) with a classical
+key exchange, and the connection's keys stay secret as long as either of the two holds. OpenSSL has the hybrid groups
+`X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` from version 3.5, which Node.js carries from 22.20 (24.5
+on Node.js 24). Both ends of a connection must have a hybrid group for the connection to use one, and TLS 1.2 has
+none. This product does not claim conformance to CNSA 2.0.
+
+### Key exchange, connection by connection
+
+| Connection | Post-quantum when | How to check |
+|---|---|---|
+| n8n to RPA Control: the RPA node's runs, its credential test and List Machines, with TLS served by RPA Control | n8n runs on Node.js 22.20 or later (24.5 or later on Node.js 24). RPA Control offers `X25519MLKEM768` first (its image runs Node.js 22.23), and so does n8n. | The RPA Control credential test ends with the key exchange of the connection that carried the client key, for example `Key exchange: X25519MLKEM768 (post-quantum).` or `Key exchange: X25519 (not post-quantum).` n8n on Node.js 24.19 or later names both kinds; n8n on Node.js 22 names a classical group but not a hybrid one, and then the test says nothing about the key exchange. |
+| A Windows machine to RPA Control | The machine's connections use Windows' own TLS, which offers a hybrid ML-KEM group only on Windows 11 24H2 or later and Windows Server 2025 with the July 2026 update, and only after an administrator turned the groups on ([Windows fleet](../install/windows-fleet.md)). They are off by default. Windows Server 2019 has no TLS 1.3 at all. | With `RPA_CONTROL_TLS_POST_QUANTUM=require`, RPA Control refuses every machine that does not use a hybrid group, so a machine that connects uses one. |
+| RPA Control behind a load balancer or an ingress that ends TLS (and the console behind your TLS proxy) | That proxy's TLS settings decide. Between the proxy and RPA Control the traffic is plain HTTP on your network. On AWS with the `aws-ecs-control` module and `type = "application"`, the listener's `load_balancer.ssl_policy` decides: AWS's security policies with `PQ` in their names offer the hybrid groups (for example `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`), and the module's default, `ELBSecurityPolicy-TLS13-1-2-2021-06`, does not. With `type = "network"`, TLS passes through to RPA Control and the rows above apply. An ingress controller offers what its TLS library and its settings offer (for ingress-nginx, the OpenSSL it is built with and its `ssl-ecdh-curve` option). | The credential test, as above: it names what n8n and the proxy agreed. `RPA_CONTROL_TLS_POST_QUANTUM=require` cannot be used here: RPA Control refuses to start with it when it does not serve TLS itself. |
+| n8n to the browser service | With TLS on the browser gate (`wss://`: `BROWSER_GATE_TLS_KEY_FILE` and `BROWSER_GATE_TLS_CERT_FILE`, or the browser on a Windows machine), the gate is a Node.js server with Node's default groups and n8n offers `X25519MLKEM768` first: post-quantum when both run Node.js 22.20 or later (24.5 or later on Node.js 24). Inside one Compose project or one Kubernetes namespace the default address is `ws://`: no TLS at all, so that traffic is not encrypted, post-quantum or otherwise ([Operator guide](operator.md)). | No test names it. |
+| n8n to a Windows runner directly (`-AllowFrom`) | The runner serves TLS with Windows' own TLS: post-quantum only where Windows has the groups and an administrator turned them on, as for a Windows machine above. n8n offers `X25519MLKEM768` first. | No test names it. |
+| RPA Control to PostgreSQL | The database URL asks for TLS (`sslmode`), and the server is PostgreSQL 18 or later, built with OpenSSL 3.5 or later, with `ssl_groups` naming `X25519MLKEM768`. PostgreSQL 16 and 17 cannot. RPA Control offers the group first. | The server's settings. |
+| RPA Control to the audit receiver, and the RPA node's own audit events | RPA Control offers `X25519MLKEM768` first, and so does n8n on Node.js 22.20 or later. The receiver's TLS decides. | The receiver's settings. |
+| RPA Control to the identity provider (the console's sign-in) | RPA Control offers `X25519MLKEM768` first. The identity provider's TLS decides. | The provider's settings. |
+
+To be sure for everything that reaches RPA Control's service listener, set `RPA_CONTROL_TLS_POST_QUANTUM=require`: the
+listener then accepts only TLS 1.3 with a hybrid ML-KEM group and refuses every other client in the handshake
+([Post-quantum key exchange](../../images/control/README.md#post-quantum-key-exchange)). Before you set it, every
+Windows machine must have the groups turned on and n8n must run on Node.js 22.20 or later. The Kubernetes probes and
+the AWS network load balancer's health check are clients of your platform: we have not tested whether they offer a
+hybrid group, and if they do not, they fail. The Helm chart and the `aws-ecs-control` module cannot set it in this
+version.
+
+### What is already safe against a quantum computer
+
+A quantum computer makes a search for a key or for a hash's input at most quadratically faster (Grover's algorithm):
+256 bits keep about 128 bits of strength.
+
+- **AES-256-GCM between two replicas** (the admin requests one passes to the other): a 256-bit key. The key comes from
+  RPA Control's database, so it is as safe as the connection to the database (above) and the database's backups.
+- **HMAC-SHA256** (audit delivery's `X-RPA-Signature`, HMAC (0.2) approvals, and the derivation of the replicas' keys):
+  a keyed hash, safe as long as its key is long and random (`openssl rand -hex 32`).
+- **SHA-256 hashes of 256-bit random secrets** (RPA Control keeps client keys, enrollment tokens, console sessions and
+  the admin key only as these): finding a secret from its hash stays a search of about 2^128 steps.
+- **scrypt** (the login fingerprints of a Site Login): salted and slow on purpose; its strength is the password's,
+  against a quantum computer as today.
+
+Where SHA-256 is used, it is not the hash size CNSA 2.0 lists (SHA-384 or SHA-512).
+
+### What is not post-quantum in this version
+
+- Approvals are Ed25519 signatures (`pw-steps/3`).
+- Machine identity is ECDSA P-256 (`rpa-control/1`): a machine's enrollment and its answer to every challenge.
+- The certificates the product makes are P-256: the runner's own certificate on a Windows machine, and the self-signed
+  certificate made for the browser gate.
+- Your own certificates are what your CA issues.
+- Build attestations and the identity provider's tokens use what those services use.
+
+A quantum computer large enough to break elliptic curves could forge every one of these signatures. A signature cannot
+be collected today and broken later the way recorded traffic can: it matters once such a computer exists, and then
+whoever has one could forge an approval, answer as a machine, or present a certificate for a name. Both formats carry
+a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new version of the format.
+`maxApprovalDays` in the [instance policy](instance-policy.md) bounds how long one approval is trusted.
 
 ## Accepted risks
 

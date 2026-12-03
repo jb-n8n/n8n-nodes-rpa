@@ -491,6 +491,11 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **No database in the chart.** Bring your own PostgreSQL; the chart only reaches it.
 - **The console on ECS.** The `aws-ecs-control` module has no console values: turn the console on with the chart, or
   with `control.console` of the `k8s-browser` module.
+- **Post-quantum key exchange required.** Neither the chart nor the `aws-ecs-control` module has a value for
+  `RPA_CONTROL_TLS_POST_QUANTUM`, and the chart has no way to add an environment variable, so both run with `prefer`:
+  the hybrid post-quantum group for a client that has it, a classical one otherwise. What each part gets, and where
+  TLS ends at your ingress or load balancer:
+  [Post-quantum cryptography](../reference/security.md#post-quantum-cryptography).
 
 ## Amazon ECS
 
