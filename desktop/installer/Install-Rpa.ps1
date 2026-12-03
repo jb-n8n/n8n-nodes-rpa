@@ -381,17 +381,27 @@ if ($FromMsi) {
   $User = $from.User; $UserPassword = $from.UserPassword; $ControlUrl = $from.ControlUrl; $EnrollmentToken = $from.EnrollmentToken
   $Name = $from.Name; $Unattended = [switch]$from.Unattended; $unattendedGiven = $from.UnattendedGiven
   $AutoSignIn = [switch]$from.AutoSignIn; $WithBrowser = [switch]$from.WithBrowser; $Force = [switch]$from.Force
-  $Proxy = $from.Proxy; $ProxyCredential = $from.ProxyCredential; $proxyCredentialGiven = $from.ProxyCredentialGiven; $ControlCa = $from.ControlCa
+  $mappedProxy = $from.Proxy; $ProxyCredential = $from.ProxyCredential; $proxyCredentialGiven = $from.ProxyCredentialGiven; $ControlCa = $from.ControlCa
   $msi = $null; $from = $null
 }
 
+# The proxy (-Proxy, or the MSI's PROXY) from here on as a SecureString of its text without the spaces around it, or
+# nothing: a PAC file's URL can hold a key in its query, and PowerShell's module logging records what a command is
+# given (Get-RpaProxyParameter).
+$proxySecure = $null
+if ($FromMsi) { $proxySecure = $mappedProxy }
+elseif ($Proxy.Trim()) {
+  $proxySecure = New-Object Security.SecureString
+  foreach ($char in $Proxy.Trim().ToCharArray()) { $proxySecure.AppendChar($char) }
+  $proxySecure.MakeReadOnly()
+}
 $parameters = @{
   User = $User; UserPassword = $UserPassword; RunnerPort = $RunnerPort; BrowserPort = $BrowserPort
   AllowFrom = $AllowFrom; AllowFromAnyAddress = [bool]$AllowFromAnyAddress; IncludePublicNetwork = [bool]$IncludePublicNetwork; Address = $Address;
   NoBrowser = [bool]$NoBrowser; WithBrowser = [bool]$WithBrowser; NoFirewall = [bool]$NoFirewall; AutoSignIn = [bool]$AutoSignIn; Unattended = [bool]$Unattended
   UnattendedGiven = $unattendedGiven; IdleSeconds = $IdleSeconds; IdleSecondsGiven = $PSBoundParameters.ContainsKey('IdleSeconds'); Force = [bool]$Force
   ControlUrl = $ControlUrl; EnrollmentToken = $EnrollmentToken; EnrollmentTokenFile = $EnrollmentTokenFile; Name = $Name
-  Proxy = $Proxy; ProxyCredential = $ProxyCredential; ProxyCredentialGiven = $proxyCredentialGiven
+  Proxy = $proxySecure; ProxyCredential = $ProxyCredential; ProxyCredentialGiven = $proxyCredentialGiven
   ProxyCredentialFile = $ProxyCredentialFile; ControlCa = $null; FromMsi = [bool]$FromMsi
 }
 # The CA file as a full path (a relative one from the current folder), and the proxy's credentials from their file,

@@ -4,11 +4,13 @@
 //
 // What is set up and what is missing, each with the fix and who makes it. The browser, the Site Login and the One-Time
 // Code Workflow are what Try steps has (by name, never their values), and so is the package version of the RPA node; approval by email, its approver and the mail to
-// the approvers for every signed version are what the setup command found when it last ran (Set by setup).
+// the approvers for every signed version are what the setup command found when it last ran (Set by setup). The id of
+// RPA: Approved steps is the one the setup command picked on Rows of the bot: an agent's bot calls it by that id, and
+// the n8n MCP may not list it (it is not available in MCP, and may be in a project the agent's user is not in).
 
 ={{
   (
-    (s, f, wf, v) => ({
+    (s, f, wf, v, r) => ({
       envelope: ENVELOPE_OK('doctor', [
         { item: 'n8n MCP connection', ok: true, fix: '', decidedBy: 'person' },
         {
@@ -17,6 +19,13 @@
           fix: v !== '' ? '' : 'This RPA node is older than 0.3, or its version is not a plain version such as 0.3.0. Ask the person for the version (n8n: Settings → Community nodes), or to upgrade the node and run npx n8n-nodes-rpa setup again: the n8n-nodes-rpa command needs the version of the node that runs the steps.',
           decidedBy: 'person',
           version: v
+        },
+        {
+          item: 'RPA: Approved steps',
+          ok: r !== '',
+          fix: r !== '' ? '' : 'Ask the person to run npx n8n-nodes-rpa setup again: it makes RPA: Approved steps, publishes it and picks it on this workflow. A bot you build calls it by this id.',
+          decidedBy: 'person',
+          id: r
         },
         {
           item: 'browser service',
@@ -61,6 +70,8 @@
     $('Set by setup').first().json,
     String($('Send for approval').params.workflowId?.value ?? ''),
     // The version goes into a command the agent runs (npx n8n-nodes-rpa@<version>): only a plain version passes, never another package spec.
-    ((x) => (typeof x === 'string' && x.length <= 40 && /^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/.test(x) ? x : ''))(($json.setup ?? { }).version)
+    ((x) => (typeof x === 'string' && x.length <= 40 && /^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/.test(x) ? x : ''))(($json.setup ?? { }).version),
+    // A workflow id as n8n makes them, never an expression: else empty.
+    ((x) => (typeof x === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(x) ? x : ''))($('Rows of the bot').params.workflowId?.value)
   )
 }}

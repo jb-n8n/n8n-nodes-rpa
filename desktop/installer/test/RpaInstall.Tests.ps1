@@ -1929,7 +1929,7 @@ Describe 'Get-RpaInstallPlan' {
       $secure = New-Object Security.SecureString
       foreach ($char in $Text.ToCharArray()) { $secure.AppendChar($char) }
       $msi = Get-RpaMsiParameters -Properties @{ CONTROL_URL = $script:ControlUrl; ENROLLMENT_TOKEN = (New-TestPassword); PROXY = $secure } -Install $null
-      $msi.Parameters.Proxy | Should -BeExactly $Text.Trim()
+      [Net.NetworkCredential]::new('', $msi.Parameters.Proxy).Password | Should -BeExactly $Text.Trim()
       foreach ($proxy in $Text, $msi.Parameters.Proxy) {
         $parameters = New-OutboundParameters @{ Proxy = $proxy }
         $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
@@ -6442,7 +6442,9 @@ public static class Program {
   }
 
   It 'hands no credential line without credentials, and none without -Proxy' -Skip:($env:OS -ne 'Windows_NT') {
-    foreach ($case in @(@{ Proxy = "https://wpad.example.com/proxy.pac?key=$($script:PacKey)"; Credential = $null; Arguments = @('[--proxy]'); Input = @('PAC URL on the input') }, @{ Proxy = ''; Credential = $script:ProxyCredential; Arguments = @(); Input = @() })) {
+    $pacSecure = New-Object Security.SecureString
+    foreach ($char in "https://wpad.example.com/proxy.pac?key=$($script:PacKey)".ToCharArray()) { $pacSecure.AppendChar($char) }
+    foreach ($case in @(@{ Proxy = "https://wpad.example.com/proxy.pac?key=$($script:PacKey)"; Credential = $null; Arguments = @('[--proxy]'); Input = @('PAC URL on the input') }, @{ Proxy = $pacSecure; Credential = $null; Arguments = @('[--proxy]'); Input = @('PAC URL on the input') }, @{ Proxy = ''; Credential = $script:ProxyCredential; Arguments = @(); Input = @() })) {
       $result = InModuleScope RpaInstall -Parameters @{ Exe = $script:RouteExe; Token = $script:EnrollToken.Secure; Case = $case } { Invoke-RpaEnrollProgram $Exe 'https://rpa.example.com' $Token '' $Case.Proxy $Case.Credential '' }
       $result.Code | Should -Be 0
       @($result.Output -split "`r?`n" | Where-Object { $_ }) | Should -BeExactly (@('[enroll]', '[--url]', '[https://rpa.example.com]') + $case.Arguments + @('token on the input') + $case.Input)
@@ -6460,17 +6462,51 @@ public static class Program {
     $check.Settings | Should -Be $Settings
   }
 
+  # PowerShell's module logging records the value given to each parameter of a module's function, and a PAC URL's
+  # query can hold a key: the module holds the proxy as a SecureString from Install-Rpa.ps1 and Get-RpaMsiParameters
+  # on, and no function of it takes the proxy, or the proxy text the shared checks read, as a string.
+  It 'takes the proxy as a SecureString, never as a string parameter of a function of the module' {
+    foreach ($name in $script:ModuleFiles | Where-Object { $_ -like '*.ps1' }) {
+      $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir $name), [ref]$null, [ref]$null)
+      $functions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)
+      foreach ($function in $functions) {
+        $parameters = @($function.Body.FindAll({ param($node) $node -is [Management.Automation.Language.ParameterAst] }, $false)) + @($function.Parameters | Where-Object { $_ })
+        foreach ($parameter in $parameters) {
+          $isProxy = $parameter.Name.VariablePath.UserPath -eq 'Proxy' -or ($function.Name -in 'Test-RpaProxyText', 'Test-RpaClearTextPac')
+          $typed = @($parameter.Attributes | Where-Object { $_ -is [Management.Automation.Language.TypeConstraintAst] -and $_.TypeName.FullName -eq 'string' })
+          if ($isProxy) { $typed.Count | Should -Be 0 -Because "$($function.Name) -$($parameter.Name.VariablePath.UserPath) in $name" }
+        }
+      }
+    }
+    InModuleScope RpaInstall {
+      $secure = New-Object Security.SecureString
+      foreach ($char in ' https://wpad.example.com/proxy.pac?key=k '.ToCharArray()) { $secure.AppendChar($char) }
+      Test-RpaProxyText $secure | Should -BeTrue
+      Test-RpaClearTextPac $secure | Should -BeFalse
+      Get-RpaProxyParameter (New-Object Security.SecureString) | Should -BeNullOrEmpty
+      [object]::ReferenceEquals((Get-RpaProxyParameter $secure), $secure) | Should -BeTrue
+    }
+    $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'Install-Rpa.ps1')) -replace "`r`n", "`n"
+    $source | Should -Match ([regex]::Escape('  Proxy = $proxySecure; ProxyCredential = $ProxyCredential;'))
+  }
+
   It 'never puts the proxy on a command line: a PAC URL''s query (a key) goes to RpaSupervisor.exe on its input only' {
     # What the module builds for enroll and check, and what rpa.ps1 builds: the same functions (the shared block).
     $pac = "https://wpad.example.com/proxy.pac?key=$($script:PacKey)"
     foreach ($proxy in $pac, 'http://proxy.example.com:3128') {
       $arguments = InModuleScope RpaInstall -Parameters @{ Proxy = $proxy; Credential = $script:ProxyCredential } { Get-RpaRouteArguments $Proxy $Credential 'C:\ca.pem' }
       $arguments | Should -BeExactly ' --proxy --proxy-credential --ca "C:\ca.pem"'
+      # The credential goes on whole, so that no command is given its user name (Invoke-RpaSupervisorProgram writes it).
       $lines = InModuleScope RpaInstall -Parameters @{ Proxy = $proxy; Credential = $script:ProxyCredential } { Get-RpaRouteLines $Proxy $Credential }
-      $lines.Count | Should -Be 3
+      $lines.Count | Should -Be 2
       $lines[0] | Should -BeExactly $proxy
-      $lines[1] | Should -BeExactly $script:ProxyUser
-      $lines[2] | Should -BeOfType [Security.SecureString]
+      [object]::ReferenceEquals($lines[1], $script:ProxyCredential) | Should -BeTrue
+      # The module holds the proxy as a SecureString (Get-RpaProxyParameter), which goes on as it is.
+      $secure = New-Object Security.SecureString
+      foreach ($char in $proxy.ToCharArray()) { $secure.AppendChar($char) }
+      $lines = InModuleScope RpaInstall -Parameters @{ Proxy = $secure; Credential = $script:ProxyCredential } { Get-RpaRouteLines $Proxy $Credential }
+      [object]::ReferenceEquals($lines[0], $secure) | Should -BeTrue
+      (InModuleScope RpaInstall -Parameters @{ Proxy = $secure; Credential = $script:ProxyCredential } { Get-RpaRouteArguments $Proxy $Credential 'C:\ca.pem' }) | Should -BeExactly ' --proxy --proxy-credential --ca "C:\ca.pem"'
     }
     $none = InModuleScope RpaInstall { Get-RpaRouteLines '' $null }
     @($none | Where-Object { $_ }).Count | Should -Be 0

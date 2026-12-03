@@ -77,16 +77,21 @@ function Test-RpaMachineName([string]$Text) {
 # A proxy as -Proxy takes it, before anything is started with it: an http:// address (host and port) or the http(s)://
 # URL of a PAC file, without a user name or password in it, white space, a quote or a control character. What it is in
 # full, RpaSupervisor.exe check says (the RPA Supervisor's own rules); this keeps a password typed into it off any other
-# program's command line, and a quote from ending the argument it is handed over in.
-function Test-RpaProxyText([string]$Text) {
-  $Text = $Text.Trim()
+# program's command line, and a quote from ending the argument it is handed over in. -Text is the text, or a
+# SecureString of it, as the installer's module holds it: PowerShell's module logging records what a command is given,
+# and a PAC file's URL can hold a key in its query.
+function Test-RpaProxyText($Text) {
+  if ($Text -is [Security.SecureString]) { $Text = [Net.NetworkCredential]::new('', $Text).Password }
+  $Text = ([string]$Text).Trim()
   $Text.Length -gt 0 -and $Text.Length -le 2048 -and $Text -notmatch '[@"\s\x00-\x1f\x7f]'
 }
 
 # Whether -Proxy is the URL of a PAC file fetched over plain http (an address has no path; without a scheme it is
-# http): the proxy such a file names gets no credential, since anyone on the way could change the file.
-function Test-RpaClearTextPac([string]$Text) {
-  $Text = $Text.Trim()
+# http): the proxy such a file names gets no credential, since anyone on the way could change the file. -Text as
+# Test-RpaProxyText takes it.
+function Test-RpaClearTextPac($Text) {
+  if ($Text -is [Security.SecureString]) { $Text = [Net.NetworkCredential]::new('', $Text).Password }
+  $Text = ([string]$Text).Trim()
   if ($Text -notmatch '://') { $Text = 'http://' + $Text }
   $uri = $null
   [Uri]::TryCreate($Text, [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -eq 'http' -and $uri.AbsolutePath -ne '/'
@@ -105,11 +110,25 @@ function Read-RpaProxyCredentialFile([string]$Path) {
   $secure = New-Object Security.SecureString
   foreach ($char in $lines[1].ToCharArray()) { $secure.AppendChar($char) }
   $secure.MakeReadOnly()
-  $credential = New-Object Management.Automation.PSCredential ($lines[0].Trim(), $secure)
+  $credential = [Management.Automation.PSCredential]::new($lines[0].Trim(), $secure)
   $lines = $null
   $credential
 }
 # ---- proxy settings: end ----
+
+# The proxy of an install's parameters (Proxy), as the plan and the steps hand it on: the SecureString Install-Rpa.ps1
+# and Get-RpaMsiParameters make of -Proxy and PROXY (its text without the spaces around it), or nothing for none or an
+# empty one. It goes to a command only as that SecureString: PowerShell's module logging records what a command is
+# given, and a PAC file's URL can hold a key in its query. (The tests give it as text, which comes back trimmed.)
+function Get-RpaProxyParameter($Proxy) {
+  if ($Proxy -is [Security.SecureString]) {
+    if ($Proxy.Length -gt 0) { return $Proxy }
+    return $null
+  }
+  $text = ([string]$Proxy).Trim()
+  if ($text) { return $text }
+  $null
+}
 
 # The enrollment token in a file (-EnrollmentTokenFile): its one line, without the spaces around it, as a SecureString.
 # A file that is missing, empty, longer than 4 KiB or holds more than one line is refused, and no message holds what
@@ -195,7 +214,7 @@ function Get-RpaMsiParameters([hashtable]$Properties, $Install) {
   $notes = New-Object Collections.Generic.List[string]
   $parameters = @{
     User = 'rpa-runner'; UserPassword = $Properties.BOTPASSWORD; ControlUrl = ''; EnrollmentToken = $null; Name = ''
-    Proxy = ''; ProxyCredential = $null; ProxyCredentialGiven = $false; ControlCa = ''
+    Proxy = $null; ProxyCredential = $null; ProxyCredentialGiven = $false; ControlCa = ''
     Unattended = $true; UnattendedGiven = $true; AutoSignIn = $false; WithBrowser = $false; Force = $true
   }
   $user = ([string]$Properties.BOTUSER).Trim()
@@ -214,9 +233,18 @@ function Get-RpaMsiParameters([hashtable]$Properties, $Install) {
   elseif ($browser -and $browser -ne '0') { $refusals.Add(('WITHBROWSER={0} is not 0 or 1.' -f $browser)) }
   $url = ([string]$Properties.CONTROL_URL).Trim()
   $name = ([string]$Properties.MACHINENAME).Trim()
-  # PROXY as text, as -Proxy takes it, through a method call only (not a command that logging records).
-  $proxy = ''
-  if ($null -ne $Properties.PROXY) { $proxy = [Net.NetworkCredential]::new('', $Properties.PROXY).Password.Trim() }
+  # PROXY as -Proxy takes it, without the spaces around it, and still a SecureString (Get-RpaProxyParameter): through
+  # method calls only, not a command that logging records.
+  $proxy = $null
+  if ($null -ne $Properties.PROXY) {
+    $text = [Net.NetworkCredential]::new('', $Properties.PROXY).Password.Trim()
+    if ($text) {
+      $proxy = New-Object Security.SecureString
+      foreach ($char in $text.ToCharArray()) { $proxy.AppendChar($char) }
+      $proxy.MakeReadOnly()
+    }
+    $text = $null
+  }
   $ca = ([string]$Properties.CONTROL_CA).Trim()
   $proxyUser = $Properties.PROXYUSER
   $proxyPassword = $Properties.PROXYPASSWORD
@@ -674,7 +702,7 @@ function Get-RpaInstallPlan {
     if (($tokenGiven -or $tokenFileGiven) -and -not $enroll) { $refusals.Add('-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.') }
     # The proxy and the pinned CA, which the RPA Supervisor keeps from the enrollment: only with RPA Control's address.
     # The proxy's credentials come as a PSCredential (-ProxyCredential (Get-Credential)) or in a file, never as text.
-    $proxy = ([string]$Parameters.Proxy).Trim()
+    $proxy = Get-RpaProxyParameter $Parameters.Proxy
     $proxyCredentialGiven = [bool]$Parameters.ProxyCredentialGiven
     $proxyCredentialFileGiven = [bool]$Parameters.ProxyCredentialFile
     $routeGiven = $proxy -or $proxyCredentialGiven -or $proxyCredentialFileGiven -or [bool]$Parameters.ControlCa

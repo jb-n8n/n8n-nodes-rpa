@@ -29,7 +29,7 @@ import { createSecureContext, connect as tlsConnect, type TLSSocket } from 'node
 import { isIP } from 'node:net';
 import type { RunnerClient, RunnerTransport } from './client.js';
 import {
-  CONTROL_ERRORS, CONTROL_PATHS, CONTROL_WORKER_LIMITS, controlConnectRequest, ControlProtocolError, controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, matchesControlFormat,
+  CONTROL_ERRORS, CONTROL_PATHS, CONTROL_WORKER_LIMITS, controlConnectRequest, controlNotLeaderRetryMs, ControlProtocolError, controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, matchesControlFormat,
   parseControlErrorAnswer, parseControlWorkerMessage, type ControlErrorCode, type ControlRunMetadata, type ControlRunMode, type ControlWorkerMessage,
 } from './control-protocol.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
@@ -109,6 +109,8 @@ export const CONTROL_HANDSHAKE_TIMEOUT_MS = 10_000;
  * ends a wait with no_free_machine itself, and this covers its message on the way. A choice of this engine.
  */
 export const CONTROL_READY_GRACE_MS = 10_000;
+/** 503 not_leader answers in a row that the connect sends again after notLeaderRetryMs; later ones wait by the leader backoff. */
+const NOT_LEADER_QUICK_TRIES = 4;
 /** The head of an answer to the upgrade, at most. */
 const MAX_ANSWER_HEAD = 16 * 1024;
 /** A refusal's body, read at most this far (an error body is a code and at most 2,000 characters). */
@@ -291,6 +293,8 @@ export class ControlTransport implements RunnerTransport {
   readonly #clock: ControlClock;
   readonly #budget: ResumeBudget;
   #attempt = 0;
+  /** 503 not_leader answers in a row, since the last other answer. */
+  #notLeaderRow = 0;
   #delayMs = 0;
   #waitUntil: number | undefined;
   #last: ControlConnectError | undefined;
@@ -457,12 +461,25 @@ export class ControlTransport implements RunnerTransport {
     this.#retryAfter(new ControlConnectError(`The runner of every machine RPA Control offered was busy with another run (${code}).`, action === 'retry' ? 'retry' : 'stop', { code }));
   }
 
+  /**
+   * The wait before the next attempt. A replica that does not lead (not_leader) is no overload, and a new connection may
+   * reach the one that leads: the first NOT_LEADER_QUICK_TRIES of a row are tried again after notLeaderRetryMs and its
+   * random part, without waiting for Retry-After; later ones of the row by the leader backoff (at most 5 s, Retry-After
+   * its floor), so a balancer that keeps sending to that replica gets no stream of attempts. Any other refusal ends the
+   * row and backs off by the reconnect rule; not_leader answers do not count in its attempts.
+   */
   #retryAfter(e: ControlConnectError): void {
     this.#last = e;
-    this.#delayMs = controlReconnectDelayMs({
-      action: 'retry', attempt: this.#attempt++, random: this.#clock.random(),
-      ...(e.detail.retryAfterSeconds !== undefined ? { retryAfterSeconds: e.detail.retryAfterSeconds } : {}),
-    });
+    const retryAfter = e.detail.retryAfterSeconds !== undefined ? { retryAfterSeconds: e.detail.retryAfterSeconds } : {};
+    const random = this.#clock.random();
+    if (e.detail.code === 'not_leader') {
+      const row = this.#notLeaderRow++;
+      this.#delayMs = row < NOT_LEADER_QUICK_TRIES ? controlNotLeaderRetryMs(random)
+        : resumeBackoffMs({ attempt: row - NOT_LEADER_QUICK_TRIES, random, ...retryAfter });
+      return;
+    }
+    this.#notLeaderRow = 0;
+    this.#delayMs = controlReconnectDelayMs({ action: 'retry', attempt: this.#attempt++, random, ...retryAfter });
   }
 
   #gaveUp(): ControlConnectError {

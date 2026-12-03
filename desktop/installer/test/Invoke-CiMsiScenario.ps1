@@ -30,10 +30,16 @@
 #   4d. What windows-fleet.md (section 9) gives to remove the data too after msiexec /x: Uninstall-Rpa.ps1 -RemoveData
 #      from rpa-windows-x64.zip of the same build (-Zip), unpacked in a folder only administrators can change. Exit 0,
 #      the data directory gone; the bot user stays.
+#   1p. A PAC file's address with a key in its query (PROXY), which the reach check cannot fetch: msiexec ends with 1603
+#      and nothing is changed; the key went to RpaSupervisor.exe check on its input only.
 #   5. Neither the enrollment token, the bot user's password nor the proxy's password is in any MSI log, install.log,
 #      the supervisor's log, the registry Windows Installer keeps for the product, or the command line of any process
 #      started during the test other than msiexec.exe itself, which the administrator gave them to (process creation
 #      auditing with command lines is turned on for this); no MSI log holds the proxy's address or user name.
+#   6. With PowerShell's module logging (every module), script block logging and transcription on from the start, by
+#      the policy keys of Windows PowerShell and of PowerShell 7 (CiPowerShellLogging.ps1), none of the values above,
+#      nor the PAC file's key, is in the event logs Microsoft-Windows-PowerShell/Operational, PowerShellCore/Operational
+#      and Windows PowerShell, in a transcript, or on a command line but msiexec.exe's.
 #
 # Each case runs, so that one run shows every failure: a failed check ends its case only. A case that needs an earlier one
 # (2a, 2b, 3 and 4 need the install of 2) is skipped when that one did not pass, by name and with the reason, and counts as
@@ -51,6 +57,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'CiControl.ps1')
+. (Join-Path $PSScriptRoot 'CiPowerShellLogging.ps1')
 
 $install = Join-Path $env:ProgramFiles 'RPA Runner'
 $packageDir = Join-Path $env:ProgramFiles 'RPA package\msi'
@@ -128,6 +135,10 @@ try {
   New-Item -Path $audit -Force | Out-Null
   New-ItemProperty -Path $audit -Name ProcessCreationIncludeCmdLine_Enabled -Value 1 -PropertyType DWord -Force | Out-Null
   $auditStart = Get-Date
+  # PowerShell's logging as a company's group policy turns it on, for case 6; this script's own process, which holds the
+  # values in its commands, is left out of what case 6 reads.
+  $logging = Join-Path $Work 'powershell-logging'
+  Enable-CiPowerShellLogging $logging
 
   # The bot user: an existing standard user, whose password the MSI gets as BOTPASSWORD.
   $bytes = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
@@ -139,11 +150,21 @@ try {
   $secrets = @($password, $proxyPassword)
   # What only an MSI log could show, besides the secrets: the hidden proxy's address and user name.
   $hiddenRoute = @("http://$proxyAddress", 'rpa-ci-proxy')
+  # A PAC file's address with a key in its query (case 1p): a made-up key, at a port where nothing listens.
+  $pacKey = 'rpa-ci-pac-key-' + [guid]::NewGuid().ToString('N')
+  $pacProxy = "http://127.0.0.1:9/proxy.pac?key=$pacKey"
 
   # The command every install gives, and the MSI log of each case (read again by case 5).
   $madeUp = 'rpa_et_' + ('A' * 43)
+  Add-CiPlantedValue $logging 'the made-up enrollment token (ENROLLMENT_TOKEN)' $madeUp
+  Add-CiPlantedValue $logging 'the bot user''s password (BOTPASSWORD)' $password
+  Add-CiPlantedValue $logging 'the proxy''s password (PROXYPASSWORD)' $proxyPassword
+  Add-CiPlantedValue $logging 'the proxy''s user name (PROXYUSER)' 'rpa-ci-proxy'
+  Add-CiPlantedValue $logging 'the proxy''s address (PROXY)' "http://$proxyAddress"
+  Add-CiPlantedValue $logging 'the key in a PAC file''s address (PROXY)' $pacKey
   $common = "CONTROL_URL=$($control.ControlUrl) MACHINENAME=$Name BOTUSER=$User BOTPASSWORD=`"$password`" CONTROL_CA=`"$ca`" PROXY=http://$proxyAddress PROXYUSER=rpa-ci-proxy PROXYPASSWORD=`"$proxyPassword`""
   $log1 = Join-Path $Out 'msi-1-refused.log'
+  $logPac = Join-Path $Out 'msi-1p-pac-refused.log'
   $log2 = Join-Path $Out 'msi-2-install.log'
   $logRepair = Join-Path $Out 'msi-2a-repair.log'
   $logFailed = Join-Path $Out 'msi-2b-failed-upgrade.log'
@@ -184,12 +205,30 @@ try {
     } catch { Complete-Case '1' $title $_ }
   }
 
+  # ---- 1p. A PAC file's address with a key in its query, fetched over http and so without PROXYUSER and PROXYPASSWORD:
+  # nothing listens at its port, so the reach check (RpaSupervisor.exe check, the address on its input) refuses the
+  # install before anything changes.
+  $title = "a PAC file's address with a key goes to the reach check, which refuses it"
+  if (Start-Case '1p' $title) {
+    try {
+      $code = Invoke-Msiexec "/i `"$Msi`" CONTROL_URL=$($control.ControlUrl) MACHINENAME=$Name BOTUSER=$User BOTPASSWORD=`"$password`" CONTROL_CA=`"$ca`" PROXY=$pacProxy ENROLLMENT_TOKEN=$madeUp" $logPac
+      $said = [IO.File]::ReadAllText($logPac)
+      Assert ($code -eq 1603) "an install whose PAC file cannot be fetched fails with 1603 (it was $code)"
+      Assert ($said -match 'RPA: (RPA Control could not be reached at |-Proxy, its credentials or -ControlCa cannot be used: )' -and $said -match 'RPA: Nothing was changed\.') 'the MSI log says the reach check refused it, and that nothing was changed'
+      Assert ((Get-RpaProducts).Count -eq 0) 'nothing is registered in Programs and Features'
+      foreach ($path in $install, $packageDir, $data) { Assert (-not (Test-Path -LiteralPath $path)) "$path is not left" }
+      Assert (-not (Test-Holds $logPac ($secrets + $madeUp + $pacKey + 'rpa-ci-proxy'))) "the MSI log holds neither the token, the password nor the PAC file's key"
+      Complete-Case '1p' $title $null
+    } catch { Complete-Case '1p' $title $_ }
+  }
+
   # ---- 2. The same command with a good token.
   $title = 'the same command with a good token installs and enrolls'
   if (Start-Case '2' $title) {
     try {
       $token = New-CiToken $control $Pool
       $secrets += $token
+      Add-CiPlantedValue $logging 'the enrollment token (ENROLLMENT_TOKEN)' $token
       $code = Invoke-Msiexec "/i `"$Msi`" $common ENROLLMENT_TOKEN=$token" $log2
       Assert ($code -eq 0 -or $code -eq 3010) "the same command with a good token installs (exit code $code)"
       $products = Get-RpaProducts
@@ -332,6 +371,7 @@ try {
       Invoke-CiRelease $Name
       $again = New-CiToken $control $Pool
       $secrets += $again
+      Add-CiPlantedValue $logging 'the enrollment token of the install again (case 4a)' $again
       $code = Invoke-Msiexec "/i `"$Msi`" $common ENROLLMENT_TOKEN=$again" $log4a
       Assert ($code -eq 0 -or $code -eq 3010) "the install line again installs (exit code $code)"
       $record = Get-Content -Raw -LiteralPath (Join-Path $install 'install.json') -Encoding UTF8 | ConvertFrom-Json
@@ -357,6 +397,7 @@ try {
       Invoke-CiRelease $Name
       $madeToken = New-CiToken $control $Pool
       $secrets += $madeToken
+      Add-CiPlantedValue $logging 'the enrollment token of cases 4b and 4c' $madeToken
       $code = Invoke-Msiexec "/i `"$Msi`" $lineWithout ENROLLMENT_TOKEN=$madeToken" $log4b
       Assert ($code -eq 1603) "the install line without BOTPASSWORD fails with 1603 (it was $code)"
       $said = [IO.File]::ReadAllText($log4b)
@@ -378,6 +419,7 @@ try {
       $newPassword = 'Aa1-' + [Convert]::ToBase64String($bytes)
       Write-Host "::add-mask::$newPassword"
       $secrets += $newPassword
+      Add-CiPlantedValue $logging 'the new password given as BOTPASSWORD (case 4c)' $newPassword
       Set-LocalUser -Name $User -Password (ConvertTo-SecureString -String $newPassword -AsPlainText -Force)
       Remove-Item -LiteralPath (Join-Path $data 'runner-certificate.pfx.bin') -ErrorAction SilentlyContinue
       $code = Invoke-Msiexec "/i `"$Msi`" $lineWithout BOTPASSWORD=`"$newPassword`" ENROLLMENT_TOKEN=$madeToken" $log4c
@@ -412,8 +454,8 @@ try {
   $title = 'no secret in a log, the registry or a command line'
   if (Start-Case '5' $title) {
     try {
-      foreach ($file in $log1, $log2, $logRepair, $logFailed, $log3, $log4, $log4a, $log4aRemove, $log4b, $log4c, $log4cRemove) {
-        Assert (-not (Test-Holds $file ($secrets + $madeUp + $hiddenRoute))) "$(Split-Path -Leaf $file) holds neither the token, the passwords nor the proxy's address and user name"
+      foreach ($file in $log1, $logPac, $log2, $logRepair, $logFailed, $log3, $log4, $log4a, $log4aRemove, $log4b, $log4c, $log4cRemove) {
+        Assert (-not (Test-Holds $file ($secrets + $madeUp + $hiddenRoute + $pacKey))) "$(Split-Path -Leaf $file) holds neither the token, the passwords, the PAC file's key nor the proxy's address and user name"
       }
       foreach ($file in (Join-Path $Out 'install.log'), (Join-Path $Out 'supervisor.log')) {
         Assert (-not (Test-Holds $file ($secrets + $madeUp))) "$(Split-Path -Leaf $file) holds neither the token nor the passwords"
@@ -423,11 +465,21 @@ try {
           ForEach-Object { [pscustomobject]@{ Program = [string]$_.Properties[5].Value; CommandLine = [string]$_.Properties[8].Value } })
       $children = @($created | Where-Object { $_.CommandLine -match '-FromMsi' })
       Assert ($children.Count -ge 3) "the audit recorded Install-Rpa.ps1 -FromMsi with its command line ($($children.Count) times, $($created.Count) processes in all)"
-      $leaked = @($created | Where-Object { (Split-Path -Leaf $_.Program) -ne 'msiexec.exe' } | Where-Object { $line = $_.CommandLine; @(($secrets + $madeUp) | Where-Object { $line.Contains($_) }).Count -gt 0 })
+      $leaked = @($created | Where-Object { (Split-Path -Leaf $_.Program) -ne 'msiexec.exe' } | Where-Object { $line = $_.CommandLine; @(($secrets + $madeUp + $pacKey) | Where-Object { $line.Contains($_) }).Count -gt 0 })
       foreach ($process in $leaked) { Write-Host "::error::a command line holds a secret: $($process.Program)" }
       Assert ($leaked.Count -eq 0) 'no process but msiexec.exe had the token or the password on its command line'
       Complete-Case '5' $title $null
     } catch { Complete-Case '5' $title $_ }
+  }
+
+  # ---- 6. No planted value in PowerShell's logs: every case that ran, from the start (CiPowerShellLogging.ps1).
+  $title = "no planted value in PowerShell's event logs, its transcripts or a command line"
+  if (Start-Case '6' $title) {
+    try {
+      $problems = Test-CiPowerShellLogs $logging -AllowedPrograms @('msiexec.exe') -MinimumValues 6
+      Assert ($problems.Count -eq 0) "PowerShell's logs hold no planted value, and the probe shows each kind of logging was on"
+      Complete-Case '6' $title $null
+    } catch { Complete-Case '6' $title $_ }
   }
 
   Write-Host '---- The cases'

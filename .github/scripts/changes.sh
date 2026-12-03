@@ -26,6 +26,14 @@ input_of() {
     package.json | pnpm-lock.yaml | pnpm-workspace.yaml | tsconfig.base.json | .npmrc | .github/workflows/ci.yml | .github/actions/* | .github/scripts/* | \
       .gitattributes | */.gitattributes) return 0 ;;
   esac
+  # Prose is not code: no Markdown file is an input of these jobs. Read: no test of theirs opens one, no Dockerfile copies
+  # one, and nothing they build embeds one. The engine, n8n_image, control_db and packages list their Markdown inputs below
+  # (the README and guides the engine checks, AGENTS.md, the skill and the node package's README the image packs, the
+  # control service's README its tests read); `packages` is every path, so the docs tests still run for any change.
+  case "$path" in
+    *.md)
+      case "$key" in acceptance | deploy | browser_image | images | control_image | control_e2e) return 1 ;; esac ;;
+  esac
   case "$key" in
     # The engine suite (packages/engine, no build): its own package and the workspace packages it imports (the sample
     # site, the gate); schema.test.ts and steps-check.test.ts read README.md, docs/samples, the step reference, two
