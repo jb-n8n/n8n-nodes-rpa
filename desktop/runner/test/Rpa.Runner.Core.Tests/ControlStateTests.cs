@@ -558,6 +558,71 @@ public sealed class ControlStateTests
     public void Only_a_Win32_edit_is_asked_for_its_text_length(string className, bool edit) =>
         Assert.Equal(edit, FillCheck.IsWin32Edit(className));
 
+    // A web page's date input as UI Automation shows it on the hosted Windows runner (WebView2): an Edit whose value is
+    // 2026-03-15 or empty, with three Spinner parts whose range values run 1..12, 1..31 and 1..275760 (0 when empty),
+    // in the order the page's language puts them.
+    private static FieldPart Month(double v) => new(v, 1, 12);
+    private static FieldPart Day(double v) => new(v, 1, 31);
+    private static FieldPart Year(double v) => new(v, 1, 275760);
+
+    [Fact]
+    public void A_date_input_s_parts_are_told_apart_by_their_bounds_not_their_order()
+    {
+        Assert.Equal("2027-04-20", FieldParts.DateOf([Month(4), Day(20), Year(2027)]));
+        Assert.Equal("2027-04-20", FieldParts.DateOf([Day(20), Month(4), Year(2027)]));
+        Assert.Equal("2027-04-20", FieldParts.DateOf([Year(2027), Month(4), Day(20)]));
+        // An empty part (0, out of its bounds) empties the date, as the page's value is then.
+        Assert.Equal("", FieldParts.DateOf([Month(4), Day(0), Year(2027)]));
+        Assert.Equal("", FieldParts.DateOf([Month(0), Day(0), Year(0)]));
+        // Not a date's parts, or no date: unknown.
+        Assert.Null(FieldParts.DateOf([new FieldPart(9, 1, 12), new FieldPart(30, 0, 59)]));
+        Assert.Null(FieldParts.DateOf([Month(4), Day(20), new FieldPart(1, 1, 2)]));
+        Assert.Null(FieldParts.DateOf([Month(4), Day(31), Year(2027)]));
+        Assert.Null(FieldParts.DateOf([Month(4), Day(20), new FieldPart(null, null, null)]));
+    }
+
+    [Theory]
+    [InlineData("2027-04-20", PartsAgreement.Agree)]
+    [InlineData("2026-03-15", PartsAgreement.Disagree)] // #247: the value kept the date set before the parts were typed.
+    [InlineData("", PartsAgreement.Disagree)]
+    [InlineData(null, PartsAgreement.Disagree)]
+    public void A_date_input_s_value_is_compared_with_its_parts(string? value, PartsAgreement agreement) =>
+        Assert.Equal(agreement, FieldParts.Compare(value, [Month(4), Day(20), Year(2027)]));
+
+    [Fact]
+    public void A_field_without_parts_or_with_an_empty_part_reads_as_before()
+    {
+        Assert.Equal(PartsAgreement.NoParts, FieldParts.Compare("anything", []));
+        Assert.Equal(PartsAgreement.Agree, FieldParts.Compare("", [Month(4), Day(0), Year(2027)]));
+        Assert.Equal("", FieldParts.ReadAgreed(() => "", () => [Month(4), Day(0), Year(2027)], typed: true, Wait()));
+        Assert.Equal("Ada", FieldParts.ReadAgreed(() => "Ada", () => [], typed: false, Wait()));
+    }
+
+    [Fact]
+    public void A_read_waits_for_a_value_that_lags_its_parts_and_otherwise_fails_without_it()
+    {
+        var at = _clock.GetUtcNow() + TimeSpan.FromMilliseconds(600);
+        string Lagging() => _clock.GetUtcNow() >= at ? "2027-04-20" : "2026-03-15";
+        IReadOnlyList<FieldPart> Parts() => [Month(4), Day(20), Year(2027)];
+        Assert.Equal("2027-04-20", FieldParts.ReadAgreed(Lagging, Parts, typed: true, Wait()));
+        // A value that never catches up: the read fails after the show limit, and the earlier date is not returned.
+        var start = _clock.GetUtcNow();
+        var e = Assert.Throws<RetryableActionException>(() => FieldParts.ReadAgreed(() => "2026-03-15", Parts, typed: true, Wait()));
+        Assert.Equal("the field's value and its parts disagree, so the value was not returned", e.Message);
+        Assert.Equal(FillCheck.ShowLimit, _clock.GetUtcNow() - start);
+    }
+
+    [Fact]
+    public void An_unknown_mapping_fails_only_after_a_part_was_typed()
+    {
+        // A time input's hour and minute: no known way to make its value from them.
+        IReadOnlyList<FieldPart> Time() => [new FieldPart(9, 1, 12), new FieldPart(30, 0, 59)];
+        Assert.Equal(PartsAgreement.Unknown, FieldParts.Compare("09:30", Time()));
+        Assert.Equal("09:30", FieldParts.ReadAgreed(() => "09:30", Time, typed: false, Wait()));
+        var e = Assert.Throws<RetryableActionException>(() => FieldParts.ReadAgreed(() => "09:30", Time, typed: true, Wait()));
+        Assert.Equal(FieldParts.Disagree, e.Message);
+    }
+
     private static ControlReading R(string type, string name = "", bool hasToggle = false, ToggleValue? toggle = null,
         IReadOnlyList<string>? selection = null, double? range = null, bool hasValue = false, string? value = null) =>
         new(type, name, hasToggle, toggle, selection, range, hasValue, value);

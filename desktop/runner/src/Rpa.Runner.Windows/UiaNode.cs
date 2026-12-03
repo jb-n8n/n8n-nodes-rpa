@@ -63,12 +63,44 @@ internal sealed class UiaNode : IUiNode
         return new PixelRect(r.X, r.Y, r.Width, r.Height);
     });
 
+    /// <summary>The value; for a field made of parts (a web page's date input) only where its parts agree with it
+    /// (<see cref="FieldParts"/>), else null: the value cannot be read, so a snapshot leaves it out and a fill's
+    /// read-back does not take it.</summary>
     public string? Value => Guard(() =>
     {
         if (!Element.Patterns.Value.IsSupported) return null;
-        try { return Element.Patterns.Value.Pattern.Value.ValueOrDefault; }
+        string? value;
+        try { value = Element.Patterns.Value.Pattern.Value.ValueOrDefault; }
         catch (Exception e) when (e is COMException or PropertyNotSupportedException or UnauthorizedAccessException) { return null; }
+        var agreement = FieldParts.Compare(value, Parts);
+        if (agreement == PartsAgreement.NoParts) return value;
+        return FieldParts.MayReturn(agreement, PartsTyped.Contains(Id)) ? value : null;
     });
+
+    /// <summary>The parts of a field made of parts (the Spinner children of an Edit, as in a web page's date input), as
+    /// their range values show them; empty for any other element.</summary>
+    public IReadOnlyList<FieldPart> Parts => Guard<IReadOnlyList<FieldPart>>(() =>
+    {
+        if (Element.Properties.ControlType.ValueOrDefault != ControlType.Edit) return [];
+        var parts = new List<FieldPart>();
+        foreach (var spinner in Element.FindAllChildren(_automation.ConditionFactory.ByControlType(ControlType.Spinner)))
+        {
+            if (!spinner.Patterns.RangeValue.IsSupported)
+            {
+                parts.Add(new FieldPart(null, null, null));
+                continue;
+            }
+            var r = spinner.Patterns.RangeValue.Pattern;
+            parts.Add(new FieldPart(Number(() => r.Value.Value), Number(() => r.Minimum.Value), Number(() => r.Maximum.Value)));
+        }
+        return parts;
+    });
+
+    private static double? Number(Func<double> read)
+    {
+        try { return read(); }
+        catch (Exception e) when (e is COMException or PropertyNotSupportedException or InvalidOperationException) { return null; }
+    }
 
     /// <summary>The longest document text read whole; longer counts as unreadable (the element is covered whole).</summary>
     private const int MaxDocumentText = 200_000;
@@ -163,6 +195,32 @@ internal sealed class UiaNode : IUiNode
     // UIA_E_ELEMENTNOTAVAILABLE, UIA_E_NOTSUPPORTED on a dead element, RPC failures when the app exited.
     private static bool IsGone(COMException e) =>
         e.HResult is unchecked((int)0x80040201) or unchecked((int)0x800706BA) or unchecked((int)0x800706BE) or unchecked((int)0x80010108);
+}
+
+/// <summary>
+/// The fields made of parts the runner typed into (one of their parts, or the whole from its first part), by runtime
+/// id, the latest few hundred: a field whose parts' mapping is unknown is not read after that (FieldParts.MayReturn).
+/// </summary>
+internal static class PartsTyped
+{
+    private const int Most = 256;
+    private static readonly Queue<string> Order = new();
+    private static readonly HashSet<string> Ids = new(StringComparer.Ordinal);
+
+    public static void Add(string id)
+    {
+        lock (Ids)
+        {
+            if (!Ids.Add(id)) return;
+            Order.Enqueue(id);
+            if (Order.Count > Most) Ids.Remove(Order.Dequeue());
+        }
+    }
+
+    public static bool Contains(string id)
+    {
+        lock (Ids) return Ids.Contains(id);
+    }
 }
 
 /// <summary>A window known only by its handle (UI Automation could not wrap it): enough for the foreground policy.</summary>
