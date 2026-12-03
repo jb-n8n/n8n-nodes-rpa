@@ -62,8 +62,9 @@ that says what the control shows, and AI repair does not try it (the control was
 - a check box, radio button or toggle button: `on`, `off` or `indeterminate`;
 - a combo box or list: the selected item's text (several joined by `, `; none: an empty text);
 - a slider or spinner: its number;
-- a text field: its text, an empty text when it is empty (a WebView2 date field read right after its parts were filled can
-  still give the date before: [#247](https://github.com/jb-n8n/n8n-nodes-rpa/issues/247));
+- a text field: its text, an empty text when it is empty. A field made of parts (a WebView2 date field) gives its value only
+  when its parts show the same date; otherwise, after a short wait, the step fails `drift_detected` with
+  `the field's value and its parts disagree, so the value was not returned`, and a snapshot leaves the value out;
 - a label, a cell, a button: its text. A control that shows nothing to read fails the step.
 
 Bots made before 0.3 that read a check box got its label, and a WPF combo box an empty text: they now get `on` or `off`
@@ -100,7 +101,7 @@ and the selected item, and a step that reported a success it did not have now fa
 | WebView2 | `<select>`: `read` the selection | Works | `read` returns the selected option's text. |
 | WebView2 | `<input type="checkbox">`: `check`, uncheck | Works | The page applies a change a moment after it is asked: the step waits for the box to show it, and succeeds only then. |
 | WebView2 | `<input type="checkbox">`: `read` whether it is checked | Works | `read` returns `on` or `off`. |
-| WebView2 | `<input type="date">`: `fill` | Works | Fill the digits in the order the field shows its parts, `03152026` for month, day and year with US English, or fill each part, a `Spinner` inside the field (`Month <label>`, `Day <label>`, `Year <label>`). The typing starts in the field's first part. Filled by parts, each step confirms its own part. Known limit ([#247](https://github.com/jb-n8n/n8n-nodes-rpa/issues/247)): a `read` of the whole field right after its parts were filled can return the date it held before, without an error, while the page holds the new date. Rely on each part's `fill`, or on what the app saved, not on that `read`. The field reads back as `2026-03-15`, and as an empty text when it is empty. A `fill` with an empty value does not empty it: the page keeps its date, and the step fails saying the field still holds 10 characters. |
+| WebView2 | `<input type="date">`: `fill` | Works | Fill the digits in the order the field shows its parts, `03152026` for month, day and year with US English, or fill each part, a `Spinner` inside the field (`Month <label>`, `Day <label>`, `Year <label>`). The typing starts in the field's first part. Filled by parts, each step confirms its own part. The whole field's value as UI Automation gives it does not follow digits typed into its parts ([#247](https://github.com/jb-n8n/n8n-nodes-rpa/issues/247)), so a `read` of the whole field after its parts were filled fails, saying the field's value and its parts disagree, instead of returning the date it held before. Rely on each part's `fill`, or on what the app saved. The field reads back as `2026-03-15`, and as an empty text when it is empty. A `fill` with an empty value does not empty it: the page keeps its date, and the step fails saying the field still holds 10 characters. |
 | WebView2 | Table: `click` a row | Works | By a cell's text or by the row's `id`. |
 | WebView2 | Table: `read` a cell of a row | Works | The row by its `id`, then the cell by its text or by its position (`index`). |
 | WebView2 | Table: see all rows | Does not work | Only the rows in view are in the tree: 8 of 60 matching rows in the test. |
