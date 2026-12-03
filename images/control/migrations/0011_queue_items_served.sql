@@ -1,4 +1,4 @@
--- RPA Control schema, part 9: work queue items as the queue routes keep them (src/queues.mjs). Same rules as 0001 (one
+-- RPA Control schema, part 11: work queue items as the queue routes keep them (src/queues.mjs). Same rules as 0001 (one
 -- transaction, never edited).
 --
 -- A lock that runs out puts an item in review, never back to new, so the status abandoned and the item's deadline,

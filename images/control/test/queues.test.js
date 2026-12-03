@@ -47,6 +47,7 @@ async function withQueues(fn) {
     await pool.query("INSERT INTO queues (name) VALUES ('invoices'), ('orders')");
     const key = (await createClientKey(pool, { name: 'n8n', queues: ['Invoices', 'ORDERS'], by: ADMIN_KEY_ACTOR })).secret;
     const other = (await createClientKey(pool, { name: 'other', queues: ['orders'], by: ADMIN_KEY_ACTOR })).secret;
+    const auditKey = (await createClientKey(pool, { name: 'siem', audit: true, by: ADMIN_KEY_ACTOR })).secret;
     const mem = memoryLog();
     const control = createControl({ config: config(), pool, log: mem.log });
     await control.listen(LOOPBACK);
@@ -75,7 +76,7 @@ async function withQueues(fn) {
     const events = (name) => pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = $1 ORDER BY seq", [name]).then((r) => r.rows.map((x) => x.event));
     const adminCall = (method, path, body) => call(admin, method, path, { auth: ADMIN_KEY, body });
     try {
-      await fn({ pool, control, key, other, post, addItems, claimItems, item, events, adminCall, call, service, admin, mem });
+      await fn({ pool, control, key, other, auditKey, post, addItems, claimItems, item, events, adminCall, call, service, admin, mem });
     } finally {
       await control.close(0);
     }
@@ -125,6 +126,29 @@ test('who may: no key 401, a queue the key does not name and an unknown queue th
     assert.equal(unknown.json.error, 'forbidden');
     assert.equal((await post('/v1/queues/INVOICES/items', body)).status, 200);
     assert.equal((await post('/v1/queues/orders/items', body, other)).status, 200);
+  });
+});
+
+test('an audit key is refused 403 by name on every queue route, and changes nothing', { skip: dbSkip }, async () => {
+  await withQueues(async ({ post, addItems, claimItems, auditKey, pool }) => {
+    await addItems([{ payload: {} }]);
+    const [c] = await claimItems();
+    const calls = [
+      ['/v1/queues/invoices/items', { items: [{ payload: {} }] }],
+      ['/v1/queues/invoices/next', { max: 1, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 1 }],
+      ['/v1/queues/invoices/next', { max: 1, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 1, peek: true }],
+      ['/v1/queues/nope/items', 'not even a body'],
+      [`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done' }],
+      [`/v1/items/${c.id}/extend`, { lockToken: c.lockToken, lockSeconds: 60 }],
+      [`/v1/items/${c.id}/defer`, { lockToken: c.lockToken, until: ahead(600) }],
+    ];
+    for (const [path, body] of calls) {
+      const r = await post(path, body, auditKey);
+      assert.deepEqual([r.status, r.json], [403, { error: 'forbidden', message: 'This client key is an audit key: it only posts audit events.' }], path);
+    }
+    const rows = (await pool.query('SELECT status, lock_token::text AS token FROM items ORDER BY id')).rows;
+    assert.deepEqual(rows, [{ status: 'in_progress', token: c.lockToken }]);
+    assert.equal((await pool.query("SELECT 1 FROM audit_outbox WHERE event->>'event' = 'queue.peek'")).rows.length, 0);
   });
 });
 
