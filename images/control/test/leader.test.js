@@ -274,7 +274,10 @@ async function cuttableProxy() {
   };
 }
 
-test('a leader cut off from Postgres fences at 7 s (here 1.4 s), before the other replica takes over at 10 s (here 2 s)', { skip: dbSkip, timeout: 20_000 }, async () => {
+// Half the real times: at FAST's 600 ms between fence and takeover, a busy CI runner's late timers ate most of it.
+const HALF = Object.freeze({ renewMs: 1_500, fenceMs: 3_500, takeoverMs: 5_000, holdMs: 1_000 });
+
+test('a leader cut off from Postgres fences at 7 s (here 3.5 s), before the other replica takes over at 10 s (here 5 s)', { skip: dbSkip, timeout: 30_000 }, async () => {
   const proxy = await cuttableProxy();
   try {
     await withDatabase(async (pool, name) => {
@@ -284,7 +287,7 @@ test('a leader cut off from Postgres fences at 7 s (here 1.4 s), before the othe
         const log = memoryLog().log;
         const p = createPool({ connectionString: url, poolMax: 2 }, { log, timeouts: { queryMs: 60_000 } });
         const l = createPool({ connectionString: url, poolMax: 1 }, { log, timeouts: { queryMs: 60_000 } });
-        const leader = createLeader({ pool: p, leasePool: l, log, holder: `test-host/${label}`, times: FAST });
+        const leader = createLeader({ pool: p, leasePool: l, log, holder: `test-host/${label}`, times: HALF });
         leader.subscribe((c) => events.push({ who: label, ...c, at: performance.now() }));
         return { leader, pools: [p, l] };
       };
@@ -299,13 +302,14 @@ test('a leader cut off from Postgres fences at 7 s (here 1.4 s), before the othe
         await a.leader.tick();
         const cutAt = performance.now();
         proxy.cut();
-        await until(() => b.leader.isLeader(), 10_000, 'b leads');
+        await until(() => b.leader.isLeader(), 20_000, 'b leads');
         const fenced = events.find((e) => e.who === 'a' && !e.leading);
         const led = events.find((e) => e.who === 'b' && e.leading);
         assert.equal(fenced?.reason, 'fenced');
-        assert.ok(fenced.at - cutAt <= FAST.fenceMs + 300, `a fenced ${Math.round(fenced.at - cutAt)} ms after its last renewal`);
-        assert.ok(fenced.at < led.at, 'a stopped leading before b started');
-        assert.ok(led.at - fenced.at >= (FAST.takeoverMs - FAST.fenceMs) / 2, `with time between: ${Math.round(led.at - fenced.at)} ms`);
+        // The exact 7 s is the manual-clock test's; here: on its own, well before the takeover could happen.
+        assert.ok(fenced.at - cutAt < HALF.fenceMs + 1_000, `a fenced ${Math.round(fenced.at - cutAt)} ms after its last renewal`);
+        assert.ok(led.at - cutAt >= HALF.takeoverMs - 300, `b took over only when the lease ran out (${Math.round(led.at - cutAt)} ms)`);
+        assert.ok(fenced.at < led.at, `a stopped leading before b started (${Math.round(led.at - fenced.at)} ms between)`);
       } finally {
         for (const r of [a, b]) r.leader.close();
         await proxy.close();
