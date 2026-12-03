@@ -9,6 +9,8 @@ can check, and report a gap as [`SECURITY.md`](../../SECURITY.md) describes.
 [If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed) · [Desktop runs](#desktop-runs) ·
 [Accepted risks](#accepted-risks)
 
+The parts, their boundaries and the main threats: [Threat model](threat-model.md). What to back up, and what a restore does: [Backup and restore](backup-and-restore.md).
+
 ## Browser runs
 
 A run can do only what this table says. A POST you list in **Requests That Only Read** on the RPA Site Login is taken on trust: it passes without any check of what it sends (see [Sites that post to read](#sites-that-post-to-read)).
