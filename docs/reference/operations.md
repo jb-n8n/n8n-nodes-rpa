@@ -1,7 +1,8 @@
 # Operations reference
 
-The **RPA** node has nine operations. The six quick ones take a URL and one or two fields, open a public page and need
-no login. The three advanced ones run, sign and import step lists.
+The **RPA** node has ten operations. The six quick ones take a URL and one or two fields, open a public page and need
+no login. Three advanced ones run, sign and import step lists, and **List Machines** reads the Windows machines of RPA
+Control.
 
 | Operation | What it does | Credentials |
 |---|---|---|
@@ -14,6 +15,7 @@ no login. The three advanced ones run, sign and import step lists.
 | **Run Steps** | Run a list of browser or desktop steps | RPA Browser, RPA Desktop Runner or RPA Control, and optionally RPA Site Login, RPA Step Signing, RPA Secret Variables, RPA Redis |
 | **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use |
 | **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Signing and RPA Desktop Runner are never read: they are only passed on to the workflow file |
+| **List Machines** | List the Windows machines of RPA Control | RPA Control |
 
 Each input item is one run in a fresh browser context. Nothing (cookies, storage, the open page) carries over between
 items, nodes or executions. Failures and their codes are in [Errors](errors.md).
@@ -185,6 +187,36 @@ When an [instance policy](instance-policy.md#the-keys) has `services.control`, t
 through RPA Control adds `machine` (the machine that ran it) and `channel` to its Data item; its errors are in
 [Errors](errors.md#through-rpa-control).
 
+### Moving from a direct runner
+
+A workflow saved before RPA Control reaches its machine with the **RPA Desktop Runner** credential (**Desktop
+Connection** **Direct**). Direct keeps working: move a workflow when its machine is enrolled in RPA Control.
+
+1. Enroll the machine ([install](../install/rpa-control.md#8-install-the-windows-machine)) and make a client key for its
+   pool and the **RPA Control** credential ([steps 6 and 7](../install/rpa-control.md#6-make-a-client-key-for-n8n)).
+2. Put an n8n API key in `N8N_API_KEY` (as the owner or an admin) and list what would change. The command only reads
+   until you add `--apply`. `--machine` names, once for each RPA Desktop Runner credential, the machine it is:
+
+   ```sh
+   read -rs N8N_API_KEY && export N8N_API_KEY
+   npx n8n-nodes-rpa machines migrate --control https://rpa.example.com --control-key-file client.key \
+     --machine "RPA Desktop Runner=win-01"
+   ```
+
+3. Read the list, then run the same command with `--apply`.
+
+It finds every **Run Steps** node that uses the runner directly. A credential holds an address and a token, not the name
+of an enrolled machine, so the machine's name is never worked out: you give it with `--machine`, and the command checks
+it against the machines RPA Control lists for the client key (the list **List Machines** returns). A name that is not
+listed is reported as `NOT ENROLLED` and left alone, never replaced by a similar one; a revoked or released machine is
+refused. With `--apply` each node it can switch gets **Desktop Connection** **Through RPA Control**, **Machine or Pool**
+**One Machine**, the **Machine Name**, and the **RPA Control** credential in place of the runner credential (the only
+one in n8n, or the one `--control-credential` names). Nothing else in the workflow changes: not the other nodes, the
+connections, the settings or the **Wait for a Free Machine** the node had. **Import Steps** nodes, which only pass the
+runner credential on, are not touched. A published workflow is published again after the write, because n8n keeps the
+published version until another is published. Run it again at any time: a node that is switched is no longer a use.
+To go back, set **Desktop Connection** to **Direct** and pick the runner credential again.
+
 ## Sign Steps
 
 Signs a **Repaired steps** item once a person approved it (**Approved** on), or records a rejection (**Approved** off).
@@ -332,3 +364,24 @@ Import messages, word for word:
 - `Only JavaScript or TypeScript Playwright code can be imported; record with --target javascript.`
 - `Nothing in this file could be turned into steps.`
 - `The imported steps ran, but replaying them in a fresh browser did not pass the proof, so there is nothing to sign`, followed by the reason.
+
+## List Machines
+
+Lists the Windows machines of the pools the **RPA Control** credential's client key may use, one item per machine. It
+asks RPA Control once, however many items come in, and needs no browser: **Options** do not apply. A key sees only its
+pools (`control key create --pools …`), so give each team a key of its own; a key that reaches no machine gives no item,
+and the nodes after it do not run. RPA Control answers a client key and never the admin key, which n8n does not hold.
+When an [instance policy](instance-policy.md#the-keys) has `services.control`, that list must hold the URL.
+
+| Field | What it is |
+|---|---|
+| `name`, `pool` | As RPA Control names them. |
+| `status` | `pending` (waits for `control approve`), `active` or `revoked`; `released` after `control release`. |
+| `online` | The machine's connector is connected and has sent a heartbeat recently. |
+| `busy` | A run is in progress on the machine, or RPA Control reserved it for one. `false` when it is offline. |
+| `version` | The connector's version, or `null` when RPA Control never saw it. |
+| `lastSeen` | The time of the latest heartbeat (UTC), or `null` when never seen. |
+| `policyHash` | The SHA-256 of the policy the machine last declared, or `null` when it sent none. Declared by the machine, not checked. |
+
+The errors are the credential test's: a refused client key, an address that is not RPA Control, an RPA Control older
+than the node ([Errors](errors.md#list-machines)).

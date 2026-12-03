@@ -5,9 +5,10 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IDataObject } from 'n8n-workflow';
+import type { ICredentialDataDecryptedObject } from 'n8n-workflow';
 import { Playwright, DISPATCH } from '../nodes/Playwright/Playwright.node.js';
 import { OPERATION_OPTIONS } from '../nodes/Playwright/description/index.js';
+import { CONTROL_MACHINE_FIELDS } from '../nodes/Playwright/control.js';
 import { executeListMachines } from '../nodes/Playwright/operations/listMachines.js';
 import { harness } from './harness.js';
 
@@ -50,7 +51,7 @@ async function fakeControl(keys: Record<string, Machine[]>, override?: (n: numbe
   return { port, seen, url: `http://127.0.0.1:${port}`, credential: (key: string) => ({ url: `http://127.0.0.1:${port}`, clientKey: `${key}@127.0.0.1:${port}` }) };
 }
 
-const run = (credential: IDataObject | undefined, over: { continueOnFail?: boolean } = {}) =>
+const run = (credential: ICredentialDataDecryptedObject | undefined, over: { continueOnFail?: boolean } = {}) =>
   executeListMachines(harness({ params: { operation: 'listMachines' }, ...(credential ? { credentials: { rpaControlApi: credential } } : {}), continueOnFail: over.continueOnFail ?? false }));
 
 describe('List Machines', () => {
@@ -70,6 +71,7 @@ describe('List Machines', () => {
       { name: 'win-02', pool: 'finance', status: 'revoked', online: false, busy: false, version: null, lastSeen: null, policyHash: null },
     ]);
     expect(data.every((i) => i.pairedItem !== undefined)).toBe(true);
+    expect(Object.keys(data[0].json)).toEqual([...CONTROL_MACHINE_FIELDS]);
   });
 
   it('asks RPA Control once, with the client key and nothing else: a plain GET of the machine list', async () => {

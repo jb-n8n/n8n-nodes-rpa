@@ -382,6 +382,9 @@ export interface ControlMachine {
   policyHash: string | null;
 }
 
+/** The fields of an item List Machines outputs, in order (docs/reference/operations.md names the same). */
+export const CONTROL_MACHINE_FIELDS = ['name', 'pool', 'status', 'online', 'busy', 'version', 'lastSeen', 'policyHash'] as const;
+
 export type ControlMachineList = { ok: true; machines: ControlMachine[] } | { ok: false; message: string };
 
 /** The most of the machine list read: a few hundred bytes per machine. */

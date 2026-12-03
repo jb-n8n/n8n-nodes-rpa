@@ -212,6 +212,9 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
 - **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`. RPA Control
   reads them at start only. Once the certificate has expired, `docker compose ps control` shows `unhealthy`: the
   health check validates it, as the machines and n8n do.
+- **A workflow that still reaches a machine directly**: [Moving from a direct runner](../reference/operations.md#moving-from-a-direct-runner)
+  switches its nodes to RPA Control, and the List Machines operation ([operations](../reference/operations.md#list-machines)) lists
+  the machines a client key sees.
 - **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
   in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
   `docker compose exec control node -e "fetch('http://127.0.0.1:8081/metrics').then((r) => r.text()).then(console.log)"`.

@@ -173,6 +173,13 @@ another letter case) unless the request carries its current key, or an admin rel
 same pool. A revoked key is never accepted again. Every enrollment is an audit event `machine.enroll` with
 `alert: true`.
 
+### Machine list
+
+`GET /v1/machines` on the service listener, with a client key (`Authorization: Bearer rpa_ck_…`): the machines of the pools
+that key may use (name, pool, status, version, online, busy, last seen and the policy hash their last heartbeat declared),
+for the RPA node's List Machines. It never takes the admin key, shows nothing of another pool, and holds no machine id,
+key or address. `src/machines-route.mjs`; the protocol document has the answer.
+
 ### Admin API
 
 `/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
