@@ -564,7 +564,11 @@ const normalFingerprint = (value: string | undefined): string | undefined => {
   return /^[0-9a-f]{64}$/.test(hex) ? hex : undefined;
 };
 
-function checkService(list: readonly AllowedService[] | undefined, kind: 'browser' | 'control', credential: string, url: string | undefined, pinned: string | undefined): void {
+/**
+ * The credential's address must be listed. When its entry pins fingerprints, the credential must pin at least one
+ * certificate and every certificate it pins (all of them are trusted) must be among them.
+ */
+function checkService(list: readonly AllowedService[] | undefined, kind: 'browser' | 'control', credential: string, url: string | undefined, pinned: readonly string[]): void {
   if (!list) return;
   const origin = originOf(url);
   const entry = origin === undefined ? undefined : list.find((s) => s.origin === origin);
@@ -573,10 +577,12 @@ function checkService(list: readonly AllowedService[] | undefined, kind: 'browse
       `the ${credential} credential's address${origin ? ` ${origin}` : ''} is not one of the services.${kind} addresses this n8n instance allows. Use an ${credential} credential for an allowed address, or ask the n8n administrator.`,
     );
   }
-  const fingerprint = normalFingerprint(pinned);
-  if (entry.fingerprints.length && (fingerprint === undefined || !entry.fingerprints.includes(fingerprint))) {
+  if (!entry.fingerprints.length) return;
+  const fingerprints = pinned.map(normalFingerprint);
+  const none = !fingerprints.some((f) => f !== undefined);
+  if (none || fingerprints.some((f) => f === undefined || !entry.fingerprints.includes(f))) {
     throw new InstancePolicyError(
-      `the ${credential} credential must pin one of the certificate fingerprints services.${kind} lists for ${entry.origin}, and it ${fingerprint ? 'pins another' : 'pins none'}.`,
+      `the ${credential} credential must pin one of the certificate fingerprints services.${kind} lists for ${entry.origin}, and it ${none ? 'pins none' : 'pins another'}.`,
     );
   }
 }
@@ -599,17 +605,18 @@ export function checkBrowserEndpoint(state: PolicyState, endpoint: BrowserEndpoi
       "the RPA Browser credential's Endpoint URL holds a query (?) or a fragment (#), and with services.browser set it may hold only a scheme, a host, a port and a path. Remove them; the token goes in the Token field.",
     );
   }
-  checkService(s.policy.services.browser, 'browser', 'RPA Browser', endpoint.wsUrl, endpoint.fingerprint);
+  checkService(s.policy.services.browser, 'browser', 'RPA Browser', endpoint.wsUrl, endpoint.fingerprint !== undefined ? [endpoint.fingerprint] : []);
 }
 
 /**
- * Refuses an RPA Control address the policy does not list, before anything connects. `caFingerprint`: the SHA-256 of
- * the CA certificate the credential pins for a private chain, if any.
+ * Refuses an RPA Control address the policy does not list, before anything connects. `caFingerprints`: the SHA-256 of
+ * every CA certificate the credential trusts for a private chain (none: the system's CAs); with pins on the address,
+ * every one of them must be pinned.
  */
-export function checkControlAddress(state: PolicyState, address: { url: string; caFingerprint?: string }): void {
+export function checkControlAddress(state: PolicyState, address: { url: string; caFingerprints?: readonly string[] }): void {
   const s = usable(state);
   if (s.state !== 'valid') return;
-  checkService(s.policy.services.control, 'control', 'RPA Control', address.url, address.caFingerprint);
+  checkService(s.policy.services.control, 'control', 'RPA Control', address.url, address.caFingerprints ?? []);
 }
 
 export const DIRECT_RUNNER_OFF =
