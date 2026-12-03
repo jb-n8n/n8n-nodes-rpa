@@ -61,3 +61,16 @@ test('the scan finds a secret-shaped value that is not on the list', () => {
   assert.deepEqual(secretsIn({ secret: 'xyz' }).map((f) => f.value), ['xyz']);
   assert.equal(allowed.has(real), false);
 });
+
+// gitleaks' generic-api-key rule reads a field named like a token with a value of high entropy as a key: a work queue
+// lock token in the fixtures is synthetic and of low entropy, as the secrets are.
+test('every lockToken in the fixtures is of low entropy', () => {
+  const tokens = [];
+  const walk = (v, key) => {
+    if (key === 'lockToken' && typeof v === 'string') tokens.push(v);
+    else if (v !== null && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, Array.isArray(v) ? key : k);
+  };
+  for (const file of files) walk(JSON.parse(readFileSync(new URL(file, FIXTURES), 'utf8')));
+  assert.ok(tokens.length > 0);
+  for (const t of tokens) assert.ok(entropy(t) < 3, `a lockToken has an entropy of ${entropy(t).toFixed(2)}`);
+});

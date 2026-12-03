@@ -1,0 +1,135 @@
+{
+  "description": "An item a claimer holds: POST /v1/items/<id>/complete, /extend or /defer. parseItemPath(path) gives { id, action }, the id as written.",
+  "cases": [
+    {
+      "name": "complete an item",
+      "path": "/v1/items/9001/complete",
+      "expect": {
+        "value": {
+          "id": "9001",
+          "action": "complete"
+        }
+      }
+    },
+    {
+      "name": "extend an item",
+      "path": "/v1/items/9001/extend",
+      "expect": {
+        "value": {
+          "id": "9001",
+          "action": "extend"
+        }
+      }
+    },
+    {
+      "name": "defer an item",
+      "path": "/v1/items/9001/defer",
+      "expect": {
+        "value": {
+          "id": "9001",
+          "action": "defer"
+        }
+      }
+    },
+    {
+      "name": "an id of 64 characters",
+      "path": "/v1/items/iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii/complete",
+      "expect": {
+        "value": {
+          "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+          "action": "complete"
+        }
+      }
+    },
+    {
+      "name": "an id of 65 characters",
+      "path": "/v1/items/iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii/complete",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    },
+    {
+      "name": "an id with a dot",
+      "path": "/v1/items/9.1/complete",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    },
+    {
+      "name": "a percent-encoded id",
+      "path": "/v1/items/90%301/complete",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    },
+    {
+      "name": "an action this version does not have",
+      "path": "/v1/items/9001/release",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    },
+    {
+      "name": "an action in another case",
+      "path": "/v1/items/9001/Complete",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    },
+    {
+      "name": "no id",
+      "path": "/v1/items//complete",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    },
+    {
+      "name": "a slash at the end",
+      "path": "/v1/items/9001/complete/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    },
+    {
+      "name": "a query after the path",
+      "path": "/v1/items/9001/complete?x=1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    },
+    {
+      "name": "no action",
+      "path": "/v1/items/9001",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "item"
+        }
+      }
+    }
+  ]
+}

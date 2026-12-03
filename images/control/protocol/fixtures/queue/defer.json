@@ -1,0 +1,67 @@
+{
+  "description": "POST /v1/items/<id>/defer: the request body. parseQueueDefer(text). The item is not claimed before `until`, a time RPA Control requires to be 30 seconds to 30 days ahead of its own clock (else invalid_message at until); the attempt is given back.",
+  "cases": [
+    {
+      "name": "defer",
+      "message": {
+        "lockToken": "llllllllllllllllllll",
+        "until": "2026-12-03T06:00:00.000Z"
+      },
+      "expect": {
+        "value": {
+          "lockToken": "llllllllllllllllllll",
+          "until": "2026-12-03T06:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "a time with an offset",
+      "message": {
+        "lockToken": "llllllllllllllllllll",
+        "until": "2026-12-03T06:00:00.000+01:00"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "until"
+        }
+      }
+    },
+    {
+      "name": "no time",
+      "message": {
+        "lockToken": "llllllllllllllllllll"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "until"
+        }
+      }
+    },
+    {
+      "name": "no lock token",
+      "message": {
+        "until": "2026-12-03T06:00:00.000Z"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockToken"
+        }
+      }
+    },
+    {
+      "name": "lockToken is checked before until",
+      "message": {
+        "until": "x"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockToken"
+        }
+      }
+    }
+  ]
+}
