@@ -1,10 +1,13 @@
 // Run Steps' parameters: the Steps document, the trust and repair settings, Options → Variables with the RPA Secret
 // Variables credential merged in, and Expected File. Import Steps reads Variables and Expected File the same way.
 import type { DownloadTemplate, FileCheck, OutputSpec, SecretTargets, TrustInput } from 'n8n-rpa-engine';
-import { ConfigError, CREDENTIALS, secretTargetsConfig, secretVariablesConfig, VARIABLE_NAME } from '../config.js';
+import { ConfigError, CREDENTIALS, secretTargetsConfig, secretVariablesConfig, signingKey, VARIABLE_NAME } from '../config.js';
 import type { NodeContext } from '../context.js';
 import { WAIT_FOR_MACHINE_DEFAULT_S, WAIT_FOR_MACHINE_MAX_S } from '../description/runSteps.js';
 import type { Engine } from '../engine.js';
+import { executionPolicy } from '../policy-gate.js';
+import { acceptHmacUntilFor, trustedKeysFor, type PolicyState } from '../policy.js';
+import { instanceKeyPems, plainBotName, STEP_VERIFY_CREDENTIAL, stepVerifyConfig } from '../step-credentials.js';
 import { codeWorkflowOptions } from './codeWorkflow.js';
 import {
   asBoolean, asNumber, asString, clamp, credentialId, errorMessage, field, isExpressionText, isObject, literalBoolean, literalString, rawParameter, readCommonOptions,
@@ -263,13 +266,89 @@ export function stepsIdentity(engine: Engine, steps: StepsValue, optionName: str
   return { name, version, hash };
 }
 
+/** What a run checks its approval with (approvalKeys): the parts of the engine's TrustInput that come from credentials and the policy. */
+export type ApprovalKeys = Pick<TrustInput, 'key' | 'verify' | 'revokedBelow' | 'acceptHmacUntil'> & {
+  /** The HMAC key came from RPA Step Signing on this Run Steps (the 0.2 layout), not from the verify credential. */
+  keyFromSigning?: true;
+};
+
+/** The policy's trusted fingerprints (trustedKeysFor) as TrustInput takes them: a list, or 'any-candidate'. */
+export function trustedSet(policy: PolicyState): string[] | 'any-candidate' {
+  const trusted = trustedKeysFor(policy);
+  return typeof trusted === 'string' ? 'any-candidate' : [...trusted];
+}
+
+/**
+ * The keys a run of these steps checks their approval with, read from the credentials the row's signature needs and
+ * no other (the `pw3.` prefix decides, as in the engine's verifyApproval):
+ * - a key-pair approval (pw-steps/3): the RPA Step Verification credential's This Instance public keys, the policy's
+ *   trusted fingerprints (signing.trustedKeys, else 'any-candidate'), and n8n's instance id. The RPA Step Signing
+ *   credential is never read for one, even when it is attached: a run never needs the private key.
+ * - an HMAC approval (pw-steps/2), and unsigned steps: the verify credential's Legacy HMAC Key when it has one; else,
+ *   as in 0.2, the Signing Key of an HMAC RPA Step Signing credential on this node (one with Key Type Ed25519 holds no
+ *   HMAC key and is not used); and the policy's acceptHmacUntil.
+ * With the verify credential and a signed bot, its Revoked Versions floor for the bot's name (plainBotName).
+ */
+export async function approvalKeys(ctx: NodeContext, engine: Engine, i: number, p: RunStepsParams): Promise<ApprovalKeys> {
+  const policy = await executionPolicy(ctx);
+  const raw = p.signature.trim() !== '' && p.steps.kind === 'steps' ? p.steps.raw : undefined;
+  const verify = raw !== undefined && credentialId(ctx, STEP_VERIFY_CREDENTIAL) !== undefined ? stepVerifyConfig(await ctx.getCredentials(STEP_VERIFY_CREDENTIAL, i), engine) : undefined;
+  const nv = verify ? engine.nameAndVersion(raw) : null;
+  const below = nv ? verify?.revokedBelow.get(plainBotName(nv.name, engine)) : undefined;
+  const floor = below !== undefined ? { revokedBelow: below } : {};
+  if (engine.isKeyPairSignature(p.signature)) {
+    const trusted = trustedSet(policy);
+    return {
+      ...floor,
+      ...(verify ? { verify: { keys: instanceKeyPems(verify), trusted, instance: ctx.getInstanceId() } } : {}),
+    };
+  }
+  const until = acceptHmacUntilFor(policy);
+  const keys: ApprovalKeys = { ...floor, ...(until !== undefined ? { acceptHmacUntil: until } : {}) };
+  if (verify?.legacyHmacKey) return { ...keys, key: verify.legacyHmacKey };
+  if (credentialId(ctx, CREDENTIALS.signing) === undefined) return keys;
+  const data = await ctx.getCredentials(CREDENTIALS.signing, i);
+  // An Ed25519 signing credential: its private key is not read here, and it holds no HMAC key.
+  if (data.keyType === 'ed25519') return keys;
+  return { ...keys, key: signingKey(data), keyFromSigning: true };
+}
+
+/** Said once per execution when Run Steps checks an HMAC approval with an RPA Step Signing credential attached to it. */
+export const SIGNING_ON_RUN_STEPS =
+  'Run Steps checked an HMAC approval (pw-steps/2) with the RPA Step Signing credential attached to it. Put that Signing Key in the Legacy HMAC Key of an RPA Step Verification credential and attach that one instead: Run Steps then holds no key that can approve steps.';
+
+const hintsGiven = new WeakMap<NodeContext, Set<string>>();
+/**
+ * The execution hints of a run's approval, each at most once per execution: an HMAC approval (pw-steps/2) runs with
+ * hmacDeprecated until acceptHmacUntil (after it the run refuses, and says so); and SIGNING_ON_RUN_STEPS when its key
+ * came from RPA Step Signing. A key-pair approval and unsigned steps add none.
+ */
+export function approvalHints(ctx: NodeContext, engine: Engine, p: RunStepsParams, keys: ApprovalKeys, now: Date = new Date()): void {
+  if (p.signature.trim() === '' || engine.isKeyPairSignature(p.signature)) return;
+  const until = keys.acceptHmacUntil ?? engine.ACCEPT_HMAC_UNTIL;
+  const messages = [
+    ...(now.toISOString().slice(0, 10) <= until ? [engine.hmacDeprecated(until)] : []),
+    ...(keys.keyFromSigning ? [SIGNING_ON_RUN_STEPS] : []),
+  ];
+  let given = hintsGiven.get(ctx);
+  if (!given) hintsGiven.set(ctx, (given = new Set()));
+  for (const message of messages) {
+    if (given.has(message)) continue;
+    given.add(message);
+    ctx.addExecutionHints({ message, type: 'warning', location: 'outputPane' });
+  }
+}
+
 /** The engine's trust settings for a run of these steps; `siteLoginId` (browser steps) binds the signature to the Site Login. */
-export function trustInput(p: RunStepsParams, key: string | undefined, siteLoginId?: string): TrustInput {
+export function trustInput(p: RunStepsParams, keys: ApprovalKeys, siteLoginId?: string): TrustInput {
   return {
     required: p.requireSignedSteps,
     signature: p.signature,
     approvedBy: p.approvedBy,
-    ...(key ? { key } : {}),
+    ...(keys.key ? { key: keys.key } : {}),
+    ...(keys.verify ? { verify: keys.verify } : {}),
+    ...(keys.revokedBelow !== undefined ? { revokedBelow: keys.revokedBelow } : {}),
+    ...(keys.acceptHmacUntil !== undefined ? { acceptHmacUntil: keys.acceptHmacUntil } : {}),
     allowUnsignedWrites: p.allowUnsignedWrites,
     expect: {
       ...(p.name ? { name: p.name } : {}),
