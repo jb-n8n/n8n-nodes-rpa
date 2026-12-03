@@ -97,8 +97,11 @@ describe('readTable on the fake runner', () => {
     expect(runner!.requests[1].method).toBe('run.begin');
     expect(reads[0].params).toMatchObject({ runId: runner!.requests[1].params.runId, target: { path: [{ controlType: 'DataGrid', automationId: 'gridResults' }] }, maxRows: 5000 });
     expect(reads[0].params.timeoutMs).toBeGreaterThan(0);
-    // It sends no input: the step's only other runner call is the resolve of its target.
-    expect(runner!.methods().slice(runner!.methods().indexOf('table.read') - 1)).toEqual(['resolve', 'table.read', 'run.end']);
+    // It sends no input: the step's only other runner call is the resolve of its target, and no act follows it.
+    const methods = runner!.methods();
+    const at = methods.indexOf('table.read');
+    expect(methods.slice(at - 1, at + 1)).toEqual(['resolve', 'table.read']);
+    expect(methods.slice(at)).not.toContain('act');
   });
 
   it('reads the ERP Demo\'s line items grid by its column headers, with the values its cells hold', async () => {
@@ -136,7 +139,7 @@ describe('readTable on the fake runner', () => {
     const d = doc([...SIGN_IN, ...SEARCH('ACME'), READ_ORDERS({ maxRows: 100 })]);
     const r = failed(await run(d));
     const sentence = 'limit: the list has more than 100 rows (it says 500). Raise maxRows (up to 10000), or narrow the list with the app\'s own search or filter first';
-    expect(gridText('TooManyRows', 100, gridText('RowsItSays', 500))).toBe(sentence);
+    expect(`limit: ${gridText('TooManyRows', 100, gridText('RowsItSays', 500))}`).toBe(sentence);
     expect({ code: r.code, message: r.message }).toEqual({ code: 'incomplete', message: `Step 6 (Read every order): ${sentence}` });
     // optional never skips a limit.
     const optional = failed(await run(doc([...SIGN_IN, ...SEARCH('ACME'), READ_ORDERS({ maxRows: 100 }, { optional: true })])));

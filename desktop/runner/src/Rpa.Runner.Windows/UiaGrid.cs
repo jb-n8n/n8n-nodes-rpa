@@ -6,6 +6,7 @@ using FlaUI.Core.Exceptions;
 using FlaUI.Core.Patterns;
 using FlaUI.UIA3;
 using Rpa.Runner.Core.Ui;
+using GridRow = Rpa.Runner.Core.Ui.GridRow;
 
 namespace Rpa.Runner.Windows;
 
