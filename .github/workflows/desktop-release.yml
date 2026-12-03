@@ -1,14 +1,17 @@
 # Publishes the Windows package (rpa-windows-x64.zip, the browser package rpa-browser-windows-x64.zip, their SHA-256
-# and Get-Rpa.ps1, which downloads, checks, unpacks and installs them) as the GitHub Release desktop-v<version> when a
-# desktop-v<version> tag is pushed and a reviewer of the desktop-release environment approves it. <version> is the whole
+# and Get-Rpa.ps1, which downloads, checks, unpacks and installs them) and the MSI for fleet installs
+# (rpa-windows-x64.msi and its SHA-256) as the GitHub Release desktop-v<version> when a desktop-v<version> tag is
+# pushed and a reviewer of the desktop-release environment approves it. <version> is the whole
 # <Version> of desktop/Directory.Build.props: major.minor.patch (major and minor at most 255, patch below 9000), or
 # major.minor.0-beta.<N> (N from 1 to 999) for a pre-release, which the release is marked as: the versions the MSI can
 # carry, with no leading zeros; no other suffix is accepted, and the
-# package, its VERSION files, Get-Rpa.ps1, the SBOMs and the CHANGELOG.md section all carry that whole version. The
-# package is the one the desktop workflow builds, installs and drives: this workflow calls desktop.yml and publishes the artifact it
-# uploads. The package is not code-signed; the release carries the zip's SHA-256 and a build attestation, which shows
+# package, its VERSION files, Get-Rpa.ps1, the MSI's product name, the SBOMs and the CHANGELOG.md section all carry
+# that whole version (the MSI's numeric version is the one RpaMsi.Version.ps1 maps it to). The package and the MSI are
+# the ones the desktop workflow builds, installs and drives (the MSI through RPA Control, in its msi job): this
+# workflow calls desktop.yml and publishes the artifacts it uploads, and builds nothing itself. Neither is code-signed;
+# the release carries each file's SHA-256 and a build attestation, which shows
 # which workflow, ref and commit of this repository attested the file (not that the commit was reviewed, nor that the
-# zip is what the source code would build elsewhere); the same command checks each zip:
+# file is what the source code would build elsewhere); the same command checks each zip and the MSI:
 #   gh attestation verify rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa \
 #     --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml \
 #     --source-ref refs/tags/desktop-v<version>   (or desktop-v<version>-beta.<N>)
@@ -19,28 +22,36 @@
 #   the <Version> of desktop/Directory.Build.props, on a commit that is on main; the rule is
 #   .github/scripts/desktop-release-tag.mjs. It cuts the version's section out of
 #   CHANGELOG.md for the release notes and uploads them; a missing section fails here, before anything is built. Its
-#   outputs are the notes artifact's id and the notes file's SHA-256, as this job computed it.
+#   outputs are the notes artifact's id and the notes file's SHA-256, as this job computed it, and the NuGet packages
+#   of the MSI's custom action from its lock file, for the MSI's SBOM.
 # - desktop (needs environment-check and check; contents: read): the reusable desktop workflow, which builds, tests,
-#   stages, installs and drives the package and uploads it as an artifact. Its outputs are the artifact's name and id,
-#   and package-sha256 and browser-package-sha256, each zip's SHA-256 as its stage step computed it.
+#   stages, installs and drives the package and the MSI and uploads them as artifacts. Its outputs are each artifact's
+#   name and id, package-sha256, browser-package-sha256 and msi-sha256, each file's SHA-256 as the step that made it
+#   computed it, and msi-version, the MSI's numeric version, for the notes. A failed job of it (the MSI's install, upgrade and uninstall included) stops this workflow there.
 # - verify (needs check and desktop; no permissions, no environment): checks the outputs' shape, then downloads the
 #   package by the artifact id, not by name: another job of this run could upload an artifact of the same name, with a
 #   .sha256 file that matches its own zip. The download action compares the archive with the digest GitHub recorded
 #   for that artifact at upload, when there is one, and fails the step on a difference. Then it checks the package:
 #   exactly the five files, each zip's SHA-256 equal to its output (not to the .sha256 file in the artifact), each
 #   .sha256 file exactly '<sha-256>  <zip name>', the version in each zip (VERSION, browser/VERSION) equal to the tag's,
-#   and Get-Rpa.ps1 naming that version, package-sha256 and browser-package-sha256 once each. Then it writes a CycloneDX
-#   SBOM of each zip (rpa-windows-x64.cdx.json, rpa-browser-windows-x64.cdx.json) with syft, pinned by version and
-#   SHA-256, over the unpacked files, and uploads the two as an artifact with each file's SHA-256 as an output.
+#   and Get-Rpa.ps1 naming that version, package-sha256 and browser-package-sha256 once each. It downloads the MSI the
+#   same way and checks that the artifact is the one file rpa-windows-x64.msi with the SHA-256 msi-sha256. It does not
+#   read the MSI's tables: the desktop workflow's windows job read them right after it built the MSI, in this same run
+#   (version, name, upgrade code, and exactly the zip's files), and a failed check there stops this workflow. What this
+#   workflow guarantees is that the file it publishes is that one: taken by artifact id from this run, with the SHA-256
+#   the building job computed, and attested. Then it writes a CycloneDX SBOM of each zip and of the MSI
+#   (rpa-windows-x64.cdx.json, rpa-browser-windows-x64.cdx.json, rpa-windows-x64.msi.cdx.json) with syft, pinned by
+#   version and SHA-256, over the unpacked files (the MSI's: the package's files and its custom action's NuGet
+#   packages), and uploads the three as an artifact with each file's SHA-256 as an output.
 # - release (needs all four; only for a pushed desktop-v tag; environment desktop-release, so it waits for a reviewer;
 #   contents/id-token/attestations write): no checkout, no repository code, nothing run from the artifact. It downloads
-#   the package by the same id and the notes by the id the check job reports (not by name), checks the package again
-#   as verify does and the notes against the check job's notes-sha256, checks that the tag still names this
-#   run's commit and has no release (a draft included), checks the two SBOMs against the verify job's hashes, attests
-#   the zips, Get-Rpa.ps1 and the SBOMs and creates the release
+#   the package and the MSI by the same ids and the notes by the id the check job reports (not by name), checks the
+#   package and the MSI again as verify does and the notes against the check job's notes-sha256, checks that the tag
+#   still names this run's commit and has no release (a draft included), checks the three SBOMs against the verify
+#   job's hashes, attests the zips, the MSI, Get-Rpa.ps1 and the SBOMs and creates the release
 #   desktop-v<version>, not a draft, a prerelease only when the version has -beta.<N>, and never marked latest (the
 #   repository's latest release stays the npm package's). It re-checks the tag with its own copy of the pattern: it has no checkout and runs no code of
-#   the tagged commit. Both zips and Get-Rpa.ps1 are attested. gh release create makes the release a draft, uploads
+#   the tagged commit. gh release create makes the release a draft, uploads
 #   the assets and then publishes it, so this works with GitHub's immutable releases turned on.
 # Dry run: a manual run (Run workflow, on main) never publishes. Its check uses the version of
 # desktop/Directory.Build.props in place of a tag; the environment check, the build and verify run as for a tag, and
@@ -97,6 +108,7 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       notes-artifact-id: ${{ steps.notes-upload.outputs.artifact-id }}
       notes-sha256: ${{ steps.notes.outputs.sha256 }}
+      msi-action-packages: ${{ steps.msi-action.outputs.packages }}
     steps:
       # Full history, so the main-ancestry check below can see origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,6 +161,19 @@ jobs:
           path: ${{ runner.temp }}/notes/release-notes.md
           if-no-files-found: error
           retention-days: 7
+      # The NuGet packages of the MSI's custom action, for the MSI's SBOM: the lock file its build restored from in
+      # locked mode, as compact JSON, without the .NET Framework reference assemblies (the compiler reads them; they are
+      # not in the MSI).
+      - name: The packages of the MSI's custom action
+        id: msi-action
+        run: |
+          set -euo pipefail
+          packages="$(jq -c '[.dependencies[".NETFramework,Version=v4.7.2"] // {} | to_entries[]
+            | select(.key | startswith("Microsoft.NETFramework.ReferenceAssemblies") | not) | { name: .key, version: .value.resolved }] | sort_by(.name)' \
+            desktop/installer/msi/actions/packages.lock.json)"
+          jq -e 'length > 0 and all(.[]; (.name | test("^[A-Za-z0-9.]+$")) and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")))' <<<"$packages" >/dev/null \
+            || { echo "::error::desktop/installer/msi/actions/packages.lock.json names no package of the custom action for .NET Framework 4.7.2"; exit 1; }
+          echo "packages=${packages}" | tee -a "$GITHUB_OUTPUT"
 
   # No secrets are passed: desktop.yml uses none.
   desktop:
@@ -166,6 +191,7 @@ jobs:
       sbom-artifact-id: ${{ steps.sbom-upload.outputs.artifact-id }}
       sbom-sha256: ${{ steps.sbom.outputs.sha256 }}
       browser-sbom-sha256: ${{ steps.sbom.outputs.browser-sha256 }}
+      msi-sbom-sha256: ${{ steps.sbom.outputs.msi-sha256 }}
     env:
       # The linux_amd64 entry of the release's published syft_<version>_checksums.txt.
       SYFT_VERSION: 1.57.2
@@ -179,6 +205,9 @@ jobs:
           ARTIFACT_ID: ${{ needs.desktop.outputs.package-artifact-id }}
           PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
           BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          MSI_ARTIFACT: ${{ needs.desktop.outputs.msi-artifact }}
+          MSI_ARTIFACT_ID: ${{ needs.desktop.outputs.msi-artifact-id }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
         run: |
           set -euo pipefail
           test "$ARTIFACT" = rpa-windows-package || { echo "::error::desktop.yml names the artifact '${ARTIFACT}', not rpa-windows-package"; exit 1; }
@@ -186,6 +215,10 @@ jobs:
           [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's package-sha256 is '${PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
           [[ "$BROWSER_PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's browser-package-sha256 is '${BROWSER_PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
           echo "artifact ${ARTIFACT} (id ${ARTIFACT_ID}), rpa-windows-x64.zip SHA-256 ${PACKAGE_SHA256} (package-sha256), rpa-browser-windows-x64.zip SHA-256 ${BROWSER_PACKAGE_SHA256} (browser-package-sha256)"
+          test "$MSI_ARTIFACT" = rpa-windows-msi || { echo "::error::desktop.yml names the MSI's artifact '${MSI_ARTIFACT}', not rpa-windows-msi"; exit 1; }
+          [[ "$MSI_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's msi-artifact-id is '${MSI_ARTIFACT_ID}', not an artifact id"; exit 1; }
+          [[ "$MSI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's msi-sha256 is '${MSI_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          echo "artifact ${MSI_ARTIFACT} (id ${MSI_ARTIFACT_ID}), rpa-windows-x64.msi SHA-256 ${MSI_SHA256} (msi-sha256)"
       # By id from this run, not by name. With digest-mismatch: error (the default, written out here) the action fails
       # the step when the archive's SHA-256 differs from the digest GitHub recorded for the artifact at upload; it
       # skips that comparison for an artifact with no recorded digest. desktop.yml's package-artifact-digest (the
@@ -197,6 +230,12 @@ jobs:
           artifact-ids: ${{ needs.desktop.outputs.package-artifact-id }}
           path: ${{ runner.temp }}/package
           digest-mismatch: error
+      # The MSI by id from this run, as the package; compared with msi-sha256 below.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.desktop.outputs.msi-artifact-id }}
+          path: ${{ runner.temp }}/msi
+          digest-mismatch: error
       # Only reads the files: the zip's hash, and its VERSION file through unzip -p (the pattern takes either path
       # separator, as the zip is written by .NET on Windows). Nothing from the artifact runs. The zip and the .sha256
       # file are compared with package-sha256, the hash desktop.yml computed, not with each other.
@@ -207,6 +246,7 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
           PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
           BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob
@@ -230,16 +270,23 @@ jobs:
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$Version = '${VERSION}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the version ${VERSION} once"; exit 1; }
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$PackageSha256 = '${PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the zip's SHA-256 ${PACKAGE_SHA256} once"; exit 1; }
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$BrowserPackageSha256 = '${BROWSER_PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the browser zip's SHA-256 ${BROWSER_PACKAGE_SHA256} once"; exit 1; }
-          echo "rpa-windows-x64.zip and rpa-browser-windows-x64.zip ${VERSION}, SHA-256 ${PACKAGE_SHA256} and ${BROWSER_PACKAGE_SHA256}"
+          msi=("$RUNNER_TEMP"/msi/*)
+          [ "${#msi[@]}" -eq 1 ] && [ -f "$RUNNER_TEMP/msi/rpa-windows-x64.msi" ] && [ ! -L "$RUNNER_TEMP/msi/rpa-windows-x64.msi" ] || { echo "::error::the MSI artifact is not the one regular file rpa-windows-x64.msi"; exit 1; }
+          actual="$(sha256sum "$RUNNER_TEMP/msi/rpa-windows-x64.msi" | cut -d' ' -f1)"
+          test "$actual" = "$MSI_SHA256" || { echo "::error::rpa-windows-x64.msi has the SHA-256 $actual, not $MSI_SHA256, the hash desktop.yml computed (msi-sha256)"; exit 1; }
+          echo "rpa-windows-x64.zip and rpa-browser-windows-x64.zip ${VERSION}, SHA-256 ${PACKAGE_SHA256} and ${BROWSER_PACKAGE_SHA256}, rpa-windows-x64.msi SHA-256 ${MSI_SHA256}"
       # A CycloneDX SBOM of each zip, from its unpacked files: the .NET runtime packs and NuGet packages (deps.json), the
       # programs' version resources, and in the browser zip Node.js and Chromium. syft only reads the files; nothing from
       # the artifact runs, and this job has no permissions. The path given to syft is absolute: syft 1.57 reads a
       # relative dir: path's parent folders too. unzip exits 1 with a warning for the zips' backslashes, which it turns
-      # into folders.
+      # into folders. The MSI's SBOM is the package's files (the desktop workflow checked that the MSI installs exactly
+      # those) and its custom action RpaMsiActions, with the NuGet packages its lock file names (the check job's
+      # msi-action-packages).
       - name: SBOMs (CycloneDX)
         id: sbom
         env:
           VERSION: ${{ needs.check.outputs.version }}
+          PACKAGES: ${{ needs.check.outputs.msi-action-packages }}
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/syft-bin"
@@ -264,8 +311,18 @@ jobs:
             || { echo "::error::the SBOM of rpa-windows-x64.zip lists no RpaRunner or FlaUI.Core"; exit 1; }
           jq -e 'any(.components[]; .name == "Node.js")' "$RUNNER_TEMP/sbom/rpa-browser-windows-x64.cdx.json" >/dev/null \
             || { echo "::error::the SBOM of rpa-browser-windows-x64.zip lists no Node.js"; exit 1; }
+          msi="$RUNNER_TEMP/sbom/rpa-windows-x64.msi.cdx.json"
+          "$bin/syft" scan "dir:$RUNNER_TEMP/unpacked/rpa-windows-x64" --source-name rpa-windows-x64.msi --source-version "$VERSION" -o "cyclonedx-json=$RUNNER_TEMP/msi-files.cdx.json" -q
+          jq --arg v "$VERSION" --argjson packages "$PACKAGES" '.components += [{ type: "library", "bom-ref": "rpa-msi-custom-action", name: "RpaMsiActions", version: $v,
+              description: "The custom action of the MSI, built from desktop/installer/msi/actions",
+              components: [$packages[] | { type: "library", "bom-ref": ("rpa-msi-custom-action/" + .name), name, version, purl: ("pkg:nuget/" + .name + "@" + .version) }] }]' \
+            "$RUNNER_TEMP/msi-files.cdx.json" > "$msi"
+          jq -e --arg v "$VERSION" '.bomFormat == "CycloneDX" and .metadata.component.name == "rpa-windows-x64.msi" and .metadata.component.version == $v
+              and any(.components[]; .name == "RpaRunner") and any(.components[]; .name == "RpaMsiActions" and any(.components[]; .name == "WixToolset.Dtf.CustomAction"))' "$msi" >/dev/null \
+            || { echo "::error::the SBOM of rpa-windows-x64.msi does not describe rpa-windows-x64.msi ${VERSION} with RpaRunner and its custom action"; exit 1; }
           echo "sha256=$(sha256sum "$RUNNER_TEMP/sbom/rpa-windows-x64.cdx.json" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
           echo "browser-sha256=$(sha256sum "$RUNNER_TEMP/sbom/rpa-browser-windows-x64.cdx.json" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+          echo "msi-sha256=$(sha256sum "$msi" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: sbom-upload
         with:
@@ -300,6 +357,9 @@ jobs:
           ARTIFACT_ID: ${{ needs.desktop.outputs.package-artifact-id }}
           PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
           BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          MSI_ARTIFACT: ${{ needs.desktop.outputs.msi-artifact }}
+          MSI_ARTIFACT_ID: ${{ needs.desktop.outputs.msi-artifact-id }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
         run: |
           set -euo pipefail
           test "$ARTIFACT" = rpa-windows-package || { echo "::error::desktop.yml names the artifact '${ARTIFACT}', not rpa-windows-package"; exit 1; }
@@ -307,6 +367,10 @@ jobs:
           [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's package-sha256 is '${PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
           [[ "$BROWSER_PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's browser-package-sha256 is '${BROWSER_PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
           echo "artifact ${ARTIFACT} (id ${ARTIFACT_ID}), rpa-windows-x64.zip SHA-256 ${PACKAGE_SHA256} (package-sha256), rpa-browser-windows-x64.zip SHA-256 ${BROWSER_PACKAGE_SHA256} (browser-package-sha256)"
+          test "$MSI_ARTIFACT" = rpa-windows-msi || { echo "::error::desktop.yml names the MSI's artifact '${MSI_ARTIFACT}', not rpa-windows-msi"; exit 1; }
+          [[ "$MSI_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's msi-artifact-id is '${MSI_ARTIFACT_ID}', not an artifact id"; exit 1; }
+          [[ "$MSI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's msi-sha256 is '${MSI_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          echo "artifact ${MSI_ARTIFACT} (id ${MSI_ARTIFACT_ID}), rpa-windows-x64.msi SHA-256 ${MSI_SHA256} (msi-sha256)"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.desktop.outputs.package-artifact-id }}
@@ -329,6 +393,12 @@ jobs:
           artifact-ids: ${{ needs.check.outputs.notes-artifact-id }}
           path: ${{ runner.temp }}/notes
           digest-mismatch: error
+      # The MSI by id from this run, as the package; compared with msi-sha256 below.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.desktop.outputs.msi-artifact-id }}
+          path: ${{ runner.temp }}/msi
+          digest-mismatch: error
       # The same checks as the verify job, on the same artifact: this job must not rely on another job's checks alone.
       # Keep the package checks identical to the verify job's step "Check the package".
       - name: Check the tag, the package and the notes
@@ -339,6 +409,7 @@ jobs:
           CHECKED_VERSION: ${{ needs.check.outputs.version }}
           PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
           BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
           NOTES_SHA256: ${{ needs.check.outputs.notes-sha256 }}
         run: |
           set -euo pipefail
@@ -382,6 +453,13 @@ jobs:
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$Version = '${version}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the version ${version} once"; exit 1; }
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$PackageSha256 = '${PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the zip's SHA-256 ${PACKAGE_SHA256} once"; exit 1; }
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$BrowserPackageSha256 = '${BROWSER_PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the browser zip's SHA-256 ${BROWSER_PACKAGE_SHA256} once"; exit 1; }
+          msi=("$RUNNER_TEMP"/msi/*)
+          [ "${#msi[@]}" -eq 1 ] && [ -f "$RUNNER_TEMP/msi/rpa-windows-x64.msi" ] && [ ! -L "$RUNNER_TEMP/msi/rpa-windows-x64.msi" ] || { echo "::error::the MSI artifact is not the one regular file rpa-windows-x64.msi"; exit 1; }
+          actual="$(sha256sum "$RUNNER_TEMP/msi/rpa-windows-x64.msi" | cut -d' ' -f1)"
+          test "$actual" = "$MSI_SHA256" || { echo "::error::rpa-windows-x64.msi has the SHA-256 $actual, not $MSI_SHA256, the hash desktop.yml computed (msi-sha256)"; exit 1; }
+          # Beside the package, with a .sha256 file of the zips' form, from msi-sha256.
+          cp "$RUNNER_TEMP/msi/rpa-windows-x64.msi" rpa-windows-x64.msi
+          printf '%s  rpa-windows-x64.msi' "$MSI_SHA256" > rpa-windows-x64.msi.sha256
           notes=("$RUNNER_TEMP"/notes/*)
           test "${#notes[@]}" -eq 1 || { echo "::error::expected one file in the notes artifact, found ${#notes[@]}"; exit 1; }
           [ -f "$RUNNER_TEMP/notes/release-notes.md" ] && [ ! -L "$RUNNER_TEMP/notes/release-notes.md" ] || { echo "::error::the notes artifact holds no regular file release-notes.md"; exit 1; }
@@ -401,11 +479,13 @@ jobs:
           SBOM_ID: ${{ needs.verify.outputs.sbom-artifact-id }}
           SBOM_SHA256: ${{ needs.verify.outputs.sbom-sha256 }}
           BROWSER_SBOM_SHA256: ${{ needs.verify.outputs.browser-sbom-sha256 }}
+          MSI_SBOM_SHA256: ${{ needs.verify.outputs.msi-sbom-sha256 }}
         run: |
           set -euo pipefail
           [[ "$SBOM_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the verify job's sbom-artifact-id is '${SBOM_ID}', not an artifact id"; exit 1; }
           [[ "$SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the verify job's sbom-sha256 is '${SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
           [[ "$BROWSER_SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the verify job's browser-sbom-sha256 is '${BROWSER_SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          [[ "$MSI_SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the verify job's msi-sbom-sha256 is '${MSI_SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.verify.outputs.sbom-artifact-id }}
@@ -417,12 +497,13 @@ jobs:
           VERSION: ${{ steps.check.outputs.version }}
           SBOM_SHA256: ${{ needs.verify.outputs.sbom-sha256 }}
           BROWSER_SBOM_SHA256: ${{ needs.verify.outputs.browser-sbom-sha256 }}
+          MSI_SBOM_SHA256: ${{ needs.verify.outputs.msi-sbom-sha256 }}
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob
           files=(*)
-          test "${#files[@]}" -eq 2 || { echo "::error::expected two files in the SBOM artifact, found ${#files[@]}"; exit 1; }
-          for sbom in "rpa-windows-x64:$SBOM_SHA256:sbom-sha256" "rpa-browser-windows-x64:$BROWSER_SBOM_SHA256:browser-sbom-sha256"; do
+          test "${#files[@]}" -eq 3 || { echo "::error::expected three files in the SBOM artifact, found ${#files[@]}"; exit 1; }
+          for sbom in "rpa-windows-x64:$SBOM_SHA256:sbom-sha256" "rpa-browser-windows-x64:$BROWSER_SBOM_SHA256:browser-sbom-sha256" "rpa-windows-x64.msi:$MSI_SBOM_SHA256:msi-sbom-sha256"; do
             IFS=: read -r name expected output <<<"$sbom"
             [ -f "$name.cdx.json" ] && [ ! -L "$name.cdx.json" ] || { echo "::error::the SBOM artifact holds no regular file $name.cdx.json"; exit 1; }
             actual="$(sha256sum "$name.cdx.json" | cut -d' ' -f1)"
@@ -454,9 +535,11 @@ jobs:
           subject-path: |
             ${{ runner.temp }}/release/rpa-windows-x64.zip
             ${{ runner.temp }}/release/rpa-browser-windows-x64.zip
+            ${{ runner.temp }}/release/rpa-windows-x64.msi
             ${{ runner.temp }}/release/Get-Rpa.ps1
             ${{ runner.temp }}/release/rpa-windows-x64.cdx.json
             ${{ runner.temp }}/release/rpa-browser-windows-x64.cdx.json
+            ${{ runner.temp }}/release/rpa-windows-x64.msi.cdx.json
           create-storage-record: false
       # Never a draft and never marked latest: the npm package's release stays the repository's latest. A release from a
       # desktop-v<version>-beta.<N> tag is a prerelease; one from a desktop-v<version> tag is not. Both values are the
@@ -469,9 +552,12 @@ jobs:
           PRERELEASE: ${{ steps.check.outputs.prerelease }}
           SHA256: ${{ steps.check.outputs.sha256 }}
           BROWSER_SHA256: ${{ steps.check.outputs.browser-sha256 }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
+          MSI_VERSION: ${{ needs.desktop.outputs.msi-version }}
         run: |
           set -euo pipefail
           [ "$PRERELEASE" = true ] || [ "$PRERELEASE" = false ] || { echo "::error::the check step's prerelease is '${PRERELEASE}', not true or false"; exit 1; }
+          [[ "$MSI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::desktop.yml's msi-version is '${MSI_VERSION}', not major.minor.build"; exit 1; }
           tag="desktop-v${VERSION}"
           tick='`'
           fence="${tick}${tick}${tick}"
@@ -482,6 +568,17 @@ jobs:
             fi
             cat "$RUNNER_TEMP/notes/release-notes.md"
             echo
+            echo '### Which file is for what'
+            echo
+            echo '| File | What it is for |'
+            echo '|---|---|'
+            echo "| ${tick}rpa-windows-x64.zip${tick} | One machine, installed by an administrator: unpack it and run ${tick}Install-Rpa.ps1${tick}, or let ${tick}Get-Rpa.ps1${tick} do it. |"
+            echo "| ${tick}rpa-browser-windows-x64.zip${tick} | The RPA browser for such a machine, unpacked into the package folder (${tick}-WithBrowser${tick}). |"
+            echo "| ${tick}Get-Rpa.ps1${tick} | Downloads, checks, unpacks and installs the zips in one command. |"
+            echo "| ${tick}rpa-windows-x64.msi${tick} | Many machines, pushed by a management tool (Intune, Configuration Manager, ${tick}msiexec${tick} as SYSTEM): a silent install that enrolls each machine with RPA Control. It holds the package of ${tick}rpa-windows-x64.zip${tick}, without the browser. MSI version ${tick}${MSI_VERSION}${tick}. |"
+            echo "| ${tick}*.sha256${tick} | The SHA-256 of each zip and of the MSI. |"
+            echo "| ${tick}*.cdx.json${tick} | The software bill of materials (CycloneDX) of each zip and of the MSI. |"
+            echo
             echo '### Windows package'
             echo
             echo "${tick}rpa-windows-x64.zip${tick} holds the RPA runner, the policy tool, the recorder, the ERP Demo app and the installer for Windows x64. ${tick}rpa-browser-windows-x64.zip${tick} holds the RPA browser (the browser host and Chromium), which the installer adds with ${tick}-WithBrowser${tick} when it is unpacked into the package folder. Neither is code-signed: each comes with its SHA-256 and a build attestation. Check both before you unpack a zip:"
@@ -491,6 +588,7 @@ jobs:
             echo "  --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/desktop-release.yml --source-ref refs/tags/${tag}"
             echo "sha256sum -c rpa-windows-x64.zip.sha256   # ${SHA256}"
             echo "sha256sum -c rpa-browser-windows-x64.zip.sha256   # ${BROWSER_SHA256}"
+            echo "sha256sum -c rpa-windows-x64.msi.sha256   # ${MSI_SHA256}"
             echo "${fence}"
             echo
             echo "In PowerShell, this prints True when the hash matches:"
@@ -498,18 +596,22 @@ jobs:
             echo "${fence}powershell"
             echo "(Get-FileHash rpa-windows-x64.zip -Algorithm SHA256).Hash -eq '${SHA256}'"
             echo "(Get-FileHash rpa-browser-windows-x64.zip -Algorithm SHA256).Hash -eq '${BROWSER_SHA256}'"
+            echo "(Get-FileHash rpa-windows-x64.msi -Algorithm SHA256).Hash -eq '${MSI_SHA256}'"
             echo "${fence}"
             echo
-            echo "Run the same ${tick}gh attestation verify${tick} command for ${tick}rpa-browser-windows-x64.zip${tick}. The attestation shows which workflow of this repository attested a zip, from which tag and commit. It does not show that the commit was reviewed, or that the zip is what the source code would build elsewhere."
+            echo "Run the same ${tick}gh attestation verify${tick} command for ${tick}rpa-browser-windows-x64.zip${tick} and ${tick}rpa-windows-x64.msi${tick}. The attestation shows which workflow of this repository attested a file, from which tag and commit. It does not show that the commit was reviewed, or that the file is what the source code would build elsewhere."
             echo
             echo "${tick}Get-Rpa.ps1${tick} does the download, the hash check, the unpack and the install in one command, in an administrator Windows PowerShell: ${tick}.\\Get-Rpa.ps1 -AllowFrom <n8n's IP address>${tick}, with ${tick}-WithBrowser${tick} for the browser as well. It checks the attestation too where the GitHub CLI is installed and signed in, and otherwise says that it did not; ${tick}-RequireAttestation${tick} makes that check mandatory. Check ${tick}Get-Rpa.ps1${tick} itself before you run it, with the command above run on ${tick}Get-Rpa.ps1${tick}: it runs as administrator, and it names the SHA-256 of each zip, so that check covers the zips too."
             echo
-            echo "${tick}rpa-windows-x64.cdx.json${tick} and ${tick}rpa-browser-windows-x64.cdx.json${tick} are the software bills of materials (CycloneDX) of the two zips: the .NET runtime and NuGet packages, the programs, and Node.js and Chromium. Each has a build attestation too."
+            echo "${tick}rpa-windows-x64.cdx.json${tick} and ${tick}rpa-browser-windows-x64.cdx.json${tick} are the software bills of materials (CycloneDX) of the two zips: the .NET runtime and NuGet packages, the programs, and Node.js and Chromium. ${tick}rpa-windows-x64.msi.cdx.json${tick} is the MSI's: the package's components and its custom action with the WiX Toolset packages in it. Each has a build attestation too."
+            echo
+            echo "${tick}rpa-windows-x64.msi${tick} is not code-signed either. The administrator's guide: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/docs/install/windows-fleet.md"
             echo
             echo "Details: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/desktop/README.md#releasing-the-windows-package"
           } > "$RUNNER_TEMP/notes/notes.md"
           gh release create "$tag" rpa-windows-x64.zip rpa-windows-x64.zip.sha256 \
             rpa-browser-windows-x64.zip rpa-browser-windows-x64.zip.sha256 Get-Rpa.ps1 \
-            rpa-windows-x64.cdx.json rpa-browser-windows-x64.cdx.json \
+            rpa-windows-x64.msi rpa-windows-x64.msi.sha256 \
+            rpa-windows-x64.cdx.json rpa-browser-windows-x64.cdx.json rpa-windows-x64.msi.cdx.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false "--prerelease=$PRERELEASE" \
             --title "RPA Windows package ${VERSION}" --notes-file "$RUNNER_TEMP/notes/notes.md"
