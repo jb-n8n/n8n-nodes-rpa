@@ -68,7 +68,7 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
                          with "Left for you": each step outside what n8n's API can do, with the value to set and where.
                          Needs the API key way (scopes project:list, project:create). Without n8n's projects it says so and
                          does the rest in your project. Not with --project-id.
-  --verbose             print every step: what was found, reused, made, published and tested.
+  --verbose              print every step: what was found, reused, made, published and tested.
   --new-workflow         leave a "RPA: Import and approve a bot" that differs from the template alone and make a fresh one, with the date in its name.
                          With --site-login: a second form for that Site Login (see --site-login).
 
