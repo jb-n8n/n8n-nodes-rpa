@@ -648,7 +648,7 @@ async function run(inputs: Inputs): Promise<number> {
   // lives there; when none does, it is learned from the workflow this run makes, before any credential is chosen. Through
   // n8n's command line, the personal project that holds these workflows, when the person says it is theirs.
   // --profile enterprise: its two projects, made or reused by name (profile.mts); without n8n's projects, said once.
-  const profile = options.profile ? await profileProjects(client) : undefined;
+  const profile = options.profile ? await profileProjects(client, inputs.userId) : undefined;
   if (profile === 'none') say(NO_PROJECTS);
   const projects = profile && profile !== 'none' ? profile : undefined;
   if (projects) inputs.profileBots = projects.bots.id;

@@ -62,7 +62,16 @@ export interface Options {
   hiddenForms?: Wf[];
   /** GET and POST /projects: with n8n's projects licence, or a 403 as n8n answers without it. */
   projects?: 'licensed' | 'unlicensed';
+  /** Team projects there before the run (with `projects: 'licensed'`). */
+  teamProjects?: { id: string; name: string }[];
+  /**
+   * GET /projects/{id}/users: the members of each project (a project made through the API has its maker, the API key's
+   * owner, as project:admin), or 'forbidden': a 403, as for a key without the scope user:list.
+   */
+  members?: Record<string, Member[]> | 'forbidden';
 }
+export type Member = { id: string; email: string; firstName?: string; lastName?: string; role: string };
+const KEY_OWNER_MEMBER: Member = { id: 'u-owner', email: 'owner@example.com', firstName: 'O', lastName: 'Wner', role: 'project:admin' };
 
 // The fake's projects, as n8n 2.45 describes them: two personal projects and a team project.
 export const PROJECTS: Record<string, { id: string; name: string; type: string; creatorId: string | null }> = {
@@ -86,7 +95,8 @@ export async function fakeN8n(o: Options = {}) {
     credentials: (o.credentials ?? []).map((c) => ({ projectId: HOME, ...c })) as Cred[],
     workflows: (o.workflows ?? []).map((w) => ({ projectId: HOME, ...w })) as Wf[],
     requests: [] as { method: string; path: string; body: string }[],
-    projects: { ...PROJECTS } as typeof PROJECTS,
+    projects: { ...PROJECTS, ...Object.fromEntries((o.teamProjects ?? []).map((p) => [p.id, { ...p, type: 'team', creatorId: 'u-other' }])) } as typeof PROJECTS,
+    members: { ...(o.members === 'forbidden' ? {} : o.members) } as Record<string, Member[]>,
   };
   let n = 0;
   const server = createServer((req, res) => {
@@ -141,7 +151,13 @@ export async function fakeN8n(o: Options = {}) {
         if (req.method === 'GET') return send(200, page(Object.values(state.projects)));
         const made = { id: `P-${++n}`, name: JSON.parse(body).name, type: 'team', creatorId: 'u-owner' };
         state.projects[made.id] = made;
+        state.members[made.id] = [KEY_OWNER_MEMBER];
         return send(201, { ...made, role: 'project:admin' });
+      }
+      if (o.projects === 'licensed' && (m = /^GET \/api\/v1\/projects\/([\w-]+)\/users$/.exec(route))) {
+        if (o.members === 'forbidden') return send(403, { message: 'Forbidden' });
+        if (!state.projects[m[1]]) return send(404, { message: 'Not Found' });
+        return send(200, page(state.members[m[1]] ?? []));
       }
       if (route === 'GET /api/v1/credentials') return send(200, page(state.credentials.map(credItem)));
       if (route === 'POST /api/v1/credentials') {

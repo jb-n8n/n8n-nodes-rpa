@@ -2,7 +2,8 @@
 // projects (a licence feature) it makes, or reuses by their exact names, two team projects: "RPA approvals" holds the
 // import form and RPA Step Signing; "RPA bots" holds every other credential the run makes (RPA Step Verification, RPA
 // Browser, RPA Control, the desktop runner, the sample site's Site Login), once, where the bots run, and the coding
-// agent's workflow. n8n's public API cannot share a credential, so the share with "RPA approvals" is a step for the
+// agent's workflow. A project of either name that is there already is reused only after its members are read
+// (profileProjects says how). n8n's public API cannot share a credential, so the share with "RPA approvals" is a step for the
 // person, as are the switches that live outside n8n (the instance policy file on every n8n process, the services' policy
 // switches, Approve each new machine): every one is in one numbered list at the end, "Left for you", each with the value
 // to set and where. A credential this run makes that holds a secret and has the switch gets Require Instance Policy on.
@@ -26,29 +27,75 @@ export const PROFILE_PROJECTS = { approvals: 'RPA approvals', bots: 'RPA bots' }
 export const NO_PROJECTS = 'This n8n has no projects, so approvals and bots cannot be separated here: the profile sets up the rest in your project, as setup does without it.';
 const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS };
 
-export interface ProfileProjects { approvals: Ref; bots: Ref }
+export interface ProfileProjects {
+  approvals: Ref;
+  bots: Ref;
+  /** What n8n's API showed, or would not show, of who was in "RPA bots" already: to look at by hand. */
+  lookAt: string[];
+}
 
-/** The two projects: each the one team project of its exact name, else made now. An n8n without projects: 'none'. */
-export async function profileProjects(client: Client): Promise<ProfileProjects | 'none'> {
+/**
+ * The two projects: each the one team project of its exact name, else made now. An n8n without projects: 'none'.
+ *
+ * A project of that name may be there already, made by anyone who may make projects, or left from a trial. Its members
+ * are read before it is reused (by name and role only). "RPA approvals" is where the key that signs approvals goes: it
+ * is reused only when nobody but the API key's owner is in it, and otherwise, or when n8n will not list its members,
+ * this stops before anything is written. "RPA bots" is where people edit bots, so it is reused whoever is in it, and
+ * its members are listed to look at.
+ */
+export async function profileProjects(client: Client, userId: string | undefined): Promise<ProfileProjects | 'none'> {
   const listed = await client.listAll('/projects');
   if (!listed.ok) {
     if (listed.response.status === 403 && /licen[cs]e/i.test(client.reason(listed.response))) return 'none';
     throw new Stop(`Could not list n8n's projects (${client.reason(listed.response)}). --profile enterprise needs an API key with the scopes project:list and project:create. Nothing was changed.`);
   }
-  const one = async (name: string): Promise<Ref> => {
+  const lookAt: string[] = [];
+  const renameIt = 'rename that project in n8n (its Settings), so that this run makes a new one';
+  // The project of that name, when there is one, with who is in it besides the API key's owner.
+  const existing = async (name: string): Promise<{ ref: Ref; others: string[] | { refused: string } } | undefined> => {
     const same = listed.items.filter((p) => p?.type === 'team' && p?.name === name);
     if (same.length > 1) throw new Stop(`n8n has ${same.length} projects named "${name}" (ids ${same.map((p) => clean(p.id)).join(', ')}), and this command cannot tell which one is meant. Rename all but one in n8n, then run this again. Nothing was changed.`, 2);
-    if (same.length === 1) {
-      detail(`reused   project "${name}" (id ${clean(same[0].id)})`);
-      return { id: String(same[0].id), name };
+    if (!same.length) return undefined;
+    const ref = { id: String(same[0].id), name };
+    const members = await client.listAll(`/projects/${encodeURIComponent(ref.id)}/users`);
+    if (!members.ok) return { ref, others: { refused: client.reason(members.response) } };
+    const others = members.items
+      .filter((m) => userId === undefined || String(m?.id) !== userId)
+      .map((m) => `${clean([m?.firstName, m?.lastName].filter((x) => typeof x === 'string' && x.trim()).join(' ') || m?.email || 'a member without a name')} (${clean(m?.role ?? 'no role')})`);
+    return { ref, others };
+  };
+  const approvals = await existing(PROFILE_PROJECTS.approvals);
+  if (approvals) {
+    const { ref, others } = approvals;
+    if (!Array.isArray(others)) {
+      throw new Stop(`The name "${ref.name}" is taken by a project that is there already (id ${clean(ref.id)}), and n8n would not list its members (${others.refused}; the API key needs the scope user:list), so this run cannot tell who could use the key that signs approvals there. Nothing was changed. Give the API key the scope user:list, or ${renameIt}, then run this again.`, 2);
     }
+    if (others.length) {
+      throw new Stop(`The project "${ref.name}" (id ${clean(ref.id)}) is there already, with members besides you: ${others.join(', ')}. The key that signs approvals would go there, where they could use it. Nothing was changed. Either take those people out of "${ref.name}" in n8n (the project's Settings → Members), or ${renameIt}, then run this again.`, 2);
+    }
+  }
+  const bots = await existing(PROFILE_PROJECTS.bots);
+  if (bots) {
+    const { ref, others } = bots;
+    if (!Array.isArray(others)) {
+      lookAt.push(`n8n would not list the members of "${ref.name}" (id ${clean(ref.id)}) (${others.refused}; the API key needs the scope user:list): look at them in n8n (the project's Settings → Members), and make sure none of them is in "${PROFILE_PROJECTS.approvals}".`);
+    } else if (others.length) {
+      lookAt.push(`The project "${ref.name}" (id ${clean(ref.id)}) was there already, with these members: ${others.join(', ')}. Each can edit and run the bots there: make sure none of them is in "${PROFILE_PROJECTS.approvals}" (the project's Settings → Members).`);
+    }
+  }
+  const made = async (name: string): Promise<Ref> => {
     const r = await client.api('POST', '/projects', { name });
     if ((r.status !== 200 && r.status !== 201) || !r.json?.id) throw new Stop(`Could not create the project "${name}" (${client.reason(r)}). --profile enterprise needs an API key with the scope project:create, as the owner or an admin.`);
     detail(`created  project "${name}" (id ${clean(r.json.id)})`);
     record.made.push(`the project "${name}"`);
     return { id: String(r.json.id), name };
   };
-  return { approvals: await one(PROFILE_PROJECTS.approvals), bots: await one(PROFILE_PROJECTS.bots) };
+  const reused = (ref: Ref) => { detail(`reused   project "${ref.name}" (id ${clean(ref.id)})`); return ref; };
+  return {
+    approvals: approvals ? reused(approvals.ref) : await made(PROFILE_PROJECTS.approvals),
+    bots: bots ? reused(bots.ref) : await made(PROFILE_PROJECTS.bots),
+    lookAt,
+  };
 }
 
 /** The instance policy the profile asks for, from what this run knows: its key pair, the browser, RPA Control. */
@@ -119,5 +166,10 @@ export function leftForYou(o: {
   steps.push(o.policyStep);
   steps.push('Make the services refuse an n8n process without the policy: BROWSER_GATE_REQUIRE_POLICY=1 on the browser service (Helm requirePolicy: true; Terraform require_policy = true), and RPA_CONTROL_REQUIRE_POLICY=1 on RPA Control (Helm control.requirePolicy: true; Terraform require_policy = true in the RPA Control module, control.require_policy in k8s-browser).');
   steps.push('Turn on Approve each new machine in RPA Control: RPA_CONTROL_APPROVE_NEW_MACHINES=1 (Helm control.approveNewMachines: true; Terraform approve_new_machines = true in the RPA Control module, control.approve_new_machines in k8s-browser). Then let each machine in with npx n8n-nodes-rpa control approve <name>.');
-  return ['', 'Left for you:', ...steps.map((s, i) => `  ${i + 1}. ${s}`), 'npx n8n-nodes-rpa check layout shows what is still open.'];
+  const lookAt = o.projects?.lookAt ?? [];
+  return [
+    '', 'Left for you:', ...steps.map((s, i) => `  ${i + 1}. ${s}`),
+    ...(lookAt.length ? ['Could not check:', ...lookAt.map((l) => `  - ${l}`)] : []),
+    'npx n8n-nodes-rpa check layout shows what is still open.',
+  ];
 }

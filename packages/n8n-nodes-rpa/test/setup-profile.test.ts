@@ -117,6 +117,66 @@ describe('setup --profile enterprise', () => {
     expect(steps[0]).toMatch(/^ {2}1\. Put this instance policy in a file mounted read-only, .*: \{"version":1,"signing":\{"trustedKeys":\["[0-9a-f]{64}"\]\},"services":\{"browser":\[\{"url":"ws:\/\/browser:3000"\}\]\},"desktop":\{"direct":false\}\}$/);
   });
 
+  describe('a project of that name there already: its members are read first', () => {
+    const OWNER = { id: 'u-owner', email: 'owner@example.com', firstName: 'O', lastName: 'Wner', role: 'project:admin' };
+    const XAVIER = { id: 'u-x', email: 'xavier@example.com', firstName: 'Xavier', lastName: 'Ray', role: 'project:editor' };
+    const DEV = { id: 'u-dev', email: 'dev@example.com', firstName: 'Dev', lastName: 'Eloper', role: 'project:editor' };
+    const APPROVALS = { id: 'P-appr', name: 'RPA approvals' };
+    const BOTS = { id: 'P-bots', name: 'RPA bots' };
+    const writes = (fake: Fake) => fake.state.requests.filter((q) => q.method !== 'GET' && !/\/test$/.test(q.path));
+
+    it('only the API key\'s owner in both: reused as they are, nothing to look at', async () => {
+      const fake = await n8n({ projects: 'licensed', teamProjects: [APPROVALS, BOTS], members: { 'P-appr': [OWNER], 'P-bots': [OWNER] } });
+      const r = await run(profile(fake.url), ENV);
+      expect(r.code, r.out).toBe(0);
+      expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/projects')).toHaveLength(0);
+      expect(credOf(fake, 'playwrightScriptSigningApi').projectId).toBe('P-appr');
+      expect(credOf(fake, 'rpaStepVerifyApi').projectId).toBe('P-bots');
+      expect(r.out).not.toContain('Could not check');
+    });
+
+    it('"RPA approvals" with someone else in it: stops before anything is written, names the members and the two ways on', async () => {
+      const fake = await n8n({ projects: 'licensed', teamProjects: [APPROVALS], members: { 'P-appr': [OWNER, XAVIER] } });
+      const r = await run(profile(fake.url), ENV);
+      expect(r.code, r.out).toBe(2);
+      expect(writes(fake)).toEqual([]);
+      expect(r.out).toContain('The project "RPA approvals" (id P-appr) is there already, with members besides you: Xavier Ray (project:editor).');
+      expect(r.out).toContain('Nothing was changed.');
+      expect(r.out).toContain('take those people out of "RPA approvals"');
+      expect(r.out).toContain('rename that project in n8n');
+      // Their name and role, nothing else.
+      expect(r.out).not.toContain('xavier@example.com');
+      expect(r.out).not.toContain('u-x');
+    });
+
+    it('"RPA bots" with members: goes on, and lists them to look at', async () => {
+      const fake = await n8n({ projects: 'licensed', teamProjects: [BOTS], members: { 'P-bots': [OWNER, DEV] } });
+      const r = await run(profile(fake.url), ENV);
+      expect(r.code, r.out).toBe(0);
+      expect(credOf(fake, 'rpaStepVerifyApi').projectId).toBe('P-bots');
+      const lines = r.out.split('\n');
+      const at = lines.indexOf('Could not check:');
+      expect(at, r.out).toBeGreaterThan(lines.indexOf('Left for you:'));
+      expect(lines[at + 1]).toBe('  - The project "RPA bots" (id P-bots) was there already, with these members: Dev Eloper (project:editor). Each can edit and run the bots there: make sure none of them is in "RPA approvals" (the project\'s Settings → Members).');
+      expect(r.out).not.toContain('dev@example.com');
+    });
+
+    it('n8n will not list the members: "RPA approvals" is never reused by name; "RPA bots" is, to look at by hand', async () => {
+      const taken = await n8n({ projects: 'licensed', teamProjects: [APPROVALS, BOTS], members: 'forbidden' });
+      const r = await run(profile(taken.url), ENV);
+      expect(r.code, r.out).toBe(2);
+      expect(writes(taken)).toEqual([]);
+      expect(r.out).toContain('The name "RPA approvals" is taken by a project that is there already (id P-appr), and n8n would not list its members (HTTP 403: Forbidden; the API key needs the scope user:list)');
+      expect(r.out).toContain('Nothing was changed.');
+
+      const botsOnly = await n8n({ projects: 'licensed', teamProjects: [BOTS], members: 'forbidden' });
+      const b = await run(profile(botsOnly.url), ENV);
+      expect(b.code, b.out).toBe(0);
+      expect(credOf(botsOnly, 'rpaStepVerifyApi').projectId).toBe('P-bots');
+      expect(b.out).toContain('  - n8n would not list the members of "RPA bots" (id P-bots) (HTTP 403: Forbidden; the API key needs the scope user:list): look at them in n8n (the project\'s Settings → Members), and make sure none of them is in "RPA approvals".');
+    });
+  });
+
   it('an API key without the projects scopes: stops before anything is made, with what n8n said', async () => {
     const fake = await n8n();
     const r = await run(profile(fake.url), ENV);
