@@ -303,6 +303,11 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
   every site the login redirects to under **Sites the Browser May Open**. If an allowed site loads a script, style or
   image from another CDN, add it under **Sites It May Load Files From**. List the sites an embedded widget loads from
   under **Sites Allowed in Embedded Frames**.
+- **Long work**: a run of Run Steps lasts at most 10 minutes, the wait for a free machine through RPA Control
+  included, and no setting raises it. Work that does not fit goes in queue items, each execution taking a share, or,
+  for desktop steps, through **One Session for All Items**, which runs every input item in one session with one
+  sign-in and one start of the app, still within those 10 minutes; items it does not reach fail `not_started`
+  ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)).
 - **Shutdown**: `N8N_GRACEFUL_SHUTDOWN_TIMEOUT` (30 s) can cut a run short during a deploy. Set it above **Max Seconds**
   if runs must finish.
 - **Binary data**: traces, screenshots, PDFs and files are n8n binary data. Watch the database size, or use n8n's

@@ -254,7 +254,7 @@ since the node sends the event before its output exists. To turn them on:
 | `bot.reject` | Sign Steps recorded a rejection (`ok`), or refused to (`refused`). | `bot`; on a refusal `code` |
 | `bot.sign` | Sign Steps re-signed a 0.2 (HMAC) approval with the key pair, one per version (`ok`; RPA: Approve by email's Re-sign 0.2 approvals page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the new key), `resignedBy` (who confirmed), `approvedBy` (the 0.2 approver it carries over), `migratedFrom` (`pw-steps/2`); on a refusal `code` |
 | `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
-| `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, and through RPA Control `machine` and `channel` |
+| `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, and through RPA Control `machine` and `channel`; with One Session for All Items `session` on both phases |
 | `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
 | `operation.run` | Screenshot, Get Page, PDF, Extract, Fill Form or Download started an item (`ok`, just before the browser is reached), or did not because its event was not accepted (`refused`, code `audit_not_accepted`). One per item; an item refused before it starts (a configuration error, an address the node does not open) has none. | `operation`, `service` (the browser service's host and port, or `local` for a browser inside n8n), `site` (the page's scheme and host: never its path, query, the values typed or the elements' names); on a refusal `code` and `about` |
 | `policy.refuse` | The instance policy refused a credential, in any operation, refused a first run (empty steps, all AI) under `ai: "off"`, refused a Run Steps item or a Fill and Submit Form item under `signing.required`, or held back a desktop run's AI repair under `signing.required` (the item keeps its own failure). | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`, `signing.required`, or `ai`), `bot` when known |
@@ -265,6 +265,15 @@ An example, an approval and the run of the version it approved:
 {"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4702","mode":"webhook","node":"Sign the steps","policyHash":"b1d4…","actor":"approver:lead@example.com","outcome":"ok","bot":{"name":"Invoice export","version":3,"hash":"c0ff…","keyFingerprint":"5e0b…"},"v":1,"id":"0c7d…","time":"2026-12-02T08:51:10.004Z","source":"rpa-node","instance":"77a1…","seq":12,"event":"bot.approve"}
 {"workflowId":"Pq2rS4tUv6wX8yZa","executionId":"4711","mode":"trigger","node":"Run the bot","policyHash":"b1d4…","actor":"workflow:Pq2rS4tUv6wX8yZa","phase":"start","outcome":"ok","surface":"desktop","bot":{"name":"Invoice export","version":3,"hash":"c0ff…","keyFingerprint":"5e0b…"},"v":1,"id":"9a41…","time":"2026-12-02T09:14:02.871Z","source":"rpa-node","instance":"3f6e…","seq":40,"event":"bot.run"}
 ```
+
+**One Session for All Items.** A Run Steps node with this option runs every input item in one desktop session
+([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). Each item still has its own
+`bot.run` start and end, or its `bot.refuse`. Every item's start is sent before the session connects, and the ends
+after it, one for each item, so an item the session did not reach ends `failed` with code `not_started`. Both events
+of an item carry `session`: `id` (a random UUID of the session, the same on every item of it), `items` (how many
+items the session has) and `item` (this item's number, from 1). That is all it holds: no value of an item. Through RPA
+Control the items also share `channel`, and RPA Control's own `bot.run` pair for that channel is one for the whole
+session.
 
 **No event holds a secret**: no credential value, key, password, token, run variable, step value or signature. Names
 that a workflow editor writes (a bot's name, a node's name) are cut to 256 characters, and an address in them loses its
