@@ -180,7 +180,7 @@ changes. An upgrade keeps the machine's route; to change it, run `rpa set-route`
   refuses a file another user could change or replace, since it picks the CA the machine trusts. The machine keeps a
   copy, so the file can go afterwards.
 
-## 8. Signed packages and application control
+## 8. Application control and checking the package
 
 The package is not code-signed: the MSI has no Authenticode signature, and neither have the programs and scripts in
 it. Check each download as in [section 1](#1-the-install-command), by its build attestation and its SHA-256. Its custom
