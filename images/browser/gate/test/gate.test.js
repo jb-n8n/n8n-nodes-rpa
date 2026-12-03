@@ -410,11 +410,11 @@ test('with default launch options, a request the allow rule refuses is refused',
 
 // ---- The session limit, /healthz, metrics and drain (the browser service). ----
 
-/** Polls until fn() is truthy, or fails after the deadline. */
-async function until(fn, what, ms = 3000) {
+/** Polls until fn() is truthy, or fails after the deadline; with `log`, the error carries what the process printed. */
+async function until(fn, what, ms = 3000, log) {
   const deadline = Date.now() + ms;
   while (!fn()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}${log ? `; the gate's log so far:\n${log()}` : ''}`);
     await new Promise((r) => setTimeout(r, 10));
   }
 }
@@ -686,8 +686,29 @@ async function spawnGate(t, env) {
   const exited = once(child, 'exit');
   t.after(() => child.kill('SIGKILL'));
   // "listening on :3000", or "listening on 127.0.0.1:3000" with BROWSER_GATE_HOST.
-  await until(() => /listening on \S*:(\d+)/.test(log), 'the gate to listen', 10_000);
+  await until(() => /listening on \S*:(\d+)/.test(log), 'the gate to listen', 10_000, () => log);
   return { child, exited, port: Number(/listening on \S*:(\d+)/.exec(log)[1]), log: () => log };
+}
+
+/**
+ * spawnGate with a metrics port from freePort(), waiting for the metrics line. The port is released before the gate binds
+ * it, so another process can take it in between; the gate then logs "cannot listen for metrics: EADDRINUSE" and exits 1
+ * (BROWSER_GATE_METRICS_PORT=0 means metrics off, so the gate cannot pick the port itself). That start is repeated with a
+ * new port, three times at most. `where` is the address in the line: '' (no host), '127.0.0.1' or '[::1]'. The result
+ * has the metrics port as `metricsPort`. The wait is the 10 s spawnGate gives a process to start: the line is printed by
+ * the same start.
+ */
+async function spawnGateWithMetrics(t, env, where = '') {
+  for (let attempt = 1; ; attempt++) {
+    const metricsPort = await freePort();
+    const g = await spawnGate(t, { ...env, BROWSER_GATE_METRICS_PORT: String(metricsPort) });
+    const line = `browser-gate: metrics on ${where}:${metricsPort}/metrics`;
+    await until(() => g.log().includes(line) || g.log().includes('cannot listen for metrics'), 'the metrics line', 10_000, g.log);
+    if (g.log().includes(line)) return Object.assign(g, { metricsPort });
+    if (attempt === 3) throw new Error(`the gate could not bind a metrics port in 3 tries; its log:\n${g.log()}`);
+    g.child.kill('SIGKILL');
+    await g.exited;
+  }
 }
 
 /** For the tests that send SIGTERM to the main module: on Windows a signalled process ends at once, with no handler run. */
@@ -719,9 +740,8 @@ test('the main module validates the session limit, drain time and metrics port',
 test('on SIGTERM the main module drains: healthz 503, new sessions refused, exit 0 when the last session closes', NO_SIGTERM, async (t) => {
   const up = await fakeUpstream();
   t.after(() => close(up.server));
-  const metricsPort = await freePort();
-  const g = await spawnGate(t, { BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_MAX_SESSIONS: '3', BROWSER_GATE_METRICS_PORT: String(metricsPort) });
-  await until(() => g.log().includes(`metrics on :${metricsPort}`), 'the metrics line');
+  const g = await spawnGateWithMetrics(t, { BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_MAX_SESSIONS: '3' });
+  const { metricsPort } = g;
   assert.match((await get(metricsPort, '/metrics')).body, /^rpa_browser_sessions_capacity 3$/m);
   const open = await upgrade(g.port, AUTH);
   assert.equal(open.status, 101);
@@ -859,9 +879,8 @@ test('the main module listens on IPv4 and IPv6 (dual-stack) for sessions and met
   if (!(await hasIpv6Loopback())) return t.skip('no IPv6 loopback on this machine');
   const up = await fakeUpstream();
   t.after(() => close(up.server));
-  const metricsPort = await freePort();
-  const g = await spawnGate(t, { BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_METRICS_PORT: String(metricsPort) });
-  await until(() => g.log().includes(`metrics on :${metricsPort}`), 'the metrics line');
+  const g = await spawnGateWithMetrics(t, { BROWSER_UPSTREAM_PORT: String(up.port) });
+  const { metricsPort } = g;
   for (const host of ['127.0.0.1', '::1']) {
     assert.equal((await requestTo({ host, port: g.port, path: '/healthz' })).status, 200, `healthz on ${host}`);
     assert.equal((await requestTo({ host, port: metricsPort, path: '/metrics' })).status, 200, `metrics on ${host}`);
@@ -1095,10 +1114,9 @@ function tlsFiles(t) {
 test('BROWSER_GATE_HOST=127.0.0.1 listens on loopback only', async (t) => {
   const up = await fakeUpstream();
   t.after(() => close(up.server));
-  const metricsPort = await freePort();
-  const g = await spawnGate(t, { BROWSER_GATE_HOST: '127.0.0.1', BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_METRICS_PORT: String(metricsPort) });
   // Without TLS and without BROWSER_GATE_METRICS_HOST, the metrics port follows the bind address.
-  await until(() => g.log().includes(`browser-gate: metrics on 127.0.0.1:${metricsPort}/metrics`), 'the metrics line');
+  const g = await spawnGateWithMetrics(t, { BROWSER_GATE_HOST: '127.0.0.1', BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
+  const { metricsPort } = g;
   assert.match(g.log(), new RegExp(`browser-gate: listening on 127\\.0\\.0\\.1:${g.port} \\(max sessions 4\\)`));
   assert.equal((await requestTo({ port: g.port, path: '/healthz' })).status, 200);
   assert.equal((await requestTo({ port: metricsPort, path: '/metrics' })).status, 200);
@@ -1140,10 +1158,9 @@ test('with TLS and BROWSER_GATE_HOST set to another address, metrics still liste
   if (other === undefined) return t.skip('this machine has no address but 127.0.0.1');
   const up = await fakeUpstream();
   t.after(() => close(up.server));
-  const metricsPort = await freePort();
   const { env, cert } = tlsFiles(t);
-  const g = await spawnGate(t, { ...env, BROWSER_GATE_HOST: other, BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_METRICS_PORT: String(metricsPort) });
-  await until(() => g.log().includes(`browser-gate: metrics on 127.0.0.1:${metricsPort}/metrics`), 'the metrics line');
+  const g = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_HOST: other, BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
+  const { metricsPort } = g;
   assert.equal((await requestTo({ port: metricsPort, path: '/metrics' })).status, 200);
   assert.equal(await reachable(other, metricsPort), false, `metrics on ${other}`);
   // The session port is on the named address, with TLS, and not on 127.0.0.1.
@@ -1154,11 +1171,10 @@ test('with TLS and BROWSER_GATE_HOST set to another address, metrics still liste
 test('with TLS and no BROWSER_GATE_METRICS_HOST, metrics answer on 127.0.0.1 only', async (t) => {
   const up = await fakeUpstream();
   t.after(() => close(up.server));
-  const metricsPort = await freePort();
   const { env } = tlsFiles(t);
   // An empty BROWSER_GATE_METRICS_HOST counts as unset.
-  const g = await spawnGate(t, { ...env, BROWSER_GATE_METRICS_HOST: '', BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_METRICS_PORT: String(metricsPort) });
-  await until(() => g.log().includes(`browser-gate: metrics on 127.0.0.1:${metricsPort}/metrics`), 'the metrics line');
+  const g = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_METRICS_HOST: '', BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
+  const { metricsPort } = g;
   const m = await requestTo({ port: metricsPort, path: '/metrics' });
   assert.equal(m.status, 200);
   assert.match(m.body, /^rpa_browser_sessions_capacity 4$/m);
@@ -1172,9 +1188,8 @@ test('BROWSER_GATE_METRICS_HOST names the address of the metrics port, with or w
   t.after(() => close(up.server));
   const others = await otherLocalAddresses();
   // Without TLS: metrics on 127.0.0.1 only, while sessions keep the dual-stack listen.
-  const plainPort = await freePort();
-  const plain = await spawnGate(t, { BROWSER_GATE_METRICS_HOST: '127.0.0.1', BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_METRICS_PORT: String(plainPort) });
-  await until(() => plain.log().includes(`browser-gate: metrics on 127.0.0.1:${plainPort}/metrics`), 'the metrics line');
+  const plain = await spawnGateWithMetrics(t, { BROWSER_GATE_METRICS_HOST: '127.0.0.1', BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
+  const plainPort = plain.metricsPort;
   assert.match(plain.log(), /browser-gate: listening on :\d+ \(max sessions 4\)/);
   assert.equal((await requestTo({ port: plainPort, path: '/metrics' })).status, 200);
   for (const host of others) assert.equal(await reachable(host, plainPort), false, `metrics on ${host}`);
@@ -1182,10 +1197,9 @@ test('BROWSER_GATE_METRICS_HOST names the address of the metrics port, with or w
 
   // With TLS: the named address instead of 127.0.0.1.
   if (!others.includes('::1')) return t.skip('no IPv6 loopback on this machine for the TLS half');
-  const tlsPort = await freePort();
   const { env } = tlsFiles(t);
-  const withTls = await spawnGate(t, { ...env, BROWSER_GATE_METRICS_HOST: '::1', BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_METRICS_PORT: String(tlsPort) });
-  await until(() => withTls.log().includes(`browser-gate: metrics on [::1]:${tlsPort}/metrics`), 'the metrics line');
+  const withTls = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_METRICS_HOST: '::1', BROWSER_UPSTREAM_PORT: String(up.port) }, '[::1]');
+  const tlsPort = withTls.metricsPort;
   assert.equal((await requestTo({ host: '::1', port: tlsPort, path: '/metrics' })).status, 200);
   assert.equal(await reachable('127.0.0.1', tlsPort), false, 'not on 127.0.0.1');
 });

@@ -357,7 +357,8 @@ describe('npx n8n-nodes-rpa workflow new', () => {
       const calls = flowOf(p.name).nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow' && (n.parameters.workflowId as { cachedResultName?: string }).cachedResultName === 'RPA: Approved steps').map((n) => n.name);
       expect(calls.length, p.name).toBeGreaterThan(0);
       expect(p.fill.filter((f) => f.field === 'workflowId' && calls.includes(f.node)).map((f) => f.node).sort(), p.name).toEqual(calls.sort());
-      for (const f of p.fill.filter((x) => calls.includes(x.node))) expect(f.why).toContain("RPA: Approved steps, which the setup command made and published: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }");
+      // Its id from the entry's doctor: the reader is not available in MCP, and the agent's user may not open its project.
+      for (const f of p.fill.filter((x) => calls.includes(x.node))) expect(f.why).toContain("RPA: Approved steps, which the setup command made and published: its id from the entry's doctor (the item RPA: Approved steps, its id), as { __rl: true, mode: 'id', value: '<its id>' }");
     }
   });
 

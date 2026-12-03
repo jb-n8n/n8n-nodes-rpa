@@ -9,8 +9,9 @@ import { readFileSync } from 'node:fs';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import type { Client } from './n8n-api.mjs';
 import { clean } from './n8n-api.mjs';
+import { ANY, callerIdsOf, callersOf, hasPolicy, idsToAdd, withCallers } from './callers.mjs';
 import { detail, Stop } from './io.mjs';
-import type { Ref } from './ownership.mjs';
+import { record, type Ref } from './ownership.mjs';
 import { findShipped } from './sync.mjs';
 import { settingsWith } from './template.mjs';
 
@@ -57,6 +58,48 @@ export async function setupApprovedSteps(c: { client: Client; workflows: any[]; 
   const p = await client.api('POST', `/workflows/${encodeURIComponent(String(w.id))}/activate`, typeof w.versionId === 'string' ? { versionId: w.versionId } : undefined);
   if (p.status !== 200 || p.json?.active !== true) throw new Stop(`The workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) is in n8n but not published (${client.reason(p)}). Open it in n8n and click Publish, or run this again.`);
   return { ref: { id: String(w.id), name: String(w.name ?? APPROVED_STEPS_NAME) }, made: !old };
+}
+
+/**
+ * `setup --profile enterprise`: puts the workflows this run installed in "RPA bots" that call the reader (`callers`) on its
+ * list of callers, so that they may call it from there. Its setting becomes "workflows in a list"; every id a person put
+ * on the list stays, nothing is taken off, and every workflow of `workflows` that calls it and was let in before goes on
+ * the list too (callers.mts idsToAdd, the rule check layout --fix follows). One that allows any workflow, as a person
+ * chose, or that does not say who may call it (this n8n's default decides), is left as it is and said. Read just before
+ * the write and read back after it. Returns what to say; throws Stop when n8n refused.
+ */
+export async function letCallersIn(client: Client, reader: Ref, callers: Ref[], workflows: any[]): Promise<string | undefined> {
+  const at = `/workflows/${encodeURIComponent(reader.id)}`;
+  const what = `"${clean(reader.name, reader.id)}" (id ${clean(reader.id)})`;
+  const r = await client.api('GET', at);
+  if (r.status !== 200 || !Array.isArray(r.json?.nodes)) throw new Stop(`Could not read the workflow ${what} (${client.reason(r)}), to let the workflows of "RPA bots" call it.`);
+  const w = r.json;
+  const named = callers.map((c) => `"${clean(c.name, c.id)}" (id ${clean(c.id)})`).join(', ');
+  if (w.settings?.callerPolicy === ANY) {
+    return `${what} can be called by any workflow, as set in n8n: left as it is. npx n8n-nodes-rpa check layout reports it; with workflows in a list, ${named} must be on it.`;
+  }
+  if (!hasPolicy(w.settings)) {
+    return `${what} does not say who may call it, so this n8n's default decides: left as it is. Set its Settings → This workflow can be called by to the workflows in a list, with ${named}.`;
+  }
+  const add = idsToAdd(w.settings, callersOf({ ...w, id: reader.id }, workflows), callers.map((c) => c.id));
+  const settings = withCallers(w.settings, add);
+  if (!settings) {
+    detail(`kept     workflow ${what}: ${named} on its list of callers already`);
+    return undefined;
+  }
+  const put = await client.api('PUT', at, { name: w.name, nodes: w.nodes, connections: w.connections, settings });
+  if (put.status !== 200 || !put.json?.id) throw new Stop(`Could not let ${named} call ${what} (${client.reason(put)}): it stays as it was. Add them in its Settings → This workflow can be called by, in n8n.`);
+  if (w.active === true) {
+    const p = await client.api('POST', `${at}/activate`, typeof put.json.versionId === 'string' ? { versionId: put.json.versionId } : undefined);
+    if (p.status !== 200 || p.json?.active !== true) throw new Stop(`The workflow ${what} has ${named} on its list of callers, but is not published again (${client.reason(p)}). Open it in n8n and click Publish.`);
+  }
+  const back = await client.api('GET', at);
+  const kept = back.status === 200 && add.every((id) => callerIdsOf(back.json?.settings).includes(id));
+  if (!kept) throw new Stop(`n8n did not keep ${named} on the list of callers of ${what}. Add them in its Settings → This workflow can be called by, in n8n.`);
+  const others = add.length - callers.filter((c) => add.includes(c.id)).length;
+  record.changed.push(`${what} (may be called by ${named})`);
+  detail(`updated  workflow ${what}: may be called by workflows in a list, with ${named}${others ? ` and the ${others} that called it already` : ''}`);
+  return undefined;
 }
 
 /** The id Import steps' Options → Approved Steps Workflow picks, or undefined. */

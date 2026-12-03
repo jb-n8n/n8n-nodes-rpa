@@ -151,16 +151,21 @@ function Format-RpaInstallArguments($Arguments) {
 # A proxy as -Proxy takes it, before anything is started with it: an http:// address (host and port) or the http(s)://
 # URL of a PAC file, without a user name or password in it, white space, a quote or a control character. What it is in
 # full, RpaSupervisor.exe check says (the RPA Supervisor's own rules); this keeps a password typed into it off any other
-# program's command line, and a quote from ending the argument it is handed over in.
-function Test-RpaProxyText([string]$Text) {
-  $Text = $Text.Trim()
+# program's command line, and a quote from ending the argument it is handed over in. -Text is the text, or a
+# SecureString of it, as the installer's module holds it: PowerShell's module logging records what a command is given,
+# and a PAC file's URL can hold a key in its query.
+function Test-RpaProxyText($Text) {
+  if ($Text -is [Security.SecureString]) { $Text = [Net.NetworkCredential]::new('', $Text).Password }
+  $Text = ([string]$Text).Trim()
   $Text.Length -gt 0 -and $Text.Length -le 2048 -and $Text -notmatch '[@"\s\x00-\x1f\x7f]'
 }
 
 # Whether -Proxy is the URL of a PAC file fetched over plain http (an address has no path; without a scheme it is
-# http): the proxy such a file names gets no credential, since anyone on the way could change the file.
-function Test-RpaClearTextPac([string]$Text) {
-  $Text = $Text.Trim()
+# http): the proxy such a file names gets no credential, since anyone on the way could change the file. -Text as
+# Test-RpaProxyText takes it.
+function Test-RpaClearTextPac($Text) {
+  if ($Text -is [Security.SecureString]) { $Text = [Net.NetworkCredential]::new('', $Text).Password }
+  $Text = ([string]$Text).Trim()
   if ($Text -notmatch '://') { $Text = 'http://' + $Text }
   $uri = $null
   [Uri]::TryCreate($Text, [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -eq 'http' -and $uri.AbsolutePath -ne '/'
@@ -179,7 +184,7 @@ function Read-RpaProxyCredentialFile([string]$Path) {
   $secure = New-Object Security.SecureString
   foreach ($char in $lines[1].ToCharArray()) { $secure.AppendChar($char) }
   $secure.MakeReadOnly()
-  $credential = New-Object Management.Automation.PSCredential ($lines[0].Trim(), $secure)
+  $credential = [Management.Automation.PSCredential]::new($lines[0].Trim(), $secure)
   $lines = $null
   $credential
 }

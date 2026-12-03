@@ -42,9 +42,9 @@ steps: `runIf` ([Optional groups](#optional-groups)) and `allow` ([Allowed reque
 | `press` | `{ key, target? }` presses one key on `target`, or on the element that has the focus: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, PageUp, PageDown, Home, End or F1 to F12, alone or after Ctrl, Alt and Shift in that order (`Shift+Tab`, `Ctrl+Enter`), or `Ctrl+A`. No key that types a character and no `{{var.name}}` in `key`: type text with `fill`. Refused on a password field. An Enter that would post a form is refused like a click on its button. An Enter that sends a search by GET passes |
 | `hover` | a locator. Moves the mouse over it, for a menu that opens on hover |
 | `fill`, `select` | `{ field: <locator>, value }`. `value` may be `{{var.name}}`. `fill` also takes `secret: true` (see **Typing a secret into a password field**). For `select` on a multi-select, `value` may be an array of strings, `["north", "{{var.region}}"]`: exactly those options end up selected and the others are cleared (a single string still selects one option). The array holds at most 50 values, of at most 4096 characters over all values together |
-| `clickAll` | `{ target, max }` clicks every match, at most `max` |
+| `clickAll` | `{ target, max }` clicks every match; more than `max` matches fail the step |
 | `waitFor` | `{ target?, state?, hasText?, minCount?, response? }` |
-| `paginate` | `{ next, until: "absent" or "disabled", max, each: [steps] }` |
+| `paginate` | `{ next, until: "absent" or "disabled", max, nextWaitMs?, each: [steps] }`. `nextWaitMs` (0 to 10000, default 1500) is how long it looks for `next` after each page |
 | `extract` | `{ scope, item?, fields?, idPattern?, textMode? }` rows from a page or a list |
 | `extractTable` | `{ table, idPattern? }` rows from one table |
 | `screenshot` | `{ capture: "full" / "viewport" / "element", element? }` |
@@ -83,7 +83,7 @@ A locator is an object: `{ "text": "Sign in" }`, `{ "label": "Email address" }`,
 - Give short button and link names **Exact Match**. A name like `Export` also matches `Export layout`, so the step
   breaks the day the page adds such a control.
 - A locator must match **exactly one** element, or the step fails `drift_detected` and says how many it found. Only
-  Extract Data's **Item** may match many.
+  Extract Data's **Item**, a `clickAll` target and a `waitFor` with `minCount` may match many.
 - To find a locator, open the page in your browser, right-click the element and choose **Inspect**. The Accessibility
   pane shows its role and name. **Copy → Copy selector** gives a CSS selector.
 - **Variables in locators.** `{{var.name}}` works in the **Name** of a Role and Name locator and in a Visible Text
@@ -202,8 +202,8 @@ so such a post is blocked. The import's test run finds them for you:
   "path": "/export.asp" }]`: method, host and path exactly, no wildcards, at most 5 per step. The query string is not
   checked: the same method, host and path with any query passes. A run sends it only while that step runs (from its
   start until every request the step started is done and nothing changed for half a second, up to the step's
-  timeout, so a follow-up post that comes after a slow request of the step still passes), at most 3 times each time
-  the step runs, from the page or a frame on its sites. A request the page starts later is blocked. Any other write
+  timeout, so a follow-up post that comes after a slow request of the step still passes), at most 3 writes over all its allowed requests each
+  time the step runs, from the page or a frame on its sites. A request the page starts later is blocked. Any other write
   fails `policy_violation`. The import's test run waits less after each step (at most 2 seconds, never for an event
   stream or a request open longer than 2 seconds); that shorter wait never closes an allowed request's window.
 - **Later requests.** The test run never sends a write, so it cannot see what a page posts after the first form post.
@@ -496,7 +496,7 @@ plus binaries named `<verb>_<step index>` (for example `screenshot_3`, `file_5`)
 `read` steps returned). `account` is the user name of the RPA Site Login on the node, when one is set: with many
 accounts, it says which account the item is (never the password or a code), also for steps that do not sign in. `lane` is `script` for signed steps and
 `agent` for a repair. `confirmed` is `true` only when
-**Stated Total Pattern** matched the row count. `skippedGroups` lists the [optional groups](#optional-groups) the run
+**Stated Total Pattern** matched the row count, or after an AI repair whose proof passed. `skippedGroups` lists the [optional groups](#optional-groups) the run
 skipped, each `{ name, from, to, why }`. `repairOff` says why AI Repair, though on, did not run (see [AI Repair](#ai-repair)). Take a file in the next node through `files[].binaryProperty`: the index in
 its name changes when a step is added before the download, and with optional groups a skipped download leaves no file,
 so `files[0]` may be another export's. The workflow the import form hands over uploads a file by its step's name and
@@ -504,8 +504,10 @@ fails when it is not there. A run never reports success when a required step fai
 
 ## Desktop steps
 
-Desktop steps say `"surface": "desktop"` and name the app instead of a start URL. They need the
-**RPA Desktop Runner** credential and node version 0.2.0 or later. The runner is installed by the
+Desktop steps say `"surface": "desktop"` and name the app instead of a start URL: `"app": { "exe", "args"? }`, where
+`args` (at most 50) are the arguments the app starts with, a list the runner's policy must allow exactly (`allowedArgs`). They need the
+**RPA Desktop Runner** credential and node version 0.2.0 or later. A run through RPA Control takes the **RPA Control**
+credential instead ([Desktop bots through RPA Control](../install/rpa-control.md)). The runner is installed by the
 [Windows package](../install/windows.md).
 
 ```jsonc
@@ -529,10 +531,12 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
 | `waitFor` | `{ target, state? }` with `visible` or `hidden` |
 | `read` | `{ target, as }` returns the element's text in Data `values` (a check box `on` or `off`, a combo box its selected item, an empty field an empty text: [what each control reads as](desktop-support.md#what-a-step-checks)), or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
 | `key` | `{ key, target? }` one chord: `Ctrl`, `Alt`, `Shift` in that order, then the key, as in `Ctrl+S`. Windows-key chords, `Ctrl+Escape`, `Ctrl+Shift+Escape`, `Alt+Tab` and `Alt+Escape` are refused |
-| `expectFile` | `{ pattern, check? }` the file the app saved into the run's export folder, returned like a download |
+| `expectFile` | `{ pattern, check?, maxBytes?, mime? }` the file the app saved into the run's export folder, returned like a download. `maxBytes` lowers the size limit (at most 36 MiB, and never above the policy's `maxFileBytes`); `mime` lists the file types it may be, judged from its content (default CSV, plain text, PDF and XLSX) |
 
 - **Locators** are UI Automation paths: `{ "uia": { "window": { "title": "Save As" }, "path": [{ "controlType": "Button", "automationId": "1" }] } }`,
-  with `fallbacks` as in the browser. To find one, point a UI Automation inspector (Accessibility Insights for Windows,
+  with `fallbacks` as in the browser. The `window` takes at least one of `exe`, `title`, `titlePattern` (a regex),
+  `automationId` and `className`; each element of `path` at least one of `controlType`, `automationId`, `name` and
+  `className`, and `index` (from 0) picks one of the matches under the same parent. To find one, point a UI Automation inspector (Accessibility Insights for Windows,
   or `inspect.exe` from the Windows SDK) at the control. It shows the window title and the control's type,
   `AutomationId` and `Name`.
 - A locator that matches more than one visible element for 3 seconds fails `drift_detected`, and the message says what
@@ -547,7 +551,8 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
   right after the Copy click. The value is masked everywhere but `values`.
 - **Files.** The runner policy's `maxFileBytes` (20 MiB by default, at most 36 MiB) limits an `expectFile`. A larger
   file fails `policy_violation`.
-- **One run at a time.** A runner takes one run. A second run waits up to 45 seconds, then fails `busy`. Close any copy
+- **One run at a time.** A runner takes one run. A second run waits up to 45 seconds, then fails `busy` (through RPA Control it waits
+  **Wait for a Free Machine**, then fails `(no_free_machine)`). Close any copy
   of the app left open on the machine: a step that finds its window in a copy the run did not start fails
   `policy_violation`.
 - `timeoutMs` on a desktop step is 100 to 120000.

@@ -75,7 +75,9 @@ a new install or an upgrade with the properties: a repair (`msiexec /f`) changes
 **Hidden** properties: Windows Installer writes `**********` in their place in every log line, the command line it
 logs included, and keeps them out of the registry. The MSI hands them to the installer on its input, never on a
 command line, and the installer says only whether each was given. What it cannot hide is the `msiexec` command line
-itself: section 4.
+itself: section 4. With PowerShell's module logging, script block logging and transcription on (the group policies of
+Windows PowerShell and of PowerShell 7), the enrollment token, the bot user's password, the proxy's user name and
+password and a PAC file's URL with a key in it are in none of those logs: the project's tests install with them on.
 
 **The version.** Programs and Features shows the name `RPA Runner <version>` and the MSI's version. A release `X.Y.Z`
 is MSI version `X.Y.Z`; a pre-release `X.Y.0-beta.N` comes before it, as `X.(Y-1).(9000+N)`: `0.3.0-beta.2` is

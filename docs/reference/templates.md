@@ -2,7 +2,9 @@
 
 The package ships workflow templates in `packages/n8n-nodes-rpa/templates/` (also in the npm package's `templates/`
 folder). Import one with **⋯ → Import → From File** in a new workflow. In some n8n versions the **⋯** menu says
-**Import from File**. Each has a green **Set once** note that lists what to pick, in order.
+**Import from File**. A green note lists what to pick, in order: **Set once**, or, on the two first examples, **Before
+you click Execute** and **Check the connection**. **RPA: Approved steps** and **RPA: Coding agent access**, which the
+setup command sets up, have grey notes only.
 
 | File | Workflow | What it does |
 |---|---|---|
@@ -10,7 +12,7 @@ folder). Import one with **⋯ → Import → From File** in a new workflow. In 
 | `example-connection-check.json` | `RPA example: Connection check` | One screenshot of the URL in **Site to check**: shows the browser reaches your site before anyone writes steps |
 | `example-scheduled-bot.json` | `RPA example: Scheduled bot with self-repair` | Runs every 6 hours: the newest approved steps, a run log, your destination, an alert. A chat model builds the first version from a Goal and repairs the steps when the site changes |
 | `approve-by-email.json` | `RPA: Approve by email` | Approval by email: emails the evidence, waits for a person's answer, signs the steps |
-| `approved-steps.json` | `RPA: Approved steps` | The one way a bot reads what was approved: every other workflow that runs or looks at approved steps calls it instead of reading `playwright_steps` itself. The setup command makes it, publishes it and picks it where it is called ([RPA: Approved steps](#rpa-approved-steps)) |
+| `approved-steps.json` | `RPA: Approved steps` | The one way a bot reads what was approved: the workflows that run bots or ask for their approved steps call it instead of reading `playwright_steps` themselves; only the import form, **RPA: Approve by email** and **RPA: Operations** use the table directly. The setup command makes it, publishes it and picks it on the import form and **RPA: Coding agent access**; elsewhere you pick it ([RPA: Approved steps](#rpa-approved-steps)) |
 | `import-and-approve-a-bot.json` | `RPA: Import and approve a bot` | A form: upload a bot, review and approve it on the next page, download the workflow that runs it ([Move a bot](../guides/move-a-bot.md)) |
 | `one-time-sign-in-code.json` | `RPA: One-time sign-in code` | The workflow for **Options → One-Time Code Workflow**: returns a sign-in's one-time code from an email, an authenticator app on the Windows machine, or a person who types it ([When the site sends a one-time code](../guides/many-accounts.md#when-the-site-sends-a-one-time-code)) |
 | `coding-agent-access.json` | `RPA: Coding agent access` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
@@ -246,7 +248,8 @@ When the signed steps stop matching, the chat model repairs the run on the same 
 proves the repaired steps with no model, and **RPA: Approve by email** asks a person. The next run uses the new steps
 with no model call.
 
-- **Settings** holds `name`, the step list's name. Every Data Table filter and the Run Steps **Name** option use it.
+- **Settings** holds `name`, the step list's name. The two calls of **RPA: Approved steps**, the Run Steps **Name**
+  option, the run log and the alerts use it.
 - **Get active steps**: the newest `active` row of that name, as **RPA: Approved steps** returns it (pick that workflow
   on **Get active steps** and **Get pending**). **Run steps** runs it with **Require Signed Steps** on,
   **Expected Version** from the row, the Site Login, **ID Pattern** `N26-\d{4}` and **Stated Total Pattern**
@@ -266,7 +269,8 @@ with no model call.
   `failed` row, they say that the approved version could not be signed and that AI Repair stays off until that row is
   deleted (once the cause is fixed: the approver's email says it) or a newer version is approved.
 - **A new site**: copy the feed and change `name`, the Site Login, the **Goal** and the **ID Pattern**. With another
-  Site Login, copy workflow 3 too and pick the new Site Login on its **Sign steps**.
+  Site Login, copy **RPA: Approve by email** too, pick the new Site Login on its **Sign steps** and **Check the
+  approved version**, and pick that copy on the feed's **Approve steps**.
 
 ## RPA: Approve by email
 
@@ -282,7 +286,8 @@ it is), and every write after **Mark pending** changes the row only while it is 
 a row another one made `active`; when they are already the `active` row of that version, **Version taken** answers `Not
 sent for approval: these steps of <name> are already approved as version N, and they are the ones in use. Nothing
 changed.` and the row stays `active`. While they still wait for the approver, a second approval of them is refused the
-same way (`Not sent for approval: these steps of <name> already wait for the approver as version N.`). A rejected,
+same way (`Not sent for approval: these steps of <name> already wait for the approver as version N. Wait for that
+answer. Nothing was signed.`). A rejected,
 expired or failed version may be proposed again. Then it writes a `pending` row that expires after
 `approvalTimeoutHours` (72), then:
 - **Browser steps**: a review email with the safety flags first, in red, then the steps the import left out, the steps
@@ -307,10 +312,11 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
   the emails compare with. By email no optional group and no allowed request is signed. So steps that need a request
   allowed are not sent for approval: an import's test run stopped in them at a request they send (partly replayed), or
   blocked one or more requests they send (a background save, for example), which approved by email would stop at that
-  request on every run. **Partly replayed?** marks the row rejected, **Email refusal** tells the approver why, and the
-  run stops with `Not sent for approval: … Approve it on the import form, where the requests it needs can be ticked.`
+  request on every run. **Partly replayed?** (an If) sends such steps to **Record refusal**, which marks the row
+  `rejected`; **Email refusal** tells the approver why, and the run stops with `Not sent for approval: … Approve it on
+  the import form, where the requests it needs can be ticked. Nothing was signed.`
   The import form and RPA: Coding agent access do not send such steps: they say to approve them on the import form.
-- **Desktop steps**: one email, `Approve desktop steps v<version> for <name>?`, with the numbered steps and a
+- **Desktop steps**: one email, `Approve desktop steps version <version> for <name>?`, with the numbered steps and a
   **Review and decide** button, to a form with **Decision**, **AI Repair**, **Pictures** and the candidate writes as tick boxes, none ticked to start.
   A desktop AI repair (version N+1 of N, with its proof) is reviewed whole, as an import is, and the email adds: the
   proof's evidence line, as the run reported it; what changed from version N, only when **The approved version** finds
@@ -350,7 +356,8 @@ Key**, and until the instance policy's `acceptHmacUntil`. The form **Re-sign 0.2
 again with a key pair:
 
 1. An address that carries values for the form's fields is refused first (**Plain address?**), as on the import
-   form. Then **Steps table** and **Active approvals** read every `active` row of `playwright_steps`, and **Check 0.2
+   form. Then **Steps table** creates `playwright_steps` when it is missing, **Active approvals** reads its every
+   `active` row, and **Check 0.2
    approvals** (Sign Steps with **Check Only**) checks each as a run does.
 2. The next page lists the rows with an HMAC signature that verify (name, version, approver, and approval time when
    the row has one) and asks once: **Re-sign these approvals** or **Change nothing**. Rows signed for another RPA Site
@@ -475,10 +482,12 @@ over with its call unpicked; one you picked there yourself stays.
 On **RPA: One-time sign-in code**, the scheduled bot example and a pattern, you pick it from the list.
 
 **Who may call it.** It ships with **This workflow can be called by: workflows in the same project**. A bot in
-another project is let in by its id: in its **⋯ → Settings**, choose the workflows in a list and add each caller's id.
-The setup command keeps the setting a person chose. It never chooses **any workflow**: on an n8n several teams share,
-that lets every workflow of every user read every bot's steps and who approved them
-([Security](security.md#who-may-read-approved-steps)).
+another project is let in by its id: in its **⋯ → Settings**, choose the workflows in a list and add the id of every
+workflow that calls it, those of its own project too: n8n then lets in only the workflows on the list.
+`npx n8n-nodes-rpa setup --profile enterprise` puts the agent entry on the list, and `npx n8n-nodes-rpa check layout
+--fix` each other workflow that calls it, after you read the list. The setup command keeps the setting a person chose.
+No command of this package chooses **any workflow**: on an n8n several teams share, that lets every workflow of every
+user read every bot's steps and who approved them ([Security](security.md#who-may-read-approved-steps)).
 
 **After an upgrade from 0.2 or an earlier 0.3.** A workflow the import form handed over before keeps reading
 `playwright_steps` itself. In one project, which is where the setup command puts everything, that is the same table,
@@ -551,7 +560,7 @@ a typed value or a step.
 | `version` | number | Its version. Run Steps checks it as Expected Version |
 | `steps` | string | The steps as JSON (empty for a rejected row) |
 | `hash` | string | SHA-256 of the steps: ties the approval to what was shown |
-| `signature` | string | The HMAC with the Step Signing key |
+| `signature` | string | The approval: a key-pair approval (`pw3.`…) that RPA Step Verification's public keys check, or a 0.2 HMAC approval ([Signing and approval](security.md#signing-and-approval)) |
 | `approvedBy` | string | Who decided: the n8n user who approved on the form, or the address on the Approver Allowlist |
 | `approvedAt` | string | When (ISO 8601) |
 | `status` | string | `pending`, `active`, `superseded`, `rejected`, `expired` or `failed` (approved by email, not signed) |

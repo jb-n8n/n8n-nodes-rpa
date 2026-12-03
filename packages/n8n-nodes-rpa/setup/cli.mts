@@ -1,7 +1,8 @@
 // The command's subcommands: `setup` (setup.mts, unchanged), `steps check` (check.mts), `explain` (explain.mts), `guide`
 // (guide.mts), `workflow new` (patterns.mts), `workflow copy-entry` (copy-entry.mts), `site-login sheet`
-// (site-login-sheet.mts), `control` (control-admin.mts: RPA Control's admin API), `machines migrate` (machines.mts) and `help`. Only
-// setup and machines migrate reach n8n; control reaches RPA Control's admin listener, machines migrate also reads RPA
+// (site-login-sheet.mts), `control` (control-admin.mts: RPA Control's admin API), `machines migrate` (machines.mts), `check
+// layout` (check-layout.mts) and `help`. Only setup, machines migrate and check layout reach n8n; control reaches RPA
+// Control's admin listener, machines migrate also reads RPA
 // Control's machine list with a client key; the others work offline. All but setup share command.mts. With --json
 // every command but setup prints one envelope (Envelope) and exits with its code (EXIT). What a person typed is never
 // echoed: a secret may have been typed in the wrong place.
@@ -14,6 +15,7 @@ import { siteLoginSheet } from './site-login-sheet.mjs';
 import { controlCommand } from './control-admin.mjs';
 import { machinesCommand } from './machines.mjs';
 import { keysCommand } from './keys.mjs';
+import { checkLayout, type LayoutDeps } from './check-layout.mjs';
 import { readArgs } from './command.mjs';
 import { respond, usageError, type Outcome } from './envelope.mjs';
 import { CLI_USAGE, COMMANDS, HELP_USAGE } from './options.mjs';
@@ -37,7 +39,7 @@ function help(argv: string[]): Outcome {
 
 const HELP_FLAGS = new Set(['help', '--help', '-h']);
 /** The words that start the other commands: a `setup` after one of them is that command's argument, not setup. */
-const COMMAND_WORDS = new Set(['steps', 'explain', 'guide', 'workflow', 'site-login', 'control', 'machines', 'keys', ...HELP_FLAGS]);
+const COMMAND_WORDS = new Set(['steps', 'explain', 'guide', 'workflow', 'site-login', 'control', 'machines', 'keys', 'check', ...HELP_FLAGS]);
 
 /**
  * Runs one command line (without node and the script) and returns its exit code. `commands.setup` is setup's own run
@@ -45,7 +47,7 @@ const COMMAND_WORDS = new Set(['steps', 'explain', 'guide', 'workflow', 'site-lo
  * their values) before `setup` still reach it (`--verbose setup`); a `setup` after another command's word does not
  * (`steps check setup` checks a file named setup).
  */
-export async function runCli(argv: string[], commands: { setup?: (argv: string[]) => Promise<number>; protocolDir?: string } = {}): Promise<number> {
+export async function runCli(argv: string[], commands: { setup?: (argv: string[]) => Promise<number>; protocolDir?: string; layout?: LayoutDeps } = {}): Promise<number> {
   const json = argv.includes('--json');
   const [first, second] = argv;
   const at = argv.indexOf('setup');
@@ -68,6 +70,8 @@ export async function runCli(argv: string[], commands: { setup?: (argv: string[]
   else if (first === 'machines') outcome = await machinesCommand(argv.slice(1), { protocolDir: commands.protocolDir });
   else if (first === 'keys') outcome = await keysCommand(argv.slice(1));
   else if (first === 'site-login') outcome = second === 'sheet' ? siteLoginSheet(argv.slice(2)) : usageError('site-login', 'Unknown command: the site-login command is site-login sheet.');
+  else if (first === 'check') outcome = second === 'layout' ? await checkLayout(argv.slice(2), commands.layout) : { ...usageError('check', 'Unknown command: the check command is check layout.'), exit: 2 };
   else outcome = usageError('unknown', 'Unknown command.');
-  return respond(outcome.env, json, outcome.text);
+  const code = respond(outcome.env, json, outcome.text);
+  return outcome.exit ?? code;
 }

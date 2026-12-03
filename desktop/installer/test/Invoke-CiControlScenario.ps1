@@ -34,7 +34,10 @@
 #      every step goes worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
 #
 # Secrets (database passwords, the admin key) are files under -Work only the job's account uses; none is put on a
-# command line. Every process started here is stopped in the finally block. Exit code: the scenario's, or 1 when a
+# command line. With -Logging (the folder Enable-CiPowerShellLogging of CiPowerShellLogging.ps1 turned PowerShell's
+# logging on with), the enrollment tokens and the proxy's user name and password are planted values there, for the
+# workflow's later check of PowerShell's logs, and this script's process, which holds them in commands of its own, is
+# left out of that check. Every process started here is stopped in the finally block. Exit code: the scenario's, or 1 when a
 # check of this script fails.
 param(
   [Parameter(Mandatory)][string]$Install,
@@ -46,11 +49,15 @@ param(
   [Parameter(Mandatory)][string]$Package,
   [string]$OutboundUser = 'rpa-ci-outbound',
   [string]$OutboundName = 'ci-outbound',
-  [string]$Pool = 'ci'
+  [string]$Pool = 'ci',
+  [string]$Logging = ''
 )
 $ErrorActionPreference = 'Stop'
 # Assert, New-Secret, Write-SecretFile, and RPA Control with its TLS front and test CA (steps 1 and 2).
 . (Join-Path $PSScriptRoot 'CiControl.ps1')
+. (Join-Path $PSScriptRoot 'CiPowerShellLogging.ps1')
+if ($Logging) { Add-CiHarnessProcess $Logging $PID }
+function Add-Planted([string]$Label, [string]$Value) { if ($Logging) { Add-CiPlantedValue $Logging $Label $Value } }
 function Wait-Online([string]$name) { $null = Wait-CiMachineOnline $control $name }
 # Nothing listens on the runner's public or inner port but on the loopback, and the RPA Supervisor listens on
 # 127.0.0.1 at the public one.
@@ -83,6 +90,8 @@ try {
   Write-Host "::add-mask::$installToken"
   Assert ($installToken -like 'rpa_et_*' -and $installToken -ne $token) "a second enrollment token for pool $Pool, for the install"
   Write-SecretFile "$Work\enrollment-token" $installToken
+  Add-Planted 'the enrollment token rpa enroll reads on its input' $token
+  Add-Planted 'the enrollment token in -EnrollmentTokenFile' $installToken
   $made = Invoke-RestMethod -Method Post -Uri "$admin/v1/admin/client-keys" -Headers $headers -ContentType 'application/json' -Body (@{ name = 'ci-scenario'; pools = @($Pool); queues = @() } | ConvertTo-Json)
   $bound = $made.clientKey
   $clientKey = $bound.Split('@')[0]
@@ -148,6 +157,8 @@ $line | & dotnet $Scenario --describe-input
   $proxyAddress = '127.0.0.1:18128'
   $proxyUrl = "http://$proxyAddress"
   $proxyPassword = Start-CiProxy $control $Work $Out $Workspace $proxyAddress
+  Add-Planted 'the proxy''s password in -ProxyCredentialFile' $proxyPassword
+  Add-Planted 'the proxy''s user name in -ProxyCredentialFile' 'rpa-ci-proxy'
   function Get-ProxyLines { @(Get-Content -LiteralPath "$Out\forward-proxy.log" -ErrorAction SilentlyContinue) }
   # Another root CA, to pin in place of the one RPA Control's certificate chains to.
   $now = [DateTimeOffset]::UtcNow

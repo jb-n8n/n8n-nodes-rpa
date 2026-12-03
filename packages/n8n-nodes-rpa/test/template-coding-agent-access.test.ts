@@ -39,9 +39,11 @@ const row = (version: number, status: string, over: IDataObject = {}) => ({ name
 /** A template with Send for approval picked (as the setup command does when it finds RPA: Approve by email). */
 const withTemplate3 = () => {
   const send = byName(t, 'Send for approval');
-  const before = structuredClone(send.parameters);
+  const reads = byName(t, 'Rows of the bot');
+  const before = structuredClone([send.parameters, reads.parameters]);
   (send.parameters.workflowId as IDataObject).value = 'wf-3';
-  return () => { send.parameters = before; };
+  (reads.parameters.workflowId as IDataObject).value = 'wf-reader';
+  return () => { [send.parameters, reads.parameters] = before; };
 };
 const facts = (req: IDataObject, rows: IDataObject[], setUp: IDataObject = SET_UP) => run('Approval facts', {}, { Request: [req], 'Rows of the bot': rows, 'Set by setup': [setUp] });
 
@@ -334,7 +336,7 @@ describe('list and doctor', () => {
   it('doctor: a missing Site Login, email approval, code workflow and browser service, each with its fix for the person', () => {
     const items = envelope('Doctor result', { setup: { browser: null, siteLogin: null, codeWorkflow: false } }, { 'Set by setup': [{ emailApproval: false, approver: '', notifyApprovers: false }] }).data as IDataObject[];
     const missing = items.filter((i) => i.ok === false).map((i) => i.item);
-    expect(missing).toEqual(['RPA node version', 'browser service', 'Site Login', 'One-Time Code Workflow', 'approval by email', 'approver', 'mail to the approvers for every signed version']);
+    expect(missing).toEqual(['RPA node version', 'RPA: Approved steps', 'browser service','Site Login', 'One-Time Code Workflow', 'approval by email', 'approver', 'mail to the approvers for every signed version']);
     for (const i of items.filter((x) => x.ok === false)) {
       expect(i.decidedBy).toBe('person');
       expect(String(i.fix)).not.toBe('');
@@ -344,6 +346,11 @@ describe('list and doctor', () => {
       const all = envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true, version: '0.3.0' } }, { 'Set by setup': [SET_UP] }).data as IDataObject[];
       expect(all.every((i) => i.ok === true && i.fix === '')).toBe(true);
       expect(all.find((i) => i.item === 'RPA node version')).toMatchObject({ ok: true, version: '0.3.0' });
+      // The id of RPA: Approved steps an agent's bot calls, as the setup command picked it: the MCP may not list it.
+      expect(all.find((i) => i.item === 'RPA: Approved steps')).toEqual({ item: 'RPA: Approved steps', ok: true, fix: '', decidedBy: 'person', id: 'wf-reader' });
+      (byName(t, 'Rows of the bot').parameters.workflowId as IDataObject).value = "={{ 'x' }}";
+      const picked = (envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true, version: '0.3.0' } }, { 'Set by setup': [SET_UP] }).data as IDataObject[]).find((i) => i.item === 'RPA: Approved steps');
+      expect(picked).toMatchObject({ ok: false, id: '' });
     } finally {
       restore();
     }
