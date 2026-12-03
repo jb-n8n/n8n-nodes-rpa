@@ -53,21 +53,30 @@ internal static class ProtectedFile
 
     /// <summary>The text of path (UTF-8), read only when the file is protected as Write makes it. Throws
     /// InvalidDataException that says what is wrong when it is not, FileNotFoundException when it is missing.</summary>
-    internal static string Read(string path)
+    internal static string Read(string path) =>
+        ReadChecked(path, Accounts, null, problem => $"{path} is not protected as rpa enroll writes it: {problem}. It was not read; run rpa enroll again.");
+
+    /// <summary>The text of a file the runner writes for the RPA Supervisor (its certificate fingerprint), read only when
+    /// it is protected as the runner writes it: owned by SYSTEM, Administrators or the bot user, its protected access
+    /// list allowing SYSTEM, Administrators and the bot user only. Throws InvalidDataException that says what is wrong
+    /// when it is not, FileNotFoundException when it is missing.</summary>
+    internal static string ReadForBotUser(string path, SecurityIdentifier botUser) =>
+        ReadChecked(path, [.. Accounts, botUser], botUser, problem => $"{path} is not protected as the runner writes it: {problem}. It was not read.");
+
+    private static string ReadChecked(string path, IReadOnlyList<SecurityIdentifier> accounts, SecurityIdentifier? alsoOwner, Func<string, string> refusal)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (Problem(path, stream) is { } problem)
-            throw new InvalidDataException($"{path} is not protected as rpa enroll writes it: {problem}. It was not read; run rpa enroll again.");
+        if (Problem(path, stream, accounts, alsoOwner) is { } problem) throw new InvalidDataException(refusal(problem));
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         return reader.ReadToEnd();
     }
 
     // The owner and access list of the file open on stream (the file read, not what the name points to later), and the
     // name not being a link.
-    private static string? Problem(string path, FileStream stream)
+    private static string? Problem(string path, FileStream stream, IReadOnlyList<SecurityIdentifier>? accounts = null, SecurityIdentifier? alsoOwner = null)
     {
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) return "it is a link (a reparse point)";
         var binary = stream.GetAccessControl().GetSecurityDescriptorBinaryForm();
-        return MachineKey.AccessProblem(new RawSecurityDescriptor(binary, 0), Accounts);
+        return MachineKey.AccessProblem(new RawSecurityDescriptor(binary, 0), accounts ?? Accounts, alsoOwner);
     }
 }

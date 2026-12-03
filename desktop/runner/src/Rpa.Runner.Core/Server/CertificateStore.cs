@@ -25,6 +25,10 @@ public static class CertificateStore
 {
     public const string FileName = "runner-certificate.pfx.bin";
 
+    /// <summary>The certificate's fingerprint (as Fingerprint gives it), written beside the certificate at every start
+    /// before the runner listens: the RPA Supervisor pins the runner's certificate to it on 127.0.0.1.</summary>
+    public const string FingerprintFileName = "runner-certificate.sha256";
+
     public static X509Certificate2 LoadOrCreate(string dataDir, IKeyProtector protector, RunnerLog log)
     {
         Directory.CreateDirectory(dataDir);

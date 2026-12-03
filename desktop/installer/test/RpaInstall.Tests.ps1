@@ -5003,6 +5003,8 @@ else { 'port={0} bind={1}' -f $env:RPA_BROWSER_PORT, $env:RPA_BROWSER_BIND }
     @{ Name = 'start-runner.ps1'; Mode = 'signed-in (an install.json without a mode)'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true }; Expected = 'port=8765 bind=' }
     @{ Name = 'start-runner.ps1'; Mode = 'unattended'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'unattended'; runnerInnerPort = 18765; browserInnerPort = 13000 }; Expected = 'port=18765 bind=127.0.0.1' }
     @{ Name = 'start-browser.ps1'; Mode = 'unattended'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'unattended'; runnerInnerPort = 18765; browserInnerPort = 13000 }; Expected = 'port=13000 bind=127.0.0.1' }
+    @{ Name = 'start-runner.ps1'; Mode = 'signed-in, dialing out to RPA Control,'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'signedIn'; connection = 'outbound' }; Expected = 'port=8765 bind=127.0.0.1' }
+    @{ Name = 'start-runner.ps1'; Mode = 'unattended, dialing out to RPA Control,'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'unattended'; connection = 'outbound'; runnerInnerPort = 18765; browserInnerPort = 13000 }; Expected = 'port=18765 bind=127.0.0.1' }
   ) {
     Invoke-StartScript $Name $Install | Should -BeExactly @($Expected)
   }

@@ -344,4 +344,6 @@ public sealed class FakePathSecurity : IPathSecurity
     }
 
     public bool IsWritableByRunnerUser(string file) => Writable;
+
+    public void WritePrivateFile(string path, string text) => new DefaultPathSecurity().WritePrivateFile(path, text);
 }
