@@ -31,6 +31,20 @@
 #                                                              password it does not accept is not stored and not tried
 #                                                              again. Nothing else changes. See
 #                                                              docs/install/windows-domain.md.
+#   rpa diag [<folder or .zip file>]                           Writes one zip for support, in the current folder or
+#                                                              the one given (never in RPA's data or install folder),
+#                                                              and changes nothing else: the logs (current and
+#                                                              rotated), install.json, connection.json, policy.json
+#                                                              and the supervisor's state with only named fields that
+#                                                              hold no secret, the state of the service and the
+#                                                              scheduled tasks, the package version, the Windows
+#                                                              version and build, the sessions (who is signed in on
+#                                                              the console), the WebView2 Runtime's version, the proxy
+#                                                              settings without credentials and the last enrollment or
+#                                                              connection error. Log text goes through the same
+#                                                              redaction as RPA Control's log (Protect-RpaDiagText),
+#                                                              and this machine's tokens are taken out wherever they
+#                                                              are. Needs an administrator PowerShell.
 #
 # The programs are found beside this script, in the install folder, which only administrators can change. Each
 # argument is handed on as one argument; none is read as a command.
@@ -234,6 +248,264 @@ function Get-RpaEnrollmentAdvice([string]$Said) {
 }
 # ---- enrollment refusals: end ----
 
+# rpa diag: what goes into the zip for support, and how. It writes nothing but the zip.
+
+# The rules of RPA Control's log (redact in images/control/src/log.mjs): the secrets RPA Control makes (rpa_et_ the
+# enrollment token, rpa_ck_ a client key, rpa_ak_ an admin key, rpa_cs_ a session cookie, rpa_ch_ a channel secret), a
+# value after Bearer, the password in a URL; and two more: a value after Basic, and the query of a URL (a PAC file's URL
+# can hold a key there). The URL rules run in this order: the password first.
+$script:DiagRules = @(
+  @{ Pattern = [regex]'rpa_(?:et|ck|ak|cs|ch)_[A-Za-z0-9_-]+'; With = '[redacted]' }
+  @{ Pattern = [regex]'(?i)\b(Bearer|Basic)\s+[^\s"'',;]+'; With = '$1 [redacted]' }
+  @{ Pattern = [regex]'(?i)(\b[a-z][a-z0-9+.-]*://[^\s:/@"'']*:)[^\s@/"'']*@'; With = '$1[redacted]@' }
+  @{ Pattern = [regex]'(?i)(\b[a-z][a-z0-9+.-]*://[^\s?#"'']*)\?[^\s#"'']*'; With = '$1?[redacted]' }
+)
+
+# -Text with each of -Known (this machine's tokens, read from their files) and everything the rules above match
+# replaced by [redacted]: @{ Text; Count }, Count the number replaced. The logs hold none of these by design (their
+# writers log no secret); this is the second line of defence.
+function Protect-RpaDiagText([string]$Text, [string[]]$Known) {
+  $count = 0
+  foreach ($secret in @($Known | Where-Object { $_ -and $_.Length -ge 8 })) {
+    $at = $Text.IndexOf($secret, [StringComparison]::Ordinal)
+    while ($at -ge 0) {
+      $count++
+      $at = $Text.IndexOf($secret, $at + $secret.Length, [StringComparison]::Ordinal)
+    }
+    $Text = $Text.Replace($secret, '[redacted]')
+  }
+  foreach ($rule in $script:DiagRules) {
+    $count += $rule.Pattern.Matches($Text).Count
+    $Text = $rule.Pattern.Replace($Text, $rule.With)
+  }
+  @{ Text = $Text; Count = $count }
+}
+
+# RpaDiagFiles.Read: the last -Max bytes of a file as text, read without following a link and without keeping its
+# writer from writing or rotating it (it shares reading, writing and deleting), or null when nothing is there. A link
+# or junction (a reparse point), a file with a second name (a hard link, which the bot user could make in logs\ to a
+# file only administrators can read) and a folder are not read: problem says why. The text is UTF-8, or UTF-16 when it
+# starts with its byte order mark or looks like it; NUL characters are removed, so a secret written as UTF-16 that was
+# read as UTF-8 is whole again for the rules.
+function Add-RpaDiagTypes {
+  if ('RpaDiagFiles' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class RpaDiagFiles {
+  [StructLayout(LayoutKind.Sequential)]
+  struct FileInformation {
+    public uint Attributes;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Created;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Accessed;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Written;
+    public uint VolumeSerialNumber; public uint SizeHigh; public uint SizeLow; public uint NumberOfLinks; public uint IndexHigh; public uint IndexLow;
+  }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+  public static string Read(string path, long max, out string problem) {
+    problem = null;
+    // GENERIC_READ, shared for reading, writing and deleting, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+    using (SafeFileHandle handle = CreateFile(@"\\?\" + path, 0x80000000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero)) {
+      if (handle.IsInvalid) {
+        int error = Marshal.GetLastWin32Error();
+        if (error != 2 && error != 3) problem = new Win32Exception(error).Message;
+        return null;
+      }
+      FileInformation information;
+      if (!GetFileInformationByHandle(handle, out information)) { problem = new Win32Exception(Marshal.GetLastWin32Error()).Message; return null; }
+      if ((information.Attributes & 0x400) != 0) { problem = "it is a link (a reparse point), which is not followed"; return null; }
+      if ((information.Attributes & 0x10) != 0) { problem = "it is a folder"; return null; }
+      if (information.NumberOfLinks != 1) { problem = string.Format("it has {0} names (a hard link), so it could be another file", information.NumberOfLinks); return null; }
+      using (FileStream stream = new FileStream(handle, FileAccess.Read)) {
+        long length = stream.Length;
+        long start = length > max ? length - max : 0;
+        if (start % 2 == 1) start++;
+        stream.Seek(start, SeekOrigin.Begin);
+        byte[] bytes = new byte[length - start];
+        int read = 0;
+        while (read < bytes.Length) {
+          int n = stream.Read(bytes, read, bytes.Length - read);
+          if (n == 0) break;
+          read += n;
+        }
+        return Decode(bytes, read).Replace("\0", "");
+      }
+    }
+  }
+  static string Decode(byte[] bytes, int count) {
+    if (count >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) return Encoding.Unicode.GetString(bytes, 2, count - 2);
+    if (count >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(bytes, 2, count - 2);
+    if (count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) return new UTF8Encoding(false).GetString(bytes, 3, count - 3);
+    int sample = Math.Min(count, 512) / 2 * 2;
+    int zeros = 0;
+    for (int i = 1; i < sample; i += 2) if (bytes[i] == 0) zeros++;
+    if (sample > 0 && zeros * 4 >= sample / 2 * 3) return Encoding.Unicode.GetString(bytes, 0, count / 2 * 2);
+    return new UTF8Encoding(false).GetString(bytes, 0, count);
+  }
+}
+'@
+}
+
+# A file as RpaDiagFiles.Read reads it: @{ Text }, @{ Problem } (why it was not read), or nothing when it is not there.
+function Read-RpaDiagFile([string]$Path, [long]$Max) {
+  $problem = $null
+  try { $text = [RpaDiagFiles]::Read($Path, $Max, [ref]$problem) } catch { return @{ Problem = $_.Exception.GetBaseException().Message } }
+  if ($problem) { return @{ Problem = $problem } }
+  if ($null -eq $text) { return $null }
+  @{ Text = $text }
+}
+
+# A URL without what can hold a secret: no user name or password, no query or fragment, and with -NoPath no path
+# either (a PAC file's path can hold a key).
+function Get-RpaDiagUrl([string]$Text, [switch]$NoPath) {
+  $uri = $null
+  if (-not [Uri]::TryCreate($Text.Trim(), [UriKind]::Absolute, [ref]$uri)) { return '(not a URL; left out)' }
+  if ($NoPath) { return ('{0}://{1}' -f $uri.Scheme, $uri.Authority) }
+  '{0}://{1}{2}' -f $uri.Scheme, $uri.Authority, $uri.AbsolutePath
+}
+
+# A value of a field that is copied: a string through Protect-RpaDiagText, a number, true or false as it is, a list of
+# those item by item; anything else (an object where a value was expected) is left out.
+function Get-RpaDiagValue($Value, [string[]]$Known) {
+  if ($null -eq $Value) { return $null }
+  if ($Value -is [string]) { return (Protect-RpaDiagText $Value $Known).Text }
+  if ($Value -is [bool] -or $Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) { return $Value }
+  if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('o') }
+  if ($Value -is [array]) { return ,@(foreach ($item in $Value) { Get-RpaDiagValue $item $Known }) }
+  '(left out)'
+}
+
+# A copy of -Object with only the fields -Fields names, in that order (never everything but some): a field that is not
+# there is not added, and every field that is not named is left out.
+function Select-RpaDiagFields($Object, [string[]]$Fields, [string[]]$Known) {
+  $copy = [ordered]@{}
+  if ($null -eq $Object) { return $copy }
+  $present = @($Object.PSObject.Properties | ForEach-Object { $_.Name })
+  foreach ($name in $Fields) {
+    if ($present -ccontains $name) { $copy[$name] = Get-RpaDiagValue $Object.$name $Known }
+  }
+  $copy
+}
+
+# The fields of each JSON file that are copied, and what each holds. What is left out and why is in rpa-diag.txt.
+function ConvertTo-RpaDiagInstall($Install, [string[]]$Known) {
+  $copy = Select-RpaDiagFields $Install @('version', 'user', 'mode', 'connection', 'runnerPort', 'browserPort', 'browser', 'runnerInnerPort', 'browserInnerPort', 'autoSignIn', 'allowFrom', 'publicNetwork', 'address', 'idleSeconds', 'listenAddresses', 'screenWidth', 'screenHeight') $Known
+  # What the install changed for signing in: what and where, never the value it found there before.
+  if ($Install.PSObject.Properties.Name -ccontains 'signInChanges') {
+    $copy['signInChanges'] = @(foreach ($change in @($Install.signInChanges)) { if ($change) { Select-RpaDiagFields $change @('kind', 'key', 'name') $Known } })
+  }
+  $copy
+}
+
+function ConvertTo-RpaDiagConnection($Connection, [string[]]$Known) {
+  $copy = Select-RpaDiagFields $Connection @('machineId', 'keyName', 'ca') $Known
+  $names = @($Connection.PSObject.Properties | ForEach-Object { $_.Name })
+  if ($names -ccontains 'url') { $copy['url'] = (Protect-RpaDiagText (Get-RpaDiagUrl ([string]$Connection.url)) $Known).Text }
+  if ($names -ccontains 'proxy') { $copy['proxy'] = (Protect-RpaDiagText (Get-RpaDiagUrl ([string]$Connection.proxy) -NoPath) $Known).Text }
+  if ($names -ccontains 'proxyCredential') { $copy['proxyCredential'] = '(left out: the proxy''s user name and password, which are stored protected with DPAPI)' }
+  $copy
+}
+
+function ConvertTo-RpaDiagPolicy($Policy, [string[]]$Known) {
+  $copy = Select-RpaDiagFields $Policy @('maxFileBytes', 'clipboardRead', 'gatedKeys') $Known
+  $names = @($Policy.PSObject.Properties | ForEach-Object { $_.Name })
+  if ($names -ccontains 'allowedApps') {
+    $copy['allowedApps'] = @(foreach ($app in @($Policy.allowedApps)) {
+        if (-not $app) { continue }
+        $entry = Select-RpaDiagFields $app @('exe', 'path', 'sha256', 'allowUserWritable') $Known
+        # An app's arguments can hold a password: only how many lists there are.
+        if ($app.PSObject.Properties.Name -ccontains 'allowedArgs') { $entry['allowedArgs'] = '({0} argument lists; left out, since an argument can hold a password)' -f @($app.allowedArgs).Count }
+        $entry
+      })
+  }
+  if ($names -ccontains 'writeControls') { $copy['writeControls'] = @(foreach ($control in @($Policy.writeControls)) { if ($control) { Select-RpaDiagFields $control @('exe', 'automationId') $Known } }) }
+  if ($names -ccontains 'helperProcesses') { $copy['helperProcesses'] = @(foreach ($helper in @($Policy.helperProcesses)) { if ($helper) { Select-RpaDiagFields $helper @('exe', 'pathPattern') $Known } }) }
+  $copy
+}
+
+function ConvertTo-RpaDiagState($State, [string[]]$Known) {
+  Select-RpaDiagFields $State @('sessionId', 'logonTime', 'lastFailure') $Known
+}
+
+# What a Windows tool (by its full path) said, one trimmed line each, through Protect-RpaDiagText; its error output and
+# exit code do not stop this script.
+function Get-RpaDiagToolLines([string]$Exe, [string[]]$Arguments, [string[]]$Known) {
+  $ErrorActionPreference = 'Continue'
+  try { $said = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) }
+  catch { $said = @('could not be run: {0}' -f $_.Exception.Message) }
+  @($said | ForEach-Object { (Protect-RpaDiagText $_ $Known).Text })
+}
+
+# The facts about this machine for rpa-diag.txt, as lines. Each is read on its own: one that cannot be read says so.
+function Get-RpaDiagFacts([string]$InstallDir, [string]$DataDir, [bool]$Enrolled, [string[]]$Known) {
+  $lines = @()
+  $system = [Environment]::SystemDirectory
+  $version = Read-RpaDiagFile (Join-Path $InstallDir 'VERSION') 256
+  if ($version -and $version.Text -and $version.Text.Trim() -match '^[0-9A-Za-z.+-]{1,64}$') { $lines += 'Package version: {0}' -f $version.Text.Trim() }
+  else { $lines += 'Package version: no VERSION file in {0}' -f $InstallDir }
+  try {
+    $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+    $lines += 'Windows: {0} {1} ({2}), build {3}.{4}, {5}' -f $os.ProductName, $os.DisplayVersion, $os.InstallationType, $os.CurrentBuild, $os.UBR, $(if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' })
+  } catch { $lines += 'Windows: could not be read: {0}' -f $_.Exception.Message }
+  try {
+    $console = [string](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).UserName
+    if ($console) { $lines += 'Console session: {0} is signed in' -f $console } else { $lines += 'Console session: nobody is signed in' }
+  } catch { $lines += 'Console session: could not be read: {0}' -f $_.Exception.Message }
+  $lines += 'Sessions (quser.exe):'
+  $lines += @(Get-RpaDiagToolLines (Join-Path $system 'quser.exe') @() $Known | ForEach-Object { '  {0}' -f $_ })
+  $webView = $null
+  foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') {
+    if (-not $webView) { try { $webView = [string](Get-ItemProperty -LiteralPath $key -ErrorAction Stop).pv } catch { } }
+  }
+  if ($webView -and $webView -ne '0.0.0.0') { $lines += 'WebView2 Runtime: {0}' -f $webView } else { $lines += 'WebView2 Runtime: not installed' }
+  $lines += 'Proxy of WinHTTP (netsh winhttp show proxy):'
+  $lines += @(Get-RpaDiagToolLines (Join-Path $system 'netsh.exe') @('winhttp', 'show', 'proxy') $Known | ForEach-Object { '  {0}' -f $_ })
+  $tool = Join-Path (Join-Path $InstallDir 'runner') 'RpaSupervisor.exe'
+  if ($Enrolled -and (Test-Path -LiteralPath $tool)) {
+    # The route the RPA Supervisor takes to RPA Control and its rule for RPA Control's certificate, as it reads them from
+    # connection.json: without a credential, and a PAC file's URL without its query.
+    $lines += 'Route to RPA Control (RpaSupervisor.exe route):'
+    try {
+      $result = Invoke-RpaSupervisorProgram $tool 'route' @() 30 'RpaSupervisor.exe route did not answer.'
+      $lines += @(($result.Output + "`n" + $result.Error) -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { '  {0}' -f (Protect-RpaDiagText $_.Trim() $Known).Text })
+    } catch { $lines += '  could not be read: {0}' -f (Protect-RpaDiagText $_.Exception.Message $Known).Text }
+  }
+  try {
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='RPA Supervisor'" -ErrorAction Stop
+    if ($service) { $lines += 'Service RPA Supervisor: {0}, start {1}, runs as {2}' -f $service.State, $service.StartMode, $service.StartName }
+    else { $lines += 'Service RPA Supervisor: not registered' }
+  } catch { $lines += 'Service RPA Supervisor: could not be read: {0}' -f $_.Exception.Message }
+  try {
+    $tasks = @(Get-ScheduledTask -TaskPath '\RPA\' -ErrorAction SilentlyContinue)
+    if ($tasks.Count -eq 0) { $lines += 'Scheduled tasks in \RPA\: none' }
+    foreach ($task in $tasks) {
+      $info = $null
+      try { $info = $task | Get-ScheduledTaskInfo -ErrorAction Stop } catch { }
+      if ($info) { $lines += 'Scheduled task \RPA\{0}: {1}, last run {2:o}, last result 0x{3:X8}' -f $task.TaskName, $task.State, $info.LastRunTime, $info.LastTaskResult }
+      else { $lines += 'Scheduled task \RPA\{0}: {1}' -f $task.TaskName, $task.State }
+    }
+  } catch { $lines += 'Scheduled tasks in \RPA\: could not be read: {0}' -f $_.Exception.Message }
+  foreach ($name in 'RpaRunner', 'RpaSupervisor', 'node') {
+    foreach ($process in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+      # node.exe only as the browser host of this install.
+      $file = $null
+      try { $file = [string]$process.Path } catch { }
+      if ($name -eq 'node' -and -not ($file -and $file.StartsWith($InstallDir + '\', [StringComparison]::OrdinalIgnoreCase))) { continue }
+      $started = $null
+      try { $started = $process.StartTime.ToUniversalTime().ToString('o') } catch { }
+      $lines += 'Process {0}.exe: id {1}, session {2}, started {3}' -f $name, $process.Id, $process.SessionId, $started
+    }
+  }
+  $lines
+}
+
 $show = Join-Path $PSScriptRoot 'Show-RpaConnection.ps1'
 $given = @{}
 if ($ShowTokens) { $given.ShowTokens = $true }
@@ -411,6 +683,148 @@ if ($Command -eq 'set-password' -and -not $Action -and -not $File -and $given.Co
   foreach ($line in @($result.Lines)) { Write-Output $line }
   exit $result.Code
 }
+if ($Command -eq 'diag' -and -not $File -and $given.Count -eq 0 -and -not $enrollGiven) {
+  # An administrator, checked first: the supervisor's folder and connection.json are for SYSTEM and administrators only.
+  # The check is the installer's (its module in the install folder); without the module, Windows is asked directly.
+  $admin = $null
+  try {
+    Import-Module (Join-Path $installDir 'RpaInstall.psd1') -Force
+    $admin = [bool](Test-RpaAdministrator)
+  } catch { }
+  if ($null -eq $admin) { $admin = (New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+  if (-not $admin) {
+    Write-Output 'rpa diag reads files only SYSTEM and administrators can read (the supervisor''s log, connection.json): run it from an administrator PowerShell. Nothing was written.'
+    exit 1
+  }
+
+  # Where the zip goes: the file given (ending in .zip), or a new file in the folder given, else in the current folder.
+  # Never in the data folder or the install folder: the next rpa diag, and an uninstall, would find it there.
+  $dataDir = Join-Path $env:ProgramData 'RPA Runner'
+  $stamp = [DateTime]::UtcNow
+  try { $target = Get-RpaTypedPath $(if ($Action) { $Action } else { '.' }) } catch { Write-Output ('{0} Nothing was written.' -f $_.Exception.Message); exit 1 }
+  if ($target -notmatch '\.zip$') {
+    $machine = $env:COMPUTERNAME -replace '[^A-Za-z0-9._-]', '_'
+    $target = Join-Path $target ('rpa-diag-{0}-{1}.zip' -f $machine, $stamp.ToString('yyyyMMdd-HHmmss'))
+  }
+  $folder = Split-Path -Parent $target
+  if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+    Write-Output ('{0} is not a folder. Nothing was written.' -f $folder)
+    exit 1
+  }
+  foreach ($own in $dataDir, $installDir) {
+    if (($folder.TrimEnd('\') + '\').StartsWith($own.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+      Write-Output ('rpa diag writes nothing into {0}: give a folder outside it, such as your Desktop. Nothing was written.' -f $own)
+      exit 1
+    }
+  }
+
+  Add-RpaDiagTypes
+  Add-Type -AssemblyName System.IO.Compression
+  $logDir = Join-Path $dataDir 'logs'
+  $supervisorDir = Join-Path $dataDir 'supervisor'
+  # This machine's tokens, to take out of every text wherever they are.
+  $known = @()
+  foreach ($name in 'token', 'browser-token') {
+    $read = Read-RpaDiagFile (Join-Path $dataDir $name) 4096
+    if ($read -and $read.Text) { $known += $read.Text.Trim() }
+  }
+  $notes = New-Object Collections.Generic.List[string]
+  $redacted = 0
+  $lastFailure = $null
+
+  # The zip, made new (never over a file that is there); a run that fails removes what it made.
+  try { $stream = New-Object IO.FileStream($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
+  catch { Write-Output ('{0} could not be made: {1} Nothing was written.' -f $target, $_.Exception.GetBaseException().Message); exit 1 }
+  try {
+    $zip = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Create)
+    function Add-RpaDiagEntry([string]$Name, [string]$Text) {
+      $entry = $zip.CreateEntry($Name, [IO.Compression.CompressionLevel]::Optimal)
+      $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding $false))
+      try { $writer.Write($Text) } finally { $writer.Dispose() }
+    }
+
+    # The logs, current and rotated, by their names only: logs\ (the runner, the browser and their start scripts),
+    # supervisor\ (the RPA Supervisor) and install.log in the install folder; and the runner's daily files of earlier
+    # versions, the three newest. Each through the rules above.
+    $sets = @(
+      @{ Folder = $logDir; Into = 'logs'; Names = '^(runner|runner\.out|runner\.err|browser\.out|browser\.err|start-runner|start-browser)(\.[12])?\.log$'; Earlier = '^runner-[0-9]{8}\.log$' }
+      @{ Folder = $supervisorDir; Into = 'supervisor'; Names = '^supervisor(\.[12])?\.log$'; Earlier = $null }
+      @{ Folder = $installDir; Into = 'install'; Names = '^install(\.[12])?\.log$'; Earlier = $null }
+    )
+    foreach ($set in $sets) {
+      $item = Get-Item -LiteralPath $set.Folder -Force -ErrorAction SilentlyContinue
+      if (-not $item) { $notes.Add(('{0}: not there' -f $set.Folder)); continue }
+      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $notes.Add(('{0}: not read: it is a link or junction, which is not followed' -f $set.Folder)); continue }
+      try { $all = @([IO.Directory]::GetFiles($set.Folder) | ForEach-Object { [IO.Path]::GetFileName($_) }) }
+      catch { $notes.Add(('{0}: not read: {1}' -f $set.Folder, $_.Exception.GetBaseException().Message)); continue }
+      $names = @($all | Where-Object { $_ -match $set.Names } | Sort-Object)
+      if ($set.Earlier) { $names += @($all | Where-Object { $_ -match $set.Earlier } | Sort-Object -Descending | Select-Object -First 3) }
+      foreach ($name in $names) {
+        $read = Read-RpaDiagFile (Join-Path $set.Folder $name) (51MB)
+        if (-not $read) { continue }
+        if ($read.Problem) { $notes.Add(('{0}\{1}: not read: {2}' -f $set.Folder, $name, $read.Problem)); continue }
+        $clean = Protect-RpaDiagText $read.Text $known
+        $redacted += $clean.Count
+        Add-RpaDiagEntry ('{0}/{1}' -f $set.Into, $name) $clean.Text
+        if ($set.Into -eq 'supervisor' -and -not $lastFailure) {
+          $fail = @($clean.Text -split "`r?`n" | Where-Object { $_ -cmatch '^\S+ FAIL ' } | Select-Object -Last 1)
+          if ($fail.Count -gt 0) { $lastFailure = $fail[0] }
+        }
+      }
+    }
+
+    # The JSON files, each with only the fields named in its ConvertTo-RpaDiag function.
+    $connection = $null
+    $files = @(
+      @{ Path = Join-Path $installDir 'install.json'; Name = 'install.json'; Convert = 'ConvertTo-RpaDiagInstall' }
+      @{ Path = Join-Path $dataDir 'connection.json'; Name = 'connection.json'; Convert = 'ConvertTo-RpaDiagConnection' }
+      @{ Path = Join-Path $dataDir 'policy.json'; Name = 'policy.json'; Convert = 'ConvertTo-RpaDiagPolicy' }
+      @{ Path = Join-Path $supervisorDir 'supervisor-state.json'; Name = 'supervisor-state.json'; Convert = 'ConvertTo-RpaDiagState' }
+    )
+    $state = $null
+    foreach ($file in $files) {
+      $read = Read-RpaDiagFile $file.Path (1MB)
+      if (-not $read) { $notes.Add(('{0}: not there' -f $file.Path)); continue }
+      if ($read.Problem) { $notes.Add(('{0}: not read: {1}' -f $file.Path, $read.Problem)); continue }
+      $parsed = $null
+      try { $parsed = $read.Text | ConvertFrom-Json } catch { }
+      if (-not $parsed) { $notes.Add(('{0}: not JSON, so nothing of it was copied' -f $file.Path)); continue }
+      if ($file.Name -eq 'connection.json') { $connection = $parsed }
+      if ($file.Name -eq 'supervisor-state.json') { $state = $parsed }
+      Add-RpaDiagEntry $file.Name ((& $file.Convert $parsed $known) | ConvertTo-Json -Depth 6)
+    }
+
+    # rpa-diag.txt: the machine, the last error and what was left out.
+    $summary = @(('rpa diag, {0:yyyy-MM-dd HH:mm:ss} UTC, on {1}' -f $stamp, $env:COMPUTERNAME))
+    $summary += Get-RpaDiagFacts $installDir $dataDir ([bool]$connection) $known
+    $summary += 'Last enrollment or connection error:'
+    if ($state -and $state.lastFailure) { $summary += '  supervisor-state.json: {0}' -f (Protect-RpaDiagText ([string]$state.lastFailure) $known).Text }
+    if ($lastFailure) { $summary += '  supervisor.log: {0}' -f $lastFailure }
+    if (-not (($state -and $state.lastFailure) -or $lastFailure)) { $summary += '  none recorded' }
+    $summary += 'Left out of this zip:'
+    $summary += '  the tokens, the machine key, the certificates'' private keys, the bot user''s password (an LSA secret) and the'
+    $summary += '  proxy''s user name and password; of install.json, connection.json, policy.json and supervisor-state.json'
+    $summary += '  every field not named in rpa diag (the earlier values of sign-in settings, the arguments of allowed apps, a'
+    $summary += '  proxy URL''s path and query); in the logs, every value of a secret''s shape and this machine''s tokens,'
+    $summary += ('  replaced by [redacted] ({0} replaced).' -f $redacted)
+    foreach ($note in $notes) { $summary += '  {0}' -f $note }
+    Add-RpaDiagEntry 'rpa-diag.txt' (($summary -join "`r`n") + "`r`n")
+    $zip.Dispose()
+    $zip = $null
+  } catch {
+    $why = $_.Exception.GetBaseException().Message
+    if ($zip) { try { $zip.Dispose() } catch { } }
+    try { $stream.Dispose() } catch { }
+    Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+    Write-Output ('rpa diag did not finish: {0} Nothing was left behind.' -f $why)
+    exit 1
+  } finally {
+    try { $stream.Dispose() } catch { }
+  }
+  foreach ($note in $notes) { Write-Output $note }
+  Write-Output ('{0} holds no passwords, tokens or keys; it holds the RPA logs, install.json, connection.json and policy.json without their secrets, the services and scheduled tasks, the package, Windows and WebView2 versions, the sessions, the proxy settings and the last connection error: send it to support as it is.' -f $target)
+  exit 0
+}
 Write-Output 'Usage:'
 Write-Output '  rpa connection [-ShowTokens] [-Address <name or address>]   the lines and values for the n8n credentials'
 Write-Output '  rpa status                                                 the programs, the mode, the sessions and RPA Control'
@@ -418,4 +832,5 @@ Write-Output '  rpa policy apply <file>                                    RpaPo
 Write-Output '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
 Write-Output '             [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
 Write-Output '  rpa set-password                                           stores a new password of the bot user (read from the input)'
+Write-Output '  rpa diag [<folder or .zip file>]                           writes one zip for support, without passwords, tokens or keys'
 exit 1

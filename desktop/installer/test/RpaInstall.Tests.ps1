@@ -4766,6 +4766,24 @@ Describe "The installer's ending" {
       Add-RpaInstallLog @{ InstallDir = $folder } "text`r`n"
       Test-Path -LiteralPath $folder | Should -BeFalse
     }
+
+    # The rule of every log of the package: rotated at 50 MiB, two older files kept.
+    It 'rotates install.log at 50 MiB into install.1.log and install.2.log' {
+      $folder = Join-Path $TestDrive 'install-rotated'
+      New-Item -ItemType Directory -Path $folder | Out-Null
+      $log = Join-Path $folder 'install.log'
+      [IO.File]::WriteAllText((Join-Path $folder 'install.2.log'), "oldest`r`n")
+      [IO.File]::WriteAllText((Join-Path $folder 'install.1.log'), "older`r`n")
+      $stream = [IO.File]::Create($log)
+      try { $stream.SetLength(50MB - 6) } finally { $stream.Dispose() }
+      # Exactly 50 MiB: no rotation yet. The next text would pass it.
+      Add-RpaInstallLog @{ InstallDir = $folder } "fits`r`n"
+      Add-RpaInstallLog @{ InstallDir = $folder } "next`r`n"
+      (Get-Item -LiteralPath (Join-Path $folder 'install.1.log')).Length | Should -Be (50MB)
+      [IO.File]::ReadAllText((Join-Path $folder 'install.2.log')) | Should -BeExactly "older`r`n"
+      [IO.File]::ReadAllText($log) | Should -BeExactly "next`r`n"
+      Test-Path -LiteralPath (Join-Path $folder 'install.3.log') | Should -BeFalse
+    }
   }
 
   It 'Invoke-RpaInstallPlan names each step as a line, or with -Progress as one progress line, and says which step failed' {
@@ -5576,6 +5594,7 @@ public static class Program {
       '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
       '             [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
       '  rpa set-password                                           stores a new password of the bot user (read from the input)'
+      '  rpa diag [<folder or .zip file>]                           writes one zip for support, without passwords, tokens or keys'
     )
   }
   AfterAll { Remove-Item -LiteralPath $script:RpaRoot -Recurse -Force -ErrorAction SilentlyContinue }
@@ -5607,6 +5626,9 @@ public static class Program {
     @{ Why = 'set-password with a word after it (a password is never an argument)'; Arguments = @('set-password', 'Secret-1') }
     @{ Why = 'set-password with -ShowTokens'; Arguments = @('set-password', '-ShowTokens') }
     @{ Why = 'set-password with -ControlUrl'; Arguments = @('set-password', '-ControlUrl', 'https://rpa.example.com') }
+    @{ Why = 'diag with two folders'; Arguments = @('diag', 'a', 'b') }
+    @{ Why = 'diag with -ShowTokens'; Arguments = @('diag', '-ShowTokens') }
+    @{ Why = 'diag with -Proxy'; Arguments = @('diag', '-Proxy', 'http://proxy.example.com:3128') }
   ) {
     $output = @(& $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript @Arguments)
     $output | Should -BeExactly $script:Usage
@@ -5703,6 +5725,227 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $names = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
       $names | Should -Not -BeNullOrEmpty
       @($names | Where-Object { $_ -match 'Password|Secret' }) | Should -BeNullOrEmpty
+    }
+  }
+
+  # rpa diag on a made-up machine: the install folder above (with a stand-in of the installer's module whose
+  # administrator check a variable turns off) and a data folder under a made-up ProgramData. Every kind of secret a
+  # machine holds is planted where rpa diag reads (the logs, also in UTF-16, the JSON files, the token files) and beside
+  # it: a link and a second name (a hard link) in logs\ that lead to a file only administrators should read. None may be
+  # in the zip, as UTF-8 or as UTF-16, in its own bytes or in any file in it. The secrets are made at run time.
+  Context 'rpa diag' -Skip:($env:OS -ne 'Windows_NT') {
+    BeforeAll {
+      $install = Split-Path -Parent $script:RpaInstallFile
+      Set-Content -LiteralPath (Join-Path $install 'RpaInstall.psd1') -Value "@{ ModuleVersion = '1.0'; RootModule = 'RpaInstall.psm1' }"
+      Set-Content -LiteralPath (Join-Path $install 'RpaInstall.psm1') -Value 'function Test-RpaAdministrator { $env:RPA_TEST_NOT_ADMIN -ne ''1'' }'
+      Set-Content -LiteralPath (Join-Path $install 'VERSION') -Value '0.3.0'
+      $script:DiagProgramData = Join-Path $script:RpaRoot 'ProgramData'
+      $data = Join-Path $script:DiagProgramData 'RPA Runner'
+      $script:DiagData = $data
+      $logs = Join-Path $data 'logs'
+      $supervisor = Join-Path $data 'supervisor'
+      $outside = Join-Path $script:RpaRoot 'outside'
+      $script:DiagOut = Join-Path $script:RpaRoot 'diag-out'
+      New-Item -ItemType Directory -Force -Path $logs, $supervisor, $outside, $script:DiagOut | Out-Null
+
+      function New-MadeUpSecret([string]$Prefix, [int]$Length = 43) {
+        $alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+        $Prefix + (-join (1..$Length | ForEach-Object { $alphabet[(Get-Random -Maximum 64)] }))
+      }
+      $script:Planted = [ordered]@{
+        'enrollment token' = New-MadeUpSecret 'rpa_et_'
+        'client key' = New-MadeUpSecret 'rpa_ck_'
+        'channel secret' = New-MadeUpSecret 'rpa_ch_'
+        'admin key' = New-MadeUpSecret 'rpa_ak_'
+        'session cookie' = New-MadeUpSecret 'rpa_cs_'
+        'runner token' = New-MadeUpSecret 'r' 47
+        'browser token' = New-MadeUpSecret 'b' 47
+        'bearer token' = New-MadeUpSecret 'e' 39
+        'basic credential' = New-MadeUpSecret 'c' 31
+        'proxy password' = New-MadeUpSecret 'p' 23
+        'PAC key' = New-MadeUpSecret 'k' 23
+        'bot user password' = New-MadeUpSecret 'u' 23
+        'machine key' = New-MadeUpSecret 'm' 63
+        'typed value' = New-MadeUpSecret 't' 23
+      }
+      $s = $script:Planted
+      function Write-Utf8([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false)) }
+
+      Write-Utf8 (Join-Path $data 'token') ($s['runner token'] + "`r`n")
+      Write-Utf8 (Join-Path $data 'browser-token') ($s['browser token'] + "`r`n")
+      Write-Utf8 (Join-Path $logs 'runner.log') ((@(
+            '2026-12-03T08:00:00.000Z INFO a line without a secret'
+            ('2026-12-03T08:00:01.000Z WARN enrollment {0}' -f $s['enrollment token'])
+            ('2026-12-03T08:00:02.000Z WARN Authorization: Bearer {0}' -f $s['bearer token'])
+            ('2026-12-03T08:00:03.000Z WARN client {0} channel {1} admin {2} cookie {3}' -f $s['client key'], $s['channel secret'], $s['admin key'], $s['session cookie'])
+            ('2026-12-03T08:00:04.000Z WARN tokens {0} and {1}' -f $s['runner token'], $s['browser token'])
+            ('2026-12-03T08:00:05.000Z WARN proxy http://CORP%5Cbot:{0}@proxy.example.com:3128 pac https://pac.example.com/proxy.pac?key={1}' -f $s['proxy password'], $s['PAC key'])
+            ('2026-12-03T08:00:06.000Z WARN Proxy-Authorization: Basic {0}' -f $s['basic credential'])
+          ) -join "`r`n") + "`r`n")
+      # The output files, in UTF-16 with and without its byte order mark, as Windows PowerShell writes text.
+      [IO.File]::WriteAllText((Join-Path $logs 'runner.out.log'), ('{0} {1}' -f $s['runner token'], $s['client key']), [Text.Encoding]::Unicode)
+      [IO.File]::WriteAllBytes((Join-Path $logs 'runner.err.log'), [Text.Encoding]::Unicode.GetBytes(('{0} {1}' -f $s['browser token'], $s['channel secret'])))
+      Write-Utf8 (Join-Path $logs 'start-runner.log') ('starting with {0}' -f $s['enrollment token'])
+      Write-Utf8 (Join-Path $logs 'browser.err.log') ('RPA browser: Bearer {0}' -f $s['bearer token'])
+      Write-Utf8 (Join-Path $logs 'runner-20261101.log') ('an earlier version with {0}' -f $s['admin key'])
+      # What only administrators should read, which no rule knows the shape of, reached through logs\: a link and a hard
+      # link the bot user could make there.
+      $secretText = '{0} {1} {2}' -f $s['bot user password'], $s['machine key'], $s['typed value']
+      Write-Utf8 (Join-Path $outside 'linked.txt') $secretText
+      Write-Utf8 (Join-Path $outside 'hard-linked.txt') $secretText
+      New-Item -ItemType SymbolicLink -Path (Join-Path $logs 'runner.1.log') -Target (Join-Path $outside 'linked.txt') | Out-Null
+      New-Item -ItemType HardLink -Path (Join-Path $logs 'runner.2.log') -Target (Join-Path $outside 'hard-linked.txt') | Out-Null
+      Write-Utf8 (Join-Path $supervisor 'supervisor.log') ((@(
+            ('2026-12-03T08:00:00.000Z FAIL The enrollment did not go through: {0}' -f $s['enrollment token'])
+            '2026-12-03T08:00:01.000Z INFO The RPA Supervisor started.'
+            ('2026-12-03T08:00:02.000Z FAIL The connection to RPA Control stopped: Bearer {0}' -f $s['bearer token'])
+          ) -join "`r`n") + "`r`n")
+      Write-Utf8 (Join-Path $supervisor 'supervisor-state.json') (@{ sessionId = 3; logonTime = '2026-12-03T07:59:00Z'; lastFailure = ('WrongPassword: {0}' -f $s['client key']); password = $s['bot user password'] } | ConvertTo-Json)
+      Write-Utf8 (Join-Path $install 'install.log') ('rpa enroll: {0} Bearer {1}' -f $s['enrollment token'], $s['bearer token'])
+      Set-RpaTestInstall @{
+        version = '0.3.0'; user = 'rpa-runner'; mode = 'unattended'; connection = 'outbound'; runnerPort = 8765; runnerInnerPort = 18765; idleSeconds = 15
+        listenAddresses = @('127.0.0.1'); allowFrom = 'none'; supervisorPassword = $s['bot user password']; token = $s['runner token']
+        signInChanges = @(@{ kind = 'registry'; key = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; name = 'DefaultPassword'; existed = $true; type = 'String'; value = $s['bot user password'] })
+      }
+      Write-Utf8 (Join-Path $data 'connection.json') (@{
+          url = 'https://rpa.example.com/'; machineId = 'i8AdfsWD1_s4V5Rk6lEhRg'; keyName = 'rpa-machine-0a1b2c3d'
+          proxy = ('https://pac.example.com/{0}/proxy.pac?key={0}' -f $s['PAC key']); proxyCredential = $s['proxy password']; enrollmentToken = $s['enrollment token']; machineKey = $s['machine key']
+        } | ConvertTo-Json)
+      Write-Utf8 (Join-Path $data 'policy.json') (@{
+          allowedApps = @(@{ exe = 'ErpDemo.exe'; path = 'C:\Program Files\ERP Demo\ErpDemo.exe'; allowedArgs = @(, @('--password', $s['typed value'])) })
+          writeControls = @(@{ exe = 'ErpDemo.exe'; automationId = 'btnPost' }); gatedKeys = @('Ctrl+S'); maxFileBytes = 20971520; secret = $s['machine key']
+        } | ConvertTo-Json -Depth 6)
+
+      function Invoke-RpaDiag([string[]]$Arguments) {
+        $saved = $env:ProgramData
+        $env:ProgramData = $script:DiagProgramData
+        try { @(& $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript diag @Arguments) }
+        finally { $env:ProgramData = $saved }
+      }
+      # Every file under the made-up machine with its size and last write, to show that rpa diag changed none.
+      function Get-RpaTestTree {
+        @(Get-ChildItem -LiteralPath $script:RpaRoot -Recurse -Force -File | Where-Object { -not $_.FullName.StartsWith($script:DiagOut) } |
+            ForEach-Object { '{0} {1} {2}' -f $_.FullName, $_.Length, $_.LastWriteTimeUtc.Ticks } | Sort-Object)
+      }
+      # The zip as text, one character per byte (Latin-1): the file itself, then each file in it uncompressed. A byte
+      # sequence in it is found as a string.
+      function Get-ZipBytes([string]$Path) {
+        Add-Type -AssemblyName System.IO.Compression
+        $latin = [Text.Encoding]::GetEncoding(28591)
+        $parts = @($latin.GetString([IO.File]::ReadAllBytes($Path)))
+        $zip = New-Object IO.Compression.ZipArchive([IO.File]::OpenRead($Path), [IO.Compression.ZipArchiveMode]::Read)
+        try {
+          foreach ($entry in $zip.Entries) {
+            $memory = New-Object IO.MemoryStream
+            $open = $entry.Open()
+            try { $open.CopyTo($memory) } finally { $open.Dispose() }
+            $parts += $latin.GetString($memory.ToArray())
+          }
+        } finally { $zip.Dispose() }
+        $parts -join "`n"
+      }
+      function Get-ZipText([string]$Path, [string]$Name) {
+        Add-Type -AssemblyName System.IO.Compression
+        $zip = New-Object IO.Compression.ZipArchive([IO.File]::OpenRead($Path), [IO.Compression.ZipArchiveMode]::Read)
+        try {
+          $reader = New-Object IO.StreamReader($zip.GetEntry($Name).Open(), (New-Object Text.UTF8Encoding $false))
+          try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } finally { $zip.Dispose() }
+      }
+
+      $script:DiagBefore = Get-RpaTestTree
+      $script:DiagSaid = Invoke-RpaDiag @($script:DiagOut)
+      $script:DiagCode = $LASTEXITCODE
+      $script:DiagZip = @(Get-ChildItem -LiteralPath $script:DiagOut -Filter '*.zip')
+    }
+    AfterAll {
+      $env:RPA_TEST_NOT_ADMIN = $null
+      Set-RpaTestInstall $script:Unattended
+    }
+
+    It 'writes one zip where it was told, says so in its last line, and changes nothing else' {
+      $script:DiagCode | Should -Be 0
+      $script:DiagZip.Count | Should -Be 1
+      $script:DiagZip[0].Name | Should -Match ('^rpa-diag-{0}-[0-9]{{8}}-[0-9]{{6}}\.zip$' -f [regex]::Escape(($env:COMPUTERNAME -replace '[^A-Za-z0-9._-]', '_')))
+      $script:DiagSaid[-1] | Should -BeExactly ('{0} holds no passwords, tokens or keys; it holds the RPA logs, install.json, connection.json and policy.json without their secrets, the services and scheduled tasks, the package, Windows and WebView2 versions, the sessions, the proxy settings and the last connection error: send it to support as it is.' -f $script:DiagZip[0].FullName)
+      Get-RpaTestTree | Should -BeExactly $script:DiagBefore
+    }
+
+    It 'holds no <Kind>, as UTF-8 or UTF-16' -ForEach @(
+      @{ Kind = 'enrollment token' }, @{ Kind = 'client key' }, @{ Kind = 'channel secret' }, @{ Kind = 'admin key' }, @{ Kind = 'session cookie' }
+      @{ Kind = 'runner token' }, @{ Kind = 'browser token' }, @{ Kind = 'bearer token' }, @{ Kind = 'basic credential' }, @{ Kind = 'proxy password' }
+      @{ Kind = 'PAC key' }, @{ Kind = 'bot user password' }, @{ Kind = 'machine key' }, @{ Kind = 'typed value' }
+    ) {
+      $bytes = Get-ZipBytes $script:DiagZip[0].FullName
+      $latin = [Text.Encoding]::GetEncoding(28591)
+      $secret = $script:Planted[$Kind]
+      $bytes.Contains($latin.GetString([Text.Encoding]::UTF8.GetBytes($secret))) | Should -BeFalse
+      $bytes.Contains($latin.GetString([Text.Encoding]::Unicode.GetBytes($secret))) | Should -BeFalse
+    }
+
+    It 'holds the logs it can read safely, and the JSON files with their named fields only' {
+      Add-Type -AssemblyName System.IO.Compression
+      $zip = New-Object IO.Compression.ZipArchive([IO.File]::OpenRead($script:DiagZip[0].FullName), [IO.Compression.ZipArchiveMode]::Read)
+      try { $names = [string[]]@($zip.Entries | ForEach-Object { $_.FullName }) } finally { $zip.Dispose() }
+      [Array]::Sort($names, [StringComparer]::Ordinal)
+      $names | Should -BeExactly @('connection.json', 'install.json', 'install/install.log', 'logs/browser.err.log', 'logs/runner-20261101.log', 'logs/runner.err.log', 'logs/runner.log', 'logs/runner.out.log', 'logs/start-runner.log', 'policy.json', 'rpa-diag.txt', 'supervisor-state.json', 'supervisor/supervisor.log')
+      $path = $script:DiagZip[0].FullName
+
+      $runnerLog = Get-ZipText $path 'logs/runner.log'
+      $runnerLog | Should -Match 'INFO a line without a secret'
+      $runnerLog | Should -Match ([regex]::Escape('Authorization: Bearer [redacted]'))
+      $runnerLog | Should -Match ([regex]::Escape('http://CORP%5Cbot:[redacted]@proxy.example.com:3128 pac https://pac.example.com/proxy.pac?[redacted]'))
+      Get-ZipText $path 'logs/runner.out.log' | Should -BeExactly '[redacted] [redacted]'
+
+      $installJson = Get-ZipText $path 'install.json' | ConvertFrom-Json
+      @($installJson.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('version', 'user', 'mode', 'connection', 'runnerPort', 'runnerInnerPort', 'allowFrom', 'idleSeconds', 'listenAddresses', 'signInChanges')
+      @($installJson.signInChanges[0].PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('kind', 'key', 'name')
+      $connection = Get-ZipText $path 'connection.json' | ConvertFrom-Json
+      @($connection.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('machineId', 'keyName', 'url', 'proxy', 'proxyCredential')
+      $connection.url | Should -BeExactly 'https://rpa.example.com/'
+      $connection.proxy | Should -BeExactly 'https://pac.example.com'
+      $connection.proxyCredential | Should -Match '^\(left out'
+      $policy = Get-ZipText $path 'policy.json' | ConvertFrom-Json
+      @($policy.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('maxFileBytes', 'gatedKeys', 'allowedApps', 'writeControls')
+      $policy.allowedApps[0].exe | Should -BeExactly 'ErpDemo.exe'
+      $policy.allowedApps[0].allowedArgs | Should -Match '^\(1 argument lists; left out'
+      $state = Get-ZipText $path 'supervisor-state.json' | ConvertFrom-Json
+      @($state.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('sessionId', 'logonTime', 'lastFailure')
+      $state.lastFailure | Should -BeExactly 'WrongPassword: [redacted]'
+    }
+
+    It 'says what it is about the machine, the last error, and what it did not read and why' {
+      $summary = (Get-ZipText $script:DiagZip[0].FullName 'rpa-diag.txt') -split "`r`n"
+      foreach ($start in 'Package version: 0.3.0', 'Windows: ', 'Console session: ', 'WebView2 Runtime: ', 'Service RPA Supervisor: ', 'Scheduled task', 'Route to RPA Control (RpaSupervisor.exe route):') {
+        @($summary | Where-Object { $_.StartsWith($start) }).Count | Should -BeGreaterThan 0 -Because $start
+      }
+      $summary | Should -Contain '  supervisor-state.json: WrongPassword: [redacted]'
+      $summary | Should -Contain '  supervisor.log: 2026-12-03T08:00:02.000Z FAIL The connection to RPA Control stopped: Bearer [redacted]'
+      $summary | Should -Contain ('  {0}: not read: it is a link (a reparse point), which is not followed' -f (Join-Path (Join-Path $script:DiagData 'logs') 'runner.1.log'))
+      $summary | Should -Contain ('  {0}: not read: it has 2 names (a hard link), so it could be another file' -f (Join-Path (Join-Path $script:DiagData 'logs') 'runner.2.log'))
+      $script:DiagSaid | Should -Contain ('{0}: not read: it is a link (a reparse point), which is not followed' -f (Join-Path (Join-Path $script:DiagData 'logs') 'runner.1.log'))
+    }
+
+    It 'refuses <Why>, and writes nothing' -ForEach @(
+      @{ Why = 'a prompt that is not an administrator''s'; NotAdmin = $true; Where = 'out'; Expected = '^rpa diag reads files only SYSTEM and administrators can read \(the supervisor''s log, connection\.json\): run it from an administrator PowerShell\. Nothing was written\.$' }
+      @{ Why = 'a folder inside the data folder'; NotAdmin = $false; Where = 'logs'; Expected = '^rpa diag writes nothing into .*RPA Runner: give a folder outside it, such as your Desktop\. Nothing was written\.$' }
+      @{ Why = 'the install folder'; NotAdmin = $false; Where = 'install'; Expected = '^rpa diag writes nothing into .*RPA Runner: give a folder outside it, such as your Desktop\. Nothing was written\.$' }
+      @{ Why = 'a folder that is not there'; NotAdmin = $false; Where = 'missing'; Expected = '^.*missing is not a folder\. Nothing was written\.$' }
+    ) {
+      $folder = switch ($Where) {
+        'out' { Join-Path $script:RpaRoot 'diag-refused' }
+        'logs' { Join-Path $script:DiagData 'logs' }
+        'install' { Split-Path -Parent $script:RpaInstallFile }
+        'missing' { Join-Path $script:RpaRoot 'missing' }
+      }
+      New-Item -ItemType Directory -Force -Path (Join-Path $script:RpaRoot 'diag-refused') | Out-Null
+      $before = Get-RpaTestTree
+      if ($NotAdmin) { $env:RPA_TEST_NOT_ADMIN = '1' }
+      try { $said = Invoke-RpaDiag @($folder) } finally { $env:RPA_TEST_NOT_ADMIN = $null }
+      $LASTEXITCODE | Should -Be 1
+      $said.Count | Should -Be 1
+      $said[0] | Should -Match $Expected
+      Get-RpaTestTree | Should -BeExactly $before
     }
   }
 
@@ -6205,6 +6448,65 @@ else { 'port={0} bind={1}' -f $env:RPA_BROWSER_PORT, $env:RPA_BROWSER_BIND }
     @{ Name = 'start-runner.ps1'; Mode = 'unattended, dialing out to RPA Control,'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'unattended'; connection = 'outbound'; runnerInnerPort = 18765; browserInnerPort = 13000 }; Expected = 'port=18765 bind=127.0.0.1' }
   ) {
     Invoke-StartScript $Name $Install | Should -BeExactly @($Expected)
+  }
+
+  # start-loop.ps1's own log (start-<Name>.log) and the programs' output files follow the rule of every log of the
+  # package: start-<Name>.log rotates at 50 MiB, the output files at each start, two older files are kept, nothing is
+  # written through a link, and a line that cannot be written does not stop the loop. The loop never ends, so its two
+  # functions are taken from the script and run here.
+  Context "start-loop.ps1's logs" -Skip:($env:OS -ne 'Windows_NT') {
+    BeforeAll {
+      $path = Join-Path (Join-Path $script:InstallerDir 'scripts') 'start-loop.ps1'
+      $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)
+      $script:LoopFunctions = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Extent.Text }) -join "`n"
+    }
+    BeforeEach {
+      . ([scriptblock]::Create($script:LoopFunctions))
+      $logDir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+      New-Item -ItemType Directory -Path $logDir | Out-Null
+      $Name = 'runner'
+      $file = Join-Path $logDir 'start-runner.log'
+    }
+
+    It 'defines Move-RpaLog and Log' {
+      @(Get-Command Move-RpaLog, Log -CommandType Function).Count | Should -Be 2
+    }
+
+    It 'adds a line, and at 50 MiB moves start-<Name>.log to .1.log and .1.log to .2.log' {
+      [IO.File]::WriteAllText((Join-Path $logDir 'start-runner.2.log'), "oldest`r`n")
+      [IO.File]::WriteAllText((Join-Path $logDir 'start-runner.1.log'), "older`r`n")
+      $stream = [IO.File]::Create($file)
+      try { $stream.SetLength(50MB - 10) } finally { $stream.Dispose() }
+      Log 'runner exited with code 1; starting it again in 10 s'
+      (Get-Item -LiteralPath (Join-Path $logDir 'start-runner.1.log')).Length | Should -Be (50MB - 10)
+      [IO.File]::ReadAllText((Join-Path $logDir 'start-runner.2.log')) | Should -BeExactly "older`r`n"
+      @(Get-Content -LiteralPath $file).Count | Should -Be 1
+      (Get-Content -LiteralPath $file) | Should -Match ' runner exited with code 1; starting it again in 10 s$'
+      Test-Path -LiteralPath (Join-Path $logDir 'start-runner.3.log') | Should -BeFalse
+    }
+
+    It 'moves an output file to .1.log and .1.log to .2.log at a start' {
+      foreach ($pair in @(@('runner.out.log', 'run 3'), @('runner.out.1.log', 'run 2'), @('runner.out.2.log', 'run 1'))) { [IO.File]::WriteAllText((Join-Path $logDir $pair[0]), $pair[1]) }
+      Move-RpaLog (Join-Path $logDir 'runner.out.log')
+      Test-Path -LiteralPath (Join-Path $logDir 'runner.out.log') | Should -BeFalse
+      [IO.File]::ReadAllText((Join-Path $logDir 'runner.out.1.log')) | Should -BeExactly 'run 3'
+      [IO.File]::ReadAllText((Join-Path $logDir 'runner.out.2.log')) | Should -BeExactly 'run 2'
+    }
+
+    It 'writes nothing through a link at the name of its log' {
+      $outside = Join-Path $TestDrive 'outside.txt'
+      [IO.File]::WriteAllText($outside, 'not a log')
+      New-Item -ItemType SymbolicLink -Path $file -Target $outside | Out-Null
+      Log 'starting C:\Program Files\RPA Runner\runner\RpaRunner.exe'
+      [IO.File]::ReadAllText($outside) | Should -BeExactly 'not a log'
+    }
+
+    It 'drops a line it cannot write, and goes on' {
+      $held = [IO.File]::Open($file, 'OpenOrCreate', 'ReadWrite', 'None')
+      try { { Log 'starting C:\Program Files\RPA Runner\runner\RpaRunner.exe' } | Should -Not -Throw } finally { $held.Dispose() }
+      Log 'runner exited with code 0; starting it again in 10 s'
+      @(Get-Content -LiteralPath $file).Count | Should -Be 1
+    }
   }
 }
 
