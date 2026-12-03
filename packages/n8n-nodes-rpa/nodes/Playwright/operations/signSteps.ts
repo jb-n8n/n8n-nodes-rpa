@@ -10,7 +10,7 @@ import {
 } from '../format.js';
 import { configErrorItem } from '../output.js';
 import { rejectedRecord, signedRecord, type StepsRecord } from '../rows.js';
-import { asBoolean, asString, checkMaxItems, credentialId, errorMessage, isObject, literalRaw, SITE_LOGIN_NO_ID, splitList } from './common.js';
+import { asBoolean, asString, checkMaxItems, credentialId, errorMessage, isObject, literalRaw, SITE_LOGIN_NO_ID, siteLoginData, splitList } from './common.js';
 
 export const WRITE_STEPS_BROWSER = 'Write Steps applies to desktop steps only: clear it for browser steps.';
 export const NOT_REPAIRED_STEPS = 'The input item is not a Repaired steps item from Run Steps or Import Steps (it has no digest). Only Repaired steps items can be signed.';
@@ -523,7 +523,7 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
     key = signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
     // Signing reads the sites and binds the credential id, it never signs in: a Site Login whose username and password
     // are expressions on the account items resolves to empty values on this approval item, and that is no error.
-    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await ctx.getCredentials(CREDENTIALS.siteLogin, i), { loginOptional: true });
+    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i), { loginOptional: true });
   } catch (error) {
     const message = errorMessage(error);
     return { kind: 'error', item: configErrorItem(message, null, paired), error: configNodeError(ctx.getNode(), message, i) };
