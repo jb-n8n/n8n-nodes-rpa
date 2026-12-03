@@ -3082,8 +3082,10 @@ Describe 'What the uninstaller reports' {
 
   It 'after a machine that dialed out to RPA Control, says that RPA Control lists it until it is revoked there' {
     $lines = Get-Summary (New-UninstallResult @{ AutoSignIn = $false; Enrolled = $true })
-    $lines | Should -Contain '  RPA Control: this machine no longer connects. RPA Control lists it until an administrator revokes it'
-    $lines | Should -Contain '             there (control revoke <machine name>). Its machine key stays in the Windows key store, unused.'
+    $lines | Should -Contain '  RPA Control: this machine no longer connects. RPA Control lists it until an administrator removes it there:'
+    $lines | Should -Contain '             control revoke <machine name> for a machine that is gone for good,'
+    $lines | Should -Contain '             control release <machine name> to install it again under the same name.'
+    $lines | Should -Contain '             Its machine key stays in the Windows key store, unused.'
     (Get-Summary (New-UninstallResult)) -join "`n" | Should -Not -Match 'RPA Control'
   }
 }
