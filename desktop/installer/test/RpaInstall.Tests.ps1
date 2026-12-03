@@ -6732,8 +6732,10 @@ public static class Program {
 
     It 'checks the attestation of a pre-release for the tag of its own version' {
       Set-FakeGh 0 0
-      (Test-RpaAttestation $script:FakeGh 'ready' 'C:\x\rpa-windows-x64.zip' '0.3.0-beta.1' $false $false).Line | Should -BeExactly 'The attestation: gh accepted it (desktop-release.yml of jb-n8n/n8n-nodes-rpa, tag desktop-v0.3.0-beta.1).'
-      (Get-GhCalls)[-1] | Should -BeLike '*--source-ref refs/tags/desktop-v0.3.0-beta.1'
+      $result = Test-RpaAttestation $script:FakeGh 'ready' 'C:\x\rpa-windows-x64.zip' '0.3.0-beta.1' $false
+      $result.Refusal | Should -BeNullOrEmpty
+      $result.Line | Should -BeExactly 'The attestation: gh accepted it (desktop-release.yml of jb-n8n/n8n-nodes-rpa, tag desktop-v0.3.0-beta.1).'
+      (Get-GhCalls)[-1] | Should -BeExactly 'attestation verify C:\x\rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref refs/tags/desktop-v0.3.0-beta.1'
     }
 
     It 'without a named SHA-256 goes on when a signed-in GitHub CLI accepts the attestation, and stops when it refuses' {
