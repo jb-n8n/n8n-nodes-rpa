@@ -946,14 +946,19 @@ public sealed class RunnerService
         RequireSession();
         var what = target.Describe();
 
+        const string NotWhole = "the list was not read whole within the step's timeout";
         void CheckTime()
         {
             ct.ThrowIfCancellationRequested();
-            if (_time.GetUtcNow() >= deadline) throw new RetryableActionException("the list was not read whole within the step's timeout");
+            if (_time.GetUtcNow() >= deadline) throw new RetryableActionException(NotWhole);
         }
 
+        // Why the last attempt failed. When the time runs out, the timeout says that reason, wherever the deadline fell
+        // (between attempts, or inside the next one): a list that kept changing is reported as changing.
+        string? lastWhy = null;
         while (true)
         {
+            if (lastWhy is not null && _time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"{lastWhy} ({what})");
             var res = _resolver.Resolve(run, target, Remaining(deadline), ct);
             if (Redaction.HidesValue(res.Element))
                 throw RpcErrors.PolicyRefused("reading a password or credential field is not allowed");
@@ -976,13 +981,16 @@ public sealed class RunnerService
             }
             catch (RetryableActionException e)
             {
-                if (_time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"{e.Message} ({what})");
+                // Out of time inside an attempt that followed a failed one: the earlier reason is the one to give.
+                if (e.Message != NotWhole || lastWhy is null) lastWhy = e.Message;
+                if (_time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"{lastWhy} ({what})");
                 ct.ThrowIfCancellationRequested();
                 Thread.Sleep(TargetResolver.PollInterval);
             }
             catch (ElementGoneException)
             {
-                if (_time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"the list went away while it was read ({what})");
+                lastWhy = "the list went away while it was read";
+                if (_time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"{lastWhy} ({what})");
                 ct.ThrowIfCancellationRequested();
                 Thread.Sleep(TargetResolver.PollInterval);
             }
