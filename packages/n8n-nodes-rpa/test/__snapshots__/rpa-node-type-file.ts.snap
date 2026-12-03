@@ -834,10 +834,10 @@ export interface PlaywrightV2Params {
      * @default 200000
      */
     maxTokens?: number | Expression<number>;
-    /** Whether AI repair of desktop steps also shows the chat model screenshots of the app's windows, with a number on each control. Before a screenshot leaves the runner, black boxes cover password fields, the fields the run typed into and every control showing a value the run masks. Off, the model reads the text view of the controls only. Browser steps never send screenshots. Must be set directly, not with an expression.
+    /** Whether AI repair of desktop steps also shows the chat model screenshots of the app's windows, with a number on each control. Before a screenshot leaves the runner, black boxes cover password fields, the fields the run typed into and every control showing a value the run masks. Off, the model reads the text view of the controls only. A screenshot goes only when the approval (Pictures) and the instance policy allow it too. Browser steps never send screenshots. Must be set directly, not with an expression.
      * @displayOptions.show { /operation: ["runSteps"], /aiRepair: [true] }
      * @displayOptions.hide { /runsOn: ["browser"] }
-     * @default true
+     * @default false
      */
     showModelScreenshots?: boolean;
     /** A repair that failed does not try again for the same steps and Goal, so that each run does not pay for it. To let it try again, change this value (for example to today's date). A new approved version of the steps, or a new Goal, tries again by itself (a Goal that is an expression counts by the expression as written, not by its value each run). Type it, not an expression.

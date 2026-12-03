@@ -1,7 +1,7 @@
 // AI Repair of desktop steps through the node: Run Steps on ERP Demo v2 with signed v1 steps and a chat model (the
 // engine's fake model playing the live model's turns) → Repaired Steps → Sign Steps with Write Steps → the next run on
 // version 2 calls no model. Then the failed-repair hold, the cost and the not-again sentence, and no model connected.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IDataObject, INodeExecutionData } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
 import { readFileSync } from 'node:fs';
@@ -22,6 +22,7 @@ const KEY = 'desktop-signing-key-0123456789abcdef';
 const GOAL = 'Export the line items of company 1000 for 2026 as a CSV file';
 let runner: FakeRunner | undefined;
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await runner?.close();
   runner = undefined;
 });
@@ -45,8 +46,10 @@ function runParams(row: { steps: unknown; signature: string }, over: Record<stri
   };
 }
 const details = (j: IDataObject) => j.details as IDataObject;
-const run = async (row: { steps: unknown; signature: string }, model: unknown, o: { staticData?: IDataObject; flow?: IDataObject; over?: Record<string, unknown> } = {}) => {
-  const h = harness({ params: runParams(row, o.over), credentials: creds(runner!.endpoint), continueOnFail: true, ...(model ? { model } : {}), ...(o.staticData ? { staticData: o.staticData } : {}) });
+const run = async (row: { steps: unknown; signature: string }, model: unknown, o: { staticData?: IDataObject; flow?: IDataObject; over?: Record<string, unknown>; options?: IDataObject } = {}) => {
+  const params = runParams(row, o.over);
+  if (o.options) Object.assign(params.options as IDataObject, o.options);
+  const h = harness({ params, credentials: creds(runner!.endpoint), continueOnFail: true, ...(model ? { model } : {}), ...(o.staticData ? { staticData: o.staticData } : {}) });
   return { out: await executeRunSteps(h, fakeEngine(() => scriptOk())), h };
 };
 
@@ -65,7 +68,7 @@ describe('AI Repair of desktop steps through the node', () => {
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
     const v1 = signedV1();
     const model = fakeModel(V2_TURNS);
-    const { out } = await run(v1, model);
+    const { out } = await run(v1, model, { options: { showModelScreenshots: true } });
     expect(out).toHaveLength(2);
     const [data, repaired] = out as [INodeExecutionData[], INodeExecutionData[]];
     // The proof stopped at Continue (held for approval): nothing ran to the end, so no Data item.
@@ -87,8 +90,8 @@ describe('AI Repair of desktop steps through the node', () => {
     expect(String(item.stopLine)).toContain('The proof stopped at the same step because it looks like a write');
     expect(item.llmCalls).toBe(4);
     expect(item.llmTokens).toBe(4 * 110);
-    // Show the Model Screenshots is on by default: the cost sentence says the share of the screenshots (an estimate,
-    // never more than the tokens reported).
+    // Show the Model Screenshots turned on (an HMAC approval carries no AI choice, and there is no policy): the cost
+    // sentence says the share of the screenshots (an estimate, never more than the tokens reported).
     expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens, about 440 of them for 4 screenshots.');
     // The pictures went to the model only: never into an output.
     expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(true);
@@ -141,6 +144,8 @@ describe('AI Repair of desktop steps through the node', () => {
     const err = first.out[0]![0]!.json;
     expect(details(err)).toMatchObject({ code: 'drift_detected', lane: 'agent', llmCalls: 1 });
     expect(String(err.message)).toContain('AI repair did not fix it: the repair gave up: the Search button is gone');
+    // Show the Model Screenshots was never added: the failed repair says the model had text only, and where to change it.
+    expect(String(err.message)).toContain("(pictures were off, so the model had the text view only: Show the Model Screenshots is off in this node's Options; the workflow's editor can turn it on)");
     expect(String(err.message)).toContain('It used 1 chat model call');
     expect(String(err.message)).toMatch(/The next runs do not try AI Repair again for these steps until the Goal, the steps or AI Repair Reset Key change\.$/);
     const model = fakeModel(giveUp);
@@ -155,16 +160,41 @@ describe('AI Repair of desktop steps through the node', () => {
     expect(third.invocations).toHaveLength(1);
   });
 
-  it('Show the Model Screenshots off: the runner is asked for no picture and the model gets text only', async () => {
+  it('Show the Model Screenshots not added (as in every node saved before 0.3 that never touched it) or off: no picture, text only', async () => {
+    for (const options of [{}, { showModelScreenshots: false }]) {
+      runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
+      const model = fakeModel(V2_TURNS);
+      const { out } = await run(signedV1(), model, { options });
+      const item = (out[1] as INodeExecutionData[])[0]!.json;
+      expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens.');
+      expect(runner.requests.filter((q) => q.method === 'look')).toEqual([]);
+      expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(false);
+      await runner.close();
+      runner = undefined;
+    }
+  });
+
+  it('the instance policy decides over the node: "text" sends no picture with Show the Model Screenshots on, "off" asks no model', async () => {
+    const giveUp: FakeTurn[] = [call('give_up', { reason: 'the Search button is gone and nothing like it is on the window' })];
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, ai: 'text' }));
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
-    const model = fakeModel(V2_TURNS);
-    const params = runParams(signedV1());
-    (params.options as IDataObject).showModelScreenshots = false;
-    const out = await executeRunSteps(harness({ params, credentials: creds(runner.endpoint), continueOnFail: true, model }), fakeEngine(() => scriptOk()));
-    const item = (out[1] as INodeExecutionData[])[0]!.json;
-    expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens.');
+    const text = await run(signedV1(), fakeModel(giveUp), { options: { showModelScreenshots: true } });
     expect(runner.requests.filter((q) => q.method === 'look')).toEqual([]);
-    expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(false);
+    const said = String(text.out[0]![0]!.json.message);
+    expect(said).toContain('(pictures were off, so the model had the text view only: the instance policy allows AI repair from the text view only (ai: "text")');
+    expect(said).not.toContain('Show the Model Screenshots');
+    await runner.close();
+
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, ai: 'off' }));
+    runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
+    const model = fakeModel(giveUp);
+    const off = await run(signedV1(), model, { options: { showModelScreenshots: true } });
+    expect(model.invocations).toHaveLength(0);
+    const err = off.out[0]![0]!.json;
+    expect(details(err)).toMatchObject({ code: 'drift_detected', lane: 'script' });
+    expect(String(err.message)).toContain('(AI repair is off: the instance policy turns AI off (ai: "off"), and only whoever keeps this n8n instance\'s policy file can change it)');
+    // Nothing was refused: the steps ran, and only the repair did not.
+    expect(String(err.message)).not.toMatch(/^instance policy: /);
   });
 
   it('Show the Model Screenshots must be typed: an expression is a configuration error and nothing runs', async () => {

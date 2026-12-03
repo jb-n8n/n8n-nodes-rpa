@@ -221,7 +221,7 @@ since the node sends the event before its output exists. To turn them on:
 | `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
 | `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, and through RPA Control `machine` and `channel` |
 | `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
-| `policy.refuse` | The instance policy refused a credential, in any operation. | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`), `bot` when known |
+| `policy.refuse` | The instance policy refused a credential, in any operation, or refused a first run (empty steps, all AI) under `ai: "off"`. | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`, or `ai`), `bot` when known |
 
 An example, an approval and the run of the version it approved:
 

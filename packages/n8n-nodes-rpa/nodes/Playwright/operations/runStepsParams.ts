@@ -179,8 +179,10 @@ export function readRunStepsParams(ctx: NodeContext, i: number): RunStepsParams 
   const breakerResetKey = literalString(ctx, 'options.breakerResetKey', 'Login Breaker Reset Key');
   // Literal too: a per-item or per-run value would let every run try a failed repair again.
   const repairResetKey = literalString(ctx, 'options.repairResetKey', 'AI Repair Reset Key');
-  // Literal: item data must not turn screenshots on where the owner turned them off.
-  const showModelScreenshots = literalBoolean(ctx, i, 'options.showModelScreenshots', 'Show the Model Screenshots', true);
+  // Literal: item data must not turn screenshots on where the owner turned them off. Off when the option is not saved:
+  // n8n saves a collection's option only once someone adds it, and fills in no default for one that is absent, so this
+  // fallback, not the description's default, decides for every node that never added it (in 0.2 it was on).
+  const showModelScreenshots = literalBoolean(ctx, i, 'options.showModelScreenshots', 'Show the Model Screenshots', false);
   const common = readCommonOptions(ctx, i);
   const options = get('options', {});
   const opt = (name: string): unknown => field(options, name);
