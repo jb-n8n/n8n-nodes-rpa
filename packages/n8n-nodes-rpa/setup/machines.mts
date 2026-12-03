@@ -11,9 +11,14 @@
 // replaced by a near one; a revoked or released machine is not a target.
 //
 // What changes in a workflow: on each switched node, Desktop Connection, Machine or Pool and Machine Name are set, and
-// the RPA Control credential (the one RPA Control credential in n8n, or the one --control-credential names) takes the
+// the RPA Control credential (one the workflow's own project owns or has shared in, never another project's; --control-credential
+// picks one by name when there are several) takes the
 // place of the RPA Desktop Runner credential. Every other node, parameter, connection and setting stays as it was; the
-// nodes are read again just before the write, and one that no longer is a direct use is left alone. A published workflow
+// nodes are read again just before the write. A workflow is switched whole or not at all: when one of its direct uses cannot be
+// switched (no machine named, not enrolled, no credential for its project, a node changed meanwhile) none of them is, and
+// the report says why. Before the write n8n's own test of the chosen credential says which RPA Control it reaches; it
+// must be the --control address the names were checked at, or the workflow is left alone. A dry run makes no write call,
+// not even that test. A published workflow
 // is published again after the write, as n8n keeps the published version until another is published. Import Steps nodes,
 // which only pass the runner credential on to the workflow file they make, are not uses.
 //
@@ -26,6 +31,7 @@ import { printable, usageError, type Outcome } from './envelope.mjs';
 import { redactor, Stop } from './io.mjs';
 import { clean, createClient, isLoopback, parseN8nUrl, type Client } from './n8n-api.mjs';
 import { MACHINES_USAGE } from './options.mjs';
+import { ownerProject } from './ownership.mjs';
 
 const COMMAND = 'machines migrate';
 const DEFAULT_URL = 'http://localhost:5678';
@@ -46,7 +52,7 @@ const FLAGS = {
 } as const;
 
 type Json = Record<string, any>;
-type Result = 'ready' | 'no_machine' | 'not_enrolled' | 'revoked' | 'released' | 'switched' | 'saved_not_published' | 'changed' | 'failed';
+type Result = 'ready' | 'no_machine' | 'not_enrolled' | 'revoked' | 'released' | 'switched' | 'saved_not_published' | 'changed' | 'failed' | 'held' | 'no_project' | 'no_credential' | 'several_credentials' | 'credential_mismatch';
 
 /** One use of the direct runner: where it is, which credential, the machine asked for and what became of it. */
 interface Use {
@@ -58,6 +64,8 @@ interface Use {
   status?: string;
   result: Result;
   note?: string;
+  /** The RPA Control credential this use switches to (one the workflow's project owns or has shared in). */
+  control?: { id: string; name: string };
 }
 
 const failed = (code: string, message: string, fix: string, decidedBy: 'agent' | 'person' = 'person'): Outcome => failure(COMMAND, code, message, fix, decidedBy);
@@ -102,19 +110,19 @@ function mappings(values: string[]): Map<string, string> | Outcome {
   return map;
 }
 
-/** The one RPA Control credential n8n holds (or the one named), or why there is none to use. */
-async function controlCredential(client: Client, name: string | undefined): Promise<{ ref: { id: string; name: string } } | { problem: Outcome }> {
-  const list = await client.listAll('/credentials');
-  if (!list.ok) {
-    return { problem: failed('CREDENTIALS_NOT_LISTED', `n8n would not list its credentials, so the RPA Control credential cannot be found (${client.reason(list.response)}).`, 'Make the API key as the owner or an admin of n8n (scope credential:list).') };
-  }
-  const found = list.items.filter((c) => c?.type === RPA_CONTROL_CREDENTIAL && (name === undefined || c?.name === name));
+/**
+ * The RPA Control credential a workflow may use: one its own project owns or has shared in (n8n's list says which
+ * projects each credential is shared with), named by --control-credential when given. Never one of another project.
+ */
+function credentialFor(items: Json[], project: string | undefined, name: string | undefined): { ref: { id: string; name: string } } | { result: Result; note: string } {
+  if (project === undefined) return { result: 'no_project', note: 'n8n does not say which project owns the workflow, so no credential can be chosen for it' };
+  const found = items.filter((c) => c?.type === RPA_CONTROL_CREDENTIAL && (name === undefined || c?.name === name)
+    && Array.isArray(c?.shared) && c.shared.some((x: Json) => x?.id === project));
   if (found.length === 0) {
-    return { problem: failed('NO_CONTROL_CREDENTIAL', name === undefined ? 'n8n has no RPA Control credential.' : `n8n has no RPA Control credential named "${clean(name)}".`, 'Make it first: npx n8n-nodes-rpa setup --control <url> --control-key-file <file>.') };
+    return { result: 'no_credential', note: `the workflow's project has no RPA Control credential${name === undefined ? '' : ` named "${clean(name)}"`}: make or share one there (npx n8n-nodes-rpa setup --control …); this command never shares a credential` };
   }
   if (found.length > 1) {
-    const names = found.map((c) => `"${clean(c.name)}"`).join(', ');
-    return { problem: failed('SEVERAL_CONTROL_CREDENTIALS', `n8n has several RPA Control credentials: ${names}.`, 'Say which one the nodes switch to: --control-credential "<name>".') };
+    return { result: 'several_credentials', note: `the workflow's project has several RPA Control credentials (${found.map((c) => `"${clean(c.name)}"`).join(', ')}): name one with --control-credential` };
   }
   return { ref: { id: String(found[0].id), name: String(found[0].name) } };
 }
@@ -139,6 +147,13 @@ const line = (u: Use, applied: boolean): string => {
       return `${head}: switched${u.note ? ` (${u.note})` : ''}`;
     case 'saved_not_published':
       return `${head}: saved, but not published again (${u.note}). Open it in n8n and publish it: n8n keeps the published version until then.`;
+    case 'held':
+      return `${head}: left alone: ${u.note}`;
+    case 'no_project':
+    case 'no_credential':
+    case 'several_credentials':
+    case 'credential_mismatch':
+      return `${head}: NOT SWITCHED: ${u.note}.`;
     case 'changed':
       return `${head}: changed in n8n since it was listed, left alone. Run this again.`;
     default:
@@ -218,21 +233,64 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
     }
   }
 
-  const ready = uses.filter((u) => u.result === 'ready');
+  // The credential each ready use switches to: one of the workflow's own project. Listed once.
   const lines: string[] = [];
-  let control: { id: string; name: string } | undefined;
-  if (ready.length) {
-    const found = await controlCredential(client, values['control-credential']);
-    if ('ref' in found) control = found.ref;
-    else if (apply) return found.problem;
-    else lines.push(`Note: before --apply, ${(found.problem.env as { error: { message: string; fix: string } }).error.message} ${(found.problem.env as { error: { message: string; fix: string } }).error.fix}`);
+  const projectOf = new Map(all.items.map((w) => [String(w.id), ownerProject(w, 'workflow')]));
+  if (uses.some((u) => u.result === 'ready')) {
+    const list = await client.listAll('/credentials');
+    if (!list.ok) {
+      const problem = failed('CREDENTIALS_NOT_LISTED', `n8n would not list its credentials, so the RPA Control credential of each project cannot be found (${client.reason(list.response)}).`, 'Make the API key as the owner or an admin of n8n (scope credential:list).');
+      if (apply) return problem;
+      lines.push(`Note: before --apply, ${(problem.env as { error: { message: string; fix: string } }).error.message} ${(problem.env as { error: { message: string; fix: string } }).error.fix}`);
+    } else {
+      for (const u of uses.filter((x) => x.result === 'ready')) {
+        const picked = credentialFor(list.items, projectOf.get(u.workflow.id), values['control-credential']);
+        if ('ref' in picked) u.control = picked.ref;
+        else Object.assign(u, picked);
+      }
+    }
   }
+  // All or nothing per workflow: when one direct use cannot be switched, the others of that workflow stay as they are.
+  const hold = (group: Use[], why: string) => group.filter((u) => u.result === 'ready').forEach((u) => Object.assign(u, { result: 'held', note: why }));
+  const byWorkflow = new Map<string, Use[]>();
+  for (const u of uses) byWorkflow.set(u.workflow.id, [...(byWorkflow.get(u.workflow.id) ?? []), u]);
+  const blocker = (group: Use[]) => group.find((u) => u.result !== 'ready');
+  for (const group of byWorkflow.values()) {
+    const b = blocker(group);
+    if (b) hold(group, `node "${clean(b.node)}" of the same workflow cannot be switched, and a workflow is switched whole or not at all`);
+  }
+  const ready = uses.filter((u) => u.result === 'ready');
 
-  if (apply && control) {
-    const byWorkflow = new Map<string, Use[]>();
-    for (const u of ready) byWorkflow.set(u.workflow.id, [...(byWorkflow.get(u.workflow.id) ?? []), u]);
+  // The address of each credential is confirmed before anything is written: n8n's own test of it says which RPA Control
+  // it reaches. A credential for another address than --control is not used (the names were checked there).
+  const confirmed = new Map<string, string | undefined>();
+  const confirm = async (ref: { id: string; name: string }): Promise<string | undefined> => {
+    if (confirmed.has(ref.id)) return confirmed.get(ref.id);
+    let why: string | undefined;
+    try {
+      const r = await client.api('POST', `/credentials/${encodeURIComponent(ref.id)}/test`, undefined, { timeoutMs: 90_000 });
+      const said = typeof r.json?.message === 'string' ? r.json.message : '';
+      if (r.status !== 200) why = `n8n could not test the credential "${clean(ref.name)}" (${client.reason(r)}), so its RPA Control address cannot be confirmed (the API key needs the scope credential:read)`;
+      else if (r.json?.status !== 'OK' || !said.startsWith(`Connected to RPA Control at ${endpoint.origin}: `)) {
+        why = `the credential "${clean(ref.name)}" does not reach the RPA Control at ${endpoint.origin} that the machine names were checked at (its own test says: ${clean(said).slice(0, 200) || 'nothing'})`;
+      }
+    } catch (err) {
+      why = `the credential "${clean(ref.name)}" could not be tested (${clean((err as Error).message)})`;
+    }
+    confirmed.set(ref.id, why);
+    return why;
+  };
+
+  if (apply) {
     for (const [id, group] of byWorkflow) {
+      if (!group.every((u) => u.result === 'ready')) continue;
       const fail = (note: string) => group.forEach((u) => Object.assign(u, { result: 'failed', note }));
+      let mismatch: string | undefined;
+      for (const u of group) mismatch ??= await confirm(u.control as { id: string; name: string });
+      if (mismatch) {
+        group.forEach((u, i) => Object.assign(u, i === 0 ? { result: 'credential_mismatch', note: mismatch } : { result: 'held', note: 'the first node of this workflow cannot be switched, and a workflow is switched whole or not at all' }));
+        continue;
+      }
       let fresh;
       try {
         fresh = await client.api('GET', `/workflows/${encodeURIComponent(id)}`);
@@ -245,19 +303,17 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
         continue;
       }
       const w = fresh.json as Json;
-      let changes = 0;
+      // Read again just now: every node must still be this direct use, or the workflow is left alone.
+      const moved = group.filter((u) => directRunner(w.nodes.find((n: Json) => n.name === u.node) ?? {})?.id !== u.credential.id);
+      if (moved.length) {
+        moved.forEach((u) => Object.assign(u, { result: 'changed' }));
+        hold(group, 'a node of this workflow changed in n8n since it was listed, and a workflow is switched whole or not at all');
+        continue;
+      }
       const nodes = w.nodes.map((n: Json) => {
         const use = group.find((u) => u.node === n.name);
-        if (!use) return n;
-        // Read again just now: only a node that still is this direct use is switched.
-        if (directRunner(n)?.id !== use.credential.id) {
-          use.result = 'changed';
-          return n;
-        }
-        changes++;
-        return switched(n, use.machine as string, control as { id: string; name: string });
+        return use ? switched(n, use.machine as string, use.control as { id: string; name: string }) : n;
       });
-      if (!changes) continue;
       let put;
       try {
         put = await client.api('PUT', `/workflows/${encodeURIComponent(id)}`, { name: w.name, nodes, connections: w.connections, settings: w.settings ?? { executionOrder: 'v1' } });
@@ -265,12 +321,11 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
         fail(clean((err as Error).message));
         continue;
       }
-      const done = group.filter((u) => u.result === 'ready');
       if (put.status !== 200 || !put.json?.id) {
-        done.forEach((u) => Object.assign(u, { result: 'failed', note: client.reason(put) }));
+        fail(client.reason(put));
         continue;
       }
-      done.forEach((u) => Object.assign(u, { result: 'switched' }));
+      group.forEach((u) => Object.assign(u, { result: 'switched' }));
       if (w.active === true) {
         const versionId = put.json.versionId;
         let activated;
@@ -280,7 +335,7 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
           activated = { status: 0, json: null, text: clean((err as Error).message) };
         }
         if (activated.status !== 200 || activated.json?.active !== true) {
-          done.forEach((u) => Object.assign(u, { result: 'saved_not_published', note: client.reason(activated as Awaited<ReturnType<Client['api']>>) }));
+          group.forEach((u) => Object.assign(u, { result: 'saved_not_published', note: client.reason(activated as Awaited<ReturnType<Client['api']>>) }));
         }
       }
     }

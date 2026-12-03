@@ -29,10 +29,11 @@ const RUNNER_B = { id: 'c2', name: 'Runner B' };
 const RUNNER_C = { id: 'c3', name: 'Runner C' };
 const RPA = 'n8n-nodes-rpa.playwright';
 const CONTROL_CRED = { id: 'k1', name: 'RPA Control' };
+const INVOICES_CRED = { id: 'k3', name: 'RPA Control (invoices)' };
 
 const workflows = (): Json[] => [
   {
-    id: 'wf-a', name: 'Orders', active: true, isArchived: false, versionId: 'v1', settings: { executionOrder: 'v1', availableInMCP: true, timezone: 'Europe/Berlin' },
+    id: 'wf-a', shared: [{ role: 'workflow:owner', projectId: 'p1' }], name: 'Orders', active: true, isArchived: false, versionId: 'v1', settings: { executionOrder: 'v1', availableInMCP: true, timezone: 'Europe/Berlin' },
     connections: { Start: { main: [[{ node: 'Run on one', type: 'main', index: 0 }]] } },
     nodes: [
       node('Start', 'n8n-nodes-base.manualTrigger'),
@@ -45,7 +46,7 @@ const workflows = (): Json[] => [
     ],
   },
   {
-    id: 'wf-b', name: 'Invoices', active: false, isArchived: false, versionId: 'v7', settings: { executionOrder: 'v1' }, connections: {},
+    id: 'wf-b', shared: [{ role: 'workflow:owner', projectId: 'p2' }], name: 'Invoices', active: false, isArchived: false, versionId: 'v7', settings: { executionOrder: 'v1' }, connections: {},
     nodes: [node('Run', RPA, { operation: 'runSteps' }, { rpaDesktopRunnerApi: RUNNER_C })],
   },
   { id: 'wf-old', name: 'Archived', active: false, isArchived: true, versionId: 'v0', settings: {}, connections: {}, nodes: [node('Run', RPA, { operation: 'runSteps' }, { rpaDesktopRunnerApi: RUNNER_A })] },
@@ -54,7 +55,7 @@ const workflows = (): Json[] => [
 
 interface Seen { method: string; path: string; body?: Json }
 let n8n: Server;
-let state: { workflows: Json[]; credentials: Json[]; requests: Seen[]; activateFails?: boolean; onFresh?: (w: Json) => Json };
+let state: { workflows: Json[]; credentials: Json[]; requests: Seen[]; activateFails?: boolean; onFresh?: (w: Json) => Json; origins: Record<string, string> };
 let n8nUrl: string;
 
 const machine = (name: string, pool: string, status = 'active', over: Json = {}) => ({ name, pool, status, online: true, busy: false, version: '0.3.0', lastSeen: '2026-12-02T09:30:00.000Z', ...over });
@@ -74,7 +75,11 @@ const serve = (handler: (req: IncomingMessage, res: ServerResponse, text: string
 const json = (res: ServerResponse, status: number, body: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 
 beforeEach(async () => {
-  state = { workflows: structuredClone(workflows()), credentials: [{ id: 'k1', name: 'RPA Control', type: 'rpaControlApi' }, { id: 'c1', name: 'Runner A', type: 'rpaDesktopRunnerApi' }], requests: [] };
+  state = { workflows: structuredClone(workflows()), credentials: [
+      { id: 'k1', name: 'RPA Control', type: 'rpaControlApi', shared: [{ id: 'p1', role: 'credential:owner' }] },
+      { id: 'k3', name: 'RPA Control (invoices)', type: 'rpaControlApi', shared: [{ id: 'p2', role: 'credential:owner' }] },
+      { id: 'c1', name: 'Runner A', type: 'rpaDesktopRunnerApi', shared: [{ id: 'p1', role: 'credential:owner' }] },
+    ], origins: {}, requests: [] };
   machinesList = [machine('win-01', 'erp'), machine('win-02', 'erp'), machine('win-rev', 'erp', 'revoked', { online: false }), machine('win-new', 'erp', 'pending', { online: false })];
   controlSeen = [];
   const c = await serve((req, res) => {
@@ -91,6 +96,8 @@ beforeEach(async () => {
     if (req.headers['x-n8n-api-key'] !== N8N_KEY) return json(res, 401, { message: 'unauthorized' });
     const m = /^\/api\/v1\/workflows\/([^/]+)(\/activate)?$/.exec(url.pathname);
     if (url.pathname === '/api/v1/workflows' && req.method === 'GET') return json(res, 200, { data: state.workflows, nextCursor: null });
+    const test = /^\/api\/v1\/credentials\/([^/]+)\/test$/.exec(url.pathname);
+    if (test && req.method === 'POST') return json(res, 200, { status: 'OK', message: `Connected to RPA Control at ${state.origins[test[1]] ?? controlUrl}: it accepted the client key.` });
     if (url.pathname === '/api/v1/credentials' && req.method === 'GET') return json(res, 200, { data: state.credentials, nextCursor: null });
     const w = m && state.workflows.find((x) => x.id === m[1]);
     if (!w) return json(res, 404, { message: 'not found' });
@@ -125,7 +132,9 @@ async function machines(...args: string[]) {
   vi.restoreAllMocks();
   return { code, out, err };
 }
-const writes = () => state.requests.filter((r) => r.method !== 'GET' || /\/activate$/.test(r.path));
+/** Every call that is not a read, n8n's test of a credential included. */
+const writes = () => state.requests.filter((r) => r.method !== 'GET');
+const changes = () => writes().filter((r) => !/\/test$/.test(r.path));
 const MAP_ALL = ['--machine', 'Runner A=win-01', '--machine', 'Runner B=WIN-02', '--machine', 'Runner C=win-99'];
 
 describe('machines migrate: a dry run lists', () => {
@@ -160,7 +169,7 @@ describe('machines migrate: a dry run lists', () => {
   });
 
   it('a revoked or released machine is not a target; a pending one is, with a note', async () => {
-    const r = await machines('--machine', 'Runner A=win-rev', '--machine', 'Runner B=win-new');
+    const r = await machines('--machine', 'Runner A=win-new', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-rev');
     expect(r.out).toContain('machine "win-rev": REVOKED');
     expect(r.out).toContain('machine "win-new": would switch (pending: approve it in RPA Control before the workflow runs)');
   });
@@ -208,15 +217,15 @@ describe('machines migrate --apply', () => {
   });
 
   it('a published workflow is published again with its new version; one that was not published stays so', async () => {
-    await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner C=win-01');
-    const calls = writes().map((q) => `${q.method} ${q.path}`);
+    await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-01');
+    const calls = changes().map((q) => `${q.method} ${q.path}`);
     expect(calls).toEqual(['PUT /api/v1/workflows/wf-a', 'POST /api/v1/workflows/wf-a/activate', 'PUT /api/v1/workflows/wf-b']);
-    expect(writes()[1].body).toEqual({ versionId: 'v1+1' });
+    expect(changes()[1].body).toEqual({ versionId: 'v1+1' });
   });
 
   it('says when a workflow was saved but could not be published again', async () => {
     state.activateFails = true;
-    const r = await machines('--apply', '--machine', 'Runner A=win-01');
+    const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02');
     expect(r.out).toContain('saved, but not published again (HTTP 400: could not publish)');
     expect(r.out).toContain('Open it in n8n and publish it');
   });
@@ -230,28 +239,76 @@ describe('machines migrate --apply', () => {
     expect(r.out).toContain('NOT ENROLLED');
   });
 
-  it('a node that changed between the list and the write is left alone and said so', async () => {
+  it('a node that changed between the list and the write holds the whole workflow back, and says so', async () => {
     // n8n's fresh read of the workflow already has the first node moved off the runner.
     state.onFresh = (w) => ({ ...w, nodes: w.nodes.map((n: Json) => (n.name === 'Run on one' ? { ...n, parameters: { ...n.parameters, desktopConnection: 'control' }, credentials: { rpaControlApi: CONTROL_CRED } } : n)) });
     const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02');
-    const put = state.requests.find((q) => q.method === 'PUT');
-    expect(put?.body?.nodes.find((n: Json) => n.name === 'Run on one')).toMatchObject({ parameters: { desktopConnection: 'control' }, credentials: { rpaControlApi: CONTROL_CRED } });
-    expect(put?.body?.nodes.find((n: Json) => n.name === 'Run on two').parameters.machine).toBe('win-02');
+    expect(changes()).toEqual([]);
     expect(r.out).toContain('node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": changed in n8n since it was listed, left alone');
+    expect(r.out).toContain('node "Run on two": RPA Desktop Runner "Runner B" -> machine "win-02": left alone: a node of this workflow changed');
     expect(r.code).toBe(EXIT.ok);
   });
 
-  it('needs one RPA Control credential in n8n: none, or several without --control-credential, is a problem and nothing is written', async () => {
-    state.credentials = state.credentials.filter((c) => c.type !== 'rpaControlApi');
-    const none = await machines('--apply', ...MAP_ALL, '--json');
-    expect(JSON.parse(none.err + none.out)).toMatchObject({ ok: false, error: { code: 'NO_CONTROL_CREDENTIAL' } });
-    state.credentials.push({ id: 'k1', name: 'RPA Control', type: 'rpaControlApi' }, { id: 'k2', name: 'RPA Control (hr)', type: 'rpaControlApi' });
-    const several = await machines('--apply', ...MAP_ALL, '--json');
-    expect(JSON.parse(several.err + several.out)).toMatchObject({ ok: false, error: { code: 'SEVERAL_CONTROL_CREDENTIALS' } });
+  it('a workflow is switched whole or not at all: one node that cannot be switched holds the others back, with the reason', async () => {
+    const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-99', '--machine', 'Runner C=win-01');
+    // wf-a: its second node names an unknown machine, so its first stays on the runner. wf-b is whole and switches.
+    expect(changes().filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual(['/api/v1/workflows/wf-b']);
+    expect(state.workflows[0].nodes[1].credentials.rpaDesktopRunnerApi).toEqual(RUNNER_A);
+    expect(r.out).toContain('node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": left alone: node "Run on two" of the same workflow cannot be switched');
+    expect(r.out).toContain('node "Run on two": RPA Desktop Runner "Runner B" -> machine "win-99": NOT ENROLLED');
+    const unnamed = await machines('--apply', '--machine', 'Runner A=win-01');
+    expect(unnamed.out).toContain('left alone: node "Run on two" of the same workflow cannot be switched');
+  });
+
+  it('a dry run makes no call that writes: not a save, not a publish, not even a test of a credential', async () => {
+    await machines(...MAP_ALL);
+    await machines(...MAP_ALL, '--json');
+    expect(writes()).toEqual([]);
+  });
+
+  it('uses only a credential of the workflow\'s own project; with none, the workflow is reported and nothing is shared or written', async () => {
+    // Invoices (project p2) has no RPA Control credential of its own: Orders\' k1 belongs to p1 and is never put there.
+    state.credentials = state.credentials.filter((c) => c.id !== 'k3');
+    const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-01');
+    expect(changes().filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual(['/api/v1/workflows/wf-a']);
+    expect(state.workflows[1].nodes[0].credentials).toEqual({ rpaDesktopRunnerApi: RUNNER_C });
+    expect(r.out).toContain('"Invoices" (id wf-b), node "Run": RPA Desktop Runner "Runner C" -> machine "win-01": NOT SWITCHED: the workflow\'s project has no RPA Control credential');
+    expect(state.requests.some((q) => q.path.includes('/share') || q.path.includes('/transfer'))).toBe(false);
+    // One shared into the project counts; the other project\'s still does not.
+    state.credentials.find((c) => c.id === 'k1')!.shared.push({ id: 'p2', role: 'credential:user' });
+    state.requests = [];
+    await machines('--apply', '--machine', 'Runner C=win-01');
+    expect(state.workflows[1].nodes[0].credentials.rpaControlApi).toEqual(CONTROL_CRED);
+  });
+
+  it('several credentials in the project need --control-credential; it picks one of the project\'s, never another project\'s', async () => {
+    state.credentials.push({ id: 'k2', name: 'RPA Control (hr)', type: 'rpaControlApi', shared: [{ id: 'p1', role: 'credential:owner' }] });
+    const several = await machines('--apply', ...MAP_ALL);
+    expect(several.out).toContain('the workflow\'s project has several RPA Control credentials ("RPA Control", "RPA Control (hr)"): name one with --control-credential');
+    expect(changes().filter((q) => q.method === 'PUT')).toEqual([]);
     const picked = await machines('--apply', ...MAP_ALL, '--control-credential', 'RPA Control (hr)');
     expect(picked.code).toBe(EXIT.ok);
     expect(state.workflows[0].nodes[1].credentials.rpaControlApi).toEqual({ id: 'k2', name: 'RPA Control (hr)' });
-    expect(writes().filter((q) => q.method === 'PUT')).toHaveLength(1);
+    // Invoices (p2) has no credential of that name: it is not given Orders\' one.
+    expect(state.workflows[1].nodes[0].credentials).toEqual({ rpaDesktopRunnerApi: RUNNER_C });
+  });
+
+  it('a credential that reaches another RPA Control than --control is not used: the names were checked elsewhere', async () => {
+    state.origins.k1 = 'http://127.0.0.1:9';
+    const r = await machines('--apply', ...MAP_ALL);
+    expect(changes().filter((q) => q.method === 'PUT')).toEqual([]);
+    expect(r.out).toContain(`does not reach the RPA Control at ${controlUrl}`);
+    expect(r.out).toContain('NOT SWITCHED');
+    expect(state.workflows[0].nodes[1].credentials.rpaDesktopRunnerApi).toEqual(RUNNER_A);
+  });
+
+  it('n8n not able to test the credential means its address is not confirmed, and nothing is switched', async () => {
+    const original = n8n.listeners('request')[0] as (req: IncomingMessage, res: ServerResponse) => void;
+    n8n.removeAllListeners('request');
+    n8n.on('request', (req: IncomingMessage, res: ServerResponse) => (/\/test$/.test(req.url ?? '') ? json(res, 403, { message: 'forbidden' }) : original(req, res)));
+    const r = await machines('--apply', ...MAP_ALL);
+    expect(changes().filter((q) => q.method === 'PUT')).toEqual([]);
+    expect(r.out).toContain('its RPA Control address cannot be confirmed');
   });
 });
 

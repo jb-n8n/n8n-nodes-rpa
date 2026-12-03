@@ -210,8 +210,11 @@ of an enrolled machine, so the machine's name is never worked out: you give it w
 it against the machines RPA Control lists for the client key (the list **List Machines** returns). A name that is not
 listed is reported as `NOT ENROLLED` and left alone, never replaced by a similar one; a revoked or released machine is
 refused. With `--apply` each node it can switch gets **Desktop Connection** **Through RPA Control**, **Machine or Pool**
-**One Machine**, the **Machine Name**, and the **RPA Control** credential in place of the runner credential (the only
-one in n8n, or the one `--control-credential` names). Nothing else in the workflow changes: not the other nodes, the
+**One Machine**, the **Machine Name**, and the **RPA Control** credential in place of the runner credential. That is a credential the workflow's own project
+owns or has shared in (never another project's, and the command shares none); with several, `--control-credential`
+names one, and with none the workflow is reported and left alone. Before it writes, n8n tests that credential, and it
+must reach the RPA Control at `--control`, where the machine names were checked. A workflow is switched whole or not at
+all: when one of its nodes cannot be switched, none is, and the report says why. A dry run changes nothing. Nothing else in the workflow changes: not the other nodes, the
 connections, the settings or the **Wait for a Free Machine** the node had. **Import Steps** nodes, which only pass the
 runner credential on, are not touched. A published workflow is published again after the write, because n8n keeps the
 published version until another is published. Run it again at any time: a node that is switched is no longer a use.
