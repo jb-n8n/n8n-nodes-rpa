@@ -791,7 +791,8 @@
       "formats.queueItemId",
       "formats.lockToken",
       "formats.time",
-      "paths.queues"
+      "paths.queues",
+      "paths.machines"
     ]
   }
 }
