@@ -667,7 +667,9 @@ the worker's JSON-RPC client, nothing happened.
 It is a feature of version 1, named by the feature token `resumable-channel`. A channel runs with it only when the
 machine, the worker and RPA Control all support it; every other channel runs exactly as [Data channel](#data-channel)
 and [Worker leg](#worker-leg) describe. What works today: the frames, the rules below and their shared cases are fixed
-and tested in the engine and the RPA Supervisor (see [Shared cases](#shared-cases)), but no side announces the feature
+and tested in the engine and the RPA Supervisor (see [Shared cases](#shared-cases)), and the engine implements the
+worker's side: it announces the feature on every connect and runs a channel as resumable when `ready` agrees it, with
+the resume, the window and its budget as this section says. The machine and RPA Control do not announce the feature
 yet, so every channel still runs as version 1 first described it.
 
 Terms used in this section: the **worker** is the RPA node's engine in an n8n worker; the **machine** is the RPA
@@ -792,7 +794,8 @@ The worker resumes; the machine never starts a resume.
    with any of them, or with `resume` twice, is `400` `invalid_message`. A refusal with `not_leader`, `rate_limited`
    or `internal_error`, a standard close code or no answer at all make it try again after a random time between 0 and
    min(5 s, 0.5 s × 2^attempt) (full jitter, attempt counting from 0, `Retry-After` as the floor), until its window
-   ends; any other refusal ends the run as the window's end does.
+   ends; any other refusal ends the run as the window's end does. A refusal without a protocol error body (a load
+   balancer's page while a replica fails over) goes by its status: 5xx and 429 are tried again, any other stops.
 2. **RPA Control routes it by its own record.** It checks the request as it checks a connect (the key first, then its
    caps, the query and headers, the policy hash when required), then looks up its record of the channel: a channel it
    opened as resumable, for this client key, that has not ended. The record is kept in its database, written when the
