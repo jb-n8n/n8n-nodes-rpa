@@ -143,13 +143,21 @@ same pool. A revoked key is never accepted again. Every enrollment is an audit e
 
 `/v1/admin/*` on the admin listener only: `tokens` (GET, POST `{pool, uses?, hours?}`, DELETE `tokens/<id>`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
-`machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST `{name, pools, queues, expiresAt?}`) and
+`machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST `{name, pools, queues, expiresAt?}`, POST
+`client-keys/<id>/revoke`) and
 `queues` (GET, POST `{name}`). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
 client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound
 to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark
 the machine, then drop its machine leg (revoke sends `revoked` first; release closes with `machine_released`); the
 machine's next connection is refused.
+
+To turn off a client key that leaked, revoke it by its id (`control key list` shows the ids, never a key): `control key
+revoke <id>`, or POST `/v1/admin/client-keys/<id>/revoke`. It sets `revoked_at` once (a second call answers the same and
+changes nothing), records an audit event `client-key.revoke`, and ends the key's waiting connections and open channels
+on the replica that answered with close code 4401 and reason `unauthorized`; a worker that connects with it afterwards is
+refused as for an unknown key. With more than one replica, the other replicas refuse the key's new connects at once,
+but connections already open on them end only when they end.
 
 Two command lines use it. Inside the image, next to the service, `entrypoint.sh control <command>` reads the
 service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file. In the
@@ -159,6 +167,7 @@ Compose stack, where the admin listener is on the container's loopback only:
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
+docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>
 ```
 
 From another computer that reaches the admin listener (a tunnel or `kubectl port-forward`), `npx n8n-nodes-rpa control`

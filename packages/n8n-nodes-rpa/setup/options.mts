@@ -218,6 +218,10 @@ export const CONTROL_USAGE = [
   '                         makes a client key for n8n, reaching those pools and queues (name default n8n; --expires',
   '                         an RFC 3339 time or a date). It is shown this once, as rpa_ck_…@<host>: the Client Key of',
   '                         the RPA Control credential, or the key file of setup --control.',
+  '  control key list       lists the client keys: id, name, what each reaches, and whether it is active or revoked.',
+  '                         It never shows a key.',
+  '  control key revoke <id>  turns a client key off at once (the id is in control key list): workers that use it are',
+  '                         refused, and its connections on the replica that answers are ended.',
   '',
   '  --admin-url <url>      the admin listener of RPA Control (default http://127.0.0.1:8081). https, or http only to',
   '                         this computer.',
@@ -248,7 +252,7 @@ export const COMMANDS = [
   { name: 'workflow new', summary: 'writes a ready-to-fill workflow that runs an approved bot, as SDK code or JSON.', help: WORKFLOW_NEW_USAGE },
   { name: 'workflow copy-entry', summary: 'turns the agent entry into SDK code for a copy on another Site Login.', help: WORKFLOW_COPY_ENTRY_USAGE },
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
-  { name: 'control', summary: "RPA Control's admin commands: enrollment tokens, machines, client keys.", help: CONTROL_USAGE },
+  { name: 'control', summary: "RPA Control's admin commands: enrollment tokens, machines, client keys (create, list, revoke).", help: CONTROL_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
 

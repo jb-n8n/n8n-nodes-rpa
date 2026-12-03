@@ -14,6 +14,7 @@ const secret = (prefix: string) => `${prefix}${randomBytes(32).toString('base64u
 const ADMIN_KEY = secret('rpa_ak_');
 const TOKEN = secret('rpa_et_');
 const CLIENT_KEY = secret('rpa_ck_');
+const CLIENT_HASH = randomBytes(32).toString('hex');
 
 const dir = mkdtempSync(join(tmpdir(), 'rpa-control-cli-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -123,6 +124,40 @@ describe('npx n8n-nodes-rpa control', () => {
     ]);
     expect((await control('revoke', '../tokens', ...auth())).code).toBe(EXIT.usage);
     expect(seen).toHaveLength(4);
+  });
+
+  it('key list and key revoke: the admin API by key id; a key or hash is never printed', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    answer = (q) => q.method === 'GET'
+      ? { status: 200, body: { clientKeys: [
+        { id, name: 'n8n-prod', pools: ['finance'], queues: [], createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, revokedAt: null, createdBy: 'admin-key', hash: CLIENT_HASH },
+        { id: '22222222-2222-4222-8222-222222222222', name: 'old', pools: [], queues: ['q'], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: '2026-12-02T00:00:00.000Z', createdBy: 'admin-key' },
+      ] } }
+      : { status: 200, body: { id, name: 'n8n-prod', revokedAt: '2026-12-02T00:00:00.000Z' } };
+    const list = await control('key', 'list', ...auth());
+    expect(list.code).toBe(EXIT.ok);
+    expect(list.out).toMatch(/11111111-1111-4111-8111-111111111111\s+n8n-prod\s+pools finance\s+queues -\s+active/);
+    expect(list.out).toMatch(/revoked 2026-12-02T00:00:00.000Z/);
+    const json = await control('key', 'list', '--json', ...auth());
+    expect(JSON.parse(json.out).data.clientKeys).toHaveLength(2);
+    const revoked = await control('key', 'revoke', id.toUpperCase(), ...auth());
+    expect(revoked.code).toBe(EXIT.ok);
+    expect(revoked.out).toMatch(/is revoked since 2026-12-02T00:00:00.000Z/);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['GET /v1/admin/client-keys', 'GET /v1/admin/client-keys', `POST /v1/admin/client-keys/${id}/revoke`]);
+    for (const shown of [list.out + list.err, json.out + json.err, revoked.out + revoked.err]) {
+      for (const s of [ADMIN_KEY, CLIENT_KEY, CLIENT_HASH]) expect(shown).not.toContain(s);
+    }
+  });
+
+  it('key revoke refuses a missing, malformed or extra id, and a client key as id, before anything is sent', async () => {
+    for (const args of [['key', 'revoke'], ['key', 'revoke', 'n8n-prod'], ['key', 'revoke', '../tokens'], ['key', 'revoke', CLIENT_KEY], ['key', 'revoke', '11111111-1111-4111-8111-111111111111', 'x'], ['key', 'list', 'x']]) {
+      const r = await control(...args, ...auth());
+      expect(r.code, args.join(' ')).toBe(EXIT.usage);
+      expect(r.out + r.err).not.toContain(CLIENT_KEY);
+    }
+    expect(seen).toEqual([]);
+    answer = () => ({ status: 404, body: { error: 'not_found', message: 'There is no such item.' } });
+    expect((await control('key', 'revoke', '11111111-1111-4111-8111-111111111111', ...auth())).code).toBe(EXIT.problems);
   });
 
   it('sends the admin key over https, or http to this computer only; follows no redirect', async () => {

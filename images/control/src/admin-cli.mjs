@@ -7,6 +7,8 @@
 //   machines
 //   approve | release | revoke <machine name>
 //   key create --pools <a,b> [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>]
+//   key list
+//   key revoke <id>
 // --json prints RPA Control's answer as it came. Exit codes: 0 done, 1 refused or unreachable, 2 usage.
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
@@ -19,8 +21,11 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
   approve | release | revoke <machine name>                change a machine's status
   key create --pools <a,b> [--queues <a,b>] [--name <name>] [--expires <time>]
                                                            make a client key for n8n (shown once)
+  key list                                                 list the client keys (id, name, scope, state; never a key)
+  key revoke <id>                                          turn a client key off at once and end its connections
 The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from RPA_CONTROL_ADMIN_LISTEN.`;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch)_/;
 const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires']);
 const TIMEOUT_MS = 30_000;
@@ -81,6 +86,11 @@ function request({ words, flags }) {
     if (flags.expires !== undefined) body.expiresAt = flags.expires;
     return ['POST', '/v1/admin/client-keys', body];
   }
+  if (command === 'key' && rest.length === 1 && rest[0] === 'list') return ['GET', '/v1/admin/client-keys'];
+  if (command === 'key' && rest.length === 2 && rest[0] === 'revoke') {
+    if (!UUID.test(rest[1])) throw new UsageError('a client key id is a UUID, as `key list` shows it');
+    return ['POST', `/v1/admin/client-keys/${rest[1].toLowerCase()}/revoke`];
+  }
   throw new UsageError(USAGE);
 }
 
@@ -89,6 +99,13 @@ function text(method, path, json) {
   if (path === '/v1/admin/tokens') {
     return `Enrollment token for pool ${json.pool}: ${json.uses} ${json.uses === 1 ? 'use' : 'uses'}, valid until ${json.expiresAt}. Shown this once:\n${json.token}`;
   }
+  if (method === 'GET' && path === '/v1/admin/client-keys') {
+    if (json.clientKeys.length === 0) return 'No client key has been made yet.';
+    return json.clientKeys
+      .map((k) => [k.id, k.name, `pools ${k.pools.join(',') || '-'}`, `queues ${k.queues.join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].join('  '))
+      .join('\n');
+  }
+  if (path.endsWith('/revoke') && path.startsWith('/v1/admin/client-keys/')) return `Client key ${json.name} (${json.id}) is revoked since ${json.revokedAt}; its connections here were ended.`;
   if (path === '/v1/admin/client-keys') {
     return `Client key ${json.name} for pools ${json.pools.join(', ')}. Shown this once; paste it into the RPA Control credential in n8n:\n${json.clientKey}`;
   }
