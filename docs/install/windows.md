@@ -359,9 +359,8 @@ window that holds such a button is open, only when it was marked as a write on a
 changes data, clicked or not: repair may click any unlisted one. For an app the policy allowed already, the question says that its
 bots approved earlier stop there unless that step was ticked: sign each such bot again on the import form with the step ticked.
 
-**A web view app with a Copy button** (such as an authenticator app) also needs its web view runtime as a helper
-process and clipboard reads. The runtime must sit where only administrators can change files (the machine-wide one, not a
-per-user one under `AppData`: the runner refuses to start with that, and the installer refuses to upgrade):
+**A web view app with a Copy button** (such as an authenticator app) also needs its web view runtime as a helper process
+and clipboard reads, from the machine-wide runtime (the runner and the installer refuse a per-user one under `AppData`):
 
 ```json
 {
