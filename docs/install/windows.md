@@ -390,7 +390,9 @@ rule, token, certificate and files. `Get-Rpa.ps1` records the SHA-256 of the pac
 folder as it is and stops. When the folder holds the same build, it says to run the `Install-Rpa.ps1` in it (only
 `-WithBrowser` adds to that folder: the browser, when it has none yet). When it holds another build of that version (one
 you built before the release, say), or has no record of its zip (you unpacked it by hand, say), it says so, also with
-`-WithBrowser`: remove that folder, then run it again. An install through RPA Control stays enrolled.
+`-WithBrowser`: remove that folder, then run it again. An install through RPA Control stays enrolled. An app the policy
+pins by SHA-256 that the upgrade replaces (ERP Demo, once pinned) is refused with `does not match the sha256 the policy
+pins` until you pin it again ([section 8](#8-allow-your-own-app)).
 
 **Another bot user.** Uninstall with `-RemoveData`, then install for the new user. That is a first install: a new
 policy, new tokens and certificates, and new Connection Lines in n8n.
@@ -409,7 +411,8 @@ that version stops, because the folder is there). After an unattended install it
 `powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\RPA package\<version>\rpa-windows-x64\Uninstall-Rpa.ps1" -RemoveData`.
 Remove the user with `Remove-LocalUser rpa-runner` when you no longer need it.
 Through RPA Control the machine stops connecting. `connection.json` stays with the data (`-RemoveData` removes it) and
-the machine key in the Windows key store, unused; RPA Control lists the machine until you run `control revoke <name>`.
+the machine key in the Windows key store, unused. On RPA Control's side, `control revoke <name>` refuses the machine
+for good and keeps its name taken; to install it again under the same name, run `control release <name>` instead.
 
 ## 10. Changing the tokens and the certificates
 
@@ -449,6 +452,8 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | `... refused the enrollment as <name>: HTTP 403 token_invalid` | The token is unknown, expired or used up, or from another RPA Control. Nothing was used. | Make a new token (`control token --pool <pool>`) and run the install command again. |
 | `... refused the enrollment as <name>: HTTP 400 proof_invalid` | The address in `-ControlUrl` (host and port) is not one of RPA Control's public host names (`RPA_CONTROL_PUBLIC_HOSTS`). A new token does not help. | Give `-ControlUrl` the one address of RPA Control ([One address](rpa-control.md)), or correct `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT` there and start RPA Control again. |
 | `... refused the enrollment as <name>: HTTP 409 name_taken` | Another machine, or a revoked one, has this computer's name. | If it is this machine's old entry, free the name on RPA Control's side (`control release <name>`) and use a token of the same pool. Otherwise enroll under another name with `-Name <name>`. |
+| `supervisor.log`: `The data channel <id> was not opened: ...` | A run through RPA Control did not start: `it was not open within 10 s of the open`, `RPA Control refused it with HTTP <status>` (401: it was offered to another machine, or too late), or `RPA Control could not be reached: ...` (the system's error). | Check the address from here (`Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz` answers `{"status":"ok"}`; not `curl.exe`, which fails on a private authority's certificate without a revocation list), and RPA Control's log. |
+| `supervisor.log`: `The data channel <id> ended before the runner was reached. ...` | The machine could not hand the run to its runner: `The bot user was not signed in within <n> s.`, `Signing the bot user in failed: <reason>`, or `The runner did not answer on 127.0.0.1:<port> within <n> s: ...` (`it refused the token of its token file (HTTP 401)`, a certificate, or the system's error). | Act on the reason as the rows below say (`UserSignedIn`, `WrongPassword`, the runner's certificate), then `rpa status`. |
 | `rpa status` says `Supervisor's last failure: UserSignedIn: ...` | Someone is signed in as the bot user. | Sign that session out. |
 | `WrongPassword: ...` or `PasswordExpired: ...`, and `sign-ins are blocked until the service is restarted` | The stored password is wrong or expired. The supervisor stops trying so it does not lock the account. | Give the bot user a password that does not expire, store it with `Install-Rpa.ps1 -Unattended -UserPassword (...)`, then change the runner's certificate (section 10). |
 | `Nothing listened on 127.0.0.1:18765 within 90 s ...` | The runner did not start in the bot user's session. | Read `logs\runner.out.log`. `cannot read the runner certificate` there means the bot user's password was changed: remove the certificate (section 10). |

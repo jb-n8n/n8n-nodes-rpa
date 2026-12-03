@@ -6,10 +6,10 @@ run through RPA Control, with the compose stack of this repository: RPA Control 
 one Docker host. Run the shell commands in the repository folder on that host.
 
 **One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `RPA_CONTROL_PUBLIC_HOSTS`, which
-the stack makes from `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT`) and the RPA Control credential in n8n (**RPA Control
-URL**) use the same `https://host[:port]`, for example `https://rpa.example.com`. Write the port only when it is not
-443. There is no `http://` address for the machines or for n8n. On this page, put your own name in place of
-`rpa.example.com`.
+the stack makes from `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT`) and the RPA Control credential in n8n
+(**RPA Control URL**) use the same `https://host[:port]`, for example `https://rpa.example.com`. Write the port only
+when it is not 443. There is no `http://` address for the machines or for n8n. On this page, put your own name in place
+of `rpa.example.com`.
 
 ## 1. What you need
 
@@ -162,6 +162,9 @@ In an administrator Windows PowerShell on the machine:
    `rpa-ca.cer`, then `Import-Certificate -FilePath .\rpa-ca.cer -CertStoreLocation Cert:\LocalMachine\Root`.
 2. **The name.** For a trial without a DNS record, point the name at the Docker host's address in the machine's
    hosts file: `Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value '192.0.2.10 rpa.example.com'`.
+   Check that the machine reaches RPA Control: `Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz`
+   answers `{"status":"ok"}`. Do not check with `curl.exe`: it fails on a certificate from your own authority without
+   a revocation list, which Windows PowerShell and RPA accept.
 3. **Install.** Get `Get-Rpa.ps1` and check it ([Windows guide, section 2](windows.md#2-install)). Save the token of
    step 5 as the one line of `token.txt` beside it (`notepad token.txt`), then:
 
@@ -171,8 +174,12 @@ In an administrator Windows PowerShell on the machine:
    Remove-Item .\token.txt
    ```
 
-Type `YES` when it asks. It ends with `This machine is enrolled with RPA Control as <name> in pool erp (machine id <id>).`
-The rest of the machine's side, and what to do when the enrollment is refused: [Through RPA Control](windows.md#through-rpa-control).
+Type `YES` when it asks. The machine enrolls under the computer's name (add `-Name <name>` for another one), and the
+install ends with `This machine is enrolled with RPA Control as <name> in pool erp (machine id <id>).` A machine that
+has RPA already (installed with `-Unattended`): upgrade it ([Windows guide, section 9](windows.md#9-upgrade-and-uninstall)),
+then run `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl https://rpa.example.com`, which asks for the
+token. The rest of the machine's side, and what to do when the enrollment is refused:
+[Through RPA Control](windows.md#through-rpa-control).
 
 ## 9. See it online
 
@@ -202,6 +209,11 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
   same pool.
 - **A client key that leaked**: `control key list` shows the ids, `control key revoke <id>` turns that key off at once.
   Make a new one (step 6) and paste it into the credential.
-- **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`.
+- **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`. RPA Control
+  reads them at start only. Once the certificate has expired, `docker compose ps control` shows `unhealthy`: the
+  health check validates it, as the machines and n8n do.
+- **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
+  in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
+  `docker compose exec control node -e "fetch('http://127.0.0.1:8081/metrics').then((r) => r.text()).then(console.log)"`.
 
 Each command runs as in step 5: `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>`.

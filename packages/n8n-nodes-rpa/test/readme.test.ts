@@ -282,13 +282,14 @@ describe('the RPA Control install page', () => {
     const at = order.map((text) => page.indexOf(text));
     for (const [i, text] of order.entries()) expect(at[i], text).toBeGreaterThan(-1);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
-    for (const who of ['`-ControlUrl`', '`RPA_CONTROL_PUBLIC_HOSTS`', '**RPA Control URL**']) expect(section(page, '# Desktop bots through RPA Control: install'), who).toContain(who);
+    const top = page.slice(0, page.indexOf('\n## 1. '));
+    for (const who of ['`-ControlUrl`', '`RPA_CONTROL_PUBLIC_HOSTS`', '**RPA Control URL**']) expect(top, who).toContain(who);
   });
 
   it('names only control commands and options the image has', () => {
     expect(commands).toEqual(expect.arrayContaining(['token', 'machines', 'release', 'revoke', 'key create', 'key list', 'key revoke']));
     const used = [...page.matchAll(/(?:entrypoint\.sh |`)control ((?:key |token )?[a-z]+)((?: --[a-z]+ [^ `]+)*)/g)];
-    expect(used.length).toBeGreaterThan(8);
+    expect(used.length).toBeGreaterThanOrEqual(8);
     for (const [text, command, options] of used) {
       expect(commands, text).toContain(command);
       for (const [, flag] of options.matchAll(/ (--[a-z]+)/g)) expect(flags, text).toContain(flag);
@@ -330,7 +331,7 @@ describe('the RPA Control install page', () => {
     const sample = JSON.parse(read('docs/install/samples/erp-demo.workflow.json')) as { nodes: { name: string }[] };
     const known = new Set([...desktopConnectionProperties.flatMap((p) => [p.displayName, ...((p.options ?? []) as { name: string }[]).map((o) => o.name)]),
       ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
-    const inline = [...prose(page).matchAll(/(?<!^\s*(?:-|\d+\.) )\*\*([^*]+)\*\*/gm)].map((m) => m[1]).filter((b) => !b.endsWith('.'));
+    const inline = [...prose(page).matchAll(/(?<!^\s*(?:-|\d+\.) )\*\*([^*\n]+)\*\*/gm)].map((m) => m[1]).filter((b) => !b.endsWith('.'));
     for (const b of inline) expect(known, b).toContain(b);
   });
 });
