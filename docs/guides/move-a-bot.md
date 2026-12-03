@@ -104,14 +104,17 @@ Zip the project folder (the one with `project.json`), or pick one `.xaml` workfl
   are imported in order, and the report says what the block did that the steps do not (a retry, a loop, a decision).
 - Orchestrator queue activities become the RPA node's work queue operations on RPA Control
   ([Work queues](../reference/operations.md#work-queues)), wired in the flow with the **RPA Control** credential to
-  pick. Values UiPath set with an expression go in the node's notes, to set by hand:
+  pick. Values UiPath set with an expression go in the node's notes, to set by hand. The mapping follows the activity
+  names and properties as they appear in exported XAML: an activity without the property that decides what its node
+  does (the queue, the status, the time to defer to), or with a value UiPath does not offer, is reported as not
+  imported rather than guessed, and any other property it carries is reported as not imported.
 
   | UiPath activity | In the generated workflow |
   | --- | --- |
-  | Add Queue Item | **Add Queue Items**: the queue, the reference (an item whose reference the queue holds already is skipped, never added twice), the priority (High 100, Normal 50, Low 0) and Defer Date as **Defer Until**. The item information's names become the payload; a value only where UiPath gave a plain one, never under a name that reads like a password or a secret. The due date is dropped and reported: an RPA Control item has none. |
+  | Add Queue Item | **Add Queue Items**: the queue, the reference (an item whose reference the queue holds already is skipped, never added twice), the priority (High 100, Normal 50, Low 0) and Defer Date as **Defer Until**. The item information's names become the payload; a value only where UiPath gave a plain one, never under a name that reads like a password or a secret, and never a value of the Site Login or one the bot types into a password field. The due date is dropped and reported: an RPA Control item has none. |
   | Bulk Add Queue Items | **Add Queue Items**, one queue item per input item: give it one item per row. |
   | Get Transaction Item | **Get Next Queue Item**: claims one item with its lock token. A workflow usually starts with the **RPA Queue Trigger** instead, one execution per item. |
-  | Set Transaction Status | **Complete Queue Item**: Successful is **Done**, Failed with a business exception **Business Failure**, Failed with an application exception (UiPath's default) **System Failure**. A status or kind set by an expression becomes a **System Failure** with **A Write May Have Gone Out** on: the item goes to review, never runs twice, until you set the outcome. |
+  | Set Transaction Status | **Complete Queue Item**: Successful is **Done**, Failed with a business exception **Business Failure**, Failed with an application exception (UiPath's default) **System Failure**. A status or kind set by an expression, or no kind beside a property the import does not know, becomes a **System Failure** with **A Write May Have Gone Out** on: the item goes to review, never runs twice, until you set the outcome. |
   | Postpone Transaction Item | **Defer Queue Item**: gives the claimed item back until **Defer Until**, without counting the attempt. Do not complete the item after it. The due date is dropped and reported. |
   | Set Transaction Progress | Dropped: RPA Control keeps no progress text. |
   | Add Transaction Item | Not translated: it adds and starts an item in one call. Add it, then claim it. |

@@ -100,8 +100,8 @@ describe('UiPath queue activities become the RPA node\'s work queue operations',
       'SetTransactionStatus: it became Complete Queue Item as a Business Failure, final',
       'SetTransactionStatus: it became Complete Queue Item as a System Failure',
       'SetTransactionStatus: it became Complete Queue Item as a System Failure',
-      'SetTransactionStatus: it became Complete Queue Item as a System Failure that goes to review, because the status was not known',
-      'SetTransactionStatus: it became Complete Queue Item as a System Failure that goes to review, because the status was not known',
+      'SetTransactionStatus: it became Complete Queue Item as a System Failure that goes to review, because the outcome could not be read',
+      'SetTransactionStatus: it became Complete Queue Item as a System Failure that goes to review, because the outcome could not be read',
     ]);
     expect(items(r).every((i) => i.kind === 'converted')).toBe(true);
   });
@@ -117,6 +117,55 @@ describe('UiPath queue activities become the RPA node\'s work queue operations',
       { at: 'Main.xaml: P1', kind: 'dropped', what: 'Postpone', reason: `PostponeTransactionItem: ${DUE}` },
       { at: 'Main.xaml: P1', kind: 'converted', what: 'Postpone', reason: DEFER },
       { at: 'Main.xaml: P2', kind: 'converted', what: 'Postpone later', reason: DEFER },
+    ]);
+  });
+
+  it('an activity without the property that decides the node, or with a value UiPath does not offer, is not imported; every other property is reported, and an unknown one beside no ErrorType sends the item to review', () => {
+    const r = run([
+      `<ui:AddQueueItem DisplayName="No queue" Reference="INV-9" ${id('M1')} />`,
+      `<ui:GetQueueItem DisplayName="Get by reference" QueueType="Invoices" Reference="INV-1" FolderPath="Finance" TransactionItem="[tx]" ${id('M2')} />`,
+      `<ui:SetTransactionStatus DisplayName="No status" TransactionItem="[tx]" ${id('M3')} />`,
+      `<ui:SetTransactionStatus DisplayName="Retried" Status="Retried" ${id('M4')} />`,
+      `<ui:SetTransactionStatus DisplayName="Odd kind" Status="Failed" ErrorType="Fatal" ${id('M5')} />`,
+      `<ui:SetTransactionStatus DisplayName="Unknown kind" Status="Failed" FailureKind="Business" Reason="Refused" ${id('M6')} />`,
+      `<ui:PostponeTransactionItem DisplayName="No time" DueDate="2026-12-31T00:00:00" ${id('M7')} />`,
+      `<ui:SetTransactionStatus DisplayName="With output" Status="Failed" Output="[dict]" ${id('M8')} />`,
+    ].join(''));
+    const NOT = (why: string, op: string) => `${why}, so it was not imported rather than guessed: add the RPA node's ${op} by hand`;
+    const notes: Record<string, [string, string]> = {
+      'No queue': ['AddQueueItem', NOT('it names no queue in QueueType or QueueName, the properties this import reads for it', 'Add Queue Items')],
+      'No status': ['SetTransactionStatus', NOT('it has no Status, the property this import reads for the outcome', 'Complete Queue Item')],
+      Retried: ['SetTransactionStatus', NOT('its Status "Retried" is neither Successful nor Failed', 'Complete Queue Item')],
+      'Odd kind': ['SetTransactionStatus', NOT('its ErrorType "Fatal" is neither Business nor Application', 'Complete Queue Item')],
+      'No time': ['PostponeTransactionItem', NOT('it has no DeferDate, the property this import reads for the time to defer the item to', 'Defer Queue Item')],
+    };
+    const untranslated = (displayName: string): FlowNode => ({ kind: 'untranslated', activity: notes[displayName][0], displayName, note: notes[displayName][1] });
+    const REVIEW = ': it is a System Failure with A Write May Have Gone Out on, so the item goes to review, never runs twice. Set the outcome, or split it with an If into Done, Business Failure and System Failure';
+    expect(queueFlow(r)).toEqual([
+      untranslated('No queue'),
+      { kind: 'queue', operation: 'getNext', activity: 'GetQueueItem', displayName: 'Get by reference', queue: 'Invoices' },
+      untranslated('No status'),
+      untranslated('Retried'),
+      untranslated('Odd kind'),
+      { kind: 'queue', operation: 'complete', activity: 'SetTransactionStatus', displayName: 'Unknown kind', outcome: 'system', submitted: true, errorText: 'Refused', note: `UiPath set no ErrorType beside FailureKind, which this import does not know${REVIEW}` },
+      untranslated('No time'),
+      { kind: 'queue', operation: 'complete', activity: 'SetTransactionStatus', displayName: 'With output', outcome: 'system' },
+    ]);
+    const NO_SETTING = 'the RPA node has no setting for';
+    const CHECK = 'so check the node does what the activity did';
+    const refusedItem = (at: string, what: string): ImportItem => ({ at: `Main.xaml: ${at}`, kind: 'untranslated', what, reason: `${notes[what][0]}: ${notes[what][1]}` });
+    expect(items(r)).toEqual<ImportItem[]>([
+      refusedItem('M1', 'No queue'),
+      { at: 'Main.xaml: M2', kind: 'dropped', what: 'Get by reference', reason: `GetQueueItem: its Reference, FolderPath were not imported: ${NO_SETTING} them, ${CHECK}` },
+      { at: 'Main.xaml: M2', kind: 'converted', what: 'Get by reference', reason: 'GetQueueItem: it became Get Next Queue Item on the work queue Invoices, which claims one item with its lock token; in n8n the RPA Queue Trigger usually starts one execution per item instead' },
+      refusedItem('M3', 'No status'),
+      refusedItem('M4', 'Retried'),
+      refusedItem('M5', 'Odd kind'),
+      { at: 'Main.xaml: M6', kind: 'dropped', what: 'Unknown kind', reason: `SetTransactionStatus: its FailureKind was not imported (FailureKind: not a property this import knows): ${NO_SETTING} it, ${CHECK}` },
+      { at: 'Main.xaml: M6', kind: 'converted', what: 'Unknown kind', reason: 'SetTransactionStatus: it became Complete Queue Item as a System Failure that goes to review, because the outcome could not be read' },
+      refusedItem('M7', 'No time'),
+      { at: 'Main.xaml: M8', kind: 'dropped', what: 'With output', reason: `SetTransactionStatus: its Output was not imported: ${NO_SETTING} it, ${CHECK}` },
+      { at: 'Main.xaml: M8', kind: 'converted', what: 'With output', reason: 'SetTransactionStatus: it became Complete Queue Item as a System Failure' },
     ]);
   });
 

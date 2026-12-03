@@ -426,6 +426,8 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     const sticky = String(byName(w, 'Every item reaches Complete').parameters.content);
     expect(sticky).toContain('**Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.');
     expect(sticky).toMatch(/If your steps write \(save, send, submit\) before they can fail, turn on \*\*A Write May Have Gone Out\*\*: the item then goes to review, where a person decides, instead of a second run that could write twice\./);
+    expect(sticky).toContain('**If Extend lock fails**, the item goes to review although nothing ran');
+    expect(sticky).toContain('**If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.');
     expect(PATTERNS.find((p) => p.name === 'queue-work-items')!.fill.find((f) => f.node === 'Complete system failure')).toMatchObject({ field: 'submitted', decidedBy: 'person' });
     // The execution ends as failed, with the item and what RPA Control made of it.
     const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { id: 'qi-7', status: 'new', attempt: 1 } });

@@ -435,6 +435,37 @@ describe('buildWorkflow', () => {
     expect(byName(lone, 'Add').notes).toContain('Reference: UiPath\'s value looks like an n8n expression');
   });
 
+  it('a queue payload value the project types into a password field is never copied, whatever its name', () => {
+    // Not the Site Login's password: a value the bot types into a password field, under an innocent name in the payload.
+    const typed = 'Queue-pw-7731';
+    const esc = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+    const target = (sel: string) => `<uix:TargetAnchorable FullSelectorArgument="${esc(sel)}" />`;
+    const typeInto = (name: string, sel: string, text: string) => `<uix:NTypeInto DisplayName="Type Into '${name}'" Text="${esc(text)}"><uix:NTypeInto.Target>${target(sel)}</uix:NTypeInto.Target></uix:NTypeInto>`;
+    const xaml = `<Activity x:Class="Main" xmlns="http://schemas.microsoft.com/netfx/2009/xaml/activities" xmlns:scg="clr-namespace:System.Collections.Generic;assembly=mscorlib" xmlns:ui="http://schemas.uipath.com/workflow/activities" xmlns:uix="http://schemas.uipath.com/workflow/activities/uix" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><Sequence DisplayName="Main">
+<uix:NApplicationCard DisplayName="Use Browser Chrome: Portal"><uix:NApplicationCard.Body><ActivityAction x:TypeArguments="x:Object"><Sequence DisplayName="Do">
+${typeInto('User', "<webctrl tag='INPUT' type='text' id='user' />", SECRETS.username)}
+${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)}
+<uix:NClick DisplayName="Click 'Sign in'"><uix:NClick.Target>${target("<webctrl tag='BUTTON' aaname='Sign in' />")}</uix:NClick.Target></uix:NClick>
+<uix:NClick DisplayName="Click 'Open'"><uix:NClick.Target>${target("<webctrl tag='BUTTON' aaname='Open' />")}</uix:NClick.Target></uix:NClick>
+</Sequence></ActivityAction></uix:NApplicationCard.Body><uix:NApplicationCard.TargetApp><uix:TargetApp BrowserType="Chrome" Url="https://portal.example.com/" /></uix:NApplicationCard.TargetApp></uix:NApplicationCard>
+<ui:AddQueueItem DisplayName="Add Queue Item" QueueType="Invoices"><ui:AddQueueItem.ItemInformation><scg:Dictionary x:TypeArguments="x:String, Argument">
+<InArgument x:TypeArguments="x:String" x:Key="Amount">120.50</InArgument>
+<InArgument x:TypeArguments="x:String" x:Key="Notes">${typed}</InArgument>
+</scg:Dictionary></ui:AddQueueItem.ItemInformation></ui:AddQueueItem>
+</Sequence></Activity>`;
+    const r = importSource('uipath', xaml, { ...OPTS, name: 'queue-secret', download: undefined });
+    const add = r.flow?.nodes.find((n): n is Extract<FlowNode, { kind: 'queue' }> => n.kind === 'queue');
+    // The name stays for a person to map; the value is left empty, with a note and a report line.
+    expect(add?.payload).toEqual([{ name: 'Amount', literal: '120.50' }, { name: 'Notes' }]);
+    expect(add?.note).toContain('The value of Notes was not copied');
+    expect(r.report.items).toContainEqual(expect.objectContaining({ kind: 'secret', what: 'Notes' }));
+    const w = buildWorkflow(r.flow!, r.drafts, { name: 'queue-secret' });
+    lint(w);
+    expect(byName(w, 'Add Queue Item').parameters).toMatchObject({ payload: JSON.stringify({ Amount: '120.50', Notes: '' }, null, 2) });
+    expect(JSON.stringify(w)).not.toContain(typed);
+    expect(JSON.stringify(r)).not.toContain(typed);
+  });
+
   it('the workflow loads in n8n-workflow', () => {
     const { json: w } = imported();
     const playwright = new Playwright();

@@ -189,7 +189,9 @@ Never turn off Require Signed Steps: the bot runs only what a person approved.`,
 const howItWorks = sticky(`### Every item reaches Complete
 - **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.
 - **Complete system failure** gets every failure after the claim. By default a run that says nothing was written sends the item back to run again. If your steps write (save, send, submit) before they can fail, turn on **A Write May Have Gone Out**: the item then goes to review, where a person decides, instead of a second run that could write twice.
-- **Complete business failure** is final: the item is never tried again.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 440, position: [640, -480] });
+- **Complete business failure** is final: the item is never tried again.
+- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
+- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 440, position: [640, -480] });
 
 export default workflow('rpa-pattern-queue-work-items', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
   .add(fillIn)

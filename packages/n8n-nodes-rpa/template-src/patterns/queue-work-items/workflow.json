@@ -27,7 +27,7 @@
         -480
       ],
       "parameters": {
-        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every failure after the claim. By default a run that says nothing was written sends the item back to run again. If your steps write (save, send, submit) before they can fail, turn on **A Write May Have Gone Out**: the item then goes to review, where a person decides, instead of a second run that could write twice.\n- **Complete business failure** is final: the item is never tried again.",
+        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every failure after the claim. By default a run that says nothing was written sends the item back to run again. If your steps write (save, send, submit) before they can fail, turn on **A Write May Have Gone Out**: the item then goes to review, where a person decides, instead of a second run that could write twice.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.",
         "color": 7,
         "width": 600,
         "height": 440

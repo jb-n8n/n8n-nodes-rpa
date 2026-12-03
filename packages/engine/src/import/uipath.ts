@@ -221,6 +221,20 @@ function argOf(el: XmlNode, key: string, csharp = false): Val {
 }
 const literalOf = (el: XmlNode, key: string, csharp = false): string | undefined => { const v = argOf(el, key, csharp); return v && 'literal' in v && v.literal !== '' ? v.literal : undefined; };
 const textOf = (v: Val): string => (v === undefined ? '' : 'literal' in v ? v.literal : v.expr);
+/**
+ * The properties an activity element sets: its attributes without a namespace prefix (view state and x: attributes have
+ * one), and its own property elements (`<ui:AddQueueItem.ItemInformation>`), at most 20, each name cut to 60 characters.
+ */
+function propertiesOf(el: XmlNode): string[] {
+  const owner = local(el.name);
+  const names = Object.keys(el.attrs).filter((k) => !k.includes(':') && k !== 'xmlns');
+  for (const c of el.children) {
+    if (!isProperty(c)) continue;
+    const parts = local(c.name).split('.');
+    if (parts.length === 2 && parts[0] === owner) names.push(parts[1]);
+  }
+  return [...new Set(names.map((n) => n.slice(0, 60)))].slice(0, 20);
+}
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /**
@@ -402,6 +416,8 @@ export function importUiPath(data: Buffer | Uint8Array | string, opts: ImportOpt
   const masker = createMasker([...slValues.filter((s) => s.length >= MIN_SECRET_LENGTH), ...typedSecrets, ...(secretDefaults ?? []).filter((v) => v.trim().length >= MIN_SECRET_LENGTH)]);
   const short = slValues.filter((s) => s.length < MIN_SECRET_LENGTH).map((s) => s.trim().toLowerCase());
   const secretMask = (t: string) => (short.includes(t.trim().toLowerCase()) ? '[secret]' : masker.mask(t));
+  /** A value of the Site Login, or one the import removed as a secret (typed into a password field, a secret's default). */
+  const isSecretValue = (value: string) => value.trim() !== '' && (removed.has(value) || removed.has(value.trim()) || short.includes(value.trim().toLowerCase()) || masker.containsSecret(value));
   // The project's argument and variable defaults become the desktop drafts' start values, under a recording's rules: never
   // for a secret variable, a name that reads like a secret, or a value of the Site Login or of a password field.
   // Names are compared without regard to case (UiPath's VB names do not depend on it), and secrets are those known when
@@ -416,12 +432,28 @@ export function importUiPath(data: Buffer | Uint8Array | string, opts: ImportOpt
       if (typeof value !== 'string' || value.length > MAX_START_VALUE || secret.has(v.toLowerCase())) continue;
       if (SECRET_LIKE_NAME.test(v)) {
         report.items.push({ at: '', kind: 'secret', what: v, reason: `${v} reads like a secret, so its value in the project is not a start value: supply it in Run steps from a secret source` });
-      } else if (removed.has(value) || removed.has(value.trim()) || short.includes(value.trim().toLowerCase()) || masker.containsSecret(value)) {
+      } else if (isSecretValue(value)) {
         report.items.push({ at: '', kind: 'secret', what: v, reason: `${v}'s value in the project is a value of the RPA Site Login or one the import removed as a secret, so it is not a start value: supply it in Run steps from a secret source` });
       } else start[v] = value;
     }
     if (Object.keys(start).length) d.startValues = start;
   }
+  // A queue item's payload value, under the same rules: a value of the Site Login or one the import removed as a secret
+  // is never copied, whatever its name; the name stays, for the person to map.
+  const scrubPayloads = (nodes: FlowNode[]) => nodes.forEach((n) => {
+    if (n.kind === 'if') { scrubPayloads(n.then); scrubPayloads(n.else); }
+    if (n.kind === 'forEach') scrubPayloads(n.body);
+    if (n.kind !== 'queue' || !n.payload) return;
+    const left: string[] = [];
+    n.payload = n.payload.map((f) => {
+      if (f.literal === undefined || !isSecretValue(f.literal)) return f;
+      left.push(f.name);
+      report.items.push({ at: '', kind: 'secret', what: f.name, reason: `${f.name}'s value in ${n.displayName} is a value of the RPA Site Login or one the import removed as a secret, so it was not copied into the payload: a queue item is no place for a secret` });
+      return { name: f.name };
+    });
+    if (left.length) n.note = [n.note, `The value of ${left.join(', ')} was not copied: it is a secret the project types elsewhere, and a queue item is no place for one`].filter(Boolean).join('. ');
+  });
+  scrubPayloads(flow.nodes);
   // A credential asset's name appears only as its slot (the credential node's `asset`), never in a name or the report.
   const assets = new Set<string>();
   const collect = (nodes: FlowNode[]) => nodes.forEach((n) => {
@@ -635,6 +667,26 @@ const QUEUE_REFUSED: Record<string, string> = {
 const QUEUE_OPERATION: Record<string, QueueFlowNode['operation']> = {
   AddQueueItem: 'add', BulkAddQueueItems: 'add', GetQueueItem: 'getNext', GetTransactionItem: 'getNext', SetTransactionStatus: 'complete', PostponeTransactionItem: 'defer',
 };
+/**
+ * The properties queueActivity reads, by activity, as they appear in exported XAML (DisplayName and TransactionItem,
+ * the item a claim gives, are read on each). Any other property an activity carries is reported as not imported.
+ */
+const QUEUE_READS: Record<string, string[]> = {
+  AddQueueItem: ['QueueType', 'QueueName', 'Reference', 'Priority', 'DeferDate', 'DueDate', 'ItemInformation'],
+  BulkAddQueueItems: ['QueueType', 'QueueName', 'QueueItemsDataTable', 'CommitType'],
+  GetQueueItem: ['QueueType', 'QueueName'],
+  GetTransactionItem: ['QueueType', 'QueueName'],
+  SetTransactionStatus: ['Status', 'ErrorType', 'Reason'],
+  PostponeTransactionItem: ['DeferDate', 'DueDate'],
+};
+/**
+ * Properties these activities are known to carry that the RPA node has no setting for and that never say the kind of
+ * failure. Set Transaction Status with no ErrorType and a property outside this list and QUEUE_READS cannot be read
+ * for certain: it goes to review.
+ */
+const QUEUE_KNOWN_UNREAD = new Set(['FolderPath', 'TimeoutMS', 'ContinueOnError', 'Reference', 'FilterStrategy', 'Result', 'Analytics', 'Output', 'Details', 'Progress']);
+/** The RPA node's operation each queue activity becomes, by its name in the node. */
+const QUEUE_OPERATION_LABEL: Record<QueueFlowNode['operation'], string> = { add: 'Add Queue Items', getNext: 'Get Next Queue Item', complete: 'Complete Queue Item', defer: 'Defer Queue Item' };
 /** A queue item's priority: UiPath's three levels on RPA Control's 0 to 100. */
 const QUEUE_PRIORITY: Record<string, number> = { high: 100, normal: 50, low: 0 };
 /** The most item information names a payload takes from one activity. */
@@ -968,6 +1020,11 @@ class Walker {
    * and Bulk Add Queue Items add, Get Transaction Item claims, Set Transaction Status completes with its outcome, Postpone
    * Transaction Item defers. Literal values only: what UiPath set with an expression goes in the node's note. Studio saves
    * the queue's name as QueueType on Add Queue Item and Get Transaction Item; QueueName is read too.
+   *
+   * The mapping follows the properties as exported XAML has them (QUEUE_READS) and never guesses: an activity without
+   * the property that decides what the node does (the queue, the status, the time to defer to), or with a value of it
+   * that is not one UiPath offers, is not imported (an untranslated node and report line); every other property it
+   * carries is reported as not imported.
    */
   private queueActivity(el: XmlNode, ctx: Ctx, name: string, operation: QueueFlowNode['operation']): Item[] {
     const at = this.at(el, ctx);
@@ -975,7 +1032,27 @@ class Walker {
     const notes: string[] = [];
     const said: string[] = [];
     const exprOf = (v: Val): string | undefined => (v && 'expr' in v ? v.expr.slice(0, 200) : undefined);
+    /** A property that is set: absent and an empty literal are the same. */
+    const given = (v: Val): v is NonNullable<Val> => v !== undefined && !('literal' in v && v.literal.trim() === '');
+    const refuse = (why: string) => this.untranslated(el, ctx, `${why}, so it was not imported rather than guessed: add the RPA node's ${QUEUE_OPERATION_LABEL[operation]} by hand`);
+    const shown = (v: string) => `"${v.slice(0, 60)}"`;
+    const read = new Set(['DisplayName', 'TransactionItem', ...QUEUE_READS[name]]);
+    const unread = propertiesOf(el).filter((p) => !read.has(p));
+    const unknown = unread.filter((p) => !QUEUE_KNOWN_UNREAD.has(p));
     const queueVal = this.arg(el, 'QueueType', ctx) ?? this.arg(el, 'QueueName', ctx);
+    if ((operation === 'add' || operation === 'getNext') && !given(queueVal)) return refuse('it names no queue in QueueType or QueueName, the properties this import reads for it');
+    const status = this.arg(el, 'Status', ctx);
+    const kind = this.arg(el, 'ErrorType', ctx);
+    if (operation === 'complete') {
+      if (!given(status)) return refuse('it has no Status, the property this import reads for the outcome');
+      if ('literal' in status && !['successful', 'failed'].includes(status.literal.toLowerCase())) return refuse(`its Status ${shown(status.literal)} is neither Successful nor Failed`);
+      if (given(kind) && 'literal' in kind && !['business', 'application'].includes(kind.literal.toLowerCase())) return refuse(`its ErrorType ${shown(kind.literal)} is neither Business nor Application`);
+    }
+    if (operation === 'defer' && !given(this.arg(el, 'DeferDate', ctx))) return refuse('it has no DeferDate, the property this import reads for the time to defer the item to');
+    if (unread.length) {
+      const one = unread.length === 1;
+      this.add(at, 'dropped', displayName, `${name}: its ${unread.join(', ')} ${one ? 'was' : 'were'} not imported${unknown.length ? ` (${unknown.join(', ')}: not a property this import knows)` : ''}: the RPA node has no setting for ${one ? 'it' : 'them'}, so check the node does what the activity did`);
+    }
     const queue = queueVal && 'literal' in queueVal && queueVal.literal !== '' ? queueVal.literal : undefined;
     if (exprOf(queueVal)) notes.push(`UiPath named the queue with the expression ${exprOf(queueVal)}: type the queue's name in Queue`);
     const node: QueueFlowNode = { kind: 'queue', operation, activity: name, displayName, ...(queue && operation !== 'complete' && operation !== 'defer' ? { queue } : {}) };
@@ -1004,10 +1081,10 @@ class Walker {
     } else if (operation === 'getNext') {
       said.push(`it became Get Next Queue Item on ${queue ? `the work queue ${queue}` : 'the work queue named in the node'}, which claims one item with its lock token; in n8n the RPA Queue Trigger usually starts one execution per item instead`);
     } else if (operation === 'complete') {
-      const status = this.arg(el, 'Status', ctx);
-      const kind = this.arg(el, 'ErrorType', ctx);
       const statusLit = status && 'literal' in status ? status.literal.toLowerCase() : undefined;
-      const kindLit = kind === undefined ? 'application' : 'literal' in kind ? kind.literal.toLowerCase() : undefined;
+      // No ErrorType is UiPath's application exception, unless the activity carries a property this import does not
+      // know, which may say the kind of failure.
+      const kindLit = !given(kind) ? (unknown.length ? undefined : 'application') : 'literal' in kind ? kind.literal.toLowerCase() : undefined;
       if (statusLit === 'successful') node.outcome = 'done';
       else if (statusLit === 'failed' && kindLit === 'business') node.outcome = 'business';
       else if (statusLit === 'failed' && kindLit === 'application') node.outcome = 'system';
@@ -1015,7 +1092,11 @@ class Walker {
         // Not known when it was saved: the safe side, a system failure that goes to review, never a second run.
         node.outcome = 'system';
         node.submitted = true;
-        const how = [exprOf(status) ? `the status with ${exprOf(status)}` : statusLit && statusLit !== 'failed' ? `the status ${status && 'literal' in status ? status.literal : ''}` : '', exprOf(kind) ? `the kind of failure with ${exprOf(kind)}` : ''].filter(Boolean).join(' and ') || 'no status';
+        const how = [
+          exprOf(status) ? `the status with ${exprOf(status)}` : '',
+          exprOf(kind) ? `the kind of failure with ${exprOf(kind)}` : '',
+          !given(kind) && unknown.length ? `no ErrorType beside ${unknown.join(', ')}, which this import does not know` : '',
+        ].filter(Boolean).join(' and ');
         notes.push(`UiPath set ${how}: it is a System Failure with A Write May Have Gone Out on, so the item goes to review, never runs twice. Set the outcome, or split it with an If into Done, Business Failure and System Failure`);
       }
       const reason = this.arg(el, 'Reason', ctx);
@@ -1023,11 +1104,11 @@ class Walker {
         if (reason && 'literal' in reason && reason.literal !== '') node.errorText = reason.literal;
         else if (exprOf(reason)) notes.push(`UiPath's reason was the expression ${exprOf(reason)}: set Error Text`);
       }
-      said.push(`it became Complete Queue Item as ${node.outcome === 'done' ? 'Done' : node.outcome === 'business' ? 'a Business Failure, final' : node.submitted ? 'a System Failure that goes to review, because the status was not known' : 'a System Failure'}`);
+      said.push(`it became Complete Queue Item as ${node.outcome === 'done' ? 'Done' : node.outcome === 'business' ? 'a Business Failure, final' : node.submitted ? 'a System Failure that goes to review, because the outcome could not be read' : 'a System Failure'}`);
     } else {
       const defer = this.arg(el, 'DeferDate', ctx);
       if (defer && 'literal' in defer && defer.literal !== '') node.deferUntil = defer.literal;
-      else notes.push(exprOf(defer) ? `UiPath deferred the item to the expression ${exprOf(defer)}: set Defer Until` : 'UiPath gave no time to defer the item to: set Defer Until');
+      else notes.push(`UiPath deferred the item to the expression ${exprOf(defer)}: set Defer Until`);
       dueDate();
       said.push('it became Defer Queue Item, which gives the claimed item back until Defer Until without counting the attempt: do not complete the item after it');
     }
