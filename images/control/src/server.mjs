@@ -38,7 +38,9 @@ import { adminRoutes } from './admin.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLogger } from './log.mjs';
+import { machinesRoute } from './machines-route.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
+import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
 import { createRegistry } from './registry.mjs';
 import { lookupClientKey } from './secrets.mjs';
@@ -197,6 +199,7 @@ export function createControl({
     registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key),
   });
   service.upgrade('/v1/connect', workerLeg.connect);
+  service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   adminRoutes(admin, { pool, config, log, registry, workerLeg });
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });

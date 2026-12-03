@@ -32,7 +32,7 @@ export const CONTROL_HEADERS = Object.freeze({
 });
 
 /** The path prefix /v1 is the protocol version. */
-export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/' });
+export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', machines: '/v1/machines' });
 
 /** Every secret the service issues: its kind's prefix, then 32 random bytes in base64url without padding. */
 export const CONTROL_SECRET_PREFIXES = Object.freeze({

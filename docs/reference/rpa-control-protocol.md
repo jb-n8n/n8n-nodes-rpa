@@ -517,6 +517,31 @@ are skipped.
   worker treats any close after `ready` that it did not send itself as "outcome unknown" (see
   [Reconnecting](#errors)).
 
+## Machine list
+
+`GET /v1/machines` on the service listener, with `Authorization: Bearer rpa_ck_…` (the client key; never the admin key).
+It answers `200` with the machines of the pools the key may use, and no others (pool names compare without ASCII
+case); a key that holds queues only gets an empty list. It is how the RPA node's List Machines reads RPA Control.
+
+```json
+{ "machines": [ { "name": "win-01", "pool": "finance", "status": "active", "version": "0.3.0", "online": true,
+                  "busy": false, "lastSeen": "2026-12-02T09:30:00.000Z", "policyHash": "<64 hex digits>" } ] }
+```
+
+| Field | Value |
+|---|---|
+| `name`, `pool` | As enrolled. |
+| `status` | `pending`, `active` or `revoked` (a released machine is shown as `released`). |
+| `version` | The connector's version, as its last heartbeat said, else as last stored; `null` when never seen. |
+| `online` | A heartbeat arrived within the offline time. Only the replica that holds the machine's connection knows it. |
+| `busy` | A run is in progress on the machine, or RPA Control reserved it for a channel. Never true for an offline machine. |
+| `lastSeen` | The `time` of the latest heartbeat; `null` when never seen. |
+| `policyHash` | The policy hash of the machine's last heartbeat. Declared, not verified. Absent when the machine sent none. |
+
+The answer holds no machine id, key, token or address, and nothing of another pool. The key is looked up before
+anything else of the request is read: a missing, malformed, unknown, expired or revoked key is `401` `unauthorized`.
+A database that does not answer is `500` `internal_error`.
+
 ## Enrollment
 
 `POST /v1/enroll`, a JSON body:

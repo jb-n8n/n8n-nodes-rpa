@@ -29,6 +29,8 @@ export const CONTROL_PATHS = Object.freeze({
   enroll: '/v1/enroll',
   /** A queue claim (POST, JSON) is this, the queue name, then "/next". */
   queues: '/v1/queues/',
+  /** The machines of the client key's pools (GET, JSON). */
+  machines: '/v1/machines',
 });
 
 /**
