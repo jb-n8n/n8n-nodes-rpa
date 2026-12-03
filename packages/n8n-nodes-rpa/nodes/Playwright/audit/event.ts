@@ -325,6 +325,14 @@ async function policyRefused(ctx: NodeContext, operation: string, message: strin
 }
 
 /**
+ * One policy.refuse for what the instance policy held back inside a run that went on: a desktop run's AI repair under
+ * signing.required. The item itself keeps the run's own failure.
+ */
+export async function auditRepairHeldByPolicy(ctx: NodeContext, bot: { name: string | null; version: number | null }): Promise<void> {
+  await emitAudit(ctx, 'policy.refuse', { actor: workflowActor(ctx), outcome: 'refused', code: 'policy_violation', operation: 'runSteps', rule: 'signing.required', bot });
+}
+
+/**
  * Runs an operation and sends policy.refuse for each of its items the instance policy refused: the error items (under
  * Continue On Fail) and the error that stops the execution (without it). The operation's result or error is unchanged.
  */

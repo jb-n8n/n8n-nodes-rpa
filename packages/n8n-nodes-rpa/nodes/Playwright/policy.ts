@@ -807,6 +807,28 @@ export function checkSigningRequired(state: PolicyState, settings: { requireSign
   if (settings.allowUnsignedWrites) throw new InstancePolicyError(SIGNING_REQUIRED('Allow Unsigned Writes'));
 }
 
+/** Whether a valid policy sets signing.required: true. Throws PolicyInvalidError for an invalid policy. */
+export function signingRequiredFor(state: PolicyState): boolean {
+  const s = usable(state);
+  return s.state === 'valid' && s.policy.signingRequired;
+}
+
+/** The refusal of Fill and Submit Form under signing.required, after "instance policy: ". */
+export const SIGNING_REQUIRED_FILL_FORM =
+  'signing.required is true on this n8n instance, so it runs only approved steps, and Fill and Submit Form would submit a form with steps nobody approved. Put the form\'s steps into Run Steps and have them approved, or have an administrator change the instance policy.';
+
+/** Refuses Fill and Submit Form under signing.required (InstancePolicyError), before anything connects. */
+export function checkFillForm(state: PolicyState): void {
+  if (signingRequiredFor(state)) throw new InstancePolicyError(SIGNING_REQUIRED_FILL_FORM);
+}
+
+/**
+ * Why a desktop run's AI repair does not start under signing.required: on a desktop nothing at the network stops a
+ * click, so a model would act in the app with steps nobody approved. The drift's message ends with it in brackets.
+ */
+export const SIGNING_REQUIRED_DESKTOP_REPAIR =
+  'AI repair did not run because signing.required is true on this n8n instance, and on a desktop a repair would act in the app with steps nobody approved: fix the steps (Import Steps, or edit them) and have them approved';
+
 export const DIRECT_RUNNER_OFF =
   'direct desktop runners are turned off on this n8n instance (desktop.direct is false), so the RPA Desktop Runner credential is not used. Ask the n8n administrator how desktop steps run here.';
 

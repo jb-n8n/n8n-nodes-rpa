@@ -8,8 +8,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
-  policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, trustedKeysFor, type PolicyState,
+  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkFillForm, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, signingRequiredFor, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import { allowedBrowser, REQUIRE_POLICY_FIELD, SECRET_CREDENTIALS, secretCredential, type SecretCredential } from '../nodes/Playwright/policy-gate.js';
@@ -496,8 +496,22 @@ describe('instance policy: the rules', () => {
     expect(() => checkSigningRequired(required, { requireSignedSteps: false, allowUnsignedWrites: true })).toThrow('Require Signed Steps is off on this node');
   });
 
+  it('signing.required refuses Fill and Submit Form, and says whether it is set', async () => {
+    const required = await valid({ signing: { required: true } });
+    for (const s of [unset, await valid({}), await valid({ signing: { required: false } })]) {
+      expect(signingRequiredFor(s)).toBe(false);
+      expect(() => checkFillForm(s)).not.toThrow();
+    }
+    expect(signingRequiredFor(required)).toBe(true);
+    expect(() => checkFillForm(required)).toThrow(InstancePolicyError);
+    expect(() => checkFillForm(required)).toThrow(
+      "instance policy: signing.required is true on this n8n instance, so it runs only approved steps, and Fill and Submit Form would submit a form with steps nobody approved. Put the form's steps into Run Steps and have them approved, or have an administrator change the instance policy.",
+    );
+  });
+
   it('every rule refuses on an invalid policy with policy_invalid', () => {
     for (const check of [
+      () => checkFillForm(invalid), () => signingRequiredFor(invalid),
       () => checkSigningRequired(invalid, { requireSignedSteps: true, allowUnsignedWrites: false }),
       () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid),
       () => checkBrowserEndpoint(invalid, { mode: 'playwright', wsUrl: 'ws://browser:3000/' }), () => checkControlAddress(invalid, { url: 'https://c' }),

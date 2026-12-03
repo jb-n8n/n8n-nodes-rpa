@@ -165,6 +165,22 @@ describe('instance policy: the node', () => {
     expect(desktopRuns).toHaveBeenCalledTimes(1);
   });
 
+  it('signing.required: a browser first run and a browser AI repair still run (the no-write policy holds them)', async () => {
+    vi.stubEnv('RPA_POLICY', json({ version: 1, signing: { required: true } }));
+    const { engine } = engineFor();
+    const credentials = { playwrightBrowserApi: LISTED };
+    const options = { saveTrace: 'never', name: 'items', idPattern: 'SKU-\\d{4}' };
+    const reads = { ...STEPS, steps: [...STEPS.steps, { intent: 'Read the items', extract: { scope: { css: 'main' }, idPattern: 'SKU-\\d{4}' } }] };
+    await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true, steps: '', aiRepair: true, goal: 'Read the items', options }, { credentials, model: {} }));
+    await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true, steps: reads, aiRepair: true, goal: 'Read the items', options }, { credentials, model: {} }));
+    expect(engine.calls).toHaveLength(2);
+    expect(engine.calls[0]).toMatchObject({ script: null, trust: { required: true } });
+    for (const call of engine.calls) {
+      expect(call.repair).toBeDefined();
+      expect(call.repair).not.toHaveProperty('held');
+    }
+  });
+
   it('signing.required false or left out: Run Steps with Require Signed Steps off runs as before', async () => {
     for (const policy of [{ version: 1, signing: { required: false } }, { version: 1, signing: { trustedKeys: ['cd'.repeat(32)] } }]) {
       vi.stubEnv('RPA_POLICY', json(policy));

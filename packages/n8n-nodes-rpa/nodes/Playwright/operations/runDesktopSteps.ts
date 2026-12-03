@@ -3,7 +3,7 @@ import type { ControlEndpoint, DesktopRepairInput, DesktopTaskResult, RepairStop
 import { ConfigError, CREDENTIALS, desktopRunnerConfig } from '../config.js';
 import type { NodeContext } from '../context.js';
 import { loadControlProtocol, RPA_CONTROL_CREDENTIAL, rpaControlConfig } from '../control.js';
-import { verifiedKeyFingerprint, type RunTrail } from '../audit/event.js';
+import { auditRepairHeldByPolicy, verifiedKeyFingerprint, type RunTrail } from '../audit/event.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
 import { noteRepairRan, repairAlreadyRan } from '../execute.js';
@@ -12,7 +12,7 @@ import { lazyChatModel } from '../model.js';
 import { configErrorItem, dataItem, desktopRepairedStepsJson, failureItem, OUTPUT_NOT_BUILT } from '../output.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
 import { allowedControl, allowedDirectRunner, executionPolicy } from '../policy-gate.js';
-import { aiPolicyFor, policyHashOf } from '../policy.js';
+import { aiPolicyFor, policyHashOf, SIGNING_REQUIRED_DESKTOP_REPAIR, signingRequiredFor } from '../policy.js';
 import { credentialId, errorMessage, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
 import {
@@ -131,7 +131,8 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   const budgetMs = p.common.maxSeconds * 1000 + (connection.kind === 'control' ? connection.waitMs : 0);
 
   const modelConnected = ctx.getParentNodes(node.name, { connectionType: NodeConnectionTypes.AiLanguageModel, depth: 1 }).some((n) => !n.disabled);
-  const aiPolicy = aiPolicyFor(await executionPolicy(ctx));
+  const policyState = await executionPolicy(ctx);
+  const aiPolicy = aiPolicyFor(policyState);
   const repair: DesktopRepairInput | undefined = p.aiRepair && modelConnected
     ? {
         model: lazyChatModel(() => ctx.getInputConnectionData(NodeConnectionTypes.AiLanguageModel, i)),
@@ -144,9 +145,11 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
         ...(aiPolicy ? { aiPolicy } : {}),
       }
     : undefined;
+  // Under signing.required a model never acts in a desktop app: the run goes on, and a drift says why no repair started.
+  const heldByPolicy = repair && signingRequiredFor(policyState) ? SIGNING_REQUIRED_DESKTOP_REPAIR : undefined;
   // A repair that failed for these steps and Goal is not tried again until a person acts (repair-stop.ts).
-  const stopKey = repair ? repairStopKey(ctx.getWorkflow?.().id ?? '', id, p.goalKey) : undefined;
-  let held: string | undefined;
+  const stopKey = repair && !heldByPolicy ? repairStopKey(ctx.getWorkflow?.().id ?? '', id, p.goalKey) : undefined;
+  let held: string | undefined = heldByPolicy;
   if (repair && stopKey && !repair.alreadyRan) {
     const found = await heldRepair(ctx, i, deps, stopKey, p.repairResetKey);
     if (found) held = 'unreadable' in found ? repairUnchecked(found.unreadable) : repairHeld(id.version, false);
@@ -172,6 +175,8 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   } catch (error) {
     return configError(errorMessage(error));
   }
+  // The repair the policy held back: one policy.refuse, and the item keeps the run's own failure.
+  if (heldByPolicy && !r.ok && r.message.includes(heldByPolicy)) await auditRepairHeldByPolicy(ctx, { name: id.name, version: id.version });
   const agent = r.lane === 'agent';
   const llmCalls = agent && 'llmCalls' in r ? r.llmCalls ?? 0 : 0;
   // The repair is used up only by model effort: a model call, or repaired steps.

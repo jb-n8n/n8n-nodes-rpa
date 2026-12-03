@@ -511,6 +511,31 @@ describe('audit: Run Steps', () => {
     expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:ok']);
   });
 
+  it('signing.required: a desktop run goes ahead with its repair held back; a drift is policy.refuse (rule signing.required) beside its own end', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith(undefined, { signing: { required: true } }));
+    const { desktopRuns } = engineFor();
+    const held = (input: unknown) => (input as { repair?: { held?: string } }).repair?.held;
+    desktopRuns.mockImplementation((async (input: unknown) => taskFail('drift_detected', `Step 1 (Click): the control is not there (${held(input) ?? 'no reason'})`)) as never);
+    const params = { ...RUN_STEPS, steps: DESKTOP, startUrl: '', requireSignedSteps: true, aiRepair: true, goal: 'Read the orders' };
+    const [[item]] = await exec(ctxOf(params, { credentials: { rpaDesktopRunnerApi: RUNNER }, model: {} }));
+    expect(desktopRuns).toHaveBeenCalledTimes(1);
+    expect(held((desktopRuns.mock.calls as unknown[][])[0][0])).toBe(
+      'AI repair did not run because signing.required is true on this n8n instance, and on a desktop a repair would act in the app with steps nobody approved: fix the steps (Import Steps, or edit them) and have them approved',
+    );
+    expect(item.json.details).toMatchObject({ code: 'drift_detected' });
+    expect(String(item.json.message)).toContain('(AI repair did not run because signing.required is true on this n8n instance');
+    expect(names()).toEqual(['bot.run:start:ok', 'policy.refuse:refused', 'bot.run:end:failed']);
+    expect(route.events[1]).toMatchObject({ code: 'policy_violation', rule: 'signing.required', operation: 'runSteps', bot: { name: 'erp-orders', version: 1 } });
+    // A run that does not drift: no refusal. Without the key the repair is not held.
+    route.events.length = 0;
+    desktopRuns.mockImplementation((async () => scriptOk({ name: 'erp-orders', version: 1 })) as never);
+    await exec(ctxOf(params, { credentials: { rpaDesktopRunnerApi: RUNNER }, model: {} }));
+    expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:ok']);
+    vi.stubEnv('RPA_POLICY', policyWith());
+    await exec(ctxOf(params, { credentials: { rpaDesktopRunnerApi: RUNNER }, model: {} }));
+    expect(held((desktopRuns.mock.calls as unknown[][])[2][0])).toBeUndefined();
+  });
+
   it('with audit.required runs, a run whose start the receiver did not accept does not start', async () => {
     vi.stubEnv('RPA_POLICY', policyWith('runs'));
     route.answer = 'refuse';
@@ -653,6 +678,30 @@ describe('audit: the quick operations', () => {
     await exec(ctxOf(quickParams('getPage'), { credentials: { playwrightBrowserApi: LISTED } }));
     expect(engine.calls).toHaveLength(1);
     expect(route.events).toEqual([]);
+  });
+
+  it('signing.required: Fill and Submit Form is policy.refuse (rule signing.required) and no operation.run; the operations that read run as before', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith('runs', { signing: { required: true } }));
+    const { engine } = engineFor();
+    const ctx = ctxOf(quickParams('fillForm', QUICK.fillForm), { credentials: { playwrightBrowserApi: LISTED }, items: [{ json: {} }, { json: {} }] });
+    const read = vi.spyOn(ctx, 'getCredentials');
+    const [items] = await exec(ctx);
+    expect(items.map((item) => item.json.message)).toEqual([0, 1].map(() =>
+      "instance policy: signing.required is true on this n8n instance, so it runs only approved steps, and Fill and Submit Form would submit a form with steps nobody approved. Put the form's steps into Run Steps and have them approved, or have an administrator change the instance policy.",
+    ));
+    expect(read).not.toHaveBeenCalled();
+    expect(engine.calls).toHaveLength(0);
+    expect(names()).toEqual(['policy.refuse:refused', 'policy.refuse:refused']);
+    for (const e of route.events) expect(e).toMatchObject({ code: 'policy_violation', rule: 'signing.required', operation: 'fillForm' });
+    // Without continue-on-fail the execution stops with it, after its event.
+    route.events.length = 0;
+    expect((await failure(ctxOf(quickParams('fillForm', QUICK.fillForm), { continueOnFail: false, credentials: { playwrightBrowserApi: LISTED } })))?.message).toMatch(/^instance policy: signing\.required is true/);
+    expect(names()).toEqual(['policy.refuse:refused']);
+    // Screenshot, Get Page, PDF, Extract and Download read: they run.
+    route.events.length = 0;
+    for (const op of ['screenshot', 'getPage', 'pdf', 'extract', 'download']) await exec(ctxOf(quickParams(op, QUICK[op]), { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(5);
+    expect(names()).toEqual(Array.from({ length: 5 }, () => 'operation.run:ok'));
   });
 
   it("never holds a typed value, a selector's text, the page's path or query, or the browser's token", async () => {

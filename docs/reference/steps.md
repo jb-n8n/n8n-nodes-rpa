@@ -425,7 +425,7 @@ types and ids, typed values masked) and, with **Options → Show the Model Scree
 screenshot of the app's windows too, and fixes the steps from there. A screenshot goes only when the approval allows
 **Pictures** too (a key-pair approval; an HMAC approval carries no AI choice) and the
 [instance policy](instance-policy.md#the-keys)'s `ai` is not `"text"`; with `ai: "off"`, or an approval without **AI
-Repair**, no repair runs. A repair that fails with screenshots off says so, and who can turn them on:
+Repair**, no repair runs. With the instance policy's `signing.required`, no desktop repair runs either: a drift says so. A repair that fails with screenshots off says so, and who can turn them on:
 - The screenshot shows every visible top-level window of the processes the run started (the app's windows, its
   dialogs and open menus), each drawn from its own content, never the rest of the desktop or another program's window, at most 1280 pixels on its longer side, with the number of each control's ref drawn on the
   controls a repair acts on (buttons, menu items, tabs, list and tree items, fields; label 12 is `e12`). Before it leaves the Windows machine, the runner covers with black boxes every password or
