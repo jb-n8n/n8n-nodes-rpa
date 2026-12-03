@@ -599,6 +599,28 @@ export function retryAfterSeconds(values) {
   return significant.length > 4 ? CONTROL_LIMITS.maxRetryAfterSeconds : Math.min(Number(significant), CONTROL_LIMITS.maxRetryAfterSeconds);
 }
 
+/**
+ * A one-shot request (a machine's data channel open after `open` or `resume`, an enrollment) that RPA Control answered
+ * with HTTP `status`, `elapsedMs` after the request's first try on the client's monotonic clock, with `limitMs` for all
+ * its tries (openTimeoutMs for a data channel, connectTimeoutMs for an enrollment): how long to wait before sending it
+ * again on a new connection, or null to stop. Only 503 `not_leader` is tried again (the connection reached the replica
+ * that does not lead, and a new one may reach the leader; nothing was spent or kept), after notLeaderRetryMs plus up
+ * to retryJitterPercent of it, while the next try starts before limitMs; Retry-After is not waited for. `code`: the
+ * error code of the answer's body, or null when it has none; undefined when the client could not read the body (a
+ * WebSocket upgrade where the platform gives the status only), which then goes by the status alone (503 is
+ * `not_leader`'s alone in this protocol). Any other answer stops.
+ */
+export function notLeaderAgainMs({ status, code, elapsedMs, limitMs, random }) {
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw invalid('status');
+  if (code !== undefined && code !== null && typeof code !== 'string') throw invalid('code');
+  if (!Number.isInteger(elapsedMs) || elapsedMs < 0) throw invalid('elapsedMs');
+  if (!Number.isInteger(limitMs) || limitMs <= 0) throw invalid('limitMs');
+  if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw invalid('random');
+  if (status !== 503 || (code !== undefined && code !== 'not_leader')) return null;
+  const wait = jittered(CONTROL_LIMITS.notLeaderRetryMs, random);
+  return elapsedMs + wait < limitMs ? wait : null;
+}
+
 // ---- builders: each makes the text and reads it back with its parser, so nothing invalid leaves
 
 const checked = (parse, obj, ...args) => {

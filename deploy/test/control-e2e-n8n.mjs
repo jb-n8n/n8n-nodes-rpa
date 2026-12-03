@@ -3,11 +3,14 @@
 // Control credential and three workflows, each a Webhook that answers with the last node's first item, then an RPA node
 // running desktop steps through RPA Control (Run Steps, Desktop Connection: Through RPA Control), and publishes them.
 //
-//   node --input-type=module - <pool> <machine>     with RPA_E2E_CONTROL_URL, RPA_E2E_CLIENT_KEY and RPA_E2E_CA set
+//   node --input-type=module - <pool> <machine> <long machine> <long steps>
+//     with RPA_E2E_CONTROL_URL, RPA_E2E_CLIENT_KEY and RPA_E2E_CA set
 //
 // POST /webhook/rpa-e2e-pool       one run on any free machine of <pool>
 // POST /webhook/rpa-e2e-slow       a run on <machine> that holds it about 25 seconds (its target resolves slowly)
 // POST /webhook/rpa-e2e-machine    a run on <machine>, waiting up to 120 seconds for it to be free
+// POST /webhook/rpa-e2e-long       a run on <long machine> of <long steps> steps of about a second each (targets long-01,
+//                                  long-02, ...), each reading into its own value (s01, s02, ...; the last into machine)
 //
 // The steps read one text, which the test's fake machines answer with their own name. The RPA node continues on error,
 // so a failed run answers with its error item. The credential reaches n8n only through a file of mode 0600 in a folder
@@ -18,7 +21,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const [pool, machine] = process.argv.slice(2);
+const [pool, machine, longMachine, longStepsArg] = process.argv.slice(2);
+/** The steps of the long run (the script passes the same number to control-e2e-check.mjs). */
+const LONG_STEPS = Number(longStepsArg);
 const { RPA_E2E_CONTROL_URL: url = '', RPA_E2E_CLIENT_KEY: clientKey = '', RPA_E2E_CA: ca = '' } = process.env;
 const bareKey = clientKey.split('@')[0];
 const masked = (text) => [clientKey, bareKey].filter((s) => s.length >= 8).reduce((t, s) => t.split(s).join('[client key]'), String(text));
@@ -28,8 +33,8 @@ class Failure extends Error {}
 const fail = (message) => {
   throw new Failure(message);
 };
-if (!pool || !machine || !url || !clientKey || !ca) {
-  process.stderr.write('FAIL: usage: node --input-type=module - <pool> <machine>, with RPA_E2E_CONTROL_URL, RPA_E2E_CLIENT_KEY and RPA_E2E_CA set\n');
+if (!pool || !machine || !longMachine || !(Number.isInteger(LONG_STEPS) && LONG_STEPS >= 2 && LONG_STEPS <= 99) || !url || !clientKey || !ca) {
+  process.stderr.write('FAIL: usage: node --input-type=module - <pool> <machine> <long machine> <long steps 2-99>, with RPA_E2E_CONTROL_URL, RPA_E2E_CLIENT_KEY and RPA_E2E_CA set\n');
   process.exit(1);
 }
 
@@ -64,6 +69,14 @@ const steps = (name, automationId) => JSON.stringify({
   surface: 'desktop', name, version: 1, app: { exe: 'Notepad.exe' },
   steps: [{ intent: 'Read the name of the machine', read: { target: target(automationId), as: 'machine' } }],
 });
+const two = (i) => String(i).padStart(2, '0');
+const longSteps = JSON.stringify({
+  surface: 'desktop', name: 'rpa-e2e-long', version: 1, app: { exe: 'Notepad.exe' },
+  steps: Array.from({ length: LONG_STEPS }, (_, i) => ({
+    intent: `Read the name of the machine, step ${i + 1}`,
+    read: { target: target(`long-${two(i + 1)}`), as: i + 1 === LONG_STEPS ? 'machine' : `s${two(i + 1)}` },
+  })),
+});
 
 const credential = { id: newId(), name: 'RPA Control (end-to-end test)', type: 'rpaControlApi', data: { url, clientKey, ca } };
 
@@ -95,6 +108,7 @@ const workflows = [
   workflow('rpa-e2e-pool', 'a pool', { controlTarget: 'pool', pool, waitForMachine: 120 }, steps('rpa-e2e-whoami', 'machineName')),
   workflow('rpa-e2e-slow', 'hold one machine', { controlTarget: 'machine', machine, waitForMachine: 60 }, steps('rpa-e2e-slow', 'slow')),
   workflow('rpa-e2e-machine', 'wait for one machine', { controlTarget: 'machine', machine, waitForMachine: 120 }, steps('rpa-e2e-whoami', 'machineName')),
+  workflow('rpa-e2e-long', 'a long run', { controlTarget: 'machine', machine: longMachine, waitForMachine: 120 }, longSteps),
 ];
 
 try {

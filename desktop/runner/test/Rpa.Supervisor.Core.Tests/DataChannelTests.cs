@@ -115,14 +115,26 @@ public sealed class DataChannelTests : IAsyncLifetime
 
     private sealed class FakeControlDialer(DataChannelTests test) : IDataChannelDialer
     {
+        private readonly List<DateTimeOffset> _dialed = [];
+
         public Channel<(DataChannelRequest Request, WebSocket Far)> Opened { get; } = Channel.CreateUnbounded<(DataChannelRequest, WebSocket)>();
 
         /// <summary>When set, the channel does not open: this is thrown.</summary>
         public Exception? Fails { get; set; }
 
+        /// <summary>Thrown by the next dials, one each, before Fails.</summary>
+        public Queue<Exception> Refusals { get; } = new();
+
+        /// <summary>When each dial began, on the test's clock.</summary>
+        public IReadOnlyList<DateTimeOffset> Dialed { get { lock (_dialed) return _dialed.ToArray(); } }
+
         public async Task<WebSocket> ConnectAsync(DataChannelRequest request, CancellationToken ct)
         {
+            lock (_dialed) _dialed.Add(test._time.GetUtcNow());
             test.Event("channel");
+            Exception? refusal;
+            lock (Refusals) refusal = Refusals.Count > 0 ? Refusals.Dequeue() : null;
+            if (refusal is not null) throw refusal;
             if (Fails is { } failure) throw failure;
             var (near, far) = await test.Pair();
             Opened.Writer.TryWrite((request, far));
@@ -157,12 +169,12 @@ public sealed class DataChannelTests : IAsyncLifetime
         }
     }
 
-    private (DataChannels Channels, FakeSession Session, FakeControlDialer Control, FakeRunnerDialer Runner) Make()
+    private (DataChannels Channels, FakeSession Session, FakeControlDialer Control, FakeRunnerDialer Runner) Make(Func<double>? random = null)
     {
         var session = new FakeSession(this);
         var control = new FakeControlDialer(this);
         var runner = new FakeRunnerDialer(this);
-        return (new DataChannels(control, session, runner, _log, _time, Ready), session, control, runner);
+        return (new DataChannels(control, session, runner, _log, _time, Ready, random ?? (() => 0)), session, control, runner);
     }
 
     private static DataChannelRequest Request() =>
@@ -389,11 +401,119 @@ public sealed class DataChannelTests : IAsyncLifetime
     public async Task A_data_channel_RPA_Control_refuses_is_logged_with_its_status()
     {
         var (channels, _, control, _) = Make();
-        control.Fails = new DataChannelRefusedException(503);
+        control.Fails = new DataChannelRefusedException(500);
 
         await channels.ServeAsync(Request(), () => { }, CancellationToken.None).WaitAsync(Patience.Limit);
 
-        Assert.Equal($"The data channel {Channel1} was not opened: RPA Control refused it with HTTP 503.", Assert.Single(_log.Failures).Message);
+        Assert.Equal($"The data channel {Channel1} was not opened: RPA Control refused it with HTTP 500.", Assert.Single(_log.Failures).Message);
+        Assert.Equal(new[] { "hold", "channel", "release" }, Events());
+    }
+
+    // ---- an open that reaches the replica that does not lead (503 not_leader) is tried again
+
+    private int Retries() => _log.Infos.Count(i => i.StartsWith($"RPA Control answered the data channel {Channel1} with HTTP 503", StringComparison.Ordinal));
+
+    [Fact]
+    public async Task An_open_answered_503_is_opened_again_on_a_new_connection_250_ms_later_and_served()
+    {
+        var (channels, session, control, runner) = Make(() => 0);
+        session.Ready.SetResult();
+        control.Refusals.Enqueue(new DataChannelRefusedException(503));
+        var opened = 0;
+
+        var serve = channels.ServeAsync(Request(), () => opened++, CancellationToken.None);
+        await Wait.PollUntil(() => Retries() == 1);
+        _time.Advance(TimeSpan.FromMilliseconds(249));
+        Assert.Single(control.Dialed);
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        var (request, service) = await Patience.Next(control.Opened.Reader);
+        var runnerEnd = await Patience.Next(runner.Runners.Reader);
+
+        Assert.Equal(Channel1, request.Channel);
+        Assert.Equal(TimeSpan.FromMilliseconds(250), control.Dialed[1] - control.Dialed[0]);
+        Assert.Equal(1, opened);
+        Assert.Empty(_log.Failures);
+        Assert.Equal($"RPA Control answered the data channel {Channel1} with HTTP 503 (the replica it reached does not lead); it opens it again in 250 ms.",
+            Assert.Single(_log.Infos, i => i.Contains("HTTP 503", StringComparison.Ordinal)));
+        Assert.Equal(new[] { "hold", "channel", "channel", "ensure", "runner" }, Events());
+        await service.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, null, CancellationToken.None);
+        Assert.Equal(WebSocketCloseStatus.EndpointUnavailable, await Closed(runnerEnd));
+        await serve.WaitAsync(Patience.Limit);
+    }
+
+    [Theory]
+    [InlineData(0.0, 250, 40)]
+    [InlineData(0.9999, 374, 27)]
+    public async Task An_open_answered_503_until_its_10_s_are_over_stops_with_every_attempt_spaced_and_counted(double random, int spacingMs, int attempts)
+    {
+        var (channels, _, control, _) = Make(() => random);
+        control.Fails = new DataChannelRefusedException(503);
+
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        for (var i = 1; i < attempts; i++)
+        {
+            await Wait.PollUntil(() => Retries() == i);
+            _time.Advance(TimeSpan.FromMilliseconds(spacingMs));
+        }
+        await serve.WaitAsync(Patience.Limit);
+
+        var dialed = control.Dialed;
+        Assert.Equal(attempts, dialed.Count);
+        Assert.All(dialed.Zip(dialed.Skip(1)), d => Assert.Equal(TimeSpan.FromMilliseconds(spacingMs), d.Second - d.First));
+        // The last attempt starts within the open's 10 s, and no wait runs past them.
+        Assert.True(dialed[^1] - dialed[0] + TimeSpan.FromMilliseconds(spacingMs) >= DataChannelsOpenLimit);
+        Assert.True(dialed[^1] - dialed[0] < DataChannelsOpenLimit);
+        Assert.Equal(attempts - 1, Retries());
+        Assert.Equal($"The data channel {Channel1} was not opened: RPA Control answered HTTP 503 to all {attempts} attempts within 10 s of the open (no replica it reached leads).",
+            Assert.Single(_log.Failures).Message);
+        Assert.Equal("release", Events()[^1]);
+    }
+
+    private static readonly TimeSpan DataChannelsOpenLimit = TimeSpan.FromMilliseconds(ControlProtocol.OpenTimeoutMs);
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(401)]
+    [InlineData(404)]
+    [InlineData(429)]
+    [InlineData(500)]
+    [InlineData(502)]
+    [InlineData(504)]
+    public async Task Another_status_is_not_tried_again_also_after_a_503(int status)
+    {
+        var (channels, _, control, _) = Make();
+        control.Fails = new DataChannelRefusedException(status);
+
+        await channels.ServeAsync(Request(), () => { }, CancellationToken.None).WaitAsync(Patience.Limit);
+        Assert.Single(control.Dialed);
+
+        var (after503, _, control2, _) = Make();
+        control2.Refusals.Enqueue(new DataChannelRefusedException(503));
+        control2.Fails = new DataChannelRefusedException(status);
+        var serve = after503.ServeAsync(Request(), () => { }, CancellationToken.None);
+        await Wait.PollUntil(() => Retries() == 1);
+        _time.Advance(TimeSpan.FromMilliseconds(250));
+        await serve.WaitAsync(Patience.Limit);
+
+        Assert.Equal(2, control2.Dialed.Count);
+        Assert.Equal(2, _log.Failures.Count);
+        Assert.All(_log.Failures, f => Assert.StartsWith($"The data channel {Channel1} was not opened: RPA Control refused it with HTTP {status}", f.Message, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_stop_while_it_waits_to_open_again_ends_the_open_at_once()
+    {
+        var (channels, _, control, _) = Make();
+        control.Fails = new DataChannelRefusedException(503);
+        using var leg = new CancellationTokenSource();
+
+        var serve = channels.ServeAsync(Request(), () => { }, leg.Token);
+        await Wait.PollUntil(() => Retries() == 1);
+        leg.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => serve.WaitAsync(Patience.Limit));
+        Assert.Single(control.Dialed);
+        Assert.Empty(_log.Failures);
         Assert.Equal(new[] { "hold", "channel", "release" }, Events());
     }
 

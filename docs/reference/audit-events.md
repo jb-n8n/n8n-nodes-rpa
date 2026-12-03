@@ -68,7 +68,8 @@ which calls it) or through the console: with the admin key, `actor` is `admin-ke
 `user:<subject>` and the event also has `user` (`subject`, `name`, `role`) and `via: "console"`.
 
 `machine` is `{ id, name, pool }`, and in the admin events also `status`, the status after the change. `alert: true`
-marks the events the RPA: Operations workflow alerts on. No console event holds the client secret, a code, a token or
+marks the events to alert on in your audit receiver; the RPA: Operations workflow does not read audit events
+([Templates](templates.md#rpa-operations)). No console event holds the client secret, a code, a token or
 a session cookie.
 
 A change and its event are written in one database transaction: an event exists exactly when its change was made, and

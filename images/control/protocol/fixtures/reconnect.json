@@ -1,5 +1,5 @@
 {
-  "description": "What a machine's RPA Supervisor (side machine) and a worker (side worker) do when a connection ends or is refused: retry, pending, parked (a machine only) or stop (a worker only). reconnectAction(input), fed only with what the peer sent; authSent: the machine had sent its auth on that connection; ready: the worker had its ready. How long they wait: reconnectDelayMs(input), with random the injected random number (0 <= random < 1). And the Retry-After a client reads from the values of every Retry-After header of an answer: retryAfterSeconds(values), null for none.",
+  "description": "What a machine's RPA Supervisor (side machine) and a worker (side worker) do when a connection ends or is refused: retry, pending, parked (a machine only) or stop (a worker only). reconnectAction(input), fed only with what the peer sent; authSent: the machine had sent its auth on that connection; ready: the worker had its ready. How long they wait: reconnectDelayMs(input), with random the injected random number (0 <= random < 1); and the leader backoff (op leaderDelay), the wait of a worker's resume and of a machine leg refused or closed with not_leader: leaderBackoffMs(input). And the Retry-After a client reads from the values of every Retry-After header of an answer: retryAfterSeconds(values), null for none.",
   "cases": [
     {
       "name": "machine: an HTTP refusal never stops a machine, also with authSent",
@@ -2876,6 +2876,60 @@
           "field": "values"
         }
       }
+    },
+    {
+      "name": "leader backoff: the first attempt at random 0 is at once",
+      "op": "leaderDelay",
+      "input": { "attempt": 0, "random": 0 },
+      "expect": { "value": 0 }
+    },
+    {
+      "name": "leader backoff: the first attempt is random times 500 ms",
+      "op": "leaderDelay",
+      "input": { "attempt": 0, "random": 0.5 },
+      "expect": { "value": 250 }
+    },
+    {
+      "name": "leader backoff: the ceiling doubles with each attempt",
+      "op": "leaderDelay",
+      "input": { "attempt": 1, "random": 0.5 },
+      "expect": { "value": 500 }
+    },
+    {
+      "name": "leader backoff: attempt 3 has a ceiling of 4 s, rounded down",
+      "op": "leaderDelay",
+      "input": { "attempt": 3, "random": 0.9999 },
+      "expect": { "value": 3999 }
+    },
+    {
+      "name": "leader backoff: from attempt 4 the ceiling is 5 s",
+      "op": "leaderDelay",
+      "input": { "attempt": 4, "random": 0.9999 },
+      "expect": { "value": 4999 }
+    },
+    {
+      "name": "leader backoff: a large attempt stays within 5 s",
+      "op": "leaderDelay",
+      "input": { "attempt": 30, "random": 0.5 },
+      "expect": { "value": 2500 }
+    },
+    {
+      "name": "leader backoff: a Retry-After of 1 s is the floor of a shorter wait",
+      "op": "leaderDelay",
+      "input": { "attempt": 0, "random": 0.5, "retryAfterSeconds": 1 },
+      "expect": { "value": 1000 }
+    },
+    {
+      "name": "leader backoff: a longer wait is not raised by a Retry-After of 1 s",
+      "op": "leaderDelay",
+      "input": { "attempt": 4, "random": 0.5, "retryAfterSeconds": 1 },
+      "expect": { "value": 2500 }
+    },
+    {
+      "name": "leader backoff: a Retry-After above the ceiling decides, with no random part",
+      "op": "leaderDelay",
+      "input": { "attempt": 0, "random": 0.9, "retryAfterSeconds": 7 },
+      "expect": { "value": 7000 }
     }
   ]
 }
