@@ -26,6 +26,7 @@ internal sealed class RunWatch(TimeProvider time)
     private bool _skipping;
     private long? _last;
     private TimeSpan _hold;
+    private bool _named;
 
     /// <summary>A part of a message on its way to the runner.</summary>
     public void ToRunner(ReadOnlySpan<byte> data, WebSocketMessageType type, bool endOfMessage)
@@ -50,6 +51,12 @@ internal sealed class RunWatch(TimeProvider time)
     public void FromRunner()
     {
         lock (_gate) _last = time.GetTimestamp();
+    }
+
+    /// <summary>Whether a run.begin named a lease: before that, nothing says how long the runner may hold a run.</summary>
+    public bool LeaseNamed
+    {
+        get { lock (_gate) return _named; }
     }
 
     /// <summary>How long from now the runner may still hold the run this channel began, or keep the runner reserved;
@@ -81,6 +88,7 @@ internal sealed class RunWatch(TimeProvider time)
             {
                 case "run.begin" when Milliseconds(parameters, "leaseMs", MaxLeaseMs) is { } lease:
                     _hold = lease;
+                    _named = true;
                     break;
                 case "run.end":
                     _hold = Milliseconds(parameters, "reserveMs", MaxReserveMs) ?? TimeSpan.Zero;
