@@ -114,8 +114,9 @@ runs looser on an older node.
 | `services.control` | A list of services. At most 64. | The RPA Control addresses the node may connect to. An empty list allows none. |
 | `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
 | `desktop.evidence` | `"on"` or `"off"` | `"off"`: a failed desktop run carries no [failure evidence](errors.md#failure-evidence-of-a-desktop-run) (the masked picture of the app and its control list), whatever a node says, and the runner is not asked for any. `"on"`: a failed item carries it. Left out, `"on"`. Evidence stays in n8n's own binary data store with the execution until n8n prunes it, and anyone who can open the workflow's executions can read it, and so can any node fed from the RPA node's error output. Set `"off"` when those people may not see what the apps show ([what is not masked](security.md#desktop-runs)). |
-| `audit.url` | An `https://` address with a host, and maybe a port and a path; no user name, password, `?` query or `#`. | Where the node sends its [audit events](#audit-events). Required with `audit`. |
-| `audit.hmacKeyFile` | The absolute path of a file. | The key that signs each delivery (`X-RPA-Signature`): at least 32 characters, such as the output of `openssl rand -hex 32`. Required with `audit`. |
+| `audit.url` | An `https://` address with a host, and maybe a port and a path; no user name, password, `?` query or `#`. With `audit.clientKeyFile`, RPA Control's address alone, without a path. | Where the node sends its [audit events](#audit-events): the receiver, or RPA Control. Required with `audit`. |
+| `audit.hmacKeyFile` | The absolute path of a file. | The key that signs each delivery to the receiver (`X-RPA-Signature`): at least 32 characters, such as the output of `openssl rand -hex 32`. With `audit`, give this or `audit.clientKeyFile`, not both. |
+| `audit.clientKeyFile` | The absolute path of a file. | An audit key (`rpa_ck_…@<host>`, as `control key create --audit` printed it): the node posts its events to RPA Control at `audit.url`, which stores them and delivers them with its own. The address after the `@` must be `audit.url`'s, and with `services.control` set, `audit.url` must be one it lists. With `audit`, give this or `audit.hmacKeyFile`, not both. |
 | `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s: `approvals` Sign Steps' approvals, rejections and re-signings; `runs` Run Steps' runs and the items of Screenshot, Get Page, PDF, Extract, Fill Form and Download; `all` both. Left out, nothing waits. |
 | `ai` | `"off"`, `"text"` or `"on"` | What the node may send to a chat model, for every bot on this instance, whatever a node or an approval says. `"off"`: no AI repair, for browser and desktop steps and in Import Steps (steps still run; a drift says the policy turned repair off, and a first run with empty steps, which is all AI, is refused). `"text"`: AI repair from the text view only, never a screenshot. `"on"`: the node's settings and the approval decide. Left out, `"on"`. A run takes the strictest of this key, the node's **AI Repair** and **Show the Model Screenshots**, and the approval's **AI Repair** and **Pictures**. What each value changes in what is sent: [What the node sends to an AI model](ai-data.md). |
 
@@ -364,3 +365,28 @@ fields, the delivery and how to check the signature). Three keys, and nothing el
   longer, item by item.
 - Events wait in the memory of the n8n process that made them, so events still waiting when that process stops are lost,
   unless `required` covers that action.
+
+**Through RPA Control.** With `clientKeyFile` in place of `hmacKeyFile`, the events go to RPA Control, which keeps them
+in its database until its own audit delivery has delivered them ([Through RPA Control](audit-events.md#through-rpa-control)):
+
+```jsonc
+{
+  "version": 1,
+  "audit": {
+    "url": "https://rpa.example.com",
+    "clientKeyFile": "/run/secrets/rpa-audit-key",
+    "required": "approvals"
+  }
+}
+```
+
+- The key file holds an audit key as `control key create --audit` printed it, the address included: `rpa_ck_…@rpa.example.com`.
+  An audit key posts audit events and nothing else, and a client key for pools or queues does not post them. The node
+  reads the file each time it reads the policy; a key file that is missing or unreadable, that holds something else,
+  or whose key belongs to another address than `url` makes the policy not valid (`audit.clientKeyFile: …`), naming the
+  key, never its content.
+- `url` is RPA Control's address alone (`https://host` or `https://host:port`). With `services.control` set, it must be
+  one of those addresses (with `https://` or `wss://`), or the policy is not valid; a certificate fingerprint listed
+  for it there must be in the chain RPA Control shows.
+- `required` waits up to 5 s for RPA Control to store the event. Revoking the audit key, or letting more than 100,000
+  of its events wait for delivery in RPA Control, stops what `required` covers.

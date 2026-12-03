@@ -1,0 +1,214 @@
+import type { INodeProperties, INodePropertyOptions } from 'n8n-workflow';
+
+/** The work queue operations, in menu order (after List Machines): each talks only to RPA Control. */
+export const QUEUE_OPERATIONS = ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem'] as const;
+export type QueueOperation = (typeof QUEUE_OPERATIONS)[number];
+
+/**
+ * What a workflow author must do so that every item is completed (the node, the trigger's notice and the docs say it
+ * alike): an item a workflow claims and never completes goes to review when its lock runs out.
+ */
+export const COMPLETE_EVERY_ITEM =
+  'Every item a workflow claims must reach Complete Queue Item, on success and on failure: set On Error to Continue (using error output) on the nodes after the claim, and send that output to Complete Queue Item as a System Failure. An item that is never completed goes to review when its lock runs out, and a person must decide it.';
+
+/** The rule of "A Write May Have Gone Out" (its default fails safe). */
+export const SUBMITTED_RULE = 'System failures are tried again only when the bot says nothing was written; everything else goes to review.';
+
+/** Never a secret in a payload: RPA Control stores it, hands it to every claimer and shows it to its admins. */
+export const PAYLOAD_HINT =
+  'Never put a secret (a password, a token, a key) in a payload: RPA Control stores it as given, hands it to every claimer and shows it to its admins. Put the name of an n8n credential in it instead.';
+
+/** The lock time a claim asks for unless set: a bot run's wait for a machine (300 s by default) and its steps. */
+export const DEFAULT_LOCK_SECONDS = 900;
+
+/** Where Complete, Extend and Defer find the item by default: the RPA Queue Trigger's item, by n8n's item pairing. */
+export const ITEM_ID_DEFAULT = "={{ $('RPA Queue Trigger').item.json.id }}";
+export const LOCK_TOKEN_DEFAULT = "={{ $('RPA Queue Trigger').item.json.lockToken }}";
+/** True unless the error item says positively that nothing was written (Run Steps' details.nothingWritten). */
+export const SUBMITTED_DEFAULT = '={{ $json.details?.nothingWritten !== true }}';
+
+export const QUEUE_OPERATION_OPTIONS: INodePropertyOptions[] = [
+  {
+    name: 'Add Queue Items',
+    value: 'addQueueItems',
+    action: 'Add items to an RPA Control work queue',
+    description: 'Add one queue item per input item; an item whose reference the queue holds already is reported, not added again',
+  },
+  {
+    name: 'Get Next Queue Item',
+    value: 'getNextQueueItem',
+    action: 'Claim the next items of a work queue',
+    description: `Claim up to Max Items items of a work queue, each with its lock token; an empty queue gives no item. ${COMPLETE_EVERY_ITEM}`,
+  },
+  {
+    name: 'Complete Queue Item',
+    value: 'completeQueueItem',
+    action: 'Complete a claimed queue item',
+    description: `Record a claimed item as done, a business failure or a system failure. ${COMPLETE_EVERY_ITEM}`,
+  },
+  {
+    name: 'Extend Queue Item Lock',
+    value: 'extendQueueItem',
+    action: 'Extend the lock of a claimed queue item',
+    description: 'Keep a claimed item locked for longer while its bot still runs',
+  },
+  {
+    name: 'Defer Queue Item',
+    value: 'deferQueueItem',
+    action: 'Give a claimed queue item back until a later time',
+    description: 'Give a claimed item back, not to be claimed before a time (30 seconds to 30 days ahead); its attempt is not counted',
+  },
+];
+
+const only = (...operation: QueueOperation[]) => ({ show: { operation: [...operation] } });
+const HELD = ['completeQueueItem', 'extendQueueItem', 'deferQueueItem'] as const;
+
+export const queueProperties: INodeProperties[] = [
+  {
+    displayName: 'Queue',
+    name: 'queue',
+    type: 'string',
+    default: '',
+    required: true,
+    placeholder: 'invoices',
+    description:
+      "The work queue's name in RPA Control: 1 to 63 letters, digits, dots, underscores or hyphens. The RPA Control credential's client key must name it.",
+    displayOptions: only('addQueueItems', 'getNextQueueItem'),
+  },
+  {
+    displayName: 'Payload',
+    name: 'payload',
+    type: 'json',
+    default: '{}',
+    required: true,
+    hint: PAYLOAD_HINT,
+    description: 'What the bot needs to work the item, as a JSON object of at most 256 KiB, for example the invoice number and the amount',
+    displayOptions: only('addQueueItems'),
+  },
+  {
+    displayName: 'Reference',
+    name: 'reference',
+    type: 'string',
+    default: '',
+    placeholder: 'INV-2026-0042',
+    hint: 'Strongly advised: with a reference, adding the same item again (a workflow run twice, a request sent again) skips it instead of adding it twice',
+    description:
+      "The item's own key, unique in the queue, such as an invoice number: 1 to 256 characters. An item whose reference the queue holds already is skipped and reported with that item's id.",
+    displayOptions: only('addQueueItems'),
+  },
+  {
+    displayName: 'Options',
+    name: 'queueOptions',
+    type: 'collection',
+    placeholder: 'Add Option',
+    default: {},
+    displayOptions: only('addQueueItems'),
+    options: [
+      {
+        displayName: 'Priority',
+        name: 'priority',
+        type: 'number',
+        default: 0,
+        typeOptions: { minValue: 0, maxValue: 100, numberPrecision: 0 },
+        description: 'From 0 (the default) to 100: a higher priority is claimed sooner; within a priority, the oldest first',
+      },
+      {
+        displayName: 'Defer Until',
+        name: 'deferUntil',
+        type: 'dateTime',
+        default: '',
+        description: 'Not claimed before this time, at most 30 days ahead. A time that has passed adds the item as ready.',
+      },
+    ],
+  },
+  {
+    displayName: 'Max Items',
+    name: 'maxItems',
+    type: 'number',
+    default: 1,
+    typeOptions: { minValue: 1, maxValue: 50, numberPrecision: 0 },
+    description: 'How many items to claim at most, 1 to 50. Each comes out as its own item.',
+    displayOptions: only('getNextQueueItem'),
+  },
+  {
+    displayName: 'Lock Time (Seconds)',
+    name: 'lockSeconds',
+    type: 'number',
+    default: DEFAULT_LOCK_SECONDS,
+    typeOptions: { minValue: 30, maxValue: 3600, numberPrecision: 0 },
+    hint: 'RPA Control grants at most its queue lock setting (900 seconds unless set otherwise); the item says what was granted in lockSeconds',
+    description:
+      'How long the item stays locked for this workflow: long enough for the bot to wait for a machine and run. When it runs out before the item is completed, the item goes to review. Extend Queue Item Lock gives a longer run more time.',
+    displayOptions: only('getNextQueueItem', 'extendQueueItem'),
+  },
+  {
+    displayName: 'Item ID',
+    name: 'queueItemId',
+    type: 'string',
+    default: ITEM_ID_DEFAULT,
+    required: true,
+    description:
+      "The id of the claimed item, from the RPA Queue Trigger's item by default. With Get Next Queue Item instead, map its id, for example {{ $('Get Next Queue Item').item.json.id }}.",
+    displayOptions: { show: { operation: [...HELD] } },
+  },
+  {
+    displayName: 'Lock Token',
+    name: 'lockToken',
+    type: 'string',
+    default: LOCK_TOKEN_DEFAULT,
+    required: true,
+    description:
+      "The lockToken of the claimed item, from the RPA Queue Trigger's item by default. An item from a test run of the trigger has none: a test only shows the next item and claims nothing.",
+    displayOptions: { show: { operation: [...HELD] } },
+  },
+  {
+    displayName: 'Outcome',
+    name: 'outcome',
+    type: 'options',
+    default: 'done',
+    options: [
+      { name: 'Done', value: 'done', description: 'The item was worked' },
+      { name: 'Business Failure', value: 'business', description: 'A business rule refused the item: final, never tried again' },
+      {
+        name: 'System Failure',
+        value: 'system',
+        description: `Something broke. ${SUBMITTED_RULE}`,
+      },
+    ],
+    description: COMPLETE_EVERY_ITEM,
+    displayOptions: only('completeQueueItem'),
+  },
+  {
+    displayName: 'Result',
+    name: 'result',
+    type: 'json',
+    default: '{}',
+    description: 'Optional: what the item gave, as a JSON object of at most 256 KiB, kept with the item. Never put a secret in it.',
+    displayOptions: only('completeQueueItem'),
+  },
+  {
+    displayName: 'Error Text',
+    name: 'errorText',
+    type: 'string',
+    default: "={{ $json.error ?? '' }}",
+    description: "Why the item failed, kept with the item (cut at 8,192 characters). By default the error of the item that comes in, such as Run Steps' error output.",
+    displayOptions: { show: { operation: ['completeQueueItem'], outcome: ['business', 'system'] } },
+  },
+  {
+    displayName: 'A Write May Have Gone Out',
+    name: 'submitted',
+    type: 'boolean',
+    default: SUBMITTED_DEFAULT,
+    description: `Whether a write (a form sent, a button pressed) may have gone out before it broke: the item then goes to review and is never tried again by itself. ${SUBMITTED_RULE} By default on, unless the item that comes in is a Run Steps error that says nothing was written (details.nothingWritten).`,
+    displayOptions: { show: { operation: ['completeQueueItem'], outcome: ['system'] } },
+  },
+  {
+    displayName: 'Defer Until',
+    name: 'deferUntil',
+    type: 'dateTime',
+    default: '',
+    required: true,
+    description: 'When the item may be claimed again: 30 seconds to 30 days ahead. Its attempt is given back.',
+    displayOptions: only('deferQueueItem'),
+  },
+];

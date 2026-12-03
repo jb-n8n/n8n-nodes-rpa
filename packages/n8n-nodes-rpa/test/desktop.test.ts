@@ -420,6 +420,36 @@ describe('desktop steps through RPA Control', () => {
     expect(control.requests).toHaveLength(1);
   });
 
+  it('details.nothingWritten only when nothing was written: a refusal before the run or no machine, never a lost connection or a run that threw', async () => {
+    const { control, runners } = await service();
+    // The client key bound elsewhere: refused before anything is sent.
+    const [elsewhere] = await executeRunSteps(ctx(creds(control, { clientKey: `${control.clientKey}@rpa.example.com` }), throughControl()), fakeEngine(() => scriptOk()));
+    expect(details(elsewhere[0].json)).toMatchObject({ configError: true, nothingWritten: true });
+    // No machine free within the wait: nothing ran.
+    runners[0].holdLock();
+    const [busy] = await executeRunSteps(ctx(creds(control), throughControl({ waitForMachine: 0 })), fakeEngine(() => scriptOk()));
+    expect(details(busy[0].json)).toMatchObject({ code: 'busy', nothingWritten: true });
+    // The engine threw: the node cannot know, so the item does not say nothing was written.
+    const throws = { ...fakeEngine(() => scriptOk()), runDesktopTask: async () => Promise.reject(new Error('the runner went away')) };
+    const [threw] = await executeRunSteps(ctx(creds(control), throughControl()), throws);
+    expect(details(threw[0].json).configError).toBe(true);
+    expect('nothingWritten' in details(threw[0].json)).toBe(false);
+  });
+
+  it('a lost connection during the run never says nothing was written', async () => {
+    const { control, runners } = await service();
+    const requests = runners[0].requests;
+    const push = requests.push.bind(requests);
+    requests.push = (...items) => {
+      const n = push(...items);
+      if (items.some((q) => q.method === 'act')) runners[0].dropConnections();
+      return n;
+    };
+    const [data] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+    expect(details(data[0].json)).toMatchObject({ outcomeUnknown: true });
+    expect('nothingWritten' in details(data[0].json)).toBe(false);
+  });
+
   it('a failure that stops the workflow names the machine, the channel, RPA Control\'s code and an unknown outcome in the error\'s context', async () => {
     const { control, runners } = await service();
     const requests = runners[0].requests;
@@ -563,5 +593,112 @@ describe('desktop steps through RPA Control', () => {
       expect(ran[0].json.error).toBeUndefined();
       expect(ran[0].json.machine).toBe('win-01');
     });
+  });
+});
+
+describe('One Session for All Items', () => {
+  /** Each item tries to sign in with its own values and reads the answer: the sign-in window stays, so every item can run. */
+  const TRY = {
+    surface: 'desktop', name: 'erp-try', version: 1, app: { exe: 'ErpDemo.exe' },
+    steps: [
+      { intent: 'Type the user name', fill: { field: uia('txtUser'), value: '{{var.user}}' } },
+      { intent: 'Type the password', fill: { field: uia('txtPassword'), value: '{{var.password}}' } },
+      { intent: 'Try to sign in', click: uia('btnSignIn', 'Button'), expect: { visible: uia('lblError', 'Text') } },
+      { intent: 'Read the answer', read: { target: uia('lblError', 'Text'), as: 'answer' } },
+    ],
+  };
+  const USERS = [{ user: 'alice-one', password: 'Wrong-pass-1' }, { user: 'bob-two', password: 'Wrong-pass-2' }, { user: 'carol-three', password: 'Wrong-pass-3' }];
+  const RIGHT = { user: DEMO_USER, password: DEMO_PASSWORD };
+  /** Run Steps with the option on, Variables from each item, and `over(i)` laid over item i's parameters. */
+  const sessionParams = (users: { user: string; password: string }[], over: (i: number) => Record<string, unknown> = () => ({})) => (i: number) => {
+    const base = params(TRY, { runsOn: 'desktop', oneSessionForAllItems: true });
+    const variables = { values: [{ name: 'user', value: users[i].user }, { name: 'password', value: users[i].password }] };
+    return { ...base, options: { saveTrace: 'never', timeout: 2, variables }, ...over(i) };
+  };
+  const sessionCtx = (credentials: HarnessOptions['credentials'], users: { user: string; password: string }[], over?: (i: number) => Record<string, unknown>, continueOnFail = true) =>
+    harness({ params: sessionParams(users, over), items: users.map(() => ({ json: {} })), credentials, continueOnFail });
+  const creds = () => ({ rpaDesktopRunnerApi: { ...runner!.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } });
+  const count = (r: FakeRunner, method: string) => r.methods().filter((m) => m === method).length;
+
+  it('three items, one session: one Data item per input item, in order and paired; the runner began one run and launched the app once', async () => {
+    runner = await FakeRunner.start();
+    const [data] = await executeRunSteps(sessionCtx(creds(), USERS), fakeEngine(() => scriptOk()));
+    expect(data.map((d) => [d.json.error, d.json.values, d.pairedItem])).toEqual(USERS.map((_, i) => [undefined, { answer: 'Wrong user name or password' }, [{ item: i }]]));
+    expect(['hello', 'run.begin', 'app.launch', 'run.end'].map((m) => count(runner!, m))).toEqual([1, 1, 1, 1]);
+    expect(runner.tcpConnections).toBe(1);
+    expect(runner.lastApp?.signInFailures).toBe(3);
+  });
+
+  it('a failed item is reported on its own; the items after it are not_started, submitted false', async () => {
+    runner = await FakeRunner.start();
+    const [data] = await executeRunSteps(sessionCtx(creds(), [USERS[0], RIGHT, USERS[2]]), fakeEngine(() => scriptOk()));
+    expect(data).toHaveLength(3);
+    expect(data[0].json.error).toBeUndefined();
+    expect(details(data[1].json)).toMatchObject({ code: 'drift_detected', stepIntent: 'Try to sign in' });
+    expect(data[2].json.error).toBe("not_started: Item 2 failed, and One Session for All Items stops at a failed item. None of this item's steps ran. Run the rest in another execution or use queue items.");
+    expect(details(data[2].json)).toMatchObject({ code: 'not_started', submitted: false });
+    expect(data[2].pairedItem).toEqual([{ item: 2 }]);
+    expect(JSON.stringify(runner.requests)).not.toContain('carol-three');
+    expect(JSON.stringify(data)).not.toContain(DEMO_PASSWORD);
+  });
+
+  it('without Continue On Fail, the first failed item stops the execution with its own error', async () => {
+    runner = await FakeRunner.start();
+    const error = await executeRunSteps(sessionCtx(creds(), [USERS[0], RIGHT, USERS[2]], undefined, false), fakeEngine(() => scriptOk())).then(() => undefined, (e: unknown) => e as NodeOperationError);
+    expect(error?.message).toMatch(/^drift_detected: Step 3 \(Try to sign in\)/);
+  });
+
+  it('everything but Variables must be the same for every item: the item that differs is named, and nothing connects', async () => {
+    runner = await FakeRunner.start();
+    const other = await FakeRunner.start();
+    track(other);
+    const otherSteps = { ...TRY, steps: TRY.steps.slice(0, 3) };
+    const cases: [string, (i: number) => Record<string, unknown>, HarnessOptions['credentials']?][] = [
+      ['steps', (i) => (i === 2 ? params(otherSteps, { runsOn: 'desktop', oneSessionForAllItems: true }) : {})],
+      ['approval settings (Require Signed Steps, Signature, Approved By, Options → Name, Expected Version, Allow Unsigned Writes)', (i) => (i === 2 ? { approvedBy: 'someone@example.com' } : {})],
+      ['Desktop Connection, Machine or Pool, or Wait for a Free Machine', (i) => ({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: i === 2 ? 60 : 30 }), { rpaControlApi: { url: 'https://rpa.example.com', clientKey: `rpa_ck_${'A'.repeat(43)}@rpa.example.com` }, playwrightScriptSigningApi: { secretKey: KEY } }],
+      ['Max Seconds or Step Timeout', (i) => (i === 2 ? { options: { saveTrace: 'never', timeout: 3, variables: { values: [{ name: 'user', value: 'x' }, { name: 'password', value: 'y' }] } } } : {})],
+    ];
+    for (const [what, over, credentials] of cases) {
+      const [data] = await executeRunSteps(sessionCtx(credentials ?? creds(), USERS, over), fakeEngine(() => scriptOk()));
+      const message = `One Session for All Items runs the same steps on one machine for every item, but item 3 has other ${what} than item 1. Only Options → Variables may differ between items: make the rest the same, or turn One Session for All Items off.`;
+      expect(data.map((d) => d.json.error), what).toEqual([
+        'One Session for All Items did not start: item 3 was refused, so no item ran.', 'One Session for All Items did not start: item 3 was refused, so no item ran.', message,
+      ]);
+    }
+    // A runner credential whose fields an item's data resolves elsewhere is a difference too.
+    const h = harness({
+      params: sessionParams(USERS), items: USERS.map(() => ({ json: {} })), credentials: creds(), continueOnFail: true,
+      itemCredentials: (type, i) => (type === 'rpaDesktopRunnerApi' && i === 1 ? { ...other.endpoint } : undefined),
+    });
+    const [moved] = await executeRunSteps(h, fakeEngine(() => scriptOk()));
+    expect(moved[1].json.error).toBe('One Session for All Items runs the same steps on one machine for every item, but item 2 has other RPA Desktop Runner or RPA Control credential than item 1. Only Options → Variables may differ between items: make the rest the same, or turn One Session for All Items off.');
+    expect(runner.tcpConnections).toBe(0);
+    expect(other.tcpConnections).toBe(0);
+  });
+
+  it('refuses AI Repair, steps that return a file, browser steps and an expression for the switch, before anything connects', async () => {
+    runner = await FakeRunner.start();
+    const refused = async (over: (i: number) => Record<string, unknown>, rawParameters?: Record<string, unknown>) => {
+      const h = harness({ params: sessionParams(USERS, over), items: USERS.map(() => ({ json: {} })), credentials: creds(), continueOnFail: true, ...(rawParameters ? { rawParameters } : {}) });
+      const [data] = await executeRunSteps(h, fakeEngine(() => scriptOk()));
+      return data[0].json.error;
+    };
+    expect(await refused(() => ({ aiRepair: true, goal: 'Try each user' }))).toBe('AI Repair does not work with One Session for All Items: a repair starts the app afresh in a run of its own. Turn one of them off.');
+    expect(await refused(() => params(DESKTOP_STEPS, { runsOn: 'desktop', oneSessionForAllItems: true }))).toBe(engine.ONE_SESSION_NO_FILES);
+    expect(await refused(() => ({ ...params(BROWSER_STEPS, { oneSessionForAllItems: true }), runsOn: 'browserAndDesktop' }))).toBe('One Session for All Items applies to desktop steps only: turn it off for browser steps.');
+    expect(await refused(() => ({}), { ...sessionParams(USERS)(0), oneSessionForAllItems: '={{ $json.many }}' })).toBe('One Session for All Items must be set directly, not with an expression.');
+    expect(runner.tcpConnections).toBe(0);
+  });
+
+  it('through RPA Control: one connection, one channel and one machine for every item, each Data item naming them', async () => {
+    const machine = track(await FakeRunner.start());
+    const control = track(await FakeControl.start({ machines: [{ name: 'win-01', pool: 'erp', runner: machine }], heartbeatMs: 60_000 }));
+    const credential = { url: `https://localhost:${control.port}`, clientKey: `${control.clientKey}@localhost:${control.port}`, ca: control.ca };
+    const h = sessionCtx({ rpaControlApi: credential, playwrightScriptSigningApi: { secretKey: KEY } }, USERS, () => ({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: 30 }));
+    const [data] = await executeRunSteps(h, fakeEngine(() => scriptOk()));
+    expect(data.map((d) => [d.json.error, d.json.machine, d.json.channel])).toEqual(Array(3).fill([undefined, 'win-01', control.channels[0].channel]));
+    expect(control.requests).toHaveLength(1);
+    expect(['run.begin', 'app.launch'].map((m) => count(machine, m))).toEqual([1, 1]);
   });
 });

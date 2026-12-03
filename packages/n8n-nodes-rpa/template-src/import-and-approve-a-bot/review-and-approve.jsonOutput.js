@@ -6,7 +6,8 @@
 // for, and a warning when the approved version's signature does not fit; then for each step list its flags, what the
 // import left out, the numbered steps, the write steps to tick (desktop), the requests to allow and the optional groups
 // (browser), the AI choices (AI Repair ticked, Pictures not, as the node's defaults) and the decision.
-// SIGN_STEPS_JSON, APPROVED_OF_LIST, AI_REPAIR_OPTION and PICTURES_OPTION are in snippets.js.
+// SIGN_STEPS_JSON, APPROVED_OF_LIST, AI_REPAIR_OPTION and PICTURES_OPTION are in snippets.js. Last, the step editor's
+// block (EDITOR_LINK, EDITS_ON_PAGE and EDITED_STEPS_OPTION, also in snippets.js).
 
 ={{
   JSON.stringify(
@@ -462,7 +463,7 @@
                       fieldLabel: who + 'Decision',
                       fieldName: 'decision_' + k,
                       fieldType: 'radio',
-                      fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] },
+                      fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }].concat(EDITS_ON_PAGE(lists) ? [{ option: EDITED_STEPS_OPTION }] : []) },
                       requiredField: true
                     }
                   ])
@@ -790,6 +791,40 @@
         $('What it replaces').isExecuted ? $('What it replaces').first().json.running : []
       )
     )
+      // The step editor, last on the page: a link that opens each list's steps in it (EDITOR_LINK), and for a new import
+      // of one list (EDITS_ON_PAGE) the box for the edited steps, taken with the decision EDITED_STEPS_OPTION: they go
+      // through Import steps again and come back to this page. Otherwise a line says how to bring edited steps back.
+      .concat(
+        (
+          (lists, edits) => [{
+            fieldType: 'html',
+            html: lists.map(
+              (l) => EDITOR_LINK(JSON.stringify(l.steps ?? null), lists.length > 1 ? String(l.name ?? '') : '')
+            ).join('')
+              + '<p><em>'
+              + (
+                edits
+                  ? 'To use edited steps, paste them in the box below and choose ' + EDITED_STEPS_OPTION + ': the import checks them and tries them again and shows this page again. Nothing is signed until you approve.'
+                  : $('The bot to change').isExecuted
+                  ? 'To use edited steps, choose Reject, then on the import form leave Bot file empty, type the bot\'s name and choose Change the steps as JSON.'
+                  : 'To use edited steps, choose Reject and upload each step list again on the import form.'
+              )
+              + '</em></p>'
+          }].concat(
+            edits
+              ? [{
+                fieldLabel: 'Edited steps (JSON). Only with ' + EDITED_STEPS_OPTION + '.',
+                fieldName: 'editedSteps',
+                fieldType: 'textarea',
+                requiredField: false
+              }]
+              : []
+          )
+        )(
+          $('Import steps').all(1).map((i) => i.json),
+          EDITS_ON_PAGE($('Import steps').all(1))
+        )
+      )
   // "$" goes out as \u0024: n8n puts this text in with String.replace, where "$&" or "$$" would change it.
   ).split('$').join('\\u0024')
 }}

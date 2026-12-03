@@ -2,7 +2,7 @@
 # database role passwords the module makes (with rds) are generated write-only, so no secret enters the plan or state.
 
 variable "name" {
-  description = "Name of the ECS service and prefix of every resource (load balancer, target group, security groups, role, log group, secrets, database). At most 28 characters: the target group and the load balancer append nothing, the security groups append -lb, -task and -db."
+  description = "Name of the ECS service and prefix of every resource (load balancer, target group, security groups, roles, task definitions, log group, secrets, database). At most 28 characters: the target group and the load balancer append nothing, the security groups append -lb, -task and -db."
   type        = string
   default     = "rpa-control"
 
@@ -188,7 +188,7 @@ variable "database_url_secret_arn" {
 }
 
 variable "migrate_database_url_secret_arn" {
-  description = "With database_url_secret_arn: the secret holding the owner role's postgres:// URL. Each task start then runs the migration step with it, in a container of its own, before RPA Control starts. Null: you run the migrations yourself (entrypoint.sh migrate) before each upgrade."
+  description = "With database_url_secret_arn: the secret holding the owner role's postgres:// URL. The module then makes the migration task (<name>-migrate), the only task that reads it, and runs it on apply (migrate_on_apply). Null: no migration task; you run the migrations yourself (entrypoint.sh migrate) before each upgrade."
   type        = string
   default     = null
 
@@ -200,6 +200,12 @@ variable "migrate_database_url_secret_arn" {
     condition     = var.migrate_database_url_secret_arn == null || var.rds == null
     error_message = "migrate_database_url_secret_arn goes with database_url_secret_arn; with rds the module makes the owner role's secret itself."
   }
+}
+
+variable "migrate_on_apply" {
+  description = "true (the default): terraform apply runs the migration task once for each new revision of it (a new image, a changed setting), waits for it and fails unless it succeeded, before the service takes the new task definition. Needs the AWS CLI v2 and sh where Terraform runs, with credentials of its own (README: Migration step). false: apply does not run it; run the migrate_command output before each upgrade (README: Upgrades without the AWS CLI)."
+  type        = bool
+  default     = true
 }
 
 variable "database_cidrs" {
@@ -246,8 +252,8 @@ variable "database_ca_pem" {
 variable "rds" {
   description = <<-EOT
     A PostgreSQL instance this module creates for RPA Control: private, encrypted, with its master password managed by
-    RDS in Secrets Manager (never in state, never given to the task) and two generated role passwords, the owner's (for
-    the migration step) and the runtime role's (for RPA Control). The roles are made once, by you, with the master
+    RDS in Secrets Manager (never in state, never given to a task) and two generated role passwords, the owner's (for
+    the migration task only) and the runtime role's (for RPA Control). The roles are made once, by you, with the master
     user (README: Database roles on RDS). Null: give database_url_secret_arn instead.
   EOT
   type = object({
@@ -378,7 +384,7 @@ variable "admin_security_group_ids" {
 }
 
 variable "allow_newer_schema" {
-  description = "true only to run the previous release on a database the next one migrated, a rollback by one release (RPA_CONTROL_ALLOW_NEWER_SCHEMA, for the migration step and RPA Control). Set it back to false after you roll forward."
+  description = "true only to run the previous release on a database the next one migrated, a rollback by one release (RPA_CONTROL_ALLOW_NEWER_SCHEMA, for the migration task and RPA Control). Set it back to false after you roll forward."
   type        = bool
   default     = false
 }

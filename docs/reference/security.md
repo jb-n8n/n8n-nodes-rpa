@@ -320,6 +320,23 @@ with every browser write blocked, and on the desktop only in the runner's repair
   so). It compares with the row as
   stored: when that row's signature does not fit the form, the line speaks of the stored version, never of the
   approved one, and never says unchanged.
+- **The step editor.** The review page and the change page link the steps to the step editor, a page where the
+  reviewer corrects, removes or moves steps and sees at once whether they are valid. It is a static page at a public
+  address of your n8n: the **Step editor** webhook of the import form, at a random address the setup command gives
+  each copy of the form (or n8n's editor gives one imported by hand). It answers every visit with the same page and
+  reads nothing from the request. It holds no data, no credential and no key, and it never signs:
+  - **It cannot reach n8n's session or any network.** n8n serves every webhook's answer in a sandbox with an origin of
+    its own, so the page cannot use the reviewer's n8n sign-in or read n8n's pages. The page itself forbids every
+    request, form post and outside script (its Content-Security-Policy), and it opens no steps when n8n serves it
+    without that sandbox (`N8N_INSECURE_DISABLE_WEBHOOK_IFRAME_SANDBOX`): it says so instead. Step text is shown only
+    as text, never as markup.
+  - **The steps travel in the link's fragment** (`#steps=…`). A browser never sends a fragment to a server, so they
+    never reach n8n, but the link stays in the reviewer's browser history. Steps name secrets (a secret variable by its
+    name, the sign-in through the Site Login) and never hold them, so neither the link nor the editor holds a secret.
+  - **Edited steps come back only as a new import.** The editor's Copy and Download give the steps to paste on the
+    review page (a new import of one step list), on the change page, or to upload on the import form. Each way checks
+    them again, tries them again where an import does, and shows the review page: nothing edited runs or is signed
+    without a person's approval there.
 - **An old key or an edit.** A row signed with an older key and a row changed in the Data Table after it was approved
   look the same to the current key: neither verifies, and the old key is gone. The row's `hash` column is not keyed,
   so whoever changed the steps could also change it. The form therefore cannot refuse an edited row. It says so on

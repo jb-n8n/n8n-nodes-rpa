@@ -35,12 +35,19 @@ output "rds" {
   }
 }
 
+output "migrate_command" {
+  description = "With a migration task (rds or migrate_database_url_secret_arn): one shell line that runs its latest revision in the service's network, waits for it to stop and prints the migrate container's exit code (0: done). Run it before each upgrade when migrate_on_apply is false (README: Upgrades without the AWS CLI). Names no secret. Null without a migration task."
+  value       = local.migrate_command
+}
+
 output "notes" {
   description = "What is left to do after apply."
   value = compact([
     "Point the DNS name of ${split(":", var.public_hosts[0])[0]} at ${aws_lb.this.dns_name}. The machines (-ControlUrl) and the RPA Control credential in n8n use https://${var.public_hosts[0]}.",
-    var.rds == null ? "" : "Make the two database roles once, with the master user (README: Database roles on RDS). Until then the task's migrate container fails and ECS starts it again.",
-    local.migrate ? "" : "No migration step runs in the task (no migrate_database_url_secret_arn): run entrypoint.sh migrate with the owner role before each upgrade.",
+    var.rds == null ? "" : "The two database roles are made once, with the master user (README: Database roles on RDS); without them the migration fails and the apply stops before the service.",
+    !local.migrate ? "No migration task (no migrate_database_url_secret_arn): run entrypoint.sh migrate with the owner role before each upgrade." : (
+      var.migrate_on_apply ? "" : "migrate_on_apply is false: before each upgrade, apply the migration task alone, run migrate_command and check that it prints 0, then apply (README: Upgrades without the AWS CLI)."
+    ),
     length(var.admin_security_group_ids) > 0 ? "The admin listener (8081) is reachable from admin_security_group_ids on the task's address (aws ecs describe-tasks); it is plain HTTP inside the VPC." : "The admin listener stays on the task's loopback: set admin_security_group_ids to reach it from an admin host.",
     var.admin_key_secret_arn == null ? "The admin key is off (no admin_key_secret_arn)." : "",
   ])

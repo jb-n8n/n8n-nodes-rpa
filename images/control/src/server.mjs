@@ -44,6 +44,7 @@ import { adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
 import { advertisedAdminAddress, createAdminForwarding } from './admin-forward.mjs';
 import { consoleRoutes } from './console/console.mjs';
 import { createAudit } from './audit.mjs';
+import { auditIntakeRoute } from './audit-intake.mjs';
 import { createChannelRecords, createChannelStore } from './channel-records.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
@@ -244,6 +245,7 @@ export function createControl({
   });
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
+  service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
   const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry, workerLeg });

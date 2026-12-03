@@ -502,8 +502,8 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 The `aws-ecs-control` module runs RPA Control as Fargate tasks in an existing ECS cluster, next to an n8n on ECS: one
 task by default, or two (`desired_count = 2`), one leading and the other standing by, which Fargate spreads over the
 Availability Zones of `subnet_ids`, so give it subnets in two (**Two tasks**, below, and
-[8. Two replicas](#8-two-replicas)). When the module runs the migrations, every task runs the migration container and
-so holds the database owner's password (**The owner's credential**, below). The tasks sit behind a
+[8. Two replicas](#8-two-replicas)). The migrations run in a one-off task of their own, the only one that holds the
+database owner's password (**The owner's credential**, below). The tasks sit behind a
 load balancer on 443 ([module README](../../deploy/terraform/modules/aws-ecs-control/README.md),
 [example](../../deploy/terraform/examples/ecs-control)). The one address rule is the same; the module's
 `control_address` output is that address, and its `notes` output lists what is left after `terraform apply`.
@@ -552,15 +552,18 @@ module "rpa_control" {
   ([Secrets as files](../../deploy/terraform/modules/aws-ecs-control/README.md#secrets-as-files)).
 - **The database.** With `rds`, the module makes an encrypted, Multi-AZ PostgreSQL and the two role passwords; you make
   the roles once ([Database roles on RDS](../../deploy/terraform/modules/aws-ecs-control/README.md#database-roles-on-rds)).
+  They can only be made once the database exists, so the first apply stops at the migration by design: make the two
+  roles, then apply again.
   Or give `database_url_secret_arn` and `migrate_database_url_secret_arn` for a database you run.
-- **The owner's credential.** On Kubernetes only the migration Job, run once per install or upgrade, holds the
-  database owner's password. On ECS the migration container runs in every task, so every task holds it: each task
-  start (a deployment, a task replaced after a failure, each of two tasks) reads the owner's secret and runs the
-  migrations with it before RPA Control starts. That container writes the secret to its own `/tmp`, a volume of the
-  task that the RPA Control container does not mount, where it stays for the task's life; the task's one execution
-  role may read the secrets of both roles. A one-off migration task, in place of the container in every task, is
-  planned before the final release. Without `rds` and `migrate_database_url_secret_arn` the task has no `migrate` container, and you run the
-  migrations yourself before each upgrade.
+- **The owner's credential.** As on Kubernetes, only the migration holds the database owner's password. On ECS it is
+  a one-off task of its own (`<name>-migrate`), which `terraform apply` runs once for each new image, before the
+  service changes; its own execution role is the only one that can read the owner's secret. RPA Control's tasks and
+  their execution role name only the runtime role's secret, so a task start (a deployment, a task replaced after a
+  failure, each of two tasks) never reads the owner's. Running it on apply needs the AWS CLI where Terraform runs
+  ([Migration step](../../deploy/terraform/modules/aws-ecs-control/README.md#migration-step)); without it, set
+  `migrate_on_apply = false` and run the module's `migrate_command` before each upgrade. Without `rds` and
+  `migrate_database_url_secret_arn` there is no migration task, and you run the migrations yourself before each
+  upgrade.
 - **Admin commands.** The task has no ECS Exec (that needs a task role, and the task has none), and its admin listener
   stays on its loopback. To run the commands, set `admin_security_group_ids` to a bastion's security group, then from your computer
   forward a port through the bastion to the task's address (`aws ecs describe-tasks`), for example with
@@ -573,8 +576,9 @@ module "rpa_control" {
   it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued, and
   `audit_authorization_secret_arn` a secret with the whole `Authorization` value of a collector that wants a token,
   written to a file like the HMAC key. Without `audit_url` the events stay in RPA Control's database.
-- **Upgrade.** Change `image` to the new version and apply. The task's `migrate` container runs the migrations with the
-  owner role first; with one task the old task stops before the new one starts, as on Kubernetes. Roll back by one
+- **Upgrade.** Change `image` to the new version and apply. The apply runs the migration task with the owner role
+  first and stops there if it fails, with the service unchanged; then the service takes the new image, and with one
+  task the old task stops before the new one starts, as on Kubernetes. Roll back by one
   release with the previous `image` and `allow_newer_schema = true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`), and set it back
   to `false` when you roll forward.
 - **Two tasks.** `desired_count = 2` (1 or 2; [8. Two replicas](#8-two-replicas) says what it gives and what not). A
@@ -582,5 +586,6 @@ module "rpa_control" {
   which both tasks pass, and an application load balancer balances round robin (a network load balancer spreads by
   connection). Fargate spreads the two tasks over the Availability Zones of `subnet_ids`: give it subnets in two zones.
   With `admin_security_group_ids` the tasks may reach each other's admin listener (8081) and no other port of each
-  other, so a command sent to either task works; without it the admin listener stays on each task's loopback. Each
-  task's `migrate` container runs before the task serves; the second finds every migration applied.
+  other, so a command sent to either task works; without it the admin listener stays on each task's loopback. The
+  migration has run before the first new task starts, and a task never serves on a schema older than its build: it
+  stops at start with the `behind` error instead.

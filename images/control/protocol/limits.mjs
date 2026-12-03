@@ -33,6 +33,8 @@ export const CONTROL_PATHS = Object.freeze({
   items: '/v1/items/',
   /** The machines of the client key's pools (GET, JSON). */
   machines: '/v1/machines',
+  /** Audit events a sender posts with an audit key (POST, JSON lines). */
+  audit: '/v1/audit',
 });
 
 /**
@@ -318,5 +320,8 @@ export const QUEUE_LIMITS = Object.freeze({
   maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024,
   maxAddItems: 100, maxAddBytes: 16 * 1024 * 1024, maxReferenceChars: 256, maxPriority: 100, minDeferSeconds: 30, maxDeferSeconds: 30 * 24 * 3600,
 });
-/** One audit event as JSON text, in bytes of UTF-8. */
-export const AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536 });
+/**
+ * POST /v1/audit: one event as JSON text, in bytes of UTF-8; events in one request; the request's body, in bytes. Over
+ * any of them: 413 too_large.
+ */
+export const AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536, maxEvents: 100, maxBodyBytes: 1_048_576 });

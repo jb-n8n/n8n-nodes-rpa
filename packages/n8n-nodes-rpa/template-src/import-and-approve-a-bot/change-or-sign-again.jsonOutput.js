@@ -4,6 +4,7 @@
 //
 // The change page's fields, as JSON for the form: on a second visit what to correct, then the approved steps to read,
 // the choice (Change values only for 1 to 80 values and control names a field can hold) and the box for changed steps.
+// Last in its text, the step editor's link with the approved steps (EDITOR_LINK, in snippets.js).
 
 ={{
   JSON.stringify(
@@ -71,6 +72,8 @@
                 : 'Anyone who has the address of this page can read these steps, so do not share it.'
             )
             + '</em></p>'
+            // The step editor, with these steps: its edited steps come back in the box below (Change the steps as JSON).
+            + EDITOR_LINK(String(b.steps ?? ''), '')
         },
         Object.assign(
           {
