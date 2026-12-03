@@ -201,6 +201,7 @@ proxy's password or a PAC file's query.
 | `could not be reached (` after the proxy's name | The proxy's address or port is wrong, or the machine cannot reach it. | Check `-Proxy`, or the WinHTTP proxy (`netsh winhttp show proxy`). |
 | `refused to open a connection to RPA Control` | The proxy does not let the machine reach RPA Control's host and port. | Have the proxy allow them. |
 | `-Proxy, its credentials or -ControlCa cannot be used:` | The installer refused a setting before anything changed, such as a CA file that is not a root CA. | Act on the reason that follows. |
+| `cannot be used: <account> can change or replace` or `it is not on a local drive` | The installer, `Get-Rpa.ps1` or `rpa enroll` refused the file of `-ControlCa` (`CONTROL_CA`), `-EnrollmentTokenFile` or `-ProxyCredentialFile`: someone other than an administrator could put another one there. Nothing was changed. | Move the file to a folder on a local drive that only administrators can change, and run the command again. |
 
 ## A repair that stops
 

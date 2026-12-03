@@ -131,7 +131,7 @@ The parameters (all of them work with `Get-Rpa.ps1` and `Install-Rpa.ps1`):
 | Parameter | What it does |
 |---|---|
 | `-ControlUrl <https address>` | RPA Control's address: the machine dials out to it and is enrolled as the install's last step, under the computer's name or `-Name <name>`. No inbound firewall rule. Unattended only, without the browser, on a machine without RPA. |
-| `-EnrollmentTokenFile <file>` | With `-ControlUrl`: a file whose one line is the enrollment token. It is read once, before the first step. |
+| `-EnrollmentTokenFile <file>` | With `-ControlUrl`: a file whose one line is the enrollment token, in a folder only administrators can change (also for `-ControlCa` and `-ProxyCredentialFile`). It is read once, before the first step. |
 | `-EnrollmentToken <SecureString>` | With `-ControlUrl`: the token, for example `-EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString)`. It is never shown or written to the install log. |
 | `-AllowFrom <IP address>[,<IP address>...]` | The firewall rules let in only these IP addresses (or ranges such as `10.0.0.0/24`; a host name is refused), normally the n8n host's. List every address of n8n's workers in queue mode. |
 | `-AllowFromAnyAddress` | The rules let in any address, on Domain and Private networks. On a Public network (most cloud machines) add `-IncludePublicNetwork`. |

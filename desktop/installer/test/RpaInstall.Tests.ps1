@@ -6567,8 +6567,40 @@ public static class Program {
     { Read-RpaProxyCredentialFile (Join-Path $TestDrive 'missing.txt') } | Should -Throw -ExpectedMessage 'There is no such file.'
   }
 
+  # A file someone other than an administrator could put or change would pick the CA the machine trusts for RPA Control,
+  # the pool it enrolls in or the proxy's account: it is refused before it is read, by each script that reads one.
+  It 'takes the CA, the token and the proxy''s credentials only from a folder only administrators can change' -Skip:($env:OS -ne 'Windows_NT') {
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $closed = Join-Path $TestDrive 'closed'
+    New-Item -ItemType Directory -Path $closed | Out-Null
+    & $icacls $closed /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($me):(OI)(CI)F" | Out-Null
+    [IO.File]::WriteAllText((Join-Path $closed 'ca.cer'), 'x')
+    Get-RpaFilePlaceProblem (Join-Path $closed 'ca.cer') | Should -BeNullOrEmpty
+    Get-RpaFilePlaceProblem (Join-Path $closed 'missing.cer') | Should -BeNullOrEmpty
+    $open = Join-Path $TestDrive 'open'
+    New-Item -ItemType Directory -Path $open | Out-Null
+    & $icacls $open /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    [IO.File]::WriteAllText((Join-Path $open 'ca.cer'), 'x')
+    $users = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value
+    Get-RpaFilePlaceProblem (Join-Path $open 'ca.cer') | Should -BeExactly ('{0} cannot be used: {1} can change or replace {0}. Put the file in a folder on this machine that only administrators can change, and run this again.' -f (Join-Path $open 'ca.cer'), $users)
+    # Only the folder: who may delete what is in it can put another file in its place.
+    $folder = Join-Path $TestDrive 'folder'
+    New-Item -ItemType Directory -Path $folder | Out-Null
+    & $icacls $folder /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($me):(OI)(CI)F" '*S-1-5-32-545:(DC)' | Out-Null
+    [IO.File]::WriteAllText((Join-Path $folder 'token.txt'), 'x')
+    Get-RpaFilePlaceProblem (Join-Path $folder 'token.txt') | Should -BeExactly ('{0} cannot be used: {1} can change or replace {2}. Put the file in a folder on this machine that only administrators can change, and run this again.' -f (Join-Path $folder 'token.txt'), $users, $folder)
+  }
+
+  It 'checks where each file it is given is before it reads it: Install-Rpa.ps1, Get-Rpa.ps1 and rpa enroll' {
+    foreach ($script in 'Install-Rpa.ps1', 'Get-Rpa.ps1') {
+      (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir $script)) | Should -Match ([regex]::Escape('foreach ($given in @($ControlCa, $ProxyCredentialFile, $EnrollmentTokenFile)) {'))
+    }
+    (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir (Join-Path 'scripts' 'rpa.ps1'))) | Should -Match ([regex]::Escape('foreach ($given in @($ControlCa, $ProxyCredentialFile)) {'))
+  }
+
   It '<Files> hold the same <Block> block, word for word' -ForEach @(
-    @{ Block = 'proxy settings'; Files = 'RpaInstall.Plan.ps1, Get-Rpa.ps1 and scripts\rpa.ps1'; Paths = @('RpaInstall.Plan.ps1', 'Get-Rpa.ps1', 'scripts\rpa.ps1'); Functions = @('Test-RpaProxyText', 'Test-RpaClearTextPac', 'Read-RpaProxyCredentialFile') }
+    @{ Block = 'proxy settings'; Files = 'RpaInstall.Plan.ps1, Get-Rpa.ps1 and scripts\rpa.ps1'; Paths = @('RpaInstall.Plan.ps1', 'Get-Rpa.ps1', 'scripts\rpa.ps1'); Functions = @('Test-RpaProxyText', 'Test-RpaClearTextPac', 'Read-RpaProxyCredentialFile', 'Get-RpaFilePlaceProblem') }
     @{ Block = 'supervisor program'; Files = 'RpaInstall.Machine.ps1 and scripts\rpa.ps1'; Paths = @('RpaInstall.Machine.ps1', 'scripts\rpa.ps1'); Functions = @('ConvertTo-RpaArgument', 'Get-RpaRouteArguments', 'Get-RpaRouteLines', 'Invoke-RpaSupervisorProgram') }
   ) {
     $blocks = foreach ($path in $Paths) {

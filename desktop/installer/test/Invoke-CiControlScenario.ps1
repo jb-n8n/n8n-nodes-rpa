@@ -68,6 +68,10 @@ $public = $control.Public
 $controlUrl = $control.ControlUrl
 $data = Join-Path $env:ProgramData 'RPA Runner'
 New-Item -ItemType Directory -Force $Work, $Out | Out-Null
+# The files handed to the installer (the CA, the token, the proxy's credentials) are taken only from a folder that only
+# administrators can change: -Work is one (Get-RpaFilePlaceProblem).
+& (Join-Path $env:SystemRoot 'System32\icacls.exe') $Work /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE) { throw "icacls could not make $Work a folder only administrators can change" }
 try {
   # ---- 1 and 2. PostgreSQL, RPA Control, the test CA and the TLS front
   Start-CiControl $control $Work $Out $Workspace

@@ -113,5 +113,6 @@ attestation check runs `gh`, which takes its proxy from `HTTPS_PROXY`.
 | `... could not be reached (...). Check its address and that this machine can reach it.` | The proxy's address or port is wrong, or the network does not let the machine reach it. |
 | `... refused to open a connection to RPA Control (HTTP <status>).` | The proxy does not let the machine reach RPA Control's host and port: ask its administrator to allow them. |
 | `-Proxy, its credentials or -ControlCa cannot be used: ...` | The installer's check refused a setting (a CA file that is not a root CA, for example): the reason follows. |
+| `<file> cannot be used: <account> can change or replace <file or folder>. ...` or `... it is not on a local drive. ...` | A non-administrator could put another file there (for `-ControlCa`, another CA to trust). Move the file to a folder on a local drive that only administrators can change, and run the command again. |
 
 Each row's text is in [Errors](../reference/errors.md#the-machines-route-to-rpa-control) too.

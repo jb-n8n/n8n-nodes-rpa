@@ -170,8 +170,9 @@ changes. An upgrade keeps the route of the enrollment; to change it, enroll the 
 - **The certificate**: without `CONTROL_CA`, each machine checks RPA Control's certificate against the Windows trust
   store; with your own certificate authority, deploy its certificate to **Trusted Root Certification Authorities**
   first (a group policy, or an Intune trusted certificate profile). With `CONTROL_CA`, only a certificate that chains to
-  that root CA is accepted, and a proxy that inspects TLS is refused. Pin it in production. Put the file on each
-  machine before the install, in a folder only administrators can change, and give its full path; the machine keeps a
+  that root CA is accepted, and a proxy that inspects TLS is refused. Pin it in production. Put the file on each machine
+  before the install, on a local drive in a folder only administrators can change, and give its full path: the install
+  refuses a file another user could change or replace, since it picks the CA the machine trusts. The machine keeps a
   copy, so the file can go afterwards.
 
 ## 8. Signed packages and application control

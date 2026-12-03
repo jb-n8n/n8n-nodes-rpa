@@ -1421,7 +1421,7 @@ jobs:
           & desktop/installer/test/Invoke-CiControlScenario.ps1 -Install (Join-Path $env:ProgramFiles 'RPA Runner') `
             -Package 'C:\rpa-ci\package\rpa-windows-x64' `
             -Scenario desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
-            -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control" -Logging 'C:\rpa-ci\logging'
+            -Out "$env:OUT\control" -Work C:\rpa-ci\control -Logging 'C:\rpa-ci\logging'
           exit $LASTEXITCODE
 
       # The test CA leaves the machine's trusted roots whatever happened above (the script removes it too, unless it was
@@ -1691,7 +1691,7 @@ jobs:
             "$($file.Path) SHA-256 $hash, as built"
           }
           & desktop/installer/test/Invoke-CiMsiScenario.ps1 -Msi out\msi\rpa-windows-x64.msi -NextMsi out\msi-next\rpa-windows-x64-next.msi `
-            -Out "$env:GITHUB_WORKSPACE\out\msi-test" -Work "$env:RUNNER_TEMP\rpa-control"
+            -Out "$env:GITHUB_WORKSPACE\out\msi-test" -Work C:\rpa-ci-msi
           exit $LASTEXITCODE
       # The test CA leaves the machine's trusted roots whatever happened above.
       - name: Remove the test CA of RPA Control from the trusted roots
