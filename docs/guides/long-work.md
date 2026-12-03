@@ -94,7 +94,6 @@ runs its bot and completes the item. Every field is in the
 
 An RPA Control administrator:
 
-<!-- Waits for `control queue create` in both admin command lines. -->
 1. Makes the queue: `control queue create invoices`, or with the admin API (`POST /v1/admin/queues` with
    `{"name": "invoices"}`, [Admin API](../../images/control/README.md#admin-api)).
 2. Makes a client key that names the queue: `control key create --queues invoices`. A key reaches only the queues it
@@ -155,7 +154,6 @@ answered, the item fails `outcome_unknown`: do not run its work again from this 
 
 Treat one queue item as one piece of work that ends in under an hour: claimed, worked and completed.
 
-<!-- Waits for #294: a queue's lock cap of 3,600 seconds. -->
 - **Lock Time (Seconds)** on the trigger (or on Get Next Queue Item) is how long the item stays locked: 900 by
   default, up to 3,600. Set it for the longest item you expect, the wait for a free machine included. RPA Control
   grants at most its queue's lock, 3,600 seconds, and the item says what was granted in `lockSeconds`
@@ -176,22 +174,23 @@ An item is in `review` after a System Failure where a write may have gone out, o
 never moves it on by itself, with one exception: the workflow whose lock ran out can still complete it with its lock
 token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
 
-An RPA Control administrator decides it:
+A person finds it in the mail **RPA: Operations** sends once for each item that goes to review, with **List Review
+Items** ([List Review Items](../reference/operations.md#list-review-items)), or on the console's **Queues** page, where
+a queue's **In review** count opens its items in review ([The pages](../install/rpa-control-console.md#the-pages)).
+None of them shows the payload, the result or the error text: only the admin API's item route reads them, with the
+admin key (`GET /v1/admin/items/<id>`).
 
-1. Finds the item and reads what it was for, its payload and its error text.
-2. Checks in the app or system whether the write went through.
-3. Decides: **done** when the work was done, **failed** when it must not be done, or **new** to have it claimed and
-   worked again.
+An RPA Control administrator then checks in the app or system whether the write went through, and decides: **done**
+when the work was done, **failed** when it must not be done, or **new** to run it again, so a write that went out may
+be made twice. There are three ways, each recorded as `queue.item.resolve`:
 
-<!-- Waits for the console's Queues page and `control item resolve` in both admin command lines. -->
-There are three ways to decide it: the console's **Queues** page; the command `control item resolve <id> --to done`
-(or `--to failed`, `--to new`); or the admin API with the admin key: `GET /v1/admin/queues/<queue>/items?status=review`
-lists a queue's items in review, `GET /v1/admin/items/<id>` reads one, and `POST /v1/admin/items/<id>/resolve` with
-`{"to": "done"}` decides it ([Admin API](../../images/control/README.md#admin-api)).
+- the console's **Queues** page: **Resolve** on the item's row, for the `admin` role only;
+- the command `control item resolve <id> --to new|done|failed`;
+- the admin API with the admin key: `POST /v1/admin/items/<id>/resolve` with `{"to": "done"}`
+  ([Admin API](../../images/control/README.md#admin-api)).
 
 ### The limits that matter
 
-<!-- Waits for #294: a queue's lock cap of 3,600 seconds. -->
 The [protocol's limits](../reference/rpa-control-protocol.md#limits-1) are the contract. The ones a builder meets
 first: a payload or a result of at most 256 KiB, an error text cut at 8,192 characters, at most 100 items per add
 (the node splits larger adds), 3 attempts and a lock of at most 3,600 seconds. One client key serves about
@@ -199,7 +198,6 @@ first: a payload or a result of at most 256 KiB, an error text cut at 8,192 char
 
 ### One Session for All Items and a queue
 
-<!-- Waits for #294: the queue.item.failed event in this paragraph's last sentence. -->
 The RPA Queue Trigger starts one execution per item, so One Session for All Items has one item there. With **Get
 Next Queue Item** and **Max Items** above 1, a session can work several claimed items. Its error items say whether
 anything was written as items run one by one do. Every `not_started` item has `details.nothingWritten: true`, so
@@ -211,7 +209,6 @@ queue and fails once its attempts run out. A person sees it among the queue's fa
 
 ## What the audit trail records
 
-<!-- Waits for #294: RPA Control's queue events in the Work queues bullet below. -->
 See [Audit events](../reference/audit-events.md).
 
 - **A plain loop**: each item has its own `bot.run` start and end, or its `bot.refuse` when it was refused before its
@@ -220,9 +217,10 @@ See [Audit events](../reference/audit-events.md).
   connects, and every end after it. Both events of an item carry `session`: the session's random id, how many items
   it has, and the item's number. An item the session did not reach ends `failed` with `not_started`.
 - **Work queues**: the queue operations and the trigger record no event of their own. A refusal by the instance
-  policy is `policy.refuse`. The Run Steps in the workflow records its runs as above. RPA Control records an event
-  when an item fails, when it goes to review (an alert) and when it leaves review, and when a test in the editor
-  reads a queue ([Events](../reference/audit-events.md#events)). No event holds a payload, a result or an error text.
+  policy is `policy.refuse`. The Run Steps in the workflow records its runs as above. The queue events come from
+  RPA Control alone: `queue.item.failed` when an item fails, `queue.item.review` when it goes to review (an alert),
+  `queue.item.resolve` when it leaves review, and `queue.peek` when a test in the editor reads a queue
+  ([Events](../reference/audit-events.md#events)). No event holds a payload, a result or an error text.
 
 ## What RPA does not do
 
