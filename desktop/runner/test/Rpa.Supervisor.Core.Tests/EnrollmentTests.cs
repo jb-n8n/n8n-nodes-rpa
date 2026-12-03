@@ -140,6 +140,44 @@ public sealed class EnrollmentTests : IDisposable
     }
 
     [Fact]
+    public async Task An_enrollment_RPA_Control_does_not_answer_within_60_s_ends_and_says_it_may_have_gone_through()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-02T09:00:00Z", CultureInfo.InvariantCulture));
+        var handler = new FakeHandler(HttpStatusCode.OK, Answer("active")) { Silent = true };
+
+        var enrolling = Enrollment.EnrollAsync(new HttpMessageInvoker(handler), Service, Token, "BOTPC-01", _key, _log, CancellationToken.None, time);
+        await Wait.PollUntil(() => handler.Body is not null);
+        time.Advance(TimeSpan.FromMilliseconds(59_999));
+        Assert.False(enrolling.IsCompleted);
+        time.Advance(TimeSpan.FromMilliseconds(1));
+
+        var e = await Assert.ThrowsAsync<EnrollmentException>(() => enrolling.WaitAsync(Patience.Limit));
+        Assert.Equal("RPA Control at rpa.example.com:443 did not answer the enrollment as BOTPC-01 within 60 s. It may have enrolled the machine all the same: " +
+            "see whether control machines on RPA Control lists BOTPC-01 before you enroll it again.", e.Message);
+        Assert.Contains("did not answer the enrollment as BOTPC-01 within 60 s.", LogText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("http://localhost")]
+    [InlineData("http://127.0.0.1:8080")]
+    [InlineData("ws://localhost:8080")]
+    [InlineData("http://rpa.example.com")]
+    [InlineData("ftp://rpa.example.com")]
+    [InlineData("rpa.example.com")]
+    public void An_enrollment_takes_no_URL_the_connector_does_not_dial(string url)
+    {
+        var e = Assert.Throws<EnrollmentException>(() => Enrollment.ServiceUrl(url));
+
+        Assert.Equal("RPA Control's URL is not one: give its https address, such as https://rpa.example.com", e.Message);
+    }
+
+    [Theory]
+    [InlineData("https://rpa.example.com")]
+    [InlineData("wss://rpa.example.com:8443")]
+    public void An_enrollment_takes_an_https_or_wss_URL(string url) =>
+        Assert.Equal(new Uri(url), Enrollment.ServiceUrl(url));
+
+    [Fact]
     public void Connection_settings_read_back_as_written()
     {
         var settings = new ConnectionSettings(new Uri("https://rpa.example.com:8443/"), MachineId, "rpa-machine-0a1b2c3d");
@@ -194,6 +232,9 @@ public sealed class EnrollmentTests : IDisposable
 
         public FakeHandler(Exception failure) => _failure = failure;
 
+        /// <summary>The request is taken and never answered.</summary>
+        public bool Silent { get; init; }
+
         public HttpMethod? Method { get; private set; }
         public Uri? Url { get; private set; }
         public string? ContentType { get; private set; }
@@ -206,6 +247,7 @@ public sealed class EnrollmentTests : IDisposable
             ContentType = request.Content?.Headers.ContentType?.MediaType;
             Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
             if (_failure is not null) throw _failure;
+            if (Silent) await Task.Delay(Timeout.Infinite, cancellationToken);
             return new HttpResponseMessage(_status) { Content = new StringContent(_answer, Encoding.UTF8, "application/json") };
         }
     }

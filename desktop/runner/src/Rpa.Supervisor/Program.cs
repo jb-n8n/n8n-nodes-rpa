@@ -45,7 +45,9 @@ internal static class Program
     /// enroll --url &lt;RPA Control's URL&gt; [--name &lt;machine name&gt;], the enrollment token as one line on standard input
     /// (never an argument). Makes a new machine key (MachineKey.Create, a new key name each time, so an earlier key is
     /// never replaced), enrolls it (Enrollment), writes connection.json (SYSTEM and Administrators only) and sets
-    /// install.json's connection to outbound. Exit 0 when enrolled, 1 when it did not go through, 2 for wrong arguments.
+    /// install.json's connection to outbound. RPA Control's URL must be https or wss (Enrollment.ServiceUrl), and its
+    /// answer must come within Enrollment.AnswerLimit. Exit 0 when enrolled, 1 when it did not go through, 2 for wrong
+    /// arguments.
     /// </summary>
     private static int Enroll(string[] args)
     {
@@ -83,18 +85,17 @@ internal static class Program
         Uri service;
         try
         {
-            ControlSignatures.AudienceOf(url);
-            service = new Uri(url);
+            service = Enrollment.ServiceUrl(url);
         }
-        catch (Exception e) when (e is ControlProtocolException or UriFormatException)
+        catch (EnrollmentException e)
         {
-            Console.Error.WriteLine("RPA Control's URL is not one: give its https address, such as https://rpa.example.com");
+            Console.Error.WriteLine(e.Message);
             return 2;
         }
 
-        ISupervisorLog log = Directory.Exists(SupervisorService.SupervisorDirectory)
-            ? new FileSupervisorLog(SupervisorService.LogFile, TimeProvider.System)
-            : new NoLog();
+        // The service's log only in the service's own folder as the installer makes it (SupervisorFiles.FolderProblem);
+        // otherwise this enrollment logs nowhere but here.
+        var log = SupervisorFiles.Log(SupervisorService.SupervisorDirectory, TimeProvider.System);
         var keyName = $"rpa-machine-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}";
         try
         {
@@ -127,11 +128,4 @@ internal static class Program
     /// <summary>%ProgramData%\RPA Runner\connection.json.</summary>
     internal static string ConnectionFilePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", ConnectionFile.FileName);
-
-    private sealed class NoLog : ISupervisorLog
-    {
-        public void Info(string message) { }
-
-        public void Failure(SessionFailure? reason, string message) { }
-    }
 }

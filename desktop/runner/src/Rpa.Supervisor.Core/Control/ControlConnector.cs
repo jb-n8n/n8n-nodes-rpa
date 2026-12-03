@@ -38,6 +38,13 @@ public interface IDataChannels
     /// when the channel is open (heartbeats then name it). ct is cancelled when the machine leg closes, and the channel
     /// closes with it.</summary>
     Task ServeAsync(DataChannelRequest request, Action opened, CancellationToken ct);
+
+    /// <summary>The machine cannot take a run because of its data channels: one is being served, or the runner may still
+    /// hold the run one began. Heartbeats then say busy.</summary>
+    bool Busy { get; }
+
+    /// <summary>Busy may have changed: a heartbeat goes soon.</summary>
+    event Action? BusyChanged;
 }
 
 /// <summary>The connector waits Delay before attempt Attempt (counting from 0): Action is retry, pending or parked
@@ -53,7 +60,8 @@ public sealed record ConnectorParked(string Code, DateTimeOffset Since, DateTime
 /// The machine leg of rpa-control/1 (docs/reference/rpa-control-protocol.md, Machine leg): the RPA Supervisor dials out to
 /// RPA Control and keeps one connection, as images/control/protocol/fake-machine.mjs does. On a connection it answers
 /// the one challenge with exactly one auth (the machine id and its signature over the audience, the machine id and the
-/// nonce), counts a welcome only after that auth and only for its own machine id, then sends heartbeats (HeartbeatSchedule).
+/// nonce), counts a welcome only after that auth and only for its own machine id, then sends heartbeats (HeartbeatSchedule),
+/// which say busy while the machine's state (IMachineStatus) or its data channels (IDataChannels.Busy) say so.
 /// A second challenge, a challenge after welcome, a welcome for another machine id or a message that does not parse
 /// closes the connection with invalid_message; a message of a type it does not know, a resume, and a second welcome
 /// are ignored. It acts on open only when welcomed and holding no channel and none being opened, once per channel id
@@ -121,6 +129,7 @@ public sealed class ControlConnector
         _time = time;
         _backoff = new Backoff(random, time);
         _machineUrl = new Uri(options.Service, ControlProtocol.MachinePath);
+        if (channels is not null) channels.BusyChanged += StatusChanged;
     }
 
     /// <summary>Raised before each wait for the next attempt, once the wait has begun. A handler that throws is logged
@@ -289,6 +298,19 @@ public sealed class ControlConnector
         _ when e.InnerException is { } inner => $"{e.GetType().Name}: {inner.GetType().Name}",
         _ => e.GetType().Name,
     };
+
+    /// <summary>An exception as an administrator can act on it: the message of the operating system's error under it (a
+    /// SocketException or another Win32Exception) or of the TLS check (an AuthenticationException), which .NET writes and
+    /// no peer does, with its kind; for anything else only its kind (Describe), since its message can hold what a peer or
+    /// a proxy wrote. A WebSocketException is a Win32Exception too, but its message can quote a header of the answer, so
+    /// it is not one of them.</summary>
+    internal static string Explain(Exception e)
+    {
+        for (var x = e; x is not null; x = x.InnerException)
+            if (x is System.ComponentModel.Win32Exception and not System.Net.WebSockets.WebSocketException or System.Security.Authentication.AuthenticationException)
+                return $"{x.Message.TrimEnd('.')} ({Describe(x)})";
+        return Describe(e);
+    }
 
     /// <param name="ParkedCode">For parked: machine_revoked or machine_released.</param>
     private sealed record LegEnd(string Action, string Reason, string? ParkedCode = null, long? RetryAfterSeconds = null);
@@ -558,7 +580,8 @@ public sealed class ControlConnector
             try
             {
                 var status = _c._status.Read();
-                text = ControlMessages.HeartbeatMessage(_c._options.Version, status.Mode, status.Session, status.Busy, channel, status.PolicyHash, _c._options.Features);
+                var busy = status.Busy || _c._channels?.Busy == true;
+                text = ControlMessages.HeartbeatMessage(_c._options.Version, status.Mode, status.Session, busy, channel, status.PolicyHash, _c._options.Features);
             }
             catch (ControlProtocolException e)
             {
