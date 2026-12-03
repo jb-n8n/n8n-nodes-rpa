@@ -309,7 +309,8 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
   included, and no setting raises it. Work that does not fit goes in queue items, each execution taking a share, or,
   for desktop steps, through **One Session for All Items**, which runs every input item in one session with one
   sign-in and one start of the app, still within those 10 minutes; items it does not reach fail `not_started`
-  ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)).
+  ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). Which to use, and what each does
+  on a failure: [Many items and long work](../guides/long-work.md).
 - **Shutdown**: `N8N_GRACEFUL_SHUTDOWN_TIMEOUT` (30 s) can cut a run short during a deploy. Set it above **Max Seconds**
   if runs must finish.
 - **Binary data**: traces, screenshots, PDFs and files are n8n binary data. Watch the database size, or use n8n's

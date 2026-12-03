@@ -1,0 +1,224 @@
+# Many items and long work
+
+A run of **Run Steps** lasts at most 10 minutes, the wait for a free machine through RPA Control included, and no
+setting raises it ([Operator guide](../reference/operator.md)). This guide is for work that is many items, or that
+takes longer than one run: for the person who builds the bot and the person who operates it. It names three ways and
+says what each does when an item fails.
+
+## Which to use
+
+| Situation | Use | What you get |
+|---|---|---|
+| A few items, each a short run, browser or desktop steps | A plain loop: **Run Steps** with one input item per piece of work | Each item is its own run: its own sign-in, its own start of the app, its own time limit and result. |
+| Many items in one Windows app that fit in 10 minutes together, where signing in and starting the app takes long | **One Session for All Items** on **Run Steps** | One sign-in and one start of the app for all items. It stops at the first failed item. No steps that return a file, no AI Repair. |
+| More work than one execution fits, work that arrives over time, or work where a failed item must not run again blind | A work queue in RPA Control | Each item is claimed under a lock and tried again by failure kind. An item that failed after a write may have gone out goes to review and is never tried again by itself. An item whose lock runs out goes to review too. |
+
+## A plain loop of items
+
+**Run Steps** runs each input item as one run, one after the other: on a Windows machine, the bot user is signed in,
+the app starts, the steps run and the app closes, for each item. Each run has its own **Options → Max Seconds**, at
+most 600 ([Run Steps](../reference/operations.md#run-steps)).
+
+Set the node's On Error to **Continue (using error output)**. Then a failed item goes to the error output and the
+next item still runs. With On Error set to **Stop Workflow**, the first failed item stops the node, and the items
+after it do not run.
+
+## One Session for All Items
+
+For desktop steps, the switch **One Session for All Items** on **Run Steps** runs every input item in one session on
+one machine: one sign-in, one start of the app, then the steps once per item with that item's **Options →
+Variables**. Each input item gets one output item, in order. The
+[desktop bot guide](desktop-bot.md#one-session-for-all-items) shows how to write steps for it: they run from where the
+previous item left the app, so they end where they start.
+
+The switch takes only on or off, not an expression. It is refused for browser steps.
+
+### What must be the same for every item
+
+Only **Options → Variables** may differ between items. Before anything connects, the node checks each item as one run
+would, and then checks that these are the same for every item:
+
+- the steps (their hash also covers the app and how it starts)
+- the approval settings: **Require Signed Steps**, the signature, **Approved By**, **Options → Name**, **Expected
+  Version** and **Allow Unsigned Writes**
+- **Desktop Connection**, the machine or pool, and **Wait for a Free Machine**
+- the RPA Desktop Runner or RPA Control credential
+- **Max Seconds** and **Timeout**
+- the secret variables
+
+If one differs, nothing runs, and the message names the first item that differs and what differs. An item's data
+cannot send the session to another machine or another app.
+
+### When an item fails
+
+The session stops at the first failed item. After a failure nobody knows what the app shows: a dialog, a form half
+filled, or a save that went through. So no later item runs.
+
+- The items before it keep their results.
+- The failed item fails as one run would, with `submitted: true` when a write went out.
+- Every item after it fails with the code `not_started`. None of its steps ran, and `submitted` is false.
+
+`not_started` has three other causes, and its message says which: the connection to the machine ended and could not
+resume, the time left would not fit another item, or the execution was cancelled. One time limit covers the whole
+session: **Max Seconds**, plus the wait for a free machine through RPA Control, at most 10 minutes in all. An item
+starts only while the time left is at least what the slowest item so far took.
+
+### Running the rest
+
+The session does not start the app again and go on. To finish the work:
+
+1. Deal with the item that failed. Its error item says why ([Errors](../reference/errors.md#codes)). If it has
+   `submitted: true`, check in the app whether its write went through before you run it again.
+2. Run the items that failed with `not_started` again, in a new execution. On the error output, they are the items
+   whose `details.code` is `not_started`, each paired with its input item. Nothing of theirs was sent to the app.
+3. If items often do not fit in the time, send fewer items to each execution, or put the work in a work queue.
+
+### What it does not do
+
+- No AI Repair: a repair starts the app afresh in a run of its own. It is refused before anything connects.
+- No steps that return a file (`expectFile`): the items would share one export folder, so an item could get an
+  earlier item's file. Refused before anything connects.
+- No new connection inside a session. Through RPA Control, a dropped connection that resumes goes on and sends no step
+  twice. One that cannot resume ends the session: the item under way says its outcome is unknown and names the
+  machine, and the items after it are `not_started`.
+
+## Work queues
+
+RPA Control keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item
+under a lock that runs out. One workflow adds items. Another starts once per item from the **RPA Queue Trigger**,
+runs its bot and completes the item. Every field is in the
+[operations reference](../reference/operations.md#work-queues); what RPA Control does with an item is in the
+[protocol](../reference/rpa-control-protocol.md#work-queues).
+
+### Before you start
+
+An RPA Control administrator:
+
+1. Makes the queue with the admin API (`POST /v1/admin/queues` with `{"name": "invoices"}`,
+   [Admin API](../../images/control/README.md#admin-api)).
+2. Makes a client key that names the queue: `control key create --queues invoices`. A key reaches only the queues it
+   names. A queue it does not name, and a queue that does not exist, both fail `forbidden`.
+3. If n8n has an instance policy with `services.control`, adds the RPA Control URL to it
+   ([Instance policy](../reference/instance-policy.md#the-keys)).
+
+The builder puts the client key in an **RPA Control** credential. The queue operations and the trigger use it, and no
+browser.
+
+### Add the work
+
+**Add Queue Items** adds one queue item per input item. Give each one a **Reference**, such as the invoice number. An
+add whose answer was lost is not sent again by the node, and its items fail `outcome_unknown`. Run them again: the
+items the queue holds already are skipped by their reference, and come out with `added: false`. Without a reference,
+an item can be added twice.
+
+Never put a secret in a payload. RPA Control stores it as given, hands it to every claimer and shows it to its
+admins. Put the name of an n8n credential in it instead.
+
+### Work each item
+
+The **RPA Queue Trigger** starts the workflow once for each item. **Items at Once** says how many items of the queue
+this workflow works at the same time, often the number of machines its bot may use. Map the payload into **Run
+Steps** with expressions, for example in **Options → Variables**.
+
+A test run in the editor claims nothing: it shows the next item without a lock token, and Complete Queue Item refuses
+it. Publish the workflow to claim items.
+
+### Complete every item
+
+Every item a workflow claims must reach **Complete Queue Item**, on success and on failure. Set On Error to
+**Continue (using error output)** on the nodes after the trigger, and send that output to Complete Queue Item as a
+System Failure.
+
+| Outcome | When | What RPA Control does |
+|---|---|---|
+| **Done** | The bot did the work. | The item is `done`. |
+| **Business Failure** | A rule of the business refuses the item, for example a check after Run Steps. | The item is `failed`. It is final and never tried again. |
+| **System Failure**, nothing written | Something broke, and the bot says nothing was written. | The item goes back to the queue while it has attempts left, 3 in this version. Then it is `failed`. |
+| **System Failure**, a write may have gone out | Something broke, and a write may have left. | The item goes to `review`, where a person decides. It is never tried again by itself. |
+
+**What "nothing written" means.** A Run Steps error item has `details.nothingWritten: true` only when the node knows
+that nothing was written: the item was refused before its run, or the run failed before any write left and its
+outcome is known. In every other case the field is absent, as after a run that may have written, or whose connection
+ended mid-run.
+
+**Why A Write May Have Gone Out is on by default.** Its default is `{{ $json.details?.nothingWritten !== true }}`: on,
+unless the item that comes in says nothing was written. A second run of a write can do it twice, such as a payment
+sent twice. An item a person looks at costs less. So the node tries an item again only when it knows nothing was
+written. Turn it off by hand only when you know the same.
+
+A complete whose answer was lost is sent again, up to 3 times in all, and RPA Control applies it once. When none was
+answered, the item fails `outcome_unknown`: do not run its work again from this execution
+([Errors](../reference/errors.md#work-queues)).
+
+### Long items: extend and defer
+
+An item is locked for **Lock Time (Seconds)**, 900 by default. RPA Control grants at most the queue's lock setting,
+which is 900 seconds in this version ([Claiming items](../reference/rpa-control-protocol.md#claiming-items)). One
+run of Run Steps fits in it.
+
+- **Extend Queue Item Lock**: when the workflow works one item for longer than its lock, for example with several
+  runs, extend the lock before it runs out. A lock that ran out cannot be extended: the extend fails `lock_lost`.
+- **Defer Queue Item**: gives the item back, not to be claimed before **Defer Until**, for example while a system it
+  needs is closed. The attempt is given back too.
+
+An item whose lock runs out with no complete goes to `review`, whatever its attempts. Nobody reported a result, so a
+write may have gone out, and the item may still be at work on a slow machine.
+
+### Review: who decides
+
+An item is in `review` after a System Failure where a write may have gone out, or when its lock ran out. RPA Control
+never moves it on by itself, with one exception: the workflow whose lock ran out can still complete it with its lock
+token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
+
+An RPA Control administrator decides it with the admin API and the admin key
+([Admin API](../../images/control/README.md#admin-api)):
+
+1. Lists a queue's items in review: `GET /v1/admin/queues/<queue>/items?status=review`.
+2. Reads one item, with its payload and result: `GET /v1/admin/items/<id>`.
+3. Checks in the app or system whether the write went through.
+4. Resolves it: `POST /v1/admin/items/<id>/resolve` with `{"to": "done"}`, `{"to": "failed"}`, or `{"to": "new"}`
+   to have it claimed again.
+
+The `control` command line has no queue command in this version.
+
+### The limits that matter
+
+The [protocol's limits](../reference/rpa-control-protocol.md#limits-1) are the contract. The ones a builder meets
+first: a payload or a result of at most 256 KiB, an error text cut at 8,192 characters, at most 100 items per add
+(the node splits larger adds), 3 attempts and a lock of at most 900 seconds per queue. One client key serves about
+100 published queue triggers ([RPA Queue Trigger](../reference/operations.md#rpa-queue-trigger)).
+
+### One Session for All Items and a queue
+
+The RPA Queue Trigger starts one execution per item, so One Session for All Items has one item there. With **Get
+Next Queue Item** and **Max Items** above 1, a session can work several claimed items. In this version, the error
+items of a session never say `nothingWritten`, so Complete Queue Item's default sends every failed and `not_started`
+item of a session to review.
+
+## What the audit trail records
+
+See [Audit events](../reference/audit-events.md).
+
+- **A plain loop**: each item has its own `bot.run` start and end, or its `bot.refuse` when it was refused before its
+  run ([Events of the RPA node](../reference/audit-events.md#events-of-the-rpa-node)).
+- **One Session for All Items**: the same, one start and end per item. Every start is sent before the session
+  connects, and every end after it. Both events of an item carry `session`: the session's random id, how many items
+  it has, and the item's number. An item the session did not reach ends `failed` with `not_started`.
+- **Work queues**: the queue operations and the trigger record no event of their own. A refusal by the instance
+  policy is `policy.refuse`. The Run Steps in the workflow records its runs as above. RPA Control records an event
+  when an item fails, when it goes to review (an alert) and when it leaves review, and when a test in the editor
+  reads a queue ([Events](../reference/audit-events.md#events)). No event holds a payload, a result or an error text.
+
+## What RPA does not do
+
+- It does not start the app again and go on inside One Session for All Items. A failed item ends the session.
+- It does not try a write again by itself. A queue item that failed after a write may have gone out goes to review.
+  Run Steps does not run an item again; n8n's **Retry On Fail**, if you turn it on, runs the node again, a submit
+  included.
+- It does not raise the 10-minute limit of a run. Long work is split into items.
+
+## What this guide rests on
+
+Each statement here comes from the node's code and the reference pages linked. The project's tests check the queue
+operations and the trigger against a stand-in for RPA Control, and RPA Control's queues with its own tests. No test
+runs the two together, or a real Windows app through a long session.
