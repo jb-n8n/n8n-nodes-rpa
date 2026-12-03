@@ -1,0 +1,733 @@
+{
+  "name": "RPA: Operations",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "### RPA: Operations (grey: leave as is)\n**Every day** deletes old rows: `playwright_runs` rows older than `retentionDays`, and `playwright_steps` rows that are `rejected`, or `superseded` below the highest approved version of their name, last changed before then. It never deletes an `active` row or the highest approved version of a name. **Retention done** keeps the counts in the workflow's static data.\n**Every 5 minutes** reads **List machines** and `playwright_steps`, and mails what began and what ended: a machine offline for over 5 minutes, on an older version, or waiting for its enrollment to be approved; a pool whose machines hold different runner policies; a bot below its highest approved version.\n**When a bot workflow fails** mails the workflow, the execution and the RPA error code, never the error message. Successful executions are not saved.",
+        "height": 360,
+        "width": 480,
+        "color": 7
+      },
+      "id": "7e3c0001-0d7a-4c5e-9b1f-000000000001",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -620
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Set once (green)\n1. Run `npx n8n-nodes-rpa setup --alerts <address>`: it sets the address on **Send alert**, the SMTP account of **RPA: Approve by email** and your project's **RPA Control** on **List machines**, and publishes this workflow.\n2. Or by hand: **Send alert** → To Email and your SMTP account, **List machines** → your RPA Control credential, then publish.\n3. In each bot workflow: Settings → Error Workflow → **RPA: Operations**.\n4. To alert somewhere else, replace **Send alert** with a Slack, Microsoft Teams, PagerDuty or HTTP Request node that sends `subject` and `text`.",
+        "height": 360,
+        "width": 460,
+        "color": 4
+      },
+      "id": "7e3c0002-0d7a-4c5e-9b1f-000000000002",
+      "name": "Set once",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        420,
+        -620
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Change if you need\n`retentionDays` in **Retention days**: how many days of run rows, and of rejected or superseded step rows, to keep (90). A whole number from 1 to 3650; anything else stops the pass before it deletes anything.",
+        "height": 360,
+        "width": 420,
+        "color": 2
+      },
+      "id": "7e3c0003-0d7a-4c5e-9b1f-000000000003",
+      "name": "Change if you need",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        900,
+        -620
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 3
+            }
+          ]
+        }
+      },
+      "id": "7e3c0004-0d7a-4c5e-9b1f-000000000004",
+      "name": "Every day",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "7e3c0d7a-0000-4c5e-9b1f-0000000000a1",
+              "name": "retentionDays",
+              "value": 90,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7e3c0005-0d7a-4c5e-9b1f-000000000005",
+      "name": "Retention days",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The retention cutoff: retentionDays (from Retention days) before now. Anything but a whole number of days from 1 to\n// 3650 stops the pass before anything is deleted, so a typo never empties a table.\nconst days = $input.first().json.retentionDays;\nif (!Number.isInteger(days) || days < 1 || days > 3650) {\n  throw new Error('retentionDays in Retention days must be a whole number of days from 1 to 3650. Nothing was deleted.');\n}\nreturn [{ json: { retentionDays: days, cutoff: new Date(Date.now() - days * 86400000).toISOString() } }];\n"
+      },
+      "id": "7e3c0006-0d7a-4c5e-9b1f-000000000006",
+      "name": "Cutoff",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "playwright_steps",
+        "columns": {
+          "column": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "number"
+            },
+            {
+              "name": "steps",
+              "type": "string"
+            },
+            {
+              "name": "hash",
+              "type": "string"
+            },
+            {
+              "name": "signature",
+              "type": "string"
+            },
+            {
+              "name": "approvedBy",
+              "type": "string"
+            },
+            {
+              "name": "approvedAt",
+              "type": "string"
+            },
+            {
+              "name": "status",
+              "type": "string"
+            },
+            {
+              "name": "expiresAt",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "id": "7e3c0007-0d7a-4c5e-9b1f-000000000007",
+      "name": "Create steps table for retention",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "playwright_runs",
+        "columns": {
+          "column": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "code",
+              "type": "string"
+            },
+            {
+              "name": "message",
+              "type": "string"
+            },
+            {
+              "name": "guidance",
+              "type": "string"
+            },
+            {
+              "name": "file",
+              "type": "string"
+            },
+            {
+              "name": "account",
+              "type": "string"
+            },
+            {
+              "name": "lane",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "number"
+            },
+            {
+              "name": "hash",
+              "type": "string"
+            },
+            {
+              "name": "confirmed",
+              "type": "boolean"
+            },
+            {
+              "name": "rowCount",
+              "type": "number"
+            },
+            {
+              "name": "durationMs",
+              "type": "number"
+            },
+            {
+              "name": "llmTokens",
+              "type": "number"
+            },
+            {
+              "name": "executionId",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "id": "7e3c0008-0d7a-4c5e-9b1f-000000000008",
+      "name": "Create run log table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_runs"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "createdAt",
+              "condition": "lt",
+              "keyValue": "={{ $('Cutoff').first().json.cutoff }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7e3c0009-0d7a-4c5e-9b1f-000000000009",
+      "name": "Delete old runs",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        -200
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_steps"
+        },
+        "returnAll": true
+      },
+      "id": "7e3c0010-0d7a-4c5e-9b1f-000000000010",
+      "name": "All step rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        -200
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// The rows of playwright_steps the retention pass deletes, by id: a rejected row, and a superseded row whose version is\n// below the highest approved (active or superseded) version of its name, each last changed before the cutoff. Never an\n// active, pending, failed or expired row, and never the highest approved version of a name. When there is none, one\n// item with id 0, which no row has, so the pass still ends at Retention done with its counts.\nconst cutoff = Date.parse($('Cutoff').first().json.cutoff);\nconst rows = $input.all().map((item) => item.json).filter((r) => Number.isInteger(r.id) && r.id > 0);\nconst highest = new Map();\nfor (const r of rows) {\n  const version = Number(r.version);\n  if ((r.status === 'active' || r.status === 'superseded') && Number.isFinite(version) && !(version <= highest.get(r.name))) highest.set(r.name, version);\n}\nconst changedBefore = (r) => {\n  const at = Date.parse(String(r.updatedAt ?? r.createdAt ?? ''));\n  return Number.isFinite(at) && at < cutoff;\n};\nconst gone = rows.filter((r) => changedBefore(r) && (r.status === 'rejected' || (r.status === 'superseded' && Number(r.version) < highest.get(r.name))));\nreturn gone.length ? gone.map((r) => ({ json: { id: r.id } })) : [{ json: { id: 0 } }];\n"
+      },
+      "id": "7e3c0011-0d7a-4c5e-9b1f-000000000011",
+      "name": "Step rows to delete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_steps"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.id }}"
+            },
+            {
+              "keyName": "status",
+              "condition": "neq",
+              "keyValue": "active"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7e3c0012-0d7a-4c5e-9b1f-000000000012",
+      "name": "Delete step rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        -200
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// The pass's counts: the rows each delete removed (n8n gives one item per deleted row). Kept, with the last 30 passes,\n// in the workflow's static data (retention), because this workflow does not save its successful executions.\nconst deleted = (node) => $(node).all().filter((item) => Number.isInteger(item.json.id) && item.json.id > 0).length;\nconst { retentionDays, cutoff } = $('Cutoff').first().json;\nconst done = { at: new Date().toISOString(), retentionDays, cutoff, runRowsDeleted: deleted('Delete old runs'), stepRowsDeleted: deleted('Delete step rows') };\nconst data = $getWorkflowStaticData('global');\ndata.retention = [...(Array.isArray(data.retention) ? data.retention : []), done].slice(-30);\nreturn [{ json: done }];\n"
+      },
+      "id": "7e3c0013-0d7a-4c5e-9b1f-000000000013",
+      "name": "Retention done",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "7e3c0014-0d7a-4c5e-9b1f-000000000014",
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "playwright_steps",
+        "columns": {
+          "column": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "number"
+            },
+            {
+              "name": "steps",
+              "type": "string"
+            },
+            {
+              "name": "hash",
+              "type": "string"
+            },
+            {
+              "name": "signature",
+              "type": "string"
+            },
+            {
+              "name": "approvedBy",
+              "type": "string"
+            },
+            {
+              "name": "approvedAt",
+              "type": "string"
+            },
+            {
+              "name": "status",
+              "type": "string"
+            },
+            {
+              "name": "expiresAt",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "id": "7e3c0015-0d7a-4c5e-9b1f-000000000015",
+      "name": "Create steps table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        220,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "listMachines"
+      },
+      "id": "7e3c0016-0d7a-4c5e-9b1f-000000000016",
+      "name": "List machines",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        440,
+        60
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_steps"
+        },
+        "matchType": "anyCondition",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "active"
+            },
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "superseded"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "7e3c0017-0d7a-4c5e-9b1f-000000000017",
+      "name": "Approved versions",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        60
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// What began and what ended since the last check. A state begins when it holds now and did not at the last check, and\n// ends when it held then and does not now; each is mailed once when it begins and once when it ends. One item for Send\n// alert when anything began or ended, none otherwise. The open states are kept in the workflow's static data, which n8n\n// keeps between production runs (not between runs by hand in the editor). The text holds machine, pool and bot names,\n// versions and counts: never an error message, a key, a policy, a step or a typed value.\n// NODE_VERSION is this package's version: a machine that reports an older one is named.\nconst NODE_VERSION = '0.2.0';\nconst OFFLINE_MINUTES = 5;\nconst NO_CONTROL_CREDENTIAL = 'This operation reads RPA Control: attach an RPA Control credential.';\nconst MAX_LINES = 50;\nconst now = Date.now();\n\n/** A name as a line shows it: no control characters, at most 80 characters. */\nconst shown = (value) => {\n  const text = Array.from(String(value ?? ''), (c) => (c.charCodeAt(0) < 32 || (c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160) || c === String.fromCharCode(8232) || c === String.fromCharCode(8233) ? ' ' : c)).join('').trim();\n  return text.length > 80 ? `${text.slice(0, 79)}…` : text;\n};\n/** major.minor.patch with an optional pre-release label, as RPA Control reports a version; null for anything else. */\nconst semver = (value) => {\n  const m = /^(\\d{1,9})\\.(\\d{1,9})\\.(\\d{1,9})(?:-([0-9A-Za-z.-]{1,40}))?$/.exec(String(value ?? ''));\n  return m ? { parts: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] } : null;\n};\n/** a is older than b: by major, minor and patch, then a pre-release before its release. */\nconst older = (a, b) => {\n  for (let i = 0; i < 3; i++) if (a.parts[i] !== b.parts[i]) return a.parts[i] < b.parts[i];\n  if (a.pre === undefined) return false;\n  return b.pre === undefined || a.pre < b.pre;\n};\nconst listOf = (names) => (names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', '));\n\nconst listed = $('List machines').all().map((item) => item.json);\nconst failed = listed.find((j) => j.error !== undefined);\nconst noCredential = failed !== undefined && String(failed.message ?? failed.error) === NO_CONTROL_CREDENTIAL;\nconst machinesRead = failed === undefined;\nconst holds = {};\n\nif (machinesRead) {\n  const machines = listed.filter((m) => typeof m.name === 'string' && m.name !== '');\n  const ours = semver(NODE_VERSION);\n  const pools = new Map();\n  for (const m of machines) {\n    const who = `${shown(m.name)} (pool ${shown(m.pool)})`;\n    if (m.status === 'pending') holds[`pending:${m.name}`] = `Machine ${who} waits for its enrollment to be approved in RPA Control.`;\n    if (m.status !== 'active') continue;\n    const seen = Date.parse(String(m.lastSeen ?? ''));\n    if (m.online !== true && !(seen > now - OFFLINE_MINUTES * 60000)) {\n      holds[`offline:${m.name}`] = `Machine ${who} is offline, last seen ${Number.isFinite(seen) ? new Date(seen).toISOString() : 'never'}.`;\n    }\n    const version = semver(m.version);\n    if (version && older(version, ours)) holds[`version:${m.name}`] = `Machine ${who} runs version ${shown(m.version)}, older than this package's ${NODE_VERSION}.`;\n    if (typeof m.policyHash === 'string' && m.policyHash !== '') {\n      const hashes = pools.get(m.pool) ?? new Map();\n      hashes.set(m.policyHash, [...(hashes.get(m.policyHash) ?? []), shown(m.name)]);\n      pools.set(m.pool, hashes);\n    }\n  }\n  for (const [pool, hashes] of pools) {\n    if (hashes.size < 2) continue;\n    const groups = [...hashes.values()].sort((a, b) => b.length - a.length);\n    holds[`policy:${pool}`] = `Pool ${shown(pool)}: its machines hold ${hashes.size} different runner policies. Not the one most of them hold: ${listOf(groups.slice(1).flat().sort())}.`;\n  }\n} else if (!noCredential) {\n  holds.control = 'List machines could not read RPA Control, so the machine checks were skipped. Run RPA: Operations by hand in n8n to see why.';\n}\n\n// A bot below its highest approved version: its newest active row (the one a run uses) has a lower version than the\n// highest active or superseded row of its name, as when someone set an older version active in playwright_steps.\nconst bots = new Map();\nfor (const r of $input.all().map((item) => item.json)) {\n  const version = Number(r.version);\n  if (r.id === undefined || typeof r.name !== 'string' || !Number.isFinite(version)) continue;\n  const bot = bots.get(r.name) ?? { active: -Infinity, approved: -Infinity };\n  if (r.status === 'active') bot.active = Math.max(bot.active, version);\n  if (r.status === 'active' || r.status === 'superseded') bot.approved = Math.max(bot.approved, version);\n  bots.set(r.name, bot);\n}\nfor (const [name, bot] of bots) {\n  if (bot.active > -Infinity && bot.active < bot.approved) holds[`rollback:${name}`] = `Bot ${shown(name)} runs version ${bot.active}, below its highest approved version ${bot.approved}.`;\n}\n\nconst data = $getWorkflowStaticData('global');\nconst open = data.open !== null && typeof data.open === 'object' ? data.open : {};\nconst machineState = (key) => /^(pending|offline|version|policy):/.test(key);\n// RPA Control not read: the machine states stay as they were (a machine is not back because the list was not read).\n// No RPA Control credential: the machine checks are off, and their states are closed without a mail.\nconst began = Object.keys(holds).filter((key) => !Object.hasOwn(open, key));\nconst gone = Object.keys(open).filter((key) => !Object.hasOwn(holds, key) && !(machineState(key) && !machinesRead && !noCredential));\nconst ended = gone.filter((key) => !(noCredential && machineState(key)));\nconst next = {};\nfor (const key of Object.keys(open)) if (!gone.includes(key)) next[key] = open[key];\nfor (const key of began) next[key] = holds[key];\ndata.open = next;\nif (began.length === 0 && ended.length === 0) return [];\n\nconst section = (title, lines) => (lines.length === 0 ? [] : [\n  `${title} (${lines.length}):`, ...lines.slice(0, MAX_LINES).map((line) => `- ${line}`), ...(lines.length > MAX_LINES ? [`- and ${lines.length - MAX_LINES} more`] : []), '',\n]);\nconst text = [\n  ...section('Began', began.map((key) => holds[key])),\n  ...section('Ended', ended.map((key) => open[key])),\n  `Open now: ${Object.keys(next).length}.`,\n].join('\\n');\nreturn [{ json: { subject: `RPA Operations: ${began.length} began, ${ended.length} ended`, text, began: began.length, ended: ended.length, open: Object.keys(next).length } }];\n"
+      },
+      "id": "7e3c0018-0d7a-4c5e-9b1f-000000000018",
+      "name": "What changed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "n8n-rpa@localhost",
+        "toEmail": "",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {}
+      },
+      "id": "7e3c0019-0d7a-4c5e-9b1f-000000000019",
+      "name": "Send alert",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1100,
+        180
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "7e3c0020-0d7a-4c5e-9b1f-000000000020",
+      "name": "When a bot workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// A workflow that has RPA: Operations as its Error Workflow failed. One mail per failed execution, at most one an hour\n// per workflow: the next mail counts the failures that were not mailed. It names the workflow, the execution, the node\n// it stopped at and the error code of the RPA node (one of CODES), never the error message, which can hold a page's\n// text or a typed value.\nconst CODES = [\n  'account_locked', 'auth_blocked', 'browser_unavailable', 'busy', 'drift_detected', 'incomplete', 'locked_out', 'login_failed', 'not_found',\n  'password_change_failed', 'policy_invalid', 'policy_violation', 'runner_unavailable', 'script_untrusted', 'site_down',\n];\nconst HOUR = 3600000;\nconst now = Date.now();\nconst shown = (value) => {\n  const text = Array.from(String(value ?? ''), (c) => (c.charCodeAt(0) < 32 || (c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160) || c === String.fromCharCode(8232) || c === String.fromCharCode(8233) ? ' ' : c)).join('').trim();\n  return text.length > 80 ? `${text.slice(0, 79)}…` : text;\n};\n\nconst j = $input.first().json;\nconst workflow = j.workflow ?? {};\nconst execution = j.execution ?? {};\nconst error = execution.error ?? j.trigger?.error ?? {};\nconst leading = /^([a-z_]+): /.exec(String(error.message ?? ''))?.[1];\nconst code = [error.context?.code, leading].find((c) => CODES.includes(c)) ?? null;\n\nconst data = $getWorkflowStaticData('global');\nconst mailed = data.failed !== null && typeof data.failed === 'object' ? data.failed : {};\nfor (const key of Object.keys(mailed)) if (now - Number(mailed[key].mailedAt) > 24 * HOUR) delete mailed[key];\nconst key = `workflow:${String(workflow.id ?? workflow.name ?? '')}`;\nconst last = Object.hasOwn(mailed, key) ? mailed[key] : undefined;\nif (last && now - Number(last.mailedAt) < HOUR) {\n  mailed[key] = { mailedAt: last.mailedAt, more: Number(last.more) + 1 };\n  data.failed = mailed;\n  return [];\n}\nmailed[key] = { mailedAt: now, more: 0 };\ndata.failed = mailed;\n\nconst url = typeof execution.url === 'string' && /^https?:\\/\\/[^\\s]+$/.test(execution.url) ? execution.url : null;\nconst text = [\n  `Workflow: ${shown(workflow.name)} (id ${shown(workflow.id)})`,\n  execution.id !== undefined ? `Execution: ${shown(execution.id)}${url ? `, ${url}` : ''}` : 'Execution: none, its trigger failed',\n  ...(execution.lastNodeExecuted ? [`Stopped at: ${shown(execution.lastNodeExecuted)}`] : []),\n  `Error code: ${code ?? 'none from the RPA node: open the execution for the message'}`,\n  ...(last && Number(last.more) > 0 ? [`Also failed since the last mail, not mailed: ${Number(last.more)} times.`] : []),\n].join('\\n');\nreturn [{ json: { subject: `RPA run failed: ${shown(workflow.name)}${code ? ` (${code})` : ''}`, text } }];\n"
+      },
+      "id": "7e3c0021-0d7a-4c5e-9b1f-000000000021",
+      "name": "Failed run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Every day": {
+      "main": [
+        [
+          {
+            "node": "Retention days",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retention days": {
+      "main": [
+        [
+          {
+            "node": "Cutoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cutoff": {
+      "main": [
+        [
+          {
+            "node": "Create steps table for retention",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create steps table for retention": {
+      "main": [
+        [
+          {
+            "node": "Create run log table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create run log table": {
+      "main": [
+        [
+          {
+            "node": "Delete old runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete old runs": {
+      "main": [
+        [
+          {
+            "node": "All step rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All step rows": {
+      "main": [
+        [
+          {
+            "node": "Step rows to delete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Step rows to delete": {
+      "main": [
+        [
+          {
+            "node": "Delete step rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete step rows": {
+      "main": [
+        [
+          {
+            "node": "Retention done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Create steps table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create steps table": {
+      "main": [
+        [
+          {
+            "node": "List machines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List machines": {
+      "main": [
+        [
+          {
+            "node": "Approved versions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved versions": {
+      "main": [
+        [
+          {
+            "node": "What changed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What changed": {
+      "main": [
+        [
+          {
+            "node": "Send alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When a bot workflow fails": {
+      "main": [
+        [
+          {
+            "node": "Failed run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failed run": {
+      "main": [
+        [
+          {
+            "node": "Send alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "availableInMCP": false
+  },
+  "pinData": {}
+}

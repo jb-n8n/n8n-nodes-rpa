@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Time.Testing;
+using Rpa.Runner.Core;
 
 namespace Rpa.Supervisor.Core.Tests;
 
@@ -105,5 +106,39 @@ public sealed class FileSupervisorLogTests : IDisposable
         Assert.All(previous.Concat(Lines()), line => Assert.Contains("of the supervisor's log", line));
         Assert.True(new FileInfo(LogFile).Length <= 200);
         Assert.EndsWith("Line 5 of the supervisor's log, long enough to fill it.", Lines()[^1]);
+    }
+
+    [Fact]
+    public void It_rotates_at_50_MiB_and_keeps_supervisor_1_log_and_supervisor_2_log()
+    {
+        var log = new FileSupervisorLog(LogFile, _time, maxBytes: 200);
+        for (var i = 0; i < 20; i++) log.Info($"Line {i:D2} of the supervisor's log, long enough to fill it.");
+
+        Assert.Equal(["supervisor.1.log", "supervisor.2.log", "supervisor.log"],
+            Directory.GetFiles(Path.Combine(_dir, "supervisor")).Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal).ToArray());
+        var kept = new[] { "supervisor.2.log", "supervisor.1.log", "supervisor.log" }
+            .SelectMany(name => File.ReadAllLines(Path.Combine(_dir, "supervisor", name))).ToArray();
+        Assert.EndsWith("Line 19 of the supervisor's log, long enough to fill it.", kept[^1]);
+        // The newest lines without a gap.
+        var first = int.Parse(kept[0].Split(' ')[3], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(Enumerable.Range(first, 20 - first).Select(i => $"Line {i:D2} of"), kept.Select(l => string.Join(' ', l.Split(' ')[2..5])));
+        // The default is the rule every log of the package follows.
+        Assert.Equal(50L * 1024 * 1024, RotatingLogFile.MaxBytes);
+    }
+
+    [Fact]
+    public void A_full_disk_or_a_file_held_open_drops_the_line_and_the_supervisor_goes_on()
+    {
+        var log = new FileSupervisorLog(LogFile, _time, open: _ => throw new IOException("There is not enough space on the disk.", unchecked((int)0x80070070)));
+        log.Info("Signed rpabot in: session 3.");
+        log.Failure(SessionFailure.HostExited, "Sign-in attempt for rpabot failed.");
+
+        Assert.False(File.Exists(LogFile));
+
+        var held = new FileSupervisorLog(LogFile, _time);
+        held.Info("before");
+        using (new FileStream(LogFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) held.Info("while another program holds the file");
+        held.Info("after");
+        Assert.Equal(["2026-11-10T08:00:00.000Z INFO before", "2026-11-10T08:00:00.000Z INFO after"], Lines());
     }
 }

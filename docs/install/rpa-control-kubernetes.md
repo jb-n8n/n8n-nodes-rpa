@@ -348,6 +348,8 @@ values without that switch. Turn the switch off again when you roll forward.
 **A new certificate, admin key or audit key** in an existing Secret: RPA Control reads files at start only, so run
 `kubectl -n rpa rollout restart deploy/rpa-browser-control`.
 
+**Back up and restore** the database and the Secrets: [Backup and restore](../reference/backup-and-restore.md).
+
 ## 8. Two replicas
 
 Set `control.replicas: 2` in the values (with the `k8s-browser` module, `replicas = 2` in `control`; on ECS,
@@ -355,12 +357,12 @@ Set `control.replicas: 2` in the values (with the `k8s-browser` module, `replica
 the one value to change, on a release with `networkPolicy.enabled` (below).
 
 - **What it gives.** When a replica dies, is drained off its node or is restarted for an upgrade, the other replica
-  takes the lead and the machines and n8n connect to it. A desktop run on a resumable data channel is made to resume
-  through the new leader within the run's lease, 60 s by default, when the machine, n8n and RPA Control all support
-  that channel ([Resumable data channel](../reference/rpa-control-protocol.md#resumable-data-channel)). Any other run
-  in progress at that moment ends with an unknown outcome and is not run again by itself.
-  <!-- TWO-REPLICAS-MEASURED: what the kill-a-replica test measured (runs through a failover, time to reconnect). -->
-
+  takes the lead and the machines and n8n connect to it: expect that about 10 seconds after a replica is lost, and a
+  few seconds after each stop of a rolling update. A desktop run in flight goes on through the new leader, and a step
+  is not done twice, when it runs on a resumable data channel (the machine, n8n and RPA Control all support it) and
+  the new leader is there within the run's lease, 60 s by default
+  ([Resumable data channel](../reference/rpa-control-protocol.md#resumable-data-channel)). Any other run in progress
+  at that moment ends with an unknown outcome and is not run again by itself.
 - **What it does not give.** More capacity: one replica serves at a time, which is also why the chart refuses a third.
   And nothing for the database: PostgreSQL is the one store of both replicas, and while it is down no replica leads
   (the leader stops serving 7 s after it last reached the database). Give the database its own high availability, a
@@ -385,15 +387,26 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
   the service listener, which both replicas pass. TLS stays where it is: passed through and ended in RPA Control
   (`control.tls.mode: pod`), or ended at your ingress (`proxy`).
 - **What clients do.** The replica that does not lead answers `503` with `Retry-After: 1` and the error `not_leader`.
-  The machines and n8n back off with jitter and try again ([Errors](../reference/rpa-control-protocol.md#errors)),
-  which brings them to the leader. Every client retries a `503 not_leader` on a new connection, which is why the
-  balancer must spread new connections over both replicas, round robin or at random, and never by least connections.
-  There is nothing to set on either side.
-- **How long a failover takes.** These are the lease's constants (`LEASE` in `images/control/src/leader.mjs`), not
-  measurements: the leader renews its lease every 3 s; a leader that has not renewed within 7 s stops serving and closes
-  its connections; the other replica takes the lease 10 s after the last renewal. So after a replica is lost the other
-  leads within 10 s, and after a planned stop (a rolling update, a drain, `kubectl delete pod`), which gives the lease
-  up first, within 3 s. The machines and n8n then connect on their next retry.
+  Every client sends such a request again on a new connection: a machine's data channel open or resume and its
+  enrollment after 250 ms, within the time the request already has, and the machine's own connection after a short
+  backoff of 0.5 s to 5 s ([Reconnecting](../reference/rpa-control-protocol.md#errors)). That is why the balancer
+  must spread new connections over both replicas, round robin or at random and never by least connections, and must
+  not keep a client on one replica. There is nothing to set on either side.
+- **How long a failover takes.** By the lease's constants (`LEASE` in `images/control/src/leader.mjs`): the leader
+  renews its lease every 3 s; a leader that has not renewed within 7 s stops serving and closes its connections; the
+  other replica takes the lease 10 s after the last renewal. So after a replica is lost the other leads within 10 s,
+  and after a planned stop (a rolling update, a drain, `kubectl delete pod`), which gives the lease up first, within
+  3 s. The machines and n8n then connect on their next retry. Measured in CI on GitHub's runners (the end-to-end test
+  `deploy/test/control-e2e.sh`: two replicas behind a round-robin balancer, a desktop run of 60 steps in flight each
+  time), as an example of what to expect and not a bound. Every run finished with each step done once, and two
+  replicas never led at once:
+  - The leader killed: the other led 8.8 s later; the machine's connection and the run's channel were back 10.2 s
+    after the kill.
+  - The leader cut off from its database: it stopped leading after 5.6 s and the other led at 8.6 s; the connection
+    and the channel were back at 9.8 s and 9.9 s.
+  - A rolling restart, each replica stopped in turn: the other led 1.9 s and 0.7 s after each stop; the connection and
+    the channel were back 3.2 s to 3.7 s after each stop.
+  - Ten enrollments of ten went through the balancer.
 - **Upgrade order.** `helm upgrade` as in [7. Upgrade and roll back](#7-upgrade-and-roll-back): the migration Job,
   then one pod at a time. Do not rotate a client key (`control key rotate`) or add a second line to the admin key file
   until every replica runs the new version: an older replica accepts only a client key's first value and does not start

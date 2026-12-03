@@ -65,6 +65,7 @@ import {
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { entryFailed, entryLine, setupEntry } from './entry.mjs';
+import { setupAlerts } from './alerts.mjs';
 import { offerBrowser, removeBrowserTrial } from './browser.mjs';
 import { closingControl, readControl, setupControl } from './control.mjs';
 import {
@@ -1270,7 +1271,10 @@ async function setupCommand(argv: string[]): Promise<number> {
       return 0;
     }
     verbose.on = options.verbose;
-    return await run(await readInputs(options, process.env));
+    const inputs = await readInputs(options, process.env);
+    // --alerts: only RPA: Operations. The node must be installed with its RPA Control credential type (List machines).
+    if (options.alerts !== undefined) return await setupAlerts(inputs, () => (inputs.cli ? checkCli : checkN8n)(inputs, [{ type: CONTROL.type, fields: ['url', 'clientKey'] }]));
+    return await run(inputs);
   } catch (err) {
     // What led to the stop, as --verbose would have shown it, before the reason.
     replayDetails();

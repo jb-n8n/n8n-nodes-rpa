@@ -432,7 +432,13 @@ function get(port, path) {
   });
 }
 
-/** A port nothing listens on (bound, then released). */
+/**
+ * A port nothing listens on, for an upstream that is down. Port 1, not a port bound and released: the test files run
+ * side by side, and a released port can be given to another file's listen(0) before the check connects to it.
+ */
+const CLOSED_PORT = 1;
+
+/** A port to listen on next (bound, then released). */
 async function freePort() {
   const s = createServer();
   const port = await listen(s);
@@ -544,7 +550,7 @@ test('a half-open close, an upstream reset or an unreachable upstream frees the 
   assert.deepEqual(reset.counts, [1, 0]);
 
   // Nothing listens upstream: the client is disconnected and the slot freed once.
-  const down = await ownGate(t, { upstreamPort: await freePort() });
+  const down = await ownGate(t, { upstreamPort: CLOSED_PORT });
   const closed = await raw(down.port, AUTHORISED_UPGRADE);
   assert.equal(closed, '', 'the client gets a closed connection');
   await until(() => down.gate.stats().active === 0, 'the failed session to free');
@@ -607,7 +613,7 @@ test('healthz is 200 when serving, 503 when draining or the upstream is down', a
   assert.equal(d.body, 'draining\n');
   await draining;
 
-  const down = await ownGate(t, { upstreamPort: await freePort() });
+  const down = await ownGate(t, { upstreamPort: CLOSED_PORT });
   const u = await get(down.port, '/healthz');
   assert.equal(u.status, 503);
   assert.equal(u.body, 'upstream down\n');
@@ -833,7 +839,7 @@ test('HEAD /healthz answers like GET, without a body', async (t) => {
   assert.equal((await requestTo({ port: serving.port, path: '/healthz', method: 'POST' })).status, 404, 'other methods stay 404');
   serving.gate.drain(1000);
   assert.equal((await requestTo({ port: serving.port, path: '/healthz', method: 'HEAD' })).status, 503);
-  const down = await ownGate(t, { upstreamPort: await freePort() });
+  const down = await ownGate(t, { upstreamPort: CLOSED_PORT });
   assert.equal((await requestTo({ port: down.port, path: '/healthz', method: 'HEAD' })).status, 503);
 });
 

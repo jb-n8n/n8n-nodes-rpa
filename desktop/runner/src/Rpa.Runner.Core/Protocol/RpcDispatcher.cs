@@ -58,7 +58,7 @@ public sealed class RpcDispatcher
         }
         catch (RpcException e)
         {
-            _log.Info($"{method ?? "(invalid)"} error {e.Code} {e.Name} {sw.ElapsedMilliseconds}ms");
+            _log.Info($"{LogName(method)} error {e.Code} {e.Name} {sw.ElapsedMilliseconds}ms");
             return Error(id, e.Code, e.Message, e.Name);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -69,10 +69,17 @@ public sealed class RpcDispatcher
         {
             // Unexpected: log the type and the stack, never the message (an arbitrary exception's message could echo a
             // value).
-            _log.Error($"{method ?? "(invalid)"} internal error {e.GetType().FullName} {sw.ElapsedMilliseconds}ms{Environment.NewLine}{e.StackTrace}");
+            _log.Error($"{LogName(method)} internal error {e.GetType().FullName} {sw.ElapsedMilliseconds}ms{Environment.NewLine}{e.StackTrace}");
             return Error(id, RpcErrors.InternalError, "internal error in the runner (see the runner log)", "internal_error");
         }
     }
+
+    // The method as the log may name it: the caller chose it, so one that is not a method's name (up to 64 of A-Z a-z
+    // 0-9 . _ -) is not written as sent, which could hold a value, a line break or a made-up log line.
+    internal static string LogName(string? method) =>
+        method is null ? "(invalid)"
+        : method.Length is > 0 and <= 64 && method.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-') ? method
+        : "(not a method name)";
 
     private static string Error(JsonNode? id, int code, string message, string name) =>
         new JsonObject

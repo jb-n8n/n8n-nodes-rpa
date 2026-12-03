@@ -3,7 +3,10 @@
 // `csrf` or the header X-CSRF-Token. The token is derived from the session's own secret (an HMAC with a fixed label),
 // so it is never stored, is the same for the whole session, and changes with every sign-in; the session secret cannot
 // be worked back from it. Besides the token, a request a browser marks as coming from another site (Sec-Fetch-Site:
-// cross-site, or an Origin that is not the console's) is refused, whatever it carries.
+// cross-site, or an Origin that is not the console's) is refused, whatever it carries. `Origin: null` is refused too:
+// a sandboxed frame, a data: or file: page and a redirect across origins all send it, so it says nothing about where
+// the request came from. The console's pages send Referrer-Policy: same-origin, under which a browser sends the real
+// origin with a form (under no-referrer it would send null).
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 /** The methods that never change anything in the console. */

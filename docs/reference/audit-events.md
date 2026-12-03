@@ -12,8 +12,8 @@ works and what it promises, and how to check that a delivery came from RPA Contr
 [Audit delivery](../../images/control/README.md#audit-delivery) in the RPA Control README.
 
 The RPA node in n8n sends its own events in the same format, with the same signature, to the same kind of receiver:
-approvals, rejections, imports, runs and what the instance policy refused. See
-[Events of the RPA node](#events-of-the-rpa-node).
+approvals, rejections, re-signings, imports, runs, the quick operations and what the instance policy refused; so do the
+`keys` commands for each key they make or change in the policy. See [Events of the RPA node](#events-of-the-rpa-node).
 
 ## Event format
 
@@ -60,6 +60,12 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `console.sign-in-refused` | A sign-in to the console was refused. After the ID token was checked, so with a user's account behind it, one event each: `reason` `no_role` (the roles claim gives none of `admin`, `operator`, `viewer`) or `claim_overage` (the provider sent a reference instead of the claim: Entra ID past 200 groups). Every other refusal has no verified user behind it and is counted, written as one event per reason per minute: a sign-in this browser did not start (`no_sign_in`), one that came back after 10 minutes (`expired`) or with a state that does not match (`state_mismatch`), the provider refusing it (`idp_error`), a code or ID token that did not pass the checks (`token_invalid`), the provider out of reach (`idp_unreachable`), and an address answered 429 after 10 such refusals in a minute (`rate_limited`). | `reason`; one by one: `user` (`subject`, `name`) and `address`; counted: `count`, `addresses` (at most 10), `errors` (the OAuth or library error codes seen, at most 10, never a message or a token) where there were any, `firstAt`, `lastAt` |
 | `console.sign-out` | A user signed out of the console: the session was deleted. | `user` (`subject`, `name`, `role`), `address` |
 | `console.refused` | A console request of a signed-in user was refused: for the user's role (`reason: "role"`) or for a missing or wrong CSRF token, or a request from another site (`reason: "csrf"`). | `user` (`subject`, `name`, `role`), `reason`, `need` (the role the page needs), `method`, `path`, `address` |
+| `console.sessions-end` | An admin ended every console session of a person on the console's Sessions page: they are signed out at their next request. | `user` (`subject`, `name`, `role`: the admin), `via: "console"`, `target` (`subject`, `name`: the person), `count` (the sessions ended), `address` |
+
+`machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create`,
+`client-key.rotate`, `client-key.revoke-value` and `client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,
+which calls it) or through the console: with the admin key, `actor` is `admin-key`; through the console, `actor` is
+`user:<subject>` and the event also has `user` (`subject`, `name`, `role`) and `via: "console"`.
 
 **Which admin key.** While the admin key is changed, its file holds two keys, one per line
 ([Changing the admin key](../../images/control/README.md#changing-the-admin-key)). `fingerprint` in `key.use` says
@@ -74,7 +80,8 @@ printf '%s' "$(printf '%s' "$(sed -n 1p admin-key)" | sha256sum | cut -c1-64)" |
 (`sed -n 2p` for the second line; on macOS, `shasum -a 256` in place of `sha256sum`.)
 
 `machine` is `{ id, name, pool }`, and in the admin events also `status`, the status after the change. `alert: true`
-marks the events the RPA: Operations workflow alerts on. No console event holds the client secret, a code, a token or
+marks the events to alert on in your audit receiver; the RPA: Operations workflow does not read audit events
+([Templates](templates.md#rpa-operations)). No console event holds the client secret, a code, a token or
 a session cookie.
 
 A change and its event are written in one database transaction: an event exists exactly when its change was made, and
@@ -83,7 +90,11 @@ leaves no event. `bot.run`, `machine.connect`, `machine.disconnect`, `machine.du
 `console.sign-in-refused` and `console.refused` record no change of the database and are written on their own, by the
 replica that saw them (also the ends of the connections a replica closes when it stops leading). A data channel whose
 start cannot be written is not
-opened: the worker is refused with `internal_error`, so no run goes through RPA Control without its record.
+opened: the worker is refused with `internal_error`, so no run goes through RPA Control without its record. The others
+(the end of `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate`, the refused `key.use`,
+`console.sign-in-refused`, `console.refused`) wait in RPA Control's memory while the database does not take them, at
+most 10,000 (past that the oldest are dropped), and are lost if RPA Control stops before the database is back; the
+event of a change is never among them, since it is written with the change.
 
 **Run metadata is declared, not verified.** In `bot.run`, `run` holds what the n8n worker declared in `X-RPA-Run`
 (`workflowId`, `executionId`, `mode`, and when given `bot`, `version`, `hash`, `keyFingerprint`; see
@@ -198,9 +209,11 @@ Make the key once, into a file only RPA Control and the receiver can read: `open
 
 ## Events of the RPA node
 
-The RPA node in n8n records what Sign Steps approved and rejected, what Import Steps imported, every run of Run Steps
-(browser and desktop steps), and what the instance policy refused. It sends these events straight from each n8n
-process to an HTTPS receiver, in the format above and signed the same way, so one SIEM rule set reads both sources.
+The RPA node in n8n records what Sign Steps approved, rejected and re-signed, what Import Steps imported, every run of
+Run Steps (browser and desktop steps), every item of the operations that drive a browser without steps (Screenshot,
+Get Page, PDF, Extract, Fill Form, Download), and what the instance policy refused. It sends these events straight from
+each n8n process to an HTTPS receiver, in the format above and signed the same way, so one SIEM rule set reads both
+sources.
 
 The settings are in the [instance policy](instance-policy.md#audit-events), which workflow editors cannot change: no
 node parameter, credential or expression turns an event off, and neither do **Continue On Fail** or an error branch,
@@ -222,7 +235,7 @@ since the node sends the event before its output exists. To turn them on:
 | `source` | `rpa-node`. |
 | `instance` | A random UUID that each n8n process makes when it starts. |
 | `seq` | The event's number within its `instance`: 0, 1, 2, … in the order the events were made. A gap is an event that was dropped (see `dropped`). |
-| `actor` | `approver:<address>` for an approval or a rejection that was recorded (the approver Sign Steps checked against its allowlist), otherwise `workflow:<workflow id>`. |
+| `actor` | `approver:<address>` for an approval, a rejection or a re-signing that was recorded (the approver Sign Steps checked against its allowlist), otherwise `workflow:<workflow id>`. |
 | `workflowId`, `executionId` | The n8n workflow and execution. |
 | `mode` | How the execution started, as n8n names it: `webhook`, `trigger`, `manual` (a test run in the editor), and so on. |
 | `node` | The name of the RPA node in the workflow. |
@@ -236,10 +249,12 @@ since the node sends the event before its output exists. To turn them on:
 |---|---|---|
 | `bot.approve` | Sign Steps signed an approval (`outcome: "ok"`), or refused to sign (`refused`). | `bot`; on a refusal `code` |
 | `bot.reject` | Sign Steps recorded a rejection (`ok`), or refused to (`refused`). | `bot`; on a refusal `code` |
+| `bot.sign` | Sign Steps re-signed a 0.2 (HMAC) approval with the key pair, one per version (`ok`; RPA: Approve by email's Re-sign 0.2 approvals page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the new key), `resignedBy` (who confirmed), `approvedBy` (the 0.2 approver it carries over), `migratedFrom` (`pw-steps/2`); on a refusal `code` |
 | `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
 | `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, and through RPA Control `machine` and `channel` |
 | `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
-| `policy.refuse` | The instance policy refused a credential, in any operation. | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`), `bot` when known |
+| `operation.run` | Screenshot, Get Page, PDF, Extract, Fill Form or Download started an item (`ok`, just before the browser is reached), or did not because its event was not accepted (`refused`, code `audit_not_accepted`). One per item; an item refused before it starts (a configuration error, an address the node does not open) has none. | `operation`, `service` (the browser service's host and port, or `local` for a browser inside n8n), `site` (the page's scheme and host: never its path, query, the values typed or the elements' names); on a refusal `code` and `about` |
+| `policy.refuse` | The instance policy refused a credential, in any operation, or refused a first run (empty steps, all AI) under `ai: "off"`. | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`, or `ai`), `bot` when known |
 
 An example, an approval and the run of the version it approved:
 
@@ -252,13 +267,18 @@ An example, an approval and the run of the version it approved:
 that a workflow editor writes (a bot's name, a node's name) are cut to 256 characters, and an address in them loses its
 user name, password, query and fragment.
 
-**`required`.** With `"required": "approvals"`, Sign Steps waits up to 5 s for the receiver to accept the event of
-each approval and rejection. If it does not, the decision is not stored: the item is refused with a message that names
-the receiver's host and what to check, and a second event (outcome `refused`, code `audit_not_accepted`, `about` the
-first) tells the receiver that the decision was not stored, in case the first arrives late. With `"runs"`, Run Steps
-does the same with the start of each run, which then does not start; the end of a run is waited for too but never fails
-it, since the run has happened. `"all"` is both. Without `required`, sending an event never fails or slows an action:
-an event that cannot be delivered is counted in `dropped`.
+**`required`.** The action waits up to 5 s for the receiver to accept its event. If it does not, the action does not
+happen: the item is refused with a message that names the receiver's host and what to check, and a second event
+(outcome `refused`, code `audit_not_accepted`, `about` the first) tells the receiver so, in case the first arrives late.
+
+| `required` | What waits for its event | When it is not accepted |
+|---|---|---|
+| `approvals` | Sign Steps: each approval, each rejection, and each re-signing of a 0.2 approval (`bot.approve`, `bot.reject`, `bot.sign`). | The decision or the new signature is not output, so no workflow stores it. |
+| `runs` | Run Steps: the start of each run and its end (`bot.run`). Screenshot, Get Page, PDF, Extract, Fill Form and Download: the start of each item (`operation.run`). | The run or the item does not start. The end of a run is waited for but never fails it: the run has happened. |
+| `all` | Both rows above. | As above. |
+
+Without `required`, sending an event never fails or slows an action: an event that cannot be delivered is counted in
+`dropped`. The `keys` commands never wait on `required` ([below](#events-of-the-key-commands)).
 
 **The receiver's certificate.** The node checks it as every HTTPS request of the n8n process is checked: it must chain
 to a CA the process trusts and name the address's host. A receiver whose certificate comes from a private CA is trusted
@@ -279,6 +299,39 @@ explained.
 stops (a restart, a worker scaled down) are lost, unless `required` covers that action, which then did not happen
 without its event accepted.
 
-**What sends no event.** Check Only and the operations that need no approval (Screenshot, Get Page, PDF, Extract,
-Fill Form, Download); an n8n process whose policy is not valid (it runs nothing) or that has no policy (put the same
-policy on every process: a process without it carries no `policyHash` on its Run Steps items).
+**What sends no event.** Sign Steps' Check Only and List Machines, which only read; an n8n process whose policy is not
+valid (it runs nothing) or that has no policy (put the same policy on every process: a process without it carries no
+`policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
+workflow, a credential (such as an RPA Browser that points at another service), or a row of the `playwright_steps` or
+`playwright_runs` Data Table edited by hand (such as an older approved version set back to `active`). n8n keeps its own
+history of workflows and executions. What such a change leads to is recorded: an edited row whose signature no longer
+fits is refused when it runs, an older version that runs names its version and hash in `bot.run`, and every operation
+names the browser service it drives.
+
+### Events of the key commands
+
+`npx n8n-nodes-rpa keys` (see [Signing and approval](security.md#signing-and-approval)) runs on an operator's shell, not in n8n. Each
+command that changes something sends one event, in the same format and signed the same way, to the receiver of the
+`audit` key of the instance policy it is given: `--policy-file`, or `RPA_POLICY_FILE` as n8n has it. There is nothing
+else to set. It sends the event after the change is made, waits up to 5 s for it, and prints one line: `Audited: …`
+with the event's `id`, or `Not audited: …` with the reason, also with `--json` (`data.audit`). It never refuses or
+undoes a change for its event, whatever `required` says: a revoked key must not wait on a receiver, and whoever runs
+these commands can write the policy anyway.
+
+| Event | When | Fields of its kind |
+|---|---|---|
+| `key.rotate` | `keys rotate` made a key pair. | `key` (`id`, `fingerprint`), `policyFile`, `policyHash` |
+| `key.trust` | `keys trust` added a key to `signing.trustedKeys`. | `key` (`fingerprint`), `policyFile`, `policyHash` (the file as written), `previousPolicyHash`, `trustedKeys` (how many now) |
+| `key.retire` | `keys retire` took a key out of `signing.trustedKeys`. | as `key.trust` |
+| `key.revoke` | `keys revoke` took a key out of `signing.trustedKeys` at once. | as `key.trust` |
+
+Every event has `v`, `id`, `time`, `event`, `outcome` (`ok`) and: `source` `rpa-cli`; `instance` a random UUID per
+command run, with `seq` from 0; `actor` `operator:<user>@<computer>` as the operating system names them. No event
+holds a private key, the audit key or the policy's content. A command that changes nothing (the key is listed already,
+or not listed) sends nothing.
+
+**When a change is not audited**, the line says why: no policy was given (`keys rotate` without `--policy-file` or
+`RPA_POLICY_FILE`), the policy has no `audit` key, the key file in `audit.hmacKeyFile` cannot be read where the command
+runs (run it where n8n's files are, such as inside the n8n container), or the receiver did not accept the event within
+5 s. Record such a change in the audit trail by hand. `previousPolicyHash` and `policyHash` let the receiver tie the
+policy hash in the node's events to the change that made it.

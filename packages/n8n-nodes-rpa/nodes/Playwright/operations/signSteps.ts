@@ -574,9 +574,11 @@ export interface ResignedRow {
  * row's own, parsed once and never rewritten: only the signature changes. Approved is the confirmation; who confirms
  * must be on the Approver Allowlist, as to approve, and is the output's resignedBy (not in the statement or the row).
  */
-async function resignOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<{ kind: 'resigned'; row: ResignedRow } | Extract<SignOutcome, { kind: 'error' }>> {
+async function resignOne(
+  ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date,
+): Promise<{ kind: 'resigned'; row: ResignedRow; hash: string; keyFingerprint: string } | Extract<SignOutcome, { kind: 'error' }>> {
   const paired: IPairedItemData[] = [{ item: i }];
-  let key: StepSigner;
+  let key: Exclude<StepSigner, string>;
   let approverId: string;
   let signInPage: string | undefined;
   let allowlist: string[];
@@ -610,12 +612,34 @@ async function resignOne(ctx: NodeContext, engine: Engine, i: number, json: IDat
   const siteLoginId = engine.isDesktopDocument(steps) ? undefined : credentialId(ctx, CREDENTIALS.siteLogin) || undefined;
   const approvedBy = asString(json.approvedBy).trim();
   let signed: { signature: string };
+  let hash: string;
   try {
     signed = engine.signApproval(steps, key, { approvedBy, ...(siteLoginId ? { siteLoginId } : {}), at, migratedFrom: engine.MAC_DOMAIN });
+    hash = engine.scriptHash(steps);
   } catch (error) {
     return refuse(errorMessage(error));
   }
-  return { kind: 'resigned', row: { id: json.id, name, version, signature: signed.signature, approvedBy, migratedFrom: engine.MAC_DOMAIN, resignedBy: approverId } };
+  return {
+    kind: 'resigned', row: { id: json.id, name, version, signature: signed.signature, approvedBy, migratedFrom: engine.MAC_DOMAIN, resignedBy: approverId },
+    hash, keyFingerprint: key.key.fingerprint,
+  };
+}
+
+/**
+ * The audit event of one re-signed version (bot.sign), before its row is output: who confirmed (resignedBy), the 0.2
+ * approver it carries over, the version's hash, the fingerprint of the key pair that signed it and migratedFrom. Under
+ * audit.required approvals (or all) it is waited for, exactly as an approval's: when it is not accepted the item is a
+ * refusal that says what to check, so the page stores no signature, and a second event says so (`about` the first).
+ * Undefined when the row may be output.
+ */
+async function auditResigned(ctx: NodeContext, i: number, re: { row: ResignedRow; hash: string; keyFingerprint: string }): Promise<Extract<SignOutcome, { kind: 'error' }> | undefined> {
+  const { row } = re;
+  const fields = { resignedBy: row.resignedBy, approvedBy: row.approvedBy, migratedFrom: row.migratedFrom, bot: { name: row.name, version: row.version, hash: re.hash, keyFingerprint: re.keyFingerprint } };
+  const wait = await requiresAudit(ctx, 'approvals');
+  const sent = await emitAudit(ctx, 'bot.sign', { actor: `approver:${row.resignedBy}`, outcome: 'ok', ...fields }, { wait });
+  if (sent.accepted) return undefined;
+  await emitAudit(ctx, 'bot.sign', { actor: workflowActor(ctx), outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}), ...fields });
+  return refusal(ctx, i, [auditNotAccepted('approval', sent.host ?? 'the audit address')], row.name, row.version) as Extract<SignOutcome, { kind: 'error' }>;
 }
 
 async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<SignOutcome> {
@@ -924,11 +948,12 @@ async function checkKeys(ctx: NodeContext, engine: Engine, i: number, signature:
 
 /**
  * The audit event of one Sign Steps decision (audit/event.ts): bot.approve for a signed record, bot.reject for a
- * rejection, and the one the node was asked for (Approved) with outcome refused when it refused. With audit.required
+ * rejection, and the one the node was asked for (Approved) with outcome refused when it refused (bot.sign when it was
+ * asked to re-sign: auditResigned sends the event of a re-signed row). With audit.required
  * approvals (or all), a record waits for its event to be accepted; when it is not, the outcome becomes a refusal that
  * says what to check, and a second event says the decision was not stored (`about` the first).
  */
-async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome): Promise<SignOutcome> {
+async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome, resigning = false): Promise<SignOutcome> {
   if (r.kind === 'error') {
     let approved = true;
     try {
@@ -937,7 +962,8 @@ async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome): Promi
       approved = true;
     }
     const c = r.error.context as IDataObject;
-    await emitAudit(ctx, approved ? 'bot.approve' : 'bot.reject', {
+    // A re-signing that was refused is bot.sign whatever Approved says: it made no decision.
+    await emitAudit(ctx, resigning ? 'bot.sign' : approved ? 'bot.approve' : 'bot.reject', {
       actor: workflowActor(ctx), outcome: 'refused', code: c.configError === true ? 'config_error' : 'sign_refused',
       bot: { name: typeof c.name === 'string' ? c.name : null, version: typeof c.version === 'number' ? c.version : null },
     });
@@ -964,18 +990,27 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
   const out: INodeExecutionData[] = [];
   for (let i = 0; i < items.length; i++) {
     let r: SignOutcome;
+    let resigning = false;
+    /** The item's audit events were sent already (a re-signing whose event was not accepted). */
+    let audited = false;
     try {
       if (asBoolean(ctx.getNodeParameter('checkOnly', i, false), false)) {
         out.push({ json: { ...(await checkOne(ctx, engine, i, items[i].json, now())) }, pairedItem: [{ item: i }] });
         continue;
       }
-      if (asBoolean(ctx.getNodeParameter('resignHmac', i, false), false)) {
+      resigning = asBoolean(ctx.getNodeParameter('resignHmac', i, false), false);
+      if (resigning) {
         const re = await resignOne(ctx, engine, i, items[i].json, now());
         if (re.kind === 'resigned') {
-          out.push({ json: { ...re.row } as IDataObject, pairedItem: [{ item: i }] });
-          continue;
-        }
-        r = re;
+          // Its audit event before its row is output, as an approval's below.
+          const refused = await auditResigned(ctx, i, re);
+          if (!refused) {
+            out.push({ json: { ...re.row } as IDataObject, pairedItem: [{ item: i }] });
+            continue;
+          }
+          r = refused;
+          audited = true;
+        } else r = re;
       } else r = await signOne(ctx, engine, i, items[i].json, now());
     } catch (error) {
       // signOne turns every expected problem into an outcome; anything else is a configuration error item, as in
@@ -985,7 +1020,7 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
     }
     // The decision's audit event, before its record exists: under audit.required approvals, a record whose event the
     // receiver did not accept is not output, so no workflow can store it.
-    r = await auditDecision(ctx, i, r);
+    if (!audited) r = await auditDecision(ctx, i, r, resigning);
     if (r.kind === 'record') {
       out.push({ json: { ...r.record }, pairedItem: [{ item: i }] });
       continue;

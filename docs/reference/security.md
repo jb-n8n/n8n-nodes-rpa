@@ -9,6 +9,8 @@ can check, and report a gap as [`SECURITY.md`](../../SECURITY.md) describes.
 [If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed) · [Desktop runs](#desktop-runs) ·
 [Accepted risks](#accepted-risks)
 
+The parts, their boundaries and the main threats: [Threat model](threat-model.md). What to back up, and what a restore does: [Backup and restore](backup-and-restore.md).
+
 ## Browser runs
 
 A run can do only what this table says. A POST you list in **Requests That Only Read** on the RPA Site Login is taken on trust: it passes without any check of what it sends (see [Sites that post to read](#sites-that-post-to-read)).
@@ -117,8 +119,8 @@ cannot switch them: **Require Signed Steps**, **Allow Private Network**, **Allow
 Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key** (Import Steps' too), **AI Repair Reset Key** and **Show the
 Model Screenshots**, **One-Time Code Workflow**, Import Steps' **Try Only** and **Sign-Ins Per Hour**, and Sign Steps'
 **Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps alike. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
-switches take their defaults: off, except **Show the Model Screenshots**, which is on. To keep screenshots off, set
-Options field by field. The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
+switches take their defaults, which are all off, **Show the Model Screenshots** included. Set Options field by field.
+The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
 and Private Network Endpoint take no expression either: one set with an expression stops the run before the browser is
 contacted, so item data cannot choose where the token goes.
 
@@ -419,7 +421,9 @@ says what is left to do by hand in n8n:
   holds it.
 
 No command prints a private key or takes one on its command line. The last trusted key is never taken out. The policy
-file is checked before and after, and written again in one step; n8n reads it again on the next run.
+file is checked before and after, and written again in one step; n8n reads it again on the next run. With the `audit`
+key in that policy (for `keys rotate`, give it with `--policy-file`), each change is an audit event, and the command
+says whether it was accepted ([Events of the key commands](audit-events.md#events-of-the-key-commands)).
 
 ## Secret variables
 
@@ -594,7 +598,9 @@ the gated keys and the export folder. n8n cannot switch it off.
   acts as the bot user through the browser, which the runner's policy does not limit. Add it only when your bots need a
   browser on that machine. The [Windows guide](../install/windows.md#who-can-reach-the-ports) says more.
 - **AI repair of desktop steps** looks at the app through UI Automation (names, types, ids; typed values, secrets
-  and clipboard texts masked) and, with **Show the Model Screenshots** on (the default), through screenshots. Ordinary
+  and clipboard texts masked) and, only when someone turned screenshots on, through screenshots. A screenshot goes only
+  when the node's **Show the Model Screenshots** is on (off by default), the approval allows **Pictures** (a key-pair
+  approval; an HMAC approval carries no AI choice) and the instance policy's `ai` is not `"text"` or `"off"`. Ordinary
   app data on the window, such as grid values, goes to the chat model's provider in both. What a screenshot holds and
   what the runner does before it leaves the Windows machine:
   - Only the windows of the app the run started (and of the processes it started), each drawn from its own content,

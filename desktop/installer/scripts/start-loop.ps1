@@ -1,8 +1,8 @@
 # The loop start-runner.ps1 and start-browser.ps1 share: starts one program inside the signed-in bot user's session and
 # starts it again whenever it exits. The caller sets the program's environment first and passes what differs:
 #
-#   -Name              names the log files: logs\<Name>.out.log, <Name>.err.log (the previous run's in <Name>.*.1.log)
-#                      and start-<Name>.log
+#   -Name              names the log files: logs\<Name>.out.log, <Name>.err.log (the two runs before in
+#                      <Name>.*.1.log and <Name>.*.2.log) and start-<Name>.log
 #   -Label             what the program is called in start-<Name>.log
 #   -Exe, -Arguments   the program and its command line arguments
 #   -WorkingDirectory  where it runs
@@ -18,8 +18,27 @@ param(
 $ErrorActionPreference = 'Continue'
 $logDir = Join-Path (Join-Path $env:ProgramData 'RPA Runner') 'logs'
 
+# The rule every log of the package follows (RotatingLogFile in the runner): <name>.1.log becomes <name>.2.log, replacing
+# the one there, and <name>.log becomes <name>.1.log. A step that fails stops the rest, so nothing older is replaced.
+function Move-RpaLog([string]$Path) {
+  $stem = $Path.Substring(0, $Path.Length - 4)
+  try {
+    if (Test-Path -LiteralPath "$stem.1.log") { Move-Item -Force -LiteralPath "$stem.1.log" -Destination "$stem.2.log" -ErrorAction Stop }
+    if (Test-Path -LiteralPath $Path) { Move-Item -Force -LiteralPath $Path -Destination "$stem.1.log" -ErrorAction Stop }
+  } catch { }
+}
+
+# A line in start-<Name>.log, which rotates at 50 MiB. A link at its name is not written through, and a line that cannot
+# be written is dropped: the loop goes on.
 function Log([string]$message) {
-  Add-Content -Path (Join-Path $logDir "start-$Name.log") -Value ('{0} {1}' -f (Get-Date -Format o), $message)
+  $file = Join-Path $logDir "start-$Name.log"
+  $line = '{0} {1}' -f (Get-Date -Format o), $message
+  try {
+    $item = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    if ($item -and $item.Length + $line.Length + 2 -gt 50MB) { Move-RpaLog $file }
+    Add-Content -LiteralPath $file -Value $line -ErrorAction Stop
+  } catch { }
 }
 
 $waiting = $false
@@ -31,10 +50,9 @@ while ($true) {
     continue
   }
   $waiting = $false
-  foreach ($stream in 'out', 'err') {
-    $current = Join-Path $logDir "$Name.$stream.log"
-    if (Test-Path -LiteralPath $current) { Move-Item -Force -LiteralPath $current -Destination (Join-Path $logDir "$Name.$stream.1.log") }
-  }
+  # The program's output starts a new file at each start; the two runs before are kept. Within a run the runner stops
+  # its output at 50 MiB (its lines go on in runner.log).
+  foreach ($stream in 'out', 'err') { Move-RpaLog (Join-Path $logDir "$Name.$stream.log") }
   $start = @{
     FilePath               = $Exe
     WorkingDirectory       = $WorkingDirectory

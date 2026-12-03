@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateKeyPairSync } from 'node:crypto';
 import { strFromU8, unzipSync } from 'fflate';
 import { startPortal } from 'n8n-rpa-sandbox/testing.js';
 import type { ChatModel, ChatResponse } from '../src/agent/model.js';
@@ -10,6 +11,8 @@ import { FIELDS_UNSUPPORTED, repairKind, downloadTemplateOf, repairPrecondition,
 import { proposalDigest } from '../src/proposal/proposal.js';
 import type { ProveInput } from '../src/prove/prove.js';
 import { signScript } from '../src/sign.js';
+import { signStatement, statementFor, type StatementFields } from '../src/sign3.js';
+import { AI_OFF_FIRST_RUN, effectiveAi, type AiPolicy } from '../src/ai-setting.js';
 import {
   FIRST_RUN_NEEDS_NAME, FIRST_RUN_NEEDS_TARGET, NO_STEPS_NO_REPAIR, REPAIR_ALREADY_RAN, REPAIR_DOWNLOAD_NEEDS_CHECK, REPAIR_NEEDS_ID_AND_EXTRACT,
   FILE_NOT_DELIVERABLE, FILE_WITHHELD, REPAIR_NO_CAPTURES, REPAIR_OFF_DOWNLOADS, REPAIR_REFUSED_CHOICES, REPAIR_REFUSED_WRITES, ROWS_WITHHELD,
@@ -161,16 +164,16 @@ const GOAL = 'Read every current notice and hold.';
 type Over = Partial<TaskInput> & {
   /** Turns AI repair on with the v1 node's settings: this Goal, rows delivered unconfirmed unless said otherwise. */
   model?: ChatModel; name?: string; agentBudget?: { maxActions?: number; maxTokens?: number };
-  deliverUnconfirmed?: boolean; alreadyRan?: boolean; held?: string; download?: DownloadTemplate;
+  deliverUnconfirmed?: boolean; alreadyRan?: boolean; held?: string; download?: DownloadTemplate; aiPolicy?: AiPolicy;
 };
 function task(over: Over = {}, script: Script = baselineScript(portal.url)): TaskInput {
-  const { model, name, agentBudget, deliverUnconfirmed = true, alreadyRan, held, download, ...rest } = over;
+  const { model, name, agentBudget, deliverUnconfirmed = true, alreadyRan, held, download, aiPolicy, ...rest } = over;
   const { signature } = signScript(script, TEST_KEY, { approvedBy: APPROVER });
   return {
     script, trust: { required: true, signature, approvedBy: APPROVER, key: TEST_KEY }, policy: policyFor(portal), secrets: { ...SECRETS },
     output: { idPattern: 'N26-\\d{4}', totalPattern: TOTAL_PATTERN }, endpoint: LOCAL, defaultStepTimeoutMs: 3000,
     ...(model ? {
-      repair: { model, goal: GOAL, deliverUnconfirmed, ...(name ? { name } : {}), ...(agentBudget ? { agentBudget } : {}), ...(alreadyRan ? { alreadyRan } : {}), ...(held !== undefined ? { held } : {}), ...(download ? { download } : {}) },
+      repair: { model, goal: GOAL, deliverUnconfirmed, ...(name ? { name } : {}), ...(agentBudget ? { agentBudget } : {}), ...(alreadyRan ? { alreadyRan } : {}), ...(held !== undefined ? { held } : {}), ...(download ? { download } : {}), ...(aiPolicy ? { aiPolicy } : {}) },
     } : {}),
     ...rest,
   };
@@ -864,6 +867,42 @@ describe('repair rules', () => {
     if (!both.ok) expect(both.message.endsWith(` (${REPAIR_ALREADY_RAN})`)).toBe(true);
     // a blank reason is no hold: the repair runs
     const healed = await runTask(task({ model: fakeModel(HEAL()), held: '  ' }));
+    expect(healed).toMatchObject({ ok: true, lane: 'agent' });
+  });
+
+  it('AI off by the instance policy: the steps run without repair and the drift says who turned it off; a first run cannot run; "text" still repairs', async () => {
+    portal.setState({ label: 'Field Actions' });
+    const OFF = effectiveAi({ node: { repair: true, pictures: false }, policy: 'off' }).repairOff!;
+    const model = fakeModel(HEAL());
+    const r = await runTask(task({ model, aiPolicy: 'off' }));
+    expect(r).toMatchObject({ ok: false, code: 'drift_detected', lane: 'script', repairOff: OFF });
+    if (!r.ok) expect(r.message.endsWith(` (${OFF})`)).toBe(true);
+    const first = await runTask(firstRun({ model, aiPolicy: 'off', endpoint: NO_BROWSER }));
+    expect(first).toMatchObject({ ok: false, code: 'policy_violation', lane: 'agent', configError: true, message: AI_OFF_FIRST_RUN });
+    expect(model.invocations).toHaveLength(0);
+    // Browser steps never send a picture, so "text" allows what "on" allows for them.
+    const healed = await runTask(task({ model: fakeModel(HEAL()), aiPolicy: 'text' }));
+    expect(healed).toMatchObject({ ok: true, lane: 'agent' });
+  });
+
+  it("a key-pair approval without AI Repair: no model call, the drift names the approval; with it, the repair runs", async () => {
+    portal.setState({ label: 'Field Actions' });
+    const script = baselineScript(portal.url);
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const approved = (repair: boolean): TaskInput['trust'] => {
+      const at = Math.floor(Date.now() / 1000) - 60;
+      const fields: StatementFields = { kid: 'approvals', siteLogin: '', instance: 'inst-1', by: APPROVER, at, exp: at + 86_400, ai: { repair, pictures: false } };
+      return {
+        required: true, signature: signStatement(statementFor(script, fields), privateKey), approvedBy: APPROVER,
+        verify: { keys: [publicKey.export({ format: 'pem', type: 'spki' }) as string], trusted: 'any-candidate', instance: 'inst-1' },
+      };
+    };
+    const model = fakeModel(HEAL());
+    const r = await runTask({ ...task({ model }, script), trust: approved(false) });
+    expect(r).toMatchObject({ ok: false, code: 'drift_detected', lane: 'script' });
+    if (!r.ok) expect(r.message.endsWith('(AI repair is off: the approval of this version does not allow AI repair; an approver can allow it (AI Repair) when signing a new version)')).toBe(true);
+    expect(model.invocations).toHaveLength(0);
+    const healed = await runTask({ ...task({ model: fakeModel(HEAL()) }, script), trust: approved(true) });
     expect(healed).toMatchObject({ ok: true, lane: 'agent' });
   });
 

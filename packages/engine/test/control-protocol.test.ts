@@ -17,6 +17,7 @@ import {
   type ControlRunMetadata,
 } from '../src/desktop/control-protocol.js';
 import { MAX_MESSAGE_BYTES } from '../src/desktop/client.js';
+import { resumeBackoffMs } from '../src/desktop/resumable.js';
 import { acceptKey, encodeFrame, FrameReader, newKey, OPCODE, type Frame } from '../src/desktop/ws.js';
 import { FakeControl, type FakeControlOptions } from './fake-control.js';
 import { FakeRunner } from './fake-runner.js';
@@ -62,6 +63,8 @@ const RUNNERS: Record<string, (c: Case) => unknown> = {
   },
   'reconnect.json': (c) => outcome(() => {
     if (c.op === 'delay') return controlReconnectDelayMs(c.input as Parameters<typeof controlReconnectDelayMs>[0]);
+    // The leader backoff: the worker's resume waits by it.
+    if (c.op === 'leaderDelay') return resumeBackoffMs(c.input as Parameters<typeof resumeBackoffMs>[0]);
     if (c.op === 'retryAfter') return controlRetryAfterSeconds((c.input as { values: string[] }).values);
     return controlReconnectAction(c.input as ControlReconnectInput);
   }),
@@ -69,8 +72,10 @@ const RUNNERS: Record<string, (c: Case) => unknown> = {
 
 const KEY = `rpa_ck_${'A'.repeat(43)}`;
 const OTHER_KEY = `rpa_ck_${'Q'.repeat(42)}A`;
-// audience.json is RPA Control's and the RPA Supervisor's: a worker never derives an audience.
-const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && f !== 'constants.json' && f !== 'audience.json').sort();
+// audience.json is RPA Control's and the RPA Supervisor's: a worker never derives an audience. not-leader-again.json is a
+// machine's: a worker never opens a data channel.
+const NOT_A_WORKERS = ['constants.json', 'audience.json', 'not-leader-again.json'];
+const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && !NOT_A_WORKERS.includes(f)).sort();
 
 describe('rpa-control/1 fixtures', () => {
   it('every fixture file has a runner, and every runner a file', () => {

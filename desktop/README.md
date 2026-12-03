@@ -39,7 +39,9 @@ $env:RPA_RUNNER_POLICY_FILE = 'C:\ProgramData\RPA Runner\policy.json'
 ```
 
 The token is never accepted on the command line, and launched apps never inherit any `RPA_RUNNER_*` variable. The
-start line also goes to `<data dir>\logs\runner-<date>.log`.
+start line also goes to `<data dir>\logs\runner.log`, which rotates at 50 MiB and keeps `runner.1.log` and
+`runner.2.log` (the rule of every log of the Windows package, `RotatingLogFile.cs`); what goes to stdout stops at 50 MiB
+in one run.
 
 On first start the runner generates a self-signed certificate in the data directory (default
 `%ProgramData%\RPA Runner\`, private key protected with DPAPI for the runner's Windows user) and prints its SHA-256
@@ -125,8 +127,10 @@ AI Repair on and a chat model connected):
   Every check runs again on an element the runner finds anew after the first one went away.
 
 Key chords that reach the Windows shell rather than the app (anything with Win, Ctrl+Esc, Ctrl+Shift+Esc,
-Alt+Tab, Alt+Esc) are never sent. `type` goes only into editable text fields, as Unicode keystrokes (no shortcuts or
-mnemonics), and stops if the keyboard focus moves.
+Alt+Tab, Alt+Esc) are never sent. `type` goes only into editable text fields and the parts (spinners) of a date field,
+as Unicode keystrokes (no shortcuts or mnemonics), and stops if the keyboard focus moves. `type`, `check` and `select`
+then read the control back (a read is not input) and succeed only when it shows what was asked
+([What a step checks](../docs/reference/desktop-support.md#what-a-step-checks)).
 
 **This is weaker than the browser's network policy.** The browser policy is enforced on the network: every request
 and redirect is checked against an allow-list. A desktop app talks to its own back end, which the runner cannot
@@ -206,8 +210,8 @@ account out. Another refusal by the Remote Desktop client fails that connection 
 
 The service's log and state are in `%ProgramData%\RPA Runner\supervisor\`, a folder the installer creates for SYSTEM and
 administrators only (the service does not create it); when it is missing, is a link, or is owned by anyone but SYSTEM or
-Administrators, the service does not start, and says so in the Windows event log. The log is `supervisor.log` there (the
-previous one in `supervisor.1.log`). It records sign-ins, sign-outs and failures with their reasons, never a password, a
+Administrators, the service does not start, and says so in the Windows event log. The log is `supervisor.log` there
+(rotated at 50 MiB into `supervisor.1.log` and `supervisor.2.log`). It records sign-ins, sign-outs and failures with their reasons, never a password, a
 token or bytes of a connection, and writes the same failure at most once in 30 s. `supervisor-state.json` names the
 session the service created and its last failure, so that after a restart it signs its own stale session out and leaves
 anyone else's alone. A connection waits up to 90 s for the session and the runner together; the first sign-in after a
@@ -542,7 +546,16 @@ builds of the runner and the demo app (no .NET install needed).
 The maintainers release the Windows package, `rpa-windows-x64.zip` and the browser package `rpa-browser-windows-x64.zip`,
 from the `Desktop release` workflow
 (`.github/workflows/desktop-release.yml`). Pushing a tag `desktop-v<version>`, where `<version>` is the `<Version>` in
-`desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it:
+`desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it. For a pre-release the `<Version>` is
+`<major>.<minor>.0-beta.<N>` (for example `0.3.0-beta.1`; `<N>` is a number from 1 to 999 without leading zeros) and
+the tag is `desktop-v0.3.0-beta.1`: the tag is always `desktop-v` and the `<Version>`, nothing else. The GitHub Release
+of a version with `-beta.<N>` is a prerelease. The version is one the MSI can carry: major and minor at most 255, a
+release's patch below 9000, a beta's patch 0 (and not `0.0.0-beta.N`); no other suffix is accepted (not `-rc.1`,
+`-beta`, `-beta.01`, `-beta.1.2` or `+build`), and a refused version is stopped in the first job, with the part that
+is wrong. A pre-release carries its whole version everywhere: the `VERSION` files, `Get-Rpa.ps1` (which downloads
+its own release), the SBOMs, the version the runner and the RPA Supervisor report, and the `CHANGELOG.md` section
+`## 0.3.0-beta.1`, which becomes its notes. The environment's deployment tag rule `desktop-v*` (below) matches these
+tags too.
 
 1. It checks that the environment `desktop-release` exists and has required reviewers, that the tag names that
    version, that the tagged commit is on `main`, and that `CHANGELOG.md` has a section `## <version>`, which becomes
@@ -563,7 +576,7 @@ from the `Desktop release` workflow
    that the tag still names the commit it built, records a build attestation of both zips and `Get-Rpa.ps1`, and
    creates the GitHub Release `desktop-v<version>` with the two zips, their `.sha256` files and `Get-Rpa.ps1`. It stops if a release
    for that tag exists already, a draft included; it does not replace one. The release is not marked as the
-   repository's latest release, which stays the node's. `gh release create` makes it a draft, uploads the files and
+   repository's latest release, which stays the node's (a beta tag's release is marked a prerelease). `gh release create` makes it a draft, uploads the files and
    only then publishes it, so it works with immutable releases (below).
 
 A manual run (Actions, `Desktop release`, Run workflow, on `main`) is a dry run: it does steps 1 to 3 with the

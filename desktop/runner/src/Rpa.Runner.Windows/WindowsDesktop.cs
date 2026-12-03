@@ -75,7 +75,7 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     public IUiNode? GetFocusedElement()
     {
         try { return new UiaNode(_automation, _automation.FocusedElement()); }
-        catch (Exception e) when (e is COMException or ElementNotAvailableException or TimeoutException) { return null; }
+        catch (Exception e) when (e is COMException or ElementNotAvailableException or TimeoutException or System.ComponentModel.Win32Exception) { return null; }
     }
 
     public IUiNode? GetTopLevelWindowOf(IUiNode element)
@@ -149,7 +149,7 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
                 Type(node, op);
                 return null;
             case ActionKind.Select:
-                Select(el, op.Text!);
+                Choices.Choose(new UiaChoice(_automation, el), op.Text!, new PollingWait(op.Timeout));
                 return null;
             case ActionKind.Check:
             case ActionKind.Uncheck:
@@ -224,6 +224,8 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     /// character the window manager must still report the same foreground and focus window, and every 16 characters
     /// the full receiver check runs again. Elements that are not editable text take the value directly or refuse; the
     /// runner never sends editing keys (Ctrl+A, Delete) of its own.
+    /// Then the field is read back (reading is not input), and the step succeeds only when it shows what was typed,
+    /// allowing for the control's own formatting (FillCheck.Shows).
     /// </summary>
     private void Type(UiaNode node, UiOperation op)
     {
@@ -233,16 +235,72 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         var settable = value.IsSupported && !UiaNode.Guard(() => value.Pattern.IsReadOnly.ValueOrDefault);
         if (!settable) throw RpcErrors.InvalidParamsError("the element does not take typed text");
         var ct = UiaNode.Guard(() => el.Properties.ControlType.ValueOrDefault);
+        var wait = new PollingWait(op.Timeout);
+        // A password field cannot be read back (UI Automation hides its value), so its fill is not confirmed: it succeeds
+        // once every character went to the field, as it always did.
+        var password = node.IsPassword;
         var editable = ct is ControlType.Edit or ControlType.Document or ControlType.ComboBox;
         if (!editable || text.Any(char.IsControl))
         {
             if (!TrySetValue(el, text)) throw new RetryableActionException("the field did not take the text");
-            return;
+            if (password || Shows(node, text, wait)) return;
+            // A part of a date or time field (a spinner of a web page's date input) can ignore a value set behind its
+            // back and take the same digits typed into it, as a person types them.
+            if (ct == ControlType.Spinner && !text.Any(char.IsControl))
+            {
+                TypeKeys(node, node, op, text, clear: false);
+                if (Shows(node, text, wait)) return;
+            }
+            throw new RetryableActionException(FillCheck.Mismatch(text, node.Value));
         }
-        UiaNode.Guard(() => el.Focus());
-        var receiver = TypingReceiver(op, node);
-        op.Guard(receiver);
-        TrySetValue(el, "");
+        // A field made of parts (a web page's date input: month, day, year) sends digits to whichever part has the focus,
+        // so the typing starts in its first part, where a person clicks.
+        // Such a field is not cleared: a web page ignores an empty value set on it, and each part's digits replace it.
+        var firstPart = ct == ControlType.Edit ? FirstPart(el) : null;
+        TypeKeys(node, firstPart ?? node, op, text, clear: firstPart is null);
+        if (password || Shows(node, text, wait)) return;
+        // The app changed what was typed (an autocompletion, or a field that formats as it is typed): the text is set
+        // directly, then read back again.
+        if (!TrySetValue(el, text)) throw new RetryableActionException("the field did not take the typed text");
+        if (Shows(node, text, wait)) return;
+        throw new RetryableActionException(FillCheck.Mismatch(text, node.Value));
+    }
+
+    private static bool Shows(UiaNode node, string text, IUiWait wait) =>
+        FillCheck.WaitShows(() => node.Value, text, wait, System.Globalization.CultureInfo.CurrentCulture);
+
+    /// <summary>How long the keyboard focus may take to reach the field after it was asked to (a web page moves it a
+    /// moment later), before a click puts it there.</summary>
+    private static readonly TimeSpan FocusLimit = TimeSpan.FromSeconds(1);
+
+    /// <summary>Types the text into <paramref name="node"/> as Unicode keystrokes, with the focus put on
+    /// <paramref name="focusOn"/> (the node or its first part) first. Only once the keyboard receiver is checked,
+    /// <paramref name="clear"/> empties the field through its value pattern, so a field that never got the focus keeps
+    /// its text.</summary>
+    private void TypeKeys(UiaNode node, UiaNode focusOn, UiOperation op, string text, bool clear)
+    {
+        UiaNode.Guard(() => focusOn.Element.Focus());
+        var wait = new PollingWait(op.Timeout);
+        IUiNode? receiver = null;
+        bool Focused()
+        {
+            var r = ReceiverOrNull(op, node);
+            receiver = r;
+            return r is not null && (focusOn == node || r.Id == focusOn.Id);
+        }
+        if (!wait.Until(Focused, FocusLimit))
+        {
+            // UI Automation's focus did not arrive (a web page can ignore it): a click in a text field or one of its parts
+            // puts it there, as a person's does. The guard checks what is under the pointer first.
+            var ct = UiaNode.Guard(() => focusOn.Element.Properties.ControlType.ValueOrDefault);
+            if (ct is not (ControlType.Edit or ControlType.Spinner) || !wait.HasTime)
+                throw new RetryableActionException("the target field does not have the keyboard focus");
+            MouseAt(focusOn.Element, op, Mouse.Click);
+            if (!wait.Until(Focused, FocusLimit))
+                throw new RetryableActionException(focusOn == node ? "the target field does not have the keyboard focus" : "the first part of the field does not take the keyboard focus");
+        }
+        op.Guard(receiver!);
+        if (clear) TrySetValue(node.Element, "");
         var (fg, focus) = Win32Focus();
         for (var i = 0; i < text.Length; i++)
         {
@@ -255,9 +313,21 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
             Native.SendUnicode(text[i]);
         }
         Wait.UntilInputIsProcessed();
-        // A password field cannot be read back; for the rest, check what arrived.
-        if (node.IsPassword || node.Value == text) return;
-        if (!TrySetValue(el, text)) throw new RetryableActionException("the field did not take the typed text");
+    }
+
+    /// <summary>The checked keyboard receiver inside the target, or null while the focus is elsewhere or cannot be told.
+    /// A policy refusal (the focus in another application's window) is thrown.</summary>
+    private IUiNode? ReceiverOrNull(UiOperation op, UiaNode target)
+    {
+        try { return TypingReceiver(op, target); }
+        catch (RetryableActionException) { return null; }
+    }
+
+    /// <summary>The first part of a text box made of parts (a spinner inside it, as in a web page's date input), or null.</summary>
+    private UiaNode? FirstPart(AutomationElement el)
+    {
+        var part = UiaNode.Guard(() => el.FindFirst(TreeScope.Children, _automation.ConditionFactory.ByControlType(ControlType.Spinner)));
+        return part is null ? null : new UiaNode(_automation, part);
     }
 
     /// <summary>The keyboard receiver, which for typing must be the target itself or a part of it (an editable combo
@@ -295,54 +365,123 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         }
     }
 
-    private void Select(AutomationElement el, string itemName)
+    /// <summary>A combo box or list for <c>select</c> (Choices.Choose decides; this makes the UI Automation calls).</summary>
+    private sealed class UiaChoice(UIA3Automation automation, AutomationElement el) : IChoiceControl
+    {
+        public bool CanExpand => UiaNode.Guard(() => el.Patterns.ExpandCollapse.IsSupported);
+
+        public bool? IsExpanded => UiaNode.Guard<bool?>(() =>
+        {
+            try { return el.Patterns.ExpandCollapse.Pattern.ExpandCollapseState.Value is ExpandCollapseState.Expanded or ExpandCollapseState.PartiallyExpanded; }
+            catch (Exception e) when (e is COMException or PropertyNotSupportedException or PatternNotSupportedException or InvalidOperationException) { return null; }
+        });
+
+        public void Expand() => Detached(() => el.Patterns.ExpandCollapse.Pattern.Expand());
+
+        public void Collapse()
+        {
+            try { UiaNode.Guard(() => el.Patterns.ExpandCollapse.Pattern.Collapse()); }
+            catch (Exception e) when (e is COMException or InvalidOperationException or PatternNotSupportedException or System.ComponentModel.Win32Exception) { }
+        }
+
+        public bool TryChoose(string item)
+        {
+            var cf = automation.ConditionFactory;
+            var found = UiaNode.Guard(() => el.FindFirst(TreeScope.Descendants, cf.ByName(item).And(ItemTypes(cf))));
+            if (found is null || !UiaNode.Guard(() => found.Patterns.SelectionItem.IsSupported)) return false;
+            Detached(() => found.Patterns.SelectionItem.Pattern.Select());
+            return true;
+        }
+
+        public bool Shows(string item) =>
+            SelectedNames(automation, el)?.Contains(item, StringComparer.Ordinal) == true
+            || UiaNode.Guard(() => el.Patterns.Value.IsSupported) && ValueOf(el) == item;
+    }
+
+    private static FlaUI.Core.Conditions.ConditionBase ItemTypes(FlaUI.Core.Conditions.ConditionFactory cf) =>
+        cf.ByControlType(ControlType.ListItem).Or(cf.ByControlType(ControlType.TreeItem)).Or(cf.ByControlType(ControlType.MenuItem));
+
+    /// <summary>
+    /// The names of the items a combo box or list shows as selected: its Selection pattern's items, or else its items
+    /// that report themselves selected. Null when it reports a selection in neither way.
+    /// </summary>
+    private static IReadOnlyList<string>? SelectedNames(UIA3Automation automation, AutomationElement el) => UiaNode.Guard<IReadOnlyList<string>?>(() =>
     {
         var p = el.Patterns;
-        var expanded = false;
-        if (p.ExpandCollapse.IsSupported)
-        {
-            Detached(() => p.ExpandCollapse.Pattern.Expand());
-            expanded = true;
-        }
+        var names = new List<string>();
+        var known = false;
         try
         {
-            var cf = _automation.ConditionFactory;
-            var item = UiaNode.Guard(() => el.FindFirst(TreeScope.Descendants,
-                cf.ByName(itemName).And(cf.ByControlType(ControlType.ListItem).Or(cf.ByControlType(ControlType.TreeItem)).Or(cf.ByControlType(ControlType.MenuItem)))));
-            if (item is not null && item.Patterns.SelectionItem.IsSupported)
+            if (p.Selection.IsSupported)
             {
-                Detached(() => item.Patterns.SelectionItem.Pattern.Select());
-                return;
+                known = true;
+                foreach (var s in p.Selection.Pattern.Selection.ValueOrDefault ?? []) names.Add(s.Properties.Name.ValueOrDefault ?? "");
+                if (names.Count > 0) return names;
             }
-            // Never echo the requested item: it came from the step.
-            throw new RetryableActionException("the list has no item with the requested name");
-        }
-        finally
-        {
-            if (expanded)
+            foreach (var item in el.FindAllDescendants(ItemTypes(automation.ConditionFactory)))
             {
-                try { p.ExpandCollapse.Pattern.Collapse(); }
-                catch (Exception e) when (e is COMException or ElementNotAvailableException or InvalidOperationException) { }
+                if (!item.Patterns.SelectionItem.IsSupported) continue;
+                known = true;
+                if (item.Patterns.SelectionItem.Pattern.IsSelected.ValueOrDefault) names.Add(item.Properties.Name.ValueOrDefault ?? "");
             }
         }
+        catch (Exception e) when (e is COMException or PropertyNotSupportedException or PatternNotSupportedException or InvalidOperationException) { return null; }
+        return known ? names : null;
+    });
+
+    /// <summary>The Value pattern's value, or null when it cannot be read.</summary>
+    private static string? ValueOf(AutomationElement el) => UiaNode.Guard<string?>(() =>
+    {
+        try { return el.Patterns.Value.Pattern.Value.ValueOrDefault; }
+        catch (Exception e) when (e is COMException or PropertyNotSupportedException or PatternNotSupportedException or UnauthorizedAccessException) { return null; }
+    });
+
+    /// <summary>A check box, radio button or toggle button for <c>check</c> (Toggles.SetTo decides).</summary>
+    private sealed class UiaToggle(WindowsDesktop desktop, AutomationElement el, UiOperation op) : IToggleControl
+    {
+        public ToggleValue? State => ToggleOf(el);
+        public void Toggle() => Detached(() => el.Patterns.Toggle.Pattern.Toggle());
+        public void Click() => desktop.MouseAt(el, op, Mouse.Click);
     }
+
+    /// <summary>The Toggle pattern's state; null when it cannot be read.</summary>
+    private static ToggleValue? ToggleOf(AutomationElement el) => UiaNode.Guard<ToggleValue?>(() =>
+    {
+        try
+        {
+            return el.Patterns.Toggle.Pattern.ToggleState.Value switch
+            {
+                ToggleState.On => ToggleValue.On,
+                ToggleState.Off => ToggleValue.Off,
+                _ => ToggleValue.Indeterminate,
+            };
+        }
+        catch (Exception e) when (e is COMException or PropertyNotSupportedException or PatternNotSupportedException or InvalidOperationException) { return null; }
+    });
+
+    /// <summary>Whether a list item or radio button shows as selected; null when it cannot be read.</summary>
+    private static bool? IsSelected(AutomationElement el) => UiaNode.Guard<bool?>(() =>
+    {
+        try { return el.Patterns.SelectionItem.Pattern.IsSelected.Value; }
+        catch (Exception e) when (e is COMException or PropertyNotSupportedException or PatternNotSupportedException or InvalidOperationException) { return null; }
+    });
 
     private void SetChecked(AutomationElement el, bool on, UiOperation op)
     {
         var p = el.Patterns;
+        var wait = new PollingWait(op.Timeout);
         if (p.Toggle.IsSupported)
         {
-            for (var i = 0; i < 3; i++)
-            {
-                var state = UiaNode.Guard(() => p.Toggle.Pattern.ToggleState.ValueOrDefault);
-                if ((state == ToggleState.On) == on) return;
-                Detached(() => p.Toggle.Pattern.Toggle());
-            }
-            throw new RetryableActionException("the element did not reach the requested state");
+            Toggles.SetTo(new UiaToggle(this, el, op), on, wait);
+            return;
         }
+        // A radio button without a toggle state: choosing it checks it; nothing unchecks it.
         if (on && p.SelectionItem.IsSupported)
         {
-            if (!UiaNode.Guard(() => p.SelectionItem.Pattern.IsSelected.ValueOrDefault)) Detached(() => p.SelectionItem.Pattern.Select());
+            if (IsSelected(el) == true) return;
+            Detached(() => p.SelectionItem.Pattern.Select());
+            if (!wait.Until(() => IsSelected(el) == true, Toggles.SettleLimit))
+                throw new RetryableActionException("the option was chosen, and it still does not show as selected");
             return;
         }
         throw RpcErrors.InvalidParamsError("the element cannot be checked or unchecked");
@@ -356,10 +495,30 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         Wait.UntilInputIsProcessed();
     }
 
-    private static string Read(UiaNode node)
+    /// <summary>What the control holds (ReadOut.Of decides): a toggle's state, a selection, a number, a value, or a
+    /// label's or cell's text.</summary>
+    private string Read(UiaNode node)
     {
-        var v = node.Value;
-        return string.IsNullOrEmpty(v) ? node.Name : v;
+        var el = node.Element;
+        var p = el.Patterns;
+        var ct = node.ControlType;
+        var toggle = UiaNode.Guard(() => p.Toggle.IsSupported);
+        ToggleValue? state = null;
+        if (toggle) state = ToggleOf(el);
+        else if (ct == nameof(ControlType.RadioButton) && UiaNode.Guard(() => p.SelectionItem.IsSupported))
+        {
+            toggle = true;
+            state = IsSelected(el) switch { true => ToggleValue.On, false => ToggleValue.Off, null => null };
+        }
+        var selection = ct is nameof(ControlType.ComboBox) or nameof(ControlType.List) ? SelectedNames(_automation, el) : null;
+        double? range = null;
+        if (UiaNode.Guard(() => p.RangeValue.IsSupported))
+        {
+            try { range = UiaNode.Guard(() => p.RangeValue.Pattern.Value.Value); }
+            catch (Exception e) when (e is COMException or PropertyNotSupportedException) { }
+        }
+        var hasValue = UiaNode.Guard(() => p.Value.IsSupported);
+        return ReadOut.Of(new ControlReading(ct, node.Name, toggle, state, selection, range, hasValue, hasValue ? ValueOf(el) : null));
     }
 
     private static void Expand(AutomationElement el)
@@ -415,8 +574,9 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         }
         catch (AggregateException e) when (e.InnerException is not null)
         {
-            if (e.InnerException is InvalidOperationException or COMException)
+            if (e.InnerException is InvalidOperationException or COMException or System.ComponentModel.Win32Exception)
                 throw new RetryableActionException("the element refused the action");
+            if (e.InnerException is TimeoutException) throw new ElementGoneException("the app did not answer in time", e.InnerException);
             throw e.InnerException;
         }
     }
@@ -558,7 +718,9 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     private UiaNode? Wrap(IntPtr h)
     {
         try { return new UiaNode(_automation, _automation.FromHandle(h)); }
-        // A window whose app is busy (TimeoutException) is skipped this time; the caller polls again.
-        catch (Exception e) when (e is COMException or ElementNotAvailableException or ArgumentException or TimeoutException) { return null; }
+        // A window whose app is busy is skipped this time; the caller polls again. A busy app shows as a
+        // TimeoutException, or as the Win32Exception FlaUI makes of a failed UI Automation call (a WebView2 window
+        // while its page builds its accessibility tree, seconds after the app started).
+        catch (Exception e) when (e is COMException or ElementNotAvailableException or ArgumentException or TimeoutException or System.ComponentModel.Win32Exception) { return null; }
     }
 }

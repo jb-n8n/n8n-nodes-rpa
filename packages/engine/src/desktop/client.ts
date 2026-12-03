@@ -8,10 +8,12 @@ import type { Duplex } from 'node:stream';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import {
   RUNNER_DISCONNECTED, RUNNER_FINGERPRINT_INVALID, RUNNER_URL_HAS_CREDENTIALS, RUNNER_URL_NOT_SECURE, runnerFingerprintMismatch, runnerTokenRefused,
-  runnerNoTcpAnswer, runnerUnreachable,
+  runnerNoTcpAnswer, runnerOtherProtocol, runnerTooOld, runnerUnreachable,
 } from '../messages.js';
+import { peerText } from './peer-text.js';
 import {
-  DEFAULT_RUNNER_PORT, FingerprintMismatchError, NoRunError, RUNNER_PATH, RunnerConnectError, RunnerDisconnectedError, runnerError, RunnerTokenRefusedError, type HelloResult, type RunnerMethod, type RunnerMethods,
+  DEFAULT_RUNNER_PORT, FingerprintMismatchError, NoRunError, OLDEST_RUNNER_VERSION, PROTOCOL_VERSION, RUNNER_PATH, RunnerConnectError, RunnerDisconnectedError, runnerError,
+  RunnerTokenRefusedError, runnerVersionTooOld, type HelloResult, type RunnerMethod, type RunnerMethods,
 } from './protocol.js';
 import { acceptKey, encodeFrame, FrameReader, isValidCloseCode, newKey, OPCODE, PingAnswers, WS_CLOSE, WsProtocolError } from './ws.js';
 
@@ -434,12 +436,36 @@ function closePayload(code: number, reason = ''): Buffer {
   return payload;
 }
 
-/** Connects (pinned), calls hello and closes: the credential test. Throws what connectRunner and call throw. */
+/**
+ * Why this node does not run on the runner that answered `hello`, or undefined when it does: another protocol, or a
+ * version older than OLDEST_RUNNER_VERSION or none. The run and the credential test both ask this, so they agree. The
+ * runner's values come from a peer (through RPA Control, from a machine): shown cut and cleaned.
+ */
+export function helloRefusal(hello: HelloResult): string | undefined {
+  const protocol: unknown = hello?.protocol;
+  if (protocol !== PROTOCOL_VERSION) {
+    const newer = typeof protocol === 'number' && protocol > PROTOCOL_VERSION;
+    return runnerOtherProtocol(peerText(String(protocol), 20), PROTOCOL_VERSION, newer);
+  }
+  // The node runs on the Windows package of its own minor version and of the one before: an older runner is refused.
+  const version: unknown = hello.runner?.version;
+  if (runnerVersionTooOld(version)) return runnerTooOld(typeof version === 'string' && version !== '' ? peerText(version, 40) : undefined, OLDEST_RUNNER_VERSION);
+  return undefined;
+}
+
+/**
+ * Connects (pinned), calls hello and closes: the credential test. Throws what connectRunner and call throw, and an Error
+ * with helloRefusal's sentence for a runner no run would use.
+ */
 export async function probeRunner(endpoint: RunnerEndpoint, opts: { timeoutMs?: number } = {}): Promise<HelloResult> {
   const client = await connectRunner(endpoint, opts);
+  let hello: HelloResult;
   try {
-    return await client.call('hello', {}, opts.timeoutMs ?? RUNNER_CONNECT_TIMEOUT_MS);
+    hello = await client.call('hello', {}, opts.timeoutMs ?? RUNNER_CONNECT_TIMEOUT_MS);
   } finally {
     await client.close();
   }
+  const refused = helloRefusal(hello);
+  if (refused) throw new Error(refused);
+  return hello;
 }
