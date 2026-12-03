@@ -583,7 +583,7 @@ describe('One Session for All Items', () => {
   const sessionParams = (users: { user: string; password: string }[], over: (i: number) => Record<string, unknown> = () => ({})) => (i: number) => {
     const base = params(TRY, { runsOn: 'desktop', oneSessionForAllItems: true });
     const variables = { values: [{ name: 'user', value: users[i].user }, { name: 'password', value: users[i].password }] };
-    return { ...base, options: { saveTrace: 'never', timeout: 2000, variables }, ...over(i) };
+    return { ...base, options: { saveTrace: 'never', timeout: 2, variables }, ...over(i) };
   };
   const sessionCtx = (credentials: HarnessOptions['credentials'], users: { user: string; password: string }[], over?: (i: number) => Record<string, unknown>, continueOnFail = true) =>
     harness({ params: sessionParams(users, over), items: users.map(() => ({ json: {} })), credentials, continueOnFail });
@@ -627,7 +627,7 @@ describe('One Session for All Items', () => {
       ['steps', (i) => (i === 2 ? params(otherSteps, { runsOn: 'desktop', oneSessionForAllItems: true }) : {})],
       ['approval settings (Require Signed Steps, Signature, Approved By, Options → Name, Expected Version, Allow Unsigned Writes)', (i) => (i === 2 ? { approvedBy: 'someone@example.com' } : {})],
       ['Desktop Connection, Machine or Pool, or Wait for a Free Machine', (i) => ({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: i === 2 ? 60 : 30 }), { rpaControlApi: { url: 'https://rpa.example.com', clientKey: `rpa_ck_${'A'.repeat(43)}@rpa.example.com` }, playwrightScriptSigningApi: { secretKey: KEY } }],
-      ['Max Seconds or Step Timeout', (i) => (i === 2 ? { options: { saveTrace: 'never', timeout: 3000, variables: { values: [{ name: 'user', value: 'x' }] } } } : {})],
+      ['Max Seconds or Step Timeout', (i) => (i === 2 ? { options: { saveTrace: 'never', timeout: 3, variables: { values: [{ name: 'user', value: 'x' }, { name: 'password', value: 'y' }] } } } : {})],
     ];
     for (const [what, over, credentials] of cases) {
       const [data] = await executeRunSteps(sessionCtx(credentials ?? creds(), USERS, over), fakeEngine(() => scriptOk()));

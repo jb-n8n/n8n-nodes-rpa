@@ -669,7 +669,7 @@ describe('the steps reference', () => {
 describe('the errors reference', () => {
   it('explains every error code and prints every golden message', () => {
     for (const code of Object.keys(GUIDANCE)) expect(doc.errors, code).toContain(`| \`${code}\` |`);
-    expect(Object.keys(GUIDANCE)).toHaveLength(14);
+    expect(Object.keys(GUIDANCE)).toHaveLength(15);
     for (const m of GOLDEN_MESSAGES) expect(doc.errors, m).toContain(m);
     for (const text of ['configError: true', 'details', 'output 2', '`llmTokens`', MISSING_VARIABLE_HINT]) expect(doc.errors, text).toContain(text);
   });

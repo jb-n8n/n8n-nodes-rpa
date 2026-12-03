@@ -141,7 +141,7 @@ describe('Run Steps and Sign Steps fields', () => {
         .filter((p) => !p.displayOptions?.show?.aiRepair)
         .map((p) => p.name);
     };
-    expect(shown(1, false)).toEqual(['runsOn', 'desktopConnection', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
+    expect(shown(1, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
     expect(shown(1, true)).toEqual([]);
     // Version 2: Signature and Approved By, which the import sets, are on the node's Settings tab; the Redis switch is new.
     expect(shown(2, false)).toEqual(['runsOn', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
@@ -478,6 +478,7 @@ describe('wording and guidance', () => {
       busy: 'Another run using this Site Login or desktop runner is in progress. This run was skipped.',
       password_change_failed: 'The site did not confirm the new password: its change-password page came back, or still showed when the wait for its answer ran out (then the new password may or may not be in force). The login breaker stays closed. Keep the pending password, and check the site\'s password rules and the run variable that holds it.',
       runner_unavailable: 'n8n could not use the desktop runner; the message says why. Check the RPA Desktop Runner credential, then run rpa status on the runner machine.',
+      not_started: 'One Session for All Items stopped before this item, so none of its steps ran: an earlier item failed, the connection ended, or the time left would not fit it. The message says which. Run these items again in another execution, or use queue items for work that does not fit one run.',
     });
   });
   it('the guidance for a cause the message names: the code workflow, no TOTP Secret, an unlisted login page, a password changed in this execution', () => {
