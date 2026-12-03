@@ -301,6 +301,21 @@ function rfc3339(text) {
 }
 
 /**
+ * The admin key itself, read from RPA_CONTROL_ADMIN_KEY_FILE by the same rules as the service (for the admin command
+ * line inside the image, which sends it to the admin listener). Undefined when the file is not set.
+ */
+export function adminKeyText(env = process.env, { readFile = readSecretFile } = {}) {
+  if (value(env, 'RPA_CONTROL_ADMIN_KEY_FILE') === '') return undefined;
+  const key = secretFile(env, 'RPA_CONTROL_ADMIN_KEY_FILE', readFile);
+  try {
+    parseSecret('adminKey', key);
+  } catch {
+    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_FILE must hold an admin key: rpa_ak_ and 32 random bytes in base64url (43 characters)');
+  }
+  return key;
+}
+
+/**
  * The break-glass admin key: off (undefined) unless RPA_CONTROL_ADMIN_KEY_FILE is set, and then only with
  * RPA_CONTROL_ADMIN_KEY_EXPIRES. Only the key's hash is kept, as a property JSON, logs and util.inspect do not show.
  */
