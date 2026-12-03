@@ -23,9 +23,12 @@
 // with the configured key>, and marks them delivered on any 2xx answer. Anything else (another status, no answer in
 // requestTimeoutMs, a TLS error) counts as a failed attempt: the batch is tried again after a backoff that doubles from
 // minBackoffMs to maxBackoffMs, and the events behind it wait, so the events of each instance reach the receiver in
-// the order of their numbers. When delivery has failed for retryDays in a row (no request succeeded since), the events
-// that waited all that time are marked abandoned_at, counted (rpa_control_audit_outbox_abandoned) and kept: the
-// database refuses to delete an event that was not delivered. Events behind them are tried next. Delivery is at least
+// the order of their numbers. A 413 answer halves the batch (events and bytes) and sends it again at once, down to one
+// event; the smaller size is kept for the process. One event refused alone with 413 waits out the backoff and counts
+// its own days of retries, not the events' behind it. When delivery has failed for retryDays in a row (no request
+// succeeded since), the events that waited all that time are marked abandoned_at, counted
+// (rpa_control_audit_outbox_abandoned) and kept: the database refuses to delete an event that was not delivered.
+// Events behind them are tried next. Delivery is at least
 // once: an answer lost after the receiver stored a batch sends it again, and the receiver drops a repeat by the event's
 // `id` (or by source, instance and seq). A delivered event is deleted retentionDays after its delivery, by the
 // database's clock. With no audit address nothing is delivered, abandoned or deleted: the outbox keeps every event.
@@ -244,6 +247,10 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
   let lastRetention = -Infinity;
   /** A delivery failed and none succeeded since (start: true, in case another process left events marked). */
   let failing = true;
+  /** The largest batch to send: halved on each 413 answer, kept for the life of the process (never grown back). */
+  let limit = { events: AUDIT_DELIVERY.batchEvents, bytes: AUDIT_DELIVERY.batchBytes };
+  /** The limit before a run of 413 answers began to halve it, put back if the run ends on one event alone. */
+  let beforeHalving = null;
 
   const write = (event, fields, time) => recordEvent(pool, event, fields, { instance, time });
 
@@ -387,7 +394,7 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     let bytes = 0;
     for (const row of rows) {
       const line = Buffer.from(`${JSON.stringify(row.event)}\n`, 'utf8');
-      if (lines.length > 0 && bytes + line.length > AUDIT_DELIVERY.batchBytes) break;
+      if (lines.length > 0 && (lines.length >= limit.events || bytes + line.length > limit.bytes)) break;
       lines.push(line);
       seqs.push(row.seq);
       bytes += line.length;
@@ -396,6 +403,21 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     try {
       await post(endpoint, body);
     } catch (err) {
+      if (err?.status === 413 && seqs.length > 1) {
+        // Too large for the receiver: an answer, not an outage. Halve the batch and send again at once.
+        beforeHalving ??= limit;
+        limit = { events: Math.max(1, Math.floor(seqs.length / 2)), bytes: Math.max(1, Math.floor(bytes / 2)) };
+        await pool.query('UPDATE audit_outbox SET attempts = attempts + 1, last_error = $2 WHERE seq = ANY($1::bigint[])', [seqs, 'HTTP 413']);
+        await noteStatus({ lastError: 'HTTP 413', lastErrorAt: at.toISOString(), lastAttemptAt: at.toISOString() });
+        counters.failures++;
+        log.warn('the audit receiver refused a batch as too large; it is sent again at once in smaller ones', { events: seqs.length, bytes, nextEvents: limit.events, nextBytes: limit.bytes });
+        return { ...result, failed: seqs.length, waitMs: 0 };
+      }
+      // One event alone too large: the halving was for it, not for the batches, so their size comes back. It waits out
+      // the backoff and counts its own days (the receiver answers, so the events behind it are not failing).
+      const oversized = err?.status === 413;
+      if (oversized && beforeHalving) limit = beforeHalving;
+      beforeHalving = null;
       const attempts = rows[0].attempts + 1;
       const backoff = Math.min(AUDIT_DELIVERY.maxBackoffMs, AUDIT_DELIVERY.minBackoffMs * 2 ** Math.min(attempts - 1, 20));
       const waitMs = Math.round(backoff / 2 + (random() * backoff) / 2);
@@ -404,12 +426,16 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
         'UPDATE audit_outbox SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3 WHERE seq = ANY($1::bigint[])',
         [seqs, new Date(at.getTime() + waitMs), error],
       );
-      // Every event waiting now is held back by this failure: its days of retries count from the first one in a row.
-      await pool.query(
-        'UPDATE audit_outbox SET failing_since = $1 WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NULL',
-        [at],
-      );
-      failing = true;
+      if (oversized) {
+        await pool.query('UPDATE audit_outbox SET failing_since = $1 WHERE seq = ANY($2::bigint[]) AND failing_since IS NULL', [at, seqs]);
+      } else {
+        // Every event waiting now is held back by this failure: its days of retries count from the first one in a row.
+        await pool.query(
+          'UPDATE audit_outbox SET failing_since = $1 WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NULL',
+          [at],
+        );
+        failing = true;
+      }
       await noteStatus({ lastError: error, lastErrorAt: at.toISOString(), lastAttemptAt: at.toISOString() });
       counters.failures++;
       log.warn('audit delivery failed; it is tried again', { error, events: seqs.length, waitMs });
@@ -419,6 +445,7 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       'UPDATE audit_outbox SET attempts = attempts + 1, delivered_at = now(), failing_since = NULL WHERE seq = ANY($1::bigint[])',
       [seqs],
     );
+    beforeHalving = null;
     // Delivery works again: the events still waiting start a new count of days (another replica may have failed too).
     if (failing) {
       await pool.query('UPDATE audit_outbox SET failing_since = NULL WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NOT NULL');

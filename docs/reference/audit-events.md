@@ -87,11 +87,16 @@ sends the outbox to that address:
 - **Retries.** Anything else (another status, no answer, a TLS error) is a failed attempt. The same events are sent
   again after a wait that starts at 1 s and doubles with each failure up to 5 minutes (each wait is between half and all
   of that). The events behind them wait too, so the receiver gets each instance's events in the order of `seq`.
+- **Too large (`413`).** A receiver that answers `413 Payload Too Large` gets the same events again at once, in a batch
+  of half as many events and half the bytes, halved again on each `413` down to one event. The smaller size is kept
+  until RPA Control restarts; it is not grown back. One event that is still refused alone is too large by itself: it is
+  retried with the backoff above and given up after 7 days, its own days only, while the batch size comes back. The
+  events behind it wait that long at most, then are delivered as usual.
 - **Given up after 7 days.** When delivery has failed for 7 days in a row (no request accepted since), the events that
   waited all that time are marked abandoned. They stay in the outbox for good (the database refuses to delete an event
   that was not delivered), are counted in `rpa_control_audit_outbox_abandoned`, and RPA Control logs it. The events
-  behind them are tried next, each with its own 7 days. A receiver that refuses one batch for good (a `4xx` that does
-  not go away) holds back the rest until then: fix the receiver within the 7 days.
+  behind them are tried next, each with its own 7 days. A receiver that refuses one batch for good (a `4xx` other than
+  `413` that does not go away) holds back the rest until then: fix the receiver within the 7 days.
 
 **What is promised:**
 

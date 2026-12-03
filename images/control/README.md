@@ -191,7 +191,9 @@ gets two `bot.run` records written by the service itself.
 Events wait in the audit outbox (a table of RPA Control's database). Set `RPA_CONTROL_AUDIT_URL` and
 `RPA_CONTROL_AUDIT_HMAC_KEY_FILE` to deliver them to your SIEM: HTTPS `POST`s of JSON lines, at most 100 events per
 request, signed with `X-RPA-Signature`, retried with backoff (1 s up to 5 minutes) for 7 days of failure, then marked
-abandoned and kept. At least once, in order per process start (`instance`), with a stable `id` to drop repeats.
+abandoned and kept. A `413` answer halves the batch (events and bytes) and sends it again at once, down to one event;
+the smaller size is kept until a restart. One event refused alone with `413` is retried and given up on its own after
+its 7 days, and the events behind it then go on. At least once, in order per process start (`instance`), with a stable `id` to drop repeats.
 Delivered events are deleted after `RPA_CONTROL_AUDIT_RETENTION_DAYS`; an event that was not delivered never is. Without
 an address the outbox keeps every event and delivers none.
 

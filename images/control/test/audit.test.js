@@ -178,6 +178,8 @@ test('the audit events page states the signature, the delivery numbers, and veri
   assert.match(delivery, /1 MiB/);
   assert.match(delivery, /1 s.*5 minutes/s);
   assert.match(delivery, /30 s/);
+  assert.match(delivery, /`413 Payload Too Large`.*half as many events and half the bytes.*down to one event.*not grown back/s);
+  assert.match(readme, /A `413` answer halves the batch \(events and bytes\).*down to one event.*kept until a restart/s);
   // The verification example on the page (this repository's own text), run against a body this module signed.
   const example = /```js\n([\s\S]*?)```/.exec(section(page, 'Checking the signature'));
   assert.ok(example, 'a JavaScript example');
@@ -470,8 +472,9 @@ async function receiver() {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      const status = typeof r.status === 'function' ? r.status() : r.status;
-      r.requests.push({ body: Buffer.concat(chunks), headers: req.headers, method: req.method, path: req.url, status });
+      const body = Buffer.concat(chunks);
+      const status = typeof r.status === 'function' ? r.status(body) : r.status;
+      r.requests.push({ body, headers: req.headers, method: req.method, path: req.url, status });
       res.writeHead(status, { 'Content-Type': 'text/plain' });
       res.end(status === 200 ? 'ok' : `refused ${HMAC_KEY.slice(0, 4)}`);
     });
@@ -610,6 +613,72 @@ test('delivery that fails for 7 days gives up the events that waited all that ti
       await recordEvent(pool, 'token.revoke', { token: { id: 'after' } });
       await deliver(audit, clock, { stop: async () => (await auditStatus(pool, receiverSettings(r))).backlog === 0 });
       assert.deepEqual(r.delivered().map((e) => e.token.id), ['day-3', 'after']);
+      await audit.close();
+    });
+  } finally {
+    await r.close();
+  }
+});
+
+test('a receiver that takes at most a set size: a 413 halves the batch at once, and every event arrives once and in order', { skip: dbSkip, timeout: 120_000 }, async () => {
+  const r = await receiver();
+  try {
+    await withDatabase(async (pool) => {
+      await migrate(pool, { log: () => {} });
+      const MAX = 6000;
+      r.status = (body) => (body.length > MAX ? 413 : 200);
+      const clock = { now: Date.now() };
+      const mem = memoryLog();
+      const audit = createAudit({ pool, settings: receiverSettings(r), log: mem.log, now: () => clock.now, random: () => 0.5, instance: randomUUID() });
+      const [a, b] = [randomUUID(), randomUUID()];
+      for (let i = 0; i < 250; i++) await recordEvent(pool, 'machine.connect', { machine: { id: randomUUID(), name: `pc-${i}`, pool: 'finance' } }, { instance: i % 3 ? a : b });
+      const start = clock.now;
+      await deliver(audit, clock, { stop: async () => (await auditStatus(pool, receiverSettings(r))).backlog === 0 });
+      assert.ok(clock.now - start < 60_000, `no backoff for a 413 that halving answers: ${clock.now - start} ms`);
+      const delivered = r.delivered();
+      const stored = await outbox(pool);
+      assert.deepEqual(delivered.map((e) => e.id).sort(), stored.map((row) => row.event.id).sort(), 'every event once');
+      for (const instance of [a, b]) {
+        const seqs = delivered.filter((e) => e.instance === instance).map((e) => e.seq);
+        assert.deepEqual(seqs, Array.from({ length: seqs.length }, (_, i) => i), `instance ${instance}: in order`);
+      }
+      const statuses = r.requests.map((q) => q.status);
+      const refused = statuses.filter((st) => st === 413).length;
+      assert.ok(refused >= 1 && refused <= 7, `halved down from ${AUDIT_DELIVERY.batchEvents} events: ${refused} refusals`);
+      assert.deepEqual(statuses.slice(statuses.indexOf(200)).filter((st) => st !== 200), [], 'the smaller size is kept: no 413 after the first accepted batch');
+      assert.ok(r.requests.filter((q) => q.status === 200).every((q) => q.body.length <= MAX));
+      assert.ok(stored.every((row) => row.abandoned_at === null));
+      assert.equal((await auditStatus(pool, receiverSettings(r))).lastError, 'HTTP 413');
+      await audit.close();
+    });
+  } finally {
+    await r.close();
+  }
+});
+
+test('a single event larger than the receiver takes is retried and given up alone after 7 days; the events behind it then go on', { skip: dbSkip, timeout: 120_000 }, async () => {
+  const r = await receiver();
+  try {
+    await withDatabase(async (pool) => {
+      await migrate(pool, { log: () => {} });
+      r.status = (body) => (body.length > 8000 ? 413 : 200);
+      const clock = { now: Date.now() };
+      const audit = createAudit({ pool, settings: receiverSettings(r), log: memoryLog().log, now: () => clock.now, random: () => 0.5, instance: randomUUID() });
+      for (let i = 0; i < 5; i++) await recordEvent(pool, 'token.revoke', { token: { id: `before-${i}` } });
+      await recordEvent(pool, 'client-key.create', { actor: 'admin-key', clientKey: { id: 'big', name: 'n'.repeat(20_000) } });
+      for (let i = 0; i < 5; i++) await recordEvent(pool, 'token.revoke', { token: { id: `behind-${i}` } });
+      const start = clock.now;
+      const ids = () => r.delivered().map((e) => e.token?.id ?? e.clientKey.id);
+      await deliver(audit, clock, { endAt: start + DAY, step: 3_600_000 });
+      assert.deepEqual(ids(), ['before-0', 'before-1', 'before-2', 'before-3', 'before-4'], 'the ones ahead of it are delivered; the ones behind wait, in order');
+      const waiting = (await pool.query('SELECT event, failing_since FROM audit_outbox WHERE delivered_at IS NULL ORDER BY seq')).rows;
+      assert.deepEqual(waiting.map((row) => row.failing_since !== null), [true, false, false, false, false, false], 'only the oversized event counts its days');
+      await deliver(audit, clock, { endAt: start + 7 * DAY + 7 * 3_600_000, step: 3_600_000 });
+      assert.deepEqual(ids(), ['before-0', 'before-1', 'before-2', 'before-3', 'before-4', 'behind-0', 'behind-1', 'behind-2', 'behind-3', 'behind-4']);
+      const rows = await outbox(pool);
+      assert.deepEqual(rows.filter((row) => row.abandoned_at !== null).map((row) => row.event.clientKey.id), ['big']);
+      assert.equal(audit.counters.abandoned, 1);
+      assert.equal(r.requests.filter((q) => q.status === 200).at(-1).body.toString('utf8').trimEnd().split('\n').length, 5, 'the batch size is back once the oversized event is out of the way');
       await audit.close();
     });
   } finally {
