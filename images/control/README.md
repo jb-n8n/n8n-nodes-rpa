@@ -265,15 +265,23 @@ RPA Control can run as two replicas on one database, of which one leads at a tim
 the `leader` table (never a session lock, so it works through PgBouncer in transaction mode and survives a host that
 vanished). `src/leader.mjs` has the details.
 
-- **Renewal and takeover.** The leader renews the lease every 3 s. When it has not been renewed for 10 s, on the
-  database's clock, the other replica takes it over: it raises the `epoch` by one and records an audit event
-  `control.failover` (reason `expired`, an alert). A planned stop (`SIGTERM`, a rolling update) gives the lease up
-  first, and the other replica takes it at its next try, within 3 s (reason `released`).
+- **Renewal and takeover.** The leader renews the lease every 3 s; a renewal that fails or gets no answer within 1 s
+  is tried again 1 s later. When the lease has not been renewed for 10 s, on the database's clock, the other replica
+  takes it over: it raises the `epoch` by one and records an audit event `control.failover` (reason `expired`, an
+  alert). A planned stop (`SIGTERM`, a rolling update) gives the lease up first, and the other replica takes it at its
+  next try, within 3 s (reason `released`). Plan with these: the other replica leads within 10 s of losing the leader,
+  within 3 s of a planned stop.
 - **Fencing.** A leader that has not renewed within 7 s, on its own monotonic clock (a lost database, a slow one, a
   long pause), stops leading: it closes every machine leg, waiting worker and data channel with close code 1012 and
-  reason `not_leader`, gives the lease up when it still reaches the database, and serves nothing more until it leads
-  again. Every write a leader makes checks its `epoch` in the same transaction, with the leader row locked, so a replica
-  that lost the lease (paused, cut off) cannot write once the other has taken over.
+  reason `not_leader`, and serves nothing more until it leads again. It leaves the lease row as it is, so the takeover
+  waits out the lease and records the loss as `expired`, with the alert. Every write a leader makes checks its `epoch`
+  in the same transaction, with the leader row locked, so a replica that lost the lease (paused, cut off) cannot write
+  once the other has taken over.
+- **A database outage**, also with one replica: 7 s after the leader last reached the database it closes every
+  machine and worker connection, and nothing leads until the database answers again; then a replica takes the lease
+  (10 s after its last renewal, on the database's clock). A run in progress ends with an unknown outcome. Once runs can
+  resume through a new leader (later), a run continues only if the database is back within the run's lease, 60 s by
+  default.
 - **Clocks.** The 3 s between the fence (7 s) and the takeover (10 s) are the margin that keeps two replicas from
   serving at once. It assumes that the database's clock does not jump forward by 3 s or more during a lease (keep the
   database servers on NTP, also across a Postgres failover) and that a replica's timers are not late by that much; a
@@ -292,6 +300,9 @@ vanished). `src/leader.mjs` has the details.
   `released` (a stop). The `started` line says whether the replica leads (`leader`) and its name (`replica`: host name
   and process instance, as the `leader` row and `control.failover` name it). `rpa_control_leader` is `1` on the leader
   and `0` on the other: alert when its sum over the replicas is not 1 for longer than 15 s.
+- **Admin commands** (`control token`, `control key`, `control audit` and the rest) reach the admin listener of the
+  replica they run in, so run them in the leader's container: the other one says so and names how to find the leader
+  (its log has `leading`, its `/metrics` says `rpa_control_leader 1`).
 - **Audit delivery** belongs to the leader: it delivers while it leads, and a request in flight is cut off when it stops
   leading, before the other replica can start.
 

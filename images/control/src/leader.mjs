@@ -8,15 +8,17 @@
 // is_local) are used.
 //
 //   renew     every LEASE.renewMs (3 s) the leader sets renewed_at = now() where epoch and holder are still its own.
-//             No row: another replica took over, and this one stops leading at once.
+//             No row: another replica took over, and this one stops leading at once. A renewal that fails, or gets no
+//             answer within renewMs / 3 (1 s), is tried again renewMs / 3 later, so one lost renewal leaves time for
+//             another before the fence.
 //   takeover  a replica that does not lead reads the row (without a lock) and, once holder is null (given up) or
 //             renewed_at is LEASE.takeoverMs (10 s) old on the database's clock, locks the row FOR UPDATE, checks the
 //             same again, raises epoch by one, names itself the holder and writes one control.failover audit event, in
 //             one transaction. It then asks again when the lease could next run out, at most every renewMs.
 //   fence     a leader that has not renewed within LEASE.fenceMs (7 s) of sending its last successful renewal, on its
-//             own monotonic clock, stops leading: it closes every socket (the server listens for the change), refuses
-//             every request, and gives the lease up when it still reaches the database (so the other replica need not
-//             wait out the lease).
+//             own monotonic clock, stops leading: it closes every socket (the server listens for the change) and
+//             refuses every request. It leaves the row as it is: the replica that takes over waits out the lease and
+//             records the loss as expired, with an alert, which is what an unplanned loss is.
 //   release   a planned stop (SIGTERM) sets holder to null at once: the other replica takes over at its next try (within
 //             renewMs) instead of after takeoverMs.
 //
@@ -51,7 +53,7 @@
 // other replica leads, both answer 503 not_leader with Retry-After: 1; clients back off and retry (the protocol's
 // reconnecting rules) and reach the new leader. It takes over 10 s after the old leader's last renewal (a follower asks
 // again when the lease can next run out), so within 10 s of the old leader's loss; at its next try (3 s at most) after a
-// planned stop or after a fenced leader gave the lease up. A run whose data channel closed has an unknown outcome and is
+// planned stop. A run whose data channel closed has an unknown outcome and is
 // not run again by the worker by itself.
 import { hostname } from 'node:os';
 import { AUDIT_INSTANCE, recordEvent } from './audit.mjs';
@@ -126,6 +128,8 @@ export function createLeader({ pool, leasePool = pool, log, holder = replicaName
   let tickTimer;
   let fenceTimer;
   const listeners = new Set();
+  /** A renewal's time limit, and the wait before the next try after one failed: two tries fit before the fence. */
+  const retryMs = times.renewMs / 3;
 
   const isLeader = () => leading && now() < validUntil;
 
@@ -165,8 +169,6 @@ export function createLeader({ pool, leasePool = pool, log, holder = replicaName
     else if (reason === 'taken') log.warn('stopped leading', { epoch, reason, detail: 'another replica took the lease over' });
     else log.info('stopped leading', { epoch, reason });
     notify({ leading: false, epoch, reason });
-    // A fenced leader that still reaches the database gives the lease up, so the other replica need not wait it out.
-    if (reason === 'fenced') giveUp(epoch).catch(() => {});
   }
 
   const giveUp = (e) => leasePool.query({ text: SQL.release, values: [e, holder], query_timeout: times.renewMs });
@@ -181,22 +183,27 @@ export function createLeader({ pool, leasePool = pool, log, holder = replicaName
     failing = true;
   }
 
+  /** Renews the lease. Resolves to whether the database answered (false: try again soon). */
   async function renew() {
     const sentAt = now();
     const e = epoch;
     let r;
     try {
-      r = await leasePool.query({ text: SQL.renew, values: [e, holder], query_timeout: times.renewMs });
+      r = await leasePool.query({ text: SQL.renew, values: [e, holder], query_timeout: retryMs });
     } catch (err) {
       unreachable(err);
-      return;
+      return false;
     }
     failing = false;
-    if (!leading || epoch !== e) return;
-    if (r.rowCount === 0) return lose('taken');
+    if (!leading || epoch !== e) return true;
+    if (r.rowCount === 0) {
+      lose('taken');
+      return true;
+    }
     // A renewal that took long counts from when it was sent; one that came back after the fence is not a lease again.
     if (sentAt + times.fenceMs > validUntil) validUntil = sentAt + times.fenceMs;
     armFence();
+    return true;
   }
 
   /** Takes the lease when it is free or ran out. Returns how long to wait before asking again (ms). */
@@ -256,10 +263,7 @@ export function createLeader({ pool, leasePool = pool, log, holder = replicaName
 
   async function round() {
     check();
-    if (leading) {
-      await renew();
-      return times.renewMs;
-    }
+    if (leading) return (await renew()) ? times.renewMs : retryMs;
     return tryTakeover();
   }
 

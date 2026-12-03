@@ -114,6 +114,65 @@ test('the docs: the README has a Two replicas section with the lease times, and 
   assert.match(page, /^\| `control\.failover` \|/m);
 });
 
+/**
+ * A lease connection with no database: a free lease to take, and renewals that answer, or (failNext) time out after
+ * their time limit on the manual clock.
+ */
+function leaseStub(clock) {
+  const stub = { renewals: [], failNext: 0 };
+  const answer = (q) => {
+    const text = typeof q === 'string' ? q : q.text;
+    if (text.includes('wait_ms')) return { rows: [{ epoch: '0', holder: null, wait_ms: 0 }] };
+    if (text.includes('FOR UPDATE')) return { rows: [{ epoch: '0', holder: null }] };
+    if (text.includes('SET epoch')) return { rows: [{ epoch: '1' }] };
+    if (text.includes('INSERT INTO audit_outbox')) return { rows: [{ source_seq: '0' }] };
+    return { rows: [], rowCount: 0 };
+  };
+  stub.query = async (q) => {
+    if (!(q?.text ?? '').includes('SET renewed_at')) return answer(q);
+    stub.renewals.push({ at: clock.t, timeout: q.query_timeout });
+    if (stub.failNext > 0) {
+      stub.failNext -= 1;
+      clock.t += q.query_timeout;
+      throw new Error('Query read timeout');
+    }
+    return { rows: [], rowCount: 1 };
+  };
+  stub.connect = async () => ({ query: async (q) => answer(q), release: () => {} });
+  return stub;
+}
+
+test('a renewal that times out is tried again after a third of the renewal time, so the leader still leads', async () => {
+  const clock = manualClock();
+  const stub = leaseStub(clock);
+  const mem = memoryLog();
+  const leader = createLeader({ pool: stub, leasePool: stub, log: mem.log, holder: 'test-host/a', now: clock.now });
+  try {
+    const t0 = clock.t;
+    assert.equal(await leader.tick(), LEASE.renewMs);
+    assert.equal(leader.isLeader(), true);
+
+    clock.t = t0 + LEASE.renewMs;
+    stub.failNext = 1;
+    const wait = await leader.tick();
+    assert.equal(stub.renewals[0].timeout, LEASE.renewMs / 3, 'a renewal gets 1 s');
+    assert.equal(wait, LEASE.renewMs / 3, 'and after a failed one the next comes 1 s later');
+    assert.match(mem.text(), /"msg":"could not reach the leader row"/);
+    // A full renewMs wait would have put the next try at the fence.
+    assert.ok(clock.t + LEASE.renewMs >= t0 + LEASE.fenceMs);
+
+    clock.t += wait;
+    assert.equal(await leader.tick(), LEASE.renewMs, 'the next renewal goes through');
+    clock.t = t0 + LEASE.fenceMs;
+    leader.check();
+    assert.equal(leader.isLeader(), true, 'past the first renewal\'s fence it still leads');
+    clock.t = stub.renewals[1].at + LEASE.fenceMs;
+    assert.equal(leader.isLeader(), false, 'and fences 7 s after the renewal that went through');
+  } finally {
+    leader.close();
+  }
+});
+
 // ---- with a database
 
 /** A pool on the test's database, with the service's error handling and time limits. */
@@ -205,7 +264,7 @@ test('a leader that is killed is taken over within the lease (10 s, here 2 s) wi
   }, { times: FAST });
 });
 
-test('a leader whose own clock passes 7 s since its last renewal fences: before that it leads, at 7 s it does not, and it gives the lease up', { skip: dbSkip }, async () => {
+test('a leader whose own clock passes 7 s since its last renewal fences: before that it leads, at 7 s it does not, and the takeover records it as expired', { skip: dbSkip }, async () => {
   const clock = manualClock();
   await withReplicas(async ({ db, a, b, events }) => {
     await a.tick();
@@ -218,11 +277,17 @@ test('a leader whose own clock passes 7 s since its last renewal fences: before 
     a.check();
     assert.deepEqual(events.map((e) => [e.who, e.leading, e.reason]), [['a', true, 'released'], ['a', false, 'fenced']]);
     assert.match(a.mem.text(), /"level":"error".*"msg":"stopped leading".*"reason":"fenced"/);
-    // a still reaches the database here (only its renewals were late): it gives the lease up, so b need not wait it out.
-    await until(async () => (await leaseRow(db)).holder === null, 5_000, 'a gives the lease up');
+    // a leaves the row as it is (an unplanned loss): b waits out the lease and records it as expired, with an alert.
+    await sleep(100);
+    assert.deepEqual(await leaseRow(db), { epoch: 1, holder: 'test-host/a' });
+    await b.tick();
+    assert.equal(b.isLeader(), false, 'not before the lease ran out on the database clock');
+    await expire(db);
     await b.tick();
     assert.equal(b.isLeader(), true);
     assert.equal(b.epoch, 2);
+    const last = (await failovers(db)).at(-1);
+    assert.deepEqual([last.from, last.to, last.reason, last.alert], [{ epoch: 1, holder: 'test-host/a' }, { epoch: 2, holder: 'test-host/b' }, 'expired', true]);
     // a's writes are refused by its own check, without asking the database.
     await assert.rejects(a.fenced.query("INSERT INTO settings (key, value) VALUES ('x', '{}')"), NotLeaderError);
     assert.equal(await marker(db, 'x'), false);
@@ -442,7 +507,7 @@ test('a renewal does not wait for a write in progress, so a long write cannot ma
     try {
       await client.query('BEGIN');
       const t0 = performance.now();
-      await a.tick();
+      assert.equal(await a.tick(), LEASE.renewMs, 'the renewal went through (a failed one is tried again sooner)');
       assert.ok(performance.now() - t0 < 1_000, 'renewed at once');
       assert.equal(a.isLeader(), true);
       await client.query('COMMIT');
@@ -523,8 +588,8 @@ test('audit delivery belongs to the leader: a follower sends nothing, and a requ
     const rows = (await db.query('SELECT delivered_at, attempts, last_error FROM audit_outbox')).rows;
     assert.ok(rows.every((row) => row.delivered_at === null && row.attempts === 0 && row.last_error === null), 'nothing noted by a replica that no longer leads');
 
-    // b leads next and delivers them.
-    await until(async () => (await leaseRow(db)).holder === null, 5_000, 'a gives the lease up');
+    // b leads once the lease ran out, and delivers them.
+    await expire(db);
     await b.tick();
     assert.equal(b.isLeader(), true);
     const next = onB.tick();
