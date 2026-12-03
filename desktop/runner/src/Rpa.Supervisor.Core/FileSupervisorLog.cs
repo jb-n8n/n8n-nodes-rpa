@@ -1,38 +1,35 @@
 using System.Globalization;
-using System.Text;
+using Rpa.Runner.Core;
 
 namespace Rpa.Supervisor.Core;
 
 /// <summary>
 /// The supervisor's log file, in a folder the installer creates and only SYSTEM and administrators can write (this
 /// class does not create it). The same failure line again within 30 s is counted instead of written; when it is
-/// written again, the count follows it. Info lines are always written: they are events (a sign-in, a sign-out). A log
-/// larger than maxBytes moves to &lt;name&gt;.1.log (replacing the one there) and a new one starts. A line that cannot
-/// be written is dropped: the log never stops the supervisor. The RPA Supervisor opens the file without following a
-/// link (open); by default it is opened as File.AppendAllText opens it.
+/// written again, the count follows it. Info lines are always written: they are events (a sign-in, a sign-out). The file
+/// rotates as every log of the Windows package does (RotatingLogFile, compiled in from the runner): at 50 MiB it moves
+/// to &lt;name&gt;.1.log, that one to &lt;name&gt;.2.log, and a new one starts. Two processes write it: the service and
+/// RpaSupervisor.exe enroll (rpa enroll). A line that cannot be written is dropped: the log never stops the supervisor.
+/// The RPA Supervisor opens the file without following a link (open); by default a link at the name is refused.
 /// </summary>
 public sealed class FileSupervisorLog : ISupervisorLog
 {
     private static readonly TimeSpan RepeatInterval = TimeSpan.FromSeconds(30);
     private const int MaxRemembered = 256;
 
-    private readonly string _path;
-    private readonly string _previousPath;
+    private readonly RotatingLogFile _file;
     private readonly TimeProvider _time;
-    private readonly long _maxBytes;
-    private readonly Func<string, Stream>? _open;
     private readonly object _gate = new();
     private readonly Dictionary<string, (DateTimeOffset WrittenAt, int Left)> _recent = new(StringComparer.Ordinal);
 
-    /// <param name="open">Opens the file at its end for writing, making it when it is missing; throws IOException or
-    /// UnauthorizedAccessException when it does not, and then the line is dropped.</param>
-    public FileSupervisorLog(string path, TimeProvider time, long maxBytes = 5 * 1024 * 1024, Func<string, Stream>? open = null)
+    /// <param name="maxBytes">The size at which the file rotates: 50 MiB (tests give a smaller one).</param>
+    /// <param name="open">Opens the file at its end for writing, making it when it is missing, and lets others only read
+    /// it while it is open; throws IOException or UnauthorizedAccessException when it does not, and then the line is
+    /// dropped.</param>
+    public FileSupervisorLog(string path, TimeProvider time, long maxBytes = RotatingLogFile.MaxBytes, Func<string, Stream>? open = null)
     {
-        _path = path;
-        _previousPath = Path.ChangeExtension(path, ".1" + Path.GetExtension(path));
         _time = time;
-        _maxBytes = maxBytes;
-        _open = open;
+        _file = new RotatingLogFile(path, maxBytes, open);
     }
 
     public void Info(string message)
@@ -62,26 +59,9 @@ public sealed class FileSupervisorLog : ISupervisorLog
         }
     }
 
-    // Under _gate.
-    private void Append(DateTimeOffset now, string text)
-    {
-        var line = $"{now.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)} {text}{Environment.NewLine}";
-        try
-        {
-            var file = new FileInfo(_path);
-            if (file.Exists && file.Length + line.Length > _maxBytes) File.Move(_path, _previousPath, overwrite: true);
-            if (_open is null)
-            {
-                File.AppendAllText(_path, line);
-                return;
-            }
-            using var stream = _open(_path);
-            stream.Write(Encoding.UTF8.GetBytes(line));
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
+    // Under _gate. Never throws (RotatingLogFile.Append).
+    private void Append(DateTimeOffset now, string text) =>
+        _file.Append($"{now.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)} {text}{Environment.NewLine}");
 
     // Keeps the memory of written lines small: lines older than the interval are no longer needed.
     private void Forget(DateTimeOffset now)

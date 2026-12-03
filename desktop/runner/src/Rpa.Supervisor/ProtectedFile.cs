@@ -112,7 +112,8 @@ internal static class ProtectedFile
         {
             var error = Marshal.GetLastWin32Error();
             handle.Dispose();
-            throw new IOException($"{path} could not be opened: {new Win32Exception(error).Message}");
+            // With the error as its HResult, so that the log tries again after a sharing violation (RotatingLogFile).
+            throw new IOException($"{path} could not be opened: {new Win32Exception(error).Message}", unchecked((int)0x80070000) | error);
         }
         if (NameProblem(handle) is { } problem)
         {
