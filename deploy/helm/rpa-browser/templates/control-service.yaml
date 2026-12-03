@@ -2,7 +2,10 @@
 {{- if .Values.control.enabled }}
 {{- $c := .Values.control }}
 # The service listener: the machines' and n8n's HTTPS address (443, TLS in the pod), or plain HTTP (80) for the proxy in
-# front (control.tls.mode proxy).
+# front (control.tls.mode proxy). With two replicas both are endpoints, picked per connection and never sticky (no
+# sessionAffinity): the one that does not lead answers 503 not_leader with Retry-After: 1 and the clients retry.
+# kube-proxy picks at random (iptables, nftables) or round robin (IPVS's default); an IPVS scheduler by least
+# connections would send every new connection to the replica that does not lead, which holds none.
 apiVersion: v1
 kind: Service
 metadata:

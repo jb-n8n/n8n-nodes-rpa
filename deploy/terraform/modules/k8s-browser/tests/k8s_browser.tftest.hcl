@@ -877,6 +877,60 @@ run "refuses_control_without_network_peers_behind_the_network_policy" {
   expect_failures = [var.control]
 }
 
+run "control_with_two_replicas" {
+  command = plan
+  variables {
+    control = {
+      replicas        = 2
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).control.replicas == 2 && yamldecode(helm_release.this.values[0]).networkPolicy.enabled == true
+    error_message = "control.replicas 2 reaches the chart, behind the NetworkPolicy."
+  }
+}
+
+run "refuses_three_control_replicas" {
+  command = plan
+  variables {
+    control = {
+      replicas        = 3
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_two_control_replicas_without_the_network_policy" {
+  command = plan
+  variables {
+    network_policy_enabled = false
+    control = {
+      replicas        = 2
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+    }
+  }
+  expect_failures = [var.control]
+}
+
 run "refuses_control_a_url_as_public_host" {
   command = plan
   variables {
