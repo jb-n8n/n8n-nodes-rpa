@@ -10,7 +10,8 @@ import type { Draft, FlowNode, UiPathFlow } from 'n8n-rpa-engine';
 import { buildWorkflow, type WorkflowJson } from '../nodes/Playwright/import/workflow.js';
 import { APPROVED_STEPS_WANTS, APPROVED_STEPS_WORKFLOW, approvedStepsCall, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
-import { approvedStepsSettings } from '../setup/approved-steps.mjs';
+import { approvedStepsSettings, approvedStepsValue } from '../setup/approved-steps.mjs';
+import { entryNodes } from '../setup/entry.mjs';
 import { tablesNotMadeFirst } from './tables-made-first.js';
 import { byName, evaluate, load, targets, type Template } from './template-harness.js';
 
@@ -83,6 +84,22 @@ describe('playwright_steps is read and written only by the approval workflows, t
     // The scheduled bot example (2), the coding agent access (3), the one-time sign-in code (1), the patterns (5) and
     // the generated workflows without the reader's ID (4).
     expect(n).toBe(15);
+  });
+  it('every shipped Import Steps node that writes a bot is one the setup command gives the reader: no bot is handed over with its call unpicked', () => {
+    // Writes a bot: Import Steps, not Try Only (a try writes no workflow). The setup command sets Options → Approved
+    // Steps Workflow on each of these (setup.test.ts "RPA: Approved steps" checks it after a run); a new one fails here
+    // until it does too.
+    const writers = shippedTemplates.flatMap((f) => load(f).nodes
+      .filter((n) => n.type === 'n8n-nodes-rpa.playwright' && n.parameters.operation === 'importSteps' && (n.parameters.options as { tryOnly?: unknown } | undefined)?.tryOnly !== true)
+      .map((n) => `${f}: ${n.name}`));
+    expect(writers.sort()).toEqual([`${SHIPPED_WORKFLOWS.codingAgentAccess.file}: Import for approval`, `${SHIPPED_WORKFLOWS.importForm.file}: Import steps`].sort());
+    const reader = { id: 'w-reader', name: APPROVED_STEPS_WORKFLOW };
+    const entry = entryNodes(undefined, {
+      header: { id: 'h', name: 'header' }, signing: { id: 's', name: 'signing' }, approvedSteps: reader,
+      facts: { emailApproval: false, approver: '', notifyApprovers: false, approvalSiteLoginId: '', approvalSiteLogin: '' },
+    });
+    expect(entry.find((n) => n.name === 'Import for approval')!.parameters.options.approvedStepsWorkflowId).toEqual(approvedStepsValue(reader));
+    expect(entry.find((n) => n.name === 'Try steps')!.parameters.options).not.toHaveProperty('approvedStepsWorkflowId');
   });
 });
 

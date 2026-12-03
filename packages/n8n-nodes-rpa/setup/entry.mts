@@ -154,6 +154,11 @@ export function entryNodes(old: any | undefined, w: {
         options.codeWorkflowId = codeWorkflowValue(w.namedCodeWorkflow);
       }
       if (w.allowPrivateNetwork) options.allowPrivateNetwork = true;
+      // The workflow Import for approval writes calls RPA: Approved steps: this run's, where none is picked (a person's
+      // pick is kept, as on the form). Try steps writes no bot.
+      if (n.name === ENTRY_NODE.importNode && w.approvedSteps && (options.approvedStepsWorkflowId === undefined || options.approvedStepsWorkflowId === '')) {
+        options.approvedStepsWorkflowId = approvedStepsValue(w.approvedSteps);
+      }
       n.parameters.options = options;
     }
     if (n.name === ENTRY_NODE.check) {

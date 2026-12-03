@@ -464,7 +464,9 @@ bot's name, and `want`, and returns one item per row, with no more than that cal
 
 Any other `want` returns no row. The setup command makes it in its project, brings it up to this version's template on
 every run, publishes it, and picks it where it is called: on the import form's **Import steps** (**Options → Approved
-Steps Workflow**, which the workflow the form hands over calls) and on the three reads of **RPA: Coding agent access**.
+Steps Workflow**, which the workflow the form hands over calls), and on **RPA: Coding agent access**: its three reads
+and its **Import for approval**. Every Import Steps node it sets up that writes a bot names it, so no bot is handed
+over with its call unpicked; one you picked there yourself stays.
 On **RPA: One-time sign-in code**, the scheduled bot example and a pattern, you pick it from the list.
 
 **Who may call it.** It ships with **This workflow can be called by: workflows in the same project**. A bot in

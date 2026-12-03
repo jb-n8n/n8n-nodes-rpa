@@ -3331,6 +3331,10 @@ describe('RPA: Approved steps: made, published and picked where it is called, on
     expect(reader.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
     expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(readerPicked(fake));
     for (const name of ENTRY_READS) expect(nodeIn(fake.state.workflows.find((w) => w.name === ENTRY_NAME), name).parameters.workflowId, name).toEqual(readerPicked(fake));
+    // Every Import Steps node that writes a bot (not Try Only) holds the reader: no bot is handed over with its call unpicked.
+    const writers = fake.state.workflows.flatMap((w) => w.nodes.filter((n: any) => n.type === 'n8n-nodes-rpa.playwright' && n.parameters?.operation === 'importSteps' && n.parameters?.options?.tryOnly !== true).map((n: any) => [w.name, n]));
+    expect(writers.map(([w, n]) => `${w}: ${n.name}`).sort()).toEqual([`${ENTRY_NAME}: Import for approval`, 'RPA: Import and approve a bot: Import steps']);
+    for (const [w, n] of writers) expect(n.parameters.options.approvedStepsWorkflowId, `${w}: ${n.name}`).toEqual(readerPicked(fake));
     expect(r.out).toContain(`created  workflow "${READER_NAME}" (id ${reader.id})`);
     // A second run writes nothing.
     const writes = fake.posts().length;
@@ -3394,6 +3398,25 @@ describe('RPA: Approved steps: made, published and picked where it is called, on
     expect(kept.stdout).toContain('Its Options → Approved Steps Workflow on "Import steps" names the workflow with id w-copy, and was left as it is');
   });
 
+  it("the agent entry's Import for approval: filled where it is empty, a pick of the person's kept through the entry's update", async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const entry = fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+    const options = () => nodeIn(fake.state.workflows.find((w) => w.name === ENTRY_NAME), 'Import for approval').parameters.options;
+    // An entry of an earlier version: none picked, and a node that differs, so the run brings it up to date.
+    delete nodeIn(entry, 'Import for approval').parameters.options.approvedStepsWorkflowId;
+    entry.nodes = entry.nodes.filter((n: any) => n.name !== 'Unknown action');
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(options().approvedStepsWorkflowId).toEqual(readerPicked(fake));
+    const mine = { __rl: true, mode: 'id', value: 'w-mine' };
+    const now = fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+    nodeIn(now, 'Import for approval').parameters.options.approvedStepsWorkflowId = mine;
+    now.nodes = now.nodes.filter((n: any) => n.name !== 'Unknown action');
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(nodeIn(fake.state.workflows.find((w) => w.name === ENTRY_NAME), 'Unknown action')).toBeDefined();
+    expect(options().approvedStepsWorkflowId).toEqual(mine);
+  });
+
   it("an update of the form to this version keeps the Approved Steps Workflow it had", () => {
     const wf = structuredClone(template());
     const imp = wf.nodes.find((x: any) => x.name === 'Import steps');
@@ -3413,6 +3436,7 @@ describe('RPA: Approved steps: made, published and picked where it is called, on
     const picked = { __rl: true, mode: 'list', value: reader.id, cachedResultName: READER_NAME };
     expect(nodeIn(cliForms(f)[0], 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(picked);
     for (const name of ENTRY_READS) expect(nodeIn(s.workflows.find((w) => w.name === ENTRY_NAME), name).parameters.workflowId, name).toEqual(picked);
+    expect(nodeIn(s.workflows.find((w) => w.name === ENTRY_NAME), 'Import for approval').parameters.options.approvedStepsWorkflowId).toEqual(picked);
     const again = await run(guide, f.env);
     expect(again.code, again.out).toBe(0);
     expect(again.out).toContain(`reused   workflow "${READER_NAME}" (id ${reader.id})`);
