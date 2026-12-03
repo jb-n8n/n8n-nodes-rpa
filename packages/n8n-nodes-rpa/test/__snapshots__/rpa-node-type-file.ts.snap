@@ -897,6 +897,7 @@ export interface PlaywrightV2Credentials {
   rpaDesktopRunnerApi?: CredentialReference;
   rpaControlApi?: CredentialReference;
   rpaSecretVariablesApi?: CredentialReference;
+  rpaStepVerifyApi?: CredentialReference;
 }
 
 export type PlaywrightV2Node = {

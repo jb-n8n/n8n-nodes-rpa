@@ -8,9 +8,11 @@ namespace Rpa.Recorder.Core;
 /// Which clicked controls the policy change file proposes to protect as write controls. A click is proposed by the
 /// engine's own rule, the one that pre-ticks the review page's "Which of these steps save, send or submit?"
 /// (<c>looksLikeWrite</c> in packages/engine/src/proposal/desktop.ts), so what is ticked and what is protected match:
-/// a word such as save, post or submit in the step's label (as the intent holds it, after the importer's
-/// <c>cleanLabel</c>) or in the name or automation id of a condition of its locator. A test holds the words and the
-/// way they are read to the engine's. Keys are never proposed.
+/// a write word of English, German, French, Spanish or Japanese (the engine's language-words.json, compiled into this
+/// assembly with its matcher, LanguageWords; the file's own text describes the matching) in the step's label (as the
+/// intent holds it, after the importer's <c>cleanLabel</c>) or in the name or the automation id of a condition of its
+/// locator, each on its own. A test runs the engine's cases against it. Keys are never proposed. An application in any
+/// other language gets no proposal from its words: list its write controls by hand.
 /// <para>
 /// The ids 1 to 11 are those of Windows' standard dialog buttons (OK, Cancel, Yes, No and the like), and a task dialog
 /// (such as "Confirm Save As") names the same buttons CommandButton_1 to CommandButton_11: every dialog and message box
@@ -20,37 +22,21 @@ namespace Rpa.Recorder.Core;
 /// </summary>
 public static partial class WriteRules
 {
-    /// <summary>The engine's WRITE_WORDS, in its order.</summary>
-    public const string Words = "save|post|posting|submit|send|delete|remove|approve|release|book|pay|transfer|apply|confirm|commit|update|create|ok|yes";
-
     /// <summary>The importer's MAX_LABEL: the most of a label an intent holds, in code points.</summary>
     public const int MaxLabel = 80;
 
-    // ECMAScript: \b and the classes as JavaScript reads them (a word character is [A-Za-z0-9_]).
-    [GeneratedRegex(@"\b(" + Words + @")\b", RegexOptions.ECMAScript)] private static partial Regex WriteWord();
-    [GeneratedRegex("([a-z0-9])([A-Z])", RegexOptions.ECMAScript)] private static partial Regex Hump();
-    [GeneratedRegex(@"[_.\-]+", RegexOptions.ECMAScript)] private static partial Regex Separators();
     [GeneratedRegex(@"^(?:CommandButton_)?(?:[1-9]|1[01])\z", RegexOptions.ECMAScript)] private static partial Regex DialogButton();
 
-    /// <summary>The engine's <c>words</c>: <c>btnPost</c> -> <c>btn Post</c>, <c>save_as</c> -> <c>save as</c>.</summary>
-    public static string SplitWords(string text) => Separators().Replace(Hump().Replace(text, "$1 $2"), " ");
-
-    /// <summary>The engine's <c>WRITE_WORDS.test</c>: case-insensitive for ASCII letters only, as a JavaScript /i
-    /// pattern of ASCII words without the u flag is.</summary>
-    public static bool HasWriteWord(string text)
-    {
-        var lower = new StringBuilder(text.Length);
-        foreach (var c in text) lower.Append(c is >= 'A' and <= 'Z' ? (char)(c + 32) : c);
-        return WriteWord().IsMatch(lower.ToString());
-    }
+    /// <summary>The engine's <c>hasWriteWord</c>: the text read as words (<c>btnPost</c> is <c>btn Post</c>), folded, with a write word of the five languages.</summary>
+    public static bool HasWriteWord(string text) => Rpa.Runner.Core.Policy.LanguageWords.HasWrite(text);
 
     /// <summary>Whether a recorded click (or double click) looks like a write, as the engine judges the step it becomes.</summary>
     public static bool LooksLikeWrite(RecordedStep step)
     {
         if (step.Kind != StepKind.Click || step.Target is not { } target) return false;
         // The importer keeps only stable ids, as the recorder records them: a condition's id here is one the step keeps.
-        var locator = string.Join(' ', target.Path.Select(c => $"{c.Name ?? ""} {SplitWords(c.AutomationId ?? "")}"));
-        return HasWriteWord(SplitWords(CleanLabel(step.Label))) || HasWriteWord(locator);
+        // Each name and each id on its own, as the engine and the runner read a control: a whole-text word (Ja) matches alone.
+        return HasWriteWord(CleanLabel(step.Label)) || target.Path.Any(c => HasWriteWord(c.Name ?? "") || HasWriteWord(c.AutomationId ?? ""));
     }
 
     /// <summary>The policy tool's <c>IsDialogButtonId</c> twin: one of Windows' standard dialog button ids, 1 to 11, or

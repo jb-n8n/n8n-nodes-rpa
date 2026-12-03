@@ -4,7 +4,7 @@
 // Write Steps): the import never sets `write: true`, and signDesktopSteps adds exactly the declared ones before signing.
 import { STEPS_CHANGED_AFTER_REVIEW, STEPS_HASH_MISMATCH, STEPS_NAME_MISMATCH, STEPS_VERSION_MISMATCH } from '../messages.js';
 import { createMasker } from '../secrets/mask.js';
-import { normalizeForDenylist } from '../policy/destructive.js';
+import { findWriteWord } from '../policy/language-words.js';
 import { canonicalize, scriptHash, signScript } from '../sign.js';
 import { DESKTOP_WRITE_VERBS } from '../steps/desktop-vocabulary.js';
 import { desktopVerbOf, parseDesktopScript } from '../steps/parse.js';
@@ -32,20 +32,24 @@ export interface SignedDesktopRow {
 }
 
 
-/** Words that make a control look like it saves, posts or submits (matched on its name, automation id and the step's intent). */
-const WRITE_WORDS = /\b(save|post|posting|submit|send|delete|remove|approve|release|book|pay|transfer|apply|confirm|commit|update|create|ok|yes)\b/i;
 /**
- * Whether a text, read as words (`btnPost` → `btn Post`) and folded as the delete/cancel list folds it
- * (normalizeForDenylist: look-alike letters, accents, invisible characters, full-width forms), has a write word: the
- * runner's probe and repair-mode rule (WriteWords.Has folds the same way).
+ * Whether a text, read as words (`btnPost` → `btn Post`) and folded (look-alike letters, accents, invisible characters,
+ * full-width forms), has a write word (save, Speichern, Enregistrer, Guardar, 保存 and the like) of the five languages of
+ * policy/language-words.json, whose `about` text describes the matching: the runner's probe and repair-mode rule
+ * (WriteWords.Has reads the same file and folds the same way).
  */
 export function hasWriteWord(text: string): boolean {
-  return WRITE_WORDS.test(writeText(text));
+  return findWriteWord(text) !== undefined;
 }
-/** `btnPost` → `btn Post`, `save_as` → `save as`: words a camel-case or snake-case id is made of. */
-const words = (s: string): string => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\-]+/g, ' ');
-/** A text as the write words are matched on: read as words, then folded. */
-const writeText = (s: string): string => normalizeForDenylist(words(s));
+
+/** The write word a control's name or automation id has, with the text it was found in, or undefined. */
+export function writeWordOf(name: string, automationId: string): { word: string; text: string } | undefined {
+  for (const text of [name, automationId]) {
+    const word = findWriteWord(text);
+    if (word) return { word, text };
+  }
+  return undefined;
+}
 
 /**
  * Plain navigation, as the runner's IsNavigationKey reads a chord: Tab (Shift+Tab too), or an arrow, Home, End, PageUp,
@@ -61,10 +65,9 @@ export function isNavigationKey(chord: string): boolean {
   return !mods.includes('shift') && ['Up', 'Down', 'Left', 'Right', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(key);
 }
 
-/** The text a locator names (names and automation ids of every condition, primary and fallbacks). */
-function locatorWords(loc: DesktopLocator): string {
-  const conds = [loc.uia, ...(loc.fallbacks ?? []).map((f) => f.uia)].flatMap((t) => t.path);
-  return conds.map((c) => `${c.name ?? ''} ${words(c.automationId ?? '')}`).join(' ');
+/** The texts a locator names: the name and the automation id of every condition, primary and fallbacks, each on its own. */
+function locatorTexts(loc: DesktopLocator): string[] {
+  return [loc.uia, ...(loc.fallbacks ?? []).map((f) => f.uia)].flatMap((t) => t.path).flatMap((c) => [c.name ?? '', c.automationId ?? '']);
 }
 
 /**
@@ -73,8 +76,9 @@ function locatorWords(loc: DesktopLocator): string {
  * hint for the reviewer, never a decision: nothing here sets `write`, and the runner's own policy is the floor.
  */
 export function looksLikeWrite(step: DesktopStep): boolean {
-  if ('click' in step) return WRITE_WORDS.test(writeText(step.intent)) || WRITE_WORDS.test(writeText(locatorWords(step.click)));
-  if ('doubleClick' in step) return WRITE_WORDS.test(writeText(step.intent)) || WRITE_WORDS.test(writeText(locatorWords(step.doubleClick)));
+  // Each name and each id on its own, as the runner reads a control: a whole-text word (Ja, はい) matches only alone.
+  if ('click' in step) return hasWriteWord(step.intent) || locatorTexts(step.click).some(hasWriteWord);
+  if ('doubleClick' in step) return hasWriteWord(step.intent) || locatorTexts(step.doubleClick).some(hasWriteWord);
   if ('key' in step) return !isNavigationKey(step.key.key);
   return false;
 }
@@ -264,6 +268,7 @@ export const WRITE_STEPS_INVALID = 'Write Steps must list step numbers, such as 
 export const writeStepOutOfRange = (n: number, count: number) => `Write Steps: there is no step ${n} (the steps are numbered 1 to ${count})`;
 export const writeStepNotAllowed = (n: number, verb: string) => `Write Steps: step ${n} is a ${verb} step, which cannot be a write (only click, doubleClick, fill, select, check and key steps can)`;
 export const DESKTOP_FLAGS_INCOMPLETE = 'the safety flags do not list the app, the returned files, the clipboard reads, the declared writes and the candidate writes the steps have';
+export const DESKTOP_WRITE_RULES_CHANGED = 'the rules that mark a step as a candidate write changed since this was reviewed (or it was built with fewer flags): import or repair it again';
 export const DESKTOP_CHANGES_MISMATCH = 'the change list does not show every step of the steps, in order, as added';
 export const DESKTOP_NEEDS_FIRST_VERSION = 'a desktop proposal without the proof of an AI repair must be a first version (no base version) that shows every step';
 export const DESKTOP_REPAIR_VERSION = 'the version of repaired desktop steps must be higher than the version they were repaired from';
@@ -333,6 +338,18 @@ export function declareWrites(script: DesktopScript, writeSteps: number[]): { ok
   return reasons.length ? { ok: false, reasons } : { ok: true, script: out };
 }
 
+/**
+ * Whether the stored safety flags are the recomputed ones minus one or more `candidate write:` lines: what a proposal
+ * built before the write words grew looks like. Any other difference is not this.
+ */
+export function desktopWriteRulesChanged(stored: unknown, expected: string[]): boolean {
+  if (!Array.isArray(stored)) return false;
+  const s = new Set(stored.map(String));
+  if (s.size !== stored.length) return false;
+  const missing = expected.filter((f) => !s.has(f));
+  return missing.length > 0 && missing.every((f) => f.startsWith('candidate write:')) && [...s].every((f) => expected.includes(f));
+}
+
 const sameSet = (a: string[], b: string[]): boolean => {
   const s = new Set(a);
   return s.size === a.length && a.length === b.length && b.every((x) => s.has(x));
@@ -400,7 +417,8 @@ export function signDesktopSteps(input: {
   }
   if (input.reviewedDigest !== digest) reasons.push(STEPS_CHANGED_AFTER_REVIEW);
   const flags = Array.isArray(proposal.safetyFlags) ? proposal.safetyFlags : [];
-  if (!sameSet(flags.map(String), desktopSafetyFlags(script))) reasons.push(DESKTOP_FLAGS_INCOMPLETE);
+  const expectedFlags = desktopSafetyFlags(script);
+  if (!sameSet(flags.map(String), expectedFlags)) reasons.push(desktopWriteRulesChanged(flags, expectedFlags) ? DESKTOP_WRITE_RULES_CHANGED : DESKTOP_FLAGS_INCOMPLETE);
   // The change list is the whole review: exactly one "added" entry per step, in order, each the step's own description
   // (a declared write says so). A partial, reordered or padded list could hide a step from the approver.
   const changes: unknown[] = Array.isArray(proposal.changes) ? proposal.changes : [];

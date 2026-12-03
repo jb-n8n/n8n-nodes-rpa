@@ -13,6 +13,13 @@ export {
   type KeyInputErrorCode, type PrivateKeyInput, type PublicKeyInput, type StatementCheck, type StatementErrorCode, type StatementFields, type StatementRefusal,
   type StepsStatement, type TrustedKeys, type VerifyOptions, type VerifyStepsOptions,
 } from './sign3.js';
+// pw-steps/3 key texts, read strictly: what the credentials and the instance policy hold. Only a StepSigningKey signs.
+export {
+  MAX_KEY_TEXT, parseKeyFingerprint, parseKeyId, parseStepPrivateKey, parseStepPublicKey, signStepStatement, StepKeyError, StepSigningKey,
+  type StepKeyErrorCode, type StepPublicKey,
+} from './step-keys.js';
+// The fixed Unicode table of code points a host parser may drop: the one list of invisible characters for names too.
+export { IGNORED_CODE_POINT_RANGES } from './ignored-code-points.js';
 export * from './secrets/totp.js';
 export { createMasker, type Masker } from './secrets/mask.js';
 export * from './secrets/render.js';
@@ -69,6 +76,7 @@ export {
 } from './desktop/task.js';
 // Desktop runs through RPA Control: what the node fills (ControlEndpoint) and the error a refusal gives.
 export { ControlConnectError, type ControlEndpoint } from './desktop/control-client.js';
+export type { RepairStopReason } from './desktop/repair/session.js';
 export type { DesktopProofEvidence } from './desktop/repair/prove.js';
 export type { DesktopRepairProposal } from './desktop/repair/proposal.js';
 export {
@@ -95,7 +103,7 @@ export { checkDocument, type DocumentCheck, type Problem } from './steps/check.j
 export { tryableUpTo, type NotTried, type Tryable } from './steps/tryable.js';
 // Desktop drafts (UiPath desktop imports): their review, the owner's write declarations at approval, and signing.
 export {
-  declareWrites, describeDesktopStep, DESKTOP_CHANGES_MISMATCH, DESKTOP_EVIDENCE_INVALID, DESKTOP_FLAGS_INCOMPLETE, DESKTOP_NEEDS_FIRST_VERSION, DESKTOP_PROOF_INVALID, DESKTOP_REPAIR_VERSION, DESKTOP_WRITES_PRESET, desktopProofProblem, desktopProposal, desktopSafetyFlags,
+  declareWrites, describeDesktopStep, DESKTOP_CHANGES_MISMATCH, DESKTOP_EVIDENCE_INVALID, DESKTOP_FLAGS_INCOMPLETE, DESKTOP_NEEDS_FIRST_VERSION, DESKTOP_PROOF_INVALID, DESKTOP_REPAIR_VERSION, DESKTOP_WRITE_RULES_CHANGED, DESKTOP_WRITES_PRESET, desktopProofProblem, desktopProposal, desktopSafetyFlags, desktopWriteRulesChanged,
   desktopWriteCandidates, parseWriteSteps, reviewDesktopLocator, signDesktopSteps, WRITE_STEPS_INVALID,
   type DesktopProposal, type SignedDesktopRow,
 } from './proposal/desktop.js';

@@ -4,6 +4,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { IDataObject, INodeExecutionData } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { REPAIR_STOP_REASONS } from '../../engine/src/desktop/repair/session.js';
+import { repairStopFields } from '../nodes/Playwright/operations/runDesktopSteps.js';
 import { fakeModel, type FakeTurn } from '../../engine/test/fake-model.js';
 import { call, V2_TURNS } from '../../engine/test/erp-v2-turns.js';
 import { ERP_PASSWORD, ERP_POLICY, FakeRunner } from '../../engine/test/fake-runner.js';
@@ -47,6 +51,16 @@ const run = async (row: { steps: unknown; signature: string }, model: unknown, o
 };
 
 describe('AI Repair of desktop steps through the node', () => {
+  it('a policy that lists no write control: the Repaired Steps item says why the repair stopped and which policy entry to add', async () => {
+    runner = await FakeRunner.start({ app: 'erp', policy: { ...ERP_POLICY, writeControls: [] }, erpUi: 'v2' });
+    const { out } = await run(signedV1(), fakeModel(V2_TURNS));
+    const item = (out as [INodeExecutionData[], INodeExecutionData[]])[1][0]!.json;
+    expect(item).toMatchObject({ stopReason: 'no_write_control', stoppedAtStep: 9 });
+    expect(item.stopLine).toBe(
+      "The repair stopped at step 9 because the policy of ErpDemo.exe lists no write control, so the runner clicks no command of the app before approval. To let the repair go further, list the app's write controls in the runner's machine policy. List EVERY control that changes data, whatever its label, including those the recording never clicked: once one is listed, AI repair may click any unlisted command before approval. Do it with a writeControls change file applied with rpa policy apply (Allow this app... in the recorder adds only the buttons it recorded).",
+    );
+  });
+
   it('repairs v1 on ERP Demo v2, the approver signs version 2 with its writes, and the next run uses it without the model', async () => {
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
     const v1 = signedV1();
@@ -67,6 +81,10 @@ describe('AI Repair of desktop steps through the node', () => {
     expect(item.secretVariables).toEqual(['password']);
     expect(JSON.stringify(out)).not.toContain(ERP_PASSWORD);
     // No Data item, so what the repair used is on this item: the Data item's names and the cost sentence.
+    // Why the repair stopped, for a workflow and for the mail: here at the added Continue, which waits for approval.
+    expect(item).toMatchObject({ stopReason: 'held_for_approval', stoppedAtStep: 14 });
+    expect(String(item.stopLine)).toMatch(/^The repair stopped at step 14 because /);
+    expect(String(item.stopLine)).toContain('The proof stopped at the same step because it looks like a write');
     expect(item.llmCalls).toBe(4);
     expect(item.llmTokens).toBe(4 * 110);
     // Show the Model Screenshots is on by default: the cost sentence says the share of the screenshots (an estimate,
@@ -75,7 +93,7 @@ describe('AI Repair of desktop steps through the node', () => {
     // The pictures went to the model only: never into an output.
     expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(true);
     expect(JSON.stringify(out)).not.toContain('iVBORw0KGgo');
-    expect(Object.keys(item).slice(-4)).toEqual(['attachmentNames', 'llmCalls', 'llmTokens', 'costLine']);
+    expect(Object.keys(item).slice(-7)).toEqual(['attachmentNames', 'llmCalls', 'llmTokens', 'costLine', 'stopReason', 'stoppedAtStep', 'stopLine']);
 
     // Sign Steps: Continue (14) and Save (17) ticked as writes.
     const signP = { operation: 'signSteps', approved: true, approverId: APPROVER, approverAllowlist: APPROVER, writeSteps: '14, 17' };
@@ -166,5 +184,13 @@ describe('AI Repair of desktop steps through the node', () => {
     const err = out[0]![0]!.json;
     expect(details(err)).toMatchObject({ code: 'drift_detected', lane: 'script' });
     expect(String(err.message)).toContain('(AI repair is on but no chat model is connected. Connect one to the Model input.)');
+  });
+
+  it('the stop fields: absent when nothing stopped; the four reasons the docs list are the engine\'s closed set', async () => {
+    expect(repairStopFields({ stopReason: null, stoppedAtStep: null, stopLine: '' })).toEqual({});
+    expect(repairStopFields({ stopReason: 'no_write_control', stoppedAtStep: 3, stopLine: 'x' })).toEqual({ stopReason: 'no_write_control', stoppedAtStep: 3, stopLine: 'x' });
+    const doc = readFileSync(fileURLToPath(new URL('../../../docs/reference/steps.md', import.meta.url)), 'utf8');
+    const listed = /`stopReason` \(one of ([^)]*)\)/.exec(doc)?.[1]?.match(/`([a-z_]+)`/g)?.map((x) => x.replaceAll('`', ''));
+    expect(listed).toEqual([...REPAIR_STOP_REASONS]);
   });
 });

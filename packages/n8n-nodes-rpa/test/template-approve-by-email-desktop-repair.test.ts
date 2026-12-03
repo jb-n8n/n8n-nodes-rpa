@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import type { IDataObject } from 'n8n-workflow';
 import { EXPECTED } from '../../engine/test/fixtures/erp-steps.js';
+import { repairStopReport } from '../../engine/src/desktop/repair/stop-report.js';
 import { desktopRepairedStepsJson } from '../nodes/Playwright/output.js';
 import { byName, evaluate, jsonFormFields, load, render } from './template-harness.js';
 
@@ -45,6 +46,44 @@ const scope = (item: IDataObject, fits: boolean | 'none', inUse: number[] = [1],
 const stepLine = (message: string, n: number) => message.split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
 
 describe('the approval-by-email workflow: a desktop AI repair', () => {
+  describe('where the repair stopped (an unsigned line from the caller)', () => {
+    const LABEL = 'Where the repair stopped (as reported by the run): ';
+    const mail = (stopLine: unknown) => render(String(ask.message), scope({ ...repairItem(), ...(stopLine === undefined ? {} : { stopLine }) }, true));
+    const stopLineOf = (message: string) => message.split('\n').find((l) => l.startsWith(LABEL));
+
+    it('shows the engine\'s longest real sentence whole, and nothing when the item has none (no empty line, no "undefined")', () => {
+      const exe = 'Acme ERP Suite (x64) Enterprise Edition.exe';
+      const longest = repairStopReport({ index: 8, reason: 'no_write_control', why: 'x', exe }, { stoppedAt: 4, stoppedBecause: 'looks like a write' }).stopLine;
+      expect(longest.length).toBeLessThan(1500);
+      expect(stopLineOf(mail(longest))).toBe(LABEL + longest);
+      for (const absent of [undefined, '', '   ']) {
+        const m = mail(absent);
+        expect(m).not.toContain('Where the repair stopped');
+        expect(m).not.toContain('undefined');
+        expect(m).not.toMatch(/\n\n\n/);
+      }
+    });
+
+    it('shows only a string: an object, a number or an array is left out', () => {
+      for (const odd of [{ toString: 'x', a: 1 }, 42, ['a'], null, true]) {
+        const m = mail(odd);
+        expect(m).not.toContain('Where the repair stopped');
+        expect(m).not.toContain('[object Object]');
+      }
+    });
+
+    it('cuts a 5,000-character line to a fixed length', () => {
+      const line = stopLineOf(mail('x'.repeat(5000)));
+      expect(line).toBe(LABEL + 'x'.repeat(1500));
+    });
+
+    it('turns <, > and & into look-alike characters, keeps one line, and leaves no markup', () => {
+      const line = stopLineOf(mail('a <b>bold</b> & "quoted"\nsecond line <script>'))!;
+      expect(line).not.toMatch(/[<>&]/);
+      expect(line).toContain('\u2039b\u203abold\u2039/b\u203a \uff06 "quoted" second line \u2039script\u203a');
+    });
+  });
+
   it('lists every step with its change mark and proof status, compares with the verified version 1 and starts its write ticked', () => {
     const item = repairItem();
     const message = render(String(ask.message), scope(item, true));

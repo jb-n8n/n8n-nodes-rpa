@@ -97,7 +97,7 @@ AI Repair on and a chat model connected):
 - `mode: "repair"` explores. It allows only `expand`, `read`, `key` with the value `Escape` and no target, and
   `click` on tabs, list items and tree items. It never moves the focus (a focus change runs the app's leave and
   validation code, which some apps use to save). It never expands or clicks a control whose name or automation id has a
-  write word (save, post, submit, confirm, ok and the like: the engine's list) or that reads like it deletes, cancels,
+  write word (save, post, submit, confirm, ok and the like, in English, German, French, Spanish and Japanese: the engine's list) or that reads like it deletes, cancels,
   rejects or signs out (the deny list below), never chooses an item of a combo box (a form value), and never acts on a
   declared write control. Escape is allowed only while a popup menu of its window is
   open (a top-level menu window it owns; a menu bar does not count), so it only closes that menu: in a dialog it would
@@ -108,8 +108,9 @@ AI Repair on and a chat model connected):
   deletes, cancels, rejects or signs out (the engine's denylist, plus discard, matched after the engine's normalization:
   invisible characters, accents and look-alike letters do not hide a word). The control must be
   a button, menu item, link, tab, list item or tree item (not a combo box item), in a window whose title and static
-  text have no write word: a dialog's default button does whatever the dialog says. The words are English, so probe
-  mode also reads the structure, in any language. A command is a link, a split button, or a button or menu item
+  text have no write word: a dialog's default button does whatever the dialog says. The words are those of five
+  languages; for an app in another language list its write controls in the policy
+  ([Security](../docs/reference/security.md#desktop-runs)). A command is a link, a split button, or a button or menu item
   unless it opens a submenu or a drop-down (UI Automation's ExpandCollapse pattern) or its label ends in an ellipsis
   (`...` or `…`, Windows' sign for "opens a dialog"). Probe mode clicks no command in a dialog: a `Window` with an owner window
   (WinForms `ShowDialog` and Win32 dialogs set one) or of class `#32770` (message boxes, file dialogs), the target's
@@ -511,7 +512,8 @@ dotnet test desktop/runner/test/Rpa.Runner.Core.Tests
 dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests
 ```
 
-No .NET SDK? `docker run --rm -v "$PWD/desktop:/src" -w /src mcr.microsoft.com/dotnet/sdk:8.0 dotnet test runner/test/Rpa.Runner.Core.Tests`.
+No .NET SDK? Mount the repository root, not only `desktop/`: the runner and the recorder embed the engine's word file (`packages/engine/src/policy/language-words.json`), and the build stops without it.
+`docker run --rm -v "$PWD:/src" -w /src/desktop mcr.microsoft.com/dotnet/sdk:8.0 dotnet test runner/test/Rpa.Runner.Core.Tests`.
 
 Each project's `packages.lock.json` pins its NuGet packages, the ones they pull in included, with their content
 hashes. In CI the restore runs in locked mode and fails when a project's packages differ from its lock file. After you
