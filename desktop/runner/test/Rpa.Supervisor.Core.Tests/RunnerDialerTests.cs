@@ -50,8 +50,8 @@ public sealed class RunnerDialerTests : IAsyncLifetime
     private static string Fingerprint(X509Certificate2 certificate) =>
         string.Join(':', SHA256.HashData(certificate.RawData).Select(b => b.ToString("X2", System.Globalization.CultureInfo.InvariantCulture)));
 
-    private static RunnerDialer Dialer(int port, Func<string?> fingerprint, TimeSpan ready, Func<string?>? token = null) =>
-        new(port, token ?? (() => RunnerToken), fingerprint, TimeProvider.System, ready);
+    private static RunnerDialer Dialer(int port, Func<string?> fingerprint, Func<string?>? token = null) =>
+        new(port, token ?? (() => RunnerToken), fingerprint, TimeProvider.System);
 
     [Fact]
     public async Task A_listener_with_another_certificate_gets_no_request_and_no_token()
@@ -59,7 +59,7 @@ public sealed class RunnerDialerTests : IAsyncLifetime
         var runner = Runner(SelfSigned("someone else"));
         var written = Fingerprint(SelfSigned("RPA Runner"));
 
-        var e = await Assert.ThrowsAsync<IOException>(() => Dialer(runner.Port, () => written, TimeSpan.Zero).ConnectAsync(CancellationToken.None));
+        var e = await Assert.ThrowsAsync<RunnerUnavailableException>(() => Dialer(runner.Port, () => written).ConnectAsync(TimeSpan.Zero, CancellationToken.None));
 
         await runner.Settled();
         Assert.True(runner.Connections >= 1, "the dialer did not even connect");
@@ -75,7 +75,7 @@ public sealed class RunnerDialerTests : IAsyncLifetime
     {
         var runner = Runner(SelfSigned("RPA Runner"));
 
-        using var socket = await Dialer(runner.Port, () => Fingerprint(runner.Certificate), TimeSpan.Zero).ConnectAsync(CancellationToken.None);
+        using var socket = await Dialer(runner.Port, () => Fingerprint(runner.Certificate)).ConnectAsync(TimeSpan.Zero, CancellationToken.None);
 
         Assert.Equal(WebSocketState.Open, socket.State);
         var request = Assert.Single(runner.Requests);
@@ -92,7 +92,7 @@ public sealed class RunnerDialerTests : IAsyncLifetime
     {
         var runner = Runner(SelfSigned("RPA Runner"));
 
-        var e = await Assert.ThrowsAsync<IOException>(() => Dialer(runner.Port, () => written, TimeSpan.Zero).ConnectAsync(CancellationToken.None));
+        var e = await Assert.ThrowsAsync<RunnerUnavailableException>(() => Dialer(runner.Port, () => written).ConnectAsync(TimeSpan.Zero, CancellationToken.None));
 
         await runner.Settled();
         Assert.Equal(0, runner.Connections);
@@ -107,8 +107,8 @@ public sealed class RunnerDialerTests : IAsyncLifetime
         var before = Fingerprint(SelfSigned("RPA Runner before its restart"));
         var reads = 0;
 
-        using var socket = await Dialer(runner.Port, () => Interlocked.Increment(ref reads) == 1 ? before : Fingerprint(runner.Certificate), TimeSpan.FromSeconds(5))
-            .ConnectAsync(CancellationToken.None).WaitAsync(Patience.Limit);
+        using var socket = await Dialer(runner.Port, () => Interlocked.Increment(ref reads) == 1 ? before : Fingerprint(runner.Certificate))
+            .ConnectAsync(TimeSpan.FromSeconds(5), CancellationToken.None).WaitAsync(Patience.Limit);
 
         Assert.Equal(WebSocketState.Open, socket.State);
         Assert.True(reads >= 2, $"the fingerprint was read {reads} time(s)");
@@ -148,8 +148,8 @@ public sealed class RunnerDialerTests : IAsyncLifetime
         var runner = Runner(SelfSigned("RPA Runner"));
         var token = Malformed(kind);
 
-        var e = await Assert.ThrowsAsync<IOException>(() =>
-            Dialer(runner.Port, () => Fingerprint(runner.Certificate), TimeSpan.Zero, () => token).ConnectAsync(CancellationToken.None));
+        var e = await Assert.ThrowsAsync<RunnerUnavailableException>(() =>
+            Dialer(runner.Port, () => Fingerprint(runner.Certificate), () => token).ConnectAsync(TimeSpan.Zero, CancellationToken.None));
 
         await runner.Settled();
         Assert.Equal(0, runner.Connections);
@@ -158,20 +158,6 @@ public sealed class RunnerDialerTests : IAsyncLifetime
         var leaked = !string.IsNullOrEmpty(token) && e.Message.Contains(token, StringComparison.Ordinal)
             || e.Message.Contains(RunnerToken[..20], StringComparison.Ordinal);
         Assert.False(leaked, "the message holds the token or a part of it");
-    }
-
-    // The RPA Supervisor's read of the token file (SupervisorService.RunnerToken): a refused file is no token.
-    [SupportedOSPlatform("windows")]
-    private static string? ReadTokenFile(string path)
-    {
-        try
-        {
-            return ProtectedFile.ReadInstalledForBotUser(path, ProtectedFileWindowsTests.BotUser);
-        }
-        catch (InvalidDataException)
-        {
-            return null;
-        }
     }
 
     [WindowsTheory]
@@ -185,19 +171,20 @@ public sealed class RunnerDialerTests : IAsyncLifetime
         Directory.CreateDirectory(folder);
         try
         {
-            var path = Path.Combine(folder, "token");
+            var path = Path.Combine(folder, SupervisorFiles.TokenFileName);
             var sddl = ProtectedFileWindowsTests.AsTheInstallerWritesIt + (wider ? "(A;;FR;;;BU)" : "");
             ProtectedFileWindowsTests.Plant(path, sddl, RunnerToken);
             var runner = Runner(SelfSigned("RPA Runner"));
-            var dialer = Dialer(runner.Port, () => Fingerprint(runner.Certificate), TimeSpan.Zero, () => ReadTokenFile(path));
+            // The RPA Supervisor's own read of the token file.
+            var dialer = Dialer(runner.Port, () => Fingerprint(runner.Certificate), SupervisorFiles.RunnerToken(folder, ProtectedFileWindowsTests.BotUser, new RecordingLog()));
 
             if (!wider)
             {
-                using var socket = await dialer.ConnectAsync(CancellationToken.None);
+                using var socket = await dialer.ConnectAsync(TimeSpan.Zero, CancellationToken.None);
                 Assert.Equal($"Bearer {RunnerToken}", Assert.Single(runner.Requests).Authorization);
                 return;
             }
-            var e = await Assert.ThrowsAsync<IOException>(() => dialer.ConnectAsync(CancellationToken.None));
+            var e = await Assert.ThrowsAsync<RunnerUnavailableException>(() => dialer.ConnectAsync(TimeSpan.Zero, CancellationToken.None));
             await runner.Settled();
             Assert.Equal(0, runner.Connections);
             Assert.Empty(runner.Requests);
@@ -214,8 +201,8 @@ public sealed class RunnerDialerTests : IAsyncLifetime
     {
         var runner = Runner(SelfSigned("RPA Runner"));
 
-        using var socket = await Dialer(runner.Port, () => Fingerprint(runner.Certificate), TimeSpan.Zero, () => RunnerToken + "\r\n")
-            .ConnectAsync(CancellationToken.None);
+        using var socket = await Dialer(runner.Port, () => Fingerprint(runner.Certificate), () => RunnerToken + "\r\n")
+            .ConnectAsync(TimeSpan.Zero, CancellationToken.None);
 
         Assert.Equal(WebSocketState.Open, socket.State);
         Assert.Equal($"Bearer {RunnerToken}", Assert.Single(runner.Requests).Authorization);
@@ -233,18 +220,33 @@ public sealed class RunnerDialerTests : IAsyncLifetime
         Assert.Equal(accepted, RunnerDialer.IsRunnerToken(token));
 
     [Fact]
-    public async Task A_runner_that_refuses_is_tried_until_ready_and_the_message_names_no_token()
+    public async Task A_runner_that_refuses_the_token_is_tried_until_ready_and_the_message_says_so_without_the_token()
     {
         var runner = Runner(SelfSigned("RPA Runner"), refuse: true);
 
-        var e = await Assert.ThrowsAsync<IOException>(() =>
-            Dialer(runner.Port, () => Fingerprint(runner.Certificate), TimeSpan.FromSeconds(2)).ConnectAsync(CancellationToken.None).WaitAsync(Patience.Limit));
+        var e = await Assert.ThrowsAsync<RunnerUnavailableException>(() =>
+            Dialer(runner.Port, () => Fingerprint(runner.Certificate)).ConnectAsync(TimeSpan.FromSeconds(2), CancellationToken.None).WaitAsync(Patience.Limit));
 
         Assert.True(runner.Requests.Count >= 2, $"{runner.Requests.Count} request(s)");
         Assert.All(runner.Requests, r => Assert.Equal($"Bearer {RunnerToken}", r.Authorization));
-        Assert.StartsWith($"The runner did not answer on 127.0.0.1:{runner.Port} within 2 s", e.Message);
+        Assert.Equal($"The runner did not answer on 127.0.0.1:{runner.Port} within 2 s: it refused the token of its token file (HTTP 401).", e.Message);
         var leaked = e.Message.Contains(RunnerToken, StringComparison.Ordinal);
         Assert.False(leaked, "the message holds the runner's token");
+    }
+
+    [Fact]
+    public async Task A_runner_that_does_not_listen_is_named_with_the_systems_own_error()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        var written = Fingerprint(SelfSigned("RPA Runner"));
+
+        var e = await Assert.ThrowsAsync<RunnerUnavailableException>(() => Dialer(port, () => written).ConnectAsync(TimeSpan.Zero, CancellationToken.None));
+
+        Assert.StartsWith($"The runner did not answer on 127.0.0.1:{port} within 0 s: it could not be reached: ", e.Message);
+        Assert.EndsWith("(SocketException: ConnectionRefused).", e.Message);
     }
 
     /// <summary>A runner on 127.0.0.1 with its own certificate: counts the connections it accepts, records the request

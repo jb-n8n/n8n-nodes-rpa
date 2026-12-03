@@ -719,6 +719,24 @@ public sealed class ControlConnectorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Heartbeats_say_busy_at_once_while_the_data_channels_say_the_machine_cannot_take_a_run()
+    {
+        Start();
+        var (socket, first) = await Welcomed();
+        Assert.False(first["busy"]!.GetValue<bool>());
+
+        _time.Advance(TimeSpan.FromSeconds(2));
+        _channels.Busy = true;
+        _channels.RaiseBusyChanged();
+        Assert.True((await socket.NextSent())["busy"]!.GetValue<bool>());
+
+        _time.Advance(TimeSpan.FromSeconds(2));
+        _channels.Busy = false;
+        _channels.RaiseBusyChanged();
+        Assert.False((await socket.NextSent())["busy"]!.GetValue<bool>());
+    }
+
+    [Fact]
     public async Task A_heartbeat_the_machine_s_state_makes_invalid_is_not_sent_and_the_leg_stays()
     {
         Start();

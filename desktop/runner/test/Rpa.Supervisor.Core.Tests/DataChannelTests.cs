@@ -10,9 +10,10 @@ using Rpa.Supervisor.Core.Control;
 
 namespace Rpa.Supervisor.Core.Tests;
 
-/// <summary>The data channels the machine serves (DataChannels, RunnerBridge): the order of the sign-in,
-/// the relay between RPA Control and the runner, and how a run ends. RPA Control's and the runner's WebSockets are real
-/// WebSockets over loopback TCP; the session and the dialers are fakes that record what happened in order.</summary>
+/// <summary>The data channels the machine serves (DataChannels, RunnerBridge, RunWatch): the order of the sign-in,
+/// its time limit, the relay between RPA Control and the runner, how a run ends, what is logged when it does not start,
+/// and when the machine is busy. RPA Control's and the runner's WebSockets are real WebSockets over loopback TCP; the
+/// session and the dialers are fakes that record what happened in order; time is a FakeTimeProvider.</summary>
 public sealed class DataChannelTests : IAsyncLifetime
 {
     private const string MachineId = "i8AdfsWD1_s4V5Rk6lEhRg";
@@ -24,6 +25,8 @@ public sealed class DataChannelTests : IAsyncLifetime
     private readonly List<string> _events = [];
     private readonly List<IDisposable> _owned = [];
     private readonly RecordingLog _log = new();
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-12-02T09:00:00Z", CultureInfo.InvariantCulture));
+    private static readonly TimeSpan Ready = TimeSpan.FromSeconds(90);
 
     public Task InitializeAsync() => Task.CompletedTask;
 
@@ -114,9 +117,13 @@ public sealed class DataChannelTests : IAsyncLifetime
     {
         public Channel<(DataChannelRequest Request, WebSocket Far)> Opened { get; } = Channel.CreateUnbounded<(DataChannelRequest, WebSocket)>();
 
+        /// <summary>When set, the channel does not open: this is thrown.</summary>
+        public Exception? Fails { get; set; }
+
         public async Task<WebSocket> ConnectAsync(DataChannelRequest request, CancellationToken ct)
         {
             test.Event("channel");
+            if (Fails is { } failure) throw failure;
             var (near, far) = await test.Pair();
             Opened.Writer.TryWrite((request, far));
             return near;
@@ -125,11 +132,25 @@ public sealed class DataChannelTests : IAsyncLifetime
 
     private sealed class FakeRunnerDialer(DataChannelTests test) : IRunnerDialer
     {
+        private readonly List<TimeSpan> _given = [];
+
         public Channel<WebSocket> Runners { get; } = Channel.CreateUnbounded<WebSocket>();
 
-        public async Task<WebSocket> ConnectAsync(CancellationToken ct)
+        /// <summary>The time each dial was given.</summary>
+        public IReadOnlyList<TimeSpan> Given { get { lock (_given) return _given.ToArray(); } }
+
+        /// <summary>When set, the runner is not reached: this is thrown.</summary>
+        public Exception? Fails { get; set; }
+
+        /// <summary>When set, the dial goes on until it is stopped.</summary>
+        public bool Hangs { get; set; }
+
+        public async Task<WebSocket> ConnectAsync(TimeSpan ready, CancellationToken ct)
         {
+            lock (_given) _given.Add(ready);
             test.Event("runner");
+            if (Fails is { } failure) throw failure;
+            if (Hangs) await Task.Delay(Timeout.Infinite, ct);
             var (near, far) = await test.Pair();
             Runners.Writer.TryWrite(far);
             return near;
@@ -141,7 +162,7 @@ public sealed class DataChannelTests : IAsyncLifetime
         var session = new FakeSession(this);
         var control = new FakeControlDialer(this);
         var runner = new FakeRunnerDialer(this);
-        return (new DataChannels(control, session, runner, _log), session, control, runner);
+        return (new DataChannels(control, session, runner, _log, _time, Ready), session, control, runner);
     }
 
     private static DataChannelRequest Request() =>
@@ -306,5 +327,293 @@ public sealed class DataChannelTests : IAsyncLifetime
         Assert.True(pieces >= Size / RunnerBridge.ChunkBytes, $"{pieces} frames");
         Assert.True(largest <= RunnerBridge.ChunkBytes);
         Assert.False(serve.IsCompleted);
+    }
+
+    // ---- the time limit, a worker that is gone, and what is logged
+
+    [Fact]
+    public async Task The_sign_in_and_the_runners_dial_share_one_time_limit()
+    {
+        var (channels, session, control, runner) = Make();
+
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        await Patience.Next(control.Opened.Reader);
+        await Wait.PollUntil(() => Events().Length >= 3);
+        _time.Advance(TimeSpan.FromSeconds(60));
+        session.Ready.SetResult();
+        await Patience.Next(runner.Runners.Reader);
+
+        Assert.Equal(TimeSpan.FromSeconds(30), Assert.Single(runner.Given));
+        Assert.False(serve.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_sign_in_that_outlasts_the_time_limit_ends_the_channel_without_dialling_the_runner()
+    {
+        var (channels, _, control, _) = Make();
+
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+        await Wait.PollUntil(() => Events().Length >= 3);
+        _time.Advance(Ready);
+
+        await serve.WaitAsync(Patience.Limit);
+        Assert.Equal(new[] { "hold", "channel", "ensure", "release" }, Events());
+        Assert.Equal(WebSocketCloseStatus.EndpointUnavailable, await Closed(service));
+        Assert.Contains(_log.Failures, f => f.Message == $"The data channel {Channel1} ended before the runner was reached. The bot user was not signed in within 90 s.");
+        Assert.False(channels.Busy);
+    }
+
+    [Theory]
+    [InlineData("sign-in")]
+    [InlineData("runner")]
+    public async Task A_failed_sign_in_or_runner_dial_is_logged_with_its_reason(string step)
+    {
+        var (channels, session, _, runner) = Make();
+        const string RunnerReason = "The runner did not answer on 127.0.0.1:18765 within 90 s: it refused the token of its token file (HTTP 401).";
+        if (step == "sign-in") session.Ready.SetException(new SessionException(SessionFailure.WrongPassword, "Windows refused the bot user's password."));
+        else
+        {
+            session.Ready.SetResult();
+            runner.Fails = new RunnerUnavailableException(RunnerReason);
+        }
+
+        await channels.ServeAsync(Request(), () => { }, CancellationToken.None).WaitAsync(Patience.Limit);
+
+        Assert.Contains(_log.Failures, f => f.Message == $"The data channel {Channel1} ended before the runner was reached. " +
+            (step == "sign-in" ? "Signing the bot user in failed: Windows refused the bot user's password." : RunnerReason));
+        Assert.Equal("release", Events()[^1]);
+    }
+
+    [Fact]
+    public async Task A_data_channel_RPA_Control_refuses_is_logged_with_its_status()
+    {
+        var (channels, _, control, _) = Make();
+        control.Fails = new DataChannelRefusedException(503);
+
+        await channels.ServeAsync(Request(), () => { }, CancellationToken.None).WaitAsync(Patience.Limit);
+
+        Assert.Equal($"The data channel {Channel1} was not opened: RPA Control refused it with HTTP 503.", Assert.Single(_log.Failures).Message);
+        Assert.Equal(new[] { "hold", "channel", "release" }, Events());
+    }
+
+    [Fact]
+    public async Task A_data_channel_that_cannot_reach_RPA_Control_is_logged_with_the_systems_error_and_nothing_a_peer_wrote()
+    {
+        var (channels, _, control, _) = Make();
+        control.Fails = new WebSocketException("a proxy's own words",
+            new HttpRequestException("more of a proxy's words", new SocketException((int)SocketError.ConnectionRefused)));
+
+        await channels.ServeAsync(Request(), () => { }, CancellationToken.None).WaitAsync(Patience.Limit);
+
+        var line = Assert.Single(_log.Failures).Message;
+        Assert.StartsWith($"The data channel {Channel1} was not opened: RPA Control could not be reached: ", line);
+        Assert.EndsWith("(SocketException: ConnectionRefused).", line);
+        Assert.DoesNotContain("proxy", line);
+    }
+
+    [Fact]
+    public async Task RPA_Controls_refusal_of_a_data_channel_gives_its_status()
+    {
+        using var listener = new Stopping(new TcpListener(IPAddress.Loopback, 0));
+        var port = ((IPEndPoint)listener.Listener.LocalEndpoint).Port;
+        var answering = AnswerOnceAsync(listener.Listener, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        using var handler = new SocketsHttpHandler();
+        var request = new DataChannelRequest(new Uri($"http://127.0.0.1:{port}/v1/data/{Channel1}"), Channel1, $"RPA-Signature {MachineId} sig");
+
+        var refused = await Assert.ThrowsAsync<DataChannelRefusedException>(() =>
+            new ControlDataChannelDialer(handler).ConnectAsync(request, CancellationToken.None).WaitAsync(Patience.Limit));
+
+        Assert.Equal(401, refused.Status);
+        await answering.WaitAsync(Patience.Limit);
+    }
+
+    [Fact]
+    public async Task A_worker_gone_during_the_sign_in_ends_the_channel_without_dialling_the_runner()
+    {
+        var (channels, _, control, _) = Make();
+
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+        await Wait.PollUntil(() => Events().Length >= 3);
+        await service.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, null, CancellationToken.None);
+
+        await serve.WaitAsync(Patience.Limit);
+        Assert.Equal(new[] { "hold", "channel", "ensure", "release" }, Events());
+        Assert.False(channels.Busy);
+        Assert.Contains(_log.Failures, f => f.Message ==
+            $"The data channel {Channel1} closed before the runner was reached: the worker's side is gone, so the RPA Supervisor stopped signing the bot user in.");
+    }
+
+    [Fact]
+    public async Task A_worker_gone_during_the_runners_dial_stops_the_dial()
+    {
+        var (channels, session, control, runner) = Make();
+        session.Ready.SetResult();
+        runner.Hangs = true;
+
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+        await Wait.PollUntil(() => Events().Length >= 4);
+        await service.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, null, CancellationToken.None);
+
+        await serve.WaitAsync(Patience.Limit);
+        Assert.Equal(new[] { "hold", "channel", "ensure", "runner", "release" }, Events());
+        Assert.Contains(_log.Failures, f => f.Message ==
+            $"The data channel {Channel1} closed before the runner was reached: the worker's side is gone, so the RPA Supervisor stopped dialling the runner.");
+    }
+
+    [Fact]
+    public async Task The_workers_hello_sent_during_the_sign_in_reaches_the_runner()
+    {
+        var (channels, session, control, runner) = Make();
+        _ = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+
+        const string Hello = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{}}";
+        await SendText(service, Hello);
+        await Wait.PollUntil(() => Events().Length >= 3);
+        session.Ready.SetResult();
+        var runnerEnd = await Patience.Next(runner.Runners.Reader);
+
+        Assert.Equal(Hello, await ReceiveText(runnerEnd));
+    }
+
+    // ---- busy
+
+    private static string RunBegin(long leaseMs) =>
+        $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"run.begin\",\"params\":{{\"runId\":\"r1\",\"leaseMs\":{leaseMs}}}}}";
+
+    private const string RunEnd = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"run.end\",\"params\":{\"runId\":\"r1\"}}";
+
+    // The worker sends text to the runner and the runner answers, through the bridge.
+    private static async Task Exchange(WebSocket service, WebSocket runnerEnd, string request)
+    {
+        await SendText(service, request);
+        Assert.Equal(request, await ReceiveText(runnerEnd));
+        await SendText(runnerEnd, "{\"jsonrpc\":\"2.0\",\"result\":{}}");
+        await ReceiveText(service);
+    }
+
+    [Fact]
+    public async Task The_machine_is_busy_from_the_open_until_a_channel_that_ended_its_run_closes()
+    {
+        var (channels, session, control, runner) = Make();
+        var changes = 0;
+        channels.BusyChanged += () => Interlocked.Increment(ref changes);
+        session.Ready.SetResult();
+        Assert.False(channels.Busy);
+
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        Assert.True(channels.Busy);
+        Assert.Equal(1, Volatile.Read(ref changes));
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+        var runnerEnd = await Patience.Next(runner.Runners.Reader);
+        await Exchange(service, runnerEnd, RunBegin(60_000));
+        await Exchange(service, runnerEnd, RunEnd);
+        await service.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, null, CancellationToken.None);
+
+        await serve.WaitAsync(Patience.Limit);
+        Assert.False(channels.Busy);
+        Assert.Equal(2, Volatile.Read(ref changes));
+    }
+
+    [Fact]
+    public async Task A_channel_that_ends_without_run_end_keeps_the_machine_busy_until_the_runs_lease_ran_out()
+    {
+        var (channels, session, control, runner) = Make();
+        var changes = 0;
+        channels.BusyChanged += () => Interlocked.Increment(ref changes);
+        session.Ready.SetResult();
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+        var runnerEnd = await Patience.Next(runner.Runners.Reader);
+        await Exchange(service, runnerEnd, RunBegin(60_000));
+
+        // The worker is gone 10 s after the runner's last answer.
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await service.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, null, CancellationToken.None);
+        await serve.WaitAsync(Patience.Limit);
+        Assert.True(channels.Busy);
+        Assert.Equal(2, Volatile.Read(ref changes));
+
+        _time.Advance(TimeSpan.FromMilliseconds(49_999));
+        Assert.True(channels.Busy);
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.False(channels.Busy);
+        Assert.Equal(3, Volatile.Read(ref changes));
+    }
+
+    private static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text);
+
+    [Fact]
+    public void A_runs_lease_counts_from_the_last_message_either_way_and_run_end_frees_or_reserves_the_runner()
+    {
+        var watch = new RunWatch(_time);
+        Assert.Equal(TimeSpan.Zero, watch.Remaining);
+
+        watch.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), watch.Remaining);
+        _time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(TimeSpan.FromSeconds(40), watch.Remaining);
+        watch.FromRunner();
+        Assert.Equal(TimeSpan.FromSeconds(60), watch.Remaining);
+
+        watch.ToRunner(Utf8("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"run.end\",\"params\":{\"runId\":\"r1\",\"reserveFor\":\"p\",\"reserveMs\":30000}}"),
+            WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(30), watch.Remaining);
+        watch.ToRunner(Utf8(RunEnd), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.Zero, watch.Remaining);
+
+        // A lease longer than the runner takes counts as the runner's longest.
+        watch.ToRunner(Utf8(RunBegin(10_000_000)), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromMinutes(10), watch.Remaining);
+    }
+
+    [Fact]
+    public void A_run_begin_in_parts_is_read_and_one_binary_or_larger_than_4_KiB_is_not()
+    {
+        var parts = Utf8(RunBegin(60_000));
+        var split = new RunWatch(_time);
+        split.ToRunner(parts.AsSpan(0, 10), WebSocketMessageType.Text, false);
+        split.ToRunner(parts.AsSpan(10), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), split.Remaining);
+
+        var binary = new RunWatch(_time);
+        binary.ToRunner(parts, WebSocketMessageType.Binary, true);
+        Assert.Equal(TimeSpan.Zero, binary.Remaining);
+
+        var padded = Utf8(RunBegin(60_000).Replace("\"runId\":\"r1\"", $"\"runId\":\"r1\",\"pad\":\"{new string('x', RunWatch.MaxReadBytes)}\"", StringComparison.Ordinal));
+        var large = new RunWatch(_time);
+        large.ToRunner(padded, WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.Zero, large.Remaining);
+    }
+
+    // Answers the first request on listener with answer, after reading its head.
+    private static async Task AnswerOnceAsync(TcpListener listener, string answer)
+    {
+        using var client = await listener.AcceptTcpClientAsync();
+        var stream = client.GetStream();
+        var head = new List<byte>();
+        var one = new byte[1];
+        while (!(head.Count >= 4 && head[^4] == '\r' && head[^3] == '\n' && head[^2] == '\r' && head[^1] == '\n'))
+        {
+            if (await stream.ReadAsync(one) == 0) return;
+            head.Add(one[0]);
+        }
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(answer));
+    }
+
+    private sealed class Stopping : IDisposable
+    {
+        public Stopping(TcpListener listener)
+        {
+            Listener = listener;
+            listener.Start();
+        }
+
+        public TcpListener Listener { get; }
+
+        public void Dispose() => Listener.Stop();
     }
 }
