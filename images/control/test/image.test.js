@@ -119,7 +119,7 @@ test('it writes only /tmp: the code is root-owned, and a read-only root file sys
   // Without --read-only the non-root user still cannot change the code or the entrypoint (root owns them, mode 0644 or 0755).
   const owner = shell('stat -c "%u %a" /opt/rpa-control/src/server.mjs /opt/rpa-control/entrypoint.sh /opt/rpa-control/node_modules/pg/package.json');
   assert.deepEqual(owner.stdout.split('\n').map((l) => l.split(' ')[0]), ['0', '0', '0']);
-  const modes = owner.stdout.split('\n').map((l) => Number(l.split(' ')[1]) & 0o022);
+  const modes = owner.stdout.split('\n').map((l) => parseInt(l.split(' ')[1], 8) & 0o022);
   assert.deepEqual(modes, [0, 0, 0], 'no file the service runs is writable by group or others');
 });
 
