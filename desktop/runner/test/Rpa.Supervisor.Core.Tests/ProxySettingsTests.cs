@@ -138,7 +138,7 @@ public sealed class ProxySettingsTests : IDisposable
 
         Assert.Equal(address, proxy.Address?.AbsoluteUri);
         Assert.Equal(pac, proxy.Pac?.AbsoluteUri);
-        Assert.Equal(proxy, InstallProxy.Parse(proxy.ToString()));
+        Assert.Equal(proxy, InstallProxy.Parse(proxy.Stored));
     }
 
     [Theory]
@@ -198,6 +198,138 @@ public sealed class ProxySettingsTests : IDisposable
     public void A_bypass_list_names_hosts_with_wildcards(string bypass, string url, bool bypassed)
     {
         Assert.Equal(bypassed, ProxyLists.Bypassed(bypass, new Uri(url)));
+    }
+
+    // ---- credentials go only to a proxy an administrator chose
+
+    public static TheoryData<string, string, string?> CredentialCases => new()
+    {
+        // route, auth type, what the proxy gets: stored, default (this machine's account) or nothing
+        { "address", "Basic", "stored" },
+        { "address", "Negotiate", "stored" },
+        { "https PAC", "Negotiate", "stored" },
+        { "https PAC", "NTLM", "stored" },
+        { "https PAC", "Basic", null },
+        { "http PAC", "Negotiate", null },
+        { "http PAC", "NTLM", null },
+        { "http PAC", "Basic", null },
+        { "http PAC", "Digest", null },
+        { "WinHTTP", "Negotiate", "default" },
+        { "WinHTTP", "Basic", null },
+        { "direct", "Negotiate", null },
+    };
+
+    [Theory]
+    [MemberData(nameof(CredentialCases))]
+    public void A_proxy_gets_credentials_only_when_an_administrator_chose_it(string how, string authType, string? expected)
+    {
+        var machine = new FakeMachine { Pac = "pac-proxy.example.com:8080", WinHttp = how == "WinHTTP" ? new WinHttpProxy("winhttp.example.com:8080", null) : null };
+        var stored = ProxyCredential.Of(User, Password);
+        var settings = how switch
+        {
+            "address" => new ProxySettings(InstallProxy.Parse("http://proxy.example.com:3128"), stored, machine),
+            "https PAC" => new ProxySettings(InstallProxy.Parse("https://wpad.example.com/proxy.pac"), stored, machine),
+            "http PAC" => new ProxySettings(InstallProxy.Parse("http://wpad.example.com/proxy.pac"), null, machine),
+            _ => new ProxySettings(null, null, machine),
+        };
+        var route = settings.RouteFor(Control);
+
+        var given = ControlHttp.CredentialFor(route, settings.Credential, authType);
+
+        switch (expected)
+        {
+            case "stored":
+                Assert.Equal(Password, given?.Password);
+                break;
+            case "default":
+                Assert.Same(CredentialCache.DefaultNetworkCredentials, given);
+                break;
+            default:
+                Assert.Null(given);
+                break;
+        }
+    }
+
+    [Fact]
+    public void Credentials_with_a_PAC_file_fetched_over_http_are_refused()
+    {
+        var e = Assert.Throws<ControlRouteException>(() =>
+            new ProxySettings(InstallProxy.Parse("http://wpad.example.com/proxy.pac"), ProxyCredential.Of(User, Password), new FakeMachine()));
+
+        Assert.Contains(InstallProxy.ClearTextPacRule, e.Message);
+        Assert.DoesNotContain(Password, e.Message);
+        Assert.True(InstallProxy.Parse("wpad.example.com/proxy.pac").IsClearTextPac);
+        Assert.False(InstallProxy.Parse("https://wpad.example.com/proxy.pac").IsClearTextPac);
+        Assert.False(InstallProxy.Parse("http://proxy.example.com:3128").IsClearTextPac);
+    }
+
+    [Fact]
+    public async Task A_proxy_a_PAC_file_over_http_names_gets_no_credential_and_its_407_says_why()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        await using var proxy = ForwardProxy.Start(credential: (User, Password));
+        var proxyUri = new Uri(proxy.Address);
+        var settings = new ProxySettings(InstallProxy.Parse("http://wpad.example.com/proxy.pac?token=s3cr3tq"), null,
+            new FakeMachine { Pac = proxyUri.Authority });
+
+        using var handler = (DelegatingHandler)ControlHttp.Handler(settings, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), new RouteLog(_log, "127.0.0.1").Routed);
+        using var http = new HttpMessageInvoker(handler);
+        var e = await Assert.ThrowsAsync<ControlRouteException>(() => http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(server.Url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
+
+        Assert.Equal(ControlRouteProblem.ProxyAuthentication, e.Problem);
+        Assert.Equal($"the proxy {proxyUri.Authority} that the PAC file http://wpad.example.com/proxy.pac names asks for sign-in (HTTP 407), and no credential was sent to it: {InstallProxy.ClearTextPacRule}. Enroll again with -Proxy and the proxy's address, or a PAC file's https:// URL.", e.Message);
+        Assert.Equal(0, proxy.Authorizations);
+        // What the handler itself would give that proxy, whatever it asks for.
+        var given = Assert.IsType<SocketsHttpHandler>(handler.InnerHandler).Proxy!.Credentials!;
+        foreach (var authType in new[] { "Basic", "Digest", "NTLM", "Negotiate" }) Assert.Null(given.GetCredential(proxyUri, authType));
+        Assert.Contains($"goes through the proxy {proxyUri.Authority} that the PAC file http://wpad.example.com/proxy.pac given at enrollment names, with no credential (the PAC file is fetched over http)", LogText());
+    }
+
+    [Fact]
+    public async Task A_proxy_an_https_PAC_file_names_gets_the_credentials_but_never_in_Basic()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        await using var proxy = ForwardProxy.Start(credential: (User, Password));
+        var proxyUri = new Uri(proxy.Address);
+        var settings = new ProxySettings(InstallProxy.Parse("https://wpad.example.com/proxy.pac"), ProxyCredential.Of(User, Password),
+            new FakeMachine { Pac = proxyUri.Authority });
+
+        using var handler = (DelegatingHandler)ControlHttp.Handler(settings, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()));
+        using var http = new HttpMessageInvoker(handler);
+        var e = await Assert.ThrowsAsync<ControlRouteException>(() => http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(server.Url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
+
+        Assert.Contains("only to a proxy given by its address", e.Message);
+        Assert.Equal(0, proxy.Authorizations);
+        var given = Assert.IsType<SocketsHttpHandler>(handler.InnerHandler).Proxy!.Credentials!;
+        Assert.Null(given.GetCredential(proxyUri, "Basic"));
+        Assert.Equal(Password, given.GetCredential(proxyUri, "Negotiate")?.Password);
+        Assert.Null(given.GetCredential(new Uri("http://another-proxy.example.com:3128"), "Negotiate"));
+    }
+
+    [Fact]
+    public void A_PAC_URL_s_query_is_never_shown()
+    {
+        const string query = "token=s3cr3tq";
+        var pac = InstallProxy.Parse($"https://wpad.example.com/proxy.pac?{query}");
+        var machine = new FakeMachine { Pac = "pac-proxy.example.com:8080" };
+        var settings = new ProxySettings(pac, null, machine);
+
+        Assert.Contains(query, pac.Stored);
+        Assert.Equal("https://wpad.example.com/proxy.pac", pac.ToString());
+        var route = settings.RouteFor(Control);
+        Assert.DoesNotContain(query, route.Describe());
+        Assert.DoesNotContain(query, route.ToString());
+        new RouteLog(_log, "rpa.example.com:443").Routed(route);
+        machine.Pac = null;
+        new RouteLog(_log, "rpa.example.com:443").Routed(settings.RouteFor(Control));
+        machine.Pac = "socks=socks.example.com:1080";
+        var e = Assert.Throws<ControlRouteException>(() => settings.RouteFor(Control));
+        Assert.DoesNotContain(query, e.Message);
+        Assert.Contains("https://wpad.example.com/proxy.pac", e.Message);
+        Assert.DoesNotContain(query, LogText());
+        Assert.Contains("https://wpad.example.com/proxy.pac", LogText());
     }
 
     // ---- credentials
@@ -801,8 +933,9 @@ public sealed class ProxySettingsWindowsTests
             Assert.Null(await Task.Run(() => windows.EvaluatePac(new Uri($"http://127.0.0.1:{port}/direct.pac"), new Uri("https://rpa.example.com/"))).WaitAsync(TimeSpan.FromSeconds(60)));
 
             listener.Stop();
-            var e = Assert.Throws<ControlRouteException>(() => windows.EvaluatePac(new Uri($"http://127.0.0.1:{port}/gone.pac"), new Uri("https://rpa.example.com/")));
+            var e = Assert.Throws<ControlRouteException>(() => windows.EvaluatePac(new Uri($"http://127.0.0.1:{port}/gone.pac?token=s3cr3tq"), new Uri("https://rpa.example.com/")));
             Assert.Contains($"The PAC file http://127.0.0.1:{port}/gone.pac given at enrollment could not be used", e.Message);
+            Assert.DoesNotContain("s3cr3tq", e.Message);
         }
         finally
         {

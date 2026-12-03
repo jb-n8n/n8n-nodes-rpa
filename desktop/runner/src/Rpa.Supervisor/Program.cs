@@ -109,7 +109,7 @@ internal static class Program
 
             var credential = transport.Proxy.Credential is { } c ? MachineSecret.Protect(c.ToBytes()) : null;
             ProtectedFile.Write(ConnectionFilePath, ConnectionFile.Write(new ConnectionSettings(service, answer.MachineId, keyName,
-                transport.Ca?.Pem, transport.Proxy.Install?.ToString(), credential)));
+                transport.Ca?.Pem, transport.Proxy.Install?.Stored, credential)));
             File.WriteAllText(SupervisorService.InstallFilePath, InstallFile.WithOutbound(File.ReadAllText(SupervisorService.InstallFilePath)));
             Console.WriteLine($"This machine is enrolled with RPA Control as {answer.Name} in pool {answer.Pool} (machine id {answer.MachineId}).");
             Console.WriteLine($"RPA Control's certificate {transport.DescribeCertificate()}.");

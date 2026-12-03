@@ -80,8 +80,23 @@ public sealed record InstallProxy(Uri? Address, Uri? Pac)
         return new InstallProxy(new Uri($"http://{uri.Authority}"), null);
     }
 
-    /// <summary>The text connection.json keeps.</summary>
-    public override string ToString() => (Address ?? Pac)!.AbsoluteUri;
+    /// <summary>The text connection.json keeps, a PAC URL with its query: never for a message or a log (ToString).</summary>
+    public string Stored => (Address ?? Pac)!.AbsoluteUri;
+
+    /// <summary>Whether a PAC file is fetched over plain http, which anyone on the way could change: no credential of any
+    /// kind goes to the proxy it names, and none with the fetch.</summary>
+    public bool IsClearTextPac => Pac is { Scheme: "http" };
+
+    /// <summary>A URL as messages, logs and rpa status show it: scheme, host, port and path, never a query (a PAC URL's
+    /// query can hold a secret).</summary>
+    public static string Display(Uri url) => $"{url.Scheme}://{url.Authority}{url.AbsolutePath}";
+
+    public override string ToString() => Display((Address ?? Pac)!);
+
+    /// <summary>Why credentials do not go with a PAC file fetched over http: the same words for the refusal at
+    /// enrollment and for a 407 of the proxy it names.</summary>
+    public const string ClearTextPacRule =
+        "credentials are sent only to a proxy given by its address (-Proxy http://host:port) or named by a PAC file fetched over https://, because a PAC file fetched over http:// can be changed on the way to name another proxy";
 
     private static ControlRouteException Wrong() => new(ControlRouteProblem.Settings,
         "The proxy is not one: give its address, such as http://proxy.example.com:3128, or the URL of its PAC file, such as http://wpad.example.com/proxy.pac.");
@@ -161,22 +176,29 @@ public interface IProxyMachine
 }
 
 /// <summary>The route a connection to url takes: Proxy (http://host:port) or none (direct), and where that comes from.
-/// Pac is the PAC file that decided, when there was one.</summary>
-public sealed record ControlRoute(ProxySource Source, Uri? Proxy, Uri? Pac, bool WithCredential)
+/// Pac is the PAC file that decided, when there was one. CredentialsOffered says whether any credential goes to that
+/// proxy when it asks (none to one a PAC file fetched over http names); BasicAllowed whether one may go in Basic, in
+/// clear on the way to the proxy (only to the proxy an administrator gave by its address).</summary>
+public sealed record ControlRoute(ProxySource Source, Uri? Proxy, Uri? Pac, bool WithCredential, bool CredentialsOffered = true)
 {
+    public bool BasicAllowed => Source == ProxySource.Install && Pac is null;
+
+    public override string ToString() => Describe();
+
     /// <summary>The route in words, after "goes": never a credential.</summary>
     public string Describe() => (Source, Proxy, Pac) switch
     {
         (ProxySource.Direct, _, _) => "directly: no proxy was given at enrollment, and the machine's WinHTTP settings name none",
-        (ProxySource.Install, null, { } pac) => $"directly, as the PAC file {pac.AbsoluteUri} given at enrollment says",
-        (ProxySource.Install, { } proxy, { } pac) => $"through the proxy {proxy.Authority} that the PAC file {pac.AbsoluteUri} given at enrollment names{Credential}",
+        (ProxySource.Install, null, { } pac) => $"directly, as the PAC file {InstallProxy.Display(pac)} given at enrollment says",
+        (ProxySource.Install, { } proxy, { } pac) => $"through the proxy {proxy.Authority} that the PAC file {InstallProxy.Display(pac)} given at enrollment names{Credential}",
         (ProxySource.Install, { } proxy, null) => $"through the proxy {proxy.Authority} given at enrollment{Credential}",
         (ProxySource.WinHttp, null, _) => "directly: the machine's WinHTTP proxy settings leave RPA Control out (their bypass list, or no proxy for https)",
         (ProxySource.WinHttp, { } proxy, _) => $"through the machine's WinHTTP proxy {proxy.Authority}, with this machine's account if it asks",
         _ => "directly",
     };
 
-    private string Credential => WithCredential ? ", with the user name and password given then" : ", with this machine's account if it asks";
+    private string Credential => !CredentialsOffered ? ", with no credential (the PAC file is fetched over http)"
+        : WithCredential ? ", with the user name and password given then" : ", with this machine's account if it asks";
 }
 
 /// <summary>
@@ -184,8 +206,11 @@ public sealed record ControlRoute(ProxySource Source, Uri? Proxy, Uri? Pac, bool
 /// in this order: the proxy given at enrollment (an address, or what its PAC file says for the URL), with the credentials
 /// given then; else the machine's WinHTTP proxy, unless its bypass list names the host; else directly. A PAC file that
 /// cannot be used, or WinHTTP settings that cannot be read, stop the connection: they never fall back to another route.
-/// Without credentials given, a proxy that asks gets this machine's account (Negotiate or NTLM; .NET never sends it in
-/// Basic).
+/// Credentials go only to a proxy an administrator chose: the one given by its address, the machine's WinHTTP proxy, or
+/// one a PAC file fetched over https names; never to one a PAC file fetched over http names (anyone on the way could
+/// change that file), and credentials given at enrollment with such a PAC file are refused. Without credentials given, a
+/// proxy that asks gets this machine's account (Negotiate or NTLM). Basic, which crosses the network in clear, goes only
+/// to the proxy given by its address (ControlHttp.CredentialFor).
 /// </summary>
 public sealed class ProxySettings
 {
@@ -197,6 +222,8 @@ public sealed class ProxySettings
     {
         if (credential is not null && install is null)
             throw new ControlRouteException(ControlRouteProblem.Settings, "Proxy credentials go with a proxy given at enrollment (-Proxy).");
+        if (credential is not null && install is { IsClearTextPac: true })
+            throw new ControlRouteException(ControlRouteProblem.Settings, $"Proxy credentials do not go with a PAC file fetched over http: {InstallProxy.ClearTextPacRule}.");
         Install = install;
         Credential = credential;
         _machine = machine;
@@ -204,9 +231,6 @@ public sealed class ProxySettings
 
     public InstallProxy? Install { get; }
     public ProxyCredential? Credential { get; }
-
-    /// <summary>The credentials offered to a proxy that asks.</summary>
-    public ICredentials ProxyCredentials => Credential?.ToNetworkCredential() ?? CredentialCache.DefaultNetworkCredentials;
 
     /// <summary>The route to url by the source order. Throws ControlRouteException when the PAC file cannot be used, it
     /// names no proxy this machine can use, or the WinHTTP settings cannot be read.</summary>
@@ -217,10 +241,11 @@ public sealed class ProxySettings
         if (Install is { Pac: { } pac })
         {
             var list = _machine.EvaluatePac(pac, url);
-            if (string.IsNullOrWhiteSpace(list)) return new ControlRoute(ProxySource.Install, null, pac, withCredential);
+            var offered = !Install.IsClearTextPac;
+            if (string.IsNullOrWhiteSpace(list)) return new ControlRoute(ProxySource.Install, null, pac, withCredential, offered);
             var picked = ProxyLists.Pick(list, url)
-                ?? throw new ControlRouteException(ControlRouteProblem.Settings, $"The PAC file {pac.AbsoluteUri} given at enrollment names no proxy this machine can use for {url.Authority}.");
-            return new ControlRoute(ProxySource.Install, picked, pac, withCredential);
+                ?? throw new ControlRouteException(ControlRouteProblem.Settings, $"The PAC file {InstallProxy.Display(pac)} given at enrollment names no proxy this machine can use for {url.Authority}.");
+            return new ControlRoute(ProxySource.Install, picked, pac, withCredential, offered);
         }
         var winHttp = _machine.ReadWinHttp();
         if (winHttp is null) return new ControlRoute(ProxySource.Direct, null, null, false);

@@ -10,7 +10,7 @@ namespace Rpa.Supervisor;
 /// What Windows answers about proxies, for ProxySettings: the machine's WinHTTP proxy (WinHttpGetDefaultProxyConfiguration,
 /// what netsh winhttp show proxy prints; not a user's Internet Options) and the answer of a PAC file for a URL
 /// (WinHttpGetProxyForUrl, which fetches and runs the file, within 10 s for each part, with this machine's account when
-/// the server that serves it asks). Neither ever falls back to another route: what cannot be read or run throws
+/// the server that serves it over https asks, and with none over http; over https WinHTTP checks its certificate). Neither ever falls back to another route: what cannot be read or run throws
 /// ControlRouteException.
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -46,7 +46,8 @@ internal sealed class WindowsProxy : IProxyMachine
         try
         {
             WinHttpSetTimeouts(session, TimeoutMs, TimeoutMs, TimeoutMs, TimeoutMs);
-            var options = new AutoProxyOptions { Flags = AutoProxyConfigUrl, AutoConfigUrl = pac.AbsoluteUri, AutoLogonIfChallenged = true };
+            // This machine's account goes with the fetch only over https: a PAC server over http gets no credential.
+            var options = new AutoProxyOptions { Flags = AutoProxyConfigUrl, AutoConfigUrl = pac.AbsoluteUri, AutoLogonIfChallenged = pac.Scheme == Uri.UriSchemeHttps };
             if (!WinHttpGetProxyForUrl(session, target.AbsoluteUri, ref options, out var info)) throw PacFailed(pac, target, Marshal.GetLastWin32Error());
             try
             {
@@ -80,7 +81,7 @@ internal sealed class WindowsProxy : IProxyMachine
             _ => new Win32Exception(error).Message.TrimEnd('.'),
         };
         return new ControlRouteException(ControlRouteProblem.Settings,
-            $"The PAC file {pac.AbsoluteUri} given at enrollment could not be used for {target.Authority} (WinHTTP error {error}, {name}). Check that this machine can fetch it, or enroll again with the proxy's address in -Proxy.");
+            $"The PAC file {InstallProxy.Display(pac)} given at enrollment could not be used for {target.Authority} (WinHTTP error {error}, {name}). Check that this machine can fetch it, or enroll again with the proxy's address in -Proxy.");
     }
 
     private static void Free(ProxyInfo info)
