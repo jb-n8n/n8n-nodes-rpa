@@ -880,15 +880,18 @@ test('a resume before the machine is back waits on the open connection, and goes
     m.on('resume', (ch) => resumes.push(ch));
     const r = await worker(KEY, `resume=${ready.channel}`);
     assert.equal(r.status, undefined, '101 at once');
-    await sleep(200);
+    // Longer than the open time: that counts from the resume sent to the machine, not from the 101 (after a failover
+    // the machine connects again with its own backoff).
+    await sleep(1500);
     assert.deepEqual(r.texts, [], 'no ready while the machine is away');
+    assert.equal(r.conn.closed, false, 'still waiting');
     assert.ok(r.pings >= 1, 'pinged while it waits');
     await m.connect(base);
     const again = await r.ready();
     assert.deepEqual([again.channel, again.channelFeatures, again.channelSecret], [ready.channel, [RESUME_FEATURE], undefined]);
     assert.deepEqual(resumes, [ready.channel]);
     assert.ok((await r.call(2, 'run.heartbeat', { runId: 'r1' })).result, 'the same run');
-  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } }, limits: { pingIntervalMs: 50 } });
+  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } }, limits: { pingIntervalMs: 50, openTimeoutMs: 1000 } });
 });
 
 test('a resume the machine does not act on within the open time ends with 4440 channel_unknown; the record stays while the machine names it', async () => {
