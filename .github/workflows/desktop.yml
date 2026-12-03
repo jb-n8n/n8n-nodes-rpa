@@ -341,6 +341,12 @@ jobs:
           if ($summaries.Count -ne 3) { Write-Host "::error::expected 3 test summaries, found $($summaries.Count)"; exit 1 }
           if (@($summaries | Where-Object { $_.Matches[0].Groups[1].Value -ne '0' }).Count) { Write-Host '::error::a C# test was skipped (see the summaries above)'; exit 1 }
 
+      # The RPA Supervisor connects to 127.0.0.2:3389 once it has checked that only the Remote Desktop service listens
+      # there; this pins that, while the service listens, a standard user cannot start listening on that port.
+      - name: A standard user cannot listen on the Remote Desktop port while the service does
+        timeout-minutes: 5
+        run: ./desktop/runner/test/Test-RemoteDesktopPort.ps1
+
       - name: Publish the runner, the supervisor, the policy tool, the recorder and the demo app (self-contained win-x64, single file)
         timeout-minutes: 10
         run: |
