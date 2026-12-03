@@ -97,15 +97,15 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   const id = stepsIdentity(engine, p.steps, p.name);
   /**
    * A configuration error; `facts`: through RPA Control, its refusal's code (and the machine), on the item and the error.
-   * `nothingWritten`: true (the default) for a refusal before the run; the engine's refusal says it by its own result;
-   * false when the node cannot know (the run threw).
+   * `wrote`: 'no' (the default) for a refusal before the run; the engine's refusal says it by its own result (noWrite);
+   * 'unknown' when the node cannot know (the run threw), which counts as a write that may have gone out.
    */
-  const configError = (message: string, facts: IDataObject = {}, nothingWritten = true): ItemOutcome => {
+  const configError = (message: string, facts: IDataObject = {}, wrote: 'no' | 'unknown' = 'no'): ItemOutcome => {
     const item = configErrorItem(message, id.name, paired);
     Object.assign(item.json.details as IDataObject, facts);
     const error = configNodeError(node, message, i);
     Object.assign(error.context, facts);
-    if (nothingWritten) markNothingWritten(item, error);
+    if (wrote === 'no') markNothingWritten(item, error);
     return { kind: 'error', item, error };
   };
 
@@ -181,7 +181,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
       ...(repair ? { repair: held ? { ...repair, held } : repair } : {}),
     });
   } catch (error) {
-    return configError(errorMessage(error), {}, false);
+    return configError(errorMessage(error), {}, 'unknown');
   }
   // The repair the policy held back: one policy.refuse, and the item keeps the run's own failure.
   if (heldByPolicy && !r.ok && r.message.includes(heldByPolicy)) await auditRepairHeldByPolicy(ctx, { name: id.name, version: id.version });
@@ -197,7 +197,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     });
   }
   if (!r.ok) {
-    if (r.configError) return configError(r.message, controlFacts(r), noWrite(r));
+    if (r.configError) return configError(r.message, controlFacts(r), noWrite(r) ? 'no' : 'unknown');
     const hint = r.code === 'drift_detected' && p.aiRepair && !modelConnected ? ` (${NO_MODEL})` : '';
     const said = `${withVariableHint(r.message)}${hint}`;
     const message = failedRepair ? `${said}${/[.!?]$/.test(said) ? '' : '.'} ${REPAIR_NOT_AGAIN}` : said;

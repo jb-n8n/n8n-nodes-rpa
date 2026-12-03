@@ -938,6 +938,12 @@ describe('Run Steps says when nothing was written (details.nothingWritten)', () 
     expect(details(data[0])).toMatchObject({ configError: true, nothingWritten: true });
     expect(engine.calls).toHaveLength(0);
   });
+  it('an engine refusal after a write never carries it, and says submitted', async () => {
+    const engine = fakeEngine(() => taskFail('policy_violation', 'AI repair needs an ID Pattern and an extract step.', { configError: true, lane: 'agent', submitted: true }));
+    const [data] = await executeRunSteps(ctx({ model: STUB_MODEL, continueOnFail: true, params: repairParams() }), engine);
+    expect(details(data[0])).toMatchObject({ configError: true, submitted: true });
+    expect('nothingWritten' in details(data[0])).toBe(false);
+  });
   it('a run that threw does not carry it: the node cannot know', async () => {
     const engine = fakeEngine(() => {
       throw new Error('the browser went away');

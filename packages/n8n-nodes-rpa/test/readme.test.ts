@@ -11,6 +11,7 @@ import { SANDBOX } from 'n8n-rpa-sandbox/testing.js';
 import { RpaControlApi } from '../credentials/RpaControlApi.credentials.js';
 import { CONTROL_MACHINE_FIELDS } from '../nodes/Playwright/control.js';
 import { desktopConnectionProperties } from '../nodes/Playwright/description/runSteps.js';
+import { OPERATION_OPTIONS } from '../nodes/Playwright/description/index.js';
 import { GUIDANCE } from '../nodes/Playwright/errors.js';
 import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT, QUEUE_OPERATION_OPTIONS, SUBMITTED_DEFAULT, SUBMITTED_RULE } from '../nodes/Playwright/description/queues.js';
 import { NOT_REPLAYED_EVIDENCE_LINE } from '../nodes/Playwright/format.js';
@@ -103,6 +104,11 @@ describe('the README', () => {
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
+  it('counts the operations the node has, as the operations reference does', () => {
+    expect(OPERATION_OPTIONS).toHaveLength(15);
+    expect(doc.readme).toContain('eight credentials, fifteen operations and the RPA Queue Trigger');
+    expect(doc.operations).toContain('The **RPA** node has fifteen operations.');
+  });
   it('counts eight credentials', () => {
     expect(doc.readme).toContain('eight credentials');
     expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(8);

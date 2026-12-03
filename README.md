@@ -188,7 +188,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Windows fleet](docs/install/windows-fleet.md) | The MSI: silent installs with Intune or Configuration Manager, enrollment; [proxies](docs/install/windows-proxy.md) and [domain bot users](docs/install/windows-domain.md) |
 | [Audit events](docs/reference/audit-events.md) | What RPA Control and the node record, and how to send it to your SIEM |
 | [Instance policy](docs/reference/instance-policy.md) | For whoever runs n8n: the approval keys and services every RPA run on the instance may use |
-| [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, ten operations |
+| [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, fifteen operations and the RPA Queue Trigger |
 | [Steps](docs/reference/steps.md) | Every browser and desktop step, locators, conditions, sign-in, AI repair |
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |
