@@ -74,6 +74,7 @@ export {
 } from './desktop/task.js';
 // Desktop runs through RPA Control: what the node fills (ControlEndpoint) and the error a refusal gives.
 export { ControlConnectError, type ControlEndpoint } from './desktop/control-client.js';
+export type { RepairStopReason } from './desktop/repair/session.js';
 export type { DesktopProofEvidence } from './desktop/repair/prove.js';
 export type { DesktopRepairProposal } from './desktop/repair/proposal.js';
 export {

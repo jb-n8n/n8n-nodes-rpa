@@ -350,14 +350,14 @@ The recorder's **Allow this app…** allows the app it recorded, and protects th
 `--pin-hash` pins the file's SHA-256: after an app update, run it again. Give the app's real path on a local drive.
 
 **Protect the writes.** Until an app's write controls and keys are in the policy, the runner gates no write in it.
-**Allow this app…** proposes, in the same question, the buttons the recording clicked that have an automation id and
-that the review page ticks as writes to start with (those that save, post or submit). It leaves out a dialog's standard
-buttons (ids 1 to 11, and `CommandButton_1` to `CommandButton_11` in a task dialog such as Confirm Save As) and
-proposes no keys. By hand, list such buttons (`writeControls`, by `automationId`) and the keys that save (`gatedKeys`)
-in a change file like the sample's, and apply it with `rpa policy apply`. A step may then press them, or any key but
-Tab, arrows, Home, End, PageUp, PageDown and Escape while a window that holds such a button is open, only when it was
-marked as a write on approval. For an app the policy allowed already, the question says that its bots approved earlier
-stop there unless that step was ticked: sign each such bot again on the import form with the step ticked.
+**Allow this app…** proposes, in the same question, the buttons the recording clicked that have an automation id and that the
+review page ticks as writes to start with (those that save, post or submit). It leaves out a dialog's standard buttons (ids 1 to
+11, and `CommandButton_1` to `CommandButton_11` in a task dialog such as Confirm Save As) and proposes no keys. By hand, list such
+buttons (`writeControls`, by `automationId`) and the keys that save (`gatedKeys`) in a change file like the sample's, and apply it
+with `rpa policy apply`. A step may then press them, or any key but Tab, arrows, Home, End, PageUp, PageDown and Escape while a
+window that holds such a button is open, only when it was marked as a write on approval. With AI repair, list every control that
+changes data, clicked or not: repair may click any unlisted one. For an app the policy allowed already, the question says that its
+bots approved earlier stop there unless that step was ticked: sign each such bot again on the import form with the step ticked.
 
 **A web view app with a Copy button** (such as an authenticator app) also needs its web view runtime as a helper
 process and clipboard reads:

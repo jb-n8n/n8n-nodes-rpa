@@ -461,6 +461,8 @@ public sealed class RunnerService
         if (command && InDialog(element, window))
             throw RpcErrors.PolicyRefused("the target runs a command in a dialog, whose buttons answer whatever it asks in any language; probe mode clicks there only tabs, list and tree items, and what opens a menu or ends in an ellipsis (...)");
         var exe = _scope.ExeOf(element.ProcessId);
+        // The engine parses this refusal's text (packages/engine/src/desktop/repair/session.ts, NO_WRITE_CONTROL_REFUSAL) to
+        // say why an AI repair stopped, and a test reads this line: change the words and that regex together.
         if (command && !_policy.ListsWriteControlsOf(exe))
             throw RpcErrors.PolicyRefused($"the policy lists no write control of {exe ?? "this app"}, so probe mode clicks only tabs, list and tree items, menu items that open a submenu, and buttons and menu items whose label ends in an ellipsis (...); list the app's write controls in the policy");
         if (ReadsLikeWrite(element))
