@@ -475,7 +475,10 @@ connection does not stay in the databases the tests drop). Set `RPA_CONTROL_TEST
 `test/console-browser.test.js` runs the console in Chromium as well: it also needs `RPA_CONTROL_TEST_PLAYWRIGHT_CORE`
 set to the folder of a playwright-core (for example the engine's, `packages/engine/node_modules/playwright-core`, with
 its browser from `npx playwright install chromium`; `RPA_CONTROL_TEST_BROWSER_CHANNEL=chrome` uses an installed Google
-Chrome instead). RPA Control itself never depends on playwright-core. CI runs it on the Postgres 17 leg only.
+Chrome instead). RPA Control itself never depends on playwright-core. CI runs it on the Postgres 17 leg only. It drives
+the console with one replica, and with two through the one that does not lead (and across a takeover);
+`RPA_CONTROL_TEST_SCREENSHOTS` set to a folder saves a screenshot of each step of the two-replica run there (CI uploads
+them as the `console-screenshots` artifact).
 
 The tests of a database that stops answering, refuses or hangs at start use `test/pg-stub.js`, a stand-in Postgres
 server in the test process, and need no database. The signal and exit-code tests run the service in a child process
