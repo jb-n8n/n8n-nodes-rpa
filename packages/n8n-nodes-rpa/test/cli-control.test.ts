@@ -2,7 +2,7 @@
 // against a stand-in admin API on 127.0.0.1. The admin key comes from a file or standard input, never the command
 // line; a token or client key is printed once; nothing is sent before the input is checked.
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -124,6 +124,28 @@ describe('npx n8n-nodes-rpa control', () => {
     ]);
     expect((await control('revoke', '../tokens', ...auth())).code).toBe(EXIT.usage);
     expect(seen).toHaveLength(4);
+  });
+
+  it('names follow RPA Control\'s rule, the protocol\'s name format: what the service accepts is sent, what it refuses is not', async () => {
+    const { pattern, accept, refuse } = (JSON.parse(readFileSync(new URL('../../../images/control/protocol/fixtures/constants.json', import.meta.url), 'utf8')) as {
+      formats: { name: { pattern: string; accept: string[]; refuse: string[] } };
+    }).formats.name;
+    // Only what is sent counts here: the stand-in refuses every request.
+    answer = () => ({ status: 404, body: { error: 'not_found', message: 'No such machine.' } });
+    // The samples, and the two that the image's command line let through before (64 characters, a leading dash).
+    for (const name of [...accept, ...refuse, 'a'.repeat(64), '-x']) {
+      const ok = new RegExp(pattern).test(name);
+      // A comma-separated list takes its names with the spaces around them trimmed, on both command lines.
+      const listed = new RegExp(pattern).test(name.trim());
+      const cases: [string[], boolean][] = [[['approve', name], ok], [['token', '--pool', name], ok], [['key', 'create', '--pools', name], listed]];
+      for (const [argv, expected] of cases) {
+        seen = [];
+        const r = await control(...argv, ...auth());
+        expect(seen, `${argv.slice(0, 2).join(' ')} ${JSON.stringify(name)}`).toHaveLength(expected ? 1 : 0);
+        if (!expected) expect(r.code).toBe(EXIT.usage);
+        if (!expected && argv[0] === 'approve' && !name.startsWith('-')) expect(r.err + r.out).toContain('1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit');
+      }
+    }
   });
 
   it('audit: shows where events go (the host only), the backlog, the abandoned ones and the last delivery error', async () => {

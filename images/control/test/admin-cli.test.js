@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { secretHash } from '../protocol/messages.mjs';
+import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { adminOrigin, runAdminCli } from '../src/admin-cli.mjs';
 import { TEST_PASSWORD } from './service-helpers.js';
@@ -76,6 +76,29 @@ test('machines, approve, release, revoke: the admin API paths, by name', async (
     paths.push(r.sent[0].url);
   }
   assert.deepEqual(paths, ['approve', 'release', 'revoke'].map((a) => `http://127.0.0.1:8081/v1/admin/machines/PC-01/${a}`));
+});
+
+test('names follow the service\'s rule, the protocol\'s name format: what the service accepts is sent, what it refuses is not', async () => {
+  const { pattern, accept, refuse } = JSON.parse(readFileSync(new URL('../protocol/fixtures/constants.json', import.meta.url), 'utf8')).formats.name;
+  // Only what is sent counts here: the stand-in refuses every request.
+  const answer = () => ({ status: 404, body: { error: 'not_found', message: 'No such machine.' } });
+  // The samples, and the two that the earlier rule of this command line let through (64 characters, a leading dash).
+  for (const name of [...accept, ...refuse, 'a'.repeat(64), '-x']) {
+    const ok = new RegExp(pattern).test(name);
+    assert.equal(matchesFormat('name', name), ok, `the service's check agrees with the pattern: ${JSON.stringify(name)}`);
+    // A comma-separated list takes its names with the spaces around them trimmed, on both command lines.
+    const listed = new RegExp(pattern).test(name.trim());
+    for (const [argv, expected] of [[['approve', name], ok], [['token', '--pool', name], ok], [['key', 'create', '--pools', name], listed]]) {
+      const r = await cli(argv, { answer });
+      assert.equal(r.sent.length, expected ? 1 : 0, `${argv.slice(0, 2).join(' ')} ${JSON.stringify(name)}`);
+      if (!expected && argv[0] !== 'key') {
+        assert.equal(r.code, 1);
+        // A name the parser takes as a word is refused by the rule, said as the service says it (an empty --pool is
+        // a missing one).
+        if (name !== '' && !name.startsWith('-')) assert.match(r.err, /is 1 to 63 of A-Z a-z 0-9 \. _ -, starting with a letter or digit/);
+      }
+    }
+  }
 });
 
 test('a key or token on the command line, or a malformed command, is refused before anything is sent and never echoed', async () => {
