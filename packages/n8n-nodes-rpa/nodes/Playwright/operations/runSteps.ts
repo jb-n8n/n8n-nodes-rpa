@@ -17,7 +17,7 @@ import { codeSettingsFor } from './codeWorkflow.js';
 import { browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData } from './common.js';
 import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopStepsItem } from './runDesktopSteps.js';
 import {
-  approvalHints, approvalKeys, expectedDownload, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type ApprovalKeys, type RunStepsParams,
+  approvalHints, approvalKeys, checkApprovalRequired, expectedDownload, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type ApprovalKeys, type RunStepsParams,
 } from './runStepsParams.js';
 
 export const STEPS_EMPTY_NEEDS_REPAIR = 'Steps is empty. Add steps, or turn on AI Repair to build them from the Goal.';
@@ -75,7 +75,10 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   try {
     // An empty id would key every id-less Site Login together ("site-login:") and bind signatures to nothing.
     if (siteLoginId === '') throw new ConfigError(SITE_LOGIN_NO_ID);
-    p = await withSecretVariables(ctx, i, readRunStepsParams(ctx, i));
+    p = readRunStepsParams(ctx, i);
+    // The instance policy's signing.required first: before a secret credential is read, a browser or a machine reached.
+    await checkApprovalRequired(ctx, p);
+    p = await withSecretVariables(ctx, i, p);
   } catch (error) {
     return configError(errorMessage(error), safeParam(ctx, i, 'options.name'));
   }

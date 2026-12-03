@@ -11,7 +11,7 @@ import { zip } from '../../engine/test/zip-fixtures.js';
 import { buildWorkflow, fromRow, jsName, LOG_FAILED_ROW, LOGGED_MESSAGE_CHARS, LOG_RUN_ROW, MAX_WORKFLOW_NODES, STOP_MESSAGE, workflowFile, type WorkflowJson, type WorkflowNode } from '../nodes/Playwright/import/workflow.js';
 import { RPA_NODE_TYPE } from '../nodes/Playwright/node-type.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
-import { RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { CONFIG_GUIDANCE, GUIDANCE } from '../nodes/Playwright/errors.js';
 import { WORKFLOW_NODE_TYPES } from './fixtures.js';
 import { tablesNotMadeFirst } from './tables-made-first.js';
@@ -207,9 +207,8 @@ describe('buildWorkflow', () => {
     expect(working(w).map((n) => [n.name, n.type])).toEqual([
       ['Run the bot', 'n8n-nodes-base.manualTrigger'],
       ['On a schedule', 'n8n-nodes-base.scheduleTrigger'],
-      ['Create steps table', 'n8n-nodes-base.dataTable'],
       ['Create run log table', 'n8n-nodes-base.dataTable'],
-      ['Get active steps (sap-report-1)', 'n8n-nodes-base.dataTable'],
+      ['Get active steps (sap-report-1)', 'n8n-nodes-base.executeWorkflow'],
       ['sap-report-1', NODE_TYPE],
       ['Upload line items to S3', 'n8n-nodes-base.awsS3'],
       ['If many line items', 'n8n-nodes-base.if'],
@@ -223,11 +222,10 @@ describe('buildWorkflow', () => {
       ['Write failed run row', 'n8n-nodes-base.dataTable'],
       ['Stop and Error', 'n8n-nodes-base.stopAndError'],
     ]);
-    expect(targets(w, 'Run the bot')).toEqual([['Create steps table']]);
-    expect(targets(w, 'Create steps table')).toEqual([['Create run log table']]);
+    expect(targets(w, 'Run the bot')).toEqual([['Create run log table']]);
     expect(targets(w, 'Create run log table')).toEqual([['Get active steps (sap-report-1)']]);
     // The Schedule Trigger starts the same nodes, and is off until a person sets the time.
-    expect(targets(w, 'On a schedule')).toEqual([['Create steps table']]);
+    expect(targets(w, 'On a schedule')).toEqual([['Create run log table']]);
     expect(byName(w, 'On a schedule')).toMatchObject({ disabled: true, parameters: { rule: { interval: [{ field: 'days', triggerAtHour: 6 }] } } });
     expect(byName(w, 'On a schedule').notes).toBe('Set the time, then turn this node on and publish the workflow. Until then the bot runs only when you click Execute.');
     expect(content(byName(w, 'About this import'))).toContain('- **Run the bot** runs it now. **On a schedule** is off: set the time, turn it on, publish.');
@@ -241,17 +239,16 @@ describe('buildWorkflow', () => {
     expect(targets(w, 'Notify the region')).toEqual([['Read Range']]);
     expect(targets(w, 'Read Range')).toEqual([]);
 
-    // Get active steps: the newest active row of the draft's name, as in the scheduled bot example, one item even
-    // before approval.
+    // Get active steps: a call of RPA: Approved steps for the newest active row of the draft's name, as in the scheduled
+    // bot example (one item even before approval). Without the workflow's ID (no Approved Steps Workflow on the import),
+    // the call names it, unpicked, and Set once says where to pick it. The workflow reads no steps table itself.
     const get = byName(w, 'Get active steps (sap-report-1)');
-    expect(get).toMatchObject({ alwaysOutputData: true, executeOnce: true });
-    expect(get.parameters).toEqual({
-      resource: 'row', operation: 'get',
-      dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' },
-      matchType: 'allConditions',
-      filters: { conditions: [{ keyName: 'name', condition: 'eq', keyValue: 'sap-report-1' }, { keyName: 'status', condition: 'eq', keyValue: 'active' }] },
-      returnAll: false, limit: 1, orderBy: true, orderByColumn: 'version', orderByDirection: 'DESC',
-    });
+    expect(get).toMatchObject({ executeOnce: true });
+    expect(get.parameters).toEqual(approvedStepsCall(undefined, 'sap-report-1', 'active'));
+    expect(get.parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' });
+    expect(get.parameters.workflowInputs).toMatchObject({ mappingMode: 'defineBelow', value: { name: 'sap-report-1', want: 'active' } });
+    expect(content(w.nodes[1])).toContain('- The workflow **RPA: Approved steps** (Workflow, From list): **Get active steps (sap-report-1)**. Until it is picked the bot stops there.');
+    expect(JSON.stringify(w)).not.toContain(STEPS_TABLE);
     // Run steps: signed steps from that row, Name and Expected Version, AI Repair off (it runs as generated).
     expect(byName(w, 'sap-report-1').parameters).toEqual({
       operation: 'runSteps',
@@ -584,7 +581,9 @@ describe('buildWorkflow', () => {
     const w = buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'Run', draft: odd }]), [draft(odd)], { name: 'odd', source: 'steps' });
     lint(w);
     const get = `Get active steps (${odd})`;
-    expect(byName(w, get).type).toBe('n8n-nodes-base.dataTable');
+    expect(byName(w, get).type).toBe('n8n-nodes-base.executeWorkflow');
+    // Its name goes to RPA: Approved steps as it is, a literal (no "="): n8n reads no expression in it.
+    expect((byName(w, get).parameters as { workflowInputs: { value: { name: string } } }).workflowInputs.value.name).toBe(odd);
     // The Run steps is named after its step list, whatever the flow calls it.
     const p = byName(w, odd).parameters as { signature: string };
     expect(p.signature).not.toContain('}} {{');
@@ -793,6 +792,28 @@ describe('buildWorkflow', () => {
       expect(runOptions(buildWorkflow(flow, [draft('m-1'), draft('m-2')], { name: 'm', codeWorkflow: { id, timeoutSeconds: 120 } }), 'm-1')).not.toHaveProperty('codeWorkflowId');
     }
   });
+  it('the Approved Steps Workflow of the import is the workflow every Get active steps calls, by ID; without it each call is unpicked and Set once names it', () => {
+    const flow = flowOf([{ kind: 'browser', sequence: 1, displayName: 'Log in' }, { kind: 'browser', sequence: 2, displayName: 'Export' }]);
+    const gets = ['Get active steps (m-1)', 'Get active steps (m-2)'];
+    const set = buildWorkflow(flow, [draft('m-1'), draft('m-2')], { name: 'm', approvedStepsWorkflow: 'wf-approved-1' });
+    lint(set);
+    for (const [i, get] of gets.entries()) {
+      expect(byName(set, get)).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
+      expect(byName(set, get).parameters).toEqual(approvedStepsCall('wf-approved-1', `m-${i + 1}`, 'active'));
+      expect(byName(set, get).parameters.workflowId).toEqual({ __rl: true, mode: 'id', value: 'wf-approved-1' });
+    }
+    expect(content(byName(set, 'Set once'))).not.toContain('RPA: Approved steps');
+    // Without it (an import form the setup command did not set up), or with an ID that would read as an expression:
+    // the calls name the workflow unpicked, n8n stops there with its own message until it is picked, and Set once says so.
+    for (const approvedStepsWorkflow of [undefined, '', '={{ $json.id }}', 'a{{ b }}']) {
+      const w = buildWorkflow(flow, [draft('m-1'), draft('m-2')], { name: 'm', approvedStepsWorkflow });
+      lint(w);
+      for (const get of gets) expect(byName(w, get).parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' });
+      expect(content(byName(w, 'Set once'))).toContain(`- The workflow **RPA: Approved steps** (Workflow, From list): **${gets[0]}**, **${gets[1]}**. Until it is picked the bot stops there.`);
+      // Never a read of the steps table in its place.
+      expect(JSON.stringify(w)).not.toContain(STEPS_TABLE);
+    }
+  });
 
   it('the run options the import was proven with go to every Run steps: Max Seconds when not the default, Also Allow These Sites on browser steps', () => {
     const runOptions = (w: WorkflowJson, run: string) => (byName(w, run).parameters as { options: Record<string, unknown> }).options;
@@ -899,14 +920,15 @@ describe('buildWorkflow', () => {
     const flow = flowOf(Array.from({ length: total }, (_, i): FlowNode => ({ kind: 'browser', sequence: i + 1, displayName: `Browser ${i + 1}` })));
     const w = buildWorkflow(flow, Array.from({ length: total }, (_, i) => draft(`cap-${i + 1}`)), { name: 'cap' });
     lint(w);
-    // The two triggers, the steps table, the six run log nodes and 245 pairs of two nodes: a 246th would take the
-    // workflow past MAX_WORKFLOW_NODES (one node is left, and a pair is never drawn by half).
+    // The two triggers, the six run log nodes and 246 pairs of two nodes (Get active steps and Run steps): a 247th would
+    // take the workflow past MAX_WORKFLOW_NODES (a pair is never drawn by half).
     const runs = w.nodes.filter((n) => n.type === NODE_TYPE);
-    expect(runs).toHaveLength(245);
-    expect(w.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable')).toHaveLength(245 + 4);
-    expect(working(w)).toHaveLength(MAX_WORKFLOW_NODES - 1);
+    expect(runs).toHaveLength(246);
+    expect(w.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toHaveLength(246);
+    expect(w.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable')).toHaveLength(3);
+    expect(working(w)).toHaveLength(MAX_WORKFLOW_NODES);
     expect(w.nodes.length).toBeLessThanOrEqual(MAX_WORKFLOW_NODES + 3);
-    expect(content(byName(w, '55 more activities'))).toContain('see the report');
+    expect(content(byName(w, '54 more activities'))).toContain('see the report');
     // After a pair that did not fit, nothing smaller is drawn out of order.
     const mixed = buildWorkflow(flowOf([
       ...Array.from({ length: 491 }, (_, i): FlowNode => ({ kind: 'wait', seconds: 1, displayName: `W ${i}` })),
@@ -932,7 +954,7 @@ describe('buildWorkflow', () => {
       script: { surface: 'desktop' as const, name: 'm-2', version: 1, app: { exe: 'App.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ name: 'x' }] } } }] },
     };
     const flow = flowOf([{ kind: 'browser', sequence: 1, displayName: 'Log in' }, { kind: 'desktop', sequence: 2, displayName: 'Desk' }, { kind: 'credential', asset: 'Portal', displayName: 'Get' }]);
-    const w = buildWorkflow(flow, [draft('m-1')], { name: 'm', desktopDrafts: [desktop], credentials: passed });
+    const w = buildWorkflow(flow, [draft('m-1')], { name: 'm', desktopDrafts: [desktop], credentials: passed, approvedStepsWorkflow: 'wf-approved' });
     expect(byName(w, 'm-1').credentials).toEqual({ playwrightBrowserApi: passed.browser, playwrightSiteLoginApi: passed.siteLogin, rpaStepVerifyApi: passed.verify });
     expect(byName(w, 'm-2').credentials).toEqual({ rpaDesktopRunnerApi: passed.desktopRunner, rpaStepVerifyApi: passed.verify });
     // The workflow that runs the bot checks its approval and never holds the key that makes one.
@@ -959,7 +981,7 @@ describe('buildWorkflow', () => {
     expect(content(byName(w, 'Credential: Portal'))).not.toContain('Pick one there');
     // Only well-formed references are passed on: anything else is left for the person to pick.
     const odd = buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'Log in' }]), [draft('m-1')], {
-      name: 'm', credentials: { browser: { id: '', name: 'x' }, siteLogin: { id: 7 as unknown as string, name: 'y' }, verify: { id: 'k'.repeat(65), name: 'z' } },
+      name: 'm', credentials: { browser: { id: '', name: 'x' }, siteLogin: { id: 7 as unknown as string, name: 'y' }, verify: { id: 'k'.repeat(65), name: 'z' } }, approvedStepsWorkflow: 'wf-approved',
     });
     expect(byName(odd, 'm-1').credentials).toBeUndefined();
     expect(byName(odd, 'm-1').notes).toContain('Pick RPA Browser, RPA Site Login and RPA Step Verification here.');
@@ -969,18 +991,14 @@ describe('buildWorkflow', () => {
   it('every run writes the run log, and a failed run still ends as failed: Create run log table → … → Run steps → Log run, error → Log failed run → Stop and Error', () => {
     const w = buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'bot', draft: 'bot' }]), [draft('bot')], { name: 'bot', source: 'chrome' });
     lint(w);
-    // Small: 6 nodes before the tables and the run log (two stickies, two triggers, Get active steps, Run steps), 13 with them.
+    // Small: 6 nodes before the run log (two stickies, two triggers, Get active steps, Run steps), 12 with it. No steps
+    // table: Get active steps asks RPA: Approved steps, which reads the table where the approvals are.
     expect(w.nodes.map((n) => n.name)).toEqual([
-      'About this import', 'Set once', 'Run the bot', 'On a schedule', 'Create steps table', 'Create run log table', 'Get active steps (bot)', 'bot',
+      'About this import', 'Set once', 'Run the bot', 'On a schedule', 'Create run log table', 'Get active steps (bot)', 'bot',
       'Log run', 'Write run row', 'Log failed run', 'Write failed run row', 'Stop and Error',
     ]);
-    expect(targets(w, 'Run the bot')).toEqual([['Create steps table']]);
-    expect(targets(w, 'On a schedule')).toEqual([['Create steps table']]);
-    // On an n8n without the tables (the file moved to another n8n), Get active steps finds nothing: Run steps then says so.
-    expect(targets(w, 'Create steps table')).toEqual([['Create run log table']]);
-    expect(byName(w, 'Create steps table').parameters).toEqual({
-      resource: 'table', operation: 'create', tableName: 'playwright_steps', columns: { column: STEPS_TABLE_COLUMNS.map((c) => ({ name: c.name, type: c.type })) }, options: { createIfNotExists: true },
-    });
+    expect(targets(w, 'Run the bot')).toEqual([['Create run log table']]);
+    expect(targets(w, 'On a schedule')).toEqual([['Create run log table']]);
     expect(targets(w, 'Create run log table')).toEqual([['Get active steps (bot)']]);
     expect(targets(w, 'bot')).toEqual([['Log run'], ['Log failed run']]);
     expect(targets(w, 'Log run')).toEqual([['Write run row']]);
@@ -1136,10 +1154,10 @@ describe('buildWorkflow', () => {
     });
     const PASSED = { browser: { id: 'b1', name: 'RPA Browser' }, siteLogin: { id: 's1', name: 'RPA Site Login account' }, verify: { id: 'k1', name: 'RPA Step Verification' }, desktopRunner: { id: 'r1', name: 'RPA Desktop Runner' } };
     const kinds: [string, WorkflowJson, number][] = [
-      ['a recording', buildWorkflow({ name: 'ERP Demo line items', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'ERP', draft: 'erp' }] }, [], { name: 'erp', desktopDrafts: [desktopDraft('erp', ['password'])], source: 'recording', credentials: PASSED }), 6],
+      ['a recording', buildWorkflow({ name: 'ERP Demo line items', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'ERP', draft: 'erp' }] }, [], { name: 'erp', desktopDrafts: [desktopDraft('erp', ['password'])], source: 'recording', credentials: PASSED, approvedStepsWorkflow: 'wf-approved' }), 6],
       ['a desktop step document', buildWorkflow({ name: 'erp', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'erp', draft: 'erp' }] }, [], { name: 'erp', desktopDrafts: [desktopDraft('erp')], source: 'steps' }), 6],
-      ['a Chrome export', buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'bot', draft: 'bot' }], 'Line items'), [draft('bot')], { name: 'bot', source: 'chrome', credentials: PASSED }), 6],
-      ['a browser step document', buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'sandbox-line-items', draft: 'sandbox-line-items' }], 'sandbox-line-items'), [draft('sandbox-line-items')], { name: 'sandbox-line-items', source: 'steps', credentials: PASSED }), 6],
+      ['a Chrome export', buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'bot', draft: 'bot' }], 'Line items'), [draft('bot')], { name: 'bot', source: 'chrome', credentials: PASSED, approvedStepsWorkflow: 'wf-approved' }), 6],
+      ['a browser step document', buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'sandbox-line-items', draft: 'sandbox-line-items' }], 'sandbox-line-items'), [draft('sandbox-line-items')], { name: 'sandbox-line-items', source: 'steps', credentials: PASSED, approvedStepsWorkflow: 'wf-approved' }), 6],
       // A UiPath project with both kinds, something not translated and a gold note: one line more for what was left out
       // and one for the colours.
       ['a UiPath project with both kinds', buildWorkflow(flowOf([

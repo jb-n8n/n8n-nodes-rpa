@@ -105,7 +105,9 @@ internal static class Program
         {
             EnrollAnswer answer;
             var route = new RouteLog(new ConsoleAndLog(log), ControlSignatures.AudienceOf(service));
-            using (var key = MachineKey.Create(keyName))
+            using var key = MachineKey.Create(keyName);
+            // Once the key is made: the installer removes the key this line names when its first install fails.
+            Console.WriteLine($"Made the machine key {keyName} in the Windows key store.");
             using (var handler = transport.Handler(route.Routed))
             using (var http = new HttpMessageInvoker(handler))
                 answer = Enrollment.EnrollAsync(http, service, token, name, key, log, CancellationToken.None).GetAwaiter().GetResult();

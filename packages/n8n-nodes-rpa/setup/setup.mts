@@ -65,6 +65,10 @@ import {
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { entryFailed, entryLine, setupEntry } from './entry.mjs';
+import { approvedStepsOn, approvedStepsValue, setupApprovedSteps } from './approved-steps.mjs';
+import { setupAlerts } from './alerts.mjs';
+import { differenceLines, judge, syncShipped, SYNCED, type Verdict } from './sync.mjs';
+import { SHIPPED_WORKFLOWS, stampOf } from '../nodes/Playwright/shipped-workflows.js';
 import { offerBrowser, removeBrowserTrial } from './browser.mjs';
 import { closingControl, readControl, setupControl } from './control.mjs';
 import { leftForYou, NO_PROJECTS, placePolicy, profilePolicy, profileProjects } from './profile.mjs';
@@ -263,14 +267,30 @@ const someNames = (names: string[]) => `${names.slice(0, 8).map((n) => `"${clean
  * A form to bring up to date: how it differs from this version's template, and for a form RPA 0.1.0 made (made010),
  * what a person changed in it since, as 0.1.0's own template tells it (handChanges010).
  */
-interface Update { changes: Changes; made010?: { hand?: Changes; toN8nSignIn: boolean } }
+interface Update { changes: Changes; made010?: { hand?: Changes; toN8nSignIn: boolean }; since?: Verdict }
+
+/**
+ * Where a form this command made stands against what its version shipped (sync.mts judge), with what an update keeps
+ * (updatedNodes) not counted as a change.
+ */
+const formVerdict = (workflow: any): Verdict => judge(workflow, SHIPPED_WORKFLOWS.importForm.id, (t, o) => updatedNodes(o, t), loadTemplate());
 
 /**
  * Says how a form this command (or RPA 0.1.0) made differs from this version's template and asks whether to update it.
  * Default no; without a terminal it asks nothing and changes nothing.
  */
-async function askUpdate(workflow: any, { changes, made010 }: Update, key?: Ref): Promise<boolean> {
+async function askUpdate(workflow: any, { changes, made010, since }: Update, key?: Ref): Promise<boolean> {
   const what = nameAndId(workflow);
+  // The form an older version of this command made, unchanged since: brought up to date without a question.
+  if (since?.state === 'shipped') {
+    detail(`updating the form ${what}: it is the form RPA ${since.version === '0.2.0' && !stampOf(workflow) ? '0.2.0 or earlier' : since.version} made, unchanged since`);
+    return true;
+  }
+  // Made by a later version than this command's: never taken back to this one.
+  if (since?.state === 'newer') {
+    say(`The form ${what} was made by RPA ${since.version}, later than this command's ${PACKAGE_VERSION}: it is not changed. Run the setup command of that version or later.`);
+    return false;
+  }
   // A name up to 0.2.0 becomes this version's (renamedForm): said here, as the update does it.
   const newName = renamedForm(String(workflow.name ?? ''));
   const nameKept = newName ? `the workflow's id (its name becomes "${newName}")` : "the workflow's name and id";
@@ -283,6 +303,12 @@ async function askUpdate(workflow: any, { changes, made010 }: Update, key?: Ref)
   if (changes.connections) say('  Connected differently:     the links between its nodes');
   const hand = made010?.hand;
   if (made010 && !hand) say('  Changed by hand since:     nothing. It is the form 0.1.0 made, with what you set in it.');
+  // What a person changed since the older version that made it (sync.mts): what an update loses.
+  if (since?.state === 'unknown') say(`  This command has no record of what RPA ${since.version} made, so it cannot tell what was changed by hand.`);
+  if (since?.state === 'edited') {
+    say(`  Changed in n8n since RPA ${stampOf(workflow) ? since.version : `${since.version} or earlier`} made it:`);
+    for (const line of differenceLines(since.edits)) say(`  ${line}`);
+  }
   if (hand) {
     say('  Changed by hand since 0.1.0 made it:');
     if (hand.removed.length) say(`    Added by hand:           ${someNames(hand.removed)}`);
@@ -436,7 +462,7 @@ async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], h
       continue;
     }
     const update: Update | undefined = !credentialWhy && changes && (own || made010)
-      ? { changes, ...(made010 ? { made010: { hand: handChanges010(r.json), toN8nSignIn: auth010 !== FORM_AUTH[options.formLogin] } } : {}) } : undefined;
+      ? { changes, ...(made010 ? { made010: { hand: handChanges010(r.json), toN8nSignIn: auth010 !== FORM_AUTH[options.formLogin] } } : { since: formVerdict(r.json) }) } : undefined;
     differs ??= {
       id: String(w.id), name: String(w.name), active: r.json.active === true, made010,
       why: credentialWhy ?? structuralDifference(r.json) ?? "its nodes' settings or connections differ from this version's template",
@@ -641,8 +667,10 @@ async function run(inputs: Inputs): Promise<number> {
   const siteIds = new Set(siteForm ? list.items.filter((c) => c?.type === CREDENTIALS.siteLogin && c?.name === options.siteLogin).map((c) => String(c.id)) : []);
   const carriesSite = (w: any) => startsAsForm(String(w?.name ?? ''))
     && siteIds.has(String(w?.nodes?.find((n: any) => n?.name === NODE.importSteps)?.credentials?.[CREDENTIALS.siteLogin]?.id));
+  // The first import form under another name: found by its stamp (a Site Login's own form keeps a name that says so).
+  const renamedFirst = (w: any) => !siteForm && !startsAsForm(String(w?.name ?? '')) && stampOf(w)?.id === SHIPPED_WORKFLOWS.importForm.id;
   // An archived workflow is not counted: n8n's API and its command line both list it, with isArchived true.
-  const named = workflows.items.filter((w) => w?.isArchived !== true && (names.test(String(w?.name ?? '')) || carriesSite(w)));
+  const named = workflows.items.filter((w) => w?.isArchived !== true && (names.test(String(w?.name ?? '')) || carriesSite(w) || renamedFirst(w)));
 
   // The project this run works in. Without --project-id, the key owner's personal project, learned from a workflow that
   // lives there; when none does, it is learned from the workflow this run makes, before any credential is chosen. Through
@@ -667,6 +695,11 @@ async function run(inputs: Inputs): Promise<number> {
   const botsSide = (spec: { name: string }) => bots !== undefined && spec !== SIGNING && spec !== FORM;
   const sideOf = (spec: { name: string }) => (botsSide(spec) ? bots : home);
   const createIn = (spec: { name: string }) => (botsSide(spec) ? bots : projectId);
+  // Every other shipped workflow the project has (RPA: Approve by email, One-time sign-in code, Operations, the examples):
+  // brought up to this version when it is an older version's copy, asked about when somebody changed it (sync.mts). With
+  // the profile, those of "RPA bots" too.
+  await syncShipped({ client, workflows: workflows.items, home }, SYNCED);
+  if (bots !== undefined) await syncShipped({ client, workflows: workflows.items, home: bots }, SYNCED);
   // --code-workflow: found by its name before anything is made, as a literal pick (never an expression).
   const code = options.codeWorkflow !== undefined ? codeWorkflowRef(workflows.items, options.codeWorkflow, home) : undefined;
   // The project is not known yet (no workflow tells it): the one of that name is used only when n8n says it is in the
@@ -1012,6 +1045,11 @@ async function run(inputs: Inputs): Promise<number> {
   const siteRef: Ref | undefined = SITE && siteMine ? { id: String(siteMine.id), name: SITE.name } : undefined;
   if (SITE && !siteRef) say(`not used credential "${clean(SITE.name)}": this run does not use what it found in the shared project, so no Site Login is set. Pick one on "${NODE.importSteps}" and "${NODE.signSteps}" in n8n.`);
 
+  // RPA: Approved steps, made or brought up to date and published before the form names it: Import steps hands its id
+  // on (Options → Approved Steps Workflow), and the workflow the form hands over calls it for the approved steps.
+  const reader = (await setupApprovedSteps({ client, workflows: workflows.items, home, projectId })).ref;
+  const readerSaid = `"${clean(reader.name)}" (id ${clean(reader.id)}) in Options → Approved Steps Workflow on "${NODE.importSteps}"`;
+
   const reused = workflow !== undefined;
   let updated = false;
   if (workflow && updating) {
@@ -1051,6 +1089,10 @@ async function run(inputs: Inputs): Promise<number> {
     const codeSaid = codeTo ? `"${clean(codeTo.name)}" (id ${clean(codeTo.id)}) in Options → One-Time Code Workflow on "${NODE.importSteps}"` : '';
     if (codeTo && !codeWas) set.push(codeSaid);
     const imp = nodeOf(w, NODE.importSteps);
+    // RPA: Approved steps where Options → Approved Steps Workflow is empty, or names a workflow n8n no longer has.
+    const readerWas = approvedStepsOn(w, NODE.importSteps);
+    const readerTo = imp && (readerWas === undefined || !workflows.items.some((x) => x?.isArchived !== true && String(x?.id) === readerWas)) ? reader : undefined;
+    if (readerTo) set.push(readerSaid);
     const sign = nodeOf(w, NODE.signSteps);
     const creds = new Map<string, Record<string, Ref>>();
     const put = (name: string, type: string, ref: Ref) => creds.set(name, { ...(creds.get(name) ?? {}), [type]: ref });
@@ -1090,6 +1132,7 @@ async function run(inputs: Inputs): Promise<number> {
         }
         if (turnOn && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, allowPrivateNetwork: true } } };
         if (codeTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, codeWorkflowId: codeWorkflowValue(codeTo) } } };
+        if (readerTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, approvedStepsWorkflowId: approvedStepsValue(readerTo) } } };
         return out;
       });
       const r = await putWorkflow(client, w, (!updated && renameTo) || w.name, withSlots, w.connections);
@@ -1139,10 +1182,14 @@ async function run(inputs: Inputs): Promise<number> {
       code && codeWorkflowOn(workflow) !== code.ref.id ? `choose "${clean(code.ref.name)}" in Options → One-Time Code Workflow on "${NODE.importSteps}"` : '',
     ].filter(Boolean);
     if (wouldSet.length) say(`The form ${updated ? 'kept what it had' : 'was left as it is'}, without what you asked for: in n8n, ${wouldSet.join(', and ')}, then publish it again.`);
+    // Another workflow picked there by hand is kept: the workflow the form hands over calls that one.
+    const readerOther = approvedStepsOn(workflow, NODE.importSteps);
+    if (readerOther && readerOther !== reader.id) say(`Its Options → Approved Steps Workflow on "${NODE.importSteps}" names the workflow with id ${clean(readerOther)}, and was left as it is: the workflow the form hands over calls that one. To use this run's, choose ${readerSaid} in n8n, then publish it again.`);
     // A form reused as it is keeps its settings: one the MCP may see is said, never changed here.
     if (workflow.settings?.availableInMCP !== false) say(`The n8n MCP may see the form ${nameAndId(workflow)}: in n8n, open its Settings and turn off Available in MCP, so that an agent connected through the MCP cannot change or run it.`);
   } else {
-    const wired = wire(nodes as Record<string, any>[], { form: formRef, signing: signing.ref, verify: verifyRef, browser: browserRef, runner: runnerRef, siteLogin: siteRef });
+    const withReader = (nodes as Record<string, any>[]).map((n) => (n.name === NODE.importSteps ? { ...n, parameters: { ...n.parameters, options: { ...n.parameters.options, approvedStepsWorkflowId: approvedStepsValue(reader) } } } : n));
+    const wired = wire(withReader, { form: formRef, signing: signing.ref, verify: verifyRef, browser: browserRef, runner: runnerRef, siteLogin: siteRef });
     if (made) {
       const r = await putWorkflow(client, made, workflowName, wired, made.connections);
       if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set the credentials on the workflow "${workflowName}" (id ${clean(made.id)}) (${client.reason(r)}). It is not published.`);
@@ -1216,7 +1263,7 @@ async function run(inputs: Inputs): Promise<number> {
     try {
       const e = await setupEntry({
         client, credentials: list.items, workflows: workflows.items, home: bots ?? home, projectId: bots ?? projectId, signing: signing.ref, verify: verifyRef, browser: browserRef, site: siteRef, form: workflow,
-        allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}),
+        allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}), approvedSteps: reader,
       });
       entry = e;
       if (e.renamedFrom) say(`Renamed the agent entry "${clean(e.renamedFrom)}" (id ${clean(e.id)}) to "${clean(e.name)}", its name from this version on.`);
@@ -1291,7 +1338,10 @@ async function setupCommand(argv: string[]): Promise<number> {
       return 0;
     }
     verbose.on = options.verbose;
-    return await run(await readInputs(options, process.env));
+    const inputs = await readInputs(options, process.env);
+    // --alerts: only RPA: Operations. The node must be installed with its RPA Control credential type (List machines).
+    if (options.alerts !== undefined) return await setupAlerts(inputs, () => (inputs.cli ? checkCli : checkN8n)(inputs, [{ type: CONTROL.type, fields: ['url', 'clientKey'] }]));
+    return await run(inputs);
   } catch (err) {
     // What led to the stop, as --verbose would have shown it, before the reason.
     replayDetails();

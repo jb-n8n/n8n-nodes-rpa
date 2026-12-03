@@ -1,8 +1,8 @@
 # The node on the n8n versions it supports, end to end (docs/reference/compatibility.md): the oldest supported n8n, n8n's
 # current stable release and its current beta, the last two read from n8n's npm dist-tags when the run starts. For each,
 # docker/test/n8n-compat.sh builds docker/n8n.Dockerfile on that n8n, starts the compose stack, checks that n8n loaded the
-# node and its credentials, runs the setup command, imports the shipped workflows and runs the Hello world example
-# against the sample site. Oldest and stable must pass; beta may fail, and the run's summary and a warning say so.
+# node and its credentials, runs the setup command, imports the shipped workflows, runs the Hello world example
+# against the sample site, and runs the retention pass of RPA: Operations on rows made for it (what it deletes). Oldest and stable must pass; beta may fail, and the run's summary and a warning say so.
 # Runs on pull requests that change what it builds or runs, nightly (a new n8n release is tested the night it is
 # published; it also covers main after a merge, which the pull request's run already tested) and on demand. Uses no
 # repository secrets: the script makes its own tokens. Actions are pinned by full commit SHA.
@@ -102,7 +102,7 @@ jobs:
           {
             echo "### n8n $VERSION ($CHANNEL): $result"
             echo '```'
-            grep -E '^(== |n8n loaded|imported:|Hello world:|FAIL|n8n-compat:|n8n did not|the container runs)' "$RUNNER_TEMP/n8n-compat.log" || true
+            grep -E '^(== |n8n loaded|imported:|Hello world:|tables:|FAIL|n8n-compat:|n8n did not|the container runs)' "$RUNNER_TEMP/n8n-compat.log" || true
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
           if [ "$status" -ne 0 ] && [ "$CHANNEL" = beta ]; then

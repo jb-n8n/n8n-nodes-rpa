@@ -137,7 +137,7 @@
             "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
           }
         },
-        "replicas": { "type": "integer", "minimum": 1, "maximum": 1, "description": "One replica until the replicas share leadership." },
+        "replicas": { "type": "integer", "minimum": 1, "maximum": 2, "description": "1, or 2 of which one leads (2 needs networkPolicy.enabled)." },
         "publicHosts": { "type": ["array", "null"], "maxItems": 32, "items": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$" } },
         "tls": {
           "type": "object",

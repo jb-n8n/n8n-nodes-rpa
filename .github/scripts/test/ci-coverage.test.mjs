@@ -149,7 +149,8 @@ test('nightly-failed needs every other job of ci.yml', () => {
 // The guard tests themselves: these files, run by this one step of the packages job, which nothing makes optional. A
 // guard renamed, deleted or moved out of the glob, or a step given an if: or continue-on-error, fails here.
 const GUARDS = [
-  'changes.test.mjs', 'ci-coverage.test.mjs', 'codeql-paths.test.mjs', 'ci-result.test.mjs', 'control-e2e-check.test.mjs', 'desktop-paths.test.mjs', 'desktop-release-tag.test.mjs',
+  'changes.test.mjs', 'ci-coverage.test.mjs', 'codeql-paths.test.mjs', 'ci-result.test.mjs', 'control-e2e-check.test.mjs', 'desktop-paths.test.mjs', 'desktop-release-msi.test.mjs',
+  'desktop-release-tag.test.mjs',
   'scheduled-failure.test.mjs', 'test-claims.test.mjs', 'test-focus.test.mjs', 'test-skips.test.mjs',
 ];
 const GUARD_STEP = '      - run: node --test ".github/scripts/test/*.test.mjs"';

@@ -12,6 +12,11 @@
 //                                                           a run offered to the dead machine waits that long for it,
 //                                                           and is then served by another machine
 //   node control-e2e-check.mjs refused <code> <file>        the run failed with RPA Control's error <code>
+//   node control-e2e-check.mjs long <machine> <steps> <file>
+//                                                           the long run (rpa-e2e-long) finished with its normal
+//                                                           result: it went through on <machine>, and each of its
+//                                                           <steps> reads gave the machine's name (s01, s02, ... and
+//                                                           machine for the last)
 import { existsSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { CONTROL_LIMITS } from '../../images/control/protocol/limits.mjs';
@@ -72,6 +77,17 @@ if (mode === 'ran') {
   if (item.error === undefined) fail(`${name}: the run went through on ${item.machine}, but RPA Control should have refused it with ${arg}`);
   if (item.details?.controlError !== arg) fail(`${name}: the run failed, but not with ${arg}: ${said(item)}`);
   console.log(`${name}: refused with ${arg}, as expected: ${String(item.error).slice(0, 300)}`);
+} else if (mode === 'long') {
+  const [stepsText, file, ...rest] = files;
+  const steps = Number(stepsText);
+  if (!arg || !Number.isInteger(steps) || steps < 2 || !file || rest.length) fail('usage: long <machine> <steps> <file>');
+  const { name, item } = answer(file);
+  if (item.error !== undefined) fail(`${name}: the run failed: ${said(item)}`);
+  if (item.machine !== arg) fail(`${name}: the run names machine ${JSON.stringify(item.machine)}, not ${arg}`);
+  const keys = [...Array.from({ length: steps - 1 }, (_, i) => `s${String(i + 1).padStart(2, '0')}`), 'machine'];
+  const wrong = keys.filter((k) => item.values?.[k] !== arg);
+  if (wrong.length) fail(`${name}: ${wrong.length} of ${steps} reads did not give ${arg}: ${wrong.slice(0, 5).map((k) => `${k}=${JSON.stringify(item.values?.[k])}`).join(', ')}`);
+  console.log(`${name}: the run finished with its normal result on ${arg}: all ${steps} reads, in ${JSON.stringify(item.durationMs)} ms`);
 } else {
-  fail('usage: control-e2e-check.mjs ran <pattern> <file>... | refused <code> <file>');
+  fail('usage: control-e2e-check.mjs ran <pattern> <file>... | refused <code> <file> | long <machine> <steps> <file>');
 }

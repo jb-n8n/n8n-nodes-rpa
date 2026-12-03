@@ -8,7 +8,8 @@ metadata:
   labels:
     {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
 spec:
-  # One replica: a node drain may still move it, and the machines connect again.
+  # One pod at a time: with one replica a node drain may still move it, and the machines connect again; with two, one
+  # is always up while a drain moves the other.
   maxUnavailable: {{ .Values.control.podDisruptionBudget.maxUnavailable }}
   unhealthyPodEvictionPolicy: AlwaysAllow
   selector:

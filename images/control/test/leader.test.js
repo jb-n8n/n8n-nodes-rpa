@@ -13,13 +13,16 @@
 // same proportions, to show the order of the fence and the takeover end to end.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer as createNetServer, connect as netConnect } from 'node:net';
+import { publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
 import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { createAudit, recordEvent } from '../src/audit.mjs';
 import { migrate } from '../src/db.mjs';
 import { createLeader, LEASE, NotLeaderError } from '../src/leader.mjs';
 import { createControl, createPool } from '../src/server.mjs';
+import { createToken } from '../src/tokens.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { fakePool, get, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
 
@@ -168,6 +171,31 @@ test('a renewal that times out is tried again after a third of the renewal time,
     assert.equal(leader.isLeader(), true, 'past the first renewal\'s fence it still leads');
     clock.t = stub.renewals[1].at + LEASE.fenceMs;
     assert.equal(leader.isLeader(), false, 'and fences 7 s after the renewal that went through');
+  } finally {
+    leader.close();
+  }
+});
+
+test('a fence timer that fires before its time on the clock waits out the rest: the leader fences without a renewal round', async () => {
+  const clock = manualClock();
+  const stub = leaseStub(clock);
+  const mem = memoryLog();
+  // The next renewal round is a minute away, so only the fence timer can stop this leader.
+  const times = { renewMs: 60_000, fenceMs: 60, takeoverMs: 120, holdMs: 30 };
+  const leader = createLeader({ pool: stub, leasePool: stub, log: mem.log, holder: 'test-host/a', now: clock.now, times });
+  const changes = [];
+  leader.subscribe((change) => changes.push(change));
+  try {
+    await leader.start();
+    assert.equal(leader.isLeader(), true);
+    // The manual clock stands still: the timer (60 ms of real time) fires before the lease is over on the clock.
+    await sleep(200);
+    assert.equal(leader.isLeader(), true, 'a timer that fired early does not fence');
+    assert.equal(changes.filter((c) => !c.leading).length, 0);
+    // The clock passes the lease. No round and no call of check(): the timer that was set again fences.
+    clock.t += times.fenceMs;
+    await until(() => changes.some((c) => !c.leading && c.reason === 'fenced'), 2_000, 'the leader fences by its own timer once the clock has passed the lease');
+    assert.match(mem.text(), /"msg":"stopped leading"/);
   } finally {
     leader.close();
   }
@@ -557,6 +585,60 @@ test('two controls: both answer /healthz, the follower answers 503, the leader t
       assert.equal((await leaseRow(db)).holder, null);
     } finally {
       for (const c of controls) await c.close(0);
+    }
+  }, { clocks: { a: clock.now } });
+});
+
+test('an enrollment answered not_leader after its body was read leaves nothing behind, and the same request to the leader enrolls', { skip: dbSkip }, async () => {
+  const clock = manualClock();
+  await withReplicas(async ({ db, a, b }) => {
+    const logs = [memoryLog(), memoryLog()];
+    const ca = createControl({ config: testConfig(), pool: a.rawPool, log: logs[0].log, leader: a });
+    const cb = createControl({ config: testConfig(), pool: b.rawPool, log: logs[1].log, leader: b });
+    try {
+      await a.tick();
+      for (const c of [ca, cb]) await c.listen(LOOPBACK);
+      const { token } = await createToken(db, { pool: 'finance', uses: 1, createdBy: 'test' });
+      const { privateKey, publicKey: keyObject } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const publicKey = publicKeyText(keyObject);
+      const fields = { audience: 'rpa.example.com:443', name: 'BOTPC-07', publicKey, tokenHash: secretHash(token) };
+      const body = JSON.stringify({ token, name: 'BOTPC-07', publicKey, proof: signText(privateKey, signedText('enroll', fields)) });
+      const enroll = (c) => fetch(`${c.address('service')}/v1/enroll`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })
+        .then(async (r) => ({ status: r.status, retryAfter: r.headers.get('retry-after'), json: await r.json() }));
+      const count = async (sql, values = []) => Number((await db.query(sql, values)).rows[0].n);
+      const state = async () => ({
+        machines: await count('SELECT count(*) AS n FROM machines'),
+        withKey: await count('SELECT count(*) AS n FROM machines WHERE public_key = $1', [publicKey]),
+        revokedKeys: await count('SELECT count(*) AS n FROM revoked_keys'),
+        usesLeft: (await db.query('SELECT uses_left FROM tokens WHERE hash = $1', [secretHash(token)])).rows[0].uses_left,
+        audit: await count("SELECT count(*) AS n FROM audit_outbox WHERE event->>'event' = 'machine.enroll'"),
+      });
+
+      // b takes the lease over; a's own clock has not moved, so it still thinks it leads, takes the request and reads
+      // its body, and only the check after BEGIN finds the lease gone.
+      await expire(db);
+      await b.tick();
+      assert.equal(a.isLeader(), true);
+      const before = await state();
+      const refused = await enroll(ca);
+      assert.deepEqual([refused.status, refused.retryAfter, refused.json.error], [503, '1', 'not_leader']);
+      assert.equal(a.isLeader(), false, 'the refused check tells a it lost the lease');
+      // Nothing is spent or kept: no machine, no key, the token's use, no audit event. The proof is a signature over
+      // fields that do not change (no nonce, no time), and RPA Control keeps no record of proofs it saw.
+      assert.deepEqual(await state(), before);
+      assert.equal(before.withKey, 0);
+      assert.equal(before.usesLeft, 1);
+      assert.ok(!logs[0].text().includes(token), 'the refused replica logs no token');
+
+      // The same body, unchanged, to the leader: one enrollment, one use of the one-use token.
+      const enrolled = await enroll(cb);
+      assert.equal(enrolled.status, 200);
+      assert.deepEqual([enrolled.json.name, enrolled.json.pool, enrolled.json.status], ['BOTPC-07', 'finance', 'active']);
+      const after = await state();
+      assert.deepEqual([after.withKey, after.usesLeft, after.audit], [1, 0, before.audit + 1]);
+    } finally {
+      await ca.close(0);
+      await cb.close(0);
     }
   }, { clocks: { a: clock.now } });
 });

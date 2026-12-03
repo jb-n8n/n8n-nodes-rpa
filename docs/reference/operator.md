@@ -3,7 +3,7 @@
 For whoever runs n8n and the browser: installing the node, where the browser runs and how it is guarded, queue mode,
 and the n8n settings that matter.
 
-**Contents:** [Install the node](#install-the-node) · [Where the browser runs](#where-the-browser-runs) ·
+**Contents:** [Install the node](#install-the-node) · [Upgrade the node](#upgrade-the-node) · [Where the browser runs](#where-the-browser-runs) ·
 [Queue mode](#queue-mode) · [Login breaker and run lock](#login-breaker-and-run-lock) · [Other settings](#other-settings)
 
 ## Install the node
@@ -35,6 +35,16 @@ and the n8n settings that matter.
   commit that built it (`npm view n8n-nodes-rpa@<version> dist.attestations`; `npm audit signatures` checks the
   signatures and counts the verified attestations of what is installed). The package's only runtime dependencies are
   `playwright-core`, `fflate` and `redis`, at exact versions.
+
+## Upgrade the node
+
+Install the new version as above, then run `npx n8n-nodes-rpa setup` once with the options you set it up with. It
+brings every shipped workflow your project has up to date: the import form, **RPA: Coding agent access**, **RPA:
+Approve by email**, **RPA: One-time sign-in code**, **RPA: Operations** and the examples. It finds each one by the
+version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keeps each workflow's name, id, settings and
+credentials, and what its **Set once** note has you set. A copy nobody changed is updated without a question. For a
+copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
+keeps that copy as it is. It adds no workflow the project does not have.
 
 ## Where the browser runs
 
@@ -297,7 +307,12 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
 - **Binary data**: traces, screenshots, PDFs and files are n8n binary data. Watch the database size, or use n8n's
   filesystem or S3 binary data mode.
 - **Who can roll a bot back**: anyone who can edit the `playwright_steps` Data Table can switch a bot back to an
-  earlier approved version. They cannot make it run steps nobody approved. Limit who can edit Data Tables.
+  earlier approved version. They cannot make it run steps nobody approved. Limit who can edit Data Tables. **RPA:
+  Operations** mails when a bot runs below its highest approved version.
+- **Alerts and clean-up**: `npx n8n-nodes-rpa setup --alerts <address>` sets up **RPA: Operations**, which deletes
+  run rows and rejected or superseded step rows after 90 days, and mails about offline or outdated machines,
+  enrollments that wait for approval, runner policies that differ in a pool, rolled-back bots and failed runs. Without it the Data Tables grow
+  for good ([RPA: Operations](templates.md#rpa-operations)).
 - **A second site with its own Site Login** in the data feed needs a copy of **RPA: Approve by email** too, with the new
   Site Login on its **Sign steps**: steps signed by the original are bound to the original Site Login.
 - **Support**: best effort, through [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues). Report security

@@ -17,7 +17,7 @@
 //   its heartbeat says, or holding a channel the service opened), lastSeen (the latest of the stored and the live time), policyHash (from its last heartbeat);
 // - record(event): an event of the machine leg (machine.duplicate) is logged and handed to onEvent.
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { foldName, foldSql } from './names.mjs';
+import { foldName, foldSql, prefixPattern } from './names.mjs';
 
 /** A stored machine id: the machines table keys rows by uuid. Anything else is no machine (and is never queried). */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -63,6 +63,30 @@ export function createMachineStore(pool, writePool = pool) {
     async listMachines() {
       const r = await pool.query(`SELECT id::text AS id, name, pool, status, version, last_seen FROM machines ORDER BY ${foldSql('name')}, name`);
       return r.rows.map((row) => ({ id: row.id, name: row.name, pool: row.pool, status: row.status, version: row.version, lastSeen: row.last_seen }));
+    },
+    /**
+     * One page of the stored machines, by name without ASCII case, and how many match: names starting with `prefix`,
+     * with `status`, among `ids` or not among `notIds` (each optional). { total, rows }.
+     */
+    async pageMachines({ prefix = '', status, ids, notIds, limit, offset }) {
+      const where = [];
+      const values = [];
+      const add = (sql, value) => {
+        values.push(value);
+        where.push(sql.replace('?', `$${values.length}`));
+      };
+      if (prefix !== '') add(`${foldSql('name')} LIKE ? ESCAPE '\\'`, prefixPattern(prefix));
+      if (status !== undefined) add('status = ?', status);
+      if (ids !== undefined) add('id = ANY(?::uuid[])', ids);
+      if (notIds !== undefined) add('NOT (id = ANY(?::uuid[]))', notIds);
+      const filter = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const count = await pool.query(`SELECT count(*)::int AS n FROM machines ${filter}`, values);
+      const r = await pool.query(
+        `SELECT id::text AS id, name, pool, status, version, last_seen FROM machines ${filter}
+          ORDER BY ${foldSql('name')}, name LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+        [...values, limit, offset],
+      );
+      return { total: count.rows[0].n, rows: r.rows.map((row) => ({ id: row.id, name: row.name, pool: row.pool, status: row.status, version: row.version, lastSeen: row.last_seen })) };
     },
   };
 }
@@ -127,6 +151,26 @@ export function createRegistry({
   }
 
   const online = (entry) => entry.lastHeartbeatAt !== undefined && now() - entry.lastHeartbeatAt < offlineAfterMs;
+
+  /** A stored row with what this replica knows live: online, busy, the newest last seen, the declared version. */
+  function withLive(row) {
+    const entry = live.get(row.id);
+    const isOnline = entry !== undefined && online(entry);
+    const stored = row.lastSeen ? new Date(row.lastSeen) : undefined;
+    const latest = entry?.lastSeenAt && (!stored || entry.lastSeenAt > stored) ? entry.lastSeenAt : stored;
+    return {
+      machineId: row.id,
+      name: row.name,
+      pool: row.pool,
+      status: row.status,
+      version: entry?.heartbeat?.version ?? row.version ?? null,
+      online: isOnline,
+      busy: isOnline && (entry.heartbeat?.busy === true || entry.channel !== undefined),
+      lastSeen: latest ? latest.toISOString() : null,
+      // As the machine's last heartbeat declared it (declared, not verified); undefined until it sent one.
+      policyHash: entry?.heartbeat?.policyHash,
+    };
+  }
 
   return {
     findMachine: (machineId) => machines.findMachine(machineId),
@@ -225,24 +269,22 @@ export function createRegistry({
     /** Every stored machine with its state on this replica: online, busy, lastSeen (RFC 3339 or null). */
     async list() {
       const rows = await machines.listMachines();
-      return rows.map((row) => {
-        const entry = live.get(row.id);
-        const isOnline = entry !== undefined && online(entry);
-        const stored = row.lastSeen ? new Date(row.lastSeen) : undefined;
-        const latest = entry?.lastSeenAt && (!stored || entry.lastSeenAt > stored) ? entry.lastSeenAt : stored;
-        return {
-          machineId: row.id,
-          name: row.name,
-          pool: row.pool,
-          status: row.status,
-          version: entry?.heartbeat?.version ?? row.version ?? null,
-          online: isOnline,
-          busy: isOnline && (entry.heartbeat?.busy === true || entry.channel !== undefined),
-          lastSeen: latest ? latest.toISOString() : null,
-          // As the machine's last heartbeat declared it (declared, not verified); undefined until it sent one.
-          policyHash: entry?.heartbeat?.policyHash,
-        };
-      });
+      return rows.map(withLive);
+    },
+
+    /**
+     * One page of the stored machines with their state, as list() gives it, and how many match: { total, machines }.
+     * state: pending, released, revoked (the stored status), online or offline (an active machine with or without a
+     * live leg here); prefix: names that start with it, without regard to ASCII case.
+     * @param {{ prefix?: string, state?: 'pending' | 'released' | 'revoked' | 'online' | 'offline', limit: number, offset: number }} query
+     */
+    async page({ prefix = '', state, limit, offset }) {
+      const onlineIds = () => [...live.values()].filter(online).map((e) => e.machineId);
+      const filter = state === 'online' ? { status: 'active', ids: onlineIds() }
+        : state === 'offline' ? { status: 'active', notIds: onlineIds() }
+          : state === undefined ? {} : { status: state };
+      const { total, rows } = await machines.pageMachines({ prefix, ...filter, limit, offset });
+      return { total, machines: rows.map(withLive) };
     },
 
     /** An event of the machine leg: logged by its type and machine id, and handed to onEvent. */

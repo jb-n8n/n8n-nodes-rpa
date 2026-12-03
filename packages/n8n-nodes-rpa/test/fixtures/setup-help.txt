@@ -72,6 +72,11 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
   --verbose              print every step: what was found, reused, made, published and tested.
   --new-workflow         leave a "RPA: Import and approve a bot" that differs from the template alone and make a fresh one, with the date in its name.
                          With --site-login: a second form for that Site Login (see --site-login).
+  --alerts <email>       set up only "RPA: Operations", which mails alerts about the machines, the approved versions and
+                         failed runs to this address, with the SMTP account of RPA: Approve by email, and also deletes run
+                         rows, and rejected or superseded step rows, older than 90 days by default, every day at 3:00
+                         (Retention days in the workflow). Makes it or sets its address, and publishes it. Asks nothing else; give it
+                         with --url, --api-key, --no-api-key, --allow-http, --project-id and --verbose only.
 
 Secrets never go in flags. The command asks for them, or reads them from the environment (RPA Control's client key: from
 the file --control-key-file names):

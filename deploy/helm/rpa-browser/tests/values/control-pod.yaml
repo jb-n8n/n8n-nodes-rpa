@@ -1,4 +1,4 @@
-# RPA Control beside the browser service, with TLS in the pod: the certificate from an existing kubernetes.io/tls Secret,
+# RPA Control beside the browser service, as two replicas (one leads), with TLS in the pod: the certificate from an existing kubernetes.io/tls Secret,
 # a LoadBalancer Service on 443 for the machines, the admin key on, the migration Job with the owner role's URL, the
 # database's CA from a ConfigMap, a ServiceMonitor scraping the admin listener (Prometheus admitted by the admin policy),
 # audit delivery to a collector on its own port (its key from a Secret, its private CA from a ConfigMap), and the console
@@ -21,6 +21,7 @@ egress:
     - 203.0.113.0/24
 control:
   enabled: true
+  replicas: 2
   image:
     repository: ghcr.io/example/rpa-control
     tag: "0.3.0"

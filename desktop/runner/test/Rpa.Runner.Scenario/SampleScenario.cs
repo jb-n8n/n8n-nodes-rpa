@@ -2,7 +2,6 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Rpa.Runner.Scenario;
 
 // Drives a sample app (the WPF demo or the WebView2 demo) through the runner with what a bot does: sign in, search, read the
@@ -12,7 +11,8 @@ using Rpa.Runner.Scenario;
 // (works / does not work) from what they observed. Each probe has an expected verdict in ExpectedVerdicts, and the
 // scenario fails when a verdict differs from it, in either direction, so CI is green only while the runner does what the
 // support page (docs/reference/desktop-support.md) says. When the runner defects listed there are fixed, the verdicts
-// flip and the table is updated on purpose.
+// flip and the table is updated on purpose. A few rows are recorded without a verdict (RecordedOnly): the scenario
+// writes down what the runner returned and an issue says why it is not judged.
 internal sealed partial class Scenario
 {
     private const int RunLeaseMs = 120_000;
@@ -35,9 +35,9 @@ internal sealed partial class Scenario
 
     private sealed record Verdict(string Probe, string Result, string Note);
 
-    // The expected verdicts. A probe that varies between runs lists both. Issues: #120 check and uncheck report success
-    // without the change (WebView2), #121 fill reports success without a read-back (WebView2 date input), #138 the runner's select on a WebView2 <select> sometimes fails, #122 read returns
-    // the label or an empty text for a check box and a WPF combo box.
+    // The expected verdicts. A probe that varies between runs lists both, with why. The probes of check, uncheck, select,
+    // the date input's fill and the reads of a check box and a combo box are "works" only: the runner reports their
+    // success only once the control shows it (#120, #121, #122, #138).
     private const string Works = "works", Not = "does not work";
     private static readonly Dictionary<(string Kind, string Probe), (string[] Results, string Issue)> ExpectedVerdicts = new()
     {
@@ -46,8 +46,8 @@ internal sealed partial class Scenario
         [("wpf", Probe_CompanyByText)] = ([Works], ""),
         [("wpf", Probe_CompanyByPosition)] = ([Works], ""),
         [("wpf", Probe_FarRow)] = ([Not], ""),
-        [("wpf", Probe_ComboRead)] = ([Not], "#122"),
-        [("wpf", Probe_CheckRead)] = ([Not], "#122"),
+        [("wpf", Probe_ComboRead)] = ([Works], ""),
+        [("wpf", Probe_CheckRead)] = ([Works], ""),
         [("wpf", Probe_DateIso)] = ([Works], ""),
         // Depends on the image's culture: 3/15/2026 is 15 March only with US English.
         [("wpf", Probe_DateUs)] = ([Works, Not], ""),
@@ -59,20 +59,28 @@ internal sealed partial class Scenario
         [("webview2", Probe_CompanyByText)] = ([Works], ""),
         [("webview2", Probe_CompanyByPosition)] = ([Works], ""),
         [("webview2", Probe_FarRow)] = ([Not], ""),
-        // Varies between runs (#138): "the list has no item with the requested name", or "timeout: the element refused the action".
-        [("webview2", Probe_Select)] = ([Works, Not], "#138"),
-        [("webview2", Probe_SelectAgain)] = ([Works, Not], "#138"),
+        [("webview2", Probe_Select)] = ([Works], ""),
+        [("webview2", Probe_SelectAgain)] = ([Works], ""),
         [("webview2", Probe_ComboRead)] = ([Works], ""),
-        [("webview2", Probe_CheckRead)] = ([Not], "#122"),
-        // Varies between runs: the step reports success, and the page's box was seen unchecked after it (#120).
-        [("webview2", Probe_CheckCheck)] = ([Works, Not], "#120"),
-        [("webview2", Probe_Uncheck)] = ([Works, Not], "#120"),
-        // Varies between runs: the digits go to whichever part of the field has the focus (#121).
-        [("webview2", Probe_DateWhole)] = ([Works, Not], "#121"),
-        [("webview2", Probe_DateParts)] = ([Works, Not], "#121"),
+        [("webview2", Probe_CheckRead)] = ([Works], ""),
+        [("webview2", Probe_CheckCheck)] = ([Works], ""),
+        [("webview2", Probe_Uncheck)] = ([Works], ""),
+        [("webview2", Probe_DateWhole)] = ([Works], ""),
+        [("webview2", Probe_DateParts)] = ([Works], ""),
         [("webview2", Probe_Scroll)] = ([Works], ""),
         [("webview2", Probe_Screenshot)] = ([Works], ""),
     };
+
+    // Rows recorded in the findings table without a verdict: what the runner returned is written down, and the scenario
+    // does not pass or fail on it. Each names the issue that says why.
+    private const string Recorded = "recorded";
+    private static readonly Dictionary<(string Kind, string Probe), string> RecordedOnly = new()
+    {
+        // The whole date field's value as UI Automation gives it can stay the earlier date after its parts were typed.
+        [("webview2", Row_DateReadAfterParts)] = "#247",
+    };
+    private const string Row_DateReadAfterParts = "date input: read the whole field after typing its parts";
+    private const string PartsDate = "2027-04-20";
 
     private const string Probe_RowsInTree = "grid: every matching row is in the tree";
     private const string Probe_CellByOwnText = "grid cell: read a cell by its own text";
@@ -109,7 +117,6 @@ internal sealed partial class Scenario
         _runId = $"{kind}-" + Guid.NewGuid().ToString("N")[..8];
         var begun = false;
         var reachedEnd = false;
-        var lastDateRead = "";
         try
         {
             if (!await Step($"{s.Tech}: run.begin and app.launch", async () =>
@@ -178,24 +185,16 @@ internal sealed partial class Scenario
 
             if (!s.Wpf)
             {
-                // The runner's `select` on a web page's <select> sometimes fails (#138): the list does not open, or the element
-                // refuses the action. Both attempts are probes, and neither stops the scenario.
-                foreach (var probe in new[] { Probe_Select, Probe_SelectAgain })
+                // `select` on a web page's <select> (#138), twice, each time to another item than the list shows (the
+                // row's status is Closed): the second choice must replace the first, and the file must say Paused.
+                foreach (var (probe, item) in new[] { (Probe_Select, "Active"), (Probe_SelectAgain, "Paused") })
                     await Probe(s, probe, async () =>
                     {
-                        await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
+                        await Act(main(new { automationId = "cmbStatus" }), "select", new { value = item });
                         var shown = await Read(main(new { automationId = "cmbStatus" }));
-                        Expect(shown == "Paused", $"the step succeeded and the list reads \"{shown}\"");
-                        return "the item was chosen";
+                        Expect(shown == item, $"the step succeeded and the list reads \"{shown}\", not \"{item}\"");
+                        return $"{item} was chosen";
                     });
-                // Then the item is chosen with keys, always, whatever the probes returned: Home makes the first item
-                // (Active) the selection, so the step changes the value even when a probe had chosen Paused, and Down makes
-                // the second item (Paused) the selection. A closed <select> with the focus takes both keys at once.
-                if (!await Step("WebView2: choose Paused with keys (Home, then Down)", async () =>
-                    {
-                        await Act(main(new { automationId = "cmbStatus" }), "key", new { value = "Home" }, timeoutMs: ActTimeoutMs);
-                        await Act(main(new { automationId = "cmbStatus" }), "key", new { value = "Down" }, timeoutMs: ActTimeoutMs);
-                    })) return;
             }
             await Probe(s, Probe_ComboRead, async () =>
             {
@@ -211,7 +210,7 @@ internal sealed partial class Scenario
             await Probe(s, Probe_CheckRead, async () =>
             {
                 var shown = await Read(main(new { automationId = "chkVip" }));
-                Expect(new[] { "on", "checked", "true", "yes", "1" }.Contains(shown.Trim().ToLowerInvariant()), $"read returned \"{shown}\", not a checked state");
+                Expect(shown == "on", $"read returned \"{shown}\", not \"on\"");
                 return $"read returned \"{shown}\"";
             });
             await SetVip(s, false, firstTime: true);
@@ -225,21 +224,27 @@ internal sealed partial class Scenario
 
             await SetVip(s, true, firstTime: false);
 
-            await DateProbes(s, d => lastDateRead = d);
+            var partsRead = await DateProbes(s);
 
-            await Step($"{s.Tech}: Save again; the file holds vip true and the date the field showed", async () =>
+            string? saved = null;
+            var savedDate = s.Wpf ? DemoDate : PartsDate;
+            await Step($"{s.Tech}: Save again; the file holds vip true and the date that was typed ({savedDate})", async () =>
             {
                 await Act(main(new { automationId = "btnSave" }), "click", new { write = true });
                 var j = await FileWhere(kind, 2, f => f["vip"]?.GetValue<bool>() == true);
+                saved = j["renewal"]?.GetValue<string>();
                 ExpectCommon(j);
                 Expect(j["vip"]?.GetValue<bool>() == true, "vip is true");
-                if (s.Wpf) Expect(j["renewal"]?.GetValue<string>() == DemoDate, $"renewal is {DemoDate} (got {j["renewal"]?.ToJsonString()})");
-                else
-                {
-                    var shown = Regex.IsMatch(lastDateRead, @"^\d+-\d\d-\d\d$") ? lastDateRead : null;
-                    Expect(j["renewal"]?.GetValue<string>() == shown, $"renewal is what the field last read (\"{lastDateRead}\"), got {j["renewal"]?.ToJsonString()}");
-                }
+                Expect(saved == savedDate, $"renewal is {savedDate} (got {j["renewal"]?.ToJsonString()})");
             });
+            if (partsRead is not null)
+                Record(s, Row_DateReadAfterParts, saved is null
+                    ? $"read returned {partsRead}; the page's date is not known (the file was not read)"
+                    : partsRead == $"\"{saved}\""
+                        ? $"read returned {partsRead}, the date the page saved"
+                        : partsRead.StartsWith('"')
+                            ? $"read returned {partsRead} with no error, while the page saved \"{saved}\""
+                            : $"read returned {partsRead}, while the page saved \"{saved}\"");
 
             await ScrollProbe(s);
 
@@ -335,7 +340,9 @@ internal sealed partial class Scenario
 
     private Task<bool> WaitText(Sample s, string text, int ms = PageShowsMs) => Shows(TW(s.MainTitle, new { controlType = "Text", name = text }), ms);
 
-    private async Task DateProbes(Sample s, Action<string> lastRead)
+    /// <summary>The date probes. For WebView2, returns what a read of the whole field gave right after its parts were
+    /// typed (quoted, or the runner's error), for the recorded row; null for WPF.</summary>
+    private async Task<string?> DateProbes(Sample s)
     {
         var date = TW(s.MainTitle, new { automationId = s.DateId });
         async Task Reset()
@@ -359,31 +366,32 @@ internal sealed partial class Scenario
             {
                 await Act(date, "type", new { value = DemoDate }, timeoutMs: ActTimeoutMs);
                 var shown = await Read(date);
-                lastRead(shown);
                 Expect(ParsesAsDemoDate(shown), $"the field reads \"{shown}\"");
                 return $"the field reads \"{shown}\"";
             });
-            return;
+            return null;
         }
         await Reset();
         await Probe(s, Probe_DateWhole, async () =>
         {
             await Act(date, "type", new { value = "03152026" }, timeoutMs: ActTimeoutMs);
             var shown = await Read(date);
-            lastRead(shown);
             Expect(shown == DemoDate, $"the field reads \"{shown}\"");
             return $"the field reads \"{shown}\"";
         });
+        // An empty fill cannot empty a web page's date input (the page keeps its date, and the step says so), so the parts
+        // probe types another date than the probe before it: each part must change. The probe judges what the runner
+        // confirms, each part's own fill; the saved file then shows the date the page holds (Save again).
         await Reset();
         await Probe(s, Probe_DateParts, async () =>
         {
-            foreach (var (part, text) in new[] { ("Month", "03"), ("Day", "15"), ("Year", "2026") })
+            foreach (var (part, text) in new[] { ("Month", "04"), ("Day", "20"), ("Year", "2027") })
                 await Act(TW(s.MainTitle, new { automationId = s.DateId }, new { controlType = "Spinner", name = $"{part} Renewal date" }), "type", new { value = text }, timeoutMs: ActTimeoutMs);
-            var shown = await Read(date);
-            lastRead(shown);
-            Expect(shown == DemoDate, $"the field reads \"{shown}\"");
-            return $"the field reads \"{shown}\"";
+            return "each part's fill was confirmed on its part";
         });
+        // The read of the whole field right after the parts: recorded, not judged (#247).
+        try { return $"\"{await Read(date)}\""; }
+        catch (RunnerError e) { return $"an error ({e.Message.ReplaceLineEndings(" ")})"; }
     }
 
     private static bool ParsesAsDemoDate(string shown) =>
@@ -478,18 +486,32 @@ internal sealed partial class Scenario
         Console.WriteLine($"FINDING {s.Tech} | {name} | {result} | {note}");
     }
 
+    /// <summary>Writes a row of the findings table without a verdict (see RecordedOnly).</summary>
+    private void Record(Sample s, string name, string note)
+    {
+        _findings.Add((s.Kind, new Verdict(name, Recorded, note)));
+        Console.WriteLine($"FINDING {s.Tech} | {name} | {Recorded} | {note}");
+    }
+
     private void CheckVerdicts(string kind)
     {
         var problems = new List<string>();
         var ran = _findings.Where(f => f.Kind == kind).Select(f => f.Verdict).ToList();
         foreach (var v in ran)
         {
+            if (v.Result == Recorded)
+            {
+                if (!RecordedOnly.ContainsKey((kind, v.Probe))) problems.Add($"\"{v.Probe}\" was recorded and is not a recorded row");
+                continue;
+            }
             if (!ExpectedVerdicts.TryGetValue((kind, v.Probe), out var expected)) problems.Add($"\"{v.Probe}\" ran and the table does not list it");
             else if (!expected.Results.Contains(v.Result))
                 problems.Add($"\"{v.Probe}\" is \"{v.Result}\", the table expects {string.Join(" or ", expected.Results.Select(r => $"\"{r}\""))}{(expected.Issue == "" ? "" : " (" + expected.Issue + ")")}: {v.Note}");
         }
         foreach (var key in ExpectedVerdicts.Keys.Where(k => k.Kind == kind && !ran.Any(v => v.Probe == k.Probe)))
             problems.Add($"\"{key.Probe}\" is in the table and did not run");
+        foreach (var key in RecordedOnly.Keys.Where(k => k.Kind == kind && !ran.Any(v => v.Probe == k.Probe && v.Result == Recorded)))
+            problems.Add($"\"{key.Probe}\" is a recorded row and was not recorded");
         Expect(problems.Count == 0, string.Join("; ", problems));
     }
 
@@ -514,7 +536,8 @@ internal sealed partial class Scenario
         sb.AppendLine("| Control | Result | Issue | Note |").AppendLine("| --- | --- | --- | --- |");
         foreach (var f in _findings.Where(f => f.Kind == kind))
         {
-            var issue = ExpectedVerdicts.TryGetValue((kind, f.Verdict.Probe), out var e) ? e.Issue : "";
+            var issue = ExpectedVerdicts.TryGetValue((kind, f.Verdict.Probe), out var e) ? e.Issue
+                : RecordedOnly.TryGetValue((kind, f.Verdict.Probe), out var r) ? r : "";
             sb.AppendLine($"| {f.Verdict.Probe} | {f.Verdict.Result} | {issue} | {f.Verdict.Note.Replace("|", "/")} |");
         }
         Console.WriteLine();

@@ -123,10 +123,23 @@ function Read-RpaYes([string]$Question, [scriptblock]$Read) {
 }
 
 # Adds -Text (Get-RpaInstallLog's) to install.log in the install folder, where only administrators can change
-# anything; nothing when that folder is not there (a first install that failed before it copied the programs).
+# anything; nothing when that folder is not there (a first install that failed before it copied the programs). The log
+# follows the rule of every log of the package (RotatingLogFile in the runner): when the text would take it past 50 MiB,
+# install.1.log becomes install.2.log, install.log becomes install.1.log, and a new one starts. A rotation that fails
+# leaves the files as they are, and the text is added all the same.
 function Add-RpaInstallLog([hashtable]$Layout, [string]$Text) {
   if (-not (Test-Path -LiteralPath $Layout.InstallDir -PathType Container)) { return }
-  [IO.File]::AppendAllText((Join-Path $Layout.InstallDir 'install.log'), $Text, (New-Object Text.UTF8Encoding $false))
+  $file = Join-Path $Layout.InstallDir 'install.log'
+  $encoding = New-Object Text.UTF8Encoding $false
+  $info = New-Object IO.FileInfo $file
+  if ($info.Exists -and $info.Length + $encoding.GetByteCount($Text) -gt 50MB) {
+    $stem = Join-Path $Layout.InstallDir 'install'
+    try {
+      if (Test-Path -LiteralPath "$stem.1.log") { Move-Item -Force -LiteralPath "$stem.1.log" -Destination "$stem.2.log" -ErrorAction Stop }
+      Move-Item -Force -LiteralPath $file -Destination "$stem.1.log" -ErrorAction Stop
+    } catch { }
+  }
+  [IO.File]::AppendAllText($file, $Text, $encoding)
 }
 
 # At a console the steps are one progress line, which the window replaces as they go on and removes at the end
@@ -2391,14 +2404,15 @@ function Get-RpaEnrollmentAdvice([string]$Said) {
 # makes a new machine key in the Windows key store, enrolls the machine with RPA Control at -Url under -Name (the
 # computer's name when it is empty), and writes connection.json (SYSTEM and Administrators only) and install.json's
 # connection. What it says goes below the step; when it fails, its reason, and what to do about a refusal RPA Control
-# gave, fail the step. The RPA Supervisor started before the machine was enrolled, so it is restarted, and dials out
-# with the new settings; a failed restart is a warning, because the machine is enrolled by then and a later start of
-# the service connects.
+# gave, fail the step, and the key it said it made is kept in the run (EnrollmentKey) for the undo. The RPA Supervisor
+# started before the machine was enrolled, so it is restarted, and dials out with the new settings; a failed restart
+# is a warning, because the machine is enrolled by then and a later start of the service connects.
 function Invoke-RpaEnrollment([hashtable]$Run, [string]$Url, [Security.SecureString]$Token, [string]$Name, [string]$Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
   $exe = Join-Path (Join-Path $Run.Layout.InstallDir 'runner') 'RpaSupervisor.exe'
   $result = Invoke-RpaEnrollProgram $exe $Url $Token $Name $Proxy $Credential $CaFile
   foreach ($line in ($result.Output -split "`r?`n")) { if ($line.Trim()) { Write-Host ('    {0}' -f $line.Trim()) } }
   if ($result.Code -ne 0) {
+    $Run.EnrollmentKey = Get-RpaEnrollmentKeyName $result.Output
     $why = (@($result.Error -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ' '
     if (-not $why) { $why = 'RpaSupervisor.exe enroll ended with exit code {0}.' -f $result.Code }
     $advice = Get-RpaEnrollmentAdvice $why
@@ -2407,6 +2421,36 @@ function Invoke-RpaEnrollment([hashtable]$Run, [string]$Url, [Security.SecureStr
   }
   try { Restart-Service -Name $script:SupervisorService }
   catch { Write-Warning ('The RPA Supervisor could not be restarted ({0}); it connects to RPA Control when it starts next. Restart it with: Restart-Service ''RPA Supervisor''' -f $_.Exception.Message) }
+}
+
+# The machine key an enrollment made, from what RpaSupervisor.exe enroll printed once the key was made ("Made the
+# machine key <name> in the Windows key store."), or nothing. Only a name of the form the program gives its keys
+# (rpa-machine- and 8 hex digits) counts: a run never removes a key it did not make.
+function Get-RpaEnrollmentKeyName([string]$Said) {
+  $found = @([regex]::Matches($Said, '(?m)^\s*Made the machine key (rpa-machine-[0-9a-f]{8}) in the Windows key store\.\s*$') | ForEach-Object { $_.Groups[1].Value })
+  if ($found.Count -ne 1) { return $null }
+  $found[0]
+}
+
+# Removes the machine key -Name (one Get-RpaEnrollmentKeyName returned) from the machine key store of the Microsoft
+# Software Key Storage Provider; nothing when there is none. The RPA Supervisor makes a key that SYSTEM alone may use.
+# The installer the MSI runs (as SYSTEM) removes it; an administrator's run removed it too where that was tried (the
+# key's file is in the machine's key folder). A removal the key store refuses is thrown.
+function Remove-RpaMachineKey([string]$Name) {
+  if ($Name -cnotmatch '^rpa-machine-[0-9a-f]{8}$') { throw ('{0} is not the name of a key RpaSupervisor.exe enroll makes.' -f $Name) }
+  Add-Type -AssemblyName System.Core
+  $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+  $options = [Security.Cryptography.CngKeyOpenOptions]::MachineKey -bor [Security.Cryptography.CngKeyOpenOptions]::Silent
+  try { $key = [Security.Cryptography.CngKey]::Open($Name, $provider, $options) }
+  catch {
+    # NTE_BAD_KEYSET: there is no key of that name.
+    $inner = $_.Exception
+    while ($inner.InnerException) { $inner = $inner.InnerException }
+    if ($inner.HResult -eq -2146893802) { return }
+    throw $inner.Message
+  }
+  # Delete removes the key from the store and closes the handle.
+  $key.Delete()
 }
 
 # Points a firewall rule of the installer at another program; nothing when the rule is not there. Who may connect
@@ -2482,7 +2526,7 @@ function Restore-RpaModeBefore([hashtable]$Run) {
 # run made for that user in the data directory (Remove-RpaRunUserData), so that the installer can be run again with the
 # same parameters. A first install that got as far as install.json loses it again; an upgrade keeps it, without this
 # run's sign-in records and with the mode it had before. Under the MSI a first install also loses its tasks, its
-# program files and a data directory it created.
+# program files and a data directory it created; a first install loses the machine key its failed enrollment made.
 # When a change cannot be put back, nothing more is removed: install.json stays and keeps the records of what could
 # not be put back (and says that automatic sign-in is not on), so that Uninstall-Rpa.ps1 and a later run still know
 # what was there before; and a user this run created stays, because those records and what is left in Windows name it.
@@ -2540,6 +2584,14 @@ function Undo-RpaFailedRun([hashtable]$Run) {
       Write-Host ('    could not remove: {0}' -f $_.Exception.Message)
       $result.Left += '{0}, which this run made: {1}' -f $Run.Layout.InstallDir, $_.Exception.Message
     }
+  }
+  # The machine key the failed enrollment of a first install made (Invoke-RpaEnrollment): no enrollment uses it, and
+  # each attempt makes a key of its own. Never on an upgrade, which does not enroll and keeps the machine's key. A key
+  # that cannot be removed stays in the key store, unused; the next run does not refuse it.
+  if (-not $Run.Upgrade -and $Run.EnrollmentKey) {
+    Write-Host ('  undo: remove the machine key {0}, which this run made' -f $Run.EnrollmentKey)
+    try { Remove-RpaMachineKey $Run.EnrollmentKey }
+    catch { Write-Host ('    could not remove it ({0}); it stays in the Windows key store, unused' -f ([string]$_.Exception.Message).Trim().TrimEnd('.')) }
   }
   if ($Run.CreatedUser) {
     # The RPA Supervisor signed the user in during the run. Its sessions end first, so that no program of it holds a

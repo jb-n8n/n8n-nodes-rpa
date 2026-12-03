@@ -275,7 +275,9 @@ changed without a moment where one replica refuses what the other accepts:
 
 1. Make a new key (below) and add it as the second line of the file (the Secret or `control-secrets/admin_key`); set
    `RPA_CONTROL_ADMIN_KEY_EXPIRES` to its end if it moves. Restart the replicas one after the other.
-2. Remove the old key's line and restart the replicas one after the other again.
+2. Remove the old key's line and restart the replicas one after the other again. Each `key.use` audit event names the
+   `fingerprint` of the line it used, so the audit shows when the old line is no longer used
+   ([audit events](../../docs/reference/audit-events.md)).
 
 `RPA_CONTROL_ADMIN_KEY_EXPIRES` holds for both keys. The `control` commands read the same file: they send its first key,
 and the second only when the first is refused as unauthorized.
@@ -310,10 +312,13 @@ printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > a
 flow and PKCE; there are no local users. A user's role (`admin`, `operator` or `viewer`) comes from the roles claim of
 the ID token; a user with none gets "no access" and no session. Sessions are database rows (only the SHA-256 of the
 cookie's value is stored) that end after 30 minutes without a request or 8 hours after sign-in; every request that
-changes something needs the session's CSRF token. Setting it up with Entra ID or Keycloak:
-[The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The source is
-`src/console/`; the audit events are `console.sign-in`, `console.sign-in-refused`, `console.sign-out` and
-`console.refused` ([audit events](../../docs/reference/audit-events.md)). With two replicas the leader serves the
+changes something needs the session's CSRF token. The pages are Machines, Enrollment tokens, Client keys and Sessions
+(`src/console/pages/`); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
+audit events, with the console user as the actor and `via: "console"`. Setting it up with Entra ID or Keycloak, and
+what each role may do: [The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The
+source is `src/console/`; the console's own audit events are `console.sign-in`, `console.sign-in-refused`,
+`console.sign-out`, `console.refused` and `console.sessions-end`
+([audit events](../../docs/reference/audit-events.md)). With two replicas the leader serves the
 console, and the other passes console requests on to it like every admin request ([Two replicas](#two-replicas)).
 
 ### Two replicas
@@ -345,7 +350,9 @@ vanished). `src/leader.mjs` has the details.
   refused by the database. Neither the replicas' clocks nor their difference matter otherwise.
 - **Health and routing.** Both replicas answer `/healthz` (use it for liveness and readiness on both). On the service
   listener the one that does not lead answers every other request and WebSocket upgrade (machine leg, worker leg, data
-  channels, enrollment, the machine list) with `503`, `Retry-After: 1` and the error `not_leader`. Machines and n8n's
+  channels, enrollment, the machine list) with `503`, `Retry-After: 1` and the error `not_leader`; a replica that loses
+  the lease while it handles a request answers the same, possibly after it read the request, and has spent and kept
+  nothing. Machines and n8n's
   workers back off and retry, so a load balancer or a Kubernetes Service in front of both replicas brings them to the
   leader.
 - **The admin listener on either replica.** The replica that does not lead passes every admin request but `/healthz`
@@ -360,7 +367,8 @@ vanished). `src/leader.mjs` has the details.
   nothing for, an envelope that is not valid, was seen before, is for another leader's term, or whose time is more
   than 30 s off its own clock; it logs a warning (with the reason only, at most once a minute) to check that the
   replicas' clocks agree (NTP) and that they use one database. A request passed on that reaches a replica that does not
-  lead is answered `503 not_leader`, never passed on again. The replicas must reach each other's admin port (the
+  lead is answered `503 not_leader`, possibly after that replica read it, with nothing run for it, and is never passed
+  on again. The replicas must reach each other's admin port (the
   chart's NetworkPolicy allows it between RPA Control's own pods). An admin listener on the loopback only
   (`RPA_CONTROL_ADMIN_LISTEN=127.0.0.1:8081`, the default) cannot be reached from the other replica: then the replica
   that does not lead answers `503 not_leader`, says once a minute in its log that it cannot pass admin requests on, and
@@ -385,7 +393,9 @@ vanished). `src/leader.mjs` has the details.
 What works today: the lease, the fence and the takeover, and with them the machine legs, the worker legs, enrollment,
 the admin API on either replica and audit delivery moving to the new leader, and a run in progress on a resumable
 data channel: RPA Control keeps its record of the channel in the `channels` table, and the new leader routes the resume
-by it. Not yet: the compose profile runs one replica.
+by it. The chart (`control.replicas: 2`) and the ECS module (`desired_count = 2`) run two replicas; the compose profile
+runs one. How to run two, what the balancer in front must do and how long a failover takes:
+[Two replicas](../../docs/install/rpa-control-kubernetes.md#8-two-replicas).
 
 ## Migrations
 
@@ -461,6 +471,14 @@ To run them, create the roles and database with `test/setup-roles.sql` (as the s
 runtime role's. The owner needs `CREATEDB`: some tests create and drop their own database. Run the suite a second time
 with both URLs pointing at PgBouncer in transaction mode (set `auth_dbname` to `rpa_control` so the pooler's own lookup
 connection does not stay in the databases the tests drop). Set `RPA_CONTROL_TEST_POOLED=1` for that run: the teardown then does not wait for the pooler's idle server connections. `setup-roles.sql` also grants the owner `pg_signal_backend`, which dropping a test database needs when an autovacuum worker is in it.
+
+`test/console-browser.test.js` runs the console in Chromium as well: it also needs `RPA_CONTROL_TEST_PLAYWRIGHT_CORE`
+set to the folder of a playwright-core (for example the engine's, `packages/engine/node_modules/playwright-core`, with
+its browser from `npx playwright install chromium`; `RPA_CONTROL_TEST_BROWSER_CHANNEL=chrome` uses an installed Google
+Chrome instead). RPA Control itself never depends on playwright-core. CI runs it on the Postgres 17 leg only. It drives
+the console with one replica, and with two through the one that does not lead (and across a takeover);
+`RPA_CONTROL_TEST_SCREENSHOTS` set to a folder saves a screenshot of each step of the two-replica run there (CI uploads
+them as the `console-screenshots` artifact).
 
 The tests of a database that stops answering, refuses or hangs at start use `test/pg-stub.js`, a stand-in Postgres
 server in the test process, and need no database. The signal and exit-code tests run the service in a child process

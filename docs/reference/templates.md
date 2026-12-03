@@ -10,16 +10,24 @@ folder). Import one with **⋯ → Import → From File** in a new workflow. In 
 | `example-connection-check.json` | `RPA example: Connection check` | One screenshot of the URL in **Site to check**: shows the browser reaches your site before anyone writes steps |
 | `example-scheduled-bot.json` | `RPA example: Scheduled bot with self-repair` | Runs every 6 hours: the newest approved steps, a run log, your destination, an alert. A chat model builds the first version from a Goal and repairs the steps when the site changes |
 | `approve-by-email.json` | `RPA: Approve by email` | Approval by email: emails the evidence, waits for a person's answer, signs the steps |
+| `approved-steps.json` | `RPA: Approved steps` | The one way a bot reads what was approved: every other workflow that runs or looks at approved steps calls it instead of reading `playwright_steps` itself. The setup command makes it, publishes it and picks it where it is called ([RPA: Approved steps](#rpa-approved-steps)) |
 | `import-and-approve-a-bot.json` | `RPA: Import and approve a bot` | A form: upload a bot, review and approve it on the next page, download the workflow that runs it ([Move a bot](../guides/move-a-bot.md)) |
 | `one-time-sign-in-code.json` | `RPA: One-time sign-in code` | The workflow for **Options → One-Time Code Workflow**: returns a sign-in's one-time code from an email, an authenticator app on the Windows machine, or a person who types it ([When the site sends a one-time code](../guides/many-accounts.md#when-the-site-sends-a-one-time-code)) |
 | `coding-agent-access.json` | `RPA: Coding agent access` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
+| `operations.json` | `RPA: Operations` | Keeps the two Data Tables small and alerts by mail: a daily clean-up of old rows, a check every 5 minutes of the Windows machines and the approved versions, and a mail when a bot workflow fails. `npx n8n-nodes-rpa setup --alerts <address>` sets it up ([RPA: Operations](#rpa-operations)) |
 
 Workflows imported from 0.2.0 or earlier keep the numbered names they had until you rename them. The setup command
 renames the import form and **RPA: Coding agent access** itself, and everything that finds one of these workflows by its
 name accepts the old name too ([Changelog](../../CHANGELOG.md)).
 
-The import form, **RPA: Approve by email**, the scheduled bot example and the workflow the import form hands over create
-the two Data Tables when they are missing, first, before anything reads or writes them.
+Each workflow carries a version stamp: a hidden parameter on its RPA nodes, or a grey note named **RPA workflow** when it
+has none. After an upgrade, `npx n8n-nodes-rpa setup` brings the workflows you imported up to date
+([Upgrade the node](operator.md#upgrade-the-node)).
+
+The import form and **RPA: Approve by email** create the two Data Tables when they are missing, first, before anything
+reads or writes them. The scheduled bot example and the workflow the import form hands over create only the run log,
+`playwright_runs`: they get approved steps from **RPA: Approved steps**, which reads `playwright_steps` and creates
+nothing.
 
 ## RPA: Import and approve a bot
 
@@ -226,7 +234,10 @@ By hand:
 6. On **Import steps**, pick that **RPA Step Verification**, and your **RPA Desktop Runner** for desktop bots, in the
    two slots marked "only passed on to the workflow file". The import never reads them. The workflow it hands over then
    has them picked. Left empty, you pick them on that workflow's **Run steps**.
-7. Click **Publish**. The form's address is the production URL on **Import a bot**.
+7. Import `approved-steps.json` and publish it. On **Import steps**, add **Options → Approved Steps Workflow** and
+   pick **RPA: Approved steps** from the list. The workflow the form hands over calls it for the approved steps. Left
+   empty, you pick it on that workflow's **Get active steps** nodes.
+8. Click **Publish**. The form's address is the production URL on **Import a bot**.
 
 ## RPA example: Scheduled bot with self-repair
 
@@ -236,12 +247,13 @@ proves the repaired steps with no model, and **RPA: Approve by email** asks a pe
 with no model call.
 
 - **Settings** holds `name`, the step list's name. Every Data Table filter and the Run Steps **Name** option use it.
-- **Get active steps**: the newest `active` row of that name. **Run steps** runs it with **Require Signed Steps** on,
+- **Get active steps**: the newest `active` row of that name, as **RPA: Approved steps** returns it (pick that workflow
+  on **Get active steps** and **Get pending**). **Run steps** runs it with **Require Signed Steps** on,
   **Expected Version** from the row, the Site Login, **ID Pattern** `N26-\d{4}` and **Stated Total Pattern**
   `Showing \d+-\d+ of (\d+)` (the sandbox's "Showing <first>-<last> of <total>" line). Change both for your site.
 - **AI Repair** is on only when no unexpired `pending` row exists, so a waiting approval is not repaired again, and
   no `failed` row newer than the version in use: an approval that **RPA: Approve by email** could not sign, which a new
-  repair would meet again. **Get pending** reads both.
+  repair would meet again. **Get pending** gets both from **RPA: Approved steps**.
 - **The first run.** With no active row, the model builds version 1 from the **Goal**, and the only output is the
   Repaired steps item, which goes to approval. Nothing reads the site's data until version 1 is approved. Each such run
   signs in and spends model tokens.
@@ -423,6 +435,8 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   `entryName` set to `appEntry`. The sample `docs/samples/authenticator-code.steps.json` waits for the app's window,
   types the entry into Search, clicks its Copy button and reads the clipboard. Change the window title and the control
   names to your app's, then upload it on your import form. The runner's policy needs the app and `clipboardRead`.
+  **Get app steps** gets the approved version from **RPA: Approved steps**, which the setup command makes: pick it
+  there from the list.
 - **Typed**: the **Type a code** form (n8n sign-in, for people who may run this workflow) keeps a code in the
   `rpa_typed_codes` Data Table (`code`, `account`). The code request takes the newest code typed since the request,
   for its account or for none, removes it, and returns it. It looks again every 5 seconds.
@@ -430,6 +444,102 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   code. Its file says not to save successful executions, but n8n's import from file does not keep a workflow's
   settings: set **Save successful production executions** to **Do not save** in its **⋯ → Settings**. While you set
   it up, you may turn saving on to see each step's data, and off again once it works: the codes are in that data.
+
+## RPA: Approved steps
+
+The one way a workflow reads what was approved. The workflow the import form hands over, the scheduled bot example,
+the patterns the coding agent builds from, **RPA: Coding agent access** and **RPA: One-time sign-in code** call it
+(an **Execute Workflow** node, by its id) instead of reading `playwright_steps` themselves. It reads `playwright_steps`
+of its own project, where the import form and **RPA: Approve by email** write it. A workflow that finds the table by
+name reads the table of its own project, so a bot in another project than the approvals would find none of them; one
+that calls this workflow gets the approvals' rows. Only the import form, **RPA: Approve by email**, this workflow and
+**RPA: Operations** use `playwright_steps` directly.
+
+It only reads: it makes no table and writes nothing. Before the first approval it returns no row. It takes `name`, the
+bot's name, and `want`, and returns one item per row, with no more than that caller needs:
+
+| `want` | Rows | Fields |
+|---|---|---|
+| `active` | the newest `active` row of the name, or none | `name`, `version`, `steps`, `signature`, `approvedBy`: what **Run Steps** checks and runs. The signature covers the approver, so the check needs `approvedBy` |
+| `pending` | the rows of the name waiting for a decision or that failed to sign (not `active`, `superseded`, `rejected` or `expired`) | `name`, `version`, `status`, `expiresAt`, `hash`: what turns AI Repair off |
+| `versions` | every row of the name | `name`, `version`, `status`, `expiresAt`: the next version and an open approval, no steps |
+| `status` | the same | the same, and on the newest `active` row also `steps`, `signature` and `approvedBy`, which the agent entry checks |
+| `list` | every row of every name | `name`, `version`, `status`, `expiresAt`, no steps |
+
+Any other `want` returns no row. The setup command makes it in its project when the project has none, publishes it,
+and brings it up to date after an upgrade as it does the other shipped workflows (asking first when it was changed in
+n8n). It picks it where it is called: on the import form's **Import steps** (**Options → Approved
+Steps Workflow**, which the workflow the form hands over calls), and on **RPA: Coding agent access**: its three reads
+and its **Import for approval**. Every Import Steps node it sets up that writes a bot names it, so no bot is handed
+over with its call unpicked; one you picked there yourself stays.
+On **RPA: One-time sign-in code**, the scheduled bot example and a pattern, you pick it from the list.
+
+**Who may call it.** It ships with **This workflow can be called by: workflows in the same project**. A bot in
+another project is let in by its id: in its **⋯ → Settings**, choose the workflows in a list and add each caller's id.
+The setup command keeps the setting a person chose. It never chooses **any workflow**: on an n8n several teams share,
+that lets every workflow of every user read every bot's steps and who approved them
+([Security](security.md#who-may-read-approved-steps)).
+
+**After an upgrade from 0.2 or an earlier 0.3.** A workflow the import form handed over before keeps reading
+`playwright_steps` itself. In one project, which is where the setup command puts everything, that is the same table,
+so it keeps working as it is. Hand the bot over again (or pick **RPA: Approved steps** on a copy of the new workflow's
+**Get active steps**) before you move it to another project.
+
+## RPA: Operations
+
+One workflow with three parts and one alert node, **Send alert**, a mail. To alert in Slack, Microsoft Teams, PagerDuty
+or through a webhook instead, replace **Send alert** with that node and have it send the item's `subject` and `text`.
+
+**Set it up** with `npx n8n-nodes-rpa setup --alerts <address>` (with `--url`, and the API key or n8n's command line,
+as for the rest of setup). It asks nothing. It makes the workflow in your project, or finds it there, sets the address
+on **Send alert**, and publishes it. On a workflow that is there it changes only the address and fills an empty
+credential slot, so what you changed (`retentionDays`, a replaced **Send alert**) stays. It makes no credential: **Send
+alert** gets the SMTP account the mail nodes of **RPA: Approve by email** use (one your project owns), and **List
+machines** gets your project's RPA Control credential when the project has exactly one. Without an SMTP account the
+workflow is there with the address but not published, and the command says to pick one (exit code 2). Without RPA
+Control the machine checks are off and the command says so. By hand: import the file, fill those two slots and the
+address, set **Save successful production executions** to **Do not save** in its **⋯ → Settings** (n8n's import from
+file does not keep a workflow's settings), and publish it.
+
+It reads `playwright_steps` and `playwright_runs`, deletes rows of both, and calls RPA Control's machine list through
+**List machines** (the RPA Control credential's client key, which may only list the machines of its own pools). It
+uses no n8n API and no other credential. It does not save successful executions: a check every 5 minutes would fill
+n8n's database with the steps table. Its state lives in the workflow's static data, which n8n keeps between production
+runs (not between runs by hand in the editor).
+
+- **Every day** (at 3:00, n8n's time zone), the retention pass. **Retention days** holds `retentionDays`, 90 by
+  default: a whole number from 1 to 3650, or **Cutoff** stops the pass before anything is deleted. **Delete old runs**
+  deletes every `playwright_runs` row made before the cutoff. **Step rows to delete** picks the `playwright_steps` rows
+  last changed before the cutoff that are `rejected`, or `superseded` below the highest approved (`active` or
+  `superseded`) version of their name, and **Delete step rows** deletes them one by one, by id, never a row that is
+  `active`. It never deletes an `active`, `pending`, `failed` or `expired` row, or the highest approved version of a
+  name. **Retention done** gives the counts (`runRowsDeleted`, `stepRowsDeleted`) and keeps the last 30 passes in the
+  static data (`retention`). A `superseded` or `rejected` row is also the table's record of who approved or rejected
+  that version (`approvedBy`, `approvedAt`). Once the pass deletes it, that record is only in your audit receiver, as
+  the events `bot.approve` and `bot.reject` (and `bot.sign` for a re-signed 0.2 approval), whose `actor` names the
+  approver, and only when the instance policy has `audit` ([Audit events](audit-events.md)). An instance without
+  `audit` that must keep that record longer raises `retentionDays`.
+- **Every 5 minutes**, the check. Each state is mailed once when it begins and once when it ends, in one mail per check
+  that lists what began and what ended (at most 50 lines each). The states: a machine that is `active` and not online
+  for over 5 minutes; a machine on an older version than this package; an enrollment waiting for approval in RPA
+  Control (`pending`); a pool whose machines report different runner policy hashes (the mail names the machines that
+  hold another policy than most); a bot whose newest `active` row has a lower version than its highest approved version
+  (as when someone set an older version active in the table, see [Security](security.md)). When **List machines**
+  cannot read RPA Control, that is one state of its own, and the machine states stay as they were until it reads it
+  again; without an RPA Control credential the machine checks are off and send nothing. A machine that holds a cloned
+  disk is not in the machine list: RPA Control refuses its second connection and writes the audit event
+  `machine.duplicate`, marked `alert: true`, for your audit receiver to alert on ([Audit events](audit-events.md)).
+- **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
+  workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at,
+  and the RPA node's error code (such as `script_untrusted`); never the error message, which can hold a page's text or
+  a typed value. At most one mail an hour per workflow: the next one says how many failures were not mailed. A
+  failed pass or check of **RPA: Operations** itself is mailed the same way: when a workflow holds an Error Trigger and
+  has no **Error Workflow** set, n8n runs it as its own error workflow after a failed production run (n8n 2.45.3 and
+  2.49.9 do). It does not for a run by hand, and not again when that error run fails, such as when the mail
+  cannot be sent.
+
+A mail holds machine, pool and bot names, versions, times and counts: never a key, a token, a policy, an error message,
+a typed value or a step.
 
 ## Data Tables
 
@@ -480,3 +590,10 @@ order (`name`, `lane`, `version`, …) gets its rows as before. The data feed wr
 columns every table has (`name`, `lane`, `version`, `hash`, `confirmed`, `rowCount`, `durationMs`, `llmTokens`,
 `code`, `executionId`), and a failed run's row with the columns the table has, as the handed-over workflow does. Model
 calls are not a column: Run Steps' Data item and error item carry `llmCalls` beside `llmTokens`.
+
+Nothing deletes a row but you and **RPA: Operations**. Without it, `playwright_runs` grows by one row per run, for
+good: a bot every 5 minutes adds about 105,000 rows a year. `playwright_steps` grows by one row per version sent for
+approval, with its steps and signature. n8n limits the size of all its Data Tables together
+(`N8N_DATA_TABLES_MAX_SIZE_BYTES`, 200 MiB by default in n8n 2.45.3 and 2.49.9): once they reach it, n8n refuses every
+insert, update and upsert into any Data Table ("Data table size limit exceeded"), so a run cannot write its row.
+Deleting rows still works. **RPA: Operations** keeps 90 days by default ([RPA: Operations](#rpa-operations)).

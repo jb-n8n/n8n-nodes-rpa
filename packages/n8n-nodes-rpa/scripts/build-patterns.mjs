@@ -12,10 +12,15 @@
 // holds the block of shared.js. The run log's expressions in them are nodes/Playwright/import/workflow.ts's own
 // (RUN_LOG_EXPRESSIONS), which this script reads from its TypeScript as Node strips the types (Node 22.18 or later).
 // test/patterns-shared.test.ts checks every pattern holds the blocks as this script writes them.
+//
+// Each pattern's JSON carries its stamp (nodes/Playwright/shipped-workflows.ts): { id: pattern-<folder>, version: the
+// package's version } on its RPA nodes, written here. Its code does not: a bot made from it is the person's, not a
+// shipped workflow.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseWorkflowCodeToBuilder } from '@n8n/workflow-sdk';
+import { patternId, withStamp } from '../nodes/Playwright/shipped-workflows.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const PATTERNS = join(ROOT, 'template-src', 'patterns');
@@ -105,6 +110,12 @@ export function buildPattern(code) {
   return json;
 }
 
+/** The package's version, as package.json gives it. */
+const packageVersion = () => JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+
+/** A pattern's JSON: its workflow (buildPattern) with its stamp. */
+export const patternJson = (name, code, version = packageVersion()) => withStamp(buildPattern(code), { id: patternId(name), version });
+
 /** The patterns' folder names. */
 export const patternNames = () => readdirSync(PATTERNS, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
 
@@ -119,7 +130,7 @@ export function readPatterns() {
     } catch {
       // Not written yet.
     }
-    return { name, code, file, before, after: `${JSON.stringify(buildPattern(code), null, 2)}\n` };
+    return { name, code, file, before, after: `${JSON.stringify(patternJson(name, code), null, 2)}\n` };
   });
 }
 

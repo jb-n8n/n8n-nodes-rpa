@@ -340,6 +340,18 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     displayOptions: only(['runSteps', 'importSteps']),
   },
   {
+    displayName: 'Approved Steps Workflow',
+    name: 'approvedStepsWorkflowId',
+    // The same selector as One-Time Code Workflow: a workflow this node hands on, here to the workflow it writes.
+    type: 'workflowSelector',
+    default: '',
+    // A literal: the workflow Import Steps writes calls whichever workflow it names (import/workflow.ts).
+    noDataExpression: true,
+    description:
+      'The workflow RPA: Approved steps, which returns the approved version of a bot. The workflow Import Steps writes calls it to get the steps it runs, instead of reading the steps table itself, so that it can run in another project than the approvals. The setup command sets it. Empty: the written workflow names it on its call node, to be picked there. Must be set directly, not with an expression.',
+    displayOptions: only(['importSteps']),
+  },
+  {
     displayName: 'Version',
     name: 'version',
     type: 'number',

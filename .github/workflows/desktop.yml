@@ -23,6 +23,9 @@
 # - the MSI (job windows builds it with WiX v5 from the staged package, desktop/installer/msi; job msi, on a runner of its
 #   own, installs it silently through RPA Control as a management tool would, upgrades it to a newer build and removes
 #   it, and looks for the enrollment token and the bot user's password in every log, the registry and the command lines).
+#   Right after the build, the windows job reads the MSI's tables (desktop/installer/test/Test-CiMsi.ps1): its version,
+#   name and upgrade code, and that it installs exactly the files of rpa-windows-x64.zip. desktop-release.yml publishes
+#   this MSI by its SHA-256 and relies on these checks.
 # Uses no repository secrets. Actions are pinned by full commit SHA. What the job downloads besides them: the .NET
 # packages (NuGet: each project's packages.lock.json pins them with their content hashes, and in CI the restore runs
 # in locked mode, desktop/Directory.Build.props; the runtime packs a self-contained publish needs come with the SDK's
@@ -165,6 +168,19 @@ on:
       browser-package-sha256:
         description: The SHA-256 of rpa-browser-windows-x64.zip as the stage step computed it; compare the downloaded zip with this
         value: ${{ jobs.windows.outputs.browser-package-sha256 }}
+      # The MSI, by the same rules: download it by its id, compare it with msi-sha256. msi-version is its numeric version.
+      msi-artifact:
+        description: The name of the artifact that holds rpa-windows-x64.msi
+        value: ${{ jobs.windows.outputs.msi-artifact }}
+      msi-artifact-id:
+        description: The id of that artifact in the calling run; download it by this id
+        value: ${{ jobs.windows.outputs.msi-artifact-id }}
+      msi-sha256:
+        description: The SHA-256 of rpa-windows-x64.msi as the step that built it computed it; compare the downloaded MSI with this
+        value: ${{ jobs.windows.outputs.msi-sha256 }}
+      msi-version:
+        description: The MSI version of rpa-windows-x64.msi (ConvertTo-RpaMsiVersion of the package version)
+        value: ${{ jobs.windows.outputs.msi-version }}
 
 permissions: {}
 
@@ -254,9 +270,12 @@ jobs:
       package-artifact-digest: ${{ steps.upload-package.outputs.artifact-digest }}
       package-sha256: ${{ steps.stage.outputs.sha256 }}
       browser-package-sha256: ${{ steps.stage.outputs.browser-sha256 }}
-      # The MSI and the newer build the msi job upgrades to: each artifact's id and the file's SHA-256.
+      # The MSI and the newer build the msi job upgrades to: the MSI's artifact name (the step "Upload the MSI" uses
+      # it) and MSI version, each artifact's id and the file's SHA-256.
+      msi-artifact: rpa-windows-msi
       msi-artifact-id: ${{ steps.upload-msi.outputs.artifact-id }}
       msi-sha256: ${{ steps.msi.outputs.sha256 }}
+      msi-version: ${{ steps.msi.outputs.version }}
       msi-next-artifact-id: ${{ steps.upload-msi-next.outputs.artifact-id }}
       msi-next-sha256: ${{ steps.msi.outputs.next-sha256 }}
     defaults:
@@ -708,7 +727,15 @@ jobs:
           "rpa-windows-x64.msi (MSI version $version) SHA-256 $sha; rpa-windows-x64-next.msi (MSI version $next) SHA-256 $nextSha"
           "sha256=$sha" | Out-File -Append -Encoding ascii -LiteralPath $env:GITHUB_OUTPUT
           "next-sha256=$nextSha" | Out-File -Append -Encoding ascii -LiteralPath $env:GITHUB_OUTPUT
+          "version=$version" | Out-File -Append -Encoding ascii -LiteralPath $env:GITHUB_OUTPUT
       # ---- end of the signing slot ----
+
+      # The MSI's tables, read-only with Windows Installer: its version, name and upgrade code, and that it installs
+      # exactly the files of rpa-windows-x64.zip, by path and size. The release publishes this MSI without reading it.
+      - name: Check the MSI against the package
+        timeout-minutes: 5
+        run: |
+          & desktop/installer/test/Test-CiMsi.ps1 -Msi "$env:OUT\msi\rpa-windows-x64.msi" -Zip "$env:OUT\package\rpa-windows-x64.zip"
 
       - name: Upload the MSI
         id: upload-msi

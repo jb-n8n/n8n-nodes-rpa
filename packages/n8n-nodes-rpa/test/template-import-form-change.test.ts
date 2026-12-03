@@ -1509,10 +1509,15 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { id: 4, name: 'erp', version: 7, steps: doc('2026-09-30'), status: 'active' },
       { id: 5, name: 'other', version: 7, steps: doc('2026-09-30'), status: 'active' },
     ];
-    // Get active steps reads the highest version, and of two of one version the first saved (n8n 2.45 orders ties by id,
-    // ascending): The bot to change shows the same row, and counts the active rows.
-    const get = table(byName(load('example-scheduled-bot.json'), 'Get active steps'));
-    expect(get).toMatchObject({ operation: 'get', returnAll: false, limit: 1, orderBy: true, orderByColumn: 'version', orderByDirection: 'DESC' });
+    // Get active steps gets from RPA: Approved steps the highest version, and of two of one version the first saved (its
+    // read gives the rows by id, ascending, and its sort keeps that order for one version): The bot to change shows the
+    // same row, and counts the active rows.
+    const ofName = rows.filter((r) => r.name === 'erp');
+    const runs = (evaluate(String(byName(load('approved-steps.json'), 'Answer').parameters.jsonOutput), {
+      $: (node: string) => (node === 'Called' ? { first: () => ({ json: { name: 'erp', want: 'active' } }) }
+        : { isExecuted: node === 'Rows of the name', all: () => (node === 'Rows of the name' ? ofName : []).map((json) => ({ json })) }),
+    }) as { rows: IDataObject[] }).rows;
+    expect(runs).toEqual([{ name: 'erp', version: 7, steps: doc('2026-09-15'), signature: undefined, approvedBy: undefined }]);
     const { bot } = changePath('erp', rows);
     expect(bot).toMatchObject({ found: true, active: 3, version: 7, steps: doc('2026-09-15'), next: 8 });
     // The change page says what it met, quietly, after the steps it shows; with one active row it says nothing.

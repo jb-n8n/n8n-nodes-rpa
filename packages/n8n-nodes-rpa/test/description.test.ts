@@ -109,7 +109,8 @@ describe('operations', () => {
     expect(subtitle('importSteps')).toBe('Import Steps');
   });
   it('shows every property and every option only for the operations it names', () => {
-    for (const p of d.properties.filter((x) => x.name !== 'operation')) {
+    // The version stamp (type hidden) is never shown, and is kept for every operation: it names none.
+    for (const p of d.properties.filter((x) => x.name !== 'operation' && x.type !== 'hidden')) {
       const ops = p.displayOptions?.show?.operation;
       expect(Array.isArray(ops) && ops.length > 0, p.name).toBe(true);
       for (const op of ops ?? []) expect(operationValues).toContain(op);
@@ -249,6 +250,17 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(field('approverAllowlist').noDataExpression).toBe(true); // literal-only at run time too (signSteps.ts literalRaw)
     for (const name of ['allowPrivateNetwork', 'allowUnsignedWrites', 'deliverUnconfirmed', 'breakerResetKey', 'codeWorkflowId']) expect(option(name).noDataExpression, name).toBe(true);
     expect(option('breakerResetKey').description).toMatch(/not an expression/);
+  });
+  it('Import Steps names RPA: Approved steps for the workflow it writes in one option, the same selector as One-Time Code Workflow', () => {
+    expect(option('approvedStepsWorkflowId')).toMatchObject({
+      displayName: 'Approved Steps Workflow', type: 'workflowSelector', default: '', noDataExpression: true, displayOptions: { show: { '/operation': ['importSteps'] } },
+    });
+    expect(option('approvedStepsWorkflowId').description).toBe(
+      'The workflow RPA: Approved steps, which returns the approved version of a bot. The workflow Import Steps writes calls it to get the steps it runs, instead of reading the steps table itself, so that it can run in another project than the approvals. The setup command sets it. Empty: the written workflow names it on its call node, to be picked there. Must be set directly, not with an expression.',
+    );
+    // It sits after the One-Time Code Workflow and its timeout, the other workflow Import Steps hands on.
+    const names = optionEntries.map((o) => o.name);
+    expect(names.indexOf('approvedStepsWorkflowId')).toBe(names.indexOf('codeTimeout') + 1);
   });
   it('the options a new user sets say the common case first: Start URL, Variables, Login Breaker Reset Key', () => {
     expect(field('startUrl').description).toBe(

@@ -4,10 +4,14 @@ This page says what a run may do, what signing and approval cover, where secrets
 accepts. It describes what the software does. It does not promise that nothing can go wrong: read it as the rules you
 can check, and report a gap as [`SECURITY.md`](../../SECURITY.md) describes.
 
+What AI repair sends to a chat model, when, and how to limit it: [What the node sends to an AI model](ai-data.md).
+
 **Contents:** [Browser runs](#browser-runs) · [Settings you must type](#settings-you-must-type) ·
 [Signing and approval](#signing-and-approval) · [Secret variables](#secret-variables) ·
 [If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed) · [Desktop runs](#desktop-runs) ·
 [Accepted risks](#accepted-risks)
+
+The parts, their boundaries and the main threats: [Threat model](threat-model.md). What to back up, and what a restore does: [Backup and restore](backup-and-restore.md).
 
 ## Browser runs
 
@@ -475,6 +479,27 @@ listed workflow was changed.
 6. Re-sign the 0.2 approvals on its **Re-sign 0.2 approvals** page, after reading the list.
 7. Empty the Legacy HMAC Key of RPA Step Verification. Bots approved only in the 0.2 format then stop until they are
    approved again.
+### Who may read approved steps
+
+A bot gets its approved steps from **RPA: Approved steps** ([Templates](templates.md#rpa-approved-steps)), which
+returns rows of `playwright_steps`: how a bot works, step by step, and who approved it. Who may call it decides who
+may read that, so it is a decision for an approver or an administrator, made in its **⋯ → Settings → This workflow
+can be called by**:
+
+- **Workflows in the same project** (as shipped). Only the workflows of the project that holds the approvals read
+  them. When everything is in one project, as the setup command puts it, every caller is there and nothing else is
+  let in.
+- **Workflows in a list.** A bot in another project is let in by its workflow id, one by one. Each new bot workflow
+  there is added to the list before it can run; until then its call fails with n8n's own message. The list is the
+  record of which workflows read approved steps.
+- **Any workflow.** Every workflow of every user of this n8n can then read every bot's steps and its approver. On an
+  n8n several teams share, one team can read another team's processes. The setup command never chooses it; it keeps
+  what a person chose.
+
+The rows hold no secret: a signature fits only its Site Login and the key it was signed with, and running the steps
+still needs the credentials on the bot's own Run Steps node. What a caller learns is the process and the approver's
+address. Each `want` returns only what its caller needs: only `active` and `status` give steps, a signature and the
+approver, for the one version that runs.
 
 ## Secret variables
 

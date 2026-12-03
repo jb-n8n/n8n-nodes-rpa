@@ -43,10 +43,11 @@ test('the limits table names every limit of constants.json, and nothing that is 
  * undefined when the text is not a number in a unit the key can have.
  */
 function limitValue(text, key) {
-  const m = /^(?:up to )?([0-9][0-9,]*) ?(s|bytes|bits|KiB|MiB|characters|levels|hours|%)?$/.exec(text.trim());
+  const m = /^(?:up to )?([0-9][0-9,]*) ?(ms|s|bytes|bits|KiB|MiB|characters|levels|hours|%)?$/.exec(text.trim());
   if (!m) return undefined;
   const n = Number(m[1].replaceAll(',', ''));
   switch (m[2]) {
+    case 'ms': return key.endsWith('Ms') ? n : undefined;
     case 's': return key.endsWith('Ms') ? n * 1000 : key.endsWith('Seconds') ? n : undefined;
     case 'hours': return key.endsWith('Hours') ? n : undefined;
     case 'bits': return key.endsWith('Bits') ? n : undefined;

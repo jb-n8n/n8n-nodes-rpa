@@ -234,7 +234,7 @@ describe('Import Steps: the description', () => {
       'File Type', 'File Name Pattern (Regex)', 'Minimum Size (Bytes)', 'Required Columns', 'Minimum Rows',
     ]);
     expect(optionsFor('importSteps').map((o) => o.name)).toEqual([
-      'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'version', 'tryOnly', 'signInsPerHour', 'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'breakerResetKey', 'saveTrace', 'maxItems',
+      'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId', 'version', 'tryOnly', 'signInsPerHour', 'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'breakerResetKey', 'saveTrace', 'maxItems',
     ]);
     // Credentials: the browser, the Site Login and its Redis guard store; then the verify credential and the desktop runner,
     // which the import only passes on to the workflow file (it never reads them, and never passes on the signing key).

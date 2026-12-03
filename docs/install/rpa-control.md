@@ -251,8 +251,13 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
 - **A workflow that still reaches a machine directly**: [Moving from a direct runner](../reference/operations.md#moving-from-a-direct-runner)
   switches its nodes to RPA Control, and the List Machines operation ([operations](../reference/operations.md#list-machines)) lists
   the machines a client key sees.
+- **Two replicas**: this stack runs one RPA Control, on purpose. It serves the one address from the Docker host's port
+  443, so a second container on the same host would not outlive the host. For two replicas, where the other takes the lead
+  when one dies or is upgraded, run RPA Control with the chart or the ECS module:
+  [Two replicas](rpa-control-kubernetes.md#8-two-replicas).
 - **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
   in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
   `docker compose exec control node -e "fetch('http://127.0.0.1:8081/metrics').then((r) => r.text()).then(console.log)"`.
+- **Back up and restore**: what to keep of RPA Control's database, its secret files and the machines, and what to do after a restore: [Backup and restore](../reference/backup-and-restore.md).
 
 Each command runs as in step 5: `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>`.

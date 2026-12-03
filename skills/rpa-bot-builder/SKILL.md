@@ -34,7 +34,8 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
 - Never put a secret in a step document, a command line, a file or a message. The person types secrets into n8n's
   credentials.
 - Keep the run's checks on: never turn off Require Signed Steps, never turn on Allow Unsigned Writes, and never put
-  steps inline on a Run Steps node. Run Steps reads the approved row (the playwright_steps row whose status is active).
+  steps inline on a Run Steps node. Run Steps reads the approved row (the playwright_steps row whose status is active, as
+  RPA: Approved steps returns it; never read that table for a bot in its place).
 - Never create, change or delete the playwright_steps and playwright_runs Data Tables or their rows.
 - Never run the setup command: the person runs it. Never change RPA: Coding agent access, nor a copy of it once made:
   their settings (Sign-Ins Per Hour, Allow Private Network, the entry's Site Login) are the person's.

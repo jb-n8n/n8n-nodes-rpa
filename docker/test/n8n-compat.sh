@@ -6,7 +6,14 @@
 #   2. the setup command, run where n8n runs, makes the signing key, the browser credential, the sample site's login,
 #      the import form and the agent entry;
 #   3. every other shipped workflow imports, and the Hello world example runs: a screenshot of example.com and the
-#      sample site's table (docker/test/n8n-compat-run.mjs, inside the container).
+#      sample site's table (docker/test/n8n-compat-run.mjs, inside the container);
+#   4. the daily retention pass of RPA: Operations, run by this n8n on rows made now, deletes nothing as shipped, and
+#      with its cutoff moved ahead deletes exactly the run rows and the rejected and superseded step rows
+#      (docker/test/n8n-retention-proof.mjs, inside the container);
+#   5. approvals in the owner's project and a bot in a member's: the member's own read of playwright_steps finds none
+#      of the owner's rows; RPA: Approved steps as shipped refuses the bot, and with the bot on its list of callers gives
+#      it the owner's signed row, which its Run steps runs against the sample site; a row the member writes into its own
+#      playwright_steps is not what runs (docker/test/n8n-compat-tables.mjs, with an invited member's personal project).
 # Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
 # Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
 # COMPAT_SANDBOX_PORT and COMPAT_MAILPIT_PORT, the ports published on 127.0.0.1 (default 51078, 51080, 51025);
@@ -95,5 +102,20 @@ unset token
 
 echo "== n8n $version: the shipped workflows and Hello world"
 compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-run.mjs
+
+echo "== n8n $version: what the retention pass of RPA: Operations deletes"
+compose exec -T n8n node --input-type=module - <docker/test/n8n-retention-proof.mjs
+
+echo "== n8n $version: approvals in one project, a bot in another, through RPA: Approved steps"
+# A member, invited by the owner (no mail is sent: n8n has no SMTP here), has a personal project of their own. The
+# answer holds the invitation link with a token: only the member's id is kept, and nothing of it is printed.
+member_id="$(curl -fsS -b "$jar" -H 'content-type: application/json' -H 'browser-id: n8n-compat' \
+  --data-binary '[{"email":"member@example.com","role":"global:member"}]' "$base/rest/invitations" | node -e '
+    let s = ""; process.stdin.on("data", (c) => { s += c; }).on("end", () => {
+      const r = JSON.parse(s); const first = (Array.isArray(r) ? r : r.data ?? [])[0];
+      if (!first?.user?.id) { console.error(`the invitation made no member: ${String(first?.error ?? "no user in the answer").slice(0, 200)}`); process.exit(1); }
+      process.stdout.write(String(first.user.id));
+    });')"
+MEMBER_ID="$member_id" compose exec -T -e MEMBER_ID n8n node --input-type=module - <docker/test/n8n-compat-tables.mjs
 
 echo "== n8n $version: passed"

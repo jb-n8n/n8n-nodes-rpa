@@ -19,11 +19,12 @@
 //
 // Authentication: `Authorization: Bearer rpa_ak_…`, the break-glass admin key. It is off unless
 // RPA_CONTROL_ADMIN_KEY_FILE is set, always has an expiry (RPA_CONTROL_ADMIN_KEY_EXPIRES), is compared by its hash in
-// constant time, and every use is an audit event key.use, written before the action runs. The file may hold two keys,
-// one per line, and both are accepted, so the admin key can be changed on two replicas one after the other without a
-// moment where a command is refused (config.mjs). Without a valid key every admin route answers 401 before it reads
-// anything else of the request, and asks nothing of the database: the refusal is counted, and the count is written as
-// one key.use event (outcome refused) per minute (audit.mjs).
+// constant time, and every use is an audit event key.use, written before the action runs, with the fingerprint of the
+// key line that matched (adminKeyFingerprint), so the audit shows when the old line is no longer used. The file may
+// hold two keys, one per line, and both are accepted, so the admin key can be changed on two replicas one after the
+// other without a moment where a command is refused (config.mjs). Without a valid key every admin route answers 401
+// before it reads anything else of the request, and asks nothing of the database: the refusal is counted, and the
+// count is written as one key.use event (outcome refused) per minute (audit.mjs).
 //
 // Every change is recorded in the transaction that makes it, as its last statement (audit.mjs recordEvent): a token or
 // client key made (token.create, client-key.create), a client key rotated (client-key.rotate), a value of one ended
@@ -43,6 +44,7 @@
 //
 // A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
 // first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
+import { createHash } from 'node:crypto';
 import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { auditStatus, recordEvent } from './audit.mjs';
@@ -74,6 +76,14 @@ const ACTIONS = Object.freeze({
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const iso = (d) => (d === null || d === undefined ? null : d.toISOString());
 
+/**
+ * Which line of the admin key file a request used, for its key.use event: the first 16 hex characters of SHA-256 over
+ * the key's hash (SHA-256 of the key, lowercase hex). Not the key, not its hash, and nothing that leads back to either;
+ * the same on every replica, and computed by an operator from the file:
+ *   printf '%s' "$(printf '%s' "$KEY" | sha256sum | cut -c1-64)" | sha256sum | cut -c1-16
+ */
+export const adminKeyFingerprint = (hash) => createHash('sha256').update(hash, 'utf8').digest('hex').slice(0, 16);
+
 /** A request whose body or path is wrong: 400 invalid_message naming the field. */
 class BadRequest extends Error {
   constructor(field, message) {
@@ -98,7 +108,7 @@ async function jsonBody(req) {
 }
 
 /** Runs fn(client) in a transaction; a result with `error` rolls back. */
-async function inTransaction(pool, fn) {
+export async function inTransaction(pool, fn) {
   const client = await pool.connect();
   let broken = false;
   try {
@@ -129,6 +139,115 @@ function authorization(req) {
   return count === 1 ? value : undefined;
 }
 
+// ---- The actions: one implementation for the admin API (and so the `control` command line, which calls it) and the
+// console's pages. Each takes the database handle and the parts it needs, writes its change and its audit event in one
+// transaction, does what follows the commit (a dropped connection, ended channels), and returns plain objects: an
+// { error } (not_found, invalid_state) for a refused change, which rolled back and left no event. The client key
+// actions are client-keys.mjs; endClientKeyConnections below is what follows their commit.
+
+/** Who makes a change: the audit event's fields that name them, and the created_by value of what they make. */
+export const ADMIN_KEY_ACTOR = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), createdBy: 'admin-key' });
+
+/** A signed-in console user as the one who makes a change: actor user:<subject>, the user, and via: console. */
+export function consoleActor(user) {
+  return Object.freeze({
+    fields: Object.freeze({ actor: `user:${user.subject}`, user: { subject: user.subject, name: user.name, role: user.role }, via: 'console' }),
+    createdBy: `user:${user.subject}`.slice(0, 256),
+  });
+}
+
+/**
+ * A guard run first inside the change's transaction (the console's check that a form is sent once): an error code to
+ * refuse the change with, or undefined.
+ * @typedef {(client: { query: Function }) => Promise<string | undefined>} Guard
+ */
+
+/**
+ * Makes an enrollment token (tokens.mjs: the limits) and records token.create. The token itself is the result's
+ * non-enumerable `token`, for the caller to show once. Throws TokenRequestError for a wrong request.
+ * @param {{ db: any, log: any }} deps
+ * @param {{ pool: string, uses?: number, hours?: number }} request
+ * @param {ReturnType<typeof consoleActor>} by
+ * @param {{ guard?: Guard }} [options]
+ */
+export async function makeToken({ db, log }, request, by, { guard } = {}) {
+  const made = await inTransaction(db, async (client) => {
+    const refused = await guard?.(client);
+    if (refused) return { error: refused };
+    const token = await createToken(client, { pool: request.pool, uses: request.uses, hours: request.hours, createdBy: by.createdBy });
+    await recordEvent(client, 'token.create', { ...by.fields, token: { id: token.id, pool: token.pool, uses: token.uses, expiresAt: token.expiresAt } });
+    return token;
+  });
+  if (made.error) return made;
+  log.info('enrollment token made', { tokenId: made.id, pool: made.pool, uses: made.uses });
+  return made;
+}
+
+/** Ends a token at once (once: a repeat changes nothing and writes no event). { error: not_found } or { id, pool, changed }. */
+export async function revokeToken({ db }, id, by) {
+  if (!UUID.test(id)) return { error: 'not_found' };
+  return inTransaction(db, async (client) => {
+    const token = await endToken(client, id);
+    if (token === undefined) return { error: 'not_found' };
+    if (token.changed) await recordEvent(client, 'token.revoke', { ...by.fields, token: { id: token.id, pool: token.pool } });
+    return token;
+  });
+}
+
+/** The machine actions and which status each applies to. */
+export const MACHINE_ACTIONS = ACTIONS;
+
+/**
+ * Approves, releases or revokes a machine by name (compared without ASCII case) and records machine.<action>. Release
+ * and revoke then drop the machine's connection (revoke sends `revoked` first). { error: not_found | invalid_state } or
+ * { machine: { machineId, name, pool, status }, from }.
+ * @param {{ db: any, registry: { dropMachine: Function }, log: any }} deps
+ * @param {'approve' | 'release' | 'revoke'} action
+ */
+export async function changeMachine({ db, registry, log }, name, action, by) {
+  const rule = ACTIONS[action];
+  if (rule === undefined || !matchesFormat('name', name)) return { error: 'not_found' };
+  const result = await inTransaction(db, async (client) => {
+    const found = await client.query(`SELECT id, name, pool, status, public_key FROM machines WHERE ${foldSql('name')} = $1 FOR UPDATE`, [foldName(name)]);
+    const row = found.rows[0];
+    if (row === undefined) return { error: 'not_found' };
+    if (!rule.from(row.status)) return { error: 'invalid_state', current: row.status };
+    await client.query('UPDATE machines SET status = $2 WHERE id = $1', [row.id, rule.to]);
+    if (action === 'revoke') await client.query('INSERT INTO revoked_keys (public_key) VALUES ($1) ON CONFLICT DO NOTHING', [row.public_key]);
+    const machine = { machineId: row.id, name: row.name, pool: row.pool, status: rule.to };
+    await recordEvent(client, `machine.${action}`, { ...by.fields, from: row.status, machine: { id: machine.machineId, name: machine.name, pool: machine.pool, status: machine.status } });
+    return { machine, from: row.status };
+  });
+  if (result.error) return result;
+  // The row is committed first; then the connection is dropped (the machine leg refuses the next one by the row).
+  if (rule.drop) {
+    try {
+      await registry.dropMachine(result.machine.machineId, rule.drop);
+    } catch (err) {
+      log.warn('could not drop the connection of a machine', { machineId: result.machine.machineId, error: err });
+    }
+  }
+  log.info(`machine ${action}`, { machineId: result.machine.machineId, pool: result.machine.pool });
+  return result;
+}
+
+/**
+ * After a client key or one value of it was revoked (client-keys.mjs, committed): ends its connections on this
+ * replica, the one that leads (workerLeg.endKey). Resolves to how many ended; a failure is logged, never thrown.
+ * @param {{ workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number }, log: any }} deps
+ */
+export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
+  let ended = 0;
+  try {
+    ended = workerLeg.endKey(keyId, valueId === undefined ? {} : { valueId });
+  } catch (err) {
+    log.warn('could not end the connections of a client key', { clientKeyId: keyId, error: err });
+  }
+  return ended;
+}
+
+const ERROR_STATUS = Object.freeze({ not_found: 404, invalid_state: 409 });
+
 /**
  * Registers the admin API on the admin listener.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
@@ -145,15 +264,17 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     log.warn('the admin key expired: every admin request is refused until RPA_CONTROL_ADMIN_KEY_EXPIRES is a future time and RPA Control is restarted', { expiredAt: keyConfig.expiresAt });
   }
 
+  /** The fingerprint of the key line the request used (adminKeyFingerprint), or undefined when it is not authorized. */
   function authorized(req) {
-    if (keyConfig === undefined) return false;
+    if (keyConfig === undefined) return undefined;
     const m = /^Bearer ([^ ]+)$/.exec(authorization(req) ?? '');
-    if (!m || !isSecret('adminKey', m[1])) return false;
+    if (!m || !isSecret('adminKey', m[1])) return undefined;
     const presented = secretHash(m[1]);
     // Compared with every configured value, each in constant time, whichever matches.
     const matches = keyConfig.hashes.map((h) => sameHash(presented, h));
-    if (!matches.includes(true)) return false;
-    return now() < Date.parse(keyConfig.expiresAt);
+    const line = matches.indexOf(true);
+    if (line < 0 || now() >= Date.parse(keyConfig.expiresAt)) return undefined;
+    return adminKeyFingerprint(keyConfig.hashes[line]);
   }
 
   /**
@@ -161,11 +282,14 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
    * path); then the handler, its errors as answers. The handler gets that event ({ id, seq }) as its fourth argument.
    */
   const guarded = (action, handler) => async (req, res, ctx) => {
-    if (!authorized(req)) {
+    const fingerprint = authorized(req);
+    if (fingerprint === undefined) {
       audit?.refusedAdmin(ctx.address);
       return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     }
-    const used = await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok' });
+    const used = await recordEvent(pool, 'key.use', {
+      actor: 'admin-key', key: 'admin', fingerprint, action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok',
+    });
     try {
       return await handler(req, res, ctx, used);
     } catch (err) {
@@ -188,27 +312,16 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     'POST',
     '/v1/admin/tokens',
     guarded('tokens.create', withBody(async (body, ctx) => {
-      const made = await inTransaction(pool, async (client) => {
-        const token = await createToken(client, { pool: body.pool, uses: body.uses, hours: body.hours, createdBy: 'admin-key' });
-        await recordEvent(client, 'token.create', { actor: 'admin-key', token: { id: token.id, pool: token.pool, uses: token.uses, expiresAt: token.expiresAt } });
-        return token;
-      });
-      log.info('enrollment token made', { tokenId: made.id, pool: made.pool, uses: made.uses });
+      const made = await makeToken({ db: pool, log }, { pool: body.pool, uses: body.uses, hours: body.hours }, ADMIN_KEY_ACTOR);
       return ctx.json(201, { ...made, token: made.token });
     })),
   );
   const TOKEN_REVOKE = /^([^/]+)\/revoke$/;
   admin.route('POST', { prefix: '/v1/admin/tokens/' }, guarded('tokens.revoke', async (req, res, ctx) => {
     const m = TOKEN_REVOKE.exec(ctx.path.slice('/v1/admin/tokens/'.length));
-    if (!m || !UUID.test(m[1])) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
-    const result = await inTransaction(pool, async (client) => {
-      const token = await endToken(client, m[1]);
-      if (token === undefined) return { error: 'not_found', status: 404 };
-      if (token.changed) await recordEvent(client, 'token.revoke', { actor: 'admin-key', token: { id: token.id, pool: token.pool } });
-      return { token };
-    });
-    if (result.error) return ctx.error(result.status, result.error, ADMIN_MESSAGES[result.error]);
-    return ctx.json(200, { id: result.token.id, pool: result.token.pool, ended: true });
+    const result = m ? await revokeToken({ db: pool }, m[1], ADMIN_KEY_ACTOR) : { error: 'not_found' };
+    if (result.error) return ctx.error(ERROR_STATUS[result.error], result.error, ADMIN_MESSAGES[result.error]);
+    return ctx.json(200, { id: result.id, pool: result.pool, ended: true });
   }));
 
   // ---- machines
@@ -224,30 +337,8 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   const machineAction = (ctx) => MACHINE_ACTION.exec(ctx.path.slice('/v1/admin/machines/'.length));
   admin.route('POST', { prefix: '/v1/admin/machines/' }, guarded((ctx) => `machines.${machineAction(ctx)?.[2] ?? 'unknown'}`, async (req, res, ctx) => {
     const m = machineAction(ctx);
-    if (!m || !matchesFormat('name', m[1])) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
-    const [, name, action] = m;
-    const rule = ACTIONS[action];
-    const result = await inTransaction(pool, async (client) => {
-      const found = await client.query(`SELECT id, name, pool, status, public_key FROM machines WHERE ${foldSql('name')} = $1 FOR UPDATE`, [foldName(name)]);
-      const row = found.rows[0];
-      if (row === undefined) return { error: 'not_found', status: 404 };
-      if (!rule.from(row.status)) return { error: 'invalid_state', status: 409 };
-      await client.query('UPDATE machines SET status = $2 WHERE id = $1', [row.id, rule.to]);
-      if (action === 'revoke') await client.query('INSERT INTO revoked_keys (public_key) VALUES ($1) ON CONFLICT DO NOTHING', [row.public_key]);
-      const machine = { machineId: row.id, name: row.name, pool: row.pool, status: rule.to };
-      await recordEvent(client, `machine.${action}`, { actor: 'admin-key', from: row.status, machine: { id: machine.machineId, name: machine.name, pool: machine.pool, status: machine.status } });
-      return { machine };
-    });
-    if (result.error) return ctx.error(result.status, result.error, ADMIN_MESSAGES[result.error]);
-    // The row is committed first; then the connection is dropped (the machine leg refuses the next one by the row).
-    if (rule.drop) {
-      try {
-        await registry.dropMachine(result.machine.machineId, rule.drop);
-      } catch (err) {
-        log.warn('could not drop the connection of a machine', { machineId: result.machine.machineId, error: err });
-      }
-    }
-    log.info(`machine ${action}`, { machineId: result.machine.machineId, pool: result.machine.pool });
+    const result = m ? await changeMachine({ db: pool, registry, log }, m[1], m[2], ADMIN_KEY_ACTOR) : { error: 'not_found' };
+    if (result.error) return ctx.error(ERROR_STATUS[result.error], result.error, ADMIN_MESSAGES[result.error]);
     return ctx.json(200, result.machine);
   }));
 
@@ -263,7 +354,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     'POST',
     '/v1/admin/client-keys',
     guarded('client-keys.create', withBody(async (body, ctx) => {
-      const made = await createClientKey(pool, { name: body.name, pools: body.pools, queues: body.queues, expiresAt: body.expiresAt, actor: 'admin-key', now: now() });
+      const made = await createClientKey(pool, { name: body.name, pools: body.pools, queues: body.queues, expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now() });
       log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
       return ctx.json(201, {
         id: made.id, name: made.name, pools: made.pools, queues: made.queues, expiresAt: made.expiresAt, valueId: made.values[0].id,
@@ -272,16 +363,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     })),
   );
 
-  /** Ends the connections of a client key, or of one value of it, on this replica after the commit. */
-  function endConnections(keyId, valueId) {
-    let ended = 0;
-    try {
-      ended = workerLeg.endKey(keyId, valueId === undefined ? {} : { valueId });
-    } catch (err) {
-      log.warn('could not end the connections of a client key', { clientKeyId: keyId, error: err });
-    }
-    return ended;
-  }
+  const endConnections = (keyId, valueId) => endClientKeyConnections({ workerLeg, log }, keyId, valueId);
 
   const KEY_PATH = /^([^/]+)\/(?:(revoke|rotate)|values\/([^/]+)\/revoke)$/;
   const keyPath = (ctx) => {
@@ -294,7 +376,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     if (!p || !UUID.test(p.id) || (p.valueId !== undefined && !UUID.test(p.valueId))) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
     if (p.action === 'rotate') {
       return withBody(async (body) => {
-        const rotated = await rotateClientKey(pool, p.id, { expiresAt: body.expiresAt, actor: 'admin-key', now: now() });
+        const rotated = await rotateClientKey(pool, p.id, { expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now() });
         log.info('client key rotated', { clientKeyId: rotated.id, valueId: rotated.value.id });
         return ctx.json(201, {
           id: rotated.id, name: rotated.name, pools: rotated.pools, queues: rotated.queues, value: rotated.value, oldValue: rotated.oldValue,
@@ -303,13 +385,13 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
       })(req, res, ctx);
     }
     if (p.action === 'revoke-value') {
-      const done = await revokeClientKeyValue(pool, p.id, p.valueId, { actor: 'admin-key' });
+      const done = await revokeClientKeyValue(pool, p.id, p.valueId, { by: ADMIN_KEY_ACTOR });
       // Committed first; then the connections that value opened on this replica end.
       const ended = endConnections(done.id, done.value.id);
       log.info('client key value revoked', { clientKeyId: done.id, valueId: done.value.id, ended });
       return ctx.json(200, done);
     }
-    const key = await revokeClientKey(pool, p.id, { actor: 'admin-key' });
+    const key = await revokeClientKey(pool, p.id, { by: ADMIN_KEY_ACTOR });
     // Committed first; then the connections of this key on this replica end (a repeat ends any that are left).
     const ended = endConnections(key.id);
     log.info('client key revoked', { clientKeyId: key.id, ended });

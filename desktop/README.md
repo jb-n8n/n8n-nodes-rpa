@@ -39,7 +39,9 @@ $env:RPA_RUNNER_POLICY_FILE = 'C:\ProgramData\RPA Runner\policy.json'
 ```
 
 The token is never accepted on the command line, and launched apps never inherit any `RPA_RUNNER_*` variable. The
-start line also goes to `<data dir>\logs\runner-<date>.log`.
+start line also goes to `<data dir>\logs\runner.log`, which rotates at 50 MiB and keeps `runner.1.log` and
+`runner.2.log` (the rule of every log of the Windows package, `RotatingLogFile.cs`); what goes to stdout stops at 50 MiB
+in one run.
 
 On first start the runner generates a self-signed certificate in the data directory (default
 `%ProgramData%\RPA Runner\`, private key protected with DPAPI for the runner's Windows user) and prints its SHA-256
@@ -125,8 +127,10 @@ AI Repair on and a chat model connected):
   Every check runs again on an element the runner finds anew after the first one went away.
 
 Key chords that reach the Windows shell rather than the app (anything with Win, Ctrl+Esc, Ctrl+Shift+Esc,
-Alt+Tab, Alt+Esc) are never sent. `type` goes only into editable text fields, as Unicode keystrokes (no shortcuts or
-mnemonics), and stops if the keyboard focus moves.
+Alt+Tab, Alt+Esc) are never sent. `type` goes only into editable text fields and the parts (spinners) of a date field,
+as Unicode keystrokes (no shortcuts or mnemonics), and stops if the keyboard focus moves. `type`, `check` and `select`
+then read the control back (a read is not input) and succeed only when it shows what was asked
+([What a step checks](../docs/reference/desktop-support.md#what-a-step-checks)).
 
 **This is weaker than the browser's network policy.** The browser policy is enforced on the network: every request
 and redirect is checked against an allow-list. A desktop app talks to its own back end, which the runner cannot
@@ -206,8 +210,8 @@ account out. Another refusal by the Remote Desktop client fails that connection 
 
 The service's log and state are in `%ProgramData%\RPA Runner\supervisor\`, a folder the installer creates for SYSTEM and
 administrators only (the service does not create it); when it is missing, is a link, or is owned by anyone but SYSTEM or
-Administrators, the service does not start, and says so in the Windows event log. The log is `supervisor.log` there (the
-previous one in `supervisor.1.log`). It records sign-ins, sign-outs and failures with their reasons, never a password, a
+Administrators, the service does not start, and says so in the Windows event log. The log is `supervisor.log` there
+(rotated at 50 MiB into `supervisor.1.log` and `supervisor.2.log`). It records sign-ins, sign-outs and failures with their reasons, never a password, a
 token or bytes of a connection, and writes the same failure at most once in 30 s. `supervisor-state.json` names the
 session the service created and its last failure, so that after a restart it signs its own stale session out and leaves
 anyone else's alone. A connection waits up to 90 s for the session and the runner together; the first sign-in after a
@@ -539,8 +543,8 @@ builds of the runner and the demo app (no .NET install needed).
 
 ## Releasing the Windows package
 
-The maintainers release the Windows package, `rpa-windows-x64.zip` and the browser package `rpa-browser-windows-x64.zip`,
-from the `Desktop release` workflow
+The maintainers release the Windows package, `rpa-windows-x64.zip`, the browser package `rpa-browser-windows-x64.zip`
+and the MSI `rpa-windows-x64.msi` from the `Desktop release` workflow
 (`.github/workflows/desktop-release.yml`). Pushing a tag `desktop-v<version>`, where `<version>` is the `<Version>` in
 `desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it. For a pre-release the `<Version>` is
 `<major>.<minor>.0-beta.<N>` (for example `0.3.0-beta.1`; `<N>` is a number from 1 to 999 without leading zeros) and
@@ -558,19 +562,26 @@ tags too.
    the release notes. The node's release of the same version number uses the same section. If any check fails,
    nothing is built. The notes are uploaded as an artifact, and their SHA-256 and the artifact's id are kept for
    step 4.
-2. It runs the `desktop` workflow, which builds the package, tests it, installs it on `windows-latest` and drives it.
+2. It runs the `desktop` workflow, which builds the package, tests it, installs it on `windows-latest` and drives it,
+   then builds the MSI from that package and reads its tables (`desktop/installer/test/Test-CiMsi.ps1`): its version
+   must be the package's version as an MSI version (section 1 of `docs/install/windows-fleet.md`), its name
+   `RPA Runner <version>`, its upgrade code the one of every RPA MSI, and its files those of the package's zip, by path
+   and size. Then it installs, upgrades and removes the MSI. When any of its jobs fails, nothing is released.
 3. It checks the package it built. It downloads the package by the artifact id the `desktop` workflow reports, not by
    the artifact's name, so an artifact of the same name uploaded by another job of the run is not taken; the download
    fails if the archive differs from the digest GitHub recorded for that artifact (when it recorded one). It compares
    each zip's SHA-256 with the hash the `desktop` workflow computed when it staged the zip (not with the `.sha256` file
    in the artifact), checks that each `.sha256` file holds that same hash, that the `VERSION` file in the package's zip
    and `browser/VERSION` in the browser's zip are the tag's version, and that `Get-Rpa.ps1` names the version and both
-   hashes.
+   hashes. It downloads the MSI the same way, by its artifact id, and compares its SHA-256 with the hash the `desktop`
+   workflow computed when it built the MSI. It does not read the MSI again: that hash makes it the file step 2
+   checked. The MSI is never built here.
 4. It waits until a required reviewer of the `desktop-release` environment approves the release (see "Before the
    first release" for what that approval covers). Then it downloads and checks the package again in the same way,
    downloads the notes by the id from step 1 (not by name) and compares them with the SHA-256 from step 1, checks
-   that the tag still names the commit it built, records a build attestation of both zips and `Get-Rpa.ps1`, and
-   creates the GitHub Release `desktop-v<version>` with the two zips, their `.sha256` files and `Get-Rpa.ps1`. It stops if a release
+   that the tag still names the commit it built, checks the MSI again in the same way, records a build attestation of
+   both zips, the MSI, `Get-Rpa.ps1` and the SBOMs, and creates the GitHub Release `desktop-v<version>` with the two
+   zips, the MSI, their `.sha256` files, their SBOMs (`.cdx.json`) and `Get-Rpa.ps1`. It stops if a release
    for that tag exists already, a draft included; it does not replace one. The release is not marked as the
    repository's latest release, which stays the node's (a beta tag's release is marked a prerelease). `gh release create` makes it a draft, uploads the files and
    only then publishes it, so it works with immutable releases (below).
@@ -596,9 +607,9 @@ Then run the dry run once on `main`.
 
 The package is not code-signed: the zips have no signature, and neither have the runner, the policy tool, the ERP
 Demo or the PowerShell scripts in them (the files the browser package ships from other projects, such as `node.exe`
-and Chromium, are as those projects publish them). What a release has instead is each zip's SHA-256 and a build
+and Chromium, are as those projects publish them). What a release has instead is each file's SHA-256 and a build
 attestation. Check both before you unpack a download, with the release's version in place of `<version>` (and the
-same commands for `rpa-browser-windows-x64.zip`):
+same commands for `rpa-browser-windows-x64.zip` and `rpa-windows-x64.msi`):
 
 ```sh
 gh attestation verify rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa \

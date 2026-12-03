@@ -455,11 +455,28 @@ describe('the RPA Control page for Kubernetes and Amazon ECS', () => {
 
   it('goes in the order an operator works, with the one address rule first and what is missing last', () => {
     expect(page.match(/^## .+$/gm)).toEqual(['1. What you need', '2. The database', '3. The secrets', '4. The values', '5. Install', '6. Admin commands',
-      '7. Upgrade and roll back', '8. What is not there yet', 'Amazon ECS'].map((h) => `## ${h}`));
+      '7. Upgrade and roll back', '8. Two replicas', '9. What is not there yet', 'Amazon ECS'].map((h) => `## ${h}`));
     const top = page.slice(0, page.indexOf('\n## 1. '));
     for (const text of ['**One address.**', '`-ControlUrl`', '`control.publicHosts`', '**RPA Control URL**']) expect(top, text).toContain(text);
     for (const text of ['### TLS in the pod', '### TLS at the ingress']) expect(section(page, '## 4. The values'), text).toContain(text);
-    expect(section(page, '## 8. What is not there yet')).toContain('`control.replicas`');
+    expect(section(page, '## 9. What is not there yet')).toContain('`control.replicas`');
+  });
+
+  it('says how two replicas run: the one value, the balancer, the clients, the failover times of the lease, the upgrade order and what an operator sees', () => {
+    const two = section(page, '## 8. Two replicas');
+    for (const text of ['`control.replicas: 2`', '`desired_count = 2`', '`networkPolicy.enabled`', 'round robin', 'never by least connections', '`GET /healthz`',
+      '`not_leader`', 'its own high availability', '`control key rotate`', 'second line to the admin key file', '`leading`', '`stopped leading`',
+      '`rpa_control_leader`', '`"event": "control.failover"`']) expect(two, text).toContain(text);
+    // The times are the lease's constants, not measurements: the page states the numbers images/control/src/leader.mjs has.
+    const lease = /export const LEASE = Object\.freeze\(\{([\s\S]*?)\}\);/.exec(read('images/control/src/leader.mjs'))?.[1] ?? '';
+    const ms = (name: string) => Number(new RegExp(`${name}: ([0-9_]+)`).exec(lease)?.[1].replaceAll('_', ''));
+    for (const name of ['renewMs', 'fenceMs', 'takeoverMs']) expect(ms(name), name).toBeGreaterThan(0);
+    for (const [name, text] of [['renewMs', 'renews its lease every'], ['fenceMs', 'has not renewed within'], ['takeoverMs', 'takes the lease']] as const) {
+      expect(two, name).toMatch(new RegExp(`${text} ${ms(name) / 1000} s`));
+    }
+    expect(two).toContain('`LEASE` in `images/control/src/leader.mjs`');
+    expect(section(page, '## Amazon ECS')).toContain('`desired_count = 2`');
+    expect(doc.rpaControl).toContain('(rpa-control-kubernetes.md#8-two-replicas)');
   });
 
   it('says that a trusted range holds only the load balancer or the ingress, on Kubernetes and on ECS', () => {

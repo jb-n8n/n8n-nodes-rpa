@@ -2,7 +2,7 @@
 #
 # Path: machines and n8n -> load balancer 443 -> task 8080 (the service listener). Only 443 is open on the load
 # balancer; the task admits 8080 from the load balancer's security group only, and 8081 (the admin listener) only from
-# admin_security_group_ids, never from the load balancer.
+# admin_security_group_ids and, with two tasks, from the other task (the admin hop), never from the load balancer.
 # - network: a TCP listener passes TLS through to RPA Control, which serves it with the certificate in Secrets Manager.
 #   Client IP preservation is on, so RPA Control's per-address limits count each machine. The task's rule still
 #   references the load balancer's security group, which admits the traffic with client IP preservation on.
@@ -106,6 +106,34 @@ resource "aws_vpc_security_group_ingress_rule" "task_admin" {
   tags                         = var.tags
 }
 
+# With two tasks and the admin listener on the task's address (admin_security_group_ids): the tasks reach each other's
+# admin listener, and no other port of each other, so the task that does not lead passes admin requests on to the one
+# that leads (an encrypted hop, images/control/src/admin-forward.mjs). With the admin listener on the loopback nothing
+# reaches it, the hop included, and no rule is made.
+resource "aws_vpc_security_group_ingress_rule" "task_admin_hop" {
+  count = var.desired_count == 2 && length(var.admin_security_group_ids) > 0 ? 1 : 0
+
+  security_group_id            = aws_security_group.task.id
+  description                  = "Admin listener from the other RPA Control task (admin hop to the leader)"
+  referenced_security_group_id = aws_security_group.task.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8081
+  to_port                      = 8081
+  tags                         = var.tags
+}
+
+resource "aws_vpc_security_group_egress_rule" "task_admin_hop" {
+  count = var.desired_count == 2 && length(var.admin_security_group_ids) > 0 ? 1 : 0
+
+  security_group_id            = aws_security_group.task.id
+  description                  = "To the other RPA Control task's admin listener (admin hop to the leader)"
+  referenced_security_group_id = aws_security_group.task.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8081
+  to_port                      = 8081
+  tags                         = var.tags
+}
+
 resource "aws_vpc_security_group_egress_rule" "task_database" {
   # Keyed by position: with rds the one entry is the database's security group, known only after apply.
   for_each = var.rds != null ? { "0" = { sg = aws_security_group.db[0].id, cidr = null } } : {
@@ -200,10 +228,15 @@ resource "aws_lb_target_group" "this" {
   # network: the machines' own addresses reach RPA Control (its per-address limits).
   preserve_client_ip   = local.tls_in_task ? "true" : null
   deregistration_delay = 30
-  tags                 = var.tags
+  # application: round robin, never least_outstanding_requests. The task that does not lead answers 503 at once and
+  # holds no request, so a balancer by outstanding requests would send it every retry. (network: a hash of each
+  # connection, which spreads them too.)
+  load_balancing_algorithm_type = local.tls_in_task ? null : "round_robin"
+  tags                          = var.tags
 
-  # /healthz on the service listener: 200 while RPA Control runs and has its database. Over HTTPS when the task serves
-  # TLS (the load balancer does not check the certificate).
+  # /healthz on the service listener: 200 while RPA Control runs and has its database, on both tasks: the one that does
+  # not lead stays a healthy target (failing it would make ECS replace it, and the other could not take over). Over
+  # HTTPS when the task serves TLS (the load balancer does not check the certificate).
   health_check {
     protocol            = local.tls_in_task ? "HTTPS" : "HTTP"
     port                = "traffic-port"

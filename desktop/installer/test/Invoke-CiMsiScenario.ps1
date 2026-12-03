@@ -6,7 +6,7 @@
 #
 #   1. A first install with a made-up token, which RPA Control refuses at the installer's last step: msiexec ends with
 #      1603, nothing is registered, and nothing the run made is left (the programs, the package, the data directory,
-#      the service, the tasks); the existing bot user stays.
+#      the service, the tasks, the machine key the refused enrollment made); the existing bot user stays.
 #   2. The same command with a good token: 0 (or 3010), the machine enrolled, active and online, unattended, no inbound
 #      firewall rule, nothing listening but on the loopback; connection.json holds the proxy, its protected credential
 #      and the pinned CA, and the proxy carried the connections.
@@ -141,6 +141,10 @@ try {
   $title = 'a first install RPA Control refuses leaves nothing'
   if (Start-Case '1' $title) {
     try {
+      # The machine keys of the Windows key store (CNG, machine scope): one file each. The key the enrollment makes is
+      # for SYSTEM alone, so this account cannot open it to see whether it is there, but it sees its file.
+      $keyStore = Join-Path $env:ProgramData 'Microsoft\Crypto\Keys'
+      $keysBefore = @(Get-ChildItem -LiteralPath $keyStore -Force -File -ErrorAction Stop | ForEach-Object { $_.Name })
       $code = Invoke-Msiexec "/i `"$Msi`" $common ENROLLMENT_TOKEN=$madeUp" $log1
       $said = [IO.File]::ReadAllText($log1)
       Assert ($code -eq 1603) "an install with a made-up token fails with 1603 (it was $code)"
@@ -152,6 +156,11 @@ try {
       Assert (-not (Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue)) 'the service RPA Supervisor is not left'
       Assert (@(Get-ScheduledTask -TaskPath '\RPA\' -ErrorAction SilentlyContinue).Count -eq 0) 'no task is left'
       Assert ([bool](Get-LocalUser -Name $User -ErrorAction SilentlyContinue)) "the existing user $User stays"
+      Assert ($said -match 'Made the machine key (rpa-machine-[0-9a-f]{8}) in the Windows key store\.') 'the MSI log names the machine key the enrollment made'
+      $key = $Matches[1]
+      Assert ($said.Contains("undo: remove the machine key $key, which this run made") -and -not $said.Contains('could not remove it')) "the undo removed the machine key $key"
+      $keysLeft = @(Get-ChildItem -LiteralPath $keyStore -Force -File -ErrorAction Stop | Where-Object { $keysBefore -notcontains $_.Name } | ForEach-Object { $_.Name })
+      Assert ($keysLeft.Count -eq 0) "no machine key is left in the Windows key store ($($keysLeft -join ', '))"
       Assert (-not (Test-Holds $log1 ($secrets + $madeUp + $hiddenRoute))) "the MSI log holds neither the token, the passwords nor the proxy's address and user name"
       Complete-Case '1' $title $null
     } catch { Complete-Case '1' $title $_ }

@@ -9,6 +9,7 @@ import type { AdoptInput, AdoptResult, Script } from 'n8n-rpa-engine';
 import { zip } from '../../engine/test/zip-fixtures.js';
 import type { Engine } from '../nodes/Playwright/engine.js';
 import type { WorkflowJson } from '../nodes/Playwright/import/workflow.js';
+import { approvedStepsCall } from '../nodes/Playwright/rows.js';
 import { executeImportSteps, SOURCE_NOT_DETECTED } from '../nodes/Playwright/operations/importSteps.js';
 import { fakeEngine } from './fake-engine.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
@@ -72,9 +73,15 @@ function workflowOf(item: INodeExecutionData): WorkflowJson {
   expect(wf.nodes.find((n) => n.type === 'n8n-nodes-base.scheduleTrigger')).toMatchObject({ disabled: true });
   expect(wf.nodes.filter((n) => n.type === 'n8n-nodes-base.manualTrigger')).toHaveLength(1);
   // It runs as generated: no node that needs a credential or a workflow the person has not been told to pick. The only
-  // credentials are the RPA node's, which Set once names; no Chat model and no Execute Workflow.
-  expect(wf.nodes.filter((n) => n.type.startsWith('@n8n/n8n-nodes-langchain.') || n.type === 'n8n-nodes-base.executeWorkflow')).toEqual([]);
+  // credentials are the RPA node's, which Set once names; no Chat model. The only Execute Workflow nodes are the calls of
+  // RPA: Approved steps (Get active steps), which Set once names while Import Steps' Approved Steps Workflow is empty.
+  expect(wf.nodes.filter((n) => n.type.startsWith('@n8n/n8n-nodes-langchain.'))).toEqual([]);
+  const calls = wf.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow');
+  expect(calls.length).toBeGreaterThan(0);
+  for (const n of calls) expect(n.name, n.name).toMatch(/^Get active steps/);
+  for (const n of calls) expect((n.parameters.workflowId as { cachedResultName?: string }).cachedResultName, n.name).toBe('RPA: Approved steps');
   const setOnce = String(wf.nodes.find((n) => n.name === 'Set once')?.parameters.content);
+  expect(setOnce).toContain('The workflow **RPA: Approved steps** (Workflow, From list)');
   for (const n of wf.nodes.filter((x) => x.type === 'n8n-nodes-rpa.playwright')) {
     expect(n.parameters.aiRepair, n.name).toBe(false);
     expect(setOnce, n.name).toContain(`**RPA Step Verification**`);
@@ -116,7 +123,7 @@ describe('every source ends in a workflow that runs', () => {
     expect(wf.name).toBe('bot (imported from a Chrome recording)');
     const [run] = runNodes(wf);
     expect(optionsOf(run)).toMatchObject({ name: 'bot', maxSeconds: 240 });
-    expect(wf.nodes.find((n) => n.name === 'Get active steps (bot)')?.parameters).toMatchObject({ filters: { conditions: [{ keyName: 'name', keyValue: 'bot' }, { keyName: 'status', keyValue: 'active' }] } });
+    expect(wf.nodes.find((n) => n.name === 'Get active steps (bot)')?.parameters).toEqual(approvedStepsCall(undefined, 'bot', 'active'));
   });
 
   it('Playwright code: one browser pair; the default Max Seconds is not written', async () => {

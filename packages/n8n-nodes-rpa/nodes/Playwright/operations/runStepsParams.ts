@@ -6,7 +6,7 @@ import type { NodeContext } from '../context.js';
 import { WAIT_FOR_MACHINE_DEFAULT_S, WAIT_FOR_MACHINE_MAX_S } from '../description/runSteps.js';
 import type { Engine } from '../engine.js';
 import { executionPolicy, secretCredential } from '../policy-gate.js';
-import { acceptHmacUntilFor, trustedKeysFor, type PolicyState } from '../policy.js';
+import { acceptHmacUntilFor, checkSigningRequired, trustedKeysFor, type PolicyState } from '../policy.js';
 import { instanceKeyPems, plainBotName, STEP_VERIFY_CREDENTIAL, stepVerifyConfig } from '../step-credentials.js';
 import { codeWorkflowOptions } from './codeWorkflow.js';
 import {
@@ -131,6 +131,15 @@ export async function withSecretVariables(ctx: NodeContext, i: number, p: RunSte
   const secretTargets = secretTargetsConfig(data, Object.values(secret));
   for (const name of Object.keys(secret)) if (Object.hasOwn(p.vars, name)) throw new ConfigError(SECRET_VARIABLE_TWICE(name));
   return { ...p, vars: { ...p.vars, ...secret }, secretVars: Object.keys(secret), ...(secretTargets ? { secretTargets } : {}) };
+}
+
+/**
+ * Under the instance policy's signing.required, refuses a run whose settings let steps nobody approved run (Require
+ * Signed Steps off, or Allow Unsigned Writes on) with InstancePolicyError. Browser and desktop steps alike, before any
+ * credential is read and before a browser or a machine is reached. Without the key it refuses nothing.
+ */
+export async function checkApprovalRequired(ctx: NodeContext, p: Pick<RunStepsParams, 'requireSignedSteps' | 'allowUnsignedWrites'>): Promise<void> {
+  checkSigningRequired(await executionPolicy(ctx), p);
 }
 
 export const MISSING_VARIABLE_HINT = 'a secret goes in an RPA Secret Variables credential, any other value in Options → Variables';

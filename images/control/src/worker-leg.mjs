@@ -525,6 +525,8 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       machineId: entry.machineId,
       keyId,
       client: waiter.client,
+      // What the console shows as the machine's run in progress (declared by the worker, not verified).
+      run: { bot: waiter.run?.bot, version: waiter.run?.version, since: new Date() },
       handle: {
         close: (code = CLOSE.goingAway, options = {}) => {
           if (options.ends) ends = true;
@@ -630,6 +632,12 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       for (const w of waiters) if (w.client.valueId === valueId) n++;
       for (const [, a] of active) if (a.client.valueId === valueId) n++;
       return n;
+    },
+    /** The runs in progress on this replica, by machine id: { bot, version, since: Date } as the worker declared them. */
+    runs() {
+      const out = new Map();
+      for (const [, a] of active) out.set(a.machineId, a.run);
+      return out;
     },
     endAll,
     /** The stop: endAll, and the line of waiters ends for good. */

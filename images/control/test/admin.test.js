@@ -4,6 +4,7 @@
 // PgBouncer), where RPA_CONTROL_REQUIRE_DB=1 makes a missing database a failure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { inspect } from 'node:util';
 import { encodeRunMetadata, secretHash } from '../protocol/messages.mjs';
@@ -11,7 +12,7 @@ import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
-import { adminRoutes } from '../src/admin.mjs';
+import { adminKeyFingerprint, adminRoutes } from '../src/admin.mjs';
 import { ClientKeyError, revokeClientKeyValue, rotateClientKey } from '../src/client-keys.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createLeader, NotLeaderError } from '../src/leader.mjs';
@@ -228,6 +229,12 @@ test('with two keys in the file both are accepted, each use is a key.use event, 
     await listener.closeRemaining(100);
   }
   assert.deepEqual(written.map((e) => [e.event, e.action, e.outcome]), [['key.use', 'machines.list', 'ok'], ['key.use', 'machines.list', 'ok']]);
+  // Which line of the file was used: the first 16 hex characters of SHA-256 over the key's hash (lowercase hex), as an
+  // operator computes it from the file; never the key or its hash.
+  const fingerprint = (key) => createHash('sha256').update(createHash('sha256').update(key, 'utf8').digest('hex'), 'utf8').digest('hex').slice(0, 16);
+  assert.deepEqual(written.map((e) => e.fingerprint), [fingerprint(ADMIN_KEY), fingerprint(NEXT_ADMIN_KEY)]);
+  assert.notEqual(written[0].fingerprint, written[1].fingerprint, 'the two lines are told apart');
+  for (const s of [ADMIN_KEY, NEXT_ADMIN_KEY]) for (const e of written) assert.ok(!secretHash(s).includes(e.fingerprint), 'no part of a key hash');
   for (const shown of [JSON.stringify(written), mem.text()]) for (const s of [ADMIN_KEY, NEXT_ADMIN_KEY]) assert.ok(!shown.includes(s) && !shown.includes(secretHash(s)));
 });
 
@@ -267,6 +274,7 @@ test('every use of the admin key is a key.use audit event, written before the ac
     const { rows } = await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'key.use' ORDER BY seq");
     assert.deepEqual(rows.map((r) => r.event.action), ['machines.list', 'tokens.create']);
     for (const { event } of rows) assert.ok(!JSON.stringify(event).includes(ADMIN_KEY));
+    for (const { event } of rows) assert.equal(event.fingerprint, adminKeyFingerprint(secretHash(ADMIN_KEY)), 'the fingerprint of the key line used');
   });
 });
 

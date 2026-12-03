@@ -1,6 +1,6 @@
 // Every template file: a well-formed workflow, and its Data Tables made before anything uses them. Each template's own
 // checks are in template-example-scheduled-bot, template-approve-by-email, template-first-day-examples,
-// template-import-form, template-import-form-change and template-one-time-sign-in-code.
+// template-import-form, template-import-form-change, template-one-time-sign-in-code and template-operations.
 import { describe, expect, it } from 'vitest';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { type INodeProperties } from 'n8n-workflow';
@@ -68,8 +68,9 @@ describe.each(Object.keys(FILES) as (keyof typeof FILES)[])('%s is a well-formed
       const p = table(n);
       const known = columnsOf[p.dataTableId.value];
       expect(known, `${n.name} uses an unknown table`).toBeDefined();
-      // id is a system column every Data Table row has (n8n DATA_TABLE_SYSTEM_COLUMNS), so a filter may use it.
-      for (const c of p.filters?.conditions ?? []) expect([...known, 'id']).toContain(c.keyName);
+      // id, createdAt and updatedAt are system columns every Data Table row has (n8n DATA_TABLE_SYSTEM_COLUMNS), so a
+      // filter may use them.
+      for (const c of p.filters?.conditions ?? []) expect([...known, 'id', 'createdAt', 'updatedAt']).toContain(c.keyName);
       for (const col of Object.keys(p.columns?.value ?? {})) expect(known).toContain(col);
       for (const s of p.columns?.schema ?? []) expect(known).toContain(s.id);
     }
@@ -99,7 +100,8 @@ describe.each(Object.keys(FILES) as (keyof typeof FILES)[])('%s is a well-formed
 });
 
 describe('every Data Table is made before anything reads or writes it, on every path (a new n8n has none)', () => {
-  it.each(Object.keys(FILES))('%s', (file) => {
+  // RPA: Approved steps makes no table: it reads only behind its check that the table is there (approved-steps.test.ts).
+  it.each(Object.keys(FILES).filter((f) => f !== 'approved-steps.json'))('%s', (file) => {
     expect(tablesNotMadeFirst(load(file))).toEqual([]);
   });
   it('the reads of the import form are covered: the check finds a Data Table that is made after a read', () => {
