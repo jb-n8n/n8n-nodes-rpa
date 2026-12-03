@@ -88,6 +88,34 @@ function Add-CiHarnessProcess([string]$Folder, [int]$Id) {
   [IO.File]::AppendAllText((Join-Path $Folder 'harness.txt'), ('{0}{1}' -f $Id, "`n"))
 }
 
+# Runs -FilePath (a program or a .cmd) with -Arguments and -Text as the first line of its input, as a job gives a
+# secret to a command on its input, and returns its exit code (Code) and the lines of its output (Lines). The text goes
+# to the input stream with methods: piped in PowerShell (`$text | & program`), it would go through Out-String, whose
+# input module logging records.
+function Invoke-CiWithInput([string]$FilePath, [string]$Arguments, [string]$Text) {
+  $start = New-Object Diagnostics.ProcessStartInfo
+  $start.FileName = $FilePath
+  $start.Arguments = $Arguments
+  $start.UseShellExecute = $false
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $process = [Diagnostics.Process]::Start($start)
+  try {
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $errors = $process.StandardError.ReadToEndAsync()
+    $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($Text + "`n")
+    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $process.StandardInput.Close()
+    $process.WaitForExit()
+    $said = $output.Result.TrimEnd("`r", "`n")
+    if ($errors.Result.Trim()) { Write-Host ('  (error output) {0}' -f $errors.Result.Trim()) }
+    $lines = @()
+    if ($said) { $lines = $said -split "`r?`n" }
+    @{ Code = $process.ExitCode; Lines = $lines }
+  } finally { $process.Dispose() }
+}
+
 # The events of -Log that -Query selects, each as its XML text.
 function Get-CiEventTexts([string]$Log, [string]$Query, [string]$Folder) {
   $file = Join-Path $Folder ('events-{0}.xml' -f ($Log -replace '[^A-Za-z0-9]', '-'))
@@ -157,7 +185,9 @@ function Test-CiPowerShellLogs([string]$Folder, [string[]]$AllowedPrograms = @()
   $files = @(Get-ChildItem -LiteralPath (Join-Path $Folder 'transcripts') -Recurse -File -ErrorAction SilentlyContinue)
   $read = 0
   foreach ($file in $files) {
-    $text = [IO.File]::ReadAllText($file.FullName)
+    # A PowerShell that still runs (this one among them) holds its transcript open.
+    $stream = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    try { $text = (New-Object IO.StreamReader $stream).ReadToEnd() } finally { $stream.Dispose() }
     $processId = if ($text -match 'Process ID: (\d+)') { [int]$Matches[1] } else { 0 }
     if ($text.Contains($marker)) {
       if ($text -match 'PSVersion: 5\.1') { $probe['transcript 5.1'] = $true } elseif ($text -match 'PSVersion: 7\.') { $probe['transcript 7'] = $true }

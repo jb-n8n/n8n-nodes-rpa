@@ -1443,8 +1443,10 @@ jobs:
           . desktop\installer\test\CiPowerShellLogging.ps1
           Add-CiPlantedValue 'C:\rpa-ci\logging' 'a password Windows does not accept (rpa set-password)' $wrong
           $global:LASTEXITCODE = 0
-          $saidWrong = @($wrong | & "$install\rpa.cmd" set-password | ForEach-Object { "$_" })
-          $code = $LASTEXITCODE
+          # On its input, as a job gives it (CiPowerShellLogging.ps1: not through PowerShell's pipe, which logging records).
+          $run = Invoke-CiWithInput "$install\rpa.cmd" 'set-password' $wrong
+          $saidWrong = @($run.Lines)
+          $code = $run.Code
           $saidWrong | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 1 -and $saidWrong.Count -eq 1 -and $saidWrong[0] -like 'Windows did not accept the password given for rpa-ci-outbound: *It was tried once and is not stored*') "a password Windows does not accept is not stored (exit code $code)"
 
@@ -1455,8 +1457,9 @@ jobs:
           foreach ($char in $new.ToCharArray()) { $secure.AppendChar($char) }
           Set-LocalUser -Name rpa-ci-outbound -Password $secure
           $global:LASTEXITCODE = 0
-          $saidNew = @($new | & "$install\rpa.cmd" set-password | ForEach-Object { "$_" })
-          $code = $LASTEXITCODE
+          $run = Invoke-CiWithInput "$install\rpa.cmd" 'set-password' $new
+          $saidNew = @($run.Lines)
+          $code = $run.Code
           $saidNew | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 0 -and $saidNew[0] -eq 'Windows accepted the new password of rpa-ci-outbound (checked once).' -and $saidNew -contains 'It is stored for the RPA Supervisor, which signs rpa-ci-outbound in with it from its next sign-in on; a run in progress goes on.') "a new password is checked once and stored for the RPA Supervisor (exit code $code)"
           Assert ((@($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash }) -join ',') -eq $before) 'install.json and connection.json are unchanged'
@@ -1507,8 +1510,6 @@ jobs:
       # event logs, its transcripts and the command lines of the processes started since, and a probe shows that each
       # kind of logging was on.
       - name: No planted value in PowerShell's logs, its transcripts or a command line
-        id: logging-check
-        continue-on-error: true
         timeout-minutes: 10
         run: |
           . desktop/installer/test/CiPowerShellLogging.ps1
@@ -1588,7 +1589,7 @@ jobs:
           STEPS: ${{ toJSON(steps) }}
         run: |
           # Step id = the reason its failure does not fail the job. Empty: every such failure fails it.
-          $allowed = @{ 'logging-check' = 'for now: the msi job runs too and shows what its own check finds; the change to the installer removes this' }
+          $allowed = @{}
           $yml = (Get-Content -Raw -LiteralPath .github/workflows/desktop.yml) -replace "`r`n", "`n"
           $job = [regex]::Match($yml, '(?ms)^  windows:\n.*?(?=^  \S|\z)').Value
           if (-not $job) { Write-Host '::error::desktop.yml has no windows job'; exit 1 }
