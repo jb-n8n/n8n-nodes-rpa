@@ -32,6 +32,17 @@ variable "subnet_ids" {
   }
 }
 
+variable "desired_count" {
+  description = "RPA Control's tasks: 1, or 2 of which one leads (a lease in the database) and the other takes over when it stops or is lost, so a task can die or be replaced while runs go on. With 2 a deployment replaces one task at a time, and Fargate spreads the tasks over the Availability Zones of subnet_ids. More than 2 is refused: one task serves at a time, so a third adds no capacity. Operator guide: docs/install/rpa-control-kubernetes.md, Two replicas."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = contains([1, 2], var.desired_count)
+    error_message = "desired_count must be 1 or 2: one task leads at a time and the other stands by to take over, so a third adds no capacity."
+  }
+}
+
 variable "cluster_arn" {
   description = "ARN of the existing ECS cluster (arn:aws:ecs:<region>:<account>:cluster/<name>). The region and account of every other ARN come from it."
   type        = string
