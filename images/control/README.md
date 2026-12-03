@@ -279,9 +279,8 @@ vanished). `src/leader.mjs` has the details.
   once the other has taken over.
 - **A database outage**, also with one replica: 7 s after the leader last reached the database it closes every
   machine and worker connection, and nothing leads until the database answers again; then a replica takes the lease
-  (10 s after its last renewal, on the database's clock). A run in progress ends with an unknown outcome. Once runs can
-  resume through a new leader (later), a run continues only if the database is back within the run's lease, 60 s by
-  default.
+  (10 s after its last renewal, on the database's clock). A run on a resumable data channel continues only if the
+  database is back within the run's lease, 60 s by default; any other run in progress ends with an unknown outcome.
 - **Clocks.** The 3 s between the fence (7 s) and the takeover (10 s) are the margin that keeps two replicas from
   serving at once. It assumes that the database's clock does not jump forward by 3 s or more during a lease (keep the
   database servers on NTP, also across a Postgres failover) and that a replica's timers are not late by that much; a
@@ -293,8 +292,9 @@ vanished). `src/leader.mjs` has the details.
   off and retry, so a load balancer or a Kubernetes Service in front of both replicas brings them to the leader.
 - **What machines and workers see.** Their connections close (or break, if the leader died), and both replicas answer
   `503 not_leader` until the other takes over: within 10 s of losing the leader, within 3 s of a planned stop. They then
-  connect to the new leader. A desktop run whose data channel closed ends with an unknown outcome and is not run again
-  by itself.
+  connect to the new leader. A desktop run resumes its data channel through the new leader when the machine, the
+  engine and RPA Control all support the resumable data channel ([the protocol reference](../../docs/reference/rpa-control-protocol.md#resumable-data-channel)),
+  within the run's lease; otherwise it ends with an unknown outcome and is not run again by itself.
 - **What you see.** The leader logs `leading` with its `epoch`; a replica that stops leading logs `stopped leading`
   with the `reason`: `fenced` (an error: no renewal in time), `taken` (a warning: the other replica took over) or
   `released` (a stop). The `started` line says whether the replica leads (`leader`) and its name (`replica`: host name
@@ -307,8 +307,9 @@ vanished). `src/leader.mjs` has the details.
   leading, before the other replica can start.
 
 What works today: the lease, the fence and the takeover, and with them the machine legs, the worker legs, enrollment,
-the admin API and audit delivery moving to the new leader. Not yet: a run in progress does not survive a takeover
-(resuming its data channel through the new leader comes later), and the compose profile runs one replica.
+the admin API and audit delivery moving to the new leader, and a run in progress on a resumable data channel: RPA
+Control keeps its record of the channel in the `channels` table, and the new leader routes the resume by it. Not yet:
+the compose profile runs one replica.
 
 ## Migrations
 

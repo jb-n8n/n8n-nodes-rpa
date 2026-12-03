@@ -41,6 +41,7 @@ import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
 import { adminRoutes } from './admin.mjs';
 import { createAudit } from './audit.mjs';
+import { createChannelRecords, createChannelStore } from './channel-records.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLeader, soleReplica } from './leader.mjs';
@@ -221,13 +222,16 @@ export function createControl({
     else if (change.type === 'detach') audit.emit('machine.disconnect', { actor: `machine:${change.machineId}`, machine: machineOf(change), reason: 'closed' });
     else if (change.type === 'drop' && change.held) audit.emit('machine.disconnect', { actor: `machine:${change.machineId}`, machine: machineOf(change), reason: change.code });
   });
-  const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts });
+  // The records of resumable data channels (the channels table): read by both legs, written by the leader.
+  const records = createChannelRecords({ store: createChannelStore(pool, writes), log });
+  closers.push(() => records.close());
+  const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts, records });
   service.upgrade('/v1/machine', machineLeg.upgrade);
   metrics.provide({ machinesConnected: () => registry.size });
   closers.push(() => registry.close(), () => machineLeg.close());
   // The worker leg and the data channels.
   const workerLeg = createWorkerLeg({
-    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key), audit, leading: leader.isLeader,
+    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key), audit, leading: leader.isLeader, records,
   });
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));

@@ -74,7 +74,7 @@ test('empty database to latest, recorded with checksums', { skip: dbSkip }, asyn
     assert.equal(r.current, files.length);
     const names = await tables(pool, schema);
     for (const t of [
-      'audit_outbox', 'client_keys', 'items', 'leader', 'machines', 'queues', 'schema_migrations', 'sessions',
+      'audit_outbox', 'channels', 'client_keys', 'items', 'leader', 'machines', 'queues', 'schema_migrations', 'sessions',
       'settings', 'tokens',
     ]) {
       assert.ok(names.includes(t), `table ${t} exists`);

@@ -139,6 +139,54 @@ test('leader: one row, epoch never goes down, row never deleted', { skip: dbSkip
   });
 });
 
+const CHANNEL = '0123456789abcdef'.repeat(2);
+const CHANNEL_ROW = "INSERT INTO channels (id, machine_id, client_key_id, lease_until) VALUES ($1, $2, $3, now() + interval '10 minutes')";
+
+/** A machine and a client key for channel rows: [machineId, keyId]. */
+async function channelOwners(q, n = 1) {
+  const m = await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'k', 'active') RETURNING id::text", [`m-${n}`]);
+  const k = await q("INSERT INTO client_keys (hash, name, created_by) VALUES ($1, 'k', 'admin') RETURNING id::text", [String(n).repeat(64)]);
+  return [m.rows[0].id, k.rows[0].id];
+}
+
+test('channels: no column for a secret; the id, the machine, the key and the lease are checked', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const cols = await q("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'channels' ORDER BY ordinal_position");
+    assert.deepEqual(cols.rows.map((r) => r.column_name), ['id', 'machine_id', 'client_key_id', 'opened_at', 'lease_until']);
+    const [machine, key] = await channelOwners(q);
+    for (const bad of ['', CHANNEL.toUpperCase(), `${CHANNEL}0`, CHANNEL.slice(1), `${CHANNEL.slice(0, 31)}g`, `rpa_ch_${'a'.repeat(25)}`]) {
+      await refuses(q, CHANNEL_ROW, [bad, machine, key], 'channels_id_valid');
+    }
+    await refuses(q, CHANNEL_ROW, [CHANNEL, UUID, key], 'channels_machine_id_fkey');
+    await refuses(q, CHANNEL_ROW, [CHANNEL, machine, UUID], 'channels_client_key_id_fkey');
+    await refuses(q, "INSERT INTO channels (id, machine_id, client_key_id, lease_until) VALUES ($1, $2, $3, now())", [CHANNEL, machine, key], 'channels_lease_after_open');
+    await q(CHANNEL_ROW, [CHANNEL, machine, key]);
+    await refuses(q, CHANNEL_ROW, [CHANNEL, machine, key], 'channels_pkey');
+  });
+});
+
+test('channels: a row goes with its machine and with its client key', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const [m1, k1] = await channelOwners(q, 1);
+    const [m2, k2] = await channelOwners(q, 2);
+    await q(CHANNEL_ROW, ['a'.repeat(32), m1, k1]);
+    await q(CHANNEL_ROW, ['b'.repeat(32), m2, k2]);
+    await q(CHANNEL_ROW, ['c'.repeat(32), m2, k1]);
+    await q('DELETE FROM machines WHERE id = $1', [m1]);
+    await q('DELETE FROM client_keys WHERE id = $1', [k2]);
+    assert.deepEqual((await q('SELECT id FROM channels')).rows, [{ id: 'c'.repeat(32) }]);
+  });
+});
+
+test('channels: the sweep and a machine\'s rows use their indexes', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const idx = await q("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'channels' ORDER BY indexname");
+    assert.deepEqual(idx.rows.map((r) => r.indexname), ['channels_lease_until_idx', 'channels_machine_id_idx', 'channels_pkey']);
+    assert.match(idx.rows[0].indexdef, /\(lease_until\)/);
+    assert.match(idx.rows[1].indexdef, /\(machine_id\)/);
+  });
+});
+
 const OUTBOX = 'INSERT INTO audit_outbox (source, source_instance, source_seq, event) VALUES ($1, $2, $3, $4) RETURNING seq';
 const I1 = '22222222-2222-4222-8222-222222222222';
 
@@ -422,6 +470,11 @@ test('the runtime role can work with rows but cannot change the schema or delete
       const id = (await as("INSERT INTO items (queue, reference) VALUES ('q', 'r') RETURNING id")).rows[0].id;
       await as("UPDATE items SET status = 'done' WHERE id = $1", [id]);
       assert.equal((await as('DELETE FROM items WHERE id = $1', [id])).rowCount, 1);
+      // The records of resumable channels: written, moved forward and deleted at run time.
+      const [machine, key] = await channelOwners(as);
+      await as(CHANNEL_ROW, [CHANNEL, machine, key]);
+      await as("UPDATE channels SET lease_until = now() + interval '20 minutes' WHERE id = $1", [CHANNEL]);
+      assert.equal((await as('DELETE FROM channels WHERE id = $1', [CHANNEL])).rowCount, 1);
 
       await assert.rejects(as('CREATE TABLE x (id int)'), { code: '42501' });
       await assert.rejects(as('DROP TABLE items'), { code: '42501' });

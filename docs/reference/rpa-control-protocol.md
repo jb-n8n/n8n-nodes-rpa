@@ -671,8 +671,10 @@ and tested in the engine and the RPA Supervisor (see [Shared cases](#shared-case
 worker's side: it announces the feature on every connect and runs a channel as resumable when `ready` agrees it, with
 the resume, the window and its budget as this section says. The RPA Supervisor implements the machine's side: it
 announces the feature in its heartbeats and serves, holds and resumes a channel whose `open` agreed it. RPA Control
-does not route a resume yet, so it never offers the feature (its `open` and `ready` have no `channelFeatures`), and
-every channel still runs as version 1 first described it.
+routes a resume: it agrees the feature when the machine's heartbeat and the worker's `X-RPA-Features` both name it,
+keeps its record of each resumable channel in its database, and routes `GET /v1/connect?resume=<channel id>` by that
+record, also on the replica that leads after a failover. A channel where the machine or the worker does not announce
+the feature runs as version 1 first described it.
 
 Terms used in this section: the **worker** is the RPA node's engine in an n8n worker; the **machine** is the RPA
 Supervisor's connector, which holds the machine leg and the data channel; a **frame** is one binary WebSocket message
@@ -783,8 +785,10 @@ nothing and does not resume. Every other end of a connection (a close without `e
 its close code, or a broken connection) is a **drop**.
 
 RPA Control still never forwards a peer's close code (it closes the other side with 1001), so a side learns how the
-other ended from `end` and `refuse` alone. RPA Control reads a close 1000 from either side of a resumable channel as
-its end, and any other close or break as a drop, after which it keeps its record of the channel for a resume (below).
+other ended from `end` and `refuse` alone. RPA Control reads a close 1000 from either side of the connection that
+opened a resumable channel as its end, and any other close or break as a drop, after which it keeps its record of the
+channel for a resume (below). On a connection that resumed the channel a close decides nothing, because a refused
+resume closes with 1000 too: the record then ends when the machine's heartbeat no longer names the channel.
 
 ### Resuming
 
@@ -933,9 +937,9 @@ codes of this section), `frames.json` (frames as bytes, read and written), `offe
 `ready`) and `window.json` (one side's acknowledgement and resume rules as steps: what it keeps, sends again, delivers
 or refuses). The engine (`packages/engine/src/desktop/resumable.ts`) and the RPA Supervisor
 (`desktop/runner/src/Rpa.Supervisor.Core/Control/ResumableFrames.cs`) run every case, and both run two windows over
-random drop points to check that every message arrives exactly once. RPA Control relays frames without reading them
-and holds the constants only (`images/control/protocol/resumable.mjs`); a test compares this section's tables with
-`constants.json`.
+random drop points to check that every message arrives exactly once. RPA Control relays frames without reading them:
+it holds the constants and runs the `offer.json` cases (`images/control/protocol/resumable.mjs`), and a test compares
+this section's tables with `constants.json`.
 
 ## Limits
 
