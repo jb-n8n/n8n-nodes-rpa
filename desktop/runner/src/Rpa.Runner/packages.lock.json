@@ -129,7 +129,7 @@
         "type": "Project",
         "dependencies": {
           "FlaUI.UIA3": "[5.0.0, )",
-          "Rpa.Runner.Core": "[0.2.0, )",
+          "Rpa.Runner.Core": "[0.3.0, )",
           "System.Drawing.Common": "[8.0.34, )",
           "System.Security.Cryptography.ProtectedData": "[8.0.0, )"
         }
