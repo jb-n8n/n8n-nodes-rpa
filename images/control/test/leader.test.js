@@ -176,6 +176,31 @@ test('a renewal that times out is tried again after a third of the renewal time,
   }
 });
 
+test('a fence timer that fires before its time on the clock waits out the rest: the leader fences without a renewal round', async () => {
+  const clock = manualClock();
+  const stub = leaseStub(clock);
+  const mem = memoryLog();
+  // The next renewal round is a minute away, so only the fence timer can stop this leader.
+  const times = { renewMs: 60_000, fenceMs: 60, takeoverMs: 120, holdMs: 30 };
+  const leader = createLeader({ pool: stub, leasePool: stub, log: mem.log, holder: 'test-host/a', now: clock.now, times });
+  const changes = [];
+  leader.subscribe((change) => changes.push(change));
+  try {
+    await leader.start();
+    assert.equal(leader.isLeader(), true);
+    // The manual clock stands still: the timer (60 ms of real time) fires before the lease is over on the clock.
+    await sleep(200);
+    assert.equal(leader.isLeader(), true, 'a timer that fired early does not fence');
+    assert.equal(changes.filter((c) => !c.leading).length, 0);
+    // The clock passes the lease. No round and no call of check(): the timer that was set again fences.
+    clock.t += times.fenceMs;
+    await until(() => changes.some((c) => !c.leading && c.reason === 'fenced'), 2_000, 'the leader fences by its own timer once the clock has passed the lease');
+    assert.match(mem.text(), /"msg":"stopped leading"/);
+  } finally {
+    leader.close();
+  }
+});
+
 // ---- with a database
 
 /** A pool on the test's database, with the service's error handling and time limits. */
