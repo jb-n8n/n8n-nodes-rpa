@@ -66,6 +66,10 @@ export const AUDIT_EVENTS = Object.freeze({
   'client-key.create': 'an admin made a client key',
   'client-key.revoke': 'an admin revoked a client key',
   'key.use': 'a request to the admin API with the admin key (outcome ok), or refused without a valid one (outcome refused, counted per minute)',
+  'console.sign-in': 'a user signed in to the console with single sign-on and got a session',
+  'console.sign-in-refused': 'a sign-in to the console was refused (no role, the identity provider refused it, or it was not one this browser started), with the reason',
+  'console.sign-out': 'a user signed out of the console',
+  'console.refused': "a console request was refused for the user's role or for a missing or wrong CSRF token",
 });
 
 /** How delivery works: the numbers the page documents. */

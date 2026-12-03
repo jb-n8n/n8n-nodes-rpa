@@ -35,6 +35,7 @@ import { ConfigError, loadConfig } from './config.mjs';
 import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
 import { adminRoutes } from './admin.mjs';
+import { consoleRoutes } from './console/console.mjs';
 import { createAudit } from './audit.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
@@ -220,6 +221,9 @@ export function createControl({
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   adminRoutes(admin, { pool, config, log, registry, workerLeg, audit });
+  // The console, only with single sign-on configured; it uses the same database handle as the admin API.
+  const consoleUi = consoleRoutes(admin, { pool, config, log, audit });
+  if (consoleUi) closers.push(() => consoleUi.close());
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
   closers.push(() => workerLeg.close());
