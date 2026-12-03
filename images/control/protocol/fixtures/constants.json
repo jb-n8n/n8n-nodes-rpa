@@ -455,6 +455,29 @@
         "Kd8fQ2xLm0aB7cZp:node-7\r\n"
       ]
     },
+    "queueEnumValue": {
+      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+      "accept": [
+        "in_progress",
+        "review",
+        "on_hold",
+        "a",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "refuse": [
+        "",
+        "In_progress",
+        "_new",
+        "1new",
+        "on-hold",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        " new",
+        "new ",
+        "new\n",
+        "\nnew",
+        "new\r\n"
+      ]
+    },
     "queueItemId": {
       "pattern": "^[A-Za-z0-9_-]{1,64}$",
       "accept": [
@@ -782,7 +805,9 @@
     "maxWaitMs": 25000,
     "minLockSeconds": 30,
     "maxLockSeconds": 3600,
-    "maxLimit": 100
+    "maxLimit": 100,
+    "defaultLockSeconds": 900,
+    "maxWaitingClaims": 100
   },
   "queueLimits": {
     "maxPayloadBytes": 262144,
@@ -811,6 +836,7 @@
       "formats.queuePath",
       "formats.itemPath",
       "formats.watcher",
+      "formats.queueEnumValue",
       "formats.queueItemId",
       "formats.lockToken",
       "formats.time",

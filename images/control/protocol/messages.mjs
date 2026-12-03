@@ -10,7 +10,7 @@ import { createHash, createPublicKey, KeyObject, randomBytes, sign, verify } fro
 import { ControlProtocolError } from './errors.mjs';
 import {
   BOT_NAME_REFUSED, CONTROL_BYTES, CONTROL_ERRORS, CONTROL_FORMATS, CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL,
-  CONTROL_PURPOSES, CONTROL_SECRET_PREFIXES, FAILURE_KINDS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT, QUEUE_OUTCOMES,
+  CONTROL_PURPOSES, CONTROL_SECRET_PREFIXES, QUEUE_LIMITS, QUEUE_NEXT, QUEUE_OUTCOMES,
 } from './limits.mjs';
 
 // ---- formats
@@ -473,18 +473,20 @@ export function parseQueueDefer(text) {
 }
 
 /**
- * The 200 answer of complete, extend and defer: the item's status and attempt, its lock while in_progress (all three
- * lock fields but the token), its failureKind once failed or in review by a failure, its time while deferred.
+ * The 200 answer of complete, extend and defer: the item's status and attempt, its lock while in_progress (the lock
+ * fields but the token), its failureKind once failed or in review by a failure, its time while deferred. status and
+ * failureKind are open enumerations: a value this version does not know, in the queueEnumValue format, is kept as given
+ * (a newer RPA Control applied the write; the client reports what it says).
  */
 export function parseQueueItemAnswer(text) {
   const a = decodeObject(text);
   const id = field(a, 'id', str(F.queueItemId));
-  const status = field(a, 'status', (v) => QUEUE_ITEM_STATUSES.includes(v));
+  const status = field(a, 'status', str(F.queueEnumValue));
   return defined({
     id,
     status,
     attempt: field(a, 'attempt', integer(0, CONTROL_LIMITS.maxRunVersion)),
-    failureKind: optional(a, 'failureKind', (v) => FAILURE_KINDS.includes(v)),
+    failureKind: optional(a, 'failureKind', str(F.queueEnumValue)),
     lockedUntil: status === 'in_progress' ? field(a, 'lockedUntil', isTime) : undefined,
     lockSeconds: status === 'in_progress' ? field(a, 'lockSeconds', isLockSeconds) : undefined,
     deferUntil: status === 'deferred' ? field(a, 'deferUntil', isTime) : undefined,

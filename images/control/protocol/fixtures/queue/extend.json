@@ -4,12 +4,12 @@
     {
       "name": "extend",
       "message": {
-        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockToken": "llllllllllllllllllll",
         "lockSeconds": 600
       },
       "expect": {
         "value": {
-          "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+          "lockToken": "llllllllllllllllllll",
           "lockSeconds": 600
         }
       }
@@ -17,12 +17,12 @@
     {
       "name": "the shortest lock",
       "message": {
-        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockToken": "llllllllllllllllllll",
         "lockSeconds": 30
       },
       "expect": {
         "value": {
-          "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+          "lockToken": "llllllllllllllllllll",
           "lockSeconds": 30
         }
       }
@@ -30,12 +30,12 @@
     {
       "name": "the largest lock",
       "message": {
-        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockToken": "llllllllllllllllllll",
         "lockSeconds": 3600
       },
       "expect": {
         "value": {
-          "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+          "lockToken": "llllllllllllllllllll",
           "lockSeconds": 3600
         }
       }
@@ -43,7 +43,7 @@
     {
       "name": "lock seconds 29",
       "message": {
-        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockToken": "llllllllllllllllllll",
         "lockSeconds": 29
       },
       "expect": {
@@ -56,7 +56,7 @@
     {
       "name": "lock seconds 3601",
       "message": {
-        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockToken": "llllllllllllllllllll",
         "lockSeconds": 3601
       },
       "expect": {

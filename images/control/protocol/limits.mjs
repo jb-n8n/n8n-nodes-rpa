@@ -200,6 +200,8 @@ export const CONTROL_FORMATS = Object.freeze({
   /** What a claimer does with one item it holds. */
   itemPath: '^/v1/items/([A-Za-z0-9_-]{1,64})/(complete|extend|defer)$',
   watcher: '^[A-Za-z0-9_.:-]{1,128}$',
+  /** A work queue item's status or failureKind in an answer: an open enumeration (a client keeps one it does not know). */
+  queueEnumValue: '^[a-z][a-z0-9_]{0,31}$',
   queueItemId: '^[A-Za-z0-9_-]{1,64}$',
   lockToken: '^[A-Za-z0-9_-]{1,128}$',
   /** RFC 3339 in UTC with milliseconds, from the service's clock. Besides the pattern, a real time: 31 February is not. */
@@ -297,8 +299,14 @@ export const FAILURE_KINDS = Object.freeze(['business', 'system']);
 /** How a claimer completes an item: done, or failed as one of FAILURE_KINDS. */
 export const QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system']);
 
-/** POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds minLockSeconds..maxLockSeconds, limit 1..maxLimit. */
-export const QUEUE_NEXT = Object.freeze({ maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100 });
+/**
+ * POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds minLockSeconds..maxLockSeconds, limit
+ * 1..maxLimit. A queue's own lock setting (the most a claim or an extend is granted) is defaultLockSeconds unless set
+ * otherwise, at most maxLockSeconds. A client key holds at most maxWaitingClaims claims waiting at once (a peek is not one).
+ */
+export const QUEUE_NEXT = Object.freeze({
+  maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100, defaultLockSeconds: 900, maxWaitingClaims: 100,
+});
 /**
  * A queue item's payload and result as JSON text (bytes of UTF-8), its error text (UTF-16 code units); over: 413
  * too_large. A claim answer and an add request as a whole, in bytes. An add holds 1 to maxAddItems items; a reference

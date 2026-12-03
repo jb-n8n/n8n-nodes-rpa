@@ -4,12 +4,12 @@
     {
       "name": "defer",
       "message": {
-        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockToken": "llllllllllllllllllll",
         "until": "2026-12-03T06:00:00.000Z"
       },
       "expect": {
         "value": {
-          "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+          "lockToken": "llllllllllllllllllll",
           "until": "2026-12-03T06:00:00.000Z"
         }
       }
@@ -17,7 +17,7 @@
     {
       "name": "a time with an offset",
       "message": {
-        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f",
+        "lockToken": "llllllllllllllllllll",
         "until": "2026-12-03T06:00:00.000+01:00"
       },
       "expect": {
@@ -30,7 +30,7 @@
     {
       "name": "no time",
       "message": {
-        "lockToken": "0f6d1b7e-5c2a-4e8b-9d3f-7a1c2e4b6d8f"
+        "lockToken": "llllllllllllllllllll"
       },
       "expect": {
         "error": {

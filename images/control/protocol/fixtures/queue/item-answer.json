@@ -1,5 +1,5 @@
 {
-  "description": "POST /v1/items/<id>/complete, /extend and /defer: the 200 answer. parseQueueItemAnswer(text). The item's status and attempt; failureKind once it failed, or went to review by a failure; lockedUntil and lockSeconds while in_progress; deferUntil while deferred.",
+  "description": "POST /v1/items/<id>/complete, /extend and /defer: the 200 answer. parseQueueItemAnswer(text). The item's status and attempt; failureKind once it failed, or went to review by a failure; lockedUntil and lockSeconds while in_progress; deferUntil while deferred. status and failureKind are open enumerations: a value this version does not know, 1 to 32 of a-z 0-9 _ starting with a letter, is kept as given, so a newer RPA Control never breaks an older client after its write was applied. RPA Control's own request parsers stay strict.",
   "cases": [
     {
       "name": "done",
@@ -148,10 +148,42 @@
       }
     },
     {
-      "name": "abandoned is not a status",
+      "name": "a status this version does not know is kept as given",
       "message": {
         "id": "9001",
-        "status": "abandoned",
+        "status": "on_hold",
+        "attempt": 1
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "on_hold",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "an unknown status has none of the lock or time fields",
+      "message": {
+        "id": "9001",
+        "status": "on_hold",
+        "attempt": 1,
+        "lockedUntil": "x",
+        "deferUntil": "x"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "on_hold",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "a status that is not a word",
+      "message": {
+        "id": "9001",
+        "status": "In Progress",
         "attempt": 1
       },
       "expect": {
@@ -162,10 +194,10 @@
       }
     },
     {
-      "name": "a status this version does not have",
+      "name": "a status that is not a string",
       "message": {
         "id": "9001",
-        "status": "cancelled",
+        "status": 1,
         "attempt": 1
       },
       "expect": {
@@ -176,12 +208,29 @@
       }
     },
     {
-      "name": "a failure kind this version does not have",
+      "name": "a failure kind this version does not know is kept as given",
       "message": {
         "id": "9001",
         "status": "failed",
         "attempt": 1,
-        "failureKind": "other"
+        "failureKind": "timeout"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "failed",
+          "attempt": 1,
+          "failureKind": "timeout"
+        }
+      }
+    },
+    {
+      "name": "a failure kind of 33 characters",
+      "message": {
+        "id": "9001",
+        "status": "failed",
+        "attempt": 1,
+        "failureKind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
       },
       "expect": {
         "error": {

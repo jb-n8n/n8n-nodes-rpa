@@ -167,6 +167,8 @@ export const CONTROL_FORMATS = Object.freeze({
   /** What a claimer does with one item it holds. */
   itemPath: '^/v1/items/([A-Za-z0-9_-]{1,64})/(complete|extend|defer)$',
   watcher: '^[A-Za-z0-9_.:-]{1,128}$',
+  /** A work queue item's status or failureKind in an answer: an open enumeration (a client keeps one it does not know). */
+  queueEnumValue: '^[a-z][a-z0-9_]{0,31}$',
   queueItemId: '^[A-Za-z0-9_-]{1,64}$',
   lockToken: '^[A-Za-z0-9_-]{1,128}$',
   /** RFC 3339 in UTC with milliseconds. Besides the pattern, a real time: 31 February is not. */
@@ -245,9 +247,13 @@ export const CONTROL_FAILURE_KINDS = Object.freeze(['business', 'system'] as con
 export const CONTROL_QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system'] as const);
 /**
  * POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds min..max (asked; the answer has what
- * was granted), limit 1..maxLimit. Queue names are compared without ASCII case, like machine and pool names.
+ * was granted), limit 1..maxLimit. Queue names are compared without ASCII case, like machine and pool names. A queue's
+ * own lock setting (the most a claim or an extend is granted) is defaultLockSeconds unless set otherwise, at most
+ * maxLockSeconds. A client key holds at most maxWaitingClaims claims waiting at once (a peek is not one).
  */
-export const CONTROL_QUEUE_NEXT = Object.freeze({ maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100 });
+export const CONTROL_QUEUE_NEXT = Object.freeze({
+  maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100, defaultLockSeconds: 900, maxWaitingClaims: 100,
+});
 /**
  * A queue item's payload and result as JSON text (UTF-8 bytes) and its error text (UTF-16 code units); a claim answer
  * and an add request as a whole. An add holds 1 to maxAddItems items; a reference is 1 to maxReferenceChars code
@@ -314,8 +320,9 @@ export interface ControlDataRequest { channel: string; machineId: string; signat
 export interface ControlEnrollRequest { readonly token: string; name: string; publicKey: string; proof: string; currentKeyProof?: string }
 export interface ControlEnrollAnswer { machineId: string; name: string; pool: string; status: ControlEnrollStatus }
 export interface ControlErrorAnswer { error: string; message: string }
-export type ControlQueueItemStatus = (typeof CONTROL_QUEUE_ITEM_STATUSES)[number];
-export type ControlFailureKind = (typeof CONTROL_FAILURE_KINDS)[number];
+/** Open in an answer: a newer RPA Control may send a status or failureKind this version does not know (kept as given). */
+export type ControlQueueItemStatus = Open<(typeof CONTROL_QUEUE_ITEM_STATUSES)[number]>;
+export type ControlFailureKind = Open<(typeof CONTROL_FAILURE_KINDS)[number]>;
 export type ControlQueueOutcome = (typeof CONTROL_QUEUE_OUTCOMES)[number];
 export interface ControlQueueAddItem { reference?: string; payload: Record<string, unknown>; priority?: number; deferUntil?: string }
 export interface ControlQueueAdd { items: ControlQueueAddItem[] }
@@ -832,17 +839,19 @@ export function parseQueueDefer(text: unknown): ControlQueueDefer {
 
 /**
  * The 200 answer of complete, extend and defer: the item's status and attempt, its lock while in_progress (the lock
- * fields but the token), its failureKind once failed or in review by a failure, its time while deferred.
+ * fields but the token), its failureKind once failed or in review by a failure, its time while deferred. status and
+ * failureKind are open enumerations: a value this version does not know, in the queueEnumValue format, is kept as given
+ * (a newer RPA Control applied the write; the client reports what it says).
  */
 export function parseQueueItemAnswer(text: unknown): ControlQueueItemAnswer {
   const a = decodeObject(text);
   const id = field(a, 'id', str(F.queueItemId));
-  const status = field(a, 'status', oneOf(CONTROL_QUEUE_ITEM_STATUSES));
+  const status = field(a, 'status', str(F.queueEnumValue));
   return defined({
     id,
     status,
     attempt: field(a, 'attempt', integer(0, CONTROL_LIMITS.maxRunVersion)),
-    failureKind: optional(a, 'failureKind', oneOf(CONTROL_FAILURE_KINDS)),
+    failureKind: optional(a, 'failureKind', str(F.queueEnumValue)),
     lockedUntil: status === 'in_progress' ? field(a, 'lockedUntil', isTime) : undefined,
     lockSeconds: status === 'in_progress' ? field(a, 'lockSeconds', isLockSeconds) : undefined,
     deferUntil: status === 'deferred' ? field(a, 'deferUntil', isTime) : undefined,

@@ -93,6 +93,7 @@ from; `^` and `$` mark the very start and end of the value, so no line break can
 | audience | The host a machine dialled and its port: a host of 1 to 253 of `a-z 0-9 . -` starting with a letter or digit, `:`, and the port (1 to 65535, no leading zero), for example `rpa.example.com:443`. See [Signatures](#signatures). |
 | feature | 1 to 32 of `a-z 0-9 -`. |
 | enumeration value | 1 to 32 of `A-Z a-z 0-9`, starting with a letter. |
+| queue enumeration value | 1 to 32 of `a-z 0-9 _`, starting with a letter, for example `in_progress`. |
 | time | RFC 3339 in UTC with milliseconds, for example `2026-12-02T09:30:00.000Z`, from RPA Control's clock. It must be a real time: written back from its value it gives the same text, so 31 February, 29 February of a common year and second 60 are refused. |
 
 Base64url is always the one canonical spelling: no padding, no `+` or `/`, and unused bits at the end are zero.
@@ -121,6 +122,8 @@ the receiver keeps one it does not know as it is:
 | heartbeat `session` | `active`, `disconnected`, `signedOut`, `other` |
 | run metadata `mode` | `run`, `repair`, `proof`, `import`, `try` |
 | enrollment answer `status` | `active`, `pending`. Any other status counts as not active. |
+| work queue item answer `status` (a queue enumeration value) | `new`, `deferred`, `in_progress`, `done`, `failed`, `review`. A client reports any other status as given. |
+| work queue item answer `failureKind` (a queue enumeration value) | `business`, `system`. A client reports any other kind as given. |
 
 **Features.** `welcome` (RPA Control's), `heartbeat` (the machine's) and `ready` (the machine's, passed to the worker)
 may carry `features`: a list of at most 32 feature tokens, naming what a peer supports beyond version 1. Version 1
@@ -631,7 +634,7 @@ The answer is `200`:
   /64. At most **64** connections from one address and **4,096** from all addresses together (a setting) may be open
   without having authenticated; the next gets `429` `too_many_connections` with `Retry-After: 1`.
 - **Caps per client key.** A client key has caps on the connects waiting at once, the data channels open at once and
-  the work queue claims waiting at once (100); over a cap, `429` `rate_limited` with `Retry-After`.
+  the work queue claims waiting at once (100, peeks not counted); over a cap, `429` `rate_limited` with `Retry-After`.
 - **No caching.** RPA Control answers every request of this protocol with `Cache-Control: no-store`, refusals
   included. The machine leg's upgrade is the same request for every machine and carries no credential, and some
   refusals (a `410`, a `404`) may be kept by a cache by default: a cache on the path that kept one would give it to
@@ -688,6 +691,10 @@ answer is `200`:
 | `added` | A list of `{ "index", "id" }`: each added item's place in the request (0 to 99) and its new id. |
 | `skipped` | A list of `{ "index", "reference", "id" }`: each skipped item's place, its reference and the id of the item that holds that reference. |
 
+**Use a reference.** An add without references that is sent again after its answer was lost (a timeout, a dropped
+connection) can add its items a second time: nothing tells the two adds apart. With a reference, the second add skips
+the items the first one added and reports their ids.
+
 A reference stays taken as long as its item is kept: RPA Control deletes items that are `done` or `failed` after the
 queue's retention time (30 days by default), and keeps items in `review` until an admin resolves them.
 
@@ -699,17 +706,31 @@ queue's retention time (30 days by default), and keeps items in `review` until a
 |---|---|
 | `max` | How many items to claim at most, 1 to 50. |
 | `waitMs` | How long to wait for an item, 0 to 25,000. |
-| `lockSeconds` | How long the worker asks each claimed item to stay locked, 30 to 3,600. RPA Control grants at most the queue's own lock setting (30 to 3,600 seconds), so a granted value always parses. |
+| `lockSeconds` | How long the worker asks each claimed item to stay locked, 30 to 3,600. RPA Control grants at most the queue's own lock setting, so a granted value always parses. |
 | `watcher` | A stable id of the claimer, 1 to 128 of `A-Z a-z 0-9 _ . : -`, for example the workflow id and the trigger node's id. |
 | `limit` | How many items this client key and `watcher` may have in progress together, 1 to 100: the queue trigger node's setting for how many items run at once. |
-| `peek` | Optional: `true` returns items without claiming them (a manual test in the editor). A peek is recorded in the audit log. |
+| `peek` | Optional: `true` reads items without claiming them (a manual test in the editor); see **Peek** below. |
 
 RPA Control answers at once when items are ready; otherwise it holds the request for up to `waitMs` and then answers
 `200 {"items": []}`. It counts the items of this client key and `watcher` that are `in_progress` and hands out at most
 `limit` minus that count, so the caller keeps no count of its own; two claims of one watcher at the same time are
 counted one after the other, so together they never pass `limit`. `limit` caps the caller's own items; it is not a
-fairness rule between workflows. This is plain HTTP long polling: there is no queue WebSocket. A client key holds at
-most 100 claims waiting at once; the next gets `429` `rate_limited` with `Retry-After: 1`.
+fairness rule between workflows. This is plain HTTP long polling: there is no queue WebSocket.
+
+**Claims waiting per key.** A client key holds at most **100** claims waiting at once; the next gets `429`
+`rate_limited` with `Retry-After: 1`. A published queue trigger keeps one claim waiting, so one client key serves about
+100 published queue triggers; give more triggers another key.
+
+**The lock.** A queue's lock setting is the most one claim or extend is granted: **900 seconds** (15 minutes) unless
+set otherwise, at most 3,600. This version has no admin option to change it, so every queue grants at most 900
+seconds; a run that may take longer extends its lock before it runs out.
+
+**Peek.** A claim with `peek: true` answers at once, whatever `waitMs` says, with up to `max` items that are `new`
+(the next ones a claim would take), without `lockToken`, `lockedUntil` and `lockSeconds`, and changes nothing: no item
+is locked and no attempt counted. A peeked item's `attempt` is the attempt its next claim would be. A peek ignores
+`waitMs`, `lockSeconds` and `limit` (they must still be valid), is not one of the key's 100 waiting claims and does not
+count toward the watcher's `limit`. Each peek is recorded in the audit log with the queue, the `watcher` and the ids
+it returned.
 
 The answer is `200` with `items`, a list of at most 50 (checked before any item), at most 16 MiB of UTF-8 in all:
 
@@ -718,7 +739,7 @@ The answer is `200` with `items`, a list of at most 50 (checked before any item)
 | `id` | The item's id, 1 to 64 of `A-Z a-z 0-9 _ -`. |
 | `reference` | The item's reference, when it has one. |
 | `payload` | The item's payload, as added. Checked before `attempt`. |
-| `attempt` | Which attempt this is, a whole number from 1 to 2,147,483,647: 1 on its first claim. |
+| `attempt` | Which attempt this is, a whole number from 1 to 2,147,483,647: 1 on its first claim (for a peek: the attempt its next claim would be). |
 | `lockToken` | 1 to 128 of `A-Z a-z 0-9 _ -`. The claimer sends it back to complete, extend or defer the item. |
 | `lockedUntil` | A time. |
 | `lockSeconds` | The lock's length RPA Control granted (30 to 3,600). Clients act on this duration, never on their own clock. |
@@ -729,7 +750,19 @@ refusal inside the list names the field as `items.<index>.<field>`.
 ### Completing, extending and deferring
 
 Each body starts with the `lockToken` the claim gave. `409` `lock_lost` answers a token that is not the item's, an
-unknown id, and an item whose lock ran out, with one exception below.
+unknown id, and an item whose lock ran out, with two exceptions for a complete: a repeat (below), and a complete after
+the lock ran out ([Statuses](#statuses)).
+
+**The token is kept.** RPA Control keeps an item's lock token after the item is completed, until the item is claimed
+again (a new token) or deleted at the end of the queue's retention time.
+
+**A complete can be sent again.** A complete whose answer was lost can be sent again: a repeat with the item's lock
+token and the same `outcome`, after the first was applied, answers `200` with the item as it is now and changes nothing
+(its `result`, `error` and `submitted` are not compared, and not stored again). A repeat with another `outcome` is `409`
+`lock_lost`. So a `200` means the outcome was applied, once. A repeat also gets `lock_lost` once the item was claimed
+again (only a system failure with nothing submitted is tried again, so that item is retried either way) or deleted.
+Extend and defer have no such repeat: an extend sent again sets the lock from RPA Control's clock again, and a defer
+sent again after it was applied gets `lock_lost`.
 
 `POST /v1/items/<id>/complete`:
 
@@ -776,8 +809,8 @@ a lock), `done`, `failed` and `review` (a person decides). A failed item has a `
 | `in_progress` | Extended | `in_progress`, with a later `lockedUntil` |
 | `in_progress` | Deferred | `deferred`, the attempt given back |
 | `in_progress` | Its lock runs out with no result | `review`, whatever the attempts, with an audit event saying the lock ran out |
-| `review`, after its lock ran out | Completed with the item's lock token | as from `in_progress` |
-| `review` | An admin resolves it | `new`, `done` or `failed` |
+| `review`, after its lock ran out, not completed since | Completed with the item's lock token | as from `in_progress` |
+| `review` | An admin resolves it | `new`, `done` or `failed` (a repeat of the claimer's complete, if one was applied, still answers `200` with the item as it is) |
 
 **Review on lock expiry.** An item whose lock runs out never goes back to `new` by itself: nobody reported a result,
 so a write may have gone out, and a second run could make it again, or run beside a slow claimer still at work. The
@@ -1136,7 +1169,7 @@ this section's tables with `constants.json`.
 | Feature tokens in a list | 32 | `maxFeatures` |
 | Fragments of one WebSocket message; least fragment a sender sends | 8,192; 16 KiB | `maxFragments`, `minFragmentBytes` |
 | Enrollment token: uses; lifetime | 500; 168 hours | `enrollmentTokenMaxUses`, `enrollmentTokenMaxHours` |
-| Queue claim: items, wait, lock, limit | 50; 25 s; 30 to 3,600 s; 100 | `queueNext` |
+| Queue claim: items, wait, lock, limit; a queue's lock unless set otherwise; claims waiting per client key | 50; 25 s; 30 to 3,600 s; 100; 900 s; 100 | `queueNext` |
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
 | Queue add: items; size; reference; priority | 100; 16 MiB; 256 characters; 0 to 100 | `queueLimits` |
 | Queue defer: how far ahead (an add's time: at most the same) | 30 s to 30 days | `queueLimits` |
