@@ -261,7 +261,10 @@ export class DirectRoute {
     await this.pump();
   }
 
-  /** Stops: nothing more is sent, and every waiting event is dropped. */
+  /**
+   * Stops: nothing more is sent, and every waiting event is dropped. The events of a request in flight are settled when
+   * that request ends: accepted if the receiver took them, dropped otherwise (never left waiting).
+   */
   close(): void {
     this.closed = true;
     clearTimeout(this.timer);
@@ -339,6 +342,11 @@ export class DirectRoute {
         this.sending = undefined;
         // Back to the front, in their order: the events behind them wait, so the receiver gets them in order.
         this.queue.unshift(...batch);
+        if (this.closed) {
+          // Stopped while this request was in flight: no attempt follows, so its events are dropped as the waiting ones were.
+          for (const e of this.queue.splice(0)) this.drop(e);
+          return;
+        }
         // RPA Control refuses a request it cannot store (400, 413) the same way every time: split, then dropped alone.
         const refusedByControl = target.via === 'control' && (failure?.status === 400 || failure?.status === 413);
         if ((failure?.status === 413 || refusedByControl) && batch.length > 1) {
