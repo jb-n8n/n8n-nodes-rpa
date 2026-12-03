@@ -27,8 +27,9 @@
 // template holds the shape written out, as if typed there. The arguments are split at the commas outside brackets and
 // quotes (an argument holds no regular expression literal with a quote or a bracket in it), and may use NAME(…) and
 // the other pieces. A parameter's name stands for the argument wherever it is a whole word in the piece: name it
-// apart from the piece's other words. Each argument goes in within parentheses (one identifier, number or string
-// literal goes in as it is), so it means what it means at the call, whatever operator stands beside its parameter; a
+// apart from the piece's other words. Each argument goes in within parentheses, and the written piece too (one
+// identifier, number or string literal, or text already within one pair, goes in as it is), so each means what it
+// means where it is written, whatever operator stands beside the parameter or the call; a
 // parameter must therefore be a value in the piece: the build refuses one in a string, after a dot, as an object key
 // or before =>, = , ++ or -- (checkShape). Such a piece is used only as NAME(…), and only in source files and in pieces
 // with parameters.
@@ -149,6 +150,25 @@ function argumentsAt(text, open) {
  */
 const BARE = /^(?:[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")$/;
 
+/** Whether `text` is one parenthesized expression: its first "(" closes at its last character. */
+function enclosed(text) {
+  if (!text.startsWith('(')) return false;
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+    } else if (`'"\``.includes(c)) quote = c;
+    else if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c) && --depth === 0) return i === text.length - 1;
+  }
+  return false;
+}
+/** Text as it goes into other text: as it is when BARE or enclosed, else within parentheses. */
+const closed = (text) => (BARE.test(text) || enclosed(text) ? text : `(${text})`);
+
 /**
  * Refuses a piece with parameters whose parameter stands where an argument within parentheses would not be an
  * expression, or would mean something else: in a string, after a dot (a property name), as an object key or
@@ -195,8 +215,8 @@ function checkShape(name, { params, text }) {
 }
 
 /**
- * Writes out each call of a piece with parameters: NAME(x, y) becomes the piece's text with x and y in it, each within
- * parentheses unless it is BARE.
+ * Writes out each call of a piece with parameters: NAME(x, y) becomes the piece's text with x and y in it, the piece
+ * and each argument within parentheses (closed).
  */
 function filler(shapes) {
   if (!shapes.size) return (text) => text;
@@ -212,9 +232,10 @@ function filler(shapes) {
       const { params, text: shape } = shapes.get(name);
       const { args, end } = argumentsAt(text, m.index + call.length - 1);
       if (args.length !== params.length) throw new Error(`${name} takes ${params.length} arguments (${params.join(', ')}), not ${args.length}: ${text.slice(m.index, end)}`);
-      const filled = args.map((a) => fill(a, within)).map((a) => (BARE.test(a) ? a : `(${a})`));
+      const filled = args.map((a) => closed(fill(a, within)));
       const written = shape.replace(new RegExp(`\\b(?:${params.join('|')})\\b`, 'g'), (p) => filled[params.indexOf(p)]);
-      out += text.slice(at, m.index) + fill(written, [...within, name]);
+      // The piece within parentheses too, so that it is one value beside whatever stands around its call.
+      out += text.slice(at, m.index) + closed(fill(written, [...within, name]));
       at = end;
       calls.lastIndex = end;
     }

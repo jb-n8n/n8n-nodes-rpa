@@ -1638,13 +1638,17 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
 
   it('two review pages of one bot open at once: the first answer signs, the second signs and rejects nothing and says to start again', () => {
     // Nothing on the way to Sign steps, Save signed steps or Record rejection bypasses the check: it is the only way from
-    // the review page, and Step lists (the only way to Sign steps after the page) follows it.
-    expect(targets(t, REVIEW)).toEqual([['Versions now']]);
+    // the review page, and Step lists (the only way to Sign steps after the page) follows it. Edited steps? sends only
+    // Check the edited steps instead back through the import (template-import-form-editor.test.ts); every other answer
+    // goes on to the check.
+    expect(targets(t, REVIEW)).toEqual([['Edited steps?']]);
+    expect(targets(t, 'Edited steps?')).toEqual([['The edited steps'], ['Versions now']]);
     const into = (name: string) => Object.entries(t.connections).filter(([, c]) => (c.main ?? []).some((out) => out.some((x) => x.node === name))).map(([from]) => from).sort();
     expect(into('Step lists')).toEqual(['Still the next version?']);
     expect(into('Sign steps')).toEqual(['Rows to check', 'Step lists to sign']);
     expect(into('Rows to check')).toEqual(['The approved version']);
-    expect(into('Versions now')).toEqual([REVIEW]);
+    expect(into('Versions now')).toEqual(['Edited steps?']);
+    expect(into('Edited steps?')).toEqual([REVIEW]);
     // The read is the steps table's full read, made on every answer (several rows: the check runs once).
     expect(table(byName(t, 'Versions now'))).toEqual(table(byName(t, 'Running versions')));
     expect(byName(t, 'Versions now')).toMatchObject({ alwaysOutputData: true });
