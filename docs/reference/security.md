@@ -721,6 +721,9 @@ the gated keys and the export folder. n8n cannot switch it off.
   recorder's **Allow this app…** proposes, with the app, the clicked buttons that the review page ticks as writes and
   that have an automation id, except a dialog's standard buttons (ids 1 to 11) and any key; the administrator's one
   answer applies both. Until an app's write controls and keys are in the policy, the runner gates no write in it.
+- A `read` of a password or credential-like field is refused, and a `readTable` returns the cells of password fields
+  and of credential-like fields or columns empty, naming those columns in `hiddenColumns`: the runner never sends their
+  values or their lengths.
 - Whoever holds the RPA Desktop Runner credential can do whatever a marked write could do in the allowed apps. Protect
   it as you would the n8n instance.
 - The installer adds the browser beside the runner only with `-WithBrowser`. With it, whoever holds the browser token

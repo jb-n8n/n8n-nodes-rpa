@@ -124,6 +124,9 @@ Scroll patterns only: it sends no input, selects and focuses nothing, and puts t
 - A row is known by its place in the list (UI Automation's GridItem row), never by its text, so two rows with the same
   text are both kept. A control that does not number its rows fails the step `drift_detected`. A web grid that shows
   only part of its rows needs `aria-rowindex` on them.
+- A cell of a password field, or of a credential-like field or column (a column headed Password, PIN, Token or API
+  key), comes back empty, and `hiddenColumns` names its column. A cell whose own text reads like a credential word is
+  such a field too, where UI Automation names a cell by its text (a list view or a web table does).
 - A list that changes while it is read (a row added, removed or changed, or a gap between two pages) is read again from
   the top until the step's timeout; then the step fails `drift_detected` with `the list changed while it was read`.
 - The table comes back whole or the step fails, `incomplete`, with a sentence that starts `limit:`: more rows than

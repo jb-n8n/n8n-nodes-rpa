@@ -1888,11 +1888,32 @@ public sealed class ServiceTests : IDisposable
         Assert.Equal(500, rows.Count);
         Assert.Equal(["cell r0c0", "cell r0c1", "cell r0c2"], rows[0]!.AsArray().Select(c => c!.GetValue<string>()));
         Assert.Equal("cell r499c2", rows[499]![2]!.GetValue<string>());
+        Assert.Null(r["hiddenColumns"]);
         Assert.Empty(h.Desktop.Performed);
         Assert.Same(notepad, h.Desktop.Foreground);
         Assert.Equal(30, grid.Top);
         Assert.Contains("table.read candidate=0 rows=500 columns=3", h.LogText());
         Assert.DoesNotContain("cell r", h.LogText());
+    }
+
+    [Fact]
+    public void Table_read_returns_password_and_credential_like_cells_empty_and_names_their_columns_never_logging_a_value()
+    {
+        using var h = new Harness(fileLog: true);
+        var w = h.BeginWithApp();
+        var grid = new FakeGrid(20) { Headers = ["User", "API key", "Note"] };
+        grid.Rows[3][2] = "s3cr3t-value";
+        grid.CellNodes[(3, 2)] = new FakeNode("Edit", "Note") { IsPassword = true };
+        h.Desktop.Grids[w.Find("lstResults").Id] = grid;
+        var r = h.Ok("table.read", TableRead(Id("lstResults")));
+        Assert.Equal(["User", "API key", "Note"], r["columns"]!.AsArray().Select(c => c!.GetValue<string>()));
+        Assert.Equal(["r3c0", "", ""], r["rows"]![3]!.AsArray().Select(c => c!.GetValue<string>()));
+        Assert.Equal("r4c2", r["rows"]![4]![2]!.GetValue<string>());
+        Assert.Equal([1, 2], r["hiddenColumns"]!.AsArray().Select(c => c!.GetValue<int>()));
+        Assert.DoesNotContain("r3c1", r.ToJsonString());
+        Assert.DoesNotContain("s3cr3t", r.ToJsonString());
+        Assert.Contains("hiddenColumns=2", h.LogText());
+        Assert.DoesNotContain("s3cr3t", h.LogText());
     }
 
     [Fact]

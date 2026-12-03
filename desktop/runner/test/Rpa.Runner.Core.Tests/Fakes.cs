@@ -303,6 +303,10 @@ public sealed class FakeGrid : IUiGrid
 
     public List<string[]> Rows { get; } = [];
     public IReadOnlyList<string> Headers { get; set; }
+    /// <summary>The header elements (none by default: a grid whose headers are text only).</summary>
+    public IReadOnlyList<IUiNode?> HeaderElements { get; set; } = [];
+    /// <summary>The element of a cell, by row and column (the others have none): a password field, a credential-like id.</summary>
+    public Dictionary<(int Row, int Column), FakeNode> CellNodes { get; } = [];
     /// <summary>Whether it states its row count (UI Automation's Grid.RowCount); <see cref="StatedCount"/> overrides it.</summary>
     public bool StatesCount { get; set; } = true;
     public int? StatedCount { get; set; }
@@ -323,7 +327,8 @@ public sealed class FakeGrid : IUiGrid
     {
         var first = Scrolls ? Top : 0;
         var count = Scrolls ? Math.Min(View, Math.Max(0, Rows.Count - first)) : Rows.Count;
-        return Enumerable.Range(first, count).Select(i => new GridRow(Unnumbered ? null : i, Rows[i], null)).ToList();
+        return Enumerable.Range(first, count).Select(i => new GridRow(Unnumbered ? null : i, Rows[i], null,
+            Enumerable.Range(0, Rows[i].Length).Select(c => CellNodes.TryGetValue((i, c), out var n) ? (IUiNode?)n : null).ToList())).ToList();
     }
 
     public void ScrollToTop()

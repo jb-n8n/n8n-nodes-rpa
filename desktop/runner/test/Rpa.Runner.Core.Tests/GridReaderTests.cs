@@ -68,6 +68,53 @@ public sealed class GridReaderTests
     }
 
     [Fact]
+    public void A_column_headed_like_a_credential_comes_back_empty_with_its_header_and_is_listed_in_HiddenColumns()
+    {
+        var g = new FakeGrid(30) { Headers = ["Name", "Password", "City"] };
+        var t = Read(g);
+        Assert.Equal(["Name", "Password", "City"], t.Columns);
+        Assert.Equal(30, t.Rows.Count);
+        Assert.All(t.Rows, r => Assert.Equal("", r[1]));
+        Assert.Equal(["r29c0", "", "r29c2"], t.Rows[^1]);
+        Assert.Equal([1], t.HiddenColumns);
+        // A header element that hides its value hides its column too (a header named like a credential id).
+        var byElement = new FakeGrid(3) { HeaderElements = [null, null, new FakeNode("HeaderItem", "Code", "colApiKey")] };
+        var u = Read(byElement);
+        Assert.All(u.Rows, r => Assert.Equal("", r[2]));
+        Assert.Equal([2], u.HiddenColumns);
+    }
+
+    [Fact]
+    public void A_password_cell_or_a_cell_with_a_credential_like_id_comes_back_empty_and_its_column_is_listed()
+    {
+        var g = new FakeGrid(40);
+        g.CellNodes[(17, 1)] = new FakeNode("Edit", "r17c1") { IsPassword = true };
+        g.CellNodes[(33, 2)] = new FakeNode("DataItem", "r33c2", "txtToken");
+        var t = Read(g);
+        Assert.Equal(["r17c0", "", "r17c2"], t.Rows[17]);
+        Assert.Equal(["r33c0", "r33c1", ""], t.Rows[33]);
+        Assert.Equal("r16c1", t.Rows[16][1]);
+        Assert.Equal([1, 2], t.HiddenColumns);
+        // Scan yields the row already empty there, with the cells it left out.
+        var again = new FakeGrid(40);
+        again.CellNodes[(17, 1)] = new FakeNode("Edit", "r17c1") { IsPassword = true };
+        var row = GridReader.Scan(again, 100, InTime).Single(r => r.Index == 17);
+        again.Restore();
+        Assert.Equal("", row.Cells[1]);
+        Assert.Equal([1], row.HiddenCells);
+    }
+
+    [Fact]
+    public void A_plain_grid_hides_nothing()
+    {
+        var g = new FakeGrid(20) { HeaderElements = [new FakeNode("HeaderItem", "Column 0"), new FakeNode("HeaderItem", "Column 1"), new FakeNode("HeaderItem", "Column 2")] };
+        g.CellNodes[(4, 0)] = new FakeNode("DataItem", "r4c0", "cell4");
+        var t = Read(g);
+        Assert.Empty(t.HiddenColumns);
+        Assert.Equal(["r4c0", "r4c1", "r4c2"], t.Rows[4]);
+    }
+
+    [Fact]
     public void A_count_lower_than_the_rows_the_grid_shows_is_not_trusted_to_stop_the_read()
     {
         var low = new FakeGrid(40) { StatedCount = 5 };
@@ -154,6 +201,7 @@ public sealed class GridReaderTests
     private sealed class ShiftedGrid(FakeGrid inner, int by) : IUiGrid
     {
         public IReadOnlyList<string> Headers => inner.Headers;
+        public IReadOnlyList<IUiNode?> HeaderElements => inner.HeaderElements;
         public int? RowCount => inner.RowCount;
         public IReadOnlyList<GridRow> RowsInView() => inner.RowsInView().Select(r => r with { Index = r.Index + by }).ToList();
         public void ScrollToTop() => inner.ScrollToTop();

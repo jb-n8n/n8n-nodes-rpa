@@ -315,7 +315,7 @@ function maskedOutputs(outputs: StepOutput[], script: DesktopScript, secrets: (s
 function maskedTable(t: DesktopTable, masker: Masker): DesktopTable {
   const columns = tableHeaders(t.columns.map((c) => masker.mask(c)));
   const rows = t.rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, masker.mask(r[t.columns[i]] ?? '')])));
-  return { columns, rows, rowCount: t.rowCount };
+  return { columns, rows, rowCount: t.rowCount, ...(t.hiddenColumns ? { hiddenColumns: [...t.hiddenColumns] } : {}) };
 }
 
 /** run.begin with this id, retrying a busy runner until busyUntil (then RunnerBusyError). */

@@ -221,13 +221,18 @@ const readTable: Handler = async (ctx, step, state, timeout) => {
   // Every table of the run together holds at most what a browser run's rows may.
   const before = state.outputs.flatMap((o) => o.table?.rows ?? []);
   assertRowTextRoom({ rows: before }, rows);
-  state.outputs.push({ index: ctx.stepIndex ?? 0, verb: 'readTable', as: s.readTable.as, table: { columns, rows, rowCount: rows.length } });
+  // The runner returned these columns' password and credential-like cells empty: said beside the rows, never a value.
+  const hidden = raw.hiddenColumns.length ? { hiddenColumns: raw.hiddenColumns } : {};
+  state.outputs.push({ index: ctx.stepIndex ?? 0, verb: 'readTable', as: s.readTable.as, table: { columns, rows, rowCount: rows.length, ...hidden } });
   return candidate;
 };
 
-/** The runner's table.read answer, checked: text headers and rows of text, within the limits the runner keeps. */
-function tableAnswer(a: unknown, maxRows: number): { columns: string[]; rows: string[][] } {
-  const r = a as { columns?: unknown; rows?: unknown } | null;
+/**
+ * The runner's table.read answer, checked: text headers and rows of text, within the limits the runner keeps, and the
+ * columns it left cells out of (`hiddenColumns`, distinct column numbers in order; absent from a 0.2 runner: none).
+ */
+function tableAnswer(a: unknown, maxRows: number): { columns: string[]; rows: string[][]; hiddenColumns: number[] } {
+  const r = a as { columns?: unknown; rows?: unknown; hiddenColumns?: unknown } | null;
   const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
   if (!r || !texts(r.columns) || !Array.isArray(r.rows) || !r.rows.every(texts)) throw new Error(TABLE_ANSWER_MALFORMED);
   const width = Math.max(r.columns.length, ...r.rows.map((row) => row.length));
@@ -235,8 +240,12 @@ function tableAnswer(a: unknown, maxRows: number): { columns: string[]; rows: st
   let bytes = 0;
   for (const row of r.rows) for (const cell of row) bytes += Buffer.byteLength(cell, 'utf8');
   if (bytes > MAX_TABLE_TEXT_BYTES) throw new Error(TABLE_ANSWER_MALFORMED);
+  const hidden = r.hiddenColumns ?? [];
+  if (!Array.isArray(hidden) || !hidden.every((c, i) => Number.isInteger(c) && c >= 0 && c < width && (i === 0 || c > hidden[i - 1]))) {
+    throw new Error(TABLE_ANSWER_MALFORMED);
+  }
   // Headers for every column a row has (a grid without headers names none).
-  return { columns: [...r.columns, ...Array<string>(width - r.columns.length).fill('')], rows: r.rows };
+  return { columns: [...r.columns, ...Array<string>(width - r.columns.length).fill('')], rows: r.rows, hiddenColumns: hidden as number[] };
 }
 
 /** The runner answered table.read with something other than a table within the step's limits. */

@@ -67,7 +67,11 @@ export async function dataItem(
   // their items are unchanged.
   const values: IDataObject = Object.fromEntries(r.outputs.flatMap((o) => (o.as !== undefined && !o.table ? [[o.as, o.text ?? '']] : [])));
   const tables: IDataObject = Object.fromEntries(r.outputs.flatMap((o) => (o.as !== undefined && o.table
-    ? [[o.as, { columns: [...o.table.columns], rows: o.table.rows.map((row) => ({ ...row })), rowCount: o.table.rowCount }]]
+    ? [[o.as, {
+      columns: [...o.table.columns], rows: o.table.rows.map((row) => ({ ...row })), rowCount: o.table.rowCount,
+      // The columns whose password or credential-like cells the runner returned empty.
+      ...(o.table.hiddenColumns ? { hiddenColumns: [...o.table.hiddenColumns] } : {}),
+    }]]
     : [])));
   if (r.trace) binary.trace = await ctx.helpers.prepareBinaryData(r.trace, `${slug(name ?? '')}-trace.zip`, 'application/zip');
   const blocked = f.blockedRequests ?? [];

@@ -961,10 +961,18 @@ public sealed class RunnerService
             try
             {
                 var table = GridReader.Read(grid, maxRows, CheckTime);
-                _log.Info($"table.read candidate={res.Candidate} rows={table.Rows.Count} columns={table.Columns.Count}");
+                _log.Info($"table.read candidate={res.Candidate} rows={table.Rows.Count} columns={table.Columns.Count} hiddenColumns={table.HiddenColumns.Count}");
                 var rows = new JsonArray();
                 foreach (var row in table.Rows) rows.Add(Texts(row));
-                return new JsonObject { ["columns"] = Texts(table.Columns), ["rows"] = rows };
+                var answer = new JsonObject { ["columns"] = Texts(table.Columns), ["rows"] = rows };
+                // The columns in which a password or credential-like cell came back empty (GridReader): only when there are any.
+                if (table.HiddenColumns.Count > 0)
+                {
+                    var hidden = new JsonArray();
+                    foreach (var c in table.HiddenColumns) hidden.Add((JsonNode?)JsonValue.Create(c));
+                    answer["hiddenColumns"] = hidden;
+                }
+                return answer;
             }
             catch (RetryableActionException e)
             {

@@ -353,8 +353,12 @@ export interface StepOutput {
   url?: string;
   truncated?: boolean;
 }
-/** A grid or list a readTable step read: its column names (named as extractTable names a table's), every row, and their count. */
-export interface DesktopTable { columns: string[]; rows: Row[]; rowCount: number }
+/**
+ * A grid or list a readTable step read: its column names (named as extractTable names a table's), every row, and their
+ * count. `hiddenColumns` (from 0, only when there are any): the columns in which the runner returned at least one cell
+ * empty because it is a password field or a credential-like field or column, so an empty text there is not a real one.
+ */
+export interface DesktopTable { columns: string[]; rows: Row[]; rowCount: number; hiddenColumns?: number[] }
 export interface StepLogEntry {
   index: number;
   intent: string;
@@ -366,7 +370,7 @@ export interface StepLogEntry {
    * What the step produced: read values, or the binary name (the Buffer lives only in RunState.outputs / downloads); for
    * a readTable step only its counts (the cells live only in RunState.outputs).
    */
-  output?: { text?: string; html?: string; title?: string; url?: string; binary?: string; truncated?: boolean; table?: { rows: number; columns: number } };
+  output?: { text?: string; html?: string; title?: string; url?: string; binary?: string; truncated?: boolean; table?: { rows: number; columns: number; hiddenColumns?: number[] } };
 }
 export interface StepFailure {
   index: number;

@@ -20,6 +20,7 @@ import { createServer, type Server, type TLSSocket } from 'node:tls';
 import { acceptKey, encodeFrame, FrameReader, OPCODE } from '../src/desktop/ws.js';
 import { RUNNER_ERROR_CODES as E, type RunnerNode, type RunnerTarget, type Segment } from '../src/desktop/protocol.js';
 import type { UiaCond, WindowSel } from '../src/types.js';
+import { hidesValue } from '../src/secrets/credential-field.js';
 import { gridText, noWriteControlRefusal } from './runner-text.js';
 import { selfSignedCert } from './fake-runner-cert.js';
 
@@ -375,9 +376,10 @@ export class FakeRunner {
   /**
    * What table.read finds in any grid instead of its own rows (a test's list): its headers, every row, the count it
    * states (default: its row count; null: none), and whether it numbers its rows. `changing`: the list changes at every
-   * read, as one the app keeps refreshing (the runner reads it again until its timeout).
+   * read, as one the app keeps refreshing (the runner reads it again until its timeout). `passwordCells`: cells (row,
+   * column) that are password fields.
    */
-  table: { columns: string[]; rows: string[][]; stated?: number | null; unnumbered?: boolean; changing?: boolean } | undefined;
+  table: { columns: string[]; rows: string[][]; stated?: number | null; unnumbered?: boolean; changing?: boolean; passwordCells?: [number, number][] } | undefined;
   /** Answers every request of a method with this error (a test's copy of a text the real runner sends). */
   errorFor: Record<string, { code: number; message: string } | undefined> = {};
   /** The exe the no-write-control refusal names (null: the runner's "this app" fallback); default the window's own. */
@@ -907,7 +909,14 @@ export class FakeRunner {
     if (this.table?.changing) throw new RpcError(E.timeout, `timeout: the list changed while it was read (${describeTarget(target)})`);
     if (this.table?.unnumbered) throw new RpcError(INVALID_PARAMS, `invalid params: ${gridText('Unnumbered')}`);
     const columns = this.table?.columns ?? e.columns;
-    const rows = this.table?.rows ?? e.children.map((r) => r.children.map((c) => c.value ?? c.name));
+    // GridReader's hidden-value rule: a column headed like a credential, or a password cell, comes back empty.
+    const hiddenColumns = new Set(columns.flatMap((c, i) => (hidesValue([c]) ? [i] : [])));
+    const passwordCells = new Set((this.table?.passwordCells ?? []).map(([r, c]) => `${r},${c}`));
+    const rows = (this.table?.rows ?? e.children.map((r) => r.children.map((c) => c.value ?? c.name))).map((row, r) => row.map((cell, c) => {
+      if (!hiddenColumns.has(c) && !passwordCells.has(`${r},${c}`)) return cell;
+      hiddenColumns.add(c);
+      return '';
+    }));
     const stated = this.table && this.table.stated !== undefined ? this.table.stated : rows.length;
     // A count the list states is named until more rows than it states were read (GridReader's trusted count).
     const tooMany = (says: number | null) => new RpcError(RUNNER_LIMIT_CODE, `limit: ${gridText(maxRows >= TABLE_MAX_ROWS ? 'TooManyRowsAtMost' : 'TooManyRows', maxRows, says === null ? '' : gridText('RowsItSays', says))}`);
@@ -920,7 +929,7 @@ export class FakeRunner {
       for (const cell of row) bytes += Buffer.byteLength(cell, 'utf8');
       if (bytes > TABLE_MAX_TEXT_BYTES) throw new RpcError(RUNNER_LIMIT_CODE, `limit: ${gridText('TooMuchText', i + 1)}`);
     });
-    return { columns, rows };
+    return { columns, rows, ...(hiddenColumns.size ? { hiddenColumns: [...hiddenColumns].sort((a, b) => a - b) } : {}) };
   }
 
   /** The ERP Demo's changes for this launch: `--ui v1|v2` in the args, else the runner's erpUi; then erpChanges. */

@@ -189,6 +189,33 @@ describe('readTable on the fake runner', () => {
     expect(JSON.stringify(r)).not.toContain(CUSTOMER);
   });
 
+  it('password cells and credential-like columns come back empty, named in hiddenColumns; the masker still runs over the rest', async () => {
+    runner = await FakeRunner.start();
+    const CUSTOMER = 'Harbor Holdings';
+    runner.table = {
+      columns: ['User', 'Password', 'Note'],
+      rows: [['ann', 'hunter2-ann', `for ${CUSTOMER}`], ['bob', 'hunter2-bob', 'pw-in-a-cell']],
+      passwordCells: [[1, 2]],
+    };
+    const d = doc([...SIGN_IN, ...SEARCH('{{var.customer}}'), READ_ORDERS()]);
+    const r = succeeded(await run(d, {}, { vars: { ...VARS, customer: CUSTOMER } }));
+    expect(r.outputs[0].table).toEqual({
+      columns: ['User', 'Password', 'Note'], rowCount: 2, hiddenColumns: [1, 2],
+      rows: [{ User: 'ann', Password: '', Note: 'for [secret]' }, { User: 'bob', Password: '', Note: '' }],
+    });
+    expect(r.log[5]).toMatchObject({
+      status: 'ok', output: { table: { rows: 2, columns: 3, hiddenColumns: [1, 2] } },
+      note: 'hiddenColumns 1, 2: cells of password or credential-like fields there came back empty',
+    });
+    expect(JSON.stringify(r)).not.toContain('hunter2');
+    expect(JSON.stringify(r)).not.toContain('pw-in-a-cell');
+    // A plain grid has none, and its log no note.
+    runner.table = list(2);
+    const plain = succeeded(await run(ORDERS));
+    expect(plain.outputs[0].table).not.toHaveProperty('hiddenColumns');
+    expect(plain.log[5].note).toBeUndefined();
+  });
+
   it('two headers masked to one name are named apart, their cells kept in place', async () => {
     runner = await FakeRunner.start();
     const CUSTOMER = 'Harbor Holdings';
@@ -209,5 +236,12 @@ describe('readTable on the fake runner', () => {
     expect(tooMany.message).toBe('Step 6 (Read every order): the desktop runner answered the table read with something other than a table within its limits');
     answer({ columns: 'a', rows: [] });
     expect(failed(await run(ORDERS)).message).toContain('something other than a table');
+    // hiddenColumns names columns of the table, each once, in order.
+    for (const hiddenColumns of [[3], [-1], [1, 0], [0, 0], ['0'], 'all']) {
+      answer({ columns: ['a', 'b'], rows: [['', 'y']], hiddenColumns });
+      expect(failed(await run(ORDERS)).message, JSON.stringify(hiddenColumns)).toContain('something other than a table');
+    }
+    answer({ columns: ['a', 'b'], rows: [['', 'y']], hiddenColumns: [0] });
+    expect(succeeded(await run(ORDERS)).outputs[0].table?.hiddenColumns).toEqual([0]);
   });
 });

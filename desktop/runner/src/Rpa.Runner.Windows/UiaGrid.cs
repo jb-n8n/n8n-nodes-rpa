@@ -16,7 +16,8 @@ namespace Rpa.Runner.Windows;
 /// with GridItem, in order, each read as its Value, else its Name. The headers are the Table pattern's column headers,
 /// else a header row among the children. A list that virtualizes its rows is scrolled through the Scroll pattern of the
 /// element or of the nearest ancestor that scrolls it (a web table sits in a scrolling block). Patterns only: no input,
-/// no selection, no focus.
+/// no selection, no focus. Each cell's element and each header's element go with the texts, so that GridReader leaves
+/// out the cells whose value must not leave the runner (Redaction.HidesValue).
 /// </summary>
 internal sealed class UiaGrid : IUiGrid
 {
@@ -44,7 +45,9 @@ internal sealed class UiaGrid : IUiGrid
         _automation = automation;
         _grid = grid;
         _controls = new PropertyCondition(automation.PropertyLibrary.Element.IsControlElement, true);
-        Headers = ReadHeaders();
+        var headers = ReadHeaders();
+        Headers = headers.Select(TextOf).ToList();
+        HeaderElements = headers.Select(h => (IUiNode?)new UiaNode(automation, h)).ToList();
         _scroller = FindScroller();
     }
 
@@ -53,6 +56,8 @@ internal sealed class UiaGrid : IUiGrid
         node.Element.Patterns.Grid.IsSupported ? new UiaGrid(automation, node.Element) : null);
 
     public IReadOnlyList<string> Headers { get; }
+
+    public IReadOnlyList<IUiNode?> HeaderElements { get; }
 
     public int? RowCount => UiaNode.Guard<int?>(() =>
     {
@@ -134,8 +139,11 @@ internal sealed class UiaGrid : IUiGrid
             if (_headerRows.Contains(i)) return;
             index = i - _headerRows.Count(h => h < i);
         }
+        var node = new UiaNode(_automation, row);
+        // A row without cells is one text, its own: the row is then that cell's element.
+        List<IUiNode?> elements = cells.Count > 0 ? cells.Select(c => (IUiNode?)new UiaNode(_automation, c)).ToList() : [node];
         List<string> texts = cells.Count > 0 ? cells.Select(TextOf).ToList() : [TextOf(row)];
-        rows.Add(new GridRow(index, texts, new UiaNode(_automation, row)));
+        rows.Add(new GridRow(index, texts, node, elements));
     }
 
     private static bool HoldsRows(ControlType type) =>
@@ -144,7 +152,9 @@ internal sealed class UiaGrid : IUiGrid
             or ControlType.Hyperlink or ControlType.CheckBox or ControlType.ToolBar or ControlType.StatusBar or ControlType.TitleBar
             or ControlType.MenuBar or ControlType.Menu or ControlType.Window or ControlType.Group or ControlType.Pane);
 
-    private IReadOnlyList<string> ReadHeaders()
+    /// <summary>The header elements: the Table pattern's column headers, else the header cells of a header row among the
+    /// children; none when the control shows none.</summary>
+    private List<AutomationElement> ReadHeaders()
     {
         if (_grid.Patterns.Table.IsSupported)
         {
@@ -155,14 +165,14 @@ internal sealed class UiaGrid : IUiGrid
             {
                 foreach (var h in items)
                     if (GridRowOf(h) is int r) _headerRows.Add(r);
-                return items.Select(TextOf).ToList();
+                return items.ToList();
             }
         }
         // A header row among the children: WPF's column headers presenter, a DataGridView's top row.
         foreach (var child in Children(_grid))
         {
             var children = Children(child);
-            if (IsHeaderRow(child, TypeOf(child), children)) return children.Where(c => IsHeaderCell(TypeOf(c))).Select(TextOf).ToList();
+            if (IsHeaderRow(child, TypeOf(child), children)) return children.Where(c => IsHeaderCell(TypeOf(c))).ToList();
         }
         return [];
     }

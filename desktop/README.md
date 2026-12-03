@@ -717,5 +717,8 @@ when the control states more), more than 200 columns or more than 8 MiB of cell 
 `limit` and a `limit: …` sentence that says what was reached, the row count the control states when it states one,
 and what to do (raise `maxRows`, or narrow the list with the app's own search or filter first). An element without the
 Grid pattern, or a control that does not number its rows, is `invalid params` (`the element does not …`); a password
-or credential-like element is `policy_refused`. The log records `table.read candidate=<n> rows=<n> columns=<n>`, never
-a cell. A runner older than the method answers -32601. The protocol stays version 1.
+or credential-like element is `policy_refused`. The rule a `read` keeps holds for every cell too: a cell whose element
+is a password field or has a credential-like name or automation id, and every cell of a column whose header text or
+header element is credential-like, comes back as an empty text (never its length), and the answer adds
+`hiddenColumns`, the columns (from 0) in which that happened; the header text itself is returned. The log records
+`table.read candidate=<n> rows=<n> columns=<n> hiddenColumns=<n>`, never a cell. A runner older than the method answers -32601. The protocol stays version 1.

@@ -175,7 +175,7 @@ export interface DesktopSurface extends Surface {
    * Every row of the grid or list `target` resolves to (the runner's table.read), unmasked: the caller masks it. A
    * runner older than the method fails with RUNNER_TOO_OLD_FOR_TABLE; every failure is recorded.
    */
-  readTable(target: RunnerTarget, maxRows: number, timeoutMs: number): Promise<{ columns: string[]; rows: string[][] }>;
+  readTable(target: RunnerTarget, maxRows: number, timeoutMs: number): Promise<{ columns: string[]; rows: string[][]; hiddenColumns?: number[] }>;
 }
 
 /** A runner answered "method not found" to a method this run needs: the runner must be updated. */
