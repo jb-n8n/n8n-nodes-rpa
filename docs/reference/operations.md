@@ -11,7 +11,7 @@ no login. The three advanced ones run, sign and import step lists.
 | **Extract Data** | Extract a table or list from a page | RPA Browser |
 | **Fill and Submit Form** | Fill in and submit a form | RPA Browser |
 | **Download File** | Download a file from a page | RPA Browser |
-| **Run Steps** | Run a list of browser or desktop steps | RPA Browser or RPA Desktop Runner, and optionally RPA Site Login, RPA Step Signing, RPA Secret Variables, RPA Redis |
+| **Run Steps** | Run a list of browser or desktop steps | RPA Browser, RPA Desktop Runner or RPA Control, and optionally RPA Site Login, RPA Step Signing, RPA Secret Variables, RPA Redis |
 | **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use |
 | **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Signing and RPA Desktop Runner are never read: they are only passed on to the workflow file |
 
@@ -110,6 +110,7 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | Field | What it is |
 |---|---|
 | **Runs On** | Which credentials the node asks for: **Browser and desktop apps** (every slot, the default in version 1), **A browser** (the default in version 2) or **A Windows desktop app**. It does not decide where the steps run. The steps do. See [Runs On](#runs-on). |
+| **Desktop Connection**, **Machine or Pool**, **Wait for a Free Machine (Seconds)** | How desktop steps reach a Windows machine: directly, or through RPA Control. See [Through RPA Control](#through-rpa-control). Hidden when Runs On is **A browser**. |
 | **Steps (JSON)** | A step document or a bare array of steps. Usually mapped from a Data Table row: `{{ $json.steps }}`. Empty means a first run, which needs AI Repair. |
 | **Start URL** | Browser steps only. Required without a Site Login, and it sets the allowed site. With a Site Login it must be on the credential's sites. Hidden when Runs On is **A Windows desktop app**. |
 | **Require Signed Steps** | On by default. **Signature** and **Approved By** must be present and verify, or the run fails `script_untrusted` before anything opens. Turn it off only for steps you typed here. |
@@ -119,7 +120,8 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([Operator guide](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
 | **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. |
 
-Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps, **RPA Site Login** (optional,
+Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
+**Desktop Connection** is **Through RPA Control**), **RPA Site Login** (optional,
 with it every allowed site comes from the credential), **RPA Step Signing** (when Require Signed Steps is on or a
 Signature is set), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
 sites its values go to, see [Security](security.md#secret-variables)), and
@@ -142,9 +144,9 @@ says. Type it. An expression shows every slot.
 
 | Runs On | Run Steps shows | Import Steps shows |
 |---|---|---|
-| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Signing, RPA Redis, RPA Desktop Runner, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the two slots only passed on: RPA Step Signing, RPA Desktop Runner |
+| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Signing, RPA Redis, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the two slots only passed on: RPA Step Signing, RPA Desktop Runner |
 | **A browser** (default in version 2) | RPA Browser, RPA Site Login, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Signing (only passed on) |
-| **A Windows desktop app** | RPA Step Signing, RPA Desktop Runner, RPA Secret Variables | RPA Step Signing and RPA Desktop Runner (only passed on) |
+| **A Windows desktop app** | RPA Step Signing, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Step Signing and RPA Desktop Runner (only passed on) |
 
 In version 2, RPA Redis shows only with **Share Login Breaker Across Workers (RPA Redis)** on, so a new Run Steps
 node shows four slots: RPA Browser, RPA Site Login, RPA Step Signing and RPA Secret Variables.
@@ -155,6 +157,33 @@ node. When steps need a credential whose slot Runs On hides, the run fails with 
 sentence, for example `Its slot shows when Runs On is A Windows desktop app or Browser and desktop apps.` The workflow
 an import makes sets Runs On on each **Run steps**: **A browser** for browser steps, **A Windows desktop app** for
 desktop steps. Its RPA nodes are version 2. Sign Steps and the quick operations have no Runs On.
+
+### Through RPA Control
+
+Desktop steps reach a Windows machine directly, or through RPA Control: the machines dial out to RPA Control, and n8n
+asks it for a free machine ([Desktop bots through RPA Control](../install/rpa-control.md)). These fields are typed in
+(an expression is refused), except the wait. Browser steps do not use them.
+
+| Field | What it is |
+|---|---|
+| **Desktop Connection** | **Direct** (the default): n8n connects to the desktop runner of one machine, with the **RPA Desktop Runner** credential. **Through RPA Control**: n8n asks RPA Control for a machine, with the **RPA Control** credential. A node saved before this field existed is Direct. |
+| **Machine or Pool** | Through RPA Control. **A Pool** (the default): any free machine of the pool in **Pool Name**. **One Machine**: the machine in **Machine Name**, and the run waits for it only. The names are RPA Control's, as `control machines` lists them. |
+| **Wait for a Free Machine (Seconds)** | Through RPA Control: how long the run waits when every machine it may use is busy, 300 by default, at most 3,600. If none is free by then, nothing runs and the item fails `busy` with `(no_free_machine)`. An RPA Control that does not answer is tried again within the wait. The steps still get **Options → Max Seconds** after the wait, within 10 minutes in all. |
+
+The **RPA Control** credential:
+
+- **RPA Control URL**: RPA Control's one `https://` address, with `:port` only when the port is not 443, such as
+  `https://rpa.example.com`. The Windows machines' `-ControlUrl` is the same address.
+- **Client Key**: the line `control key create` prints, `rpa_ck_…@rpa.example.com`: the key and the address it belongs
+  to. The key is sent to that address only: a key that belongs to another address than the URL is refused before
+  anything is sent. Whoever may use the credential reaches every pool the key reaches: give each team a key of its own.
+- **CA Certificate**: for a certificate from your own certificate authority, that authority's certificate (PEM). Then
+  n8n trusts only that authority for RPA Control. Empty when n8n trusts the certificate already.
+
+n8n tests the credential when you save it: RPA Control answers, and accepts the key. Nothing waits for a machine.
+When an [instance policy](instance-policy.md#the-keys) has `services.control`, that list must hold the URL. A run
+through RPA Control adds `machine` (the machine that ran it) and `channel` to its Data item; its errors are in
+[Errors](errors.md#through-rpa-control).
 
 ## Sign Steps
 

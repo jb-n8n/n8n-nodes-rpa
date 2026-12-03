@@ -255,6 +255,13 @@ submit again. Ticks start from your approved version on the steps it did not cha
 uses the new version without the model. A repair that fails is not tried again until you approve a new version,
 change the Goal, or change **Options → AI Repair Reset Key**. Details: [Steps](../reference/steps.md#ai-repair).
 
+## Through RPA Control
+
+This guide connects n8n to one machine directly. For a pool of machines, or machines n8n cannot reach (behind a NAT,
+in another network), the machines dial out to RPA Control instead, and nothing has to reach them:
+[Desktop bots through RPA Control](../install/rpa-control.md). A bot made here runs there too: on its **Run steps**,
+set **Desktop Connection** to **Through RPA Control**, the pool in **Pool Name**, and pick the RPA Control credential.
+
 ## Next
 
 - Your own app: install it for all users, record it the same way, and allow it with **Allow this app…**, which also

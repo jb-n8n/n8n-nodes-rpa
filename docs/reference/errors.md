@@ -58,9 +58,9 @@ with them; Import Steps' error item has `details.guidance` and `details.decidedB
 | `script_untrusted` | Nothing ran: the steps are not signed, or the signature does not fit (another Step Signing key, Site Login, name, version or start site), or their row was changed after they were approved. | Approve the steps again after reading every step on the form. If nobody changed the setup, check who edited the `playwright_steps` table. See [Security](security.md#if-the-signing-key-is-lost-or-changed) for a changed key. |
 | `policy_violation` | The run tried something its rules do not allow, and stopped. The message says what: a site that is not allowed, a write, a password field, an app the runner's policy does not allow, or a desktop write that was not marked. | If it was meant, change the rule that refused it where it is kept: in the RPA Site Login, the RPA Secret Variables credential, the node's Options, or the desktop runner's policy. For a desktop step that saves or sends, the rule is its mark as a write, set when its steps are approved. |
 | `locked_out` | No login was tried, because an earlier one with this Site Login failed (a rejected login, or a one-time code the site refused), or a run changed its password earlier in this execution. | Correct the login (username, password or TOTP Secret) in the RPA Site Login or in the data its expressions read, or change the reset key (as for `login_failed`). After a password change, store the new password where the Site Login reads it. |
-| `busy` | Another run with this Site Login or this desktop runner is going on. This run was skipped. | Nothing, or run less often. |
+| `busy` | Another run with this Site Login or this desktop runner is going on, or through RPA Control no machine was free within the wait ([Through RPA Control](#through-rpa-control)). This run was skipped. | Nothing, or run less often. |
 | `password_change_failed` | A sign-in set a new password and the site did not confirm it. The login breaker stays closed. | Keep the pending password, and check the site's password rules ([Sign-in](steps.md#sign-in)). |
-| `runner_unavailable` | n8n could not use the desktop runner: not reachable, token or certificate refused, Windows session locked, or the app not installed where the policy says. | Check the RPA Desktop Runner credential, then run `rpa.cmd status` on the Windows machine ([the rpa command](../install/windows.md#5-the-rpa-command), [Windows guide](../install/windows.md#11-when-something-fails)). |
+| `runner_unavailable` | n8n could not use the desktop runner: not reachable, token or certificate refused, Windows session locked, or the app not installed where the policy says. Through RPA Control also a revoked machine, an RPA Control that cannot be reached, or a run whose outcome is unknown ([Through RPA Control](#through-rpa-control)). | Check the RPA Desktop Runner credential, then run `rpa.cmd status` on the Windows machine ([the rpa command](../install/windows.md#5-the-rpa-command), [Windows guide](../install/windows.md#11-when-something-fails)). |
 
 **The login breaker.** With a Site Login, one failed login stops every further login with it and the same username, so
 a wrong password does not lock the account. Other accounts of the same Site Login keep running. A changed username, password or TOTP Secret gets one try. In other cases, change **Options →
@@ -123,6 +123,34 @@ The messages you meet most, word for word:
 
 Windows-side failures (the supervisor, the installer, the policy tool) are in the
 [Windows guide](../install/windows.md#11-when-something-fails).
+
+## Through RPA Control
+
+A run through RPA Control ([install](../install/rpa-control.md)) fails with the codes above. RPA Control's own code is
+in the message, in brackets. A failed run's `details` also has it as `controlError`, the machine and the connection
+as `machine` and `channel` once RPA Control made a machine ready, and `outcomeUnknown: true` when the steps may have
+run. A refusal before a machine was ready ran nothing. A configuration error is one the node's or the credential's
+settings cause, as above.
+
+| The message has | Code | What it means | What to do |
+|---|---|---|---|
+| `(no_free_machine)` | `busy` | No machine the run may use was free within **Wait for a Free Machine**. Nothing ran. | Run it later. If it keeps happening, give a longer wait (at most 3,600 seconds) or more machines in the pool; `control machines` shows whether they are online. |
+| `(machine_revoked)` | `runner_unavailable` | An administrator revoked the machine. Nothing ran on it. | Choose another machine or a pool in **Machine or Pool**, or have the machine enrolled again. |
+| `(machine_released` | `runner_unavailable` | An administrator released the machine the run asked for by name, while it waited. Nothing ran. | Wait until it is enrolled again under that name, or choose another machine or a pool. |
+| `(forbidden)` | configuration error | The client key does not reach that pool or machine, or it does not exist. | Check **Pool Name** or **Machine Name** against `control machines`, or make a key whose `--pools` hold it. |
+| `(unauthorized)` | configuration error | RPA Control did not accept the client key: revoked, expired, or made by another RPA Control. | Make a new key with `control key create` and paste it into the credential. |
+| `(policy_invalid)` | configuration error | RPA Control requires the policy hash of the n8n instance (its `RPA_CONTROL_REQUIRE_POLICY`). Not the policy file error above. | Set the instance's [policy](instance-policy.md). |
+| `(rate_limited)` | `runner_unavailable` | The client key is over one of RPA Control's caps, such as runs waiting at once. Tried again within the wait. | Start fewer runs at once with this key, or give a workflow a key of its own. |
+| `(not_leader)`, `(internal_error)` or `(too_many_connections)` | `runner_unavailable` | RPA Control was not available. Tried again within the wait. | RPA Control's log says why (`docker compose logs control` in the compose stack). |
+| `(invalid_message)`, `(too_large)` or `(lock_lost` | `runner_unavailable` | RPA Control did not take the request: the node and RPA Control may be versions that do not match. | Update both to the same version. |
+| `Could not connect to RPA Control at https://` | `runner_unavailable` | Nothing answered at the address, or `the name <host> did not resolve`. Tried again within the wait, then `Gave up after`. | Check the address, and that RPA Control runs (`docker compose ps control`). The credential's test says more. |
+| `the address answers without TLS` | configuration error | The URL names a plain `http` listener or port, not RPA Control's `https://` address. | Give the one address of RPA Control, the name its certificate names. |
+| `The certificate of RPA Control at https://` | configuration error | The certificate is not for the URL's host name, has expired, or its authority is not trusted. | Use the name in the certificate; for your own authority, paste its certificate in **CA Certificate**. |
+| `the connection through RPA Control to machine "<name>" ended or stopped answering during the run, so its outcome is unknown` | `runner_unavailable` | Steps were sent, then the connection ended or a call got no answer: they may have run in part or in full on that machine (also in `details.machine`). n8n does not run them again by itself. | Check that machine's app before you run the steps again. |
+| `no step was sent to the machine, so nothing ran` | `runner_unavailable` | The connection ended before the run began. | Run it again. If it keeps happening, read the machine's `supervisor.log` ([Windows guide](../install/windows.md#11-when-something-fails)). |
+| `Machine "<name>" did not get ready within <n> s` | `runner_unavailable` | RPA Control gave the run that machine, and its desktop runner did not answer: the machine signs its bot user in and starts the runner first. Nothing ran. | On the machine, `rpa status` and `supervisor.log` say why (the sign-in, the password, the runner) ([Windows guide](../install/windows.md#11-when-something-fails)). |
+| `This client key belongs to` | configuration error | The address after `@` in the Client Key is not the RPA Control URL. Nothing was sent. | Give both the one address of RPA Control ([install](../install/rpa-control.md)). |
+| `Desktop Connection is Through RPA Control: attach an RPA Control credential.` | configuration error | The node has no RPA Control credential. | Pick one on the node. |
 
 ## A repair that stops
 
