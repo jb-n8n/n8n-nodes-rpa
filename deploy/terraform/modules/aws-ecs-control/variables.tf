@@ -296,6 +296,12 @@ variable "admin_security_group_ids" {
   }
 }
 
+variable "allow_newer_schema" {
+  description = "true only to run the previous release on a database the next one migrated, a rollback by one release (RPA_CONTROL_ALLOW_NEWER_SCHEMA, for the migration step and RPA Control). Set it back to false after you roll forward."
+  type        = bool
+  default     = false
+}
+
 variable "approve_new_machines" {
   description = "A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES)."
   type        = bool

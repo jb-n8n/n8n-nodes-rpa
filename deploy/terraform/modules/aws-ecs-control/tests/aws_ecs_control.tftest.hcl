@@ -261,6 +261,33 @@ run "a_migration_step_with_the_owner_role_only" {
   }
 }
 
+run "a_rollback_by_one_release_allows_the_newer_schema_in_both_containers" {
+  command = plan
+
+  variables {
+    migrate_database_url_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf"
+    allow_newer_schema              = true
+  }
+
+  assert {
+    condition = alltrue([for c in jsondecode(aws_ecs_task_definition.this.container_definitions) :
+      contains(c.environment, { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = "1" })
+    ])
+    error_message = "allow_newer_schema sets RPA_CONTROL_ALLOW_NEWER_SCHEMA=1 for the migrate step and for RPA Control."
+  }
+}
+
+run "the_newer_schema_is_refused_by_default" {
+  command = plan
+
+  assert {
+    condition = alltrue([for c in jsondecode(aws_ecs_task_definition.this.container_definitions) :
+      contains(c.environment, { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = "0" })
+    ])
+    error_message = "Without allow_newer_schema, RPA Control refuses a schema newer than its build."
+  }
+}
+
 run "an_rds_database_with_generated_role_passwords" {
   command = plan
 

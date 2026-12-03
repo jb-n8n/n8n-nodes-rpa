@@ -3,7 +3,8 @@
 RPA Control is the service your Windows machines dial out to. n8n asks it for a free machine of a pool, and the run
 goes through it, so nothing on the network has to reach a Windows machine. This page takes you from nothing to a first
 run through RPA Control, with the compose stack of this repository: RPA Control and its database run beside n8n on
-one Docker host. Run the shell commands in the repository folder on that host.
+one Docker host. Run the shell commands in the repository folder on that host. To run it on Kubernetes or on Amazon
+ECS instead, follow [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md).
 
 **One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `RPA_CONTROL_PUBLIC_HOSTS`, which
 the stack makes from `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT`) and the RPA Control credential in n8n

@@ -81,7 +81,10 @@ locals {
     essential = false
     command   = ["migrate"]
     environment = concat(
-      [{ name = "RPA_CONTROL_PUBLIC_HOSTS", value = join(",", var.public_hosts) }],
+      [
+        { name = "RPA_CONTROL_PUBLIC_HOSTS", value = join(",", var.public_hosts) },
+        { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = var.allow_newer_schema ? "1" : "0" },
+      ],
       local.database_environment.owner,
     )
     secrets          = local.database_secrets.owner
@@ -105,6 +108,7 @@ locals {
         { name = "RPA_CONTROL_ADMIN_LISTEN", value = length(var.admin_security_group_ids) > 0 ? "8081" : "127.0.0.1:8081" },
         { name = "RPA_CONTROL_APPROVE_NEW_MACHINES", value = var.approve_new_machines ? "1" : "0" },
         { name = "RPA_CONTROL_REQUIRE_POLICY", value = var.require_policy ? "1" : "0" },
+        { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = var.allow_newer_schema ? "1" : "0" },
       ],
       local.database_environment.app,
       local.tls_in_task ? [
