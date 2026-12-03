@@ -118,6 +118,10 @@ it. The node, the approval and the policy cannot widen each other.
 When the node or the approval turns repair off, the run behaves as under `"off"`: the steps run, and a drift says who
 turned it off and who can change it. With empty steps and **AI Repair** off on the node, the node refuses the run.
 
+One more policy key stops a repair: with `signing.required: true`, AI repair of desktop steps does not start, whatever
+the settings above say. The approved steps run, and a drift says why no repair ran. Browser repair and a browser first
+run do not change ([Instance policy](instance-policy.md#what-signingrequired-still-runs)).
+
 ## Which model, and where the data goes
 
 - **Which model.** The node takes one chat model on its **Model** input: any n8n chat model node that supports tool
@@ -149,5 +153,5 @@ without pictures, in memory during the run; the node writes it to no output, tab
 | `playwright_runs` table | The run log the templates and generated workflows write: `lane` and `llmTokens`, and in a generated workflow's log also `message` (with the sentence above). |
 | A failed repair's hold | Its time, version, error code, `llmCalls` and tokens, in the workflow's static data or in Redis. |
 | **Debug Trace** | The browser session, the repair included, as the browser saw it (masked), with the model's actions marked `AI:`. Not the requests or the answers. |
-| Audit events | Nothing about model calls. Only the `policy.refuse` above, with `rule: "ai"`. |
+| Audit events | Nothing about model calls. Only the `policy.refuse` above, with `rule: "ai"`, and one with `rule: "signing.required"` when a desktop repair did not start because of that key. |
 | n8n's execution data | n8n's chat model node records what it was sent, as for every AI node in n8n; a screenshot appears there as `[image]`, without its pixels ([Security](security.md#desktop-runs)). n8n keeps it as long as it keeps the execution: n8n's settings for saving and pruning executions decide. This is where requests are stored at rest inside your systems. |

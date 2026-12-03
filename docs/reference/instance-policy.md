@@ -19,7 +19,8 @@ policy closes these doors for the whole n8n instance:
 - **Trusted keys**: only approvals signed with these keys run.
 - **Required approvals**: nothing that no approval covers may write. Run Steps runs only approved steps, Fill and
   Submit Form is refused, and no model acts in a desktop app. What still runs without an approval runs in a browser
-  that does not send a request other than GET, HEAD or OPTIONS (a declared sign-in excepted).
+  that does not send a request other than GET, HEAD or OPTIONS, except a declared sign-in and the RPA Site Login's
+  **Requests That Only Read**.
 - **Allowed services**: the node connects only to the browsers and RPA Control services listed here.
 - **Direct desktop runners**: you can turn them off.
 - **Audit events**: approvals, imports, runs and refusals go to your SIEM, and approvals or runs can require them.
