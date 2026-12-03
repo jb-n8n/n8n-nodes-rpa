@@ -13,6 +13,11 @@ export {
   type KeyInputErrorCode, type PrivateKeyInput, type PublicKeyInput, type StatementCheck, type StatementErrorCode, type StatementFields, type StatementRefusal,
   type StepsStatement, type TrustedKeys, type VerifyOptions, type VerifyStepsOptions,
 } from './sign3.js';
+// pw-steps/3 key texts, read strictly: what the credentials and the instance policy hold. Only a StepSigningKey signs.
+export {
+  MAX_KEY_TEXT, parseKeyFingerprint, parseKeyId, parseStepPrivateKey, parseStepPublicKey, signStepStatement, StepKeyError, StepSigningKey,
+  type StepKeyErrorCode, type StepPublicKey,
+} from './step-keys.js';
 export * from './secrets/totp.js';
 export { createMasker, type Masker } from './secrets/mask.js';
 export * from './secrets/render.js';

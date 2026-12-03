@@ -361,6 +361,14 @@ both signs and checks signatures, so the member's workflows cannot hold a Run St
 in a sub-workflow the owner owns, and let the member's workflows call it (its settings → **This workflow can be called
 by**). The agent then builds and tests workflows, and only a person who can use the key approves.
 
+**Key pairs and the Legacy HMAC Key.** With Key Type **Ed25519**, RPA Step Signing holds the private key and signs,
+and the **RPA Step Verification** credential holds only public keys, which cannot approve anything: a workflow that has
+it runs approved steps but cannot approve any. Its **Legacy HMAC Key** field is the exception. It holds the shared key
+of a 0.2 RPA Step Signing credential so that bots approved with it keep running until they are approved again with a
+key pair, and a key that checks those approvals can also make them. Whoever can use a verify credential whose Legacy
+HMAC Key is filled can approve steps in the 0.2 format, and runs accept them while the key is set. Approving and
+running are separate only when that field is empty: approve every 0.2 bot again with a key pair, then empty it.
+
 ## Secret variables
 
 The **RPA Secret Variables** credential holds name and value pairs for passwords and other secrets that steps type as

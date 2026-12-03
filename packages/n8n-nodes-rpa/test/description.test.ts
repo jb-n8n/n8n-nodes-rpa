@@ -398,17 +398,17 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
   });
 
   it('Direct shows the RPA Desktop Runner slot, Through RPA Control the RPA Control slot', () => {
-    expect(view({ runsOn: 'desktop' }).slots).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables']);
-    expect(view({ runsOn: 'desktop', desktopConnection: 'control' }).slots).toEqual(['RPA Step Signing', 'RPA Control', 'RPA Secret Variables']);
-    expect(view({ runsOn: 'browserAndDesktop', desktopConnection: 'control' }).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Control', 'RPA Secret Variables']);
-    expect(view({}, 1).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables']);
+    expect(view({ runsOn: 'desktop' }).slots).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(view({ runsOn: 'desktop', desktopConnection: 'control' }).slots).toEqual(['RPA Step Signing', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(view({ runsOn: 'browserAndDesktop', desktopConnection: 'control' }).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(view({}, 1).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
   });
 });
 
 describe('credentials', () => {
   const shown = (operation: string) => (d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation }, c, null, d)).map((c) => c.name);
-  it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner on Run Steps, and on Import Steps only to pass on; RPA Control and Secret Variables only on Run Steps', () => {
-    expect(shown('runSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'playwrightRedisApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'rpaSecretVariablesApi']);
+  it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner on Run Steps, and on Import Steps only to pass on; RPA Control, Secret Variables and Step Verification only on Run Steps', () => {
+    expect(shown('runSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'playwrightRedisApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'rpaSecretVariablesApi', 'rpaStepVerifyApi']);
     expect(shown('signSteps')).toEqual(['playwrightSiteLoginApi', 'playwrightScriptSigningApi']);
     // Step Signing and Desktop Runner only to pass on to the workflow file: Sign Steps signs, and the import never reads them.
     expect(shown('importSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'playwrightScriptSigningApi', 'rpaDesktopRunnerApi']);
@@ -425,7 +425,7 @@ describe('credentials', () => {
   it('no credential is marked required (runtime checks per operation: Run Steps needs RPA Browser or RPA Desktop Runner by the steps\' surface)', () => {
     expect((d.credentials ?? []).map((c) => [c.name, c.required])).toEqual([
       ['playwrightBrowserApi', false], ['playwrightSiteLoginApi', false], ['playwrightScriptSigningApi', false], ['playwrightRedisApi', false],
-      ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaSecretVariablesApi', false], ['playwrightScriptSigningApi', false], ['rpaDesktopRunnerApi', false],
+      ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaSecretVariablesApi', false], ['rpaStepVerifyApi', false], ['playwrightScriptSigningApi', false], ['rpaDesktopRunnerApi', false],
     ]);
   });
 });

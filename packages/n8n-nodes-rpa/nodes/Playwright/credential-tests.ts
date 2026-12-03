@@ -1,10 +1,11 @@
 import type { INodeCredentialTestResult } from 'n8n-workflow';
 import type { PortalPolicy } from 'n8n-rpa-engine';
-import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, signingKey, siteLoginConfig, type CredentialData } from './config.js';
+import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, siteLoginConfig, type CredentialData } from './config.js';
 import { checkRpaControl, controlAddress, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
 import type { Engine } from './engine.js';
 import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, type PolicyState } from './policy.js';
 import { pingRedis, REDIS_TEST_OK } from './redis-store.js';
+import { shownName, stepSigningConfig, stepVerifyConfig, type StepKeyEngine } from './step-credentials.js';
 
 /** A policy that allows no host: the endpoint test only connects and closes. */
 const PROBE_POLICY: PortalPolicy = { startUrl: 'about:blank', navHosts: [], subresourceHosts: [], login: [], allowedSubmits: [] };
@@ -23,10 +24,43 @@ export function urlCarriesToken(wsUrl: string): boolean {
   return [...url.searchParams.keys()].some((k) => k.toLowerCase() === 'token');
 }
 
-export function scriptSigningResult(data: CredentialData): INodeCredentialTestResult {
+/**
+ * RPA Step Signing: an HMAC (0.2) key is accepted as before; an Ed25519 key shows its public key and fingerprint (never
+ * the private key), for RPA Step Verification and the instance policy.
+ */
+export function scriptSigningResult(data: CredentialData, engine: StepKeyEngine): INodeCredentialTestResult {
   try {
-    signingKey(data);
-    return { status: 'OK', message: 'Signing key accepted' };
+    const signing = stepSigningConfig(data, engine);
+    if (signing.keyType === 'hmac') return { status: 'OK', message: 'Signing key accepted' };
+    const { key, kid } = signing;
+    return {
+      status: 'OK',
+      message: `Ed25519 private key accepted. In RPA Step Verification, add Key ID ${kid} with this public key: ${key.publicKeyPem.replace(/\n/g, '')} Its fingerprint, for the instance policy: ${key.fingerprint}`,
+    };
+  } catch (error) {
+    return { status: 'Error', message: reason(error) };
+  }
+}
+
+/**
+ * RPA Step Verification: each key with its use and fingerprint, every revoked bot with its version (characters outside
+ * printable ASCII escaped, so a look-alike letter shows), and whether a Legacy HMAC Key is set.
+ */
+export function stepVerifyResult(data: CredentialData, engine: StepKeyEngine): INodeCredentialTestResult {
+  try {
+    const v = stepVerifyConfig(data, engine);
+    const keys = [
+      ...v.instanceKeys.map((k) => `${k.kid} (this instance) ${k.fingerprint}`),
+      ...v.rebindKeys.map((k) => `${k.kid} (re-bind source) ${k.fingerprint}`),
+    ];
+    const revoked = [...v.revokedBelow].map(([name, below]) => `${shownName(name)}: below ${below}`);
+    const legacy = v.legacyHmacKey
+      ? 'A Legacy HMAC Key is set: it can also approve steps in the 0.2 format, so empty it once no 0.2 approval remains.'
+      : 'No Legacy HMAC Key.';
+    return {
+      status: 'OK',
+      message: `Valid. Public keys: ${keys.length ? keys.join('; ') : 'none'}. Revoked versions: ${revoked.length ? revoked.join('; ') : 'none'}. ${legacy}`,
+    };
   } catch (error) {
     return { status: 'Error', message: reason(error) };
   }
