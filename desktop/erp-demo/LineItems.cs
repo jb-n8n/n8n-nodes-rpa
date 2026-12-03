@@ -8,6 +8,9 @@ internal sealed record LineItem(string Document, DateOnly Date, string Company, 
 {
     public string AmountText => Amount.ToString("0.00", CultureInfo.InvariantCulture);
     public string DateText => Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>A made-up PIN, shown only with --pin-column.</summary>
+    public string Pin => (int.Parse(Document[^4..], CultureInfo.InvariantCulture) * 7919 % 10000).ToString("0000", CultureInfo.InvariantCulture);
 }
 
 /// <summary>The fake ledger: deterministic line items per company code.</summary>
@@ -41,6 +44,9 @@ internal static class LineItems
         All(company).Where(r => r.Date >= from && r.Date <= to).ToList();
 
     public const string CsvHeader = "Document,Date,Company,Vendor,Amount,Currency,Status";
+
+    /// <summary>The grid's columns, the CSV's.</summary>
+    public static readonly string[] Columns = CsvHeader.Split(',');
 
     /// <summary>CSV with a header, invariant formats, CRLF line ends, UTF-8 without a byte order mark.</summary>
     public static byte[] ToCsv(IEnumerable<LineItem> rows)

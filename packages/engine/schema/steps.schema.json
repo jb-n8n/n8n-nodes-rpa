@@ -725,6 +725,44 @@
       },
       "additionalProperties": false
     },
+    "uiaColumn": {
+      "description": "A grid column: its header text, matched as written (never {{var.name}}), or its index from 0.",
+      "oneOf": [{ "$ref": "#/definitions/uiaFixedText" }, { "type": "integer", "minimum": 0, "maximum": 199 }]
+    },
+    "uiaRowCondition": {
+      "type": "object",
+      "description": "The one row of the grid the conditions before it found whose cell in column holds exactly equals (as a readTable returns it: padding and letter case count); cell names that row's cell in another column to act on. Alone in its condition, after the grid's, at most one per path; on click, doubleClick, fill, check and read (of one cell) only, without fallbacks.",
+      "required": ["row"],
+      "properties": {
+        "row": {
+          "type": "object",
+          "required": ["column", "equals"],
+          "properties": {
+            "column": { "$ref": "#/definitions/uiaColumn" },
+            "equals": { "$ref": "#/definitions/uiaText", "description": "May hold {{var.name}}, rendered each run (not on a step with write: true)." },
+            "cell": { "$ref": "#/definitions/uiaColumn" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "uiaRowTarget": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "window": { "$ref": "#/definitions/uiaWindow" },
+        "path": { "type": "array", "minItems": 2, "maxItems": 20, "items": { "anyOf": [{ "$ref": "#/definitions/uiaCondition" }, { "$ref": "#/definitions/uiaRowCondition" }] } }
+      },
+      "additionalProperties": false
+    },
+    "desktopActLocator": {
+      "description": "The target of click, doubleClick, fill, check and read: a locator, or a grid row named by a column's value (a path with a row condition, no fallbacks).",
+      "anyOf": [
+        { "$ref": "#/definitions/desktopLocator" },
+        { "type": "object", "required": ["uia"], "properties": { "uia": { "$ref": "#/definitions/uiaRowTarget" } }, "additionalProperties": false }
+      ]
+    },
     "uiaTarget": {
       "type": "object",
       "required": ["path"],
@@ -795,13 +833,13 @@
     "desktop-verb-click": {
       "type": "object",
       "required": ["click"],
-      "properties": { "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true, "click": { "$ref": "#/definitions/desktopLocator" } },
+      "properties": { "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true, "click": { "$ref": "#/definitions/desktopActLocator" } },
       "additionalProperties": false
     },
     "desktop-verb-doubleClick": {
       "type": "object",
       "required": ["doubleClick"],
-      "properties": { "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true, "doubleClick": { "$ref": "#/definitions/desktopLocator" } },
+      "properties": { "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true, "doubleClick": { "$ref": "#/definitions/desktopActLocator" } },
       "additionalProperties": false
     },
     "desktop-verb-fill": {
@@ -813,7 +851,7 @@
           "type": "object",
           "required": ["field", "value"],
           "properties": {
-            "field": { "$ref": "#/definitions/desktopLocator" },
+            "field": { "$ref": "#/definitions/desktopActLocator" },
             "value": { "type": "string", "description": "The text to type; may hold {{var.name}} and {{$exportDir}} (the runner's export folder). Into a password field: exactly one {{var.name}}." }
           },
           "additionalProperties": false
@@ -843,7 +881,7 @@
         "check": {
           "type": "object",
           "required": ["field"],
-          "properties": { "field": { "$ref": "#/definitions/desktopLocator" }, "checked": { "type": "boolean" } },
+          "properties": { "field": { "$ref": "#/definitions/desktopActLocator" }, "checked": { "type": "boolean" } },
           "additionalProperties": false
         }
       },
@@ -873,7 +911,7 @@
           "description": "Reads an element's text (target) or the clipboard (clipboard: true) into the run outputs under as.",
           "required": ["as"],
           "properties": {
-            "target": { "$ref": "#/definitions/desktopLocator" },
+            "target": { "$ref": "#/definitions/desktopActLocator" },
             "clipboard": { "const": true },
             "as": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$", "description": "The name of the text in the run outputs; one name per read." }
           },

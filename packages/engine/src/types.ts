@@ -498,8 +498,17 @@ export interface BrowserEndpoint {
 
 /** Which window a target is in. Every given field must match; `exe` is the file name, case-insensitive. */
 export interface WindowSel { exe?: string; title?: string; titlePattern?: string; automationId?: string; className?: string }
-/** One UI Automation condition. `index` picks among siblings that match the rest (0-based). */
-export interface UiaCond { controlType?: string; automationId?: string; name?: string; className?: string; index?: number }
+/**
+ * A row of the grid the conditions before it found, named by one column's value: the one row whose cell in `column`
+ * (a header text, or a column index from 0) holds exactly `equals` (ordinal, as a readTable returns the cell's text;
+ * may hold {{var.name}}). `cell` (a header text or an index) targets that row's cell in that column instead of the row.
+ */
+export interface UiaRowCond { column: string | number; equals: string; cell?: string | number }
+/**
+ * One UI Automation condition. `index` picks among siblings that match the rest (0-based). `row` stands alone in its
+ * condition (no other key): see UiaRowCond.
+ */
+export interface UiaCond { controlType?: string; automationId?: string; name?: string; className?: string; index?: number; row?: UiaRowCond }
 /** A UI Automation target: `path` is matched as descendants in order, each condition below the previous match. */
 export interface UiaTarget { window?: WindowSel; path: UiaCond[] }
 /** A desktop locator: a primary UI Automation target and up to five fallbacks, tried in order like a browser locator's. */

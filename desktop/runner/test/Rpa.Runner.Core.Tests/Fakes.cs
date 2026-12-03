@@ -322,13 +322,54 @@ public sealed class FakeGrid : IUiGrid
     /// <summary>How many times it scrolled down.</summary>
     public int ScrolledDown { get; private set; }
     public int Restores { get; private set; }
+    /// <summary>How many times its rows were read (<see cref="RowsInView"/>).</summary>
+    public int RowReads { get; private set; }
+    /// <summary>Each row's element, by row (<see cref="AttachTo"/>); a row without one has none. Those out of view are
+    /// offscreen.</summary>
+    public Dictionary<int, FakeNode> RowNodes { get; } = [];
+    /// <summary>Whether <see cref="BringIntoView"/> works (UI Automation's ScrollItem); without it the reader scrolls
+    /// from the top.</summary>
+    public bool ScrollsItems { get; set; } = true;
+    public int BroughtIntoView { get; private set; }
+
+    /// <summary>
+    /// Gives every row an element (a DataItem) and every cell without one an element (a Custom named by its text), all
+    /// below <paramref name="grid"/>, as a grid's tree holds them: row targets act on them.
+    /// </summary>
+    public FakeGrid AttachTo(FakeNode grid)
+    {
+        for (var r = 0; r < Rows.Count; r++)
+        {
+            var row = new FakeNode("DataItem", $"Item {r}");
+            grid.Add(row);
+            RowNodes[r] = row;
+            for (var c = 0; c < Rows[r].Length; c++)
+            {
+                if (!CellNodes.TryGetValue((r, c), out var cell)) CellNodes[(r, c)] = cell = new FakeNode("Custom", Rows[r][c]);
+                row.Add(cell);
+            }
+        }
+        RowsInView();
+        RowReads = 0;
+        return this;
+    }
 
     public IReadOnlyList<GridRow> RowsInView()
     {
+        RowReads++;
         var first = Scrolls ? Top : 0;
         var count = Scrolls ? Math.Min(View, Math.Max(0, Rows.Count - first)) : Rows.Count;
-        return Enumerable.Range(first, count).Select(i => new GridRow(Unnumbered ? null : i, Rows[i], null,
+        foreach (var (r, node) in RowNodes) node.IsOffscreen = r < first || r >= first + count;
+        return Enumerable.Range(first, count).Select(i => new GridRow(Unnumbered ? null : i, Rows[i], RowNodes.GetValueOrDefault(i),
             Enumerable.Range(0, Rows[i].Length).Select(c => CellNodes.TryGetValue((i, c), out var n) ? (IUiNode?)n : null).ToList())).ToList();
+    }
+
+    public GridRow? BringIntoView(GridRow row)
+    {
+        if (!ScrollsItems || row.Index is not int i || i >= Rows.Count) return null;
+        BroughtIntoView++;
+        if (Scrolls && (i < Top || i >= Top + View)) Top = Math.Max(0, Math.Min(i, Rows.Count - View));
+        return RowsInView().FirstOrDefault(r => r.Index == i);
     }
 
     public void ScrollToTop()

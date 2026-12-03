@@ -257,8 +257,9 @@ public sealed class RunnerService
     private JsonNode ActOnce(RunState run, Params p, CancellationToken ct)
     {
         var action = p.ReqAction("action");
-        // An extension to the contract: key may omit the target and goes to the run's focused element.
-        var target = action == ActionKind.Key ? p.OptTarget("target") : p.ReqTarget("target");
+        // An extension to the contract: key may omit the target and goes to the run's focused element. A row target
+        // (a grid row named by a column's value) only on click, doubleClick, type, check, uncheck and read, in step mode.
+        var target = action == ActionKind.Key ? p.OptTarget("target") : p.ReqTarget("target", allowRow: true);
         var value = p.OptString("value");
         var segments = p.OptSegments("segments");
         var write = p.OptBool("write") ?? false;
@@ -310,13 +311,29 @@ public sealed class RunnerService
         if (mode == ActMode.Repair && action == ActionKind.Key && (target is not null || chord!.ToString() != "Escape"))
             throw RpcErrors.PolicyRefused(RepairRefusal);
 
+        var rowAt = target?.RowAt;
+        if (rowAt is int r)
+        {
+            if (action is not (ActionKind.Click or ActionKind.DoubleClick or ActionKind.Type or ActionKind.Check or ActionKind.Uncheck or ActionKind.Read))
+                throw RpcErrors.InvalidParamsError($"a row target is not allowed with {action.ToString().ToLowerInvariant()}");
+            if (mode != ActMode.Step) throw RpcErrors.PolicyRefused("a row target acts in step mode only");
+            // A read of a row reads one cell, never the row's own text (which holds its hidden cells too).
+            if (action == ActionKind.Read && (target!.Path[r].Row!.Cell is null || r != target.Path.Count - 1))
+                throw RpcErrors.InvalidParamsError("a read of a row reads one of its cells: give cell, and no condition after the row");
+        }
+
         RequireSession();
-        var res = target is null ? FocusedResolution(run, deadline, ct) : _resolver.Resolve(run, target, Remaining(deadline), ct);
+        var cellHidden = false;
+        Resolution ResolveTarget() => target is null ? FocusedResolution(run, deadline, ct)
+            : rowAt is not null ? ResolveRow(run, target, deadline, ct, out cellHidden)
+            : _resolver.Resolve(run, target, Remaining(deadline), ct);
+        var res = ResolveTarget();
         var element = res.Element;
         var what = target?.Describe() ?? "the focused element";
 
         CheckTarget(run, element, res.Window, action, write, mode);
-        if (action == ActionKind.Read && Redaction.HidesValue(element))
+        // A row's cell in a column a table read leaves out is a password or credential field too.
+        if (action == ActionKind.Read && (Redaction.HidesValue(element) || cellHidden))
             throw RpcErrors.PolicyRefused("reading a password or credential field is not allowed");
 
         // Keys can reach a write control without targeting it (Enter on a default button, Space on a focused button, an
@@ -369,10 +386,12 @@ public sealed class RunnerService
             {
                 if (_time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"the element went away while acting on it ({what})");
                 Thread.Sleep(TargetResolver.PollInterval);
-                res = target is null ? FocusedResolution(run, deadline, ct) : _resolver.Resolve(run, target, Remaining(deadline), ct);
+                res = ResolveTarget();
                 element = res.Element;
                 // The element that came back gets every check the first one got.
                 CheckTarget(run, element, res.Window, action, write, mode);
+                if (action == ActionKind.Read && (Redaction.HidesValue(element) || cellHidden))
+                    throw RpcErrors.PolicyRefused("reading a password or credential field is not allowed");
             }
         }
     }
@@ -944,8 +963,34 @@ public sealed class RunnerService
         var timeout = TimeSpan.FromMilliseconds(p.OptLong("timeoutMs", 0, MaxTimeoutMs) ?? DefaultActTimeoutMs);
         var deadline = _time.GetUtcNow() + timeout;
         RequireSession();
-        var what = target.Describe();
+        return ReadGridWhole(run, target, target.Describe(), deadline, ct, (res, grid, checkTime) =>
+        {
+            var table = GridReader.Read(grid, maxRows, checkTime);
+            _log.Info($"table.read candidate={res.Candidate} rows={table.Rows.Count} columns={table.Columns.Count} hiddenColumns={table.HiddenColumns.Count}");
+            var rows = new JsonArray();
+            foreach (var row in table.Rows) rows.Add(Texts(row));
+            var answer = new JsonObject { ["columns"] = Texts(table.Columns), ["rows"] = rows };
+            // The columns in which a password or credential-like cell came back empty (GridReader): only when there are any.
+            if (table.HiddenColumns.Count > 0)
+            {
+                var hidden = new JsonArray();
+                foreach (var c in table.HiddenColumns) hidden.Add((JsonNode?)JsonValue.Create(c));
+                answer["hiddenColumns"] = hidden;
+            }
+            return (JsonNode)answer;
+        });
+    }
 
+    /// <summary>
+    /// Reads the grid <paramref name="gridTarget"/> resolves to through <paramref name="read"/> (GridReader, which runs
+    /// the given check before each page): a list that changes or goes away while it is read is read again from the top
+    /// every <see cref="TargetResolver.PollInterval"/> until the deadline, and the timeout then says why the last attempt
+    /// failed, wherever the deadline fell. A grid that is a password or credential field is never read. Used by
+    /// table.read and by a row target's lookup, so both follow one rule. <paramref name="what"/> names the target in the
+    /// timeout (Target.Describe: never a row condition's value).
+    /// </summary>
+    private T ReadGridWhole<T>(RunState run, Target gridTarget, string what, DateTimeOffset deadline, CancellationToken ct, Func<Resolution, IUiGrid, Action, T> read)
+    {
         const string NotWhole = "the list was not read whole within the step's timeout";
         void CheckTime()
         {
@@ -959,25 +1004,13 @@ public sealed class RunnerService
         while (true)
         {
             if (lastWhy is not null && _time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"{lastWhy} ({what})");
-            var res = _resolver.Resolve(run, target, Remaining(deadline), ct);
+            var res = _resolver.Resolve(run, gridTarget, Remaining(deadline), ct);
             if (Redaction.HidesValue(res.Element))
                 throw RpcErrors.PolicyRefused("reading a password or credential field is not allowed");
             var grid = _desktop.OpenGrid(res.Element) ?? throw RpcErrors.InvalidParamsError(GridReader.NoRows);
             try
             {
-                var table = GridReader.Read(grid, maxRows, CheckTime);
-                _log.Info($"table.read candidate={res.Candidate} rows={table.Rows.Count} columns={table.Columns.Count} hiddenColumns={table.HiddenColumns.Count}");
-                var rows = new JsonArray();
-                foreach (var row in table.Rows) rows.Add(Texts(row));
-                var answer = new JsonObject { ["columns"] = Texts(table.Columns), ["rows"] = rows };
-                // The columns in which a password or credential-like cell came back empty (GridReader): only when there are any.
-                if (table.HiddenColumns.Count > 0)
-                {
-                    var hidden = new JsonArray();
-                    foreach (var c in table.HiddenColumns) hidden.Add((JsonNode?)JsonValue.Create(c));
-                    answer["hiddenColumns"] = hidden;
-                }
-                return answer;
+                return read(res, grid, CheckTime);
             }
             catch (RetryableActionException e)
             {
@@ -995,6 +1028,31 @@ public sealed class RunnerService
                 Thread.Sleep(TargetResolver.PollInterval);
             }
         }
+    }
+
+    /// <summary>
+    /// A row target: the grid its conditions before the row condition find, then the one row the condition names
+    /// (<see cref="GridReader.FindRow"/>, read whole like a table read and brought on screen), then the conditions after
+    /// it, matched below that row (or its cell). <paramref name="cellHidden"/>: the element is a cell a table read leaves
+    /// out. Logs the counts only, never the value compared.
+    /// </summary>
+    private Resolution ResolveRow(RunState run, Target target, DateTimeOffset deadline, CancellationToken ct, out bool cellHidden)
+    {
+        var at = target.RowAt!.Value;
+        var cond = target.Path[at].Row!;
+        var gridTarget = new Target(target.Window, target.Path.Take(at).ToList(), []);
+        var below = target.Path.Skip(at + 1).ToList();
+        var (res, found) = ReadGridWhole(run, gridTarget, target.Describe(), deadline, ct, (r, grid, checkTime) => (r, GridReader.FindRow(grid, cond, checkTime)));
+        _log.Info($"row.find candidate={res.Candidate} rows={found.RowsRead}");
+        cellHidden = found.CellHidden;
+        if (below.Count == 0) return new Resolution(res.Candidate, found.Element, res.Window);
+        var under = TargetResolver.Match([found.Element], below).Where(n => !n.IsOffscreen && _scope.IsRunProcess(run, n.ProcessId)).ToList();
+        if (under.Count == 1) return new Resolution(res.Candidate, under[0], res.Window);
+        if (under.Count > 1) throw RpcErrors.NotUnique(under.Count, target);
+        string? title;
+        try { title = res.Window.Name; }
+        catch (ElementGoneException) { title = null; }
+        throw RpcErrors.NotFound(target.Describe(), title);
     }
 
     private static JsonArray Texts(IEnumerable<string> texts)

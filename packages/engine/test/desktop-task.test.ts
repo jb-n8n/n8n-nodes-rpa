@@ -14,7 +14,7 @@ import { createMasker } from '../src/secrets/mask.js';
 import { signScript } from '../src/sign.js';
 import type { DesktopLocator } from '../src/types.js';
 import { NoRunError } from '../src/desktop/protocol.js';
-import { runBinaryTooLarge, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed } from '../src/messages.js';
+import { runBinaryTooLarge, runnerAppMissing, runnerAppNotAllowed, runnerTooOldFor, secretAppNotListed } from '../src/messages.js';
 import { MAX_RUN_BINARY_BYTES } from '../src/steps/limits.js';
 import { MAX_EXPECTED_FILE_BYTES } from '../src/steps/parse.js';
 import { newRunState, runSteps, type StepContext } from '../src/steps/run.js';
@@ -627,6 +627,49 @@ describe('One Session for All Items', () => {
     const rs = await session(E2E, ITEMS);
     expect(rs.map((r) => [r.ok, !r.ok && r.code, !r.ok && r.message, !r.ok && r.configError])).toEqual(Array(3).fill([false, 'policy_violation', ONE_SESSION_NO_FILES, true]));
     expect(runner.tcpConnections).toBe(0);
+  });
+
+  // A 0.2 runner ignores a condition key it does not know: a row step that reached it would act on the grid, not the
+  // row. So the 0.3 gate holds for every item, also for a later one, which sends no hello of its own.
+  const ROW_KIND = "a row target (a grid row named by a column's value)";
+  const OPEN_ORDER = { intent: 'Open the order', doubleClick: { uia: { path: [{ controlType: 'DataGrid', automationId: 'gridResults' }, { row: { column: 'Order', equals: 'ORD-1001' } }] } } };
+
+  it('on a 0.2 runner, steps with a row target are refused at item 1 after hello alone, and the rest are not started', async () => {
+    runner = await FakeRunner.start({ version: '0.2.0' });
+    const d = doc([...TRY.steps, OPEN_ORDER]);
+    const rs = await session(d, ITEMS);
+    expect(failed(rs[0])).toMatchObject({ code: 'runner_unavailable', message: runnerTooOldFor(ROW_KIND, '0.3.0'), log: [] });
+    // Nothing was written: no submit and a known outcome, so the node marks the item nothingWritten.
+    expect(rs[0]).not.toHaveProperty('submitted');
+    expect(rs[0]).not.toHaveProperty('outcomeUnknown');
+    expect(rs.slice(1).map((r) => failed(r).code)).toEqual(['not_started', 'not_started']);
+    expect(runner.methods()).toEqual(['hello']);
+  });
+
+  it('a later item of a session on a 0.2 runner whose steps hold a row target is refused before any of its steps; the item before it ran', async () => {
+    runner = await FakeRunner.start({ version: '0.2.0' });
+    // The items of a session share one step document: here it gains a row step after item 1, as the session reads item
+    // 2's variables. Unsigned, so that the changed document still passes the approval check and reaches the gate.
+    const d = doc([...TRY.steps]);
+    let sentBefore = -1;
+    const items = [ITEMS[0], ITEMS[1], ITEMS[2]];
+    Object.defineProperty(items, 1, {
+      get: () => {
+        d.steps = [...TRY.steps, OPEN_ORDER];
+        sentBefore = runner!.requests.length;
+        return ITEMS[1];
+      },
+    });
+    const rs = await runDesktopSession({ script: d, trust: { required: false }, runner: runner.endpoint, items, defaultStepTimeoutMs: 2000 });
+    expect(succeeded(rs[0]).outputs.map((o) => [o.as, o.text])).toEqual([['answer', 'Wrong user name or password']]);
+    expect(failed(rs[1])).toMatchObject({ code: 'runner_unavailable', message: runnerTooOldFor(ROW_KIND, '0.3.0'), log: [] });
+    expect(rs[1]).not.toHaveProperty('submitted');
+    expect(rs[1]).not.toHaveProperty('outcomeUnknown');
+    expect(failed(rs[2])).toMatchObject({ code: 'not_started', message: notStartedAfterFailure(2) });
+    // Nothing of item 2 reached the machine: after item 1, only the session's run.end.
+    expect(sentBefore).toBeGreaterThan(0);
+    expect(runner.requests.slice(sentBefore).map((q) => q.method)).toEqual(['run.end']);
+    expect(typed(runner)).not.toContain('bob-two');
   });
 
   describe('through RPA Control', () => {

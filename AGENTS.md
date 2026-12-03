@@ -163,7 +163,9 @@ words, shown in logs, errors and on the review page) and one verb. The full refe
 - **Desktop verbs.** `click`, `doubleClick`, `fill`, `select`, `check`, `waitFor`, `read`, `readTable`, `key`,
   `expectFile`. A locator is a UI Automation path: `{ "uia": { "window": { "title": "…" }, "path": [{ "controlType":
   "Button", "automationId": "…" }] } }`. `readTable` returns every row of a grid or list, a long one too, in Data
-  `tables`. What works per technology (WinForms, Win32, WPF, WebView2) and what does not:
+  `tables`. A row target names a grid row by one column's value: a path element `{ "row": { "column", "equals",
+  "cell"? } }` after the grid's conditions, on `click`, `doubleClick`, `fill`, `check` and a `read` of one cell; the
+  value must match one row exactly. What works per technology (WinForms, Win32, WPF, WebView2) and what does not:
   [Desktop support](docs/reference/desktop-support.md).
 - **Sign-in.** A browser sign-in is one `signIn` step: it types the RPA Site Login's username, password and TOTP code,
   only on a page listed under **Pages Where the Password May Be Typed**. Never type them with `fill`. A site that asks

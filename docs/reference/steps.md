@@ -524,7 +524,7 @@ credential instead ([Desktop bots through RPA Control](../install/rpa-control.md
 
 | Verb | Shape |
 |---|---|
-| `click`, `doubleClick` | a locator |
+| `click`, `doubleClick` | a locator, or a row target (below) |
 | `fill` | `{ field, value }`. `{{$exportDir}}` in a value types the run's export folder, for a Save As dialog. `fill`, `select` and `check` read the control back and fail when it does not show the value ([What a step checks](desktop-support.md#what-a-step-checks)) |
 | `select` | `{ field, option }` |
 | `check` | `{ field, checked? }` |
@@ -540,6 +540,33 @@ credential instead ([Desktop bots through RPA Control](../install/rpa-control.md
   `className`, and `index` (from 0) picks one of the matches under the same parent. To find one, point a UI Automation inspector (Accessibility Insights for Windows,
   or `inspect.exe` from the Windows SDK) at the control. It shows the window title and the control's type,
   `AutomationId` and `Name`.
+- **Row targets.** In a grid, a table or a list in details view, the target of `click`, `doubleClick`, `fill`, `check`
+  or `read` may name its row by one column's value instead of its place in the list: a path element
+  `{ "row": { "column", "equals", "cell"? } }` after the conditions that find the grid. `column` and `cell` are a
+  header text or a column index from 0. The runner reads the list whole, as `readTable` does (the same limits, at most
+  5000 rows), and acts on the one row whose cell in `column` holds exactly `equals`: with `cell`, on that cell of the
+  row, and conditions after the row look inside it (a check box in the row). `equals` compares the whole text exactly,
+  case and spaces included, so a padded cell needs the padding: copy the value from a `readTable` output. A `read`
+  names a `cell` and nothing after the row. No row fails `not_found` (`optional` skips the step), several rows fail
+  `incomplete` with their count and never act on the first, and a column that a table read leaves out (a password or
+  credential-like column such as PIN) fails `policy_violation` before any row is read, as does a read of such a cell.
+  `equals` may be a `{{var.name}}` (not on a step with `write: true`); its value is in no message and no log, which
+  name the condition as the steps hold it. A row condition is not allowed in fallbacks, `when`, `expect`, `waitFor`,
+  `select`, `key` or `readTable`, and a target with one has no fallbacks. AI repair never changes a row step. Needs the
+  Windows package 0.3.0 or later ([Rows and grids](desktop-support.md#rows-and-grids)):
+
+```jsonc
+{
+  "surface": "desktop",
+  "name": "line-item-vendor",
+  "app": { "exe": "ErpDemo.exe" },
+  "steps": [
+    { "intent": "Read the vendor of the line item", "read": { "target": { "uia": { "window": { "title": "ERP Demo - Line items" }, "path": [{ "automationId": "gridResults" }, { "row": { "column": "Document", "equals": "{{var.document}}", "cell": "Vendor" } }] } }, "as": "vendor" } },
+    { "intent": "Select the line item", "click": { "uia": { "window": { "title": "ERP Demo - Line items" }, "path": [{ "automationId": "gridResults" }, { "row": { "column": "Document", "equals": "{{var.document}}", "cell": "Document" } }] } } }
+  ]
+}
+```
+
 - A locator that matches more than one visible element for 3 seconds fails `drift_detected`, and the message says what
   to add (the window, a parent with an `automationId`, or a `name`). A locator that matches nothing waits the step's
   whole timeout. A disabled control cannot take a click or a fill: target an enabled element inside it, or use keys.
@@ -557,7 +584,10 @@ credential instead ([Desktop bots through RPA Control](../install/rpa-control.md
   of the app left open on the machine: a step that finds its window in a copy the run did not start fails
   `policy_violation`.
 - `timeoutMs` on a desktop step is 100 to 120000.
-- **AI repair** works on signed desktop steps: see [AI Repair](#ai-repair).
+- **AI repair** works on signed desktop steps (not on a row target's step): see [AI Repair](#ai-repair).
+- **Runner version.** A step set with a `readTable` step or a row target needs the Windows package 0.3.0 or later on the
+  runner's machine. On an older runner it fails `runner_unavailable` before the run starts, naming the step kind and
+  the version it needs, so no step of it runs.
 - **Not there yet** for desktop steps (what works per technology: [Desktop support](desktop-support.md)): a replay before approval of an import, an RPA Site Login, row checks, pop-up
   handlers (`interrupts`), loops, right-click, scroll, drag and hover, `when` on hidden elements or variables, a
   screenshot step, putting a file on the machine, and more than one app per run.
@@ -580,4 +610,5 @@ two slashes), lengths counted in UTF-16 units, that no value uses a `{{$...}}` t
 variable that a secret `fill` types or that `signIn.changePassword` sets, and the rules of optional groups across steps
 (one group per variable, steps that follow one another, no check before a later write). For a desktop step set, two
 more: that no two `read` or `readTable` steps share an `as`, and that a step with `write: true` holds no `{{var.name}}` in its
-locators. `npx n8n-nodes-rpa steps check <file>` runs every check offline, as Import steps reads the document.
+locators. And three of a row target: that its row condition comes after a condition that finds the grid, that a path
+holds one, and that a `read` of a row names a `cell` and has no condition after the row. `npx n8n-nodes-rpa steps check <file>` runs every check offline, as Import steps reads the document.

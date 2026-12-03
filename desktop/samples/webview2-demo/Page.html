@@ -56,6 +56,10 @@
   });
   const $ = (id) => document.getElementById(id);
   let current = null;
+  // A PIN column (made-up values) only when the host marked the page (WebView2Demo.exe --pin-column).
+  const pinColumn = document.documentElement.dataset.pinColumn === "on";
+  const pinOf = (i) => String(i * 7919 % 10000).padStart(4, "0");
+  if (pinColumn) $("tblCustomers").tHead.rows[0].appendChild(Object.assign(document.createElement("th"), { textContent: "PIN" }));
 
   function show(rows) {
     const body = $("rows");
@@ -63,7 +67,7 @@
     for (const c of rows) {
       const tr = document.createElement("tr");
       tr.id = "row" + c.id;
-      for (const v of [c.id, c.name, c.company, c.status]) {
+      for (const v of pinColumn ? [c.id, c.name, c.company, c.status, pinOf(c.id)] : [c.id, c.name, c.company, c.status]) {
         const td = document.createElement("td");
         td.textContent = v;
         tr.appendChild(td);

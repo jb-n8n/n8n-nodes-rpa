@@ -136,12 +136,21 @@ and the selected item, and a step that reported a success it did not have now fa
 under `tables.<as>` ([Steps](steps.md#desktop-steps)). It reads through UI Automation's Grid, Table, GridItem and
 Scroll patterns only: it sends no input, selects and focuses nothing, and puts the scroll position back.
 
+A row target (`{ "row": { "column", "equals", "cell"? } }` in a `click`, `doubleClick`, `fill`, `check` or `read`
+target, [Steps](steps.md#desktop-steps)) finds its row the same way: it reads the list whole, then acts on the one row
+whose cell in `column` holds `equals`. Each app below is launched with `--pin-column` for these rows, which adds a PIN
+column of made-up values, so the refusal of a hidden column is tested on the real control.
+
 | Technology | Control | Result | Note |
 | --- | --- | --- | --- |
 | WinForms | `DataGridView`: `readTable` | Works | The ERP Demo's line items, with the column headers, as the cells' values. With `maxRows: 5` the step fails at the limit. |
 | Win32 | List view in details view: `readTable` | Works | The ERP Demo's 300 vendors (`ErpDemo.exe --vendors`), with the column headers. With `maxRows: 100` the step fails at the limit and says the list has 300 rows. |
 | WPF | `DataGrid`: `readTable` | Works | See [WPF](#wpf). |
 | WebView2 | Table: `readTable` | Works | See [WebView2](#webview2). |
+| WinForms | `DataGridView`: a row target | Works | The ERP Demo's 12 line items: the row by its Document, its Vendor cell read, and a click on its Document cell selects that row. No row, several rows (with their count) and the PIN column are refused with the runner's sentences. |
+| Win32 | List view in details view: a row target | Works | The 300 vendors: the row by its Vendor, its City cell read; the same refusals. |
+| WPF | `DataGrid`: a row target | Works | The 500 customers, rows virtualized: the row where Id is 499, its Name cell read; a click on a row selects it; the same refusals. |
+| WebView2 | Table: a row target | Works | The 300 customers: the row where Id is 299, its Name cell read; a click on a row selects it; the same refusals. |
 
 - A row is known by its place in the list (UI Automation's GridItem row), never by its text, so two rows with the same
   text are both kept. A control that does not number its rows fails the step `drift_detected`. A web grid that shows
@@ -155,13 +164,28 @@ Scroll patterns only: it sends no input, selects and focuses nothing, and puts t
   `maxRows` (default 5,000, at most 10,000), more than 200 columns, or more than 8 MiB of cell text. The sentence says
   how many rows the list states when it states a count, and the two ways out: raise `maxRows`, or narrow the list with
   the app's own search or filter first. `optional: true` does not skip it.
-- A row is found by its text. "Click a row" works only when the row's item has a text of its own that is unique: a WPF row
-  is named by the item's `ToString`, which many apps do not override (every row then has the same name).
-- A locator's uniqueness is judged among the rows in view. A key that occurs twice, with one copy scrolled away, looks
-  unique, and an `index` counts only the rows in view.
-- Prefer a unique id column, and the app's own search or filter to bring the row into view. There is no scroll step, no
-  loop and no screenshot step ([Steps](steps.md#desktop-steps), "Not there yet"): `readTable` scrolls a list only to
-  read it, and acts on no row.
+- Without a row target, a row is found by its text. "Click a row" works only when the row's item has a text of its own
+  that is unique: a WPF row is named by the item's `ToString`, which many apps do not override (every row then has the
+  same name). Such a locator's uniqueness is judged among the rows in view: a key that occurs twice, with one copy
+  scrolled away, looks unique, and an `index` counts only the rows in view.
+- A row target judges uniqueness over the whole list. It reads every row as `readTable` does (the same limits and the
+  same "the list changed" rule, at most 5,000 rows), so it takes about as long as a `readTable` of that list; then it
+  brings the row on screen (UI Automation's ScrollItem, else a scroll from the top) and checks that the row still shows
+  the text it was found with. A row it acts on stays on screen; after a failure the scroll position is put back.
+- `equals` is compared exactly and ordinally, case and spaces included: a padded cell needs the padding, so copy the
+  value from a `readTable` output.
+- No row fails the step `not_found` (`optional: true` skips it), and several rows fail it `incomplete` with their
+  count: the step never acts on the first of them. Name the row by a column whose values are unique, or narrow the list
+  with the app's own search first.
+- A row target may not look in a column a table read leaves out (a password or credential-like column, as above). A
+  column hidden by its header is refused before any row is read; a hidden cell anywhere in the column refuses the step
+  with the same sentence, whether or not a row matched, and is never compared. A `read` of a hidden cell of the row is
+  refused too. Each fails `policy_violation`.
+- The value compared is in no message and no log: the runner logs how many rows it read, and a message names the
+  condition as the steps hold it (`row where "Document" is "{{var.document}}"`).
+- Prefer a unique id column, and the app's own search or filter to keep the list short. There is no scroll step, no
+  loop and no screenshot step ([Steps](steps.md#desktop-steps), "Not there yet"): `readTable` and a row target scroll a
+  list only to read it and to bring the row on screen.
 
 ## Dates
 

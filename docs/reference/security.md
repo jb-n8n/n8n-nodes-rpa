@@ -804,7 +804,10 @@ the gated keys and the export folder. n8n cannot switch it off.
   answer applies both. Until an app's write controls and keys are in the policy, the runner gates no write in it.
 - A `read` of a password or credential-like field is refused, and a `readTable` returns the cells of password fields
   and of credential-like fields or columns empty, naming those columns in `hiddenColumns`: the runner never sends their
-  values or their lengths.
+  values or their lengths. A row target (a grid row named by a column's value) may not look in such a column: it is
+  refused before any row is read, or at a hidden cell anywhere in the column, so no step can find out a hidden value
+  by trying values. A read of such a cell of the row is refused too. The value a row target compares is in no message
+  and no log.
 - Whoever holds the RPA Desktop Runner credential can do whatever a marked write could do in the allowed apps. Protect
   it as you would the n8n instance.
 - The installer adds the browser beside the runner only with `-WithBrowser`. With it, whoever holds the browser token

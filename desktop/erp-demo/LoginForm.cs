@@ -7,13 +7,16 @@ internal sealed class LoginForm : Form
     public const string Password = "demo1234";
 
     private readonly UiVersion _ui;
+    private readonly bool _pinColumn;
     private readonly TextBox _user;
     private readonly TextBox _password;
     private readonly Label _error;
 
-    public LoginForm(UiVersion ui)
+    /// <param name="pinColumn">The line items grid shows the PIN column (--pin-column).</param>
+    public LoginForm(UiVersion ui, bool pinColumn = false)
     {
         _ui = ui;
+        _pinColumn = pinColumn;
         Name = "LoginForm";
         Text = "ERP Demo - Sign in";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -53,7 +56,7 @@ internal sealed class LoginForm : Form
             _password.Clear();
             return;
         }
-        var main = new MainForm(_ui, _user.Text);
+        var main = new MainForm(_ui, _user.Text, _pinColumn);
         main.FormClosed += (_, _) => Close();
         main.Show();
         Hide();

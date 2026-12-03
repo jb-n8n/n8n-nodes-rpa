@@ -12,16 +12,27 @@ export const PROTOCOL_VERSION = 1;
  */
 export const OLDEST_RUNNER_VERSION = '0.2.0';
 
-/** Whether the version a runner reports in hello is older than OLDEST_RUNNER_VERSION or is not a version. */
-export function runnerVersionTooOld(version: unknown): boolean {
+/** The first Windows package whose runner does readTable steps and row targets (needsRunner03). */
+export const RUNNER_0_3 = '0.3.0';
+
+/**
+ * Whether the version a runner reports in hello is older than `min` (major.minor.patch) or is not a version. A
+ * pre-release or build of `min` counts as `min`.
+ */
+export function runnerVersionBelow(version: unknown, min: string): boolean {
   const m = typeof version === 'string' ? /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+][0-9A-Za-z.+-]{0,80})?$/.exec(version) : null;
   if (!m) return true;
-  const oldest = OLDEST_RUNNER_VERSION.split('.').map(Number);
+  const oldest = min.split('.').map(Number);
   for (let i = 0; i < 3; i++) {
     const part = Number(m[i + 1]);
     if (part !== oldest[i]) return part < oldest[i]!;
   }
   return false;
+}
+
+/** Whether the version a runner reports in hello is older than OLDEST_RUNNER_VERSION or is not a version. */
+export function runnerVersionTooOld(version: unknown): boolean {
+  return runnerVersionBelow(version, OLDEST_RUNNER_VERSION);
 }
 /** The runner's default port, used when the credential URL names none. */
 export const DEFAULT_RUNNER_PORT = 8765;
@@ -129,13 +140,18 @@ export const RUNNER_ERROR_CODES = {
   timeout: -32007,
   no_run: -32008,
 } as const;
-export type RunnerErrorKind = keyof typeof RUNNER_ERROR_CODES | 'cannot_act' | 'limit' | 'runner_error';
+export type RunnerErrorKind = keyof typeof RUNNER_ERROR_CODES | 'cannot_act' | 'limit' | 'row_not_found' | 'rows_not_unique' | 'runner_error';
 /**
  * A runner's answer that a table read reached one of its limits (rows, columns, cell text): the message is a `limit:`
  * sentence for a person. Not in RUNNER_ERROR_CODES, so the sentence keeps its `limit:` and fails the run as incomplete,
  * as the browser's limits do.
  */
 export const RUNNER_LIMIT = -32009;
+/**
+ * A runner's answer that a row target's condition (a grid row named by a column's value) matched no row, or several:
+ * `row: no row ...` or `row: <n> rows ...`. The sentence never holds the value compared.
+ */
+export const RUNNER_ROW = -32010;
 /** JSON-RPC's invalid params: the runner's answer to a malformed request, and its driver's to a control that cannot take the action. */
 export const INVALID_PARAMS = -32602;
 /** JSON-RPC's method not found: a runner older than the method. */
@@ -146,6 +162,13 @@ export const METHOD_NOT_FOUND = -32601;
  * the target now resolves to another kind of control, so the steps no longer match the app.
  */
 const CANNOT_ACT = /^invalid params: the element (does not|cannot) /;
+/** The runner's sentence for a row target's condition that matched no row (RUNNER_ROW); `row: <n> rows` is several. */
+const NO_ROW = /^row: no row /;
+/**
+ * The runner's refusal of a row condition on a column whose values a table read leaves out (policy_refused): the same
+ * sentence wherever the hidden cell was, and whether or not a row matched.
+ */
+const ROW_HIDDEN = /^policy_refused: a row target may not look in column /;
 
 /**
  * An error the runner answered with. `message` is the runner's (it never contains typed values); `code` the JSON-RPC
@@ -170,6 +193,28 @@ export class NoRunError extends RunnerError { override readonly kind = 'no_run';
 export class RunnerLimitError extends RunnerError { override readonly kind = 'limit'; override name = 'RunnerLimitError'; }
 /** The element the target matched cannot take the action (a fill on a button, a check on a text field): drift. */
 export class ElementCannotActError extends RunnerError { override readonly kind = 'cannot_act'; override name = 'ElementCannotActError'; }
+/** A row target's condition matched no row of the grid (RUNNER_ROW): the data is not there, not drift. */
+export class RowNotFoundError extends RunnerError {
+  override readonly kind = 'row_not_found';
+  override name = 'RowNotFoundError';
+  readonly rowCondition = true;
+}
+/**
+ * A row target's condition matched several rows (RUNNER_ROW): the step acts on one row, never the first of several.
+ * `optional` never skips it (neverSkipped).
+ */
+export class RowsNotUniqueError extends RunnerError {
+  override readonly kind = 'rows_not_unique';
+  override name = 'RowsNotUniqueError';
+  readonly neverSkipped = true;
+  readonly rowCondition = true;
+}
+/** The runner refused a row condition on a hidden column (ROW_HIDDEN). `optional` never skips it (neverSkipped). */
+export class RowHiddenRefusedError extends PolicyRefusedError {
+  override name = 'RowHiddenRefusedError';
+  readonly neverSkipped = true;
+  readonly rowCondition = true;
+}
 
 const BY_CODE: Record<number, new (code: number, message: string) => RunnerError> = {
   [RUNNER_ERROR_CODES.runner_busy]: RunnerBusyError,
@@ -194,6 +239,8 @@ const MAX_RUNNER_MESSAGE = 500;
 export function runnerError(code: unknown, message: unknown): RunnerError {
   const c = typeof code === 'number' && Number.isInteger(code) ? code : 0;
   const text = peerText((typeof message === 'string' && message ? message : `runner error ${c}`).split('\n')[0], MAX_RUNNER_MESSAGE);
+  if (c === RUNNER_ROW) return NO_ROW.test(text) ? new RowNotFoundError(c, text.slice('row: '.length)) : new RowsNotUniqueError(c, text.slice('row: '.length));
+  if (c === RUNNER_ERROR_CODES.policy_refused && ROW_HIDDEN.test(text)) return new RowHiddenRefusedError(c, text);
   const Kind = c === INVALID_PARAMS && CANNOT_ACT.test(text) ? ElementCannotActError : BY_CODE[c] ?? RunnerError;
   return new Kind(c, text);
 }

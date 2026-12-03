@@ -12,5 +12,8 @@ public sealed record Customer(int Id, string Name, string Company, string Status
             i, $"Customer {i:0000}", Companies[i % Companies.Length], Statuses[i % Statuses.Length],
             $"customer{i:0000}@example.test", Math.Round(i * 12.34m, 2))).ToList();
 
+    /// <summary>A made-up PIN, shown only with --pin-column.</summary>
+    public string Pin => (Id * 7919 % 10000).ToString("0000", System.Globalization.CultureInfo.InvariantCulture);
+
     public override string ToString() => Name;
 }

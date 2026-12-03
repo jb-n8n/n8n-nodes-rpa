@@ -14,7 +14,9 @@ using Rpa.Runner.Scenario;
 // without and with write: true, under a policy that protects btnPost or one that lists no write control.
 // With --sample wpf|webview2 (and --app the sample's exe) it drives that sample app instead (SampleScenario.cs).
 // With --vendors on it also reads the v1 app's vendor list, a Win32 list view (ErpDemo.exe --vendors, which the
-// policy's allowedArgs must list).
+// policy's allowedArgs must list). With --rows on it also drives row targets on the line items grid and the vendor list,
+// each launched with --pin-column (RowScenario.cs; allowedArgs must list --pin-column and --vendors --pin-column). A
+// sample (--sample) always runs its row targets after its scenario, launched with --pin-column.
 // The token comes from RPA_RUNNER_TOKEN. Exit code 0 when every check passed.
 // Through RPA Control instead of to the runner: --control https://<RPA Control's host:port> --pool <pool> in place of
 // --url and --fingerprint, and the client key (bare, rpa_ck_…) in RPA_CONTROL_CLIENT_KEY. RPA Control's certificate is
@@ -41,7 +43,9 @@ bool? writeGate = opts.TryGetValue("--write-gate", out var gate)
 var sample = opts.TryGetValue("--sample", out var smp) ? smp : null;
 // --vendors on: also read the v1 app's vendor list (ErpDemo.exe --vendors), which the policy must allow (allowedArgs).
 var vendors = opts.TryGetValue("--vendors", out var vnd) && vnd == "on";
-var scenario = new Scenario(endpoint, Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample, vendors);
+// --rows on: also drive row targets on the v1 app's grids (ErpDemo.exe --pin-column, --vendors --pin-column).
+var rows = opts.TryGetValue("--rows", out var rws) && rws == "on";
+var scenario = new Scenario(endpoint, Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample, vendors, rows);
 return await scenario.RunAsync();
 
 /// <summary>Where the scenario connects: to the runner (its token, its certificate pinned), or through RPA Control's
@@ -59,7 +63,7 @@ internal sealed record Endpoint(Func<Task<RpcClient>> Connect, Func<bool, Task<H
             wrong ? "rpa_ck_" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_') : null, pool));
 }
 
-internal sealed partial class Scenario(Endpoint endpoint, string appPath, string appV2Path, string outDir, bool? writeGate = null, string? sample = null, bool vendors = false)
+internal sealed partial class Scenario(Endpoint endpoint, string appPath, string appV2Path, string outDir, bool? writeGate = null, string? sample = null, bool vendors = false, bool rows = false)
 {
     private const string LoginTitle = "ERP Demo - Sign in";
     private const string MainTitle = "ERP Demo - Line items";
@@ -93,12 +97,17 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
         _rpc = await endpoint.Connect();
         try
         {
-            if (sample is not null) await SampleFlow(sample);
+            if (sample is not null)
+            {
+                await SampleFlow(sample);
+                await SampleRowsFlow(sample);
+            }
             else if (writeGate is { } postProtected) await WriteGate(postProtected);
             else
             {
                 await MainFlow();
                 if (vendors) await VendorsFlow();
+                if (rows) await ErpRowsFlow();
                 await V2Smoke();
                 await V2Repair();
                 await LeaseExpiry();
