@@ -87,12 +87,13 @@ input_of() {
       esac ;;
     # The end-to-end test through RPA Control (deploy/test/control-e2e.sh): the service, its protocol module and the
     # reference machine (images/control), the test's own files (deploy/test), the compose files it starts, the n8n image
-    # it builds (docker/), and the n8n side of the route: the engine's desktop transport and the node's RPA Control code.
+    # it builds (docker/), and the n8n side of the route: docker/n8n.Dockerfile builds the node package from the whole of
+    # packages/engine and packages/n8n-nodes-rpa (the engine is bundled into the node; the credentials, the node's
+    # policy and the step descriptions are all part of a run), so both packages are inputs, as they are of n8n_image.
     control_e2e)
       case "$path" in
-        images/control/* | deploy/test/* | docker-compose.yml | docker-compose.queue.yml | docker/* | packages/engine/src/desktop/* | \
-          packages/n8n-nodes-rpa/nodes/Playwright/control.ts | packages/n8n-nodes-rpa/nodes/Playwright/operations/runDesktopSteps.ts | \
-          packages/n8n-nodes-rpa/nodes/Playwright/operations/runStepsParams.ts) return 0 ;;
+        images/control/* | deploy/test/* | docker-compose.yml | docker-compose.queue.yml | docker/* | packages/engine/* | \
+          packages/n8n-nodes-rpa/*) return 0 ;;
       esac ;;
     *)
       echo "changes.sh: unknown class $key" >&2

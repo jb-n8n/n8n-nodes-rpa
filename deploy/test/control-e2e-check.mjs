@@ -6,10 +6,15 @@
 //   node control-e2e-check.mjs ran <pattern> <file>...      each run went through: it names a machine matching
 //                                                           <pattern> (a regular expression), the machine whose runner
 //                                                           answered the read is the one RPA Control made ready, and no
-//                                                           run was refused as busy
+//                                                           run was refused as busy. A run whose file is named
+//                                                           after-kill-* (made after a machine was killed) also took
+//                                                           less than the time a machine has to open a data channel:
+//                                                           a run offered to the dead machine waits that long for it,
+//                                                           and is then served by another machine
 //   node control-e2e-check.mjs refused <code> <file>        the run failed with RPA Control's error <code>
 import { existsSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { CONTROL_LIMITS } from '../../images/control/protocol/limits.mjs';
 
 const [mode, arg, ...files] = process.argv.slice(2);
 
@@ -51,6 +56,11 @@ if (mode === 'ran') {
     if (typeof item.machine !== 'string' || !want.test(item.machine)) fail(`${name}: the run names machine ${JSON.stringify(item.machine)}, not one matching ${want}`);
     if (item.values?.machine !== item.machine) {
       fail(`${name}: RPA Control made ${item.machine} ready, but the read was answered by ${JSON.stringify(item.values?.machine)}`);
+    }
+    // The run's own wall time (durationMs) starts before RPA Control is asked for a machine. Offered to a dead machine,
+    // a run waits the open time-out before another machine serves it.
+    if (name.startsWith('after-kill-') && !(typeof item.durationMs === 'number' && item.durationMs < CONTROL_LIMITS.openTimeoutMs)) {
+      fail(`${name}: the run took ${JSON.stringify(item.durationMs)} ms, not under ${CONTROL_LIMITS.openTimeoutMs} ms: RPA Control may have offered it to the killed machine and waited for it to open a data channel`);
     }
     count.set(item.machine, (count.get(item.machine) ?? 0) + 1);
   }
