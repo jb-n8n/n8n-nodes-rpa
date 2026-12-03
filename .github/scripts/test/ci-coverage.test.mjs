@@ -1,5 +1,7 @@
 // Every test the root `test` script runs (`pnpm test`, serially, on a laptop) also runs in some job of ci.yml, which
 // splits it: a clause added to the root script, or a workspace package with a `test` script, that no job runs fails here.
+// It also pins the guard tests of this folder and the step that runs them. Deliberate edits a reviewer sees are out of
+// scope: deleting a guard file together with its entry in GUARDS, deleting this file.
 // Run with: node --test ".github/scripts/test/*.test.mjs"
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -77,7 +79,8 @@ test("each workspace package with a `test` script runs in exactly one ci.yml job
 });
 
 test('the engine runs as two shards that together are its whole suite', () => {
-  assert.match(ciText, /shard: \[1, 2\]/);
+  // The whole line: a trailing comment is not read, so `shard: [1] # was [1, 2]` does not pass.
+  assert.match(ciText, /^ {8}shard: \[1, 2\]\s*$/m, 'the engine job has no line that is exactly `shard: [1, 2]`');
   assert.match(ciText, /pnpm --filter n8n-rpa-engine exec vitest run --shard=\$\{\{ matrix\.shard \}\}\/2/);
 });
 
@@ -141,4 +144,22 @@ test('nightly-failed needs every other job of ci.yml', () => {
   const all = jobs();
   const needs = /needs: \[([^\]]+)\]/.exec(all['nightly-failed'].join('\n'))[1].split(',').map((s) => s.trim());
   assert.deepEqual([...needs].sort(), Object.keys(all).filter((j) => j !== 'nightly-failed').sort());
+});
+
+// The guard tests themselves: these files, run by this one step of the packages job, which nothing makes optional. A
+// guard renamed, deleted or moved out of the glob, or a step given an if: or continue-on-error, fails here.
+const GUARDS = ['changes.test.mjs', 'ci-coverage.test.mjs', 'codeql-paths.test.mjs', 'ci-result.test.mjs', 'scheduled-failure.test.mjs', 'test-claims.test.mjs', 'test-focus.test.mjs', 'test-skips.test.mjs'];
+const GUARD_STEP = '      - run: node --test ".github/scripts/test/*.test.mjs"';
+
+test('the guard tests are these files, and one step of the packages job runs them as it is', () => {
+  const files = readdirSync(join(ROOT, '.github/scripts/test')).filter((f) => f.endsWith('.test.mjs')).sort();
+  assert.deepEqual(files, [...GUARDS].sort(), 'the guard test files changed: update GUARDS here as well');
+  const packages = jobs().packages;
+  assert.ok(packages, 'ci.yml has no packages job');
+  assert.ok(!packages.some((l) => /^ {4}(if|continue-on-error):/.test(l)), 'the packages job has an if: or continue-on-error');
+  const at = packages.indexOf(GUARD_STEP);
+  assert.ok(at >= 0, `the packages job has no step that is exactly: ${GUARD_STEP.trim()}`);
+  const next = packages.slice(at + 1).findIndex((l) => /^ {6}- /.test(l));
+  const rest = packages.slice(at + 1, next < 0 ? undefined : at + 1 + next);
+  assert.deepEqual(rest.filter((l) => l.trim()), [], 'the guard step has more keys than its run: (an if:, continue-on-error, ...)');
 });

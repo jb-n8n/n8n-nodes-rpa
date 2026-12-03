@@ -23,7 +23,7 @@ test('prints one key=true|false line per class, in a fixed order', () => {
   for (const line of out.trim().split('\n')) assert.match(line, /^[a-z0-9_]+=(true|false)$/);
 });
 
-// What runs for which change: the table in the pull request that introduced the filter.
+// What runs for which change: one row per kind of change, with every class it makes true.
 const CASES = [
   ['a guide only', ['docs/guides/browser-bot.md'], only('packages')],
   ['the changelog only', ['CHANGELOG.md'], only('packages')],
