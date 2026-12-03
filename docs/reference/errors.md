@@ -169,6 +169,11 @@ words. No message holds the client key.
 | `has no machine list (not_found)` | The RPA Control is older than the node and has no machine list. | Update RPA Control to the version of the node. |
 | `is busy (rate_limited)` or `is busy (not_leader)` | RPA Control did not answer for now. | Run it again in a minute. |
 | `did not answer as RPA Control` | Something else answers at that address, or a proxy in front of RPA Control rewrites the answer. | Check the RPA Control URL. |
+| `Could not reach RPA Control at` ... `is it running, and is the address right?` | Nothing answered at the address: RPA Control is down, or the port is closed or wrong. | Check that RPA Control runs and the RPA Control URL. |
+| `its host name did not resolve` | n8n's DNS does not know the host name in the RPA Control URL. | Check the name, and that n8n can resolve it. |
+| `has a certificate n8n does not trust` | The certificate's authority is not one n8n trusts. | If your own authority made it, paste its certificate in **CA Certificate**. |
+| `This client key belongs to` ... `not to` ... `(the RPA Control URL)` | The address after `@` in the Client Key is not the RPA Control URL. Nothing was sent. | Give both the one address of RPA Control, or the client key made for the URL's address. |
+| `is not a client key` | The Client Key is not one: before the `@` it must start with `rpa_ck_` and have 50 characters, and what follows the `@` is its address, not part of the count. | Copy the key again from where RPA Control showed it (once), and write it as `rpa_ck_…@rpa.example.com`. |
 
 ### The machine's route to RPA Control
 

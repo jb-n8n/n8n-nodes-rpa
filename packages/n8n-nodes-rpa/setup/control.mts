@@ -17,9 +17,9 @@ import { oneLine, type RunnerTest } from './runner.mjs';
 
 /**
  * RPA Control's protocol module beside this command: dist/setup.mjs is the bundle, scripts/copy-assets.mjs puts the
- * module in dist/control.
+ * module in dist/control. Every load of it from the bundle uses this one folder.
  */
-const PROTOCOL_DIR = new URL('./control/', import.meta.url).href;
+export const PROTOCOL_DIR = new URL('./control/', import.meta.url).href;
 /** The most a key or CA certificate file may hold. */
 const MAX_FILE_BYTES = 65_536;
 

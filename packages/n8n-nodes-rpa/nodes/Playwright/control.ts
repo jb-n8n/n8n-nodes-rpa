@@ -97,7 +97,7 @@ export function clientKeyRefused(key: string): string {
   const what = 'The Client Key in the RPA Control credential';
   if (key.startsWith('rpa_ak_')) return `${what} is RPA Control's admin key, which never goes into n8n: make a client key for this n8n in RPA Control, and paste that.`;
   if (key.startsWith('rpa_et_')) return `${what} is an enrollment token, which enrolls a Windows machine: make a client key for this n8n in RPA Control, and paste that.`;
-  return `${what} is not a client key: one starts with rpa_ck_ and has 50 characters. Copy it again from where RPA Control showed it.`;
+  return `${what} is not a client key: one starts with rpa_ck_ and has 50 characters, not counting the @ and the address after it. Copy it again from where RPA Control showed it.`;
 }
 
 /**

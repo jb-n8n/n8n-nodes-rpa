@@ -764,7 +764,7 @@ describe('RPA Control credential', () => {
     const cases: [string, RegExp][] = [
       [newKey('rpa_ak_'), /is RPA Control's admin key, which never goes into n8n/],
       [newKey('rpa_et_'), /is an enrollment token, which enrolls a Windows machine/],
-      [`${key}x`, /is not a client key: one starts with rpa_ck_ and has 50 characters/],
+      [`${key}x`, /is not a client key: one starts with rpa_ck_ and has 50 characters, not counting the @ and the address after it/],
       [key.slice(0, -1), /is not a client key/],
       ['Bearer ' + key, /is not a client key/],
     ];
