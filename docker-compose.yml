@@ -99,13 +99,26 @@ services:
   # networks: a page that took over the browser cannot reach RPA Control or its database.
   control:
     # The RPA Control image (images/control). Its settings are the RPA_CONTROL_* variables of images/control/README.md,
-    # and only those. No secret is in this file or in the environment: the database password is a file in
-    # RPA_CONTROL_SECRETS_DIR (see .env.example), mounted read-only; the service refuses a secret in the environment.
+    # and only those. No secret is in this file or in the environment: the database password, the TLS key and the admin
+    # key are files in RPA_CONTROL_SECRETS_DIR (see .env.example), mounted read-only; the service refuses a secret in the
+    # environment.
+    # One address: https://RPA_CONTROL_HOST, with :RPA_CONTROL_PORT when it is not 443. The machines dial it (their
+    # -ControlUrl), it is RPA_CONTROL_PUBLIC_HOSTS below, and the RPA Control credential in n8n names it. RPA Control
+    # serves TLS itself on that port with tls_cert.pem and tls_key.pem; n8n reaches the same address on the `control`
+    # network (the alias below, the same port inside as outside). There is no plain-HTTP address for machines or n8n.
     profiles: [desktop]
     build:
       context: images/control
     image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-control:local
     restart: unless-stopped
+    # Compose checks a required variable in every service, with the profile or without it, so RPA_CONTROL_HOST is checked
+    # here, when RPA Control starts: without it the container stops with a line that names it (`docker compose logs control`).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '[ -n "$$1" ] || { echo "cannot start: set RPA_CONTROL_HOST in .env to the DNS name in the certificate of RPA Control, for example rpa.example.com" >&2; exit 1; }; shift; exec /opt/rpa-control/entrypoint.sh "$$@"'
+      - rpa-control
+      - ${RPA_CONTROL_HOST:-}
     # migrate-and-serve applies the schema, then serves. One database role does both here (a single-host stack): for
     # production use the Helm chart or give the migration step its own role (images/control/README.md: Database roles).
     command: ["migrate-and-serve"]
@@ -115,15 +128,23 @@ services:
     cap_drop: [ALL]
     mem_limit: 512m
     pids_limit: 256
+    # The service runs as the image's non-root user and listens on RPA_CONTROL_PORT (443 by default). This lets an
+    # unprivileged process bind ports from 443 up, in this container's own network namespace only (Docker's default is
+    # every port; older engines allow none below 1024). The admin listener's 8081 is above it.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "443"
     environment:
-      # The host names machines dial: where RPA_CONTROL_PORT is published (the next setting in .env.example).
-      RPA_CONTROL_PUBLIC_HOSTS: ${RPA_CONTROL_PUBLIC_HOSTS:-localhost:${RPA_CONTROL_PORT:-8090}}
+      # The host name and port machines dial and sign for (host:443 is kept as the bare host name).
+      RPA_CONTROL_PUBLIC_HOSTS: ${RPA_CONTROL_HOST:-}:${RPA_CONTROL_PORT:-443}
       RPA_CONTROL_DATABASE_URL: postgres://rpa_control@control-db:5432/rpa_control
       RPA_CONTROL_DATABASE_PASSWORD_FILE: /run/secrets/rpa-control/database_password
-      # The service listener, the one that is published. The admin listener stays on the container's own loopback
-      # (127.0.0.1:8081, the default): it is on no network and published nowhere, so n8n's Code nodes cannot reach it;
-      # reach it with `docker compose exec control ...`.
-      RPA_CONTROL_SERVICE_LISTEN: "8090"
+      # The service listener, the one that is published, serves HTTPS and WSS itself: the certificate chain for
+      # RPA_CONTROL_HOST and its key, in RPA_CONTROL_SECRETS_DIR. The admin listener stays plain HTTP on the container's
+      # own loopback (127.0.0.1:8081, the default): it is on no network and published nowhere, so n8n's Code nodes cannot
+      # reach it; reach it with `docker compose exec control ...`.
+      RPA_CONTROL_SERVICE_LISTEN: ${RPA_CONTROL_PORT:-443}
+      RPA_CONTROL_TLS_CERT_FILE: /run/secrets/rpa-control/tls_cert.pem
+      RPA_CONTROL_TLS_KEY_FILE: /run/secrets/rpa-control/tls_key.pem
       # The break-glass admin key for the admin command line (`docker compose exec control
       # /opt/rpa-control/entrypoint.sh control token --pool <pool>`): off unless both are set in .env (.env.example).
       RPA_CONTROL_ADMIN_KEY_FILE: ${RPA_CONTROL_ADMIN_KEY_FILE:-}
@@ -136,12 +157,18 @@ services:
         bind:
           create_host_path: false # a missing folder stops the start with a clear error instead of an empty password
     ports:
-      # The service listener for machines and n8n's workers: RPA_CONTROL_PORT (default 8090), on this computer only.
-      # RPA_CONTROL_BIND_ADDRESS in .env publishes it on another address of this computer, for the Windows machines.
-      - "${RPA_CONTROL_BIND_ADDRESS:-127.0.0.1}:${RPA_CONTROL_PORT:-8090}:8090"
+      # The service listener for the machines, on RPA_CONTROL_PORT (default 443) of every address of this computer, since
+      # the Windows machines must reach it: limit who reaches the port with a firewall. RPA_CONTROL_BIND_ADDRESS in .env
+      # publishes it on one address of this computer only.
+      - "${RPA_CONTROL_BIND_ADDRESS:+${RPA_CONTROL_BIND_ADDRESS}:}${RPA_CONTROL_PORT:-443}:${RPA_CONTROL_PORT:-443}"
     depends_on:
       control-db: { condition: service_healthy }
-    networks: [control, control-db]
+    networks:
+      control:
+        # On this network RPA_CONTROL_HOST is RPA Control itself, so n8n's https://RPA_CONTROL_HOST[:RPA_CONTROL_PORT]
+        # reaches it directly, with the same certificate the machines see.
+        aliases: ["${RPA_CONTROL_HOST:-control}"]
+      control-db: {}
 
   control-db:
     # RPA Control's own Postgres 16, in a named volume: not n8n's database, on a network only RPA Control is on.
@@ -203,7 +230,7 @@ networks:
   browser: {} # n8n, the browser service, sandbox: n8n drives the browser, the browser opens the sandbox
   mail: {} # n8n, mailpit: the browser is not on this network
   sample-mail: {} # sandbox, mailpit: the sample site's code mails. Not n8n, not the browser
-  control: {} # n8n and RPA Control (desktop profile): n8n's workers reach the service listener; not the browser
+  control: {} # n8n and RPA Control (desktop profile): n8n's workers reach the service listener at RPA_CONTROL_HOST; not the browser
   control-db: {} # RPA Control and its database (desktop profile): nothing else
 
 volumes:
