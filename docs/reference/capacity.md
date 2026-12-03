@@ -6,8 +6,8 @@ the leader was lost. These are numbers of one measured run, an example of what t
 
 ## What was measured
 
-The workflow `load` (`.github/workflows/load.yml`, which runs `deploy/test/control-load.sh`) on commit `12970dbf`
-([run 47136879091](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47136879091)):
+The workflow `load` (`.github/workflows/load.yml`, which runs `deploy/test/control-load.sh`) on commit `13256ea4`
+([run 47146308860](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47146308860)):
 
 - **Hardware.** One GitHub-hosted `ubuntu-latest` runner for public repositories (4 CPUs, 16 GB of memory, runner
   image Ubuntu 26.04). Everything ran on it: RPA Control as two replicas (one leading) behind a round-robin HAProxy,
@@ -22,15 +22,15 @@ The workflow `load` (`.github/workflows/load.yml`, which runs `deploy/test/contr
 | Measure | Measured |
 |---|---|
 | Machines held by one RPA Control (two replicas, one leading) | 1,000 connected, all counted by the leader |
-| Leader's resident memory: none connected, 1,000 connected | 73 MiB, 143 MiB |
-| Memory per connected machine | about 71 KiB |
-| Leader's peak memory during the runs | 163 MiB (the chart's limit is 512 MiB) |
-| Enroll 1,000 machines, 25 at a time | 14.5 s |
-| Connect 1,000 machines, each after its random start delay of up to 5 s | half within 3.4 s, all within 28 s |
-| Open a run's channel with 100 runs in flight (577 runs) | p50 0.7 s, p95 5.7 s, p99 9.5 s |
-| The same, when the run's first connect reached the leader (341 runs) | p50 0.4 s, p95 1.2 s, p99 1.8 s |
-| Leader killed: the other replica led after | 7.5 s |
-| Machines connected again after the kill: 50 %, 99 %, all | 8.9 s, 11.6 s, 12.2 s |
+| Leader's resident memory: none connected, 1,000 connected | 75 MiB, 141 MiB |
+| Memory per connected machine | about 68 KiB |
+| Leader's peak memory during the runs | 164 MiB (the chart's limit is 512 MiB) |
+| Enroll 1,000 machines, 25 at a time | 14.6 s |
+| Connect 1,000 machines, each after its random start delay of up to 5 s | half within 3.4 s, all within 27 s |
+| Open a run's channel with 100 runs in flight (600 runs) | p50 0.6 s, p95 1.9 s, p99 2.8 s, slowest 4.9 s |
+| The same, when the run's first connect reached the leader (324 runs) | p50 0.4 s, p95 1.3 s, p99 1.6 s |
+| Leader killed: the other replica led after | 8 s |
+| Machines connected again after the kill: 50 %, 99 %, all | 9.5 s, 12.4 s, 12.9 s |
 | Runs in flight at the kill that finished with every step done once | 100 of 100 (each resumed its channel) |
 | Lease renewals that failed, leaders that fenced themselves | none, none |
 
@@ -39,13 +39,13 @@ reason, though all 1,000 machines reached RPA Control through the one address of
 
 ## What the numbers mean for sizing
 
-- **Memory.** A connected machine costs about 71 KiB on the leader; 1,000 machines and 100 runs at once stayed under
+- **Memory.** A connected machine costs about 68 KiB on the leader; 1,000 machines and 100 runs at once stayed under
   a third of the 512 MiB limit the chart and the compose stack set.
 - **Opening a channel.** With two replicas behind a round-robin balancer, a new connection reaches the replica that
-  does not lead about half the time, is answered `503` with `Retry-After: 1`, and is sent again: 4 runs in 10 needed
-  at least one more connect. A run whose first connect reached the leader opened within 2 s; one that met the other
-  replica several times in a row waits longer each time (the slowest took 58 s, after 7 refusals). Leave room for
-  that in Wait for a Free Machine; it is part of the wait.
+  does not lead about half the time, is answered `503 not_leader`, and is sent again 250 ms later on a new
+  connection: almost half the runs needed at least one more connect, 1.8 connects per run on average. A run whose
+  first connect reached the leader opened within 1.6 s (p99); the slowest of all took 4.9 s, after 7 refusals in a
+  row. The extra connects took seconds of Wait for a Free Machine, not minutes.
 - **Failover.** With 1,000 machines connected and 100 runs in flight, the machines were back within 13 s of the loss of
   the leader, and each run went on through the new leader without a step done twice. Section 8 of the Kubernetes guide
   has the same with one machine ([Two replicas](../install/rpa-control-kubernetes.md#8-two-replicas)).
