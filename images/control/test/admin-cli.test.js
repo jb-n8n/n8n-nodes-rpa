@@ -81,22 +81,22 @@ test('machines, approve, release, revoke: the admin API paths, by name', async (
 test('a key or token on the command line, or a malformed command, is refused before anything is sent and never echoed', async () => {
   for (const argv of [['token', '--pool', ADMIN_KEY], ['key', 'create', '--pools', CLIENT_KEY], ['approve', TOKEN], ['revoke', '../tokens'], ['token'], ['nope'], []]) {
     const r = await cli(argv);
-    assert.equal(r.code, 2, argv.join(' '));
+    assert.equal(r.code, 1, argv.join(' '));
     assert.deepEqual(r.sent, []);
     for (const s of [ADMIN_KEY, CLIENT_KEY, TOKEN]) assert.ok(!(r.out + r.err).includes(s));
   }
 });
 
-test('the admin key off, a refusal and no answer are exit code 1 with the reason', async () => {
+test('the admin key off, a refusal and no answer are exit code 2 with the reason (1 is usage, as in npx n8n-nodes-rpa control)', async () => {
   const off = await cli(['machines'], { env: { ...ENV, RPA_CONTROL_ADMIN_KEY_FILE: '', RPA_CONTROL_ADMIN_KEY_EXPIRES: '' } });
-  assert.equal(off.code, 1);
+  assert.equal(off.code, 2);
   assert.match(off.err, /admin key is off/);
   assert.deepEqual(off.sent, []);
   const refused = await cli(['machines'], { answer: () => ({ status: 401, body: { error: 'unauthorized', message: 'The admin API needs a valid admin key.' } }) });
-  assert.equal(refused.code, 1);
+  assert.equal(refused.code, 2);
   assert.match(refused.err, /unauthorized/);
   const down = await cli(['machines'], { answer: () => new TypeError('fetch failed') });
-  assert.equal(down.code, 1);
+  assert.equal(down.code, 2);
   assert.match(down.err, /does not answer at http:\/\/127\.0\.0\.1:8081/);
 });
 
@@ -136,15 +136,63 @@ test('key list and key revoke: the admin API paths; a key id, never a key or a h
     for (const s of [ADMIN_KEY, CLIENT_KEY]) assert.ok(!shown.includes(s) && !shown.includes(secretHash(s)));
   }
   const missing = await cli(['key', 'revoke', KEY_ID], { answer: () => ({ status: 404, body: { error: 'not_found', message: 'There is no such item.' } }) });
-  assert.equal(missing.code, 1);
+  assert.equal(missing.code, 2);
   assert.match(missing.err, /not_found/);
 });
 
 test('key revoke refuses a key, a name or a malformed id before anything is sent', async () => {
   for (const argv of [['key', 'revoke'], ['key', 'revoke', 'n8n-prod'], ['key', 'revoke', '../tokens'], ['key', 'revoke', CLIENT_KEY], ['key', 'revoke', KEY_ID, KEY_ID], ['key', 'list', 'extra']]) {
     const r = await cli(argv);
-    assert.equal(r.code, 2, argv.join(' '));
+    assert.equal(r.code, 1, argv.join(' '));
     assert.deepEqual(r.sent, []);
     assert.ok(!(r.out + r.err).includes(CLIENT_KEY));
+  }
+});
+
+test('key create takes --expires as a date or a time with or without milliseconds, and --queues alone', async () => {
+  const answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: [], queues: ['invoices'], expiresAt: null, clientKey: `${CLIENT_KEY}@rpa.example.com` } });
+  const expected = { '2027-06-30': '2027-06-30T00:00:00.000Z', '2027-06-30T00:00:00Z': '2027-06-30T00:00:00.000Z', '2027-06-30T00:00:00.000Z': '2027-06-30T00:00:00.000Z', '2027-06-30T02:00:00+02:00': '2027-06-30T00:00:00.000Z' };
+  for (const [given, sent] of Object.entries(expected)) {
+    const r = await cli(['key', 'create', '--queues', 'invoices', '--expires', given], { answer });
+    assert.equal(r.code, 0, given);
+    assert.deepEqual(r.sent[0].body, { name: 'n8n', pools: [], queues: ['invoices'], expiresAt: sent }, given);
+  }
+  for (const bad of ['tomorrow', '2027-02-31', '2027-06-30T00:00']) {
+    const r = await cli(['key', 'create', '--pools', 'finance', '--expires', bad], { answer });
+    assert.equal(r.code, 1, bad);
+    assert.deepEqual(r.sent, []);
+  }
+  assert.equal((await cli(['key', 'create'], { answer })).code, 1, 'neither pools nor queues');
+});
+
+test('an admin key that has expired is said plainly, with the time, before anything is sent', async () => {
+  const r = await cli(['machines'], { env: { ...ENV, RPA_CONTROL_ADMIN_KEY_EXPIRES: '2020-01-01T00:00:00Z' } });
+  assert.equal(r.code, 2);
+  assert.deepEqual(r.sent, []);
+  assert.match(r.err, /the admin key expired on 2020-01-01T00:00:00.000Z: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and restart RPA Control/);
+  assert.ok(!(r.out + r.err).includes(ADMIN_KEY));
+});
+
+const TOKEN_ID = '33333333-3333-4333-8333-333333333333';
+
+test('token list and token revoke: the admin API paths; a token id, never a token or a hash, is shown', async () => {
+  const listed = await cli(['token', 'list'], {
+    answer: () => ({ status: 200, body: { tokens: [
+      { id: TOKEN_ID, pool: 'finance', usesLeft: 4, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: '2026-12-02T00:00:00.000Z', ended: false, createdBy: 'admin-key' },
+      { id: '44444444-4444-4444-8444-444444444444', pool: 'hr', usesLeft: 0, createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2026-11-02T00:00:00.000Z', ended: true, createdBy: 'admin-key' },
+    ] } }),
+  });
+  assert.equal(listed.code, 0);
+  assert.deepEqual(listed.sent.map((q) => [q.method, q.url]), [['GET', 'http://127.0.0.1:8081/v1/admin/tokens']]);
+  assert.match(listed.out, new RegExp(`^${TOKEN_ID}  finance  4 uses left  expires 2026-12-02T00:00:00.000Z  active$`, 'm'));
+  assert.match(listed.out, /hr  0 uses left .* ended$/m);
+  const ended = await cli(['token', 'revoke', TOKEN_ID.toUpperCase()], { answer: () => ({ status: 200, body: { id: TOKEN_ID, pool: 'finance', ended: true } }) });
+  assert.equal(ended.code, 0);
+  assert.deepEqual(ended.sent.map((q) => [q.method, q.url]), [['POST', `http://127.0.0.1:8081/v1/admin/tokens/${TOKEN_ID}/revoke`]]);
+  for (const bad of [['token', 'revoke'], ['token', 'revoke', 'finance'], ['token', 'revoke', TOKEN], ['token', 'list', 'x']]) {
+    const r = await cli(bad);
+    assert.equal(r.code, 1, bad.join(' '));
+    assert.deepEqual(r.sent, []);
+    assert.ok(!(r.out + r.err).includes(TOKEN));
   }
 });

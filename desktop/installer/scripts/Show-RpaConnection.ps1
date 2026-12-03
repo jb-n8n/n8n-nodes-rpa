@@ -12,6 +12,7 @@
 # installer's -Address, or the answer to its question behind a NAT); else, where install.json records one IP address
 # that may connect (-AllowFrom, the n8n host), the address this machine has on its route to that one, else this
 # machine's name; one line says which, and how to choose another. An IPv6 address goes in brackets.
+# A machine that dials out to RPA Control has no line: the script says so instead (rpa enroll -KeepInbound keeps them).
 # -Status shows whether each program listens, the mode, the bot user's sessions and, in unattended mode, the
 # supervisor's state: nothing that goes into a credential. -Short (the installer's closing lines) shows the lines only,
 # with what is wrong with them and where their address comes from: no URL, fingerprint or token line, and no mode.
@@ -138,6 +139,15 @@ if (-not (Test-Path -LiteralPath $installFile)) {
   exit 1
 }
 $install = Get-Content -Raw -LiteralPath $installFile -Encoding UTF8 | ConvertFrom-Json
+
+# A machine that dials out to RPA Control is reached through RPA Control, so it has no Connection Line: unless
+# rpa enroll -KeepInbound left its RPA Supervisor listening on more than this machine's own addresses.
+$direct = $install.mode -eq 'unattended' -and @($install.listenAddresses | Where-Object { $_ -and '127.0.0.1', '::1' -notcontains [string]$_ }).Count -gt 0
+if (-not $Status -and $install.connection -eq 'outbound' -and -not $direct) {
+  Write-Output 'This machine dials out to RPA Control, which carries the runs of n8n to it: it has no Connection Line.'
+  Write-Output 'In n8n, run its desktop steps with Desktop Connection: Through RPA Control.'
+  exit 0
+}
 
 if ($ShowTokens) {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()

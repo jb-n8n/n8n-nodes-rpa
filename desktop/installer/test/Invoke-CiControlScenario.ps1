@@ -8,10 +8,16 @@
 #      that CA in the machine's trusted roots: the RPA Supervisor checks RPA Control's certificate against the Windows
 #      trust store, and so does the scenario's client. RPA Control's public host is 127.0.0.1:8443, the name in the
 #      certificate and the URL given to rpa enroll.
-#   3. An enrollment token and a client key made through the admin API (shown once, masked in the log, kept in memory).
-#   4. rpa enroll with the token on standard input; the supervisor restarts, dials out and is welcomed.
-#   5. The scenario as an n8n worker: the worker leg with the client key, RPA Control's ready, then every step goes
-#      worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
+#   3. Two enrollment tokens and a client key made through the admin API (shown once, masked in the log, kept in
+#      memory; the token for the install also in a file under -Work, removed after the install).
+#   4. rpa enroll with a token on standard input, on the install with -Unattended that the job made: the supervisor
+#      restarts, listens on 127.0.0.1 only, dials out and is welcomed, and rpa connection prints no Connection Line.
+#   5. That install uninstalled with its data, and a first install made through RPA Control: Install-Rpa.ps1 -ControlUrl
+#      -EnrollmentTokenFile -Name for a new bot user (-OutboundUser), as the guide shows it. It makes no firewall rule,
+#      records outbound and 127.0.0.1, nothing listens on the runner's ports but on the loopback, the machine comes
+#      online, and neither what the install says, install.log nor the supervisor's log holds the token.
+#   6. The scenario as an n8n worker against that install: the worker leg with the client key, RPA Control's ready, then
+#      every step goes worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
 #
 # Secrets (database passwords, the admin key) are files under -Work only the job's account uses; none is put on a
 # command line. Every process started here is stopped in the finally block. Exit code: the scenario's, or 1 when a
@@ -23,6 +29,9 @@ param(
   [Parameter(Mandatory)][string]$Work,
   [string]$Workspace = $env:GITHUB_WORKSPACE,
   [string]$MachineName = 'ci-machine',
+  [Parameter(Mandatory)][string]$Package,
+  [string]$OutboundUser = 'rpa-ci-outbound',
+  [string]$OutboundName = 'ci-outbound',
   [string]$Pool = 'ci'
 )
 $ErrorActionPreference = 'Stop'
@@ -34,6 +43,25 @@ function New-Secret([string]$prefix = '') {
   $secret
 }
 function Write-SecretFile([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false)) }
+# Waits up to 90 s until RPA Control lists the machine as active and online (the supervisor dialed out and was welcomed).
+function Wait-Online([string]$name) {
+  $online = $null
+  for ($i = 0; $i -lt 90 -and -not $online; $i++) {
+    Start-Sleep -Seconds 1
+    $online = @((Invoke-RestMethod -Uri "$admin/v1/admin/machines" -Headers $headers).machines | Where-Object { $_.name -eq $name -and $_.online -and $_.status -eq 'active' }) | Select-Object -First 1
+  }
+  Get-Content (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "  log | $_" }
+  Assert ($null -ne $online) "$name is enrolled, active and online on RPA Control (the supervisor dialed out and was welcomed)"
+}
+# Nothing listens on the runner's public or inner port but on the loopback, and the RPA Supervisor listens on
+# 127.0.0.1 at the public one.
+function Assert-LoopbackOnly([string]$when) {
+  $listening = @(Get-NetTCPConnection -State Listen -LocalPort 8765, 18765 -ErrorAction SilentlyContinue)
+  $listening | ForEach-Object { Write-Host "  listening: $($_.LocalAddress):$($_.LocalPort)" }
+  Assert (@($listening | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -eq 0) "nothing listens on port 8765 or 18765 but on the loopback ($when)"
+  Assert (@($listening | Where-Object { $_.LocalAddress -eq '127.0.0.1' -and $_.LocalPort -eq 8765 }).Count -ge 1) "the RPA Supervisor listens on 127.0.0.1:8765 ($when)"
+}
+$winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 $public = '127.0.0.1:8443'
 $controlUrl = "https://$public"
@@ -133,6 +161,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT SELECT, INSERT, UPDATE
   $token = $made.token
   Write-Host "::add-mask::$token"
   Assert ($token -like 'rpa_et_*') "an enrollment token for pool $Pool"
+  $made = Invoke-RestMethod -Method Post -Uri "$admin/v1/admin/tokens" -Headers $headers -ContentType 'application/json' -Body (@{ pool = $Pool; uses = 1; hours = 1 } | ConvertTo-Json)
+  $installToken = $made.token
+  Write-Host "::add-mask::$installToken"
+  Assert ($installToken -like 'rpa_et_*' -and $installToken -ne $token) "a second enrollment token for pool $Pool, for the install"
+  Write-SecretFile "$Work\enrollment-token" $installToken
   $made = Invoke-RestMethod -Method Post -Uri "$admin/v1/admin/client-keys" -Headers $headers -ContentType 'application/json' -Body (@{ name = 'ci-scenario'; pools = @($Pool); queues = @() } | ConvertTo-Json)
   $bound = $made.clientKey
   $clientKey = $bound.Split('@')[0]
@@ -165,23 +198,68 @@ $line | & dotnet $Scenario --describe-input
   @($probe | & (Join-Path $probeDir 'probe.cmd') (Resolve-Path $Scenario).Path 2>&1) | ForEach-Object { Write-Host "  probe | $_" }
   $said = @($token | & (Join-Path $Install 'rpa.cmd') enroll -ControlUrl $controlUrl -Name $MachineName 2>&1 | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
+  $leaked = ($said -join "`n").Contains($token)
   $token = $null
   $said | ForEach-Object { Write-Host "  | $_" }
   Assert ($code -eq 0) "rpa enroll exits 0 (it was $code)"
+  Assert (-not $leaked) 'what rpa enroll says holds no token'
   $record = Get-Content -Raw -LiteralPath (Join-Path $Install 'install.json') -Encoding UTF8 | ConvertFrom-Json
   Assert ($record.connection -eq 'outbound') 'install.json says the machine dials out'
+  Assert ((@($record.listenAddresses) -join ',') -eq '127.0.0.1') 'install.json has the RPA Supervisor listen on 127.0.0.1 only'
   Assert (Test-Path -LiteralPath (Join-Path $data 'connection.json')) 'connection.json is written'
   Assert (@(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count -eq 0) 'the inbound firewall rules are gone'
+  $shown = @(& (Join-Path $Install 'rpa.cmd') connection 2>&1 | ForEach-Object { "$_" })
+  $shown | ForEach-Object { Write-Host "  | $_" }
+  Assert ($shown -contains 'This machine dials out to RPA Control, which carries the runs of n8n to it: it has no Connection Line.' -and @($shown | Where-Object { $_ -like '*rpa-runner://*' }).Count -eq 0) 'rpa connection prints no Connection Line'
+  Wait-Online $MachineName
+  Assert-LoopbackOnly 'after rpa enroll'
 
-  $online = $null
-  for ($i = 0; $i -lt 90 -and -not $online; $i++) {
-    Start-Sleep -Seconds 1
-    $online = @((Invoke-RestMethod -Uri "$admin/v1/admin/machines" -Headers $headers).machines | Where-Object { $_.name -eq $MachineName -and $_.online -and $_.status -eq 'active' }) | Select-Object -First 1
+  # ---- 5. A first install through RPA Control (Install-Rpa.ps1 -ControlUrl), after that install and its data are gone
+  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Install 'Uninstall-Rpa.ps1') 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 0) "Uninstall-Rpa.ps1 exits 0 (it was $code)"
+  Assert (@($said | Where-Object { $_ -like '*RPA Control: this machine no longer connects.*' }).Count -eq 1) 'the uninstall says that the machine no longer connects to RPA Control'
+  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Uninstall-Rpa.ps1') -RemoveData 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 0 -and -not (Test-Path -LiteralPath $data)) "Uninstall-Rpa.ps1 -RemoveData exits 0 (it was $code) and the data directory, connection.json in it, is gone"
+
+  $started = Get-Date
+  $global:LASTEXITCODE = 0
+  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Install-Rpa.ps1') -User $OutboundUser -ControlUrl $controlUrl -EnrollmentTokenFile "$Work\enrollment-token" -Name $OutboundName -Force 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  Remove-Item -LiteralPath "$Work\enrollment-token"
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Write-Host ("  the install took {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
+  Assert ($code -eq 0) "Install-Rpa.ps1 -ControlUrl -EnrollmentTokenFile -Name exits 0 (it was $code)"
+  Assert (@($said | Where-Object { $_ -like "*This machine is enrolled with RPA Control as $OutboundName in pool $Pool (machine id *)." }).Count -eq 1) "its last step enrolled the machine as $OutboundName"
+  $installLog = [IO.File]::ReadAllText((Join-Path $Install 'install.log'))
+  $supervisorLog = [string](Get-Content -Raw -LiteralPath (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue)
+  $leaked = ($said -join "`n").Contains($installToken) -or $installLog.Contains($installToken) -or $supervisorLog.Contains($installToken)
+  $installToken = $null
+  Assert (-not $leaked) "neither what the install says, install.log nor the supervisor's log holds the enrollment token"
+  Assert (@(Get-NetFirewallRule -Name 'RPA-*' -ErrorAction SilentlyContinue).Count -eq 0) 'the install made no RPA-* firewall rule'
+  $record = Get-Content -Raw -LiteralPath (Join-Path $Install 'install.json') -Encoding UTF8 | ConvertFrom-Json
+  Assert ($record.connection -eq 'outbound' -and $record.mode -eq 'unattended' -and $record.user -eq $OutboundUser) 'install.json records an unattended install that dials out'
+  Assert ((@($record.listenAddresses) -join ',') -eq '127.0.0.1') 'install.json has the RPA Supervisor listen on 127.0.0.1 only'
+  Wait-Online $OutboundName
+  Assert-LoopbackOnly 'install with -ControlUrl'
+
+  # The new install's policy allows no app yet: the two demo apps, as for the install before. Then no session of the
+  # new bot user is left from the install's first sign-in, so the run's session is the supervisor's own.
+  $output = @('n' | & (Join-Path $Install 'runner\RpaPolicy.exe') apply (Join-Path $Workspace 'desktop\installer\test\ci-policy-change.json') --yes)
+  Assert ($LASTEXITCODE -eq 0) 'RpaPolicy.exe allows the two demo apps'
+  $quser = Join-Path ([Environment]::SystemDirectory) 'quser.exe'
+  function Get-BotSessions { $ErrorActionPreference = 'Continue'; @(& $quser $OutboundUser 2>$null | Select-Object -Skip 1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) }
+  foreach ($session in Get-BotSessions) {
+    if ($session -match '\s(\d+)\s+(Active|Disc)\s') { & (Join-Path ([Environment]::SystemDirectory) 'logoff.exe') $Matches[1] }
   }
-  Get-Content (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "  log | $_" }
-  Assert ($null -ne $online) "$MachineName is enrolled, active and online on RPA Control (the supervisor dialed out and was welcomed)"
+  for ($i = 0; $i -lt 60 -and (Get-BotSessions).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
+  Assert ((Get-BotSessions).Count -eq 0) "$OutboundUser has no session"
+  $global:LASTEXITCODE = 0
 
-  # ---- 5. The scenario as an n8n worker, through RPA Control
+  # ---- 6. The scenario as an n8n worker, through RPA Control
   $env:RPA_CONTROL_CLIENT_KEY = $clientKey
   $env:RPA_SCENARIO_OTHER_SESSION = '1'
   & dotnet $Scenario --control $controlUrl --pool $Pool `
@@ -197,5 +275,5 @@ $line | & dotnet $Scenario --describe-input
 } finally {
   foreach ($p in $processes) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
   if ($caThumbprint) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$caThumbprint" -ErrorAction SilentlyContinue }
-  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
+  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
 }

@@ -55,9 +55,21 @@ export interface FailureDetails extends IDataObject {
    * that holds each one (the same names a success uses).
    */
   files?: IDataObject[];
+  /**
+   * Desktop steps through RPA Control: the machine and the channel the run reached, RPA Control's error code, and
+   * `outcomeUnknown` when the steps may have run on that machine (the engine's DesktopControlFacts).
+   */
+  machine?: string;
+  channel?: string;
+  controlError?: string;
+  outcomeUnknown?: true;
 }
 
-/** A failed run as a NodeOperationError: message `<code>: <message>`, its guidance (guidanceFor) as description. */
+/**
+ * A failed run as a NodeOperationError: message `<code>: <message>`, its guidance (guidanceFor) as description. Its
+ * context holds what an Error Workflow routes on, the RPA Control facts (machine, channel, controlError,
+ * outcomeUnknown) included when the run went through it.
+ */
 export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number): NodeOperationError {
   const message = `${d.code}: ${d.message}`;
   const error = new NodeOperationError(node, message, { ...(d.guidance ? { description: `${d.code}: ${d.guidance}` } : {}), itemIndex });
@@ -65,6 +77,10 @@ export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number)
   Object.assign(error.context, {
     code: d.code, name: d.name, version: d.version, hash: d.hash, lane: d.lane, stepIntent: d.stepIntent, traceRef: d.traceRef, submitted: d.submitted,
     ...(d.passwordChanged ? { passwordChanged: true } : {}),
+    ...(d.machine !== undefined ? { machine: d.machine } : {}),
+    ...(d.channel !== undefined ? { channel: d.channel } : {}),
+    ...(d.controlError !== undefined ? { controlError: d.controlError } : {}),
+    ...(d.outcomeUnknown ? { outcomeUnknown: true } : {}),
   });
   return error;
 }

@@ -1,11 +1,11 @@
-import { X509Certificate } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import type { Server } from 'node:https';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APPROVER } from './fixtures.js';
-import type { ICredentialTestFunctions, IDataObject } from 'n8n-workflow';
+import type { ICredentialTestFunctions, IDataObject, NodeOperationError } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
-import { CONTROL_OUTCOME_UNKNOWN } from '../../engine/src/desktop/control-client.js';
-import { FakeControl } from '../../engine/test/fake-control.js';
+import { controlOutcomeUnknown } from '../../engine/src/desktop/control-client.js';
+import { FakeControl, type FakeControlOptions } from '../../engine/test/fake-control.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from '../../engine/test/fake-runner.js';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import { RpaDesktopRunnerApi } from '../credentials/RpaDesktopRunnerApi.credentials.js';
@@ -281,10 +281,10 @@ describe('desktop steps elsewhere in the node', () => {
 
 describe('desktop steps through RPA Control', () => {
   /** RPA Control (the engine's stand-in) in front of one fake runner per machine, all in the pool "erp". */
-  async function service(names: string[] = ['win-01']) {
+  async function service(names: string[] = ['win-01'], more: Partial<FakeControlOptions> = {}) {
     const runners = await Promise.all(names.map(() => FakeRunner.start()));
     runners.forEach(track);
-    const control = track(await FakeControl.start({ machines: names.map((name, i) => ({ name, pool: 'erp', runner: runners[i] })), heartbeatMs: 60_000 }));
+    const control = track(await FakeControl.start({ machines: names.map((name, i) => ({ name, pool: 'erp', runner: runners[i] })), heartbeatMs: 60_000, ...more }));
     return { control, runners };
   }
   /** The RPA Control credential for the stand-in: its URL, the client key bound to its address, and its certificate. */
@@ -391,9 +391,33 @@ describe('desktop steps through RPA Control', () => {
     const [data] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
     const d = details(data[0].json);
     expect(d).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true, machine: 'win-01', guidance: OUTCOME_UNKNOWN_GUIDANCE });
-    expect(String(data[0].json.error)).toContain(CONTROL_OUTCOME_UNKNOWN);
+    expect(String(data[0].json.error)).toContain(controlOutcomeUnknown('win-01'));
     expect(OUTCOME_UNKNOWN_GUIDANCE).not.toMatch(/try again|safe/i);
     expect(control.requests).toHaveLength(1);
+  });
+
+  it('a failure that stops the workflow names the machine, the channel, RPA Control\'s code and an unknown outcome in the error\'s context', async () => {
+    const { control, runners } = await service();
+    const requests = runners[0].requests;
+    const push = requests.push.bind(requests);
+    requests.push = (...items) => {
+      const n = push(...items);
+      if (items.some((q) => q.method === 'act')) runners[0].dropConnections();
+      return n;
+    };
+    const stops = (p: Record<string, unknown>) => executeRunSteps(harness({ params: p, credentials: creds(control) }), fakeEngine(() => scriptOk())).then(
+      () => { throw new Error('expected the workflow to stop'); },
+      (e: unknown) => e as NodeOperationError,
+    );
+    const lost = await stops(throughControl());
+    expect(lost.message).toContain('the connection through RPA Control to machine "win-01" ended or stopped answering during the run, so its outcome is unknown');
+    expect(lost.context).toMatchObject({ code: 'runner_unavailable', machine: 'win-01', channel: control.channels[0].channel, outcomeUnknown: true });
+    expect(lost.description).toBe(`runner_unavailable: ${OUTCOME_UNKNOWN_GUIDANCE}`);
+    runners[0].holdLock();
+    const busy = await stops(throughControl({ waitForMachine: 0 }));
+    expect(busy.context).toMatchObject({ code: 'busy', controlError: 'no_free_machine' });
+    expect(busy.context.outcomeUnknown).toBeUndefined();
+    expect(busy.context.machine).toBeUndefined();
   });
 
   it('a node saved before Desktop Connection existed runs directly on the RPA Desktop Runner, version 1 and 2, and an attached RPA Control credential is not used', async () => {
@@ -440,6 +464,42 @@ describe('desktop steps through RPA Control', () => {
       const [ran] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
       expect(ran[0].json.error).toBeUndefined();
       expect(ran[0].json.machine).toBe('win-01');
+    });
+
+    it('sends the SHA-256 of the instance policy it runs under to RPA Control, and none without a policy', async () => {
+      const { control } = await service();
+      const policy = listing(`https://localhost:${control.port}`);
+      vi.stubEnv('RPA_POLICY', policy);
+      const [ran] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+      expect(ran[0].json.error).toBeUndefined();
+      const hash = createHash('sha256').update(policy, 'utf8').digest('hex');
+      expect(control.requests[0].policyHash).toBe(hash);
+      // keyFingerprint names a public key that signed the steps: steps signed with the shared signing key have none.
+      expect(control.requests[0].run.keyFingerprint).toBeUndefined();
+      vi.unstubAllEnvs();
+      const [none] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+      expect(none[0].json.error).toBeUndefined();
+      expect(control.requests[1].policyHash).toBeUndefined();
+    });
+
+    it('an RPA Control that requires the policy hash runs a node under a policy, and refuses one without a policy with what to set', async () => {
+      const { control } = await service(['win-01'], { requirePolicy: true });
+      vi.stubEnv('RPA_POLICY', listing(`https://localhost:${control.port}`));
+      const [ran] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+      expect(ran[0].json.error).toBeUndefined();
+      expect(ran[0].json.machine).toBe('win-01');
+      vi.unstubAllEnvs();
+      const message = "RPA Control requires the RPA policy hash of this n8n instance (policy_invalid): set the instance's RPA policy.";
+      const [refused] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+      expect(refused[0].json.error).toBe(message);
+      expect(details(refused[0].json)).toMatchObject({ configError: true, controlError: 'policy_invalid' });
+      const stopped = await executeRunSteps(harness({ params: throughControl(), credentials: creds(control) }), fakeEngine(() => scriptOk())).then(
+        () => { throw new Error('expected the workflow to stop'); },
+        (e: unknown) => e as NodeOperationError,
+      );
+      expect(stopped.message).toBe(message);
+      expect(stopped.context).toMatchObject({ configError: true, controlError: 'policy_invalid' });
+      expect(control.refusals).toEqual([{ status: 403, code: 'policy_invalid' }, { status: 403, code: 'policy_invalid' }]);
     });
 
     it('refuses the RPA Control credential test to an address it does not list, and an invalid policy, before anything connects', async () => {

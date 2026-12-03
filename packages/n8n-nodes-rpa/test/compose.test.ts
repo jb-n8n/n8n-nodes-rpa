@@ -1,4 +1,5 @@
 // The compose stacks as files: what a live proof showed and no other test reads. Read as text, the way readme.test.ts reads docker-compose.yml; no Docker is started.
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -14,15 +15,22 @@ function service(compose: string, name: string): string {
   return block ?? '';
 }
 
-/** Compose's own substitution for the forms used here: ${VAR:-default} and ${VAR}. */
+/** Compose's own substitution for the forms used here: ${VAR:-default}, ${VAR:+replacement} and ${VAR}, innermost first. */
 function substitute(value: string, env: Record<string, string>): string {
-  return value.replace(/\$\{([A-Z0-9_]+)(?::-([^}]*))?\}/g, (_, name: string, fallback?: string) => env[name] || (fallback ?? ''));
+  let text = value;
+  for (let last = ''; last !== text; ) {
+    last = text;
+    text = text.replace(/\$\{([A-Z0-9_]+)(?::([-+])([^{}]*))?\}/, (_, name: string, op?: string, word?: string) =>
+      op === '+' ? (env[name] ? (word ?? '') : '') : env[name] || (word ?? ''));
+  }
+  return text;
 }
 
 /** The address another machine reaches n8n at, and the address of this computer n8n is published on (desktop-bot.md). */
 const PUBLIC_URL = /^\$\{RPA_N8N_PUBLIC_URL:-(.+)\}$/;
 const BIND = /^\$\{RPA_N8N_BIND_ADDRESS:-127\.0\.0\.1\}:/;
-const CONTROL_BIND = /^\$\{RPA_CONTROL_BIND_ADDRESS:-127\.0\.0\.1\}:/;
+/** RPA Control's service listener: every address of this computer unless RPA_CONTROL_BIND_ADDRESS names one, the same port inside. */
+const CONTROL_PORT = '${RPA_CONTROL_BIND_ADDRESS:+${RPA_CONTROL_BIND_ADDRESS}:}${RPA_CONTROL_PORT:-443}:${RPA_CONTROL_PORT:-443}';
 
 /**
  * The n8n editor's published port mapping and N8N_WEBHOOK_URL of a stack file, as written, and as they are when neither
@@ -79,16 +87,19 @@ describe('the compose stacks', () => {
     const dev = read('docker-compose.dev.yml');
     const example = read('.env.example');
     // Every published port of the stack and of its dev override: 127.0.0.1, a variable with today's port as its default.
-    // n8n's and RPA Control's may name another address of this computer (RPA_N8N_BIND_ADDRESS, RPA_CONTROL_BIND_ADDRESS, default 127.0.0.1).
-    const published = [...`${compose}\n${dev}`.matchAll(/^\s*- "([^"]*):(\d+)"/gm)].map((m) => [m[2] === '5678' ? m[1].replace(BIND, '127.0.0.1:') : m[2] === '8090' ? m[1].replace(CONTROL_BIND, '127.0.0.1:') : m[1], m[2]]);
-    expect(published.map(([, target]) => target).sort()).toEqual(['3000', '5678', '8025', '8080', '8090']);
+    // n8n's may name another address of this computer (RPA_N8N_BIND_ADDRESS, default 127.0.0.1). RPA Control's is the
+    // exception, on every address for the machines (the desktop profile's test below), with its port from RPA_CONTROL_PORT.
+    const published = [...`${compose}\n${dev}`.matchAll(/^\s*- "([^"]*):(\d+)"/gm)].map((m) => [m[2] === '5678' ? m[1].replace(BIND, '127.0.0.1:') : m[1], m[2]]);
+    expect(published.map(([, target]) => target).sort()).toEqual(['3000', '5678', '8025', '8080']);
+    expect(compose).toContain(`- "${CONTROL_PORT}"`);
+    expect(example).toMatch(/^# RPA_CONTROL_PORT=443$/m);
     const variables = published.map(([host, target]) => {
       const m = /^127\.0\.0\.1:\$\{(RPA_[A-Z0-9_]+_PORT):-(\d+)\}$/.exec(host);
       expect(m, host).not.toBeNull();
       expect(m?.[2], host).toBe(target);
       return m?.[1] ?? '';
     });
-    expect(new Set(variables).size).toBe(5);
+    expect(new Set(variables).size).toBe(4);
     for (const v of [...variables, 'COMPOSE_PROJECT_NAME', 'RPA_EXPORTS_DIR']) expect(example, v).toMatch(new RegExp(`^# ${v}=`, 'm'));
     // The images this file builds are named after the project (a plain -p or COMPOSE_PROJECT_NAME names them too).
     for (const name of ['n8n', 'browser', 'control']) expect(service(compose, name)).toMatch(/^ {4}image: \$\{COMPOSE_PROJECT_NAME:-n8n-rpa\}\//m);
@@ -186,9 +197,9 @@ describe('the compose stacks', () => {
     expect(control).not.toMatch(/^ {6}[A-Z0-9_]*(KEY|TOKEN|PASSWORD|SECRET):/m);
     expect(control).toMatch(/RPA_CONTROL_DATABASE_URL: postgres:\/\/rpa_control@control-db:5432\/rpa_control$/m);
     // One published port, the service listener; nothing for the admin listener (8081), which stays on the container's loopback.
-    expect([...control.matchAll(/^\s*- "([^"]*)"/gm)].map((m) => m[1])).toEqual(['${RPA_CONTROL_BIND_ADDRESS:-127.0.0.1}:${RPA_CONTROL_PORT:-8090}:8090']);
+    expect([...control.matchAll(/^\s*- "([^"]*)"/gm)].map((m) => m[1])).toEqual([CONTROL_PORT]);
     expect(control).not.toMatch(/^ {6}RPA_CONTROL_ADMIN_LISTEN:/m);
-    expect(control).toMatch(/^ {4}networks: \[control, control-db\]$/m);
+    expect(control).toMatch(/^ {4}networks:\n {6}control:\n(?: {8}.*\n)+ {6}control-db: \{\}$/m);
     expect(service(compose, 'control-db')).toMatch(/^ {4}networks: \[control-db\]$/m);
     expect(service(compose, 'control-db')).not.toMatch(/^ {4}ports:/m);
     expect(service(compose, 'control-db')).toMatch(/^ {6}POSTGRES_PASSWORD_FILE: \/run\/secrets\/rpa-control\/database_password$/m);
@@ -206,11 +217,58 @@ describe('the compose stacks', () => {
     expect(control).toMatch(/create_host_path: false/);
   });
 
+  it('the desktop profile serves the one address https://RPA_CONTROL_HOST[:RPA_CONTROL_PORT]: TLS on that port, published, in RPA_CONTROL_PUBLIC_HOSTS, and the same address for n8n on the control network', () => {
+    const compose = read('docker-compose.yml');
+    const control = service(compose, 'control');
+    const setting = (name: string) => new RegExp(`^ {6}${name}: (.+)$`, 'm').exec(control)?.[1] ?? '';
+    const alias = /^ {6}control:\n {8}(?:#.*\n {8})*aliases: \["([^"]+)"\]$/m.exec(control)?.[1] ?? '';
+    for (const env of [{ RPA_CONTROL_HOST: 'rpa.example.com' }, { RPA_CONTROL_HOST: 'rpa.example.com', RPA_CONTROL_PORT: '8443', RPA_CONTROL_BIND_ADDRESS: '192.0.2.10' }] as Record<string, string>[]) {
+      const port = env.RPA_CONTROL_PORT ?? '443';
+      // RPA Control's own TLS, with the certificate and key from the secrets folder.
+      expect(setting('RPA_CONTROL_TLS_CERT_FILE')).toBe('/run/secrets/rpa-control/tls_cert.pem');
+      expect(setting('RPA_CONTROL_TLS_KEY_FILE')).toBe('/run/secrets/rpa-control/tls_key.pem');
+      // The port it listens on is the port it is published on, on every address unless RPA_CONTROL_BIND_ADDRESS names one.
+      expect(substitute(setting('RPA_CONTROL_SERVICE_LISTEN'), env)).toBe(port);
+      expect(substitute(CONTROL_PORT, env)).toBe(`${env.RPA_CONTROL_BIND_ADDRESS ? `${env.RPA_CONTROL_BIND_ADDRESS}:` : ''}${port}:${port}`);
+      // The machines sign for host:port (RPA Control keeps host:443 as the bare host), and on the control network the
+      // host name is RPA Control itself, so n8n's credential URL is the machines' address.
+      expect(substitute(setting('RPA_CONTROL_PUBLIC_HOSTS'), env)).toBe(`rpa.example.com:${port}`);
+      expect(substitute(alias, env)).toBe('rpa.example.com');
+    }
+    // Binding 443 as the non-root user: ports from 443 up, in the container's own network namespace.
+    expect(control).toMatch(/^ {4}sysctls:\n {6}net\.ipv4\.ip_unprivileged_port_start: "443"$/m);
+    expect(control).not.toMatch(/^ {4}(?:cap_add|privileged|user):/m);
+    // n8n and the workers are on that network.
+    expect(service(compose, 'n8n')).toMatch(/^ {4}networks: \[browser, mail, control\]$/m);
+  });
+
+  it('without RPA_CONTROL_HOST the default stack still starts, and the desktop profile refuses to start with a line that names it', () => {
+    const compose = read('docker-compose.yml');
+    const control = service(compose, 'control');
+    // A required variable (${RPA_CONTROL_HOST:?...}) would stop every `docker compose` command, with or without the profile.
+    expect(compose).not.toMatch(/RPA_CONTROL_HOST:\?/);
+    expect(compose).not.toMatch(/localhost:\$\{RPA_CONTROL_PORT/);
+    // The check runs first in the container: sh -c <script> rpa-control <host>, then the image's entrypoint and command.
+    const entrypoint = /^ {4}entrypoint:\n((?: {6}- .*\n)+)/m.exec(control)?.[1].split('\n').filter(Boolean).map((l) => l.replace(/^ {6}- /, '')) ?? [];
+    expect(entrypoint.slice(0, 2)).toEqual(['/bin/sh', '-c']);
+    expect(entrypoint.slice(3)).toEqual(['rpa-control', '${RPA_CONTROL_HOST:-}']);
+    expect(control).toMatch(/^ {4}command: \["migrate-and-serve"\]$/m);
+    const script = entrypoint[2].replace(/^'|'$/g, '').replaceAll("''", "'").replaceAll('$$', '$').replace('exec /opt/rpa-control/entrypoint.sh', 'exec echo started');
+    const missing = spawnSync('sh', ['-c', script, 'rpa-control', '', 'migrate-and-serve'], { encoding: 'utf8' });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toMatch(/^cannot start: set RPA_CONTROL_HOST in \.env/);
+    const set = spawnSync('sh', ['-c', script, 'rpa-control', 'rpa.example.com', 'migrate-and-serve'], { encoding: 'utf8' });
+    expect([set.status, set.stdout.trim()]).toEqual([0, 'started migrate-and-serve']);
+  });
+
   it('the queue-mode stack takes RPA Control\'s database URL from RPA_CONTROL_DATABASE_URL and puts n8n and its workers on RPA Control\'s network', () => {
     const queue = read('docker-compose.queue.yml');
     expect(service(queue, 'control')).toMatch(/^ {6}RPA_CONTROL_DATABASE_URL: \$\{RPA_CONTROL_DATABASE_URL:-postgres:\/\/rpa_control@control-db:5432\/rpa_control\}$/m);
     expect(service(queue, 'control')).toMatch(/^ {4}image: n8n-rpa\/rpa-control:queue$/m);
-    expect([...service(queue, 'control').matchAll(/^\s*- "([^"]*)"/gm)].map((m) => m[1])).toEqual(['127.0.0.1:${RPA_QUEUE_CONTROL_PORT:-38090}:8090']);
+    // Its own port, on 127.0.0.1, the same inside as outside, and the one address https://RPA_CONTROL_HOST:<that port>.
+    expect([...service(queue, 'control').matchAll(/^\s*- "([^"]*)"/gm)].map((m) => m[1])).toEqual(['127.0.0.1:${RPA_QUEUE_CONTROL_PORT:-38090}:${RPA_QUEUE_CONTROL_PORT:-38090}']);
+    expect(service(queue, 'control')).toMatch(/^ {6}RPA_CONTROL_SERVICE_LISTEN: \$\{RPA_QUEUE_CONTROL_PORT:-38090\}$/m);
+    expect(service(queue, 'control')).toMatch(/^ {6}RPA_CONTROL_PUBLIC_HOSTS: \$\{RPA_CONTROL_HOST:-\}:\$\{RPA_QUEUE_CONTROL_PORT:-38090\}$/m);
     for (const name of ['n8n', 'n8n-worker-1', 'n8n-worker-2']) expect(service(queue, name), name).toMatch(/^ {4}networks: \[browser, mail, queue, control\]$/m);
     // n8n's own database is not RPA Control's.
     expect(service(queue, 'control')).not.toMatch(/@postgres:/);

@@ -4,12 +4,15 @@
 // PgBouncer), where RPA_CONTROL_REQUIRE_DB=1 makes a missing database a failure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { inspect } from 'node:util';
 import { encodeRunMetadata, secretHash } from '../protocol/messages.mjs';
 import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
+import { adminRoutes } from '../src/admin.mjs';
+import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, raw, TEST_PASSWORD } from './service-helpers.js';
@@ -59,19 +62,28 @@ async function withControl(fn, { config = adminConfig({ key: ADMIN_KEY }), pool 
   }
 }
 
-const ROUTES = [
-  ['GET', '/v1/admin/tokens'],
-  ['POST', '/v1/admin/tokens'],
-  ['DELETE', '/v1/admin/tokens/11111111-1111-4111-8111-111111111111'],
-  ['GET', '/v1/admin/machines'],
-  ['POST', '/v1/admin/machines/pc-01/revoke'],
-  ['POST', '/v1/admin/machines/pc-01/unknown'],
-  ['GET', '/v1/admin/client-keys'],
-  ['POST', '/v1/admin/client-keys'],
-  ['POST', '/v1/admin/client-keys/11111111-1111-4111-8111-111111111111/revoke'],
-  ['GET', '/v1/admin/queues'],
-  ['POST', '/v1/admin/queues'],
-];
+/** An admin listener that is not listening, with the admin API registered on it: the routes it registered. */
+function registeredRoutes() {
+  const listener = createListener('admin', { log: memoryLog().log, proxies: proxyList([]) });
+  const recorded = [];
+  const spy = {
+    route(method, where, handler) {
+      recorded.push([method, typeof where === 'string' ? where : `${where.prefix}x`]);
+      return listener.route(method, where, handler);
+    },
+  };
+  adminRoutes(spy, { pool: noDatabase(), config: adminConfig({ key: ADMIN_KEY }), log: memoryLog().log, registry: {}, workerLeg: {} });
+  return recorded;
+}
+
+// Every route the admin API registers, taken from the listener's route table: a route added without the admin key's
+// check is in this list and fails the refusal tests below.
+const ROUTES = registeredRoutes();
+
+test('the route table holds the admin API: at least the token, machine, client key and queue routes', () => {
+  assert.ok(ROUTES.length >= 10, JSON.stringify(ROUTES));
+  for (const part of ['tokens', 'machines', 'client-keys', 'queues']) assert.ok(ROUTES.some(([, path]) => path.includes(`/v1/admin/${part}`)), part);
+});
 
 async function refusedEverywhere(admin, key) {
   for (const [method, path] of ROUTES) {
@@ -94,13 +106,52 @@ test('an expired admin key is refused', async () => {
 
 test('another key, a key of another kind, a lowercase bearer or two Authorization headers are refused', async () => {
   await withControl(async ({ admin, mem }) => {
-    for (const key of [issueSecret('adminKey').secret, issueSecret('clientKey').secret, `${ADMIN_KEY}x`]) await refusedEverywhere(admin, key);
+    for (const key of [undefined, issueSecret('adminKey').secret, issueSecret('clientKey').secret, `${ADMIN_KEY}x`]) await refusedEverywhere(admin, key);
     const lower = await fetch(`${admin}/v1/admin/tokens`, { headers: { Authorization: `bearer ${ADMIN_KEY}` } });
     assert.equal(lower.status, 401);
     const twice = await raw(admin, `GET /v1/admin/tokens HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer ${ADMIN_KEY}\r\nAuthorization: Bearer ${ADMIN_KEY}\r\n\r\n`);
     assert.match(twice.data, /^HTTP\/1\.1 401 /);
     assert.ok(!mem.text().includes(ADMIN_KEY), 'the admin key is in no log line');
   });
+});
+
+test('a request without the admin key is refused before its body is read: a malformed body or a promised huge one still gets 401', async () => {
+  await withControl(async ({ admin }) => {
+    for (const [method, path] of ROUTES.filter(([m]) => m === 'POST')) {
+      for (const key of [undefined, `${ADMIN_KEY}x`]) {
+        const auth = key === undefined ? '' : `Authorization: Bearer ${key}\r\n`;
+        const bad = await raw(admin, `${method} ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n${auth}Content-Type: application/json\r\nContent-Length: 1\r\n\r\n{`);
+        assert.match(bad.data, /^HTTP\/1\.1 401 /, `malformed body: ${method} ${path}`);
+        const huge = await raw(admin, `${method} ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n${auth}Content-Type: application/json\r\nContent-Length: 100000000\r\n\r\n`);
+        assert.match(huge.data, /^HTTP\/1\.1 401 /, `huge body: ${method} ${path}`);
+      }
+    }
+  });
+});
+
+test('a key that expires while the service runs is refused from then on; the service warns once at start about a key that is already expired', async () => {
+  let clock = Date.parse('2030-01-01T00:00:00Z');
+  const mem = memoryLog();
+  const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
+  adminRoutes(listener, { pool: noDatabase(), config: adminConfig({ key: ADMIN_KEY, expires: '2030-01-01T01:00:00Z' }), log: mem.log, registry: { list: async () => [] }, workerLeg: {}, now: () => clock });
+  assert.doesNotMatch(mem.text(), /admin key expired/, 'no warning for a key that is valid at start');
+  listener.server.listen(0, '127.0.0.1');
+  await once(listener.server, 'listening');
+  const base = `http://127.0.0.1:${listener.server.address().port}`;
+  try {
+    // The database is never reached by the refusal; the machine list needs only the registry stand-in and the event write.
+    clock = Date.parse('2030-01-01T02:00:00Z');
+    const late = await call(base, 'GET', '/v1/admin/tokens', { key: ADMIN_KEY });
+    assert.equal(late.status, 401, 'refused once its expiry passed');
+    assert.equal(late.json.error, 'unauthorized');
+  } finally {
+    await listener.drain(100);
+    await listener.closeRemaining(100);
+  }
+  const expired = memoryLog();
+  adminRoutes(createListener('admin', { log: expired.log, proxies: proxyList([]) }), { pool: noDatabase(), config: adminConfig({ key: ADMIN_KEY, expires: '2020-01-01T00:00:00Z' }), log: expired.log, registry: {}, workerLeg: {} });
+  assert.equal(expired.text().split('the admin key expired').length - 1, 1);
+  assert.ok(!expired.text().includes(ADMIN_KEY));
 });
 
 test('the admin API is on the admin listener only', async () => {
@@ -176,14 +227,39 @@ test('a token is shown once, when it is made; the list holds no token and no has
     const list = await call(admin, 'GET', '/v1/admin/tokens', { key: ADMIN_KEY });
     const text = JSON.stringify(list.json);
     assert.ok(!text.includes(made.json.token) && !text.includes(secretHash(made.json.token)));
-    assert.deepEqual(list.json.tokens.map((t) => [t.id, t.usesLeft]), [[made.json.id, 50]]);
+    assert.deepEqual(list.json.tokens.map((t) => [t.id, t.usesLeft, t.ended]), [[made.json.id, 50, false]]);
+    assert.deepEqual(Object.keys(list.json.tokens[0]).sort(), ['createdAt', 'createdBy', 'ended', 'expiresAt', 'id', 'pool', 'usesLeft']);
     assert.ok(!mem.text().includes(made.json.token), 'the token is in no log line');
     const over = await call(admin, 'POST', '/v1/admin/tokens', { key: ADMIN_KEY, body: { pool: 'Finance', uses: 501 } });
     assert.equal(over.status, 400);
     assert.equal(over.json.error, 'invalid_message');
-    assert.equal((await call(admin, 'DELETE', `/v1/admin/tokens/${made.json.id}`, { key: ADMIN_KEY })).status, 200);
-    assert.deepEqual((await call(admin, 'GET', '/v1/admin/tokens', { key: ADMIN_KEY })).json.tokens, []);
+  });
+});
+
+test('an enrollment token can be ended once: the list says ended, a repeat answers the same and writes no second event, an unknown id is 404', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    const made = await call(admin, 'POST', '/v1/admin/tokens', { key: ADMIN_KEY, body: { pool: 'Finance', uses: 5 } });
+    const path = `/v1/admin/tokens/${made.json.id}/revoke`;
+    for (const key of [undefined, issueSecret('adminKey').secret]) assert.equal((await call(admin, 'POST', path, { key })).status, 401);
+    assert.equal((await pool.query('SELECT uses_left FROM tokens')).rows[0].uses_left, 5, 'a refused request changes nothing');
+    const first = await call(admin, 'POST', path, { key: ADMIN_KEY });
+    const second = await call(admin, 'POST', path, { key: ADMIN_KEY });
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(first.json, { id: made.json.id, pool: 'Finance', ended: true });
+    assert.deepEqual(second.json, first.json);
     assert.equal((await pool.query('SELECT uses_left FROM tokens')).rows[0].uses_left, 0);
+    const { rows } = await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'token.revoke'");
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].event.token, { id: made.json.id, pool: 'Finance' });
+    assert.ok(!JSON.stringify(rows[0].event).includes(made.json.token));
+    const list = await call(admin, 'GET', '/v1/admin/tokens', { key: ADMIN_KEY });
+    assert.deepEqual(list.json.tokens.map((t) => [t.id, t.usesLeft, t.ended]), [[made.json.id, 0, true]]);
+    for (const id of ['22222222-2222-4222-8222-222222222222', 'not-an-id']) {
+      const r = await call(admin, 'POST', `/v1/admin/tokens/${id}/revoke`, { key: ADMIN_KEY });
+      assert.deepEqual([r.status, r.json.error], [404, 'not_found'], id);
+    }
+    assert.equal((await call(admin, 'POST', `/v1/admin/tokens/${made.json.id}/other`, { key: ADMIN_KEY })).status, 404);
   });
 });
 

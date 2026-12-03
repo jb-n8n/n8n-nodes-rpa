@@ -413,6 +413,40 @@ test('a machine revoked while its sign-in waits is not welcomed: the leg ends as
   }, { rows: [row] });
 });
 
+test('a machine revoked while its row lookup is pending is not welcomed, even when the lookup returns the row as it was', async () => {
+  const row = machine();
+  const base = memoryStore([row]);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let asked;
+  const lookupStarted = new Promise((resolve) => { asked = resolve; });
+  let first = true;
+  const store = {
+    ...base,
+    async findMachine(id) {
+      const stale = await base.findMachine(id);
+      if (first) {
+        first = false;
+        asked();
+        await gate;
+      }
+      return stale;
+    },
+  };
+  await withLeg(async ({ port, registry }) => {
+    const leg = await rawLeg(port);
+    await authenticate(leg, row, port);
+    await within(lookupStarted, 3000, 'the lookup');
+    // An admin revokes the machine now: the status is written and the machine dropped (no leg yet), then the lookup returns its old row.
+    row.status = 'revoked';
+    assert.equal(await registry.dropMachine(row.id, 'machine_revoked'), false);
+    release();
+    assert.deepEqual(await within(leg.closed, 3000, 'the close'), { code: 4410, reason: 'machine_revoked' });
+    assert.equal(leg.texts.some((t) => t.type === 'welcome'), false, 'no welcome');
+    assert.equal(registry.get(row.id), undefined, 'no leg held');
+  }, { rows: [row], store });
+});
+
 test('a second connection for a connected machine id: closed with machine_duplicate while the first answers its ping', async () => {
   const row = machine();
   await withLeg(async ({ base, registry, events, fake }) => {

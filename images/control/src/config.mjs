@@ -7,7 +7,9 @@
 // read it on its own). Error messages name the setting and, for a file, the error code: never its path or content.
 //
 // A secret file must be a regular file of at most 8 KiB: it is checked with fstat after a non-blocking open, so a FIFO,
-// a device or a directory is refused at once instead of hanging the start or filling memory.
+// a device or a directory is refused at once instead of hanging the start or filling memory. The service listener's
+// certificate and key (RPA_CONTROL_TLS_CERT_FILE, RPA_CONTROL_TLS_KEY_FILE) are PEM files read the same way; the key is a
+// secret like the others (8 KiB at most, never shown), the certificate chain may be up to 64 KiB.
 //
 // An RPA_CONTROL_ name this version does not know is refused when it is close to a known one (the same after removing
 // underscores, case and a plural ending, or at most two edits away), naming both: a misspelt switch must not quietly
@@ -15,9 +17,11 @@
 // previous release still starts with the next release's settings during a rollback. A new setting must therefore not
 // be named within two edits of an existing one. Kubernetes injects RPA_CONTROL_SERVICE_HOST and the like for a Service
 // named rpa-control; those are ignored, and no setting here has a name of that form.
+import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
+import { createSecureContext } from 'node:tls';
 import { inspect } from 'node:util';
 import { parseSecret, secretHash } from '../protocol/messages.mjs';
 import { ipv6Groups, isIpv4Mapped } from './address.mjs';
@@ -42,6 +46,10 @@ export const SETTINGS = Object.freeze({
   RPA_CONTROL_SERVICE_LISTEN: '[host:]port of the service listener (machines and workers); default 8080 on every address',
   RPA_CONTROL_SERVICE_MAX_CONNECTIONS: 'connections the service listener holds at most, 64 to 65536 (default 8192)',
   RPA_CONTROL_ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081',
+  RPA_CONTROL_TLS_CERT_FILE:
+    "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_CONTROL_TLS_KEY_FILE the service listener serves HTTPS and WSS itself (TLS 1.2 or later)",
+  RPA_CONTROL_TLS_KEY_FILE:
+    "a file holding that certificate's private key in PEM, unencrypted; set both or neither (without them the service listener serves plain HTTP, for a TLS proxy in front)",
   RPA_CONTROL_TRUSTED_PROXIES:
     'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
   RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
@@ -66,6 +74,10 @@ const DEFAULT_ADMIN_HOST = '127.0.0.1';
 const DEFAULT_ADMIN_PORT = 8081;
 /** A secret file is a few hundred bytes; anything far larger is the wrong file. */
 export const MAX_SECRET_FILE_BYTES = 8192;
+/** A certificate chain is a few KiB; a long chain of RSA certificates can pass 8 KiB. */
+export const MAX_CERTIFICATE_FILE_BYTES = 65_536;
+/** The oldest TLS version the service listener accepts. */
+export const TLS_MIN_VERSION = 'TLSv1.2';
 /** The widest trusted-proxy ranges accepted: wider ones would let most of the internet choose its own address. */
 const MIN_IPV4_PREFIX = 8;
 const MIN_IPV6_PREFIX = 16;
@@ -82,11 +94,12 @@ function publicHost(raw) {
   const m = /^([^:]+)(?::([1-9][0-9]{0,4}))?$/.exec(text);
   if (!m) return undefined;
   const [, host, port] = m;
-  if (port !== undefined && (Number(port) > 65_535 || Number(port) === 443)) return undefined;
+  if (port !== undefined && Number(port) > 65_535) return undefined;
   // Labels of letters, digits and inner hyphens, 1 to 63 each, joined by single dots (an IPv4 address is one too).
   const labels = host.split('.');
   if (!labels.every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return undefined;
-  return text;
+  // 443 is what a host name without a port stands for: kept as the bare name, the form the audience line writes.
+  return port === '443' ? host : text;
 }
 
 function publicHosts(env) {
@@ -102,7 +115,7 @@ function publicHosts(env) {
     const host = publicHost(entry);
     if (host === undefined) {
       throw new ConfigError(
-        'RPA_CONTROL_PUBLIC_HOSTS must list host names of letters, digits, dots and hyphens (1 to 253 characters), each with :port only when the port is not 443, and no scheme or path',
+        'RPA_CONTROL_PUBLIC_HOSTS must list host names of letters, digits, dots and hyphens (1 to 253 characters), each with an optional :port (443 when none is given), and no scheme or path',
       );
     }
     if (!hosts.includes(host)) hosts.push(host);
@@ -116,22 +129,22 @@ const fileError = (code) => Object.assign(new Error(code), { code });
 
 /**
  * Reads a secret file: opened without blocking (a FIFO with no writer does not hang), refused unless fstat says it is
- * a regular file of at most MAX_SECRET_FILE_BYTES, then read up to one byte past the limit (a file that grew is
+ * a regular file of at most maxBytes (MAX_SECRET_FILE_BYTES unless given), then read up to one byte past the limit (a file that grew is
  * refused too). Throws an error whose code is ENOTREG or EFBIG for those two, or the system's code.
  */
-export function readSecretFile(path) {
+export function readSecretFile(path, maxBytes = MAX_SECRET_FILE_BYTES) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw fileError('ENOTREG');
-    if (st.size > MAX_SECRET_FILE_BYTES) throw fileError('EFBIG');
-    const buf = Buffer.alloc(MAX_SECRET_FILE_BYTES + 1);
+    if (st.size > maxBytes) throw fileError('EFBIG');
+    const buf = Buffer.alloc(maxBytes + 1);
     let n = 0;
     for (;;) {
       const got = readSync(fd, buf, n, buf.length - n, null);
       if (got === 0) break;
       n += got;
-      if (n > MAX_SECRET_FILE_BYTES) throw fileError('EFBIG');
+      if (n > maxBytes) throw fileError('EFBIG');
     }
     return buf.subarray(0, n).toString('utf8');
   } finally {
@@ -139,22 +152,28 @@ export function readSecretFile(path) {
   }
 }
 
-/** The content of the file a *_FILE setting names, trimmed. Errors name the setting and the code only. */
-function secretFile(env, name, readFile) {
+/** The text of the file a *_FILE setting names, trimmed and not empty. Errors name the setting and the code only. */
+function settingFile(env, name, readFile, maxBytes = MAX_SECRET_FILE_BYTES) {
   const path = value(env, name);
   if (!isAbsolute(path)) throw new ConfigError(`${name} must be an absolute path to a file`);
   let text;
   try {
-    text = readFile(path);
+    text = readFile(path, maxBytes);
   } catch (err) {
     if (err?.code === 'ENOTREG') throw new ConfigError(`${name} must name a regular file (not a directory, a pipe or a device)`);
-    if (err?.code === 'EFBIG') throw new ConfigError(`${name} is larger than ${MAX_SECRET_FILE_BYTES} bytes: is it the right file?`);
+    if (err?.code === 'EFBIG') throw new ConfigError(`${name} is larger than ${maxBytes} bytes: is it the right file?`);
     throw new ConfigError(`cannot read ${name} (${typeof err?.code === 'string' ? err.code : 'error'})`);
   }
   if (typeof text !== 'string') text = String(text);
-  if (text.length > MAX_SECRET_FILE_BYTES) throw new ConfigError(`${name} is larger than ${MAX_SECRET_FILE_BYTES} bytes: is it the right file?`);
+  if (text.length > maxBytes) throw new ConfigError(`${name} is larger than ${maxBytes} bytes: is it the right file?`);
   text = text.trim();
   if (text === '') throw new ConfigError(`${name} is empty`);
+  return text;
+}
+
+/** The content of a secret file: one line of text. */
+function secretFile(env, name, readFile) {
+  const text = settingFile(env, name, readFile);
   // A file saved as UTF-16 (Windows PowerShell 5.1's > and Out-File) holds NUL bytes; a control character is a mistake.
   if (/[\u0000-\u001f\u007f]/.test(text)) throw new ConfigError(`${name} must hold one line of UTF-8 text`);
   return text;
@@ -345,6 +364,85 @@ function adminKey(env, readFile) {
   return Object.freeze(settings);
 }
 
+const TLS_CERT = 'RPA_CONTROL_TLS_CERT_FILE';
+const TLS_KEY = 'RPA_CONTROL_TLS_KEY_FILE';
+const errorCode = (err) => (typeof err?.code === 'string' ? err.code : 'error');
+
+/** A PEM file's text: no NUL or other control character than line ends and tabs, and a -----BEGIN line. */
+function pemFile(env, name, readFile, maxBytes) {
+  const text = settingFile(env, name, readFile, maxBytes);
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text) || !text.includes('-----BEGIN ')) {
+    throw new ConfigError(`${name} must hold PEM text (lines from -----BEGIN to -----END), saved as UTF-8 or ASCII`);
+  }
+  return text;
+}
+
+/**
+ * The service listener's own TLS: undefined unless RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE are both set
+ * (the listener then serves plain HTTP, for a TLS proxy in front). Refused: one without the other, a file that cannot
+ * be read or holds no PEM certificate or key, an encrypted key, a key that is not the first certificate's. A public host
+ * name the certificate does not name is pushed onto `warnings`. The key is kept as a property JSON, logs, String() and
+ * util.inspect do not show; no message holds a path or any part of a file.
+ */
+function tls(env, readFile, hosts, warnings) {
+  const certSet = value(env, TLS_CERT) !== '';
+  const keySet = value(env, TLS_KEY) !== '';
+  if (!certSet && !keySet) return undefined;
+  if (certSet !== keySet) {
+    const [missing, given] = certSet ? [TLS_KEY, TLS_CERT] : [TLS_CERT, TLS_KEY];
+    throw new ConfigError(
+      `${missing} is required with ${given}: set both for the service listener to serve HTTPS itself, or neither for plain HTTP behind a TLS proxy`,
+    );
+  }
+  const cert = pemFile(env, TLS_CERT, readFile, MAX_CERTIFICATE_FILE_BYTES);
+  const key = pemFile(env, TLS_KEY, readFile, MAX_SECRET_FILE_BYTES);
+  let leaf;
+  try {
+    leaf = new X509Certificate(cert);
+  } catch (err) {
+    throw new ConfigError(`${TLS_CERT} must hold a PEM certificate chain, the server's own certificate first (${errorCode(err)})`);
+  }
+  // PKCS#8 (BEGIN ENCRYPTED PRIVATE KEY) or the older OpenSSL form (Proc-Type: 4,ENCRYPTED): the error codes differ by
+  // OpenSSL version, the PEM text does not.
+  if (/-----BEGIN ENCRYPTED PRIVATE KEY-----|^Proc-Type: *4, *ENCRYPTED/m.test(key)) {
+    throw new ConfigError(`${TLS_KEY} holds an encrypted key: RPA Control reads the key unencrypted, so protect the file instead`);
+  }
+  let privateKey;
+  try {
+    privateKey = createPrivateKey(key);
+  } catch (err) {
+    throw new ConfigError(`${TLS_KEY} must hold a PEM private key (${errorCode(err)})`);
+  }
+  let fits = false;
+  try {
+    fits = leaf.checkPrivateKey(privateKey);
+  } catch {
+    fits = false;
+  }
+  if (!fits) {
+    throw new ConfigError(
+      `${TLS_KEY} does not fit the certificate in ${TLS_CERT}: the key must be the private key of the first certificate in that file (the server's own, before its issuers)`,
+    );
+  }
+  try {
+    createSecureContext({ cert, key, minVersion: TLS_MIN_VERSION });
+  } catch (err) {
+    throw new ConfigError(`${TLS_CERT} and ${TLS_KEY} cannot be used for TLS (${errorCode(err)})`);
+  }
+  for (const entry of hosts) {
+    const host = entry.replace(/:[0-9]+$/, '');
+    const named = isIP(host) === 0 ? leaf.checkHost(host) !== undefined : leaf.checkIP(host) !== undefined;
+    if (!named) {
+      warnings.push(`the certificate in ${TLS_CERT} does not name ${host}, a host of RPA_CONTROL_PUBLIC_HOSTS: machines and n8n that dial it refuse the connection`);
+    }
+  }
+  const settings = { cert };
+  Object.defineProperty(settings, 'key', { value: key, enumerable: false });
+  Object.defineProperty(settings, inspect.custom, { value: () => '{ cert: [PEM certificate chain], key: [hidden] }' });
+  Object.defineProperty(settings, 'toString', { value: () => '[TLS settings]' });
+  return Object.freeze(settings);
+}
+
 /** A name for comparison: upper case, no underscores, each word without a plural ending. */
 const normalName = (name) =>
   name
@@ -381,8 +479,9 @@ export function closeSetting(name) {
 
 /**
  * Reads the settings. Throws ConfigError (a message for the operator, never a secret, a value or a file path) when one
- * is missing or wrong. Returns a frozen object; `warnings` lists the RPA_CONTROL_ names this version ignores, for the
- * service to log at error level.
+ * is missing or wrong. Returns a frozen object; `warnings` lists the RPA_CONTROL_ names this version ignores and the
+ * public host names the TLS certificate does not name, for the service to log at error level. `tls` is the service
+ * listener's certificate and key, or undefined for plain HTTP.
  * @param {Record<string, string | undefined>} [env]
  * @param {{ readFile?: (path: string) => string }} [io] for tests
  */
@@ -410,8 +509,9 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
   if (service.port === admin.port) {
     throw new ConfigError('RPA_CONTROL_ADMIN_LISTEN must use another port than RPA_CONTROL_SERVICE_LISTEN: the admin listener is a separate port with its own network rules');
   }
+  const hosts = publicHosts(env);
   return Object.freeze({
-    publicHosts: Object.freeze(publicHosts(env)),
+    publicHosts: Object.freeze(hosts),
     database: database(env, readFile),
     service: Object.freeze({ ...service, maxConnections: wholeNumber(env, 'RPA_CONTROL_SERVICE_MAX_CONNECTIONS', 8192, 64, 65_536) }),
     admin: Object.freeze(admin),
@@ -419,6 +519,7 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
     requirePolicy: flag(env, 'RPA_CONTROL_REQUIRE_POLICY'),
     approveNewMachines: flag(env, 'RPA_CONTROL_APPROVE_NEW_MACHINES'),
     adminKey: adminKey(env, readFile),
+    tls: tls(env, readFile, hosts, warnings),
     warnings: Object.freeze(warnings),
   });
 }

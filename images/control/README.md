@@ -19,7 +19,9 @@ older Node stops at once with "bad option", before any log line.
 At start it reads its settings, checks the database schema as the runtime role (it never migrates: run the migration
 step first, see below) and opens two listeners:
 
-- the **service listener** (machines and n8n workers; network rules: those subnets only), and
+- the **service listener** (machines and n8n workers; network rules: those subnets only), which serves HTTPS and WSS
+  itself when `RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE` are set (see [TLS and the one address](#tls-and-the-one-address)), and
+  plain HTTP for a TLS proxy or load balancer in front otherwise, and
 - the **admin listener** (console, admin API and `/metrics`), on another port. It listens on `127.0.0.1` unless
   `RPA_CONTROL_ADMIN_LISTEN` names another address: `/metrics` there has no authentication and its labels carry queue
   names. When you open it to the network (to scrape metrics, or for the console), your network rules must keep n8n,
@@ -32,7 +34,11 @@ with `Retry-After: 5` otherwise (and while it shuts down). It is true on every r
 both listeners carries `Cache-Control: no-store`, so no cache in between serves one client's answer to another.
 
 **On Kubernetes**, point the liveness and readiness probes at `/healthz` on the service listener (port 8080 by
-default): the admin listener is on `127.0.0.1` and a probe from the kubelet cannot reach it there. To scrape
+default; `scheme: HTTPS` when RPA Control serves TLS itself, which the kubelet does without checking the certificate):
+the admin listener is on `127.0.0.1` and a probe from the kubelet cannot reach it there. The image's own health check
+asks the same `/healthz` on the container's loopback, over HTTPS when `RPA_CONTROL_TLS_CERT_FILE` is set, validating
+the certificate: the file is its only trust anchor (no CA has to be in a trust store) and the name is checked against
+the first of `RPA_CONTROL_PUBLIC_HOSTS`. To scrape
 `/metrics`, set `RPA_CONTROL_ADMIN_LISTEN` to the pod's address (`$(POD_IP):8081` from the downward API, or `8081` for
 every address) and add a NetworkPolicy that admits only the metrics scraper to that port.
 
@@ -75,13 +81,15 @@ rollback.
 
 | Setting | Meaning | Default |
 |---|---|---|
-| `RPA_CONTROL_PUBLIC_HOSTS` | The host names machines dial, comma-separated, lowercase, with `:port` only when it is not 443 (`rpa.example.com,rpa.example.com:8443`); at most 32. Machines' signed texts name one of them, and RPA Control checks them against this list, never against the request's `Host`. | required |
+| `RPA_CONTROL_PUBLIC_HOSTS` | The host names machines dial, comma-separated, lowercase, each with an optional `:port` (`rpa.example.com,rpa.example.com:8443`; `:443` is the same as none); at most 32. Machines' signed texts name one of them, and RPA Control checks them against this list, never against the request's `Host`. The first one is the address client keys are bound to. | required |
 | `RPA_CONTROL_DATABASE_URL_FILE` | A file holding the `postgres://` URL of the runtime role, password included. | one of these two is required |
 | `RPA_CONTROL_DATABASE_URL` | The `postgres://` URL without a password (refused with one). | |
 | `RPA_CONTROL_DATABASE_PASSWORD_FILE` | A file holding the password, for a URL that has none. | none |
 | `RPA_CONTROL_DATABASE_POOL_MAX` | Database connections at most, 1 to 100. | `10` |
 | `RPA_CONTROL_ALLOW_NEWER_SCHEMA` | `1`: start on a database migrated by the next release (a rollback by one release; see Migrations). | `0` |
 | `RPA_CONTROL_SERVICE_LISTEN` | `[host:]port` of the service listener (an IPv6 host in brackets). | `8080`, every address |
+| `RPA_CONTROL_TLS_CERT_FILE` | A file holding the service listener's certificate chain in PEM, the server's own certificate first (64 KiB at most). With `RPA_CONTROL_TLS_KEY_FILE` the service listener serves HTTPS and WSS itself. | none: plain HTTP |
+| `RPA_CONTROL_TLS_KEY_FILE` | A file holding that certificate's private key in PEM, unencrypted: a secret file like the others. Set both or neither. | none |
 | `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` | Connections the service listener holds at most, 64 to 65536. | `8192` |
 | `RPA_CONTROL_ADMIN_LISTEN` | `[host:]port` of the admin listener; must be another port. A port alone means every address. | `127.0.0.1:8081` |
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
@@ -100,11 +108,35 @@ an n8n worker running a Code node included, could step around those limits.
 Names such as `RPA_CONTROL_ADMIN_PORT`, `RPA_CONTROL_SERVICE_PORT`, `RPA_CONTROL_SERVICE_HOST` or `RPA_CONTROL_PORT`
 are what Kubernetes injects for a Service named `rpa-control`, `rpa-control-admin` or `rpa-control-service`; they are
 ignored and do not change where RPA Control listens. The listen settings are `RPA_CONTROL_SERVICE_LISTEN` and
-`RPA_CONTROL_ADMIN_LISTEN`.
+`RPA_CONTROL_ADMIN_LISTEN`. (In the Compose stack, `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT` are settings of
+its `.env` file, which the stack turns into these; they are not passed to RPA Control.)
+
+### TLS and the one address
+
+RPA Control has one address: `https://host[:port]`, the port only when it is not 443. The machines' `-ControlUrl`, the
+first entry of `RPA_CONTROL_PUBLIC_HOSTS` and the URL of the RPA Control credential in n8n are that same address, and the
+client keys RPA Control hands out are bound to it. There is no plain-HTTP address for machines or for n8n: they connect
+over `https://` and `wss://` only, and both must trust the certificate: a public CA's already, a private CA's through the
+trusted root certificates of the Windows machine and the **CA Certificate** field of the credential.
+
+TLS is served one of two ways:
+
+- **By RPA Control itself**: set `RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE`. The service listener then
+  serves HTTPS and WSS (TLS 1.2 or later, Node's default cipher suites; a handshake that has not finished within 10 s is
+  dropped). The admin listener stays plain HTTP on its own port. The files are read once, at start: restart RPA Control
+  after renewing the certificate. Once the certificate has expired the container shows unhealthy, because the image's
+  health check validates it (and so do the machines and n8n). Start fails with one line when one of the two is set without the other, a file
+  cannot be read or holds no PEM certificate or key, the key is encrypted, or the key is not the first certificate's.
+  A host of `RPA_CONTROL_PUBLIC_HOSTS` the certificate does not name is logged at error level at start (machines and n8n
+  would refuse the connection). The Compose stack's `desktop` profile works this way: `RPA_CONTROL_HOST`, optionally
+  `RPA_CONTROL_PORT`, and `tls_cert.pem` and `tls_key.pem` in the secrets folder (`.env.example`).
+- **By a TLS proxy or load balancer in front**: leave both unset; the service listener serves plain HTTP to the proxy,
+  and `RPA_CONTROL_PUBLIC_HOSTS` is the proxy's host and port, not the listener's. List the proxy's own addresses in
+  `RPA_CONTROL_TRUSTED_PROXIES`. Keep the plain listener on a network only the proxy reaches.
 
 ### Metrics
 
-`GET /metrics` on the admin listener, Prometheus text, gauges only. Counts and fixed names: never a machine name, a
+`GET /metrics` on the admin listener, Prometheus text, gauges and one counter. Counts and fixed names: never a machine name, a
 pool, a key's name, a token, a hash or a payload. Database numbers are read at most once per 5 seconds; when the
 database cannot be read they are left out and `rpa_control_database_up` is `0`.
 
@@ -115,6 +147,7 @@ database cannot be read they are left out and `rpa_control_database_up` is `0`.
 | `rpa_control_machines_connected` | Machines with an authenticated connection to this replica |
 | `rpa_control_channels_open` | Data channels open on this replica |
 | `rpa_control_runs_waiting` | Workers waiting for a free machine on this replica |
+| `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started; each one is also logged as `machine did not open its data channel` with the machine id |
 | `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
 | `rpa_control_queue_items{queue,status}` | Work queue items by queue and status (`new`, `deferred`, `in_progress`, `review`) |
 | `rpa_control_audit_outbox_pending` | Audit events not yet delivered |
@@ -142,7 +175,7 @@ same pool. A revoked key is never accepted again. Every enrollment is an audit e
 
 ### Admin API
 
-`/v1/admin/*` on the admin listener only: `tokens` (GET, POST `{pool, uses?, hours?}`, DELETE `tokens/<id>`),
+`/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST `{name, pools, queues, expiresAt?}`, POST
 `client-keys/<id>/revoke`) and
@@ -152,6 +185,14 @@ client key is shown once, in the answer that makes it. A client key is handed ou
 to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark
 the machine, then drop its machine leg (revoke sends `revoked` first; release closes with `machine_released`); the
 machine's next connection is refused.
+
+To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
+token itself) and `control token revoke <id>` (or POST `/v1/admin/tokens/<id>/revoke`) ends it at once: it is refused at
+enrollment like an unknown one, a second call answers the same, and the first writes an audit event `token.revoke`.
+
+If the admin key has expired, the command line says so before it sends anything, and the service logs one warning at
+start: set `RPA_CONTROL_ADMIN_KEY_EXPIRES` to a future time and restart RPA Control. A caller of the API always gets the
+same 401.
 
 To turn off a client key that leaked, revoke it by its id (`control key list` shows the ids, never a key): `control key
 revoke <id>`, or POST `/v1/admin/client-keys/<id>/revoke`. It sets `revoked_at` once (a second call answers the same and
@@ -177,7 +218,7 @@ does the same with `--admin-url` and the admin key in a file or on standard inpu
 Make an admin key once, into a file only the service can read:
 
 ```sh
-node -e "console.log('rpa_ak_' + require('crypto').randomBytes(32).toString('base64url'))" > admin-key
+printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key
 ```
 
 ## Migrations

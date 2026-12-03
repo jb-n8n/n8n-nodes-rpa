@@ -156,6 +156,13 @@ public sealed class FakeDataChannels : IDataChannels
     /// <summary>When set, a channel is recorded and then fails with this before it opens.</summary>
     public Exception? Fails { get; set; }
 
+    /// <summary>What the connector reads as the data channels' Busy; RaiseBusyChanged tells it that it changed.</summary>
+    public bool Busy { get; set; }
+
+    public event Action? BusyChanged;
+
+    public void RaiseBusyChanged() => BusyChanged?.Invoke();
+
     public async Task ServeAsync(DataChannelRequest request, Action opened, CancellationToken ct)
     {
         if (Fails is { } failure)

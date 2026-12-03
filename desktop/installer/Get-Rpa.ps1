@@ -1,8 +1,8 @@
 # Gets the RPA Windows package of the release this file is published with, checks it, unpacks it and starts its
 # installer. Run it from an administrator Windows PowerShell (powershell.exe, 64-bit):
 #
-#   .\Get-Rpa.ps1 -ControlUrl <RPA Control's https address> -EnrollmentTokenFile <file> [-RequireAttestation]
-#                 [-Zip <path>] [the other parameters of Install-Rpa.ps1]
+#   .\Get-Rpa.ps1 -ControlUrl <RPA Control's https address> -EnrollmentTokenFile <file> [-Name <machine name>]
+#                 [-RequireAttestation] [-Zip <path>] [the other parameters of Install-Rpa.ps1]
 #   .\Get-Rpa.ps1 -AllowFrom <n8n's IP address> [-RequireAttestation] [-Zip <path> [-BrowserZip <path>]]
 #                 [the other parameters of Install-Rpa.ps1, -WithBrowser among them]
 #
@@ -75,6 +75,7 @@ param(
   [string]$ControlUrl,
   [Security.SecureString]$EnrollmentToken,
   [string]$EnrollmentTokenFile,
+  [string]$Name,
   [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -87,7 +88,7 @@ $Repository = 'jb-n8n/n8n-nodes-rpa'
 $PackageName = 'rpa-windows-x64'
 $BrowserPackageName = 'rpa-browser-windows-x64'
 # Install-Rpa.ps1's parameters, in its order: what is passed on, and how it is shown.
-$InstallParameters = @('User', 'UserPassword', 'RunnerPort', 'BrowserPort', 'AllowFrom', 'AllowFromAnyAddress', 'IncludePublicNetwork', 'Address', 'NoBrowser', 'WithBrowser', 'NoFirewall', 'AutoSignIn', 'Unattended', 'IdleSeconds', 'ControlUrl', 'EnrollmentToken', 'EnrollmentTokenFile', 'Force')
+$InstallParameters = @('User', 'UserPassword', 'RunnerPort', 'BrowserPort', 'AllowFrom', 'AllowFromAnyAddress', 'IncludePublicNetwork', 'Address', 'NoBrowser', 'WithBrowser', 'NoFirewall', 'AutoSignIn', 'Unattended', 'IdleSeconds', 'ControlUrl', 'EnrollmentToken', 'EnrollmentTokenFile', 'Name', 'Force')
 
 # A path the person typed, as a full path: a relative one is resolved against PowerShell's current location (not the
 # process's folder, which .NET uses and which is not where the person is), as the file system would read what was

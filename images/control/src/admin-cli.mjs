@@ -4,12 +4,14 @@
 // 127.0.0.1:8081) and reads the admin key from RPA_CONTROL_ADMIN_KEY_FILE, the service's own settings: nothing secret
 // is typed, and a key or token on the command line is refused. A token or client key is printed once, on stdout.
 //   token --pool <pool> [--uses <1-500>] [--hours <1-168>]
+//   token list | token revoke <id>
 //   machines
 //   approve | release | revoke <machine name>
-//   key create --pools <a,b> [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>]
+//   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>]
 //   key list
 //   key revoke <id>
-// --json prints RPA Control's answer as it came. Exit codes: 0 done, 1 refused or unreachable, 2 usage.
+// --json prints RPA Control's answer as it came. Exit codes (as npx n8n-nodes-rpa control): 0 done, 1 usage, 2 refused
+// or unreachable.
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -17,9 +19,10 @@ import { adminKeyText, ConfigError, loadConfig } from './config.mjs';
 
 export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token --pool <pool> [--uses <1-500>] [--hours <1-168>]   make an enrollment token (shown once)
+  token list | token revoke <id>                           list the tokens (never a token); end one at once
   machines                                                 list the machines
   approve | release | revoke <machine name>                change a machine's status
-  key create --pools <a,b> [--queues <a,b>] [--name <name>] [--expires <time>]
+  key create --pools <a,b> --queues <a,b> [--name <name>] [--expires <time>]   (at least one of the two)
                                                            make a client key for n8n (shown once)
   key list                                                 list the client keys (id, name, scope, state; never a key)
   key revoke <id>                                          turn a client key off at once and end its connections
@@ -28,6 +31,7 @@ The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from R
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch)_/;
 const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires']);
+const EXIT = Object.freeze({ ok: 0, usage: 1, refused: 2 });
 const TIMEOUT_MS = 30_000;
 
 class UsageError extends Error {}
@@ -62,9 +66,26 @@ const whole = (text, name) => {
   return Number(text);
 };
 
+/** --expires as RPA Control's time format (UTC with milliseconds): an RFC 3339 time, or a date (its midnight UTC). */
+export function expiry(text) {
+  const t = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(text) ? `${text}T00:00:00Z` : text;
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/i.test(t)) return undefined;
+  const at = new Date(t);
+  if (Number.isNaN(at.getTime())) return undefined;
+  // A date that rolls over (31 February) is not one.
+  const [y, m, d] = t.slice(0, 10).split('-').map(Number);
+  if (new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10) !== t.slice(0, 10)) return undefined;
+  return at.toISOString();
+}
+
 /** The request a command makes: [method, path, body]. */
 function request({ words, flags }) {
   const [command, ...rest] = words;
+  if (command === 'token' && rest.length === 1 && rest[0] === 'list') return ['GET', '/v1/admin/tokens'];
+  if (command === 'token' && rest.length === 2 && rest[0] === 'revoke') {
+    if (!UUID.test(rest[1])) throw new UsageError('a token id is a UUID, as `token list` shows it');
+    return ['POST', `/v1/admin/tokens/${rest[1].toLowerCase()}/revoke`];
+  }
   if (command === 'token' && rest.length === 0) {
     if (!flags.pool) throw new UsageError('token needs --pool');
     const body = { pool: flags.pool };
@@ -81,9 +102,13 @@ function request({ words, flags }) {
   }
   if (command === 'key' && rest.length === 1 && rest[0] === 'create') {
     const pools = list(flags.pools);
-    if (pools.length === 0) throw new UsageError('key create needs --pools');
-    const body = { name: flags.name ?? 'n8n', pools, queues: list(flags.queues) };
-    if (flags.expires !== undefined) body.expiresAt = flags.expires;
+    const queues = list(flags.queues);
+    if (pools.length + queues.length === 0) throw new UsageError('key create needs --pools, --queues or both: a client key reaches at least one pool or queue');
+    const body = { name: flags.name ?? 'n8n', pools, queues };
+    if (flags.expires !== undefined) {
+      body.expiresAt = expiry(flags.expires);
+      if (!body.expiresAt) throw new UsageError('--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)');
+    }
     return ['POST', '/v1/admin/client-keys', body];
   }
   if (command === 'key' && rest.length === 1 && rest[0] === 'list') return ['GET', '/v1/admin/client-keys'];
@@ -96,6 +121,13 @@ function request({ words, flags }) {
 
 /** What a successful answer prints. A token or client key appears once. */
 function text(method, path, json) {
+  if (method === 'GET' && path === '/v1/admin/tokens') {
+    if (json.tokens.length === 0) return 'No enrollment token has been made yet.';
+    return json.tokens
+      .map((t) => [t.id, t.pool, `${t.usesLeft} ${t.usesLeft === 1 ? 'use' : 'uses'} left`, `expires ${t.expiresAt}`, t.ended ? 'ended' : 'active'].join('  '))
+      .join('\n');
+  }
+  if (path.endsWith('/revoke') && path.startsWith('/v1/admin/tokens/')) return `Enrollment token ${json.id} for pool ${json.pool} is ended: no machine can enroll with it.`;
   if (path === '/v1/admin/tokens') {
     return `Enrollment token for pool ${json.pool}: ${json.uses} ${json.uses === 1 ? 'use' : 'uses'}, valid until ${json.expiresAt}. Shown this once:\n${json.token}`;
   }
@@ -133,7 +165,7 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   } catch (e) {
     if (!(e instanceof UsageError)) throw e;
     err(e.message);
-    return 2;
+    return EXIT.usage;
   }
   let origin;
   let key;
@@ -142,12 +174,17 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     key = adminKeyText(env, readFile ? { readFile } : {});
     if (config.adminKey === undefined || key === undefined) {
       err('The admin key is off: set RPA_CONTROL_ADMIN_KEY_FILE and RPA_CONTROL_ADMIN_KEY_EXPIRES for RPA Control.');
-      return 1;
+      return EXIT.refused;
+    }
+    // The expiry this process was started with, said before anything is sent (the service answers 401 for every reason).
+    if (Date.now() >= Date.parse(config.adminKey.expiresAt)) {
+      err(`the admin key expired on ${config.adminKey.expiresAt}: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and restart RPA Control`);
+      return EXIT.refused;
     }
     origin = adminOrigin(config.admin);
   } catch (e) {
     err(e instanceof ConfigError ? e.message : 'cannot read the settings');
-    return 1;
+    return EXIT.refused;
   }
   const [method, path, body] = req;
   let res;
@@ -163,14 +200,14 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     answer = await res.json().catch(() => undefined);
   } catch {
     err(`RPA Control's admin listener does not answer at ${origin}.`);
-    return 1;
+    return EXIT.refused;
   }
   if (!res.ok || answer === undefined) {
     err(`RPA Control refused: ${typeof answer?.error === 'string' ? answer.error : `HTTP ${res.status}`}${typeof answer?.message === 'string' ? ` (${answer.message})` : ''}`);
-    return 1;
+    return EXIT.refused;
   }
   out(parsed.json ? JSON.stringify(answer) : text(method, path, answer));
-  return 0;
+  return EXIT.ok;
 }
 
 function isMainModule() {

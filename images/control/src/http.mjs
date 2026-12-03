@@ -1,7 +1,10 @@
 // The two HTTP listeners of RPA Control and the helpers the legs share.
 //
 // The service listener takes machines and n8n workers; the admin listener, on another port with its own network
-// rules, takes the console, the admin API and metrics. Which paths belong to which is fixed here, and a route for the
+// rules, takes the console, the admin API and metrics. The service listener serves HTTPS and WSS itself when it is given
+// a certificate and key (RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE: TLS 1.2 or later, Node's default
+// cipher suites, the TLS handshake within the request head's time limit), and plain HTTP otherwise, for a TLS proxy in
+// front. The admin listener is always plain HTTP. Which paths belong to which is fixed here, and a route for the
 // other listener's paths cannot be registered (it throws), so an admin route can never be reached from the network
 // the machines use, and the reverse. /healthz is on both.
 //
@@ -16,14 +19,17 @@
 // Limits (DEFAULT_LIMITS): the request head within 10 s, the whole request within 30 s, an idle keep-alive connection
 // closed after 5 s, all checked every second; a head of at most 16 KiB and 100 header fields (more: 431, closed). The
 // service listener holds at most a configured number of connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS); past it
-// a new connection is closed at once. Per-address limits are the legs' own.
+// a new connection is closed at once. Per-address limits are the legs' own. An upgraded connection has TCP keep-alive
+// on (UPGRADED_KEEPALIVE_MS).
 //
 // The stop has two parts, so that the legs can close their upgraded sockets in between (server.mjs): drain(graceMs)
 // takes no new connections and lets requests in progress finish, then closes the HTTP connections left; after the legs'
 // closers, closeRemaining(waitMs) waits for the connections still open and destroys what is left.
 import { createServer, STATUS_CODES, validateHeaderName, validateHeaderValue } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { ipv6Groups, normalizeIp } from './address.mjs';
+import { TLS_MIN_VERSION } from './config.mjs';
 import { redact } from './log.mjs';
 
 /** Paths of the service listener: the machine leg, the worker leg, data channels, enrollment, queues, audit intake. */
@@ -51,6 +57,14 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxHeaderSize: 16 * 1024,
   maxHeaders: 100,
 });
+/**
+ * TCP keep-alive on every upgraded connection (machine legs, worker legs, data channels), after this long idle. A peer
+ * whose host vanished without closing (a crash, a lost network) is then noticed by the operating system's probes and
+ * its connection closes, which ends what it held: a waiting place, or a data channel and the machine it reserved. A
+ * joined data channel carries no pings of RPA Control, so this is what bounds it. A choice of RPA Control, not a value
+ * of the protocol.
+ */
+export const UPGRADED_KEEPALIVE_MS = 15_000;
 /** Statuses answered before the request body is read: the connection is closed instead of reading the body. */
 const CLOSING_STATUSES = new Set([404, 405, 413, 431]);
 
@@ -200,11 +214,13 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  * Throws at registration for a path of the other listener, a malformed path or a route registered twice.
  * @param {'service' | 'admin'} kind
  * @param {{ log: ReturnType<import('./log.mjs').createLogger>, proxies: BlockList, limits?: Partial<typeof DEFAULT_LIMITS>,
- *   maxConnections?: number }} options maxConnections: none when absent
+ *   maxConnections?: number, tls?: { cert: string, key: string } }} options maxConnections: none when absent; tls: the
+ *   service listener's certificate chain and key (config.tls), HTTPS and WSS instead of plain HTTP
  */
-export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections }) {
+export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections, tls }) {
   const limits = { ...DEFAULT_LIMITS, ...limitOptions };
   if (kind !== 'service' && kind !== 'admin') throw new TypeError(`unknown listener ${kind}`);
+  if (tls !== undefined && kind !== 'service') throw new TypeError('only the service listener serves TLS');
   /** @type {Map<string, Map<string, Function>>} exact path -> method -> handler */
   const exact = new Map();
   /** @type {{prefix: string, methods: Map<string, Function>}[]} longest first */
@@ -271,25 +287,31 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     };
   }
 
-  const server = createServer({
+  const httpOptions = {
     headersTimeout: limits.headersTimeout,
     requestTimeout: limits.requestTimeout,
     keepAliveTimeout: limits.keepAliveTimeout,
     connectionsCheckingInterval: limits.connectionsCheckingInterval,
     maxHeaderSize: limits.maxHeaderSize,
-  });
+  };
+  // A TLS handshake that has not finished within the request head's limit is dropped (Node's own default is 120 s).
+  const server = tls
+    ? createHttpsServer({ ...httpOptions, cert: tls.cert, key: tls.key, minVersion: TLS_MIN_VERSION, handshakeTimeout: limits.headersTimeout })
+    : createServer(httpOptions);
   // Node's own header count limit drops or refuses extra fields depending on the version; with it off, every field is
   // kept (the head is still at most maxHeaderSize) and the count is checked below the same way on every version.
   server.maxHeadersCount = 0;
   if (maxConnections !== undefined) server.maxConnections = maxConnections;
   const tooManyHeaders = (req) => req.rawHeaders.length > 2 * limits.maxHeaders;
 
-  // Every connection, and those still speaking HTTP (an upgraded socket leaves that set: it is its leg's).
+  // Every connection, and those still speaking HTTP (an upgraded socket leaves that set: it is its leg's). With TLS these
+  // are the TLS sockets once their handshake is done, the sockets the requests and upgrades come on; a connection still
+  // in its handshake is in neither set and is dropped by the handshake's own time limit.
   const sockets = new Set();
   const httpSockets = new Set();
   let draining = false;
   let socketClosed;
-  server.on('connection', (socket) => {
+  server.on(tls ? 'secureConnection' : 'connection', (socket) => {
     sockets.add(socket);
     httpSockets.add(socket);
     socket.on('close', () => {
@@ -339,6 +361,7 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   server.on('upgrade', (req, socket, head) => {
     httpSockets.delete(socket);
     socket.on('error', () => {});
+    socket.setKeepAlive(true, UPGRADED_KEEPALIVE_MS);
     const path = targetPath(req.url);
     if (tooManyHeaders(req)) {
       log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 431 });
