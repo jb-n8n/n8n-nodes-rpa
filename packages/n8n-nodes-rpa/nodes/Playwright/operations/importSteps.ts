@@ -17,6 +17,7 @@ import { isQueueMode, openGuardStore, queueNeedsRedis, redisAttached, type Guard
 import { nonSecretStart, passwordChangeVariables, secretTypedInto, stepVariables, workflowFile, type CredentialRef, type PassedOn } from '../import/workflow.js';
 import { lazyChatModel } from '../model.js';
 import { configErrorItem, desktopRepairedStepsJson, plain, repairedStepsItem, repairedStepsJson, slug } from '../output.js';
+import { STEP_VERIFY_CREDENTIAL } from '../step-credentials.js';
 import { codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
 import {
   asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserEndpoint, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, isObject, literalBoolean, literalRaw,
@@ -706,7 +707,7 @@ function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffe
 
 /**
  * The RPA credentials on this node, by id and name only, for the workflow file: the RPA Browser and RPA Site Login the
- * import used, and the RPA Step Signing and RPA Desktop Runner slots it never reads (no getCredentials). A credential's
+ * import used, and the RPA Step Verification and RPA Desktop Runner slots it never reads (no getCredentials). A credential's
  * values never leave n8n's store here. A slot Runs On hides passes nothing on.
  */
 function passedOn(node: { credentials?: Record<string, { id: string | null; name: string }> }, hidden: (type: string) => boolean): PassedOn {
@@ -715,7 +716,7 @@ function passedOn(node: { credentials?: Record<string, { id: string | null; name
     return c && typeof c.id === 'string' && c.id !== '' && typeof c.name === 'string' ? { id: c.id, name: c.name } : undefined;
   };
   const out: PassedOn = {};
-  const pairs = [['browser', CREDENTIALS.browser], ['siteLogin', CREDENTIALS.siteLogin], ['signing', CREDENTIALS.signing], ['desktopRunner', CREDENTIALS.desktopRunner]] as const;
+  const pairs = [['browser', CREDENTIALS.browser], ['siteLogin', CREDENTIALS.siteLogin], ['verify', STEP_VERIFY_CREDENTIAL], ['desktopRunner', CREDENTIALS.desktopRunner]] as const;
   for (const [slot, type] of pairs) {
     const r = ref(type);
     if (r) out[slot] = r;

@@ -23,9 +23,11 @@ describe('example-scheduled-bot.json', () => {
     expect(sticky(t, 'First run').color).toBe(COLOUR.grey);
     expect(sticky(t, 'Why signed steps').color).toBe(COLOUR.grey);
     const map = sticky(t, 'Set once').content;
-    for (const s of ['**RPA Browser**: Run steps', '**RPA Site Login**: Run steps', '**RPA Step Signing**: Run steps', '**Chat model**', '**Alert on failure**', 'RPA: Approve by email', 'the two Data Tables are created on the first run']) {
+    for (const s of ['**RPA Browser**: Run steps', '**RPA Site Login**: Run steps', '**RPA Step Verification**: Run steps', '**RPA Step Signing**: Sign steps in workflow 3 only', '**Chat model**', '**Alert on failure**', 'RPA: Approve by email', 'the two Data Tables are created on the first run']) {
       expect(map).toContain(s);
     }
+    // The workflow that runs the bot checks approvals and never holds the key that makes them.
+    expect(map).not.toContain('**RPA Step Signing**: Run steps');
     const checklist = sticky(t, 'Change per site').content;
     for (const s of ['`name` in **Settings**', '**RPA Site Login**', '**Goal**', '**Options → ID Pattern**', 'nothing else']) expect(checklist).toContain(s);
     // A different Site Login needs its own copy of workflow 3, and the copy's Approve steps must call it.

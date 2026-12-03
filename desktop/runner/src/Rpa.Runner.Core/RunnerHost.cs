@@ -106,6 +106,7 @@ public sealed class RunnerHost : IAsyncDisposable
         paths ??= new DefaultPathSecurity();
         paths.CreatePrivateDirectory(options.DataDir);
         var policy = RunnerPolicy.Load(options.PolicyPath);
+        policy.CheckHelperFolders(paths.NonAdminWriteAccess, options.PolicyPath);
         log.Info($"policy loaded: {policy.AllowedApps.Count} allowed app(s), {policy.WriteControls.Count} write control(s), " +
                  $"{policy.GatedKeys.Count} gated key(s), maxFileBytes={policy.MaxFileBytes}");
         var cert = CertificateStore.LoadOrCreate(options.DataDir, protector, log);

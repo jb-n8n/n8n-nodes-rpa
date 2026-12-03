@@ -5,7 +5,10 @@ and the use of the admin key. Each record is an **audit event**, a JSON object. 
 database (the audit outbox) and, when you configure an address, delivered to your SIEM over HTTPS as signed JSON lines.
 
 This page is for the people who run the SIEM or answer an auditor: what each event means, its fields, how delivery
-works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up, see
+works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up: with compose,
+[the install page](../install/rpa-control.md#11-afterwards) (one setting in `.env`); with the Helm chart,
+[Audit delivery](../install/rpa-control-kubernetes.md#audit-delivery); on Amazon ECS,
+[the module's audit inputs](../install/rpa-control-kubernetes.md#amazon-ecs). The settings themselves:
 [Audit delivery](../../images/control/README.md#audit-delivery) in the RPA Control README.
 
 The RPA node in n8n sends its own events in the same format, with the same signature, to the same kind of receiver:
@@ -37,7 +40,7 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 
 | Event | When | Fields of its kind |
 |---|---|---|
-| `bot.run` | A data channel opened (`phase: "start"`) and ended (`phase: "end"`): every desktop run through RPA Control has these two, whatever the n8n node is set to log. | `phase`, `channel`, `machine`, `clientKey` (`id`, `name`), `run`, `policyHash`, `address`; at the end also `endedBy` (`worker`, `machine` or `service`), `durationMs` and `runnerBusy` (only when the machine's runner was busy) |
+| `bot.run` | A data channel opened (`phase: "start"`) and ended (`phase: "end"`): every desktop run through RPA Control has these two, whatever the n8n node is set to log. A resumable data channel has them for each connection: one pair when it opens and one more for each resume, marked `resumed`, with the same `channel`. | `phase`, `channel`, `machine`, `clientKey` (`id`, `name`, and `value`: the id of the key's value the worker authenticated with), `run`, `policyHash`, `address`; `resumed: true` on the pair of a resume; at the end also `endedBy` (`worker`, `machine` or `service`), `durationMs` and `runnerBusy` (only when the machine's runner was busy) |
 | `machine.enroll` | A machine enrolled, also a repeat of the same enrollment and a move to a new key. An alert. | `token` (`id`, `pool`: the token whose use it spent), `outcome` (`new`, `repeat`, `new_key`, `released_name`), `machine`, `alert: true` |
 | `machine.approve` | An admin approved a pending machine. | `from` (the status before), `machine` |
 | `machine.release` | An admin released a machine: its name can enroll again. | `from`, `machine` |
@@ -47,8 +50,10 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `machine.duplicate` | A second connection for a machine that is connected and answering was refused: two computers hold the same machine key (a cloned disk). An alert. | `machine`, `alert: true` |
 | `token.create` | An admin made an enrollment token. | `token` (`id`, `pool`, `uses`, `expiresAt`) |
 | `token.revoke` | An admin ended an enrollment token. | `token` (`id`, `pool`) |
-| `client-key.create` | An admin made a client key for n8n. | `clientKey` (`id`, `name`, `pools`, `queues`, `expiresAt`) |
-| `client-key.revoke` | An admin revoked a client key. | `clientKey` (`id`, `name`) |
+| `client-key.create` | An admin made a client key for n8n. | `clientKey` (`id`, `name`, `pools`, `queues`, `expiresAt`), `value` (`id`: its first value) |
+| `client-key.rotate` | An admin made the second value of a client key: both values are accepted until one is revoked or expires. | `clientKey` (`id`, `name`), `value` (`id`, `expiresAt`: the new value), `oldValue` (`id`: the value it is to replace) |
+| `client-key.revoke-value` | An admin ended one value of a client key: it is refused from then on, and the connections it opened were ended. The key goes on with its other value. | `clientKey` (`id`, `name`), `value` (`id`) |
+| `client-key.revoke` | An admin revoked a client key, with all its values. | `clientKey` (`id`, `name`) |
 | `control.failover` | An RPA Control replica took the lead: the replica that led gave the lease up (`reason: "released"`: a planned stop, or a replica's first start) or stopped renewing it for 10 s (`reason: "expired"`: it was lost, cut off, or lost the database and stopped leading; an alert, also when the same replica takes its lease back). Written in the transaction that takes the lease. | `reason`, `from` and `to` (each `epoch` and `holder`, the replica that held the lease, `null` when none did), and `alert: true` when expired |
 | `key.use` | A request to the admin API with the admin key (`outcome: "ok"`), written before the request is carried out; or requests refused for want of a valid admin key (`outcome: "refused"`), counted and written as one event per minute. | ok: `key: "admin"`, `action` (such as `tokens.create`, `machines.revoke`, `audit.status`), `outcome`. refused: `key: "admin"`, `outcome`, `code: "unauthorized"`, `count`, `addresses` (at most 10; the callers', also of requests the other replica passed on), `firstAt`, `lastAt` |
 | `console.sign-in` | A user signed in to the console with single sign-on and got a session. | `user` (`subject`, `name`, `role`), `address` |
@@ -72,14 +77,15 @@ opened: the worker is refused with `internal_error`, so no run goes through RPA 
 (`workflowId`, `executionId`, `mode`, and when given `bot`, `version`, `hash`, `keyFingerprint`; see
 [the protocol](rpa-control-protocol.md)) and `policyHash` what it declared in `X-RPA-Policy-Hash`, as they were sent.
 Fields RPA Control does not know are not kept. `clientKey` is the key the worker authenticated with, which RPA Control
-checked: it, not the run metadata, says who ran the bot. `address` is the worker's network address as RPA Control
+checked: it, not the run metadata, says who ran the bot. While a key is rotated it has two values, and `clientKey.value`
+says which one a run used (the ids `control key list` shows; never the value itself). `address` is the worker's network address as RPA Control
 counts it (with `RPA_CONTROL_TRUSTED_PROXIES`, the one the proxy reports).
 
 An example, the two records of one run:
 
 ```json
-{"v":1,"id":"5b0f…","time":"2026-12-02T09:14:03.120Z","source":"rpa-control","instance":"0d9e…","seq":41,"event":"bot.run","actor":"client-key:7c1a…","phase":"start","channel":"9f2c…","machine":{"id":"e4b2…","name":"PC-01","pool":"finance"},"clientKey":{"id":"7c1a…","name":"n8n-prod"},"run":{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4711","mode":"run","bot":"Invoice export","version":3,"hash":"c0ff…"},"policyHash":"b1d4…","address":"10.0.4.17"}
-{"v":1,"id":"a8e3…","time":"2026-12-02T09:14:41.877Z","source":"rpa-control","instance":"0d9e…","seq":42,"event":"bot.run","actor":"client-key:7c1a…","phase":"end","endedBy":"worker","durationMs":38757,"channel":"9f2c…","machine":{"id":"e4b2…","name":"PC-01","pool":"finance"},"clientKey":{"id":"7c1a…","name":"n8n-prod"},"run":{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4711","mode":"run","bot":"Invoice export","version":3,"hash":"c0ff…"},"policyHash":"b1d4…","address":"10.0.4.17"}
+{"v":1,"id":"5b0f…","time":"2026-12-02T09:14:03.120Z","source":"rpa-control","instance":"0d9e…","seq":41,"event":"bot.run","actor":"client-key:7c1a…","phase":"start","channel":"9f2c…","machine":{"id":"e4b2…","name":"PC-01","pool":"finance"},"clientKey":{"id":"7c1a…","name":"n8n-prod","value":"3e5d…"},"run":{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4711","mode":"run","bot":"Invoice export","version":3,"hash":"c0ff…"},"policyHash":"b1d4…","address":"10.0.4.17"}
+{"v":1,"id":"a8e3…","time":"2026-12-02T09:14:41.877Z","source":"rpa-control","instance":"0d9e…","seq":42,"event":"bot.run","actor":"client-key:7c1a…","phase":"end","endedBy":"worker","durationMs":38757,"channel":"9f2c…","machine":{"id":"e4b2…","name":"PC-01","pool":"finance"},"clientKey":{"id":"7c1a…","name":"n8n-prod","value":"3e5d…"},"run":{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4711","mode":"run","bot":"Invoice export","version":3,"hash":"c0ff…"},"policyHash":"b1d4…","address":"10.0.4.17"}
 ```
 
 The order of the fields in a delivered line is not fixed: read them by name.
@@ -135,8 +141,8 @@ runtime role, for example `SELECT event FROM audit_outbox WHERE created_at > now
 Events stored before an address is set are delivered once it is, oldest first.
 
 **Watching it.** `control audit` (in the image: `entrypoint.sh control audit`; from another computer:
-`npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when, how
-many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
+`npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when (not
+counting the `key.use` of that request itself, so an idle system shows none), how many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
 `ECONNREFUSED` or `ETIMEDOUT`; never the address, the answer or a key). The metrics on the admin listener:
 `rpa_control_audit_outbox_pending` (the backlog), `rpa_control_audit_outbox_lag_seconds` (the age of the oldest
 undelivered event), `rpa_control_audit_outbox_abandoned`, and per replica `rpa_control_audit_delivered_total` and

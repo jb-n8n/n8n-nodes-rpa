@@ -44,7 +44,7 @@ export const CONTROL_SECRET_PREFIXES = Object.freeze({
   adminKey: 'rpa_ak_',
   /** The value of the web console's session cookie. */
   sessionCookie: 'rpa_cs_',
-  /** The secret a worker and a machine will share to resume a channel (not used in version 1). */
+  /** The secret a worker and a machine share to resume a channel: made for each resumable channel, never stored. */
   channelSecret: 'rpa_ch_',
 });
 

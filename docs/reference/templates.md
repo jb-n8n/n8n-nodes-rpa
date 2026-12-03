@@ -151,6 +151,7 @@ the two Data Tables when they are missing, first, before anything reads or write
   its signature does not fit, `Not filled in: the stored version had these, but its signature does not fit this form,
   so they are not taken from it: …`), so a group or request is not dropped without a word; the last page says what was signed (`Optional groups: …`, `Allowed requests: …`)
   ([Steps](steps.md#allowed-requests)). The
+  page has **AI Repair** (ticked to start: a chat model may propose changed steps, which run only after a person approves them) and **Pictures** (unticked to start: an AI repair may send screenshots of the app windows to the chat model, secrets covered; browser steps never send any) for each bot, signed with its steps by a key-pair key. The
   **Decision** is **Approve and sign** or **Reject**. A page left unanswered for 10 minutes
   signs nothing. Once it is answered, **Versions now** reads the steps table again and **Still the next version?**
   checks that no row of a name on the page has that version or a higher one: another review page of the same bot,
@@ -215,13 +216,14 @@ By hand:
 1. Import `packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json` and follow its green **Set once** note.
 2. **Import a bot** opens with your n8n sign-in: nothing to pick. For approvers with no n8n account, set its
    **Authentication** to **Basic Auth** and create a Basic Auth credential with a user name and password of your choice.
-3. On **Sign steps**, create an **RPA Step Signing** credential with a key of 32 or more random characters, for
-   example from `openssl rand -hex 32`. Keep a copy where you keep recovery secrets.
+3. On **Sign steps**, create an **RPA Step Signing** credential with Key Type **Ed25519** and a private key, for
+   example from `openssl genpkey -algorithm ed25519`, and an **RPA Step Verification** credential with its public key
+   (`openssl pkey -pubout`), Use **This Instance**. Sign steps is the only node that holds RPA Step Signing.
 4. In **Sign steps → Approver Allowlist**, replace `approver@example.com` with the n8n address of each person who may
    approve. With Basic Auth, type your own address once: it is recorded as the approver.
 5. Browser bots only: pick **RPA Browser** on **Import steps**, and the same **RPA Site Login** on **Import steps** and
    **Sign steps** when the bot signs in.
-6. On **Import steps**, pick the same **RPA Step Signing**, and your **RPA Desktop Runner** for desktop bots, in the
+6. On **Import steps**, pick that **RPA Step Verification**, and your **RPA Desktop Runner** for desktop bots, in the
    two slots marked "only passed on to the workflow file". The import never reads them. The workflow it hands over then
    has them picked. Left empty, you pick them on that workflow's **Run steps**.
 7. Click **Publish**. The form's address is the production URL on **Import a bot**.
@@ -274,7 +276,8 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
 - **Browser steps**: a review email with the safety flags first, in red, then the steps the import left out, the steps
   as the review page words them (a description that says something else in grey, in red when it names another action or
   site), the evidence, the change list and the before and after screenshots. Then an approval email with the same steps
-  (⚠ before such a description), **Approve** and **Reject**. The steps show when the item carries them (an import's step
+  (⚠ before such a description) and a **Review and decide** button, to a form with **Decision**, **AI Repair** and
+  **Pictures**, as on the import form's review page. The steps show when the item carries them (an import's step
   lists do): Sign Steps builds them again and refuses to sign when they differ. The emails show every value as text,
   with look-alikes for `<`, `>` and `&`, and an invisible space in each address so that mail programs do not link it.
   The safety flags are the full list: every host, form submission, download and pop-up handler the steps have. A
@@ -296,7 +299,7 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
   run stops with `Not sent for approval: … Approve it on the import form, where the requests it needs can be ticked.`
   The import form and RPA: Coding agent access do not send such steps: they say to approve them on the import form.
 - **Desktop steps**: one email, `Approve desktop steps v<version> for <name>?`, with the numbered steps and a
-  **Review and decide** button, to a form with **Decision** and the candidate writes as tick boxes, none ticked to start.
+  **Review and decide** button, to a form with **Decision**, **AI Repair**, **Pictures** and the candidate writes as tick boxes, none ticked to start.
   A desktop AI repair (version N+1 of N, with its proof) is reviewed whole, as an import is, and the email adds: the
   proof's evidence line, as the run reported it; what changed from version N, only when **The approved version** finds
   its row, that row is the active one (**The active version**) and **Check the approved version** says its signature
@@ -327,6 +330,42 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
 - Approval links need a real desktop browser: n8n ignores clicks from link scanners. The compose stack's Mailpit keeps
   its mail in the `mailpit_data` volume, across a restart or an upgrade (`docker compose down -v` deletes it). If an
   approval email is lost, wait for `expiresAt`, or delete the `pending` row.
+
+### Re-sign 0.2 approvals
+
+Bots approved with an HMAC key (RPA 0.2) run only while RPA Step Verification holds that key as its **Legacy HMAC
+Key**, and until the instance policy's `acceptHmacUntil`. The form **Re-sign 0.2 approvals** (n8n sign-in) signs them
+again with a key pair:
+
+1. An address that carries values for the form's fields is refused first (**Plain address?**), as on the import
+   form. Then **Steps table** and **Active approvals** read every `active` row of `playwright_steps`, and **Check 0.2
+   approvals** (Sign Steps with **Check Only**) checks each as a run does.
+2. The next page lists the rows with an HMAC signature that verify (name, version, approver, and approval time when
+   the row has one) and asks once: **Re-sign these approvals** or **Change nothing**. Rows signed for another RPA Site
+   Login, or with another key, are not listed: re-sign them on the copy of this workflow that has that Site Login.
+3. **Re-sign** (Sign Steps with **Re-Sign a 0.2 Approval**) checks each row again and signs it with the key pair: the
+   same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`, with AI Repair allowed and Pictures
+   not, whatever the node's AI Repair and Pictures say (a 0.2 approval bound neither; only a fresh approval grants
+   pictures). **Save re-signed** writes only the new `signature` into that row while it is still `active`: its steps,
+   approver and approval time stay byte for byte as they were.
+4. The last page names what was re-signed and who confirmed it, and each row that was not, with the reason. If saving
+   fails, **Not saved** gives n8n's reason, and those rows keep their 0.2 approval.
+
+Who confirmed a re-signing is shown on the last page and is not stored in the row. The signed statement carries
+`migratedFrom: "pw-steps/2"`, the original approver and the time of the re-signing; the row keeps the original
+approval time.
+
+**Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any of the listed
+approvals, with any approver's name.** Read the list. Approve again from the steps whatever you do not recognise
+instead of re-signing it: choose **Change nothing**, add it to **Revoked Versions** in RPA Step Verification (it stops
+running and is no longer listed), have its steps approved again, and open the page again.
+
+On **Check 0.2 approvals** and **Re-sign**, pick RPA Step Signing (Key Type Ed25519), RPA Step Verification (with the
+0.2 key in its Legacy HMAC Key) and the RPA Site Login of **Sign steps**, and type who may confirm in **Re-sign →
+Approver Allowlist**.
+
+**While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** Remove it once every 0.2 approval is re-signed. Until then, an earlier `acceptHmacUntil` in the instance
+policy, or **Revoked Versions**, limits what it can approve.
 
 ## RPA: One-time sign-in code
 

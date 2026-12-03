@@ -236,10 +236,10 @@ describe('Import Steps: the description', () => {
     expect(optionsFor('importSteps').map((o) => o.name)).toEqual([
       'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'version', 'tryOnly', 'signInsPerHour', 'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'breakerResetKey', 'saveTrace', 'maxItems',
     ]);
-    // Credentials: the browser, the Site Login and its Redis guard store; then the signing key and the desktop runner,
-    // which the import only passes on to the workflow file (Sign Steps signs, and the import never reads them).
+    // Credentials: the browser, the Site Login and its Redis guard store; then the verify credential and the desktop runner,
+    // which the import only passes on to the workflow file (it never reads them, and never passes on the signing key).
     expect((d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation: 'importSteps' }, c, null, d)).map((c) => c.name)).toEqual([
-      'playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'playwrightScriptSigningApi', 'rpaDesktopRunnerApi',
+      'playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'rpaStepVerifyApi', 'rpaDesktopRunnerApi',
     ]);
     // List Machines closes the menu (docs/reference/operations.md): Import Steps is found by its value.
     expect((OPERATIONS.options as INodePropertyOptions[]).find((o) => o.value === 'importSteps')).toEqual({

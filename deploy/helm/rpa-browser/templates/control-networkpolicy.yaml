@@ -4,7 +4,8 @@
 {{- $dnsBlocks := include "rpa-browser.dnsIpBlocks" . | fromYamlArray }}
 # The service listener (8080): with TLS in the pod, n8n's pods and control.networkPolicy.service.from (the machines' or
 # the load balancer's ranges); with TLS at a proxy, only the proxy (whose X-Forwarded-For RPA Control believes).
-# Egress: cluster DNS on 53 and the database, nothing else. Selects the migration Job too.
+# Egress: cluster DNS on 53, the database, with control.audit.url the audit collector, and with the console its
+# identity provider; nothing else. Selects the migration Job too.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -49,6 +50,14 @@ spec:
       ports:
         - port: {{ $c.networkPolicy.database.port }}
           protocol: TCP
+    {{- if $c.audit.url }}
+    # The audit collector, on the port of control.audit.url.
+    - to:
+        {{- toYaml $c.networkPolicy.audit.to | nindent 8 }}
+      ports:
+        - port: {{ include "rpa-browser.controlAuditPort" . }}
+          protocol: TCP
+    {{- end }}
     {{- if $c.console.issuer }}
     # The console's identity provider (HTTPS), only with the console on.
     - to:

@@ -1,7 +1,7 @@
 // `npx n8n-nodes-rpa setup` (dist/setup.mjs, built by `pnpm test`) against a fake n8n public API: a first run, a second
 // run, a missing node, a wrong key, an http address that is not this machine, a Connection Line that does not parse, and
 // that no secret reaches the output on any path, also when n8n echoes a request.
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -36,7 +36,25 @@ const credsOf = (fake: { state: Pick<Fake['state'], 'credentials'> }) => fake.st
 const cliForms = (f: { state: () => { workflows: any[] } }) => f.state().workflows.filter((w) => w.name !== ENTRY_NAME);
 const cliCreds = (f: { state: () => { credentials: any[] } }) => f.state().credentials.filter((c) => c.type !== 'httpHeaderAuth');
 const credOf = (fake: Fake, type: string) => credsOf(fake).find((c) => c.type === type)!;
-const signingKeyOf = (fake: Fake) => credOf(fake, 'playwrightScriptSigningApi').data.secretKey as string;
+/** The private key (PKCS#8 PEM) of the key pair in RPA Step Signing. */
+const signingKeyOf = (fake: Fake) => credOf(fake, 'playwrightScriptSigningApi').data.privateKey as string;
+/** Every form of a private key PEM that output must never show: the whole text and each line of its body. */
+const keyParts = (pem: string) => [pem.trim(), ...pem.split('\n').filter((l) => l && !l.startsWith('-----'))];
+/** The public key (SPKI PEM) of a private key, and its fingerprint as signing.trustedKeys lists it. */
+const publicOf = (pem: string) => createPublicKey(pem).export({ type: 'spki', format: 'pem' }).toString();
+const fingerprintOf = (pem: string) => createHash('sha256').update(createPublicKey(pem).export({ type: 'spki', format: 'der' })).digest('hex');
+/** What a key pair made on a run of today is named. */
+const KEY_ID = `approvals-${new Date().toISOString().slice(0, 10)}`;
+/** RPA Step Signing and RPA Step Verification as a first run makes them: a key pair, and its public key. */
+function expectKeyPair(fake: Fake) {
+  const signing = credOf(fake, 'playwrightScriptSigningApi');
+  expect(Object.keys(signing.data).sort()).toEqual(['keyId', 'keyType', 'privateKey']);
+  expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: KEY_ID });
+  expect(signing.data.privateKey).toMatch(/^-----BEGIN PRIVATE KEY-----\n[\s\S]+\n-----END PRIVATE KEY-----\n$/);
+  const verify = credOf(fake, 'rpaStepVerifyApi');
+  expect(verify.data).toEqual({ keys: { values: [{ keyId: KEY_ID, publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
+  return { signing, verify };
+}
 const count = (text: string, part: string) => text.split(part).length - 1;
 /** No secret, in any form the redactor knows, in the output. */
 function expectNoSecrets(out: string, extra: string[] = []) {
@@ -51,15 +69,19 @@ describe('npx n8n-nodes-rpa setup', () => {
     const fake = await n8n();
     const { code, out, stdout } = await run(setup(fake.url), ENV);
     expect(code, out).toBe(0);
-    expect(credsOf(fake).map((c) => [c.name, c.type])).toEqual([['RPA Step Signing', 'playwrightScriptSigningApi']]);
-    const [signing] = credsOf(fake);
+    expect(credsOf(fake).map((c) => [c.name, c.type])).toEqual([['RPA Step Signing', 'playwrightScriptSigningApi'], ['RPA Step Verification', 'rpaStepVerifyApi']]);
+    const { signing, verify } = expectKeyPair(fake);
     const [wf] = formsOf(fake);
     expect(wf.active).toBe(true);
     const node = (name: string) => wf.nodes.find((n) => n.name === name);
     // The template's form as it ships: n8n's sign-in, for people who may run the workflow; no credential.
     expect(node('Import a bot')).toMatchObject({ typeVersion: 2.6, parameters: { authentication: 'n8nUserAuth', requireExecuteAccess: true } });
     expect(node('Import a bot')).not.toHaveProperty('credentials');
-    expect(node('Sign steps').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' } });
+    // The private key on Sign steps only; Import steps passes the public keys on, so no workflow that runs a bot holds a key that approves.
+    expect(node('Sign steps').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
+    expect(node('Import steps').credentials).toEqual({ rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
+    expect(stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${KEY_ID}, fingerprint ${fingerprintOf(signing.data.privateKey)}. Its private key is in "RPA Step Signing" (id ${signing.id}), on "Sign steps" only; n8n never shows it. Its public key is in "RPA Step Verification" (id ${verify.id}), which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing). If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust ${fingerprintOf(signing.data.privateKey)} --policy-file <the policy file>\n`);
+    expect(stdout).not.toContain('BEGIN PUBLIC KEY');
     expect(node('Sign steps').parameters).toMatchObject({ approverAllowlist: 'ops@example.com', approvalFormPage: 'Review and approve' });
     expect(String(node('Sign steps').parameters.approverFrom)).toContain("'basicAuth' ? 'approvedBy' : 'formSignIn'");
     // A readable address (Options → Form Path), typed by hand on the Windows machine; the webhook id stays.
@@ -77,7 +99,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     // The last line: what the API key can do, and what to do with it.
     expect(stdout.trimEnd().split('\n').at(-1)).toBe(`  Address:    ${fake.url}/form/rpa-import`);
     expect(stdout).toContain('The API key you gave can do everything its owner can in n8n, within its scopes, and it never expires. Revoke it when the setup is done: in n8n, Settings → n8n API, the key\'s ⋯ menu → Revoke. Make the next one with an expiry.');
-    expectNoSecrets(out, [signing.data.secretKey]);
+    expectNoSecrets(out, keyParts(signing.data.privateKey));
   });
 
   it("the approver: the API key owner's address when n8n tells it, else --approver or the question; a key with an expiry says when", async () => {
@@ -139,11 +161,11 @@ describe('npx n8n-nodes-rpa setup', () => {
     const { code, out, stdout } = await run(basicSetup(fake.url), ENV);
     expect(code, out).toBe(0);
 
-    const [form, signing] = credsOf(fake);
-    expect(credsOf(fake).map((c) => [c.name, c.type])).toEqual([['RPA import form', 'httpBasicAuth'], ['RPA Step Signing', 'playwrightScriptSigningApi']]);
+    const [form] = credsOf(fake);
+    expect(credsOf(fake).map((c) => [c.name, c.type])).toEqual([['RPA import form', 'httpBasicAuth'], ['RPA Step Signing', 'playwrightScriptSigningApi'], ['RPA Step Verification', 'rpaStepVerifyApi']]);
     expect(form.data.user).toBe('rpa');
     expect(form.data.password).toMatch(/^[A-Za-z0-9_-]{32}$/);
-    expect(signing.data.secretKey).toMatch(/^[0-9a-f]{64}$/);
+    const { signing, verify } = expectKeyPair(fake);
 
     const [wf] = formsOf(fake);
     expect(wf.name).toBe('RPA: Import and approve a bot');
@@ -155,21 +177,21 @@ describe('npx n8n-nodes-rpa setup', () => {
     // Basic Auth on the form, so Sign steps takes Approved By (the allowlist's one address), as before.
     expect(node('Import a bot').parameters.authentication).toBe('basicAuth');
     expect(node('Import a bot').parameters).not.toHaveProperty('requireExecuteAccess');
-    expect(node('Sign steps').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' } });
+    expect(node('Sign steps').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
     expect(node('Sign steps').parameters.approverAllowlist).toBe('ops@example.com');
-    // Import steps carries the signing key only to pass it on to the workflow file the form hands over (it never reads it).
-    expect(node('Import steps').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' } });
+    // Import steps carries RPA Step Verification only to pass it on to the workflow file the form hands over (it never
+    // reads it); never the signing key.
+    expect(node('Import steps').credentials).toEqual({ rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
     for (const n of wf.nodes.filter((x) => /\.(formTrigger|form)$/.test(x.type))) expect(n.webhookId, n.name).toMatch(/^[0-9a-f-]{36}$/);
 
     expect(stdout).toContain(`${fake.url}/form/rpa-import`);
     expect(stdout).toMatch(/User name: +rpa/);
     expect(count(out, form.data.password)).toBe(1);
     expect(stdout).toMatch(new RegExp(`Password: +${form.data.password} +\\(shown once: keep it in your password manager\\)`));
-    expect(out).not.toContain(signing.data.secretKey);
-    // W6-3: what a copy is for, and that most people need none, before how to have one.
-    expect(stdout).toContain('  Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.');
+    for (const part of keyParts(signing.data.privateKey)) expect(out).not.toContain(part);
+    expect(stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${KEY_ID}, fingerprint ${fingerprintOf(signing.data.privateKey)}.`);
     expect(stdout).toMatch(/Next: open the address below \(with the host and port you open n8n with, if they differ\) and sign in with the user name and password above\. Upload a bot file/);
-    for (const name of ['RPA import form', 'RPA Step Signing', 'RPA: Import and approve a bot']) expect(stdout).toMatch(new RegExp(`created .*${name}`));
+    for (const name of ['RPA import form', 'RPA Step Signing', 'RPA Step Verification', 'RPA: Import and approve a bot']) expect(stdout).toMatch(new RegExp(`created .*${name}`));
     expect(out).not.toMatch(/Note:|WARNING/);
     expectNoSecrets(out);
   });
@@ -180,16 +202,18 @@ describe('npx n8n-nodes-rpa setup', () => {
     const before = fake.posts().length;
     const [form, signing] = credsOf(fake);
     const oldPassword = form.data.password as string;
+    const verifyData = structuredClone(credOf(fake, 'rpaStepVerifyApi').data);
 
     const again = await run(['setup', '--verbose', '--url', fake.url, '--form-login', 'basic'], ENV); // no --approver: the workflow exists
     expect(again.code, again.out).toBe(0);
     expect(fake.posts().length, 'nothing created or changed').toBe(before);
-    expect(credsOf(fake)).toHaveLength(2);
+    expect(credsOf(fake)).toHaveLength(3);
     expect(formsOf(fake)).toHaveLength(1);
-    for (const name of ['RPA import form', 'RPA Step Signing', 'RPA: Import and approve a bot']) expect(again.stdout).toMatch(new RegExp(`reused .*${name}`));
+    for (const name of ['RPA import form', 'RPA Step Signing', 'RPA Step Verification', 'RPA: Import and approve a bot']) expect(again.stdout).toMatch(new RegExp(`reused .*${name}`));
+    expect(credOf(fake, 'rpaStepVerifyApi').data, 'its public keys stay').toEqual(verifyData);
     expect(again.stdout).toContain('/form/');
     expect(again.stdout).toMatch(/made earlier.*--new-form-password/);
-    expectNoSecrets(again.out, [form.data.password, signing.data.secretKey]);
+    expectNoSecrets(again.out, [form.data.password, ...keyParts(signing.data.privateKey)]);
 
     const fresh = await run(['setup', '--verbose', '--url', fake.url, '--form-login', 'basic', '--new-form-password'], ENV);
     expect(fresh.code, fresh.out).toBe(0);
@@ -198,17 +222,18 @@ describe('npx n8n-nodes-rpa setup', () => {
     expect(patched.password).toMatch(/^[A-Za-z0-9_-]{32}$/);
     expect(patched.password).not.toBe(oldPassword);
     expect(count(fresh.out, patched.password)).toBe(1);
-    expect(signingKeyOf(fake), 'the signing key stays').toBe(signing.data.secretKey);
+    expect(signingKeyOf(fake), 'the signing key stays').toBe(signing.data.privateKey);
     expect(formsOf(fake)).toHaveLength(1);
   });
 
-  it('prints the signing key only with --show-signing-key, on the run that makes it', async () => {
+  it('--show-signing-key prints the public key of the key pair the run makes; no private key is ever printed', async () => {
     const fake = await n8n();
     const first = await run(setup(fake.url, '--show-signing-key'), ENV);
     expect(first.code, first.out).toBe(0);
     const key = signingKeyOf(fake);
-    expect(count(first.stdout, key)).toBe(1);
-    expect(first.stdout).toMatch(/Signing key: +[0-9a-f]{64} +\(shown once/);
+    const pub = publicOf(key).trim().split('\n');
+    expect(first.stdout).toContain(pub.map((l) => `    ${l}`).join('\n'));
+    for (const part of keyParts(key)) expect(first.out).not.toContain(part);
   });
 
   it('never rewrites an existing signing key on its own: not with --show-signing-key, not without the import workflow', async () => {
@@ -221,10 +246,15 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(fake.state.requests.some((q) => q.method === 'PATCH')).toBe(false);
       expect(r.stdout).toMatch(/reused .*RPA Step Signing.*its key stays as it is/);
       // Bots may be approved with it by now: no advice to replace it, only what a new key does.
-      expect(r.stdout).toContain('  Signing key: in "RPA Step Signing" (id c7), made earlier and kept in n8n, which does not show it again. A new key (--replace-signing-key) stops every bot signed with this one until it is approved again.');
+      expect(r.stdout).toContain('  Signing key: in "RPA Step Signing" (id c7), made earlier and kept in n8n, which does not show it again. A new key (--replace-signing-key) stops every bot signed with this one, unless RPA Step Verification still checks it, until it is approved again.');
       expect(r.stdout).not.toMatch(/To keep a copy|before you approve a bot/);
+      // No public key to give: no RPA Step Verification is made, and the run says how to make one.
+      expect(credsOf(fake).some((c) => c.type === 'rpaStepVerifyApi')).toBe(false);
+      expect(r.stdout).toContain('  No RPA Step Verification: this run makes one only beside a key pair it makes, as n8n never gives a key back.');
     }
     expect(formsOf(fake)).toHaveLength(1);
+    // Import steps passes nothing on that can approve.
+    expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials ?? {}).not.toHaveProperty('playwrightScriptSigningApi');
   });
 
   it('--replace-signing-key: refused without a terminal, stops without the typed word, replaces and shows the key once with it', async () => {
@@ -244,30 +274,32 @@ describe('npx n8n-nodes-rpa setup', () => {
     expect(patches()).toBe(0);
     expect(signingKeyOf(fake)).toBe(key);
 
+    const verifyBefore = structuredClone(credOf(fake, 'rpaStepVerifyApi').data);
     const yes = await runAtTerminal(['setup', '--verbose', '--url', fake.url, '--replace-signing-key'], ENV, [[/Type REPLACE/, 'REPLACE']]);
     expect(yes.code, yes.out).toBe(0);
     const replaced = signingKeyOf(fake);
-    expect(replaced).toMatch(/^[0-9a-f]{64}$/);
+    expect(credOf(fake, 'playwrightScriptSigningApi').data).toMatchObject({ keyType: 'ed25519', keyId: KEY_ID });
     expect(replaced).not.toBe(key);
-    expect(count(yes.out, replaced)).toBe(1);
     expect(patches()).toBe(1);
-    expect(yes.out).not.toContain(key);
+    for (const part of [...keyParts(key), ...keyParts(replaced)]) expect(yes.out).not.toContain(part);
     expectNoSecrets(yes.out);
+    // RPA Step Verification is never changed (its old keys keep the old approvals running): the run says to add the new
+    // public key there, and prints it.
+    expect(credOf(fake, 'rpaStepVerifyApi').data).toEqual(verifyBefore);
+    expect(yes.out).toContain(`  Public key: add it to "RPA Step Verification" (id ${credOf(fake, 'rpaStepVerifyApi').id}) → Public Keys in n8n (Key ID ${KEY_ID}, Use This Instance)`);
+    expect(yes.out).toContain(publicOf(replaced).trim().split('\n').map((l) => `    ${l}`).join('\n'));
 
-    // What the first run's note says to do for a copy: the new key once, the old one never.
     const both = await runAtTerminal(['setup', '--verbose', '--url', fake.url, '--replace-signing-key', '--show-signing-key'], ENV, [[/Type REPLACE/, 'REPLACE']]);
     expect(both.code, both.out).toBe(0);
     const third = signingKeyOf(fake);
     expect(third).not.toBe(replaced);
-    expect(count(both.out, third)).toBe(1);
-    expect(both.out).toMatch(/Signing key: +[0-9a-f]{64} +\(shown once/);
-    expect(both.out).not.toContain(replaced);
-    // A run that does not make a key shows none, with or without --show-signing-key.
+    for (const part of [...keyParts(replaced), ...keyParts(third)]) expect(both.out).not.toContain(part);
+    expect(count(both.out, publicOf(third).trim().split('\n')[1])).toBe(1);
+    // A run that does not make a key shows no key, with or without --show-signing-key.
     for (const extra of [[], ['--show-signing-key']]) {
       const plain = await run(['setup', '--verbose', '--url', fake.url, ...extra], ENV);
       expect(plain.code, plain.out).toBe(0);
-      expect(plain.out).not.toContain(third);
-      expect(plain.out).not.toMatch(/Signing key: +[0-9a-f]{64}/);
+      expect(plain.out).not.toMatch(/BEGIN (PUBLIC|PRIVATE) KEY/);
     }
   });
 
@@ -426,10 +458,10 @@ describe('npx n8n-nodes-rpa setup', () => {
     const runner = credsOf(fake).find((c) => c.type === 'rpaDesktopRunnerApi');
     expect(runner).toMatchObject({ name: 'RPA Desktop Runner', data: { connectionLine: LINE } });
     expect(out).toMatch(/created .*RPA Desktop Runner/);
-    // Import steps passes the runner and the signing key on to the workflow file, by id and name: nothing to pick there.
-    const signing = credsOf(fake).find((c) => c.type === 'playwrightScriptSigningApi')!;
+    // Import steps passes the runner and RPA Step Verification on to the workflow file, by id and name: nothing to pick there.
+    const verify = credOf(fake, 'rpaStepVerifyApi');
     expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
-      playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' }, rpaDesktopRunnerApi: { id: runner!.id, name: 'RPA Desktop Runner' },
+      rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' }, rpaDesktopRunnerApi: { id: runner!.id, name: 'RPA Desktop Runner' },
     });
     // n8n tests it with the node's own test, once, after the form is published; the line shows the node's message.
     expect(fake.state.requests.filter((r) => r.path === `/api/v1/credentials/${runner!.id}/test`).map((r) => r.method)).toEqual(['POST']);
@@ -731,9 +763,9 @@ describe('npx n8n-nodes-rpa setup', () => {
     expect(code, out).toBe(0);
     const browser = credsOf(fake).find((c) => c.type === 'playwrightBrowserApi')!;
     expect(browser).toMatchObject({ name: 'RPA Browser', data: { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true } });
-    const signing = credsOf(fake).find((c) => c.type === 'playwrightScriptSigningApi')!;
+    const verify = credOf(fake, 'rpaStepVerifyApi');
     expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
-      playwrightBrowserApi: { id: browser.id, name: 'RPA Browser' }, playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' },
+      playwrightBrowserApi: { id: browser.id, name: 'RPA Browser' }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' },
     });
     expectNoSecrets(out);
     const noToken = await run(setup(fake.url, '--browser-url', 'ws://browser:3000/'), ENV);
@@ -1098,14 +1130,16 @@ describe('npx n8n-nodes-rpa setup', () => {
     const echoKey = await n8n({ echo: 'credentials' });
     const keyFailed = await run(setup(echoKey.url), ENV);
     expect(keyFailed.code).toBe(1);
-    expect(keyFailed.out).toMatch(/Could not create the credential "RPA Step Signing" \(HTTP 400: request\.body\.data is not valid: .*\*\*\*/);
-    expectNoSecrets(keyFailed.out, echoKey.state.requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/credentials').map((r) => JSON.parse(r.body).data.secretKey as string));
+    expect(keyFailed.out).toMatch(/Could not create the credential "RPA Step Signing" \(HTTP 400: request\.body\.data is not valid: /);
+    const sentKeys = echoKey.state.requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/credentials').map((r) => JSON.parse(r.body).data.privateKey as string);
+    expect(sentKeys).toHaveLength(1);
+    expectNoSecrets(keyFailed.out, keyParts(sentKeys[0]));
 
     const unpublished = await n8n({ echo: 'activate' });
     const notPublished = await run(setup(unpublished.url), ENV);
     expect(notPublished.code, 'exit 0 only when the form is published').toBe(1);
     expect(notPublished.out).toMatch(/not published/);
-    const secrets = credsOf(unpublished).map((c) => (c.data.password ?? c.data.secretKey) as string);
+    const secrets = credsOf(unpublished).flatMap((c) => (c.data.password ? [c.data.password as string] : c.data.privateKey ? keyParts(c.data.privateKey as string) : []));
     expectNoSecrets(notPublished.out, secrets);
   });
 
@@ -1148,7 +1182,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(credsOf(fake).find((c) => c.id === 'c-form-other')!.data.password, 'never changed').toBe('p'.repeat(32));
       expect(fake.state.requests.some((r) => r.method === 'PATCH')).toBe(false);
       const mine = credsOf(fake).filter((c) => c.projectId === HOME);
-      expect(mine.map((c) => c.name).sort()).toEqual(['RPA Step Signing', 'RPA import form']);
+      expect(mine.map((c) => c.name).sort()).toEqual(['RPA Step Signing', 'RPA Step Verification', 'RPA import form']);
       const [wf] = formsOf(fake);
       expect(wf.nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).not.toBe('c-planted');
       expect(ok.stdout).toMatch(/left alone credential "RPA Step Signing" \(playwrightScriptSigningApi, id c-planted\): it belongs to another project or user/);
@@ -1280,7 +1314,8 @@ describe('npx n8n-nodes-rpa setup', () => {
         expect(mine.nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).toBe(key.id);
         expect(mine.nodes.find((x) => x.name === 'Import a bot').credentials.httpBasicAuth.id).not.toBe('c-tform');
         expect(r.out).not.toContain('team-form');
-        expect(count(r.out, key.data.secretKey)).toBe(1);
+        for (const part of keyParts(key.data.privateKey)) expect(r.out).not.toContain(part);
+        expect(r.out).toContain(publicOf(key.data.privateKey).trim().split('\n')[1]);
       });
 
       it('"yes" to the set, but the workflow points at another signing credential: the workflow is not used, a fresh one is', async () => {
@@ -1354,7 +1389,8 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(signing).toHaveLength(2);
       const made = signing.find((c) => c.id !== 'c-planted')!;
       expect(formsOf(fake)[0].nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).toBe(made.id);
-      expect(count(out, made.data.secretKey)).toBe(1);
+      for (const part of keyParts(made.data.privateKey)) expect(out).not.toContain(part);
+      expect(out).toContain(publicOf(made.data.privateKey).trim().split('\n')[1]);
       expect(out).not.toContain('k'.repeat(64));
     });
 
@@ -1505,7 +1541,8 @@ describe('a form this command made, brought up to date', () => {
     const n = (name: string) => after.nodes.find((x) => x.name === name);
     expect(n('Sign steps').parameters.approverAllowlist).toBe('ops@example.com, second@example.com');
     expect(n('Sign steps').credentials).toEqual(signing);
-    expect(n('Import steps').credentials).toEqual(signing);
+    // Import steps passes RPA Step Verification on, never the signing key.
+    expect(n('Import steps').credentials).toEqual({ rpaStepVerifyApi: signing.rpaStepVerifyApi });
     expect(n('Import steps').parameters.options.allowPrivateNetwork).toBe(true);
     expect(n('Import steps').parameters.options).toMatchObject({ codeWorkflowId: { __rl: true, mode: 'list', value: 'w-code', cachedResultName: 'Codes' }, codeTimeout: 45 });
     expect(n('Import a bot').parameters.options.path).toBe('rpa-import');
@@ -1713,24 +1750,29 @@ describe("setup through n8n's own command line, with no API key", () => {
     const s = f.state();
     const signing = s.credentials.find((c) => c.type === 'playwrightScriptSigningApi')!;
     const browser = s.credentials.find((c) => c.type === 'playwrightBrowserApi')!;
-    expect(signing.data.secretKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: KEY_ID });
+    const verify = s.credentials.find((c) => c.type === 'rpaStepVerifyApi')!;
+    expect(verify.data).toEqual({ keys: { values: [{ keyId: KEY_ID, publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
     expect(browser.data).toEqual({ mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true });
     expect(s.credentials.find((c) => c.id === 'c-site')!.data, 'never read or changed').toEqual(SITE.data);
     const [wf] = s.workflows;
     expect(wf.activeVersionId).toBe(wf.versionId);
     const node = (name: string) => wf.nodes.find((n: any) => n.name === name);
-    expect(node('Sign steps').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' }, playwrightSiteLoginApi: { id: 'c-site', name: 'RPA Site Login account' } });
+    expect(node('Sign steps').credentials).toEqual({
+      playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' }, playwrightSiteLoginApi: { id: 'c-site', name: 'RPA Site Login account' }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' },
+    });
+    expect(node('Import steps').credentials).not.toHaveProperty('playwrightScriptSigningApi');
     expect(node('Import steps').parameters.options.allowPrivateNetwork).toBe(true);
     expect(r.out).toContain('answered the form, after');
     expect(r.stdout).toContain('The import form is ready.\n');
     expect(r.stdout.trimEnd().split('\n').at(-1)).toBe(`  Address:    ${f.url}/form/rpa-import`);
     expect(r.out).not.toMatch(/API key you gave|Revoke/);
-    // W6-3: the same signing key line as the API key way.
-    expect(r.stdout).toContain('  Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.');
+    // The same signing key line as the API key way.
+    expect(r.stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${KEY_ID}, fingerprint ${fingerprintOf(signing.data.privateKey)}.`);
     // Secrets: in no argument, not in the children's environment, files 0600 in 0700 and removed.
     for (const c of s.calls) {
       expect(c.secretsInEnv, c.command).toEqual([]);
-      for (const a of c.args) for (const secret of [BROWSER_TOKEN, signing.data.secretKey]) expect(a).not.toContain(secret);
+      for (const a of c.args) for (const secret of [BROWSER_TOKEN, ...keyParts(signing.data.privateKey)]) expect(a).not.toContain(secret);
     }
     expect(s.inputs.length).toBeGreaterThanOrEqual(3);
     expectFilesGone(f);
@@ -1932,8 +1974,10 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     expect(r.stdout).toContain('reused   credential "RPA Browser account" (id c-b010): its address and token change only when you say so at a terminal');
     const [wf] = formsOf(fake);
     expect(signOn(wf)).toEqual({ id: 'c-010', name: 'RPA Step Signing account' });
+    // Import steps passes on no signing key; the project has no RPA Step Verification to pass on, and the run says so.
+    expect(r.stdout).toContain('  No RPA Step Verification: this run makes one only beside a key pair it makes');
     expect(wf.nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
-      playwrightBrowserApi: { id: 'c-b010', name: 'RPA Browser account' }, playwrightScriptSigningApi: { id: 'c-010', name: 'RPA Step Signing account' },
+      playwrightBrowserApi: { id: 'c-b010', name: 'RPA Browser account' },
     });
     expect(r.stdout).toContain('  Signing key: in "RPA Step Signing account" (id c-010), made earlier and kept in n8n, which does not show it again.');
     expect(fake.state.requests.some((q) => q.method === 'PATCH')).toBe(false);
@@ -2002,12 +2046,14 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     expect(no.out).toContain('--replace-signing-key needs you at a terminal, to type REPLACE.');
     const yes = await runAtTerminal(setup(fake.url, '--replace-signing-key'), ENV, [[/Type REPLACE/, 'REPLACE']]);
     expect(yes.code, yes.out).toBe(0);
-    expect(credsOf(fake)).toHaveLength(1);
-    const [key] = credsOf(fake);
-    expect(key).toMatchObject({ id: 'c-010', name: 'RPA Step Signing account' });
-    expect(key.data.secretKey).not.toBe(KEY_010.data.secretKey);
+    // The key pair replaces the HMAC key in place; its public key goes into a new RPA Step Verification.
+    expect(credsOf(fake).map((c) => c.type)).toEqual(['playwrightScriptSigningApi', 'rpaStepVerifyApi']);
+    const [key, verify] = credsOf(fake);
+    expect(key).toMatchObject({ id: 'c-010', name: 'RPA Step Signing account', data: { keyType: 'ed25519', keyId: KEY_ID } });
+    expect(key.data).not.toHaveProperty('secretKey');
+    expect(verify.data).toEqual({ keys: { values: [{ keyId: KEY_ID, publicKey: publicOf(key.data.privateKey), use: 'instance' }] } });
     expect(JSON.parse(fake.state.requests.find((q) => q.method === 'PATCH')!.body).name).toBe('RPA Step Signing account');
-    expect(count(yes.out, key.data.secretKey)).toBe(1);
+    for (const part of keyParts(key.data.privateKey)) expect(yes.out).not.toContain(part);
     expect(yes.out).not.toContain(KEY_010.data.secretKey);
   });
 
@@ -2142,7 +2188,8 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
     expect(n(after, 'Import a bot')).toMatchObject({ webhookId: n(form010(), 'Import a bot').webhookId, credentials: { httpBasicAuth: ref(LOGIN_010) }, parameters: { authentication: 'basicAuth', formTitle: 'Import a bot' } });
     expect(n(after, 'Import a bot').parameters.options?.path).toBeUndefined();
     expect(n(after, 'Import steps').typeVersion).toBe(2);
-    expect(n(after, 'Import steps').credentials).toEqual({ playwrightBrowserApi: ref(BROWSER_010), playwrightSiteLoginApi: ref(SITE_010), playwrightScriptSigningApi: ref(KEY_010) });
+    // Import steps passes on no signing key (it never did read it): only RPA Step Verification, which this project does not have.
+    expect(n(after, 'Import steps').credentials).toEqual({ playwrightBrowserApi: ref(BROWSER_010), playwrightSiteLoginApi: ref(SITE_010) });
     expect(n(after, 'Import steps').parameters.options.allowPrivateNetwork).toBe(true);
     expect(n(after, 'Sign steps').credentials).toEqual({ playwrightScriptSigningApi: ref(KEY_010), playwrightSiteLoginApi: ref(SITE_010) });
     expect(n(after, 'Sign steps').parameters.approverAllowlist).toBe('ops@example.com');
@@ -2287,7 +2334,7 @@ describe('the setup command says less, with the address last', () => {
     expect(r.code, r.out).toBe(0);
     const shown = lines(r.stdout);
     expect(shown[0]).toBe('This run uses an n8n API key: N8N_API_KEY is set.');
-    expect(shown).toContain('Made "RPA Step Signing" and the form "RPA: Import and approve a bot".');
+    expect(shown).toContain('Made "RPA Step Signing", "RPA Step Verification" and the form "RPA: Import and approve a bot".');
     expect(shown.at(-1)).toBe(`  Address:    ${fake.url}/form/rpa-import`);
     expect(shown.at(-2)).toMatch(/^Next: open the address below \(with the host and port you open n8n with, if they differ\)\. Upload a bot file/);
     expect(shown.length, r.stdout).toBeLessThanOrEqual(11);
@@ -2369,7 +2416,7 @@ describe('--sample-site: the sample site\'s Site Login', () => {
     expect(node('Import steps').parameters.options.allowPrivateNetwork).toBe(true);
     const shown = lines(r.out);
     expect(shown[0]).toBe("Setting up n8n for RPA through n8n's own command line: no API key is needed.");
-    expect(shown[1]).toBe('Made "RPA Step Signing", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".');
+    expect(shown[1]).toBe('Made "RPA Step Signing", "RPA Step Verification", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".');
     expect(shown).toContain('  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.');
     expect(shown.at(-1)).toBe(`  Address:    ${f.url}/form/rpa-import`);
     expect(shown.length, r.out).toBeLessThanOrEqual(10);
@@ -2522,7 +2569,8 @@ describe('a second Windows machine', () => {
       expect(JSON.stringify(credsOf(fake)), `answer "${answer}"`).toBe(before);
       expect(JSON.stringify(formsOf(fake).map((w) => w.nodes))).toBe(wf);
       expect(fake.state.requests.filter((q) => q.method === 'PATCH' || q.method === 'DELETE')).toEqual([]);
-      expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/credentials' && !/httpHeaderAuth/.test(q.body))).toHaveLength(1);
+      // The first run's RPA Step Signing and RPA Step Verification; nothing more.
+      expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/credentials' && !/httpHeaderAuth/.test(q.body))).toHaveLength(2);
       expect(r.out).toContain('The line was not used: nothing was changed.');
       expectNoSecrets(r.out, [NEW_LINE, NEW_TOKEN]);
     }
@@ -2793,11 +2841,15 @@ describe('the agent entry, "RPA: Coding agent access": made and brought up to da
     // An address nobody guesses, as its webhook id.
     expect(trigger.parameters.path).toMatch(/^[0-9a-f-]{36}$/);
     expect(trigger.webhookId).toMatch(/^[0-9a-f-]{36}$/);
-    // The form's credentials: the browser on both import nodes, the signing key only on Check Only.
-    const signing = fake.state.credentials.find((c) => c.type === 'playwrightScriptSigningApi')!;
+    // The form's credentials: the browser and RPA Step Verification on both import nodes, RPA Step Verification on Check
+    // Only. The entry tries steps, so it holds no key that can approve.
+    const verify = fake.state.credentials.find((c) => c.type === 'rpaStepVerifyApi')!;
     const browser = fake.state.credentials.find((c) => c.type === 'playwrightBrowserApi')!;
-    for (const name of ['Try steps', 'Import for approval']) expect(nodeIn(entry, name).credentials).toEqual({ playwrightBrowserApi: { id: browser.id, name: browser.name } });
-    expect(nodeIn(entry, 'Check the active version').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' } });
+    for (const name of ['Try steps', 'Import for approval']) {
+      expect(nodeIn(entry, name).credentials).toEqual({ playwrightBrowserApi: { id: browser.id, name: browser.name }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
+    }
+    expect(nodeIn(entry, 'Check the active version').credentials).toEqual({ rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
+    expect(JSON.stringify(entry.nodes)).not.toContain('playwrightScriptSigningApi');
     expect(nodeIn(entry, 'Check the active version').parameters.checkOnly).toBe(true);
     // No RPA: Approve by email in the project: Send for approval stays off, approve answers needsForm.
     expect(nodeIn(entry, 'Send for approval').disabled).toBe(true);
@@ -2833,7 +2885,9 @@ describe('the agent entry, "RPA: Coding agent access": made and brought up to da
     expect(after.id).toBe(entry.id);
     expect(fake.state.workflows.filter((w) => w.name === ENTRY_NAME)).toHaveLength(1);
     expect(nodeIn(after, 'Unknown action')).toBeDefined();
-    expect(nodeIn(after, 'Try steps').credentials).toEqual({ playwrightSiteLoginApi: { id: 'c-hand', name: 'By hand' } });
+    // The Site Login picked by hand stays; RPA Step Verification is this run's.
+    const verify = fake.state.credentials.find((c) => c.type === 'rpaStepVerifyApi')!;
+    expect(nodeIn(after, 'Try steps').credentials).toEqual({ playwrightSiteLoginApi: { id: 'c-hand', name: 'By hand' }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
     expect(nodeIn(after, 'Try steps').parameters.options.signInsPerHour).toBe(20);
     expect(nodeIn(after, 'Agent request').parameters.path).toBe(path);
     expect(headerOf(fake.state.credentials)).toHaveLength(1);

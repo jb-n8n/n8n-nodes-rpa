@@ -113,12 +113,28 @@ services:
     restart: unless-stopped
     # Compose checks a required variable in every service, with the profile or without it, so RPA_CONTROL_HOST is checked
     # here, when RPA Control starts: without it the container stops with a line that names it (`docker compose logs control`).
+    # Audit delivery takes one setting in .env, RPA_CONTROL_AUDIT_URL: its HMAC key is then the file audit_hmac_key of
+    # RPA_CONTROL_SECRETS_DIR (the container stops with a line that names the file when it is missing), and a private CA
+    # for the collector the file audit_ca.pem there, when it exists. RPA_CONTROL_AUDIT_HMAC_KEY_FILE and
+    # RPA_CONTROL_AUDIT_CA_FILE in .env, when set, name other files instead. Nothing here reads or prints a secret.
     entrypoint:
       - /bin/sh
       - -c
-      - '[ -n "$$1" ] || { echo "cannot start: set RPA_CONTROL_HOST in .env to the DNS name in the certificate of RPA Control, for example rpa.example.com" >&2; exit 1; }; shift; exec /opt/rpa-control/entrypoint.sh "$$@"'
+      - |
+        [ -n "$$1" ] || { echo "cannot start: set RPA_CONTROL_HOST in .env to the DNS name in the certificate of RPA Control, for example rpa.example.com" >&2; exit 1; }
+        secrets=/run/secrets/rpa-control
+        if [ -n "$${RPA_CONTROL_AUDIT_URL:-}" ]; then
+          if [ -z "$${RPA_CONTROL_AUDIT_HMAC_KEY_FILE:-}" ]; then
+            [ -f "$$secrets/audit_hmac_key" ] || { echo "cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in $$2/audit_hmac_key, which does not exist. Make it with openssl rand -hex 32 > $$2/audit_hmac_key && chmod 644 $$2/audit_hmac_key, then run docker compose --profile desktop up -d again" >&2; exit 1; }
+            export RPA_CONTROL_AUDIT_HMAC_KEY_FILE="$$secrets/audit_hmac_key"
+          fi
+          if [ -z "$${RPA_CONTROL_AUDIT_CA_FILE:-}" ] && [ -f "$$secrets/audit_ca.pem" ]; then export RPA_CONTROL_AUDIT_CA_FILE="$$secrets/audit_ca.pem"; fi
+        fi
+        shift 2
+        exec /opt/rpa-control/entrypoint.sh "$$@"
       - rpa-control
       - ${RPA_CONTROL_HOST:-}
+      - ${RPA_CONTROL_SECRETS_DIR:-./control-secrets}
     # migrate-and-serve applies the schema, then serves. One database role does both here (a single-host stack): for
     # production use the Helm chart or give the migration step its own role (images/control/README.md: Database roles).
     command: ["migrate-and-serve"]
@@ -150,7 +166,8 @@ services:
       RPA_CONTROL_ADMIN_KEY_FILE: ${RPA_CONTROL_ADMIN_KEY_FILE:-}
       RPA_CONTROL_ADMIN_KEY_EXPIRES: ${RPA_CONTROL_ADMIN_KEY_EXPIRES:-}
       # Audit delivery to a SIEM (docs/reference/audit-events.md): off unless RPA_CONTROL_AUDIT_URL is set in .env; the
-      # key and the optional files are in RPA_CONTROL_SECRETS_DIR. Without it events are kept in RPA Control's database.
+      # key and the optional files are in RPA_CONTROL_SECRETS_DIR (the entrypoint above finds the key and the CA there).
+      # Without it events are kept in RPA Control's database.
       RPA_CONTROL_AUDIT_URL: ${RPA_CONTROL_AUDIT_URL:-}
       RPA_CONTROL_AUDIT_HMAC_KEY_FILE: ${RPA_CONTROL_AUDIT_HMAC_KEY_FILE:-}
       RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: ${RPA_CONTROL_AUDIT_AUTHORIZATION_FILE:-}
@@ -169,6 +186,10 @@ services:
       - "${RPA_CONTROL_BIND_ADDRESS:+${RPA_CONTROL_BIND_ADDRESS}:}${RPA_CONTROL_PORT:-443}:${RPA_CONTROL_PORT:-443}"
     depends_on:
       control-db: { condition: service_healthy }
+    # An audit collector on this computer is https://host.docker.internal:<port>, with that name in its certificate.
+    # Docker Desktop knows the name; Docker Engine on Linux learns it here.
+    extra_hosts:
+      - host.docker.internal:host-gateway
     networks:
       control:
         # On this network RPA_CONTROL_HOST is RPA Control itself, so n8n's https://RPA_CONTROL_HOST[:RPA_CONTROL_PORT]

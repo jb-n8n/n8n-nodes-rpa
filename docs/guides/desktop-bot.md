@@ -77,20 +77,21 @@ It asks for the Windows machine's line: paste the `rpa-runner://` line at `Paste
 with rpa-runner:// (not shown), or press Enter to skip:`. The terminal shows nothing while you paste. Close the
 PowerShell window on Windows afterwards: the line holds a token.
 
-The command creates the **RPA Desktop Runner** credential with the line, an **RPA Step Signing** key, and the workflow
-**RPA: Import and approve a bot** with both on its node **Import steps**, and publishes it. **Signing** marks steps as
-approved: the bot runs only steps whose signature matches. The n8n owner is the approver (`--approver` names another).
+The command creates the **RPA Desktop Runner** credential with the line, a key pair (its private key in **RPA Step
+Signing**, its public key in **RPA Step Verification**), and the workflow **RPA: Import and approve a bot**, with the
+runner and RPA Step Verification on its node **Import steps** and RPA Step Signing on **Sign steps** only, and
+publishes it. **Signing** marks steps as approved: the bot runs only steps whose signature the public key verifies. The n8n owner is the approver (`--approver` names another).
 Then it tests the Windows machine with the RPA node's own test, the one n8n runs when you open the credential: it
 connects from n8n's machine and checks the certificate's fingerprint before it sends the token. It prints:
 
 ```text
 Setting up n8n for RPA through n8n's own command line: no API key is needed.
-Made "RPA Step Signing", "RPA Desktop Runner" and the form "RPA: Import and approve a bot".
+Made "RPA Step Signing", "RPA Step Verification", "RPA Desktop Runner" and the form "RPA: Import and approve a bot".
 
 The import form is ready.
   Sign-in:    your n8n login. The first time, n8n asks whether the form may use it: choose Allow access.
   Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
-  Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.
+  Signing key: a key pair made by this run, Key ID approvals-<date>, fingerprint …. Its private key is in "RPA Step Signing" (id …), on "Sign steps" only; n8n never shows it. Its public key is in "RPA Step Verification" (id …), which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing). If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust … --policy-file <the policy file>
 The Windows machine is connected. The test said: Connected to the desktop runner (its Windows session is ready for a run).
   Agent entry: "RPA: Coding agent access" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
 Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.
@@ -114,9 +115,8 @@ project has only that one, and puts it on **Import steps** of a form that has no
 values. It uses your project's **RPA Step Signing** credential whatever its name (n8n names one made by hand
 `RPA Step Signing account`), and names it in the `Signing key:` line. With several, it asks which at a terminal, or
 takes `--signing-key "<its name>"`: bots signed with one key do not run with another. The same goes for **RPA Browser**.
-The signing key stays in n8n, which does not show it again. The `Signing key:` line says how to keep a copy:
-you need one only to move signed bots to another n8n or for a lost n8n, so most people skip it. Without a copy, a lost key means approving
-every bot again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
+A signing key it finds is kept as it is, also an HMAC key (0.2): the line says so, and `--replace-signing-key` makes a
+key pair in its place. The private key stays in n8n and is never shown, so there is no copy to keep: a key-pair approval holds on this n8n only, and on another n8n, or after a lost one, the bots are approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
 Run the command again at any time: it reuses only what your own project owns, and asks first about what it finds in
 another project. A form it made, or RPA 0.1.0 made, that differs from this version's template, for example after an
 upgrade, is listed by what differs, with the question `Update this form to this version? (y/N)`. `--form-login basic` serves approvers with

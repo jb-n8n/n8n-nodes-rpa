@@ -749,6 +749,10 @@ function Get-RpaInstallPlan {
         $fileRefusal = Get-RpaPathRefusal ('{0}\{1}' -f $Facts.DataDir, $name) $state $true
         if ($fileRefusal) { $refusals.Add($fileRefusal) }
       }
+      # A kept policy the new runner would not start with (its policy tool says the runner's own refusal).
+      if ($Facts.PolicyProblem) {
+        $refusals.Add(('The runner of this package would not start with the policy that is there: {0}. Change the policy, then run the installer again.' -f $Facts.PolicyProblem))
+      }
       # The policy tool keeps its backups here and trusts the folder; the bot user could have made it first.
       $backupsRefusal = Get-RpaPathRefusal $Facts.PolicyBackupsDir $Facts.PolicyBackupsState $true
       if ($backupsRefusal) { $refusals.Add($backupsRefusal) }

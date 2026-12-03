@@ -8,7 +8,7 @@
 // copy's approve answers needsForm before Import for approval signs in when RPA: Approve by email signs for another
 // one. Every other node, parameter, setting and credential is the entry's, and every credential slot n8n shows on an
 // RPA node is bound by id: create_workflow_from_code fills an empty one with the project's first credential of its type
-// (n8n 2.45 gave Try steps and Import for approval the project's RPA Step Signing), so the copy fills it with the
+// (n8n 2.45 gave Try steps and Import for approval the project's first RPA Step Signing of 0.2), so the copy fills it with the
 // entry's own credential of that type and names any it cannot (`open`). n8n's own json-to-code (@n8n/workflow-sdk
 // 0.38.1) left out the branch on Import for approval's Repaired Steps output, and validate_workflow did not notice;
 // this code declares every node, adds each one, and connects every output by number (`.connect(from, output, to,
@@ -16,6 +16,7 @@
 // nothing (Check Only on).
 import { randomUUID } from 'node:crypto';
 import { CREDENTIALS, HIDDEN_BY_RUNS_ON, RUNS_ON_OPERATIONS, runsOnDefault, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
+import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import { ENTRY_NODE, loadEntryTemplate } from './entry.mjs';
 import { failure, isObj, parseJson, readArgs, readStdinText, readTextFile, toolAnswer, usageAnswer, writeNewFile, type Obj } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
@@ -77,7 +78,7 @@ type Ref = { id: string; name: string };
 /** A credential slot of a node, by the node's name and the credential's type. */
 interface Slot { node: string; credentialType: string }
 const LABEL: Record<string, string> = {
-  [CREDENTIALS.browser]: 'RPA Browser', [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.signing]: 'RPA Step Signing', [CREDENTIALS.redis]: 'RPA Redis',
+  [CREDENTIALS.browser]: 'RPA Browser', [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.signing]: 'RPA Step Signing', [STEP_VERIFY_CREDENTIAL]: 'RPA Step Verification', [CREDENTIALS.redis]: 'RPA Redis',
   [CREDENTIALS.desktopRunner]: 'RPA Desktop Runner', [CREDENTIALS.secretVariables]: 'RPA Secret Variables',
 };
 const refOf = (c: unknown): Ref | undefined => (isObj(c) && typeof c.name === 'string' && (typeof c.id === 'string' || typeof c.id === 'number') && String(c.id) !== '' ? { id: String(c.id), name: c.name } : undefined);
@@ -91,9 +92,10 @@ function shownSlots(x: WorkflowNode): string[] {
   const p = x.parameters ?? {};
   const op = typeof p.operation === 'string' ? p.operation : '';
   const { browser, siteLogin, signing, redis, desktopRunner, secretVariables } = CREDENTIALS;
-  const slots = op === 'signSteps' ? [siteLogin, signing]
-    : op === 'importSteps' ? [browser, siteLogin, signing, redis, desktopRunner]
-      : op === 'runSteps' ? [browser, siteLogin, signing, redis, desktopRunner, secretVariables] : [browser];
+  const verify = STEP_VERIFY_CREDENTIAL;
+  const slots = op === 'signSteps' ? [siteLogin, signing, verify]
+    : op === 'importSteps' ? [browser, siteLogin, redis, verify, desktopRunner]
+      : op === 'runSteps' ? [browser, siteLogin, signing, redis, desktopRunner, secretVariables, verify] : [browser];
   if (!RUNS_ON_OPERATIONS.includes(op)) return slots;
   const runsOn = typeof p.runsOn === 'string' ? p.runsOn : runsOnDefault(x.typeVersion);
   const hidden: string[] = runsOn === 'browser' || runsOn === 'desktop' ? [...HIDDEN_BY_RUNS_ON[runsOn]] : [];

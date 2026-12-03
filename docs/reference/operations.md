@@ -13,8 +13,8 @@ Control.
 | **Fill and Submit Form** | Fill in and submit a form | RPA Browser |
 | **Download File** | Download a file from a page | RPA Browser |
 | **Run Steps** | Run a list of browser or desktop steps | RPA Browser, RPA Desktop Runner or RPA Control, and optionally RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Secret Variables, RPA Redis |
-| **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use |
-| **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Signing and RPA Desktop Runner are never read: they are only passed on to the workflow file |
+| **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use. With **Check Only**, RPA Step Verification when it has one: it then checks with the keys a run checks with |
+| **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Verification and RPA Desktop Runner are never read: they are only passed on to the workflow file |
 | **List Machines** | List the Windows machines of RPA Control | RPA Control |
 
 Each input item is one run in a fresh browser context. Nothing (cookies, storage, the open page) carries over between
@@ -148,9 +148,9 @@ says. Type it. An expression shows every slot.
 
 | Runs On | Run Steps shows | Import Steps shows |
 |---|---|---|
-| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the two slots only passed on: RPA Step Signing, RPA Desktop Runner |
-| **A browser** (default in version 2) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Signing (only passed on) |
-| **A Windows desktop app** | RPA Step Verification, RPA Step Signing, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Step Signing and RPA Desktop Runner (only passed on) |
+| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the two slots only passed on: RPA Step Verification, RPA Desktop Runner |
+| **A browser** (default in version 2) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Verification (only passed on) |
+| **A Windows desktop app** | RPA Step Verification, RPA Step Signing, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Step Verification and RPA Desktop Runner (only passed on) |
 
 In version 2, RPA Redis shows only with **Share Login Breaker Across Workers (RPA Redis)** on, so a new Run Steps
 node shows five slots: RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing and RPA Secret Variables.
@@ -246,6 +246,15 @@ No browser opens. Template **RPA: Import and approve a bot** and template **RPA:
   ([Security](security.md#signing-and-approval)). Either goes in the record's `signature`.
 - **AI Repair** (on by default) and **Pictures** (off by default): the approver's choices on the review page, signed
   into a key-pair approval as its `ai`. An answer that is not a yes or a no counts as no. An HMAC approval carries none.
+- **Re-Sign a 0.2 Approval** (off by default; type it, not as an expression): the input item is an `active` row of the
+  steps table with an HMAC approval. Only a row that verifies as a run checks it, with the node's RPA Step Verification
+  (its Legacy HMAC Key, Revoked Versions and `acceptHmacUntil`) and RPA Site Login, gets a key-pair approval of the same
+  steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`. Its `ai` is always AI Repair allowed and
+  Pictures not, whatever **AI Repair** and **Pictures** say: a 0.2 approval bound neither, and only a fresh approval
+  grants pictures. It needs RPA Step Signing with Key Type Ed25519. **Approved** is the confirmation, and whoever
+  confirms must be on the **Approver Allowlist**. The output is
+  `{ id, name, version, signature, approvedBy, migratedFrom, resignedBy }`: only `signature` goes back into the row.
+  `resignedBy`, who confirmed, is shown on the template's last page and is not stored in the row. Template **RPA: Approve by email**'s **Re-sign 0.2 approvals** page uses it.
 - **Approver**: where the approver comes from. **Approved By** (the default), or **Who Signed In to n8n on the Approval
   Form**: the n8n user who submitted the form page named in **Approval Form Page** (`Review and approve`), as n8n's
   form reports it. That form must use n8n User Auth. Nobody signed in there is refused, even with one address on the
@@ -366,8 +375,8 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   **Stop and Error**, so a failed run shows as failed. One **Log run** and one **Log failed run** serve every
   **Run steps**. To be told of a failure, choose an Error Workflow in the workflow's settings.
   Each **Run steps** has the import's RPA credentials picked, by name and id, never a value: a browser one gets the
-  RPA Browser, the RPA Site Login and the RPA Step Signing, a desktop one the RPA Desktop Runner and the RPA Step
-  Signing. Each also has **Runs On** set to its kind, so a desktop one shows three slots. The last two come from the slots marked "only passed on to the workflow file", which the import never
+  RPA Browser, the RPA Site Login and the RPA Step Verification, a desktop one the RPA Desktop Runner and the RPA
+  Step Verification. RPA Step Signing is never passed on: a workflow that runs steps holds no key that approves. Each also has **Runs On** set to its kind, so a desktop one shows three slots. The last two come from the slots marked "only passed on to the workflow file", which the import never
   reads. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
   takes the only credential of that type with the same name, and otherwise asks for one on the node.
 - **Error output** (output 2): a configuration problem, nothing imported, or every step list failed. A failed step

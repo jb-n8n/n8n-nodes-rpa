@@ -11,7 +11,12 @@ import { adoptDraft as realAdoptDraft, buildProposal, createMasker, IMPORT_NOT_A
 import { nodeOutputs } from '../nodes/Playwright/description/io.js';
 import { APPROVER_NEEDED } from '../nodes/Playwright/operations/signSteps.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
+import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { template5 as t, CHROME, COMPARED, COMPLETION, type FormField, LEFT_OUT_HEADING, NODE_TYPE, NOT_ADOPTABLE, NOT_REPLAYED_LINE, REVIEW, SITE, STICKY, byName, changePath, changedUpload, compared, completion, escapeHtml, evaluate, failure, fields, form, formItem, imp, importedRecording, jsonFormFields, line, load, loadInN8n, nodesRan, render, resolved, review, reviewFields, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, uipathZip } from './template-harness.js';
+
+/** The one option of the review page's AI Repair and Pictures tick boxes: what each allows, in plain words. */
+const AI_REPAIR = 'Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them';
+const PICTURES = 'Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any';
 
 describe('import-and-approve-a-bot.json (the first-day import)', () => {
   const SOURCES = { 'Work it out from the file': 'auto', 'Chrome Recorder': 'chrome', 'Playwright code': 'playwright', 'UiPath project': 'uipath', 'Step document': 'steps', 'RPA recording': 'recording' };
@@ -377,7 +382,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(repaired).toHaveLength(1);
     // The review page and Sign steps, as the template wires them: approved, it is signed as the active version 1.
     const ran = { Settings: [[{ json: settingsJson() }]], 'Import steps': [data, repaired] } as Record<string, INodeExecutionData[][]>;
-    expect(reviewFields({ $: nodesRan(ran) }).map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'radio']);
+    expect(reviewFields({ $: nodesRan(ran) }).map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'checkbox', 'checkbox', 'radio']);
     // Sign steps holds the same Site Login as Import steps (the Set once note says so).
     const approved = await signAfterReview(ran, { decision_0: 'Approve and sign' }, {}, true);
     expect(approved.errors).toEqual([]);
@@ -409,7 +414,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // The review page shows the steps and the proof's rows, and Sign steps signs them as version 1.
     const ran = { Settings: [[{ json: settingsJson() }]], 'Import steps': [data, repaired] } as Record<string, INodeExecutionData[][]>;
     const shown = reviewFields({ $: nodesRan(ran) });
-    expect(shown.map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'radio']);
+    expect(shown.map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'checkbox', 'checkbox', 'radio']);
     expect(String(shown[0].html)).toContain('On each page: Read the notices table on this page');
     expect(String(shown[0].html)).toContain('Proven in a fresh browser:');
     const approved = await signAfterReview(ran, { decision_0: 'Approve and sign' }, {}, true);
@@ -464,7 +469,9 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(repaired).toHaveLength(1);
     const item = repaired[0].json;
     const fields = reviewFields({ $: nodesRan(ran) });
-    expect(fields.map((f) => [f.fieldType, f.fieldName])).toEqual([['html', undefined], ['checkbox', 'writes_0'], ['html', undefined], ['text', 'moreWrites_0'], ['radio', 'decision_0']]);
+    expect(fields.map((f) => [f.fieldType, f.fieldName])).toEqual([
+      ['html', undefined], ['checkbox', 'writes_0'], ['html', undefined], ['text', 'moreWrites_0'], ['checkbox', 'aiRepair_0'], ['checkbox', 'pictures_0'], ['radio', 'decision_0'],
+    ]);
     // A short top: the name and version as the page's title, two sentences.
     const options = review.parameters.options as IDataObject;
     expect(render(String(options.formTitle), { $: nodesRan(ran) })).toBe(`${String(item.name)}, version 1`);
@@ -513,12 +520,16 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const marked = reviewFields({ $: nodesRan({ ...ran, 'Import steps': [[{ json: data[0].json }], [{ json: { ...item, writeCandidates: [...(item.writeCandidates as IDataObject[]), { step: 9, intent: 'Click Search', marked: true }] } }]] }) });
     expect(marked[1]).toMatchObject({ fieldOptions: { values: [{ option: 'Step 4: Press Enter in Password' }, { option: 'Step 16: Click Save' }, { option: 'Step 9: Click Search' }] }, defaultValue: 'Step 16: Click Save' });
     expect(marked[2].html).toBe('<p><em>Step 9 is marked as a write in the steps given, which this page cannot check: it starts unticked, so tick it again if it saves, sends or submits. ' + String(fields[2].html).slice('<p><em>'.length));
-    expect(fields[4]).toEqual({ fieldLabel: 'Decision', fieldName: 'decision_0', fieldType: 'radio', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] }, requiredField: true });
+    // The AI choices signed with the approval, as Sign Steps defaults them: AI Repair ticked, Pictures not, each saying
+    // in plain words what it allows.
+    expect(fields[4]).toEqual({ fieldLabel: 'AI Repair', fieldName: 'aiRepair_0', fieldType: 'checkbox', fieldOptions: { values: [{ option: AI_REPAIR }] }, defaultValue: AI_REPAIR });
+    expect(fields[5]).toEqual({ fieldLabel: 'Pictures', fieldName: 'pictures_0', fieldType: 'checkbox', fieldOptions: { values: [{ option: PICTURES }] } });
+    expect(fields[6]).toEqual({ fieldLabel: 'Decision', fieldName: 'decision_0', fieldType: 'radio', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] }, requiredField: true });
     // The page ends at the decision. Settings → showDetails puts the full detail (the item's own texts, escaped, small and
     // grey) back, above the question, in place of the pointer.
     expect(settingsJson().showDetails).toBe(false);
     const detailed = reviewFields({ $: nodesRan({ ...ran, Settings: [[{ json: { ...settingsJson(), showDetails: true } }]] }) });
-    expect(detailed.map((f) => f.fieldType)).toEqual(['html', 'checkbox', 'html', 'text', 'radio']);
+    expect(detailed.map((f) => f.fieldType)).toEqual(['html', 'checkbox', 'html', 'text', 'checkbox', 'checkbox', 'radio']);
     expect(detailed[0].html).toBe(String(fields[0].html).replace(POINTER, '') + '<h4>Details of every step (how each one finds its control)</h4>'
       + `<p><em><b>Safety flags:</b> ${escapeHtml(String(item.safetyLine))}</em></p>`
       + `<p><em><b>Evidence:</b> ${escapeHtml(String(item.evidenceLine))}</em></p>`
@@ -640,6 +651,31 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(String(two.errors[0].error)).toBe('Sign Steps refused: Approved By is empty, and the Approver Allowlist holds more than one address: set Approved By to the one who decided');
   });
 
+  it('Sign steps signs the AI choices of its own block: a tick of the offered option is a yes, anything else a no; the node defaults them the same way', () => {
+    const sign = byName(t, 'Sign steps').parameters;
+    const at = (answer: IDataObject, i: number) => {
+      const $ = nodesRan({ [REVIEW]: [[{ json: answer }]] });
+      return [evaluate(String(sign.aiRepairAllowed), { $, $itemIndex: i }), evaluate(String(sign.picturesAllowed), { $, $itemIndex: i })];
+    };
+    expect(at({ aiRepair_0: [AI_REPAIR], pictures_0: [] }, 0)).toEqual([true, false]);
+    expect(at({ aiRepair_0: [], pictures_0: [PICTURES], aiRepair_1: [AI_REPAIR], pictures_1: [] }, 0)).toEqual([false, true]);
+    expect(at({ aiRepair_0: [], pictures_0: [PICTURES], aiRepair_1: [AI_REPAIR], pictures_1: [] }, 1)).toEqual([true, false]);
+    // No answer to the fields, or another value: no AI.
+    expect(at({}, 0)).toEqual([false, false]);
+    expect(at({ aiRepair_0: ['yes'], pictures_0: 'true' }, 0)).toEqual([false, false]);
+    const fields = new Playwright().description.properties;
+    expect(fields.find((p) => p.name === 'aiRepairAllowed')?.default).toBe(true);
+    expect(fields.find((p) => p.name === 'picturesAllowed')?.default).toBe(false);
+  });
+
+  it('no Run Steps holds RPA Step Signing: the form holds the key on Sign steps only, and the workflow file it hands over passes on RPA Step Verification', () => {
+    for (const n of t.nodes.filter((x) => x.type === NODE_TYPE)) {
+      expect(n, n.name).not.toHaveProperty(['credentials', 'playwrightScriptSigningApi']);
+      if (n.parameters.operation === 'runSteps') expect(JSON.stringify(n), n.name).not.toContain('Step Signing');
+    }
+    expect(sticky(t, 'Set once').content).toContain('Pick **RPA Step Signing** on **Sign steps**');
+  });
+
   it('several step lists: one block each, named, with its own decision; item n of Sign steps takes the answers of block n', async () => {
     const { data, repaired } = await importedRecording();
     // A candidate whose intent holds a comma and angle brackets: n8n compares the ticked-to-start labels with the options
@@ -687,7 +723,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const withLines = { ...item, reviewSteps: reviewSteps(item.steps.steps, { desktop: false, shownUrl }) };
     const ran = { Settings: [[{ json: settingsJson() }]], 'Import steps': [[{ json: { report: { steps: 2, items: [] }, drafts: [] } }], [{ json: withLines }]] } as Record<string, INodeExecutionData[][]>;
     const fields = reviewFields({ $: nodesRan(ran) });
-    expect(fields.map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'radio']);
+    expect(fields.map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'checkbox', 'checkbox', 'radio']);
     const POINTER = '<p><em>How each step finds its control is in this run\'s execution in n8n (the Import steps node\'s output), and in the approval email when approval is by email.</em></p>';
     expect(fields[0].html).toBe('<p>Opens a.example&#39; &lt;script&gt;.<br>Signs in with the RPA Site Login.<br>Submits a form: POST a.example/send.<br>Returns a file to n8n: step 5.<br>'
       + 'Types a secret: the run variable {{var.exportPassword}}.<br>7 rows &lt;img src=x onerror=alert(1)&gt;.</p>'

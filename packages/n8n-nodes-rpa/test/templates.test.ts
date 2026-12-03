@@ -128,7 +128,12 @@ describe('every Data Table read and write uses the Settings name', () => {
   it.each(['example-scheduled-bot.json', 'approve-by-email.json'])('%s', (file) => {
     const t = load(file);
     expect(rowNodes(t).length).toBeGreaterThan(0);
-    for (const n of rowNodes(t)) {
+    // The re-sign page of approve-by-email works on every bot's active rows, not on one name: it reads them all, and
+    // writes back only by the id of a row it re-signed.
+    const everyBot = file === 'approve-by-email.json' ? ['Active approvals', 'Save re-signed'] : [];
+    for (const name of everyBot) expect(rowNodes(t).map((n) => n.name)).toContain(name);
+    if (everyBot.length) expect(table(byName(t, 'Save re-signed')).filters?.conditions.map((c) => c.keyName)).toEqual(['id', 'status']);
+    for (const n of rowNodes(t).filter((x) => !everyBot.includes(x.name))) {
       // A row written as the item it gets (autoMapInputData) is shaped by the node before it, which must use the name.
       const shaped = table(n).columns?.mappingMode === 'autoMapInputData'
         ? Object.entries(t.connections).filter(([, o]) => o.main?.some((out) => out.some((c) => c.node === n.name))).map(([from]) => JSON.stringify(byName(t, from).parameters)).join('')

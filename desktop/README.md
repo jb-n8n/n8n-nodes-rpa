@@ -75,9 +75,14 @@ the ERP Demo. The keys:
   `pathPattern` is an absolute local path ending in `exe` with exactly one folder written as `*`, which matches any one
   folder name (WebView2's version folder changes on every update); no other wildcards. A process on such a path counts
   as the run's only while it descends from a process the run launched (in its job object, or by parent links that
-  started in order); the same executable started by anything else is another application, and `app.launch` never
-  starts a helper. Without this entry a web view app's elements never resolve and input that would land on them is
-  refused. Point the pattern at an administrators-only folder. The runner does not check the helper's Authenticode
+  started in order, the launched process's id counting only while it still belongs to that process); the same
+  executable started by anything else is another application, and `app.launch` never starts a helper. Without this
+  entry a web view app's elements never resolve and input that would land on them is refused. Point the pattern at an
+  administrators-only folder: the runner does not start when anyone but administrators (and SYSTEM) owns the folder
+  before the `*`, or may create, delete or re-permission files in it, or delete, rename or re-permission it or a folder
+  above it (`<policy>: the helper process pattern "<pathPattern>" is refused because <who> can ...`); a folder that does
+  not exist yet is judged by the nearest one above it. A helper program whose own folder or file anyone else can
+  change does not count as the run's, and the runner's log says why. The runner does not check the helper's Authenticode
   signature (a Microsoft publisher check is a follow-up); the path pattern and the descent from an allowed app are the
   control.
 - `clipboardRead` (default `false`): lets `clipboard.read` return the clipboard's text, for apps whose value is only
@@ -250,6 +255,11 @@ run whether a user is signed in or not), or with input that comes from a file or
 ```
 
 - `show` prints the policy file, and says why when the runner would refuse it.
+- `check` runs the runner's start checks of the policy file (who can change it, its text, the folders of its helper
+  process patterns) and prints the runner's refusal with exit code 1, or that the runner can start with it. Before an
+  upgrade the installer runs the new package's `check` and, when the new runner would not start, refuses with that
+  sentence and changes nothing. `apply` and `allow-app` refuse, before they write, a change that leaves a helper
+  process pattern the runner would refuse.
 - `allow-app <path-to-exe>` adds the application to `allowedApps` with its file name and full path. `--pin-hash` also
   pins the file's SHA-256, so the runner starts only a file with that hash (run the command again after the app is
   updated). An app the policy already has keeps its allowed argument lists, and its pin unless `--pin-hash` gives a
@@ -665,6 +675,8 @@ click, which the two chords do not cover). `clipboard.read` is `policy_refused`:
 
 The owner and the sequence number are checked while the clipboard is open, before any text is copied out of it. Text
 longer than 1000 characters is refused, not cut. A clipboard another application holds open is retried for 2
-seconds, then `timeout`. The runner reads it on a short-lived STA thread in its own session and never logs the text or puts it in an error (the
+seconds, then `timeout`. A read that takes longer than 5 seconds (an owner that renders its text on demand and does
+not answer) is a `timeout` that is not retried, and while that read still waits, the next `clipboard.read` is a
+`timeout` at once rather than another waiting thread. The runner reads it on a short-lived STA thread in its own session and never logs the text or puts it in an error (the
 log records `clipboard.read chars=<n>`). A runner older than the method answers -32601. The protocol stays version 1:
 the method and the policy fields are additions.

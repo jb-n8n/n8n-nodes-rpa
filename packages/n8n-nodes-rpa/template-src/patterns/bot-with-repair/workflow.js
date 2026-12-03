@@ -133,7 +133,7 @@ const runSteps = node({
     credentials: {
       playwrightBrowserApi: newCredential('RPA Browser'),
       playwrightSiteLoginApi: newCredential('RPA Site Login'),
-      playwrightScriptSigningApi: newCredential('RPA Step Signing'),
+      rpaStepVerifyApi: newCredential('RPA Step Verification'),
     },
     onError: 'continueErrorOutput',
     notes: 'Runs the approved steps of the bot, and repairs them when the site changes. Data: the rows or files. Repaired Steps: a repaired version for approval. error: a failed run.',
@@ -207,7 +207,7 @@ const stopAndError = node({
 
 const fillIn = sticky(`### Fill in
 - **On a schedule**: the time the bot runs.
-- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Signing; and the Goal, in plain words.
+- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Verification; and the Goal, in plain words.
 - **Chat model**: the model provider's credential.
 - **Approve steps**: RPA: Approve by email, picked from the list.
 Repaired steps never run until a person approves them there. Never turn off Require Signed Steps.

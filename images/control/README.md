@@ -96,7 +96,7 @@ rollback.
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |
 | `RPA_CONTROL_APPROVE_NEW_MACHINES` | `1`: a newly enrolled machine, and a machine that moves to a new key, is `pending` until an admin approves it. With `0` a machine with a valid token joins at once (every enrollment is still an audit event with an alert). | `0` |
-| `RPA_CONTROL_ADMIN_KEY_FILE` | A file holding the break-glass admin key for the admin API (`rpa_ak_` and 32 random bytes in base64url). Without it the admin key is off. | none |
+| `RPA_CONTROL_ADMIN_KEY_FILE` | A file holding the break-glass admin key for the admin API (`rpa_ak_` and 32 random bytes in base64url), or two keys on two lines while the key is changed ([Changing the admin key](#changing-the-admin-key)). Without it the admin key is off. | none |
 | `RPA_CONTROL_ADMIN_KEY_EXPIRES` | When the admin key stops working, an RFC 3339 time with a time zone (`2027-01-31T00:00:00Z`). Required with `RPA_CONTROL_ADMIN_KEY_FILE`. | none |
 | `RPA_CONTROL_AUDIT_URL` | The `https://` address audit events are delivered to, as signed JSON lines ([Audit delivery](#audit-delivery)). Refused with a user name, a password or a query: an address that holds a secret goes in a file. | none: events are stored, not delivered |
 | `RPA_CONTROL_AUDIT_URL_FILE` | A file holding that address, for one with a secret in its path or query. Set this or `RPA_CONTROL_AUDIT_URL`. | none |
@@ -219,8 +219,9 @@ key or address. `src/machines-route.mjs`; the protocol document has the answer.
 
 `/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
-`machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST `{name, pools, queues, expiresAt?}`, POST
-`client-keys/<id>/revoke`),
+`machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
+connections; POST `{name, pools, queues, expiresAt?}`; POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
+`client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
 `queues` (GET, POST `{name}`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
 client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound
@@ -245,6 +246,40 @@ on the replica that answered with close code 4401 and reason `unauthorized`; a w
 refused as for an unknown key. Only the replica that leads holds connections ([Two replicas](#two-replicas)), so those
 are all of them.
 
+#### Changing a client key with no downtime
+
+A client key can have two values at once, both accepted, so n8n moves to a new value without a refused run:
+
+1. `control key rotate <id>` (`--expires <time>` to give the new value an end). It prints the new value once, as
+   `rpa_ck_…@<host>`, and the command of step 4 with the old value's id.
+2. Paste the new value as the Client Key of the RPA Control credential in n8n and save it. Runs that start from then on
+   use it; runs under way finish on the old one.
+3. Check: `control key list` shows the key's old and new value, each with its open connections. Wait until the old
+   value has 0 (a run that started before step 2 has ended).
+4. `control key revoke <id> --value <old value id>`: the old value is refused from then on, like an unknown key, and
+   any connection it still had is ended; the new value goes on as the key's only value.
+
+Both values are stored as SHA-256 hashes, each with an id, the time it was made and an optional expiry; a value past
+its expiry is refused like an unknown one, and its open connections end within a second. A key has two values at most:
+`rotate` is refused (`two_values`, 409) while it has two, so two admins rotating at once (on either replica) get one
+new value and one refusal, never a third value or a value replaced after it was shown. The only value of a key cannot be
+revoked on its own (`last_value`, 409): revoke the key. Every rotation and every value ended is an audit event
+(`client-key.rotate`, `client-key.revoke-value`), and `bot.run` names the value a run used (`clientKey.value`). To end
+the new value instead (it leaked before you used it), revoke it by its id the same way. An older RPA Control (a rollback
+by one release) accepts only the key's first value: rotate after the upgrade is complete.
+
+#### Changing the admin key
+
+The admin key file may hold two keys, one per line, and RPA Control accepts both, so with two replicas the key is
+changed without a moment where one replica refuses what the other accepts:
+
+1. Make a new key (below) and add it as the second line of the file (the Secret or `control-secrets/admin_key`); set
+   `RPA_CONTROL_ADMIN_KEY_EXPIRES` to its end if it moves. Restart the replicas one after the other.
+2. Remove the old key's line and restart the replicas one after the other again.
+
+`RPA_CONTROL_ADMIN_KEY_EXPIRES` holds for both keys. The `control` commands read the same file: they send its first key,
+and the second only when the first is refused as unauthorized.
+
 Two command lines use it. Inside the image, next to the service, `entrypoint.sh control <command>` reads the
 service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file. In the
 Compose stack, where the admin listener is on the container's loopback only:
@@ -253,6 +288,7 @@ Compose stack, where the admin listener is on the container's loopback only:
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
+docker compose exec control /opt/rpa-control/entrypoint.sh control key rotate <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control audit
 ```
@@ -300,9 +336,8 @@ vanished). `src/leader.mjs` has the details.
   once the other has taken over.
 - **A database outage**, also with one replica: 7 s after the leader last reached the database it closes every
   machine and worker connection, and nothing leads until the database answers again; then a replica takes the lease
-  (10 s after its last renewal, on the database's clock). A run in progress ends with an unknown outcome. Once runs can
-  resume through a new leader (later), a run continues only if the database is back within the run's lease, 60 s by
-  default.
+  (10 s after its last renewal, on the database's clock). A run on a resumable data channel continues only if the
+  database is back within the run's lease, 60 s by default; any other run in progress ends with an unknown outcome.
 - **Clocks.** The 3 s between the fence (7 s) and the takeover (10 s) are the margin that keeps two replicas from
   serving at once. It assumes that the database's clock does not jump forward by 3 s or more during a lease (keep the
   database servers on NTP, also across a Postgres failover) and that a replica's timers are not late by that much; a
@@ -333,8 +368,9 @@ vanished). `src/leader.mjs` has the details.
   database is not defended against: they hold the key and can make admin credentials there already.
 - **What machines and workers see.** Their connections close (or break, if the leader died), and both replicas answer
   `503 not_leader` until the other takes over: within 10 s of losing the leader, within 3 s of a planned stop. They then
-  connect to the new leader. A desktop run whose data channel closed ends with an unknown outcome and is not run again
-  by itself.
+  connect to the new leader. A desktop run resumes its data channel through the new leader when the machine, the
+  engine and RPA Control all support the resumable data channel ([the protocol reference](../../docs/reference/rpa-control-protocol.md#resumable-data-channel)),
+  within the run's lease; otherwise it ends with an unknown outcome and is not run again by itself.
 - **What you see.** The leader logs `leading` with its `epoch`; a replica that stops leading logs `stopped leading`
   with the `reason`: `fenced` (an error: no renewal in time), `taken` (a warning: the other replica took over) or
   `released` (a stop). The `started` line says whether the replica leads (`leader`) and its name (`replica`: host name
@@ -347,8 +383,9 @@ vanished). `src/leader.mjs` has the details.
   leading, before the other replica can start.
 
 What works today: the lease, the fence and the takeover, and with them the machine legs, the worker legs, enrollment,
-the admin API on either replica and audit delivery moving to the new leader. Not yet: a run in progress does not survive a takeover
-(resuming its data channel through the new leader comes later), and the compose profile runs one replica.
+the admin API on either replica and audit delivery moving to the new leader, and a run in progress on a resumable
+data channel: RPA Control keeps its record of the channel in the `channels` table, and the new leader routes the resume
+by it. Not yet: the compose profile runs one replica.
 
 ## Migrations
 

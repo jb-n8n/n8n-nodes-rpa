@@ -74,7 +74,7 @@ test('empty database to latest, recorded with checksums', { skip: dbSkip }, asyn
     assert.equal(r.current, files.length);
     const names = await tables(pool, schema);
     for (const t of [
-      'audit_outbox', 'client_keys', 'items', 'leader', 'machines', 'queues', 'schema_migrations', 'sessions',
+      'audit_outbox', 'channels', 'client_keys', 'items', 'leader', 'machines', 'queues', 'schema_migrations', 'sessions',
       'settings', 'tokens',
     ]) {
       assert.ok(names.includes(t), `table ${t} exists`);
@@ -219,8 +219,9 @@ test('two processes starting at once apply each migration exactly once', { skip:
 });
 
 // Session state breaks behind a transaction-mode pooler: SET x = y, SET x TO y (not SET LOCAL), advisory locks,
-// LISTEN. Dollar-quoted function bodies are skipped: statements inside them run in the caller's transaction.
-const SESSION_SET = /\bSET\s+(?!LOCAL\b)(SESSION\s+)?\w+(\s*=|\s+TO\b)/i;
+// LISTEN. Dollar-quoted function bodies are skipped: statements inside them run in the caller's transaction. The SET of
+// an UPDATE (UPDATE t [AS x] SET col = ...) writes rows, not session state, so it is not counted.
+const SESSION_SET = /(?<!\bUPDATE\s+(?:ONLY\s+)?[\w."]+(?:\s+(?:AS\s+)?\w+)?\s+)\bSET\s+(?!LOCAL\b)(SESSION\s+)?\w+(\s*=|\s+TO\b)/i;
 const TX_CONTROL = /^\s*(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|END|ABORT|SAVEPOINT|RELEASE)\b/im;
 
 function topLevelSql(sql) {
@@ -267,11 +268,14 @@ test('the migration check catches what it is meant to catch (positive controls)'
     ['BEGIN;', 'transaction control'],
     ['CREATE TABLE a (id int);\nCOMMIT;', 'transaction control'],
     ['ROLLBACK;', 'transaction control'],
+    ['UPDATE t SET a = b;\nSET search_path = x;', 'session SET'],
   ]) {
     assert.equal(sessionStateProblem(sql), what, sql);
   }
-  // Allowed: SET LOCAL, ON DELETE SET NULL, and BEGIN/SET inside a dollar-quoted function body.
+  // Allowed: SET LOCAL, ON DELETE SET NULL, the SET of an UPDATE, and BEGIN/SET inside a dollar-quoted function body.
   assert.equal(sessionStateProblem('SET LOCAL search_path TO x;'), null);
+  assert.equal(sessionStateProblem('UPDATE client_keys SET value_created_at = created_at;'), null);
+  assert.equal(sessionStateProblem('UPDATE ONLY "public".t AS x SET a = b;'), null);
   assert.equal(sessionStateProblem('CREATE TABLE a (b int REFERENCES c ON DELETE SET NULL);'), null);
   assert.equal(
     sessionStateProblem('CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$\nBEGIN\n  SET x = 1;\n  RETURN 1;\nEND\n$$;'),
