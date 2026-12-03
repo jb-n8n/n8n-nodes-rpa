@@ -5,7 +5,7 @@ import type { NodeContext } from '../context.js';
 import { nodeOutputs } from '../description/io.js';
 import { RunTrail, verifiedKeyFingerprint } from '../audit/event.js';
 import type { Engine } from '../engine.js';
-import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
+import { configNodeError, markNothingWritten, stepsRunError, type FailureDetails } from '../errors.js';
 import { noteRepairRan, repairAlreadyRan, runOne, siteLoginGuard, type GuardSpec, type RunOneResult } from '../execute.js';
 import { openGuardStore, type GuardStore, type GuardStoreDeps } from '../guard-store.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairFailed, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
@@ -56,14 +56,19 @@ export function fingerprintOf(engine: Engine, raw: unknown, trust: TaskInput['tr
 async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps, trail?: RunTrail): Promise<ItemOutcome> {
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
-  /** A configuration error item; `submitted` when the engine refused after a write had already left the browser. */
-  const configError = (message: string, name: string | null, submitted = false): ItemOutcome => {
+  /**
+   * A configuration error item. `submitted`: false (the default) when nothing was written, which every refusal before
+   * the run can say, and the engine's refusals that say no write left (`nothingWritten`); true when the engine refused
+   * after a write had already left the browser; undefined when the node cannot know (the run threw).
+   */
+  const configError = (message: string, name: string | null, submitted: boolean | undefined = false): ItemOutcome => {
     const item = configErrorItem(message, name, paired);
     const error = configNodeError(node, message, i);
     if (submitted) {
       (item.json.details as IDataObject).submitted = true;
       Object.assign(error.context, { submitted: true });
     }
+    if (submitted === false) markNothingWritten(item, error);
     return { kind: 'error', item, error };
   };
 
@@ -119,6 +124,9 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
       Object.assign(item.json.details as IDataObject, { lane: ran.lane, submitted: ran.submitted === true }, ran.passwordChanged ? { passwordChanged: true } : {});
     }
     if (account) (item.json.details as IDataObject).account = account;
+    // What the engine said it wrote, or nothing for a refusal before the run (a blocked sign-in, a start page refused).
+    const wrote = ran ? ran.submitted === true : 'ok' in f ? f.submitted === true : false;
+    if (!wrote) (item.json.details as IDataObject).nothingWritten = true;
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
   };
 
@@ -208,7 +216,8 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     const guard = guardFor ? guardFor(await openGuardStore(ctx, i, deps)) : undefined;
     ran = await runOne(ctx, engine, { itemIndex: i, ...(guard ? { guard } : {}), input });
   } catch (error) {
-    return configError(errorMessage(error), id.name);
+    // The run threw: whether a write left before is not known, so the item does not say nothing was written.
+    return configError(errorMessage(error), id.name, undefined);
   }
   if (ran.kind === 'blocked') return failure({ code: ran.code, message: ran.message, ...(ran.passwordChanged ? { passwordChanged: true as const } : {}) });
   const r = ran.result;

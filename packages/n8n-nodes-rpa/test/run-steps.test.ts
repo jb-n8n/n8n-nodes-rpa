@@ -910,8 +910,41 @@ describe('AI repair', () => {
     const [data] = await executeRunSteps(ctx({ model: STUB_MODEL, continueOnFail: true, params: repairParams() }), engine);
     expect(data[0].json).toEqual({
       error: 'AI repair needs an ID Pattern and an extract step.', message: 'AI repair needs an ID Pattern and an extract step.',
-      details: { configError: true, code: null, name: 'items', version: null, hash: '', lane: null, log: [], submitted: false, guidance: CONFIG_GUIDANCE },
+      // The engine said no write left: a queue item's Complete may let it be tried again.
+      details: { configError: true, code: null, name: 'items', version: null, hash: '', lane: null, log: [], submitted: false, guidance: CONFIG_GUIDANCE, nothingWritten: true },
     });
+  });
+});
+
+// details.nothingWritten: present only when the node knows nothing was written, so that Complete Queue Item's default
+// ("A Write May Have Gone Out" unless the item says nothing was written) fails safe.
+describe('Run Steps says when nothing was written (details.nothingWritten)', () => {
+  it('a failure after which the engine says no write left carries it, on the item and on the error', async () => {
+    const engine = fakeEngine(() => taskFail('drift_detected', 'no element matched', { submitted: false }));
+    const [data] = await executeRunSteps(ctx({ continueOnFail: true }), engine);
+    expect(details(data[0])).toMatchObject({ code: 'drift_detected', submitted: false, nothingWritten: true });
+    const err = await executeRunSteps(ctx({}), engine).catch((e: unknown) => e);
+    expect((err as NodeOperationError).context).toMatchObject({ code: 'drift_detected', nothingWritten: true });
+  });
+  it('a failure after a write never carries it', async () => {
+    const engine = fakeEngine(() => taskFail('incomplete', 'run cancelled', { submitted: true }));
+    const [data] = await executeRunSteps(ctx({ continueOnFail: true }), engine);
+    expect(details(data[0])).toMatchObject({ submitted: true });
+    expect('nothingWritten' in details(data[0])).toBe(false);
+  });
+  it('a refusal before the run carries it: nothing ran', async () => {
+    const engine = fakeEngine(() => scriptOk());
+    const [data] = await executeRunSteps(ctx({ continueOnFail: true, params: repairParams({ steps: '', aiRepair: false }) }), engine);
+    expect(details(data[0])).toMatchObject({ configError: true, nothingWritten: true });
+    expect(engine.calls).toHaveLength(0);
+  });
+  it('a run that threw does not carry it: the node cannot know', async () => {
+    const engine = fakeEngine(() => {
+      throw new Error('the browser went away');
+    });
+    const [data] = await executeRunSteps(ctx({ continueOnFail: true }), engine);
+    expect(details(data[0]).configError).toBe(true);
+    expect('nothingWritten' in details(data[0])).toBe(false);
   });
 });
 
