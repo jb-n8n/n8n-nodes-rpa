@@ -13,7 +13,7 @@ provider that supports OpenID Connect with the authorization code flow works the
 |---|---|
 | `viewer` | See every page: machines, enrollment tokens, client keys and who is signed in. Changes nothing. |
 | `operator` | What a viewer may, and run the fleet: approve machines that wait for approval and release machines. |
-| `admin` | Everything: also revoke machines, make and end enrollment tokens, make client keys, add and end their values, end client keys, make queues, and end a person's console sessions. |
+| `admin` | Everything: also revoke machines, make and end enrollment tokens, make client keys, add and end their values, end client keys, and end a person's console sessions. |
 
 A person with more than one role gets the highest. The role is read when they sign in: a role you take away at the
 identity provider holds until their session ends, at most 8 hours later. To end it at once, an admin opens
@@ -164,12 +164,10 @@ chart, or run the image behind your own proxy.
 
 ### On Kubernetes
 
-With the chart, set `control.console` and the NetworkPolicy values; the chart refuses to render the console without
-them:
+With the chart, set `control.console` and `control.networkPolicy.admin.from`; the chart refuses to render the console
+without them, or with `networkPolicy.enabled` (on by default) turned off. The console needs no admin key:
 
 ```yaml
-networkPolicy:
-  enabled: true
 control:
   console:
     issuer: https://login.microsoftonline.com/<tenant id>/v2.0
