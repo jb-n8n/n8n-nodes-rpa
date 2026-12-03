@@ -52,8 +52,12 @@ const OWN_NAMES = [FORM.name, SIGNING.name, VERIFY.name, RUNNER.name, BROWSER.na
 export const WHERE_LINE = 'The installer offers the Connection Line at its end. Or, on the Windows machine, in an administrator PowerShell: & "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens';
 
 export const WHERE_KEYS = 'Make an API key in n8n: Settings → n8n API → Create API key (as the owner or an admin), with Scopes All and the shortest expiry, and revoke it when the setup is done.';
-/** The stricter key: only the scopes this command uses, as n8n names them under Scopes → Custom. */
-const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read';
+/**
+ * The stricter key: only the scopes this command uses, as n8n names them under Scopes → Custom. The two Data Table
+ * scopes: --replace-signing-key checks a 0.2 key against the stored approvals (replace-key.mts: GET /data-tables and
+ * GET /data-tables/{id}/rows); without them it says so and uses the key as pasted.
+ */
+const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read';
 export const USAGE = [
   'Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]',
   '',
@@ -204,6 +208,10 @@ export const WORKFLOW_NEW_USAGE = [
   '                                                    Workflow, optional exports and each file written to disk',
   '                           desktop-bot              one Windows desktop bot on a schedule',
   '                           bot-with-repair          one browser bot that repairs itself with AI, for approval',
+  '                           queue-add-items          adds one RPA Control queue item per row of work, never twice for',
+  '                                                    the same reference',
+  '                           queue-work-items         one desktop bot that works the queue item by item and completes',
+  '                                                    each one: done, a business failure or a system failure',
   "  --bot <name>           the name the bot's steps were imported under (letters and digits of any script, spaces and _ . -).",
   '  --format code|json     Workflow SDK code (the default) or workflow JSON.',
   '  --out <file>           write it to this new file (never over one) instead of printing it.',
@@ -256,6 +264,11 @@ export const CONTROL_USAGE = [
   '                         turns a client key off at once (the id is in control key list): workers that use it are',
   '                         refused, and its connections on the replica that answers are ended. With --value, only that',
   '                         value (as control key rotate and control key list show it) and the connections it opened.',
+  '  control queue create <name>',
+  '                         makes a work queue. A client key reaches it once it names it (control key create --queues).',
+  '  control item resolve <id> --to new|done|failed',
+  '                         decides an item in review (the id is in the review mail and List Review Items): new runs it',
+  '                         again, so a write that went out may be made twice; done and failed end it.',
   '  control audit          shows the audit outbox: where events are delivered (the host), how many wait and since when,',
   '                         how many were abandoned, and the last delivery and the last delivery error.',
   '',

@@ -35,6 +35,8 @@ export const CONTROL_PATHS = Object.freeze({
   machines: '/v1/machines',
   /** Audit events a sender posts with an audit key (POST, JSON lines). */
   audit: '/v1/audit',
+  /** The items in review of the client key's queues (GET, JSON). */
+  review: '/v1/review',
 });
 
 /**
@@ -314,11 +316,12 @@ export const QUEUE_NEXT = Object.freeze({
  * too_large. A claim answer and an add request as a whole, in bytes. An add holds 1 to maxAddItems items; a reference
  * is 1 to maxReferenceChars characters (code points); a priority 0 to maxPriority (higher is claimed sooner). A defer
  * names a time minDeferSeconds to maxDeferSeconds ahead of RPA Control's clock; an add's deferUntil at most
- * maxDeferSeconds ahead.
+ * maxDeferSeconds ahead. The review list (GET /v1/review) holds at most maxReviewItems items, the oldest in review first.
  */
 export const QUEUE_LIMITS = Object.freeze({
   maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024,
   maxAddItems: 100, maxAddBytes: 16 * 1024 * 1024, maxReferenceChars: 256, maxPriority: 100, minDeferSeconds: 30, maxDeferSeconds: 30 * 24 * 3600,
+  maxReviewItems: 100,
 });
 /**
  * POST /v1/audit: one event as JSON text, in bytes of UTF-8; events in one request; the request's body, in bytes. Over

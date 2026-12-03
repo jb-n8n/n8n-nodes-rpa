@@ -1,0 +1,207 @@
+// Pattern queue-work-items: one Windows desktop bot that works the items of an RPA Control work queue, one execution
+// per item, and completes each one: done, a business failure or a system failure. The queue-add-items pattern fills the
+// queue. Workflow SDK code for the n8n MCP's create_workflow_from_code (npx n8n-nodes-rpa workflow new --pattern
+// queue-work-items --bot <name> writes it with the bot's name in BOT). The SDK's functions are globals there.
+//
+// The RPA Queue Trigger claims an item and starts one execution with it (its id, lockToken, reference, attempt and
+// payload). Every item a workflow claims must reach Complete Queue Item, so every node after the claim that can fail
+// sends its error output to Complete system failure: an item that is never completed goes to review when its lock runs
+// out. Run steps runs the approved version of the desktop steps through RPA Control, on a machine of a pool: its steps,
+// Signature, Approved By and Expected Version come from the active row of playwright_steps, which only a person's
+// approval writes, as RPA: Approved steps returns it. Require Signed Steps stays on. RPA Control keeps each item's
+// outcome, error and attempts, so this workflow keeps no run log of its own.
+//
+// Item ID and Lock Token read the trigger's item with .first(): one execution holds one item, and Get active steps in
+// between is a call of another workflow, after which n8n's item pairing does not reach the trigger.
+//
+// Fill in (workflow new lists these as data.fill): the queue and the RPA Control credential on the RPA Queue Trigger
+// (the same credential on every RPA node), RPA: Approved steps on Get active steps, the pool, RPA Step Verification
+// and the variables on Run steps, the business rule on Refused by a business rule?, and whether a write may have gone
+// out on Complete system failure.
+
+const BOT = '__BOT_NAME__';
+
+// [shared: active steps]
+// The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
+const APPROVED_STEPS_INPUTS = [
+  { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
+  { id: 'want', displayName: 'want', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
+];
+// The newest approved version of the bot, from RPA: Approved steps: one row with its signed steps, or one empty item
+// until a version is approved.
+const getActiveSteps = node({
+  type: 'n8n-nodes-base.executeWorkflow',
+  version: 1.2,
+  config: {
+    name: 'Get active steps',
+    parameters: {
+      source: 'database',
+      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
+      workflowInputs: {
+        mappingMode: 'defineBelow', value: { name: BOT, want: 'active' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
+        attemptToConvertTypes: false, convertFieldsToString: true,
+      },
+      mode: 'once',
+      options: { waitForSubWorkflow: true },
+    },
+    executeOnce: true,
+    notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
+  },
+});
+// [end shared: active steps]
+
+const ITEM_ID = expr(`{{ $('RPA Queue Trigger').first().json.id }}`);
+const LOCK_TOKEN = expr(`{{ $('RPA Queue Trigger').first().json.lockToken }}`);
+
+const rpaQueueTrigger = trigger({
+  type: 'n8n-nodes-rpa.rpaQueueTrigger',
+  version: 1,
+  config: {
+    name: 'RPA Queue Trigger',
+    parameters: { queue: '', itemsAtOnce: 1 },
+    credentials: { rpaControlApi: newCredential('RPA Control') },
+    notes: 'Claims one item of the queue per execution. Items at Once: how many run at the same time, often the machines of the pool.',
+  },
+});
+
+// The lock runs from the claim; an execution can wait for a worker before it starts. This gives the item its whole
+// time again, from now, before the run.
+const extendLock = node({
+  type: 'n8n-nodes-rpa.playwright',
+  version: 2,
+  config: {
+    name: 'Extend lock',
+    parameters: { operation: 'extendQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, lockSeconds: 3600 },
+    credentials: { rpaControlApi: newCredential('RPA Control') },
+    onError: 'continueErrorOutput',
+    notesInFlow: true,
+    notes: 'One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.',
+  },
+});
+
+const runSteps = node({
+  type: 'n8n-nodes-rpa.playwright',
+  version: 2,
+  config: {
+    name: 'Run steps',
+    parameters: {
+      operation: 'runSteps',
+      runsOn: 'desktop',
+      desktopConnection: 'control',
+      controlTarget: 'pool',
+      pool: '',
+      steps: expr(`{{ $('Get active steps').first().json.steps ?? '' }}`),
+      requireSignedSteps: true,
+      signature: expr(`{{ $('Get active steps').first().json.signature }}`),
+      approvedBy: expr(`{{ $('Get active steps').first().json.approvedBy }}`),
+      aiRepair: false,
+      options: { name: BOT, expectedVersion: expr(`{{ $('Get active steps').first().json.version }}`) },
+    },
+    // Bind each by its id (list_credentials), never by type alone.
+    credentials: {
+      rpaControlApi: newCredential('RPA Control'),
+      rpaStepVerifyApi: newCredential('RPA Step Verification'),
+    },
+    onError: 'continueErrorOutput',
+    notes: "Runs the approved desktop steps of the bot on a free machine of the pool, with the item's payload in Options → Variables. Data: what the steps read. error: a failed run, with details.nothingWritten when nothing was written.",
+  },
+});
+
+// False until a person writes the rule: every run that worked is Done until then.
+const refusedByARule = node({
+  type: 'n8n-nodes-base.if',
+  version: 2.2,
+  config: {
+    name: 'Refused by a business rule?',
+    parameters: {
+      conditions: {
+        options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+        conditions: [{ id: 'business-rule', leftValue: expr(`{{ false }}`), rightValue: '', operator: { type: 'boolean', operation: 'true', singleValue: true } }],
+        combinator: 'and',
+      },
+      options: {},
+    },
+    notes: 'True when what the steps read says the item breaks a business rule (an amount over a limit, a closed account): a business failure, never tried again. False until a person writes the rule.',
+  },
+});
+
+const completeDone = node({
+  type: 'n8n-nodes-rpa.playwright',
+  version: 2,
+  config: {
+    name: 'Complete done',
+    parameters: { operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'done' },
+    credentials: { rpaControlApi: newCredential('RPA Control') },
+    notes: 'Records the item as done in RPA Control.',
+  },
+});
+
+const completeBusinessFailure = node({
+  type: 'n8n-nodes-rpa.playwright',
+  version: 2,
+  config: {
+    name: 'Complete business failure',
+    parameters: { operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'business', errorText: 'A business rule refused the item.' },
+    credentials: { rpaControlApi: newCredential('RPA Control') },
+    notes: 'Records the item as a business failure: final, never tried again.',
+  },
+});
+
+// Every failure after the claim: Extend lock's and Run steps' error outputs. The default of A Write May Have Gone Out:
+// on, unless the item that comes in is a Run Steps error that says nothing was written.
+const completeSystemFailure = node({
+  type: 'n8n-nodes-rpa.playwright',
+  version: 2,
+  config: {
+    name: 'Complete system failure',
+    parameters: {
+      operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'system',
+      errorText: expr(`{{ $json.error ?? '' }}`),
+      submitted: expr(`{{ $json.details?.nothingWritten !== true }}`),
+    },
+    credentials: { rpaControlApi: newCredential('RPA Control') },
+    notesInFlow: true,
+    notes: 'Nothing written: the item runs again. If your steps write before they can fail, turn on A Write May Have Gone Out: the item goes to review instead of a second run.',
+  },
+});
+
+const stopAndError = node({
+  type: 'n8n-nodes-base.stopAndError',
+  version: 1,
+  config: {
+    name: 'Stop and Error',
+    parameters: {
+      errorType: 'errorMessage',
+      errorMessage: expr(`{{ 'Queue item ' + $json.id + ' failed. RPA Control recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Control.' }}`),
+    },
+    notes: 'Ends a failed item\'s execution as failed, so it shows in Executions and an Error Workflow runs.',
+  },
+});
+
+const fillIn = sticky(`### Fill in
+- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every RPA node here). Items at Once: how many items run at the same time.
+- **Get active steps**: RPA: Approved steps, picked from the list.
+- **Run steps**: the pool of Windows machines in RPA Control, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.
+- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.
+- **Complete system failure** (the person): see below.
+Never turn off Require Signed Steps: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 600, height: 440, position: [0, -480] });
+
+const howItWorks = sticky(`### Every item reaches Complete
+- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.
+- **Complete system failure** gets every failure after the claim. By default a run that says nothing was written sends the item back to run again. If your steps write (save, send, submit) before they can fail, turn on **A Write May Have Gone Out**: the item then goes to review, where a person decides, instead of a second run that could write twice.
+- **Complete business failure** is final: the item is never tried again.
+- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
+- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 440, position: [640, -480] });
+
+export default workflow('rpa-pattern-queue-work-items', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
+  .add(fillIn)
+  .add(howItWorks)
+  .add(rpaQueueTrigger)
+  .to(getActiveSteps)
+  .to(extendLock)
+  .to(runSteps)
+  .add(extendLock.output(1).to(completeSystemFailure))
+  .add(runSteps.output(0).to(refusedByARule))
+  .add(refusedByARule.output(0).to(completeBusinessFailure))
+  .add(refusedByARule.output(1).to(completeDone))
+  .add(runSteps.output(1).to(completeSystemFailure.to(stopAndError)));

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { createPrivateKey } from 'node:crypto';
-import { loadConfig, ConfigError, SETTINGS, KUBERNETES_SERVICE_LINK, closeSetting } from '../src/config.mjs';
+import { loadConfig, ConfigError, SETTINGS, KUBERNETES_SERVICE_LINK, closeSetting, POST_QUANTUM_GROUPS, postQuantumRuntime, serviceTlsOptions } from '../src/config.mjs';
 import { testCertificate } from './tls-helpers.js';
 
 // A made-up password that must never appear in an error, a warning or a printed config.
@@ -289,6 +289,8 @@ test('an RPA_CONTROL_ name close to a known one is refused, naming both, never i
     ['RPA_CONTROL_TRUSTED_PROXY', 'RPA_CONTROL_TRUSTED_PROXIES'],
     ['RPA_CONTROL_PUBLIC_HOST', 'RPA_CONTROL_PUBLIC_HOSTS'],
     ['RPA_CONTROL_ALLOW_NEWER_SCHEMAS', 'RPA_CONTROL_ALLOW_NEWER_SCHEMA'],
+    ['RPA_CONTROL_TLS_POSTQUANTUM', 'RPA_CONTROL_TLS_POST_QUANTUM'],
+    ['RPA_CONTROL_TLS_POST_QUANTAM', 'RPA_CONTROL_TLS_POST_QUANTUM'],
   ]) {
     refused(() => load({ ...base, [name]: `1${PASSWORD}` }), new RegExp(`^${name} is not a setting; did you mean ${known}\\?`));
   }
@@ -419,4 +421,54 @@ test('TLS: a certificate that does not name a public host name is reported at st
   assert.deepEqual(c.warnings, [
     'the certificate in RPA_CONTROL_TLS_CERT_FILE does not name other.example.com, a host of RPA_CONTROL_PUBLIC_HOSTS: machines and n8n that dial it refuse the connection',
   ]);
+});
+
+// ---- The service listener's key exchange: RPA_CONTROL_TLS_POST_QUANTUM ----
+
+/** load with a stand-in for the runtime's hybrid ML-KEM support. */
+const loadOn = (ready, env, map) => loadConfig(env, { readFile: files(map), postQuantumReady: () => ready });
+
+test('post-quantum: prefer is the default and sets no group; require holds the listener to TLS 1.3 and the hybrid ML-KEM groups', () => {
+  assert.equal(load(tlsEnv, tlsFiles()).tls.postQuantum, 'prefer');
+  assert.equal(load({ ...tlsEnv, RPA_CONTROL_TLS_POST_QUANTUM: 'prefer' }, tlsFiles()).tls.postQuantum, 'prefer');
+  const required = load({ ...tlsEnv, RPA_CONTROL_TLS_POST_QUANTUM: 'require' }, tlsFiles());
+  assert.equal(required.tls.postQuantum, 'require');
+  assert.deepEqual(required.warnings, []);
+  assert.ok(!inspect(required).includes(KEY_LINE));
+  assert.deepEqual(POST_QUANTUM_GROUPS, ['X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024']);
+  assert.deepEqual(serviceTlsOptions('prefer'), { minVersion: 'TLSv1.2' }, "prefer: Node's own groups");
+  assert.deepEqual(serviceTlsOptions(undefined), { minVersion: 'TLSv1.2' });
+  assert.deepEqual(serviceTlsOptions('require'), { minVersion: 'TLSv1.3', ecdhCurve: 'X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024' });
+});
+
+test('post-quantum: a value other than prefer or require is refused, naming the setting', () => {
+  for (const bad of ['Require', 'REQUIRE', 'on', '1', 'yes', 'required', 'prefer,require']) {
+    refused(() => load({ ...tlsEnv, RPA_CONTROL_TLS_POST_QUANTUM: bad }, tlsFiles()), /^RPA_CONTROL_TLS_POST_QUANTUM must be prefer or require$/);
+  }
+});
+
+test('post-quantum: require without the service listener\'s own TLS is refused (the proxy in front decides the key exchange)', () => {
+  refused(() => load({ ...base, RPA_CONTROL_TLS_POST_QUANTUM: 'require' }), /^RPA_CONTROL_TLS_POST_QUANTUM=require needs RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE: /);
+  assert.equal(load({ ...base, RPA_CONTROL_TLS_POST_QUANTUM: 'prefer' }).tls, undefined);
+});
+
+test('post-quantum: a runtime without the hybrid groups stops require at start, naming the setting and the Node version needed; prefer starts and says nothing is post-quantum', () => {
+  refusedTls(
+    () => loadOn(false, { ...tlsEnv, RPA_CONTROL_TLS_POST_QUANTUM: 'require' }, tlsFiles()),
+    /^RPA_CONTROL_TLS_POST_QUANTUM=require needs Node\.js 22\.20 or later \(24\.5 or later on Node\.js 24\), whose OpenSSL 3\.5 has the hybrid ML-KEM key exchange, and this is Node\.js \S+ with OpenSSL \S+$/,
+  );
+  const warning = /^this runtime \(Node\.js \S+ with OpenSSL \S+\) has no hybrid ML-KEM key exchange, so no TLS connection of RPA Control is post-quantum: run it on Node\.js 22\.20 or later/;
+  for (const [env, map] of [[tlsEnv, tlsFiles()], [base, baseFiles]]) {
+    const c = loadOn(false, env, map);
+    assert.equal(c.warnings.length, 1);
+    assert.match(c.warnings[0], warning);
+  }
+  assert.deepEqual(loadOn(true, tlsEnv, tlsFiles()).warnings, []);
+  assert.deepEqual(loadOn(true, { ...tlsEnv, RPA_CONTROL_TLS_POST_QUANTUM: 'require' }, tlsFiles()).warnings, []);
+});
+
+test('post-quantum: the runtime check needs OpenSSL 3.5 or later, and this runtime (CI: Node 22 and 24) has it', (t) => {
+  for (const old of ['3.0.15+quic', '3.4.1', '1.1.1w', '', null]) assert.equal(postQuantumRuntime(old), false, String(old));
+  t.diagnostic(`Node.js ${process.versions.node}, OpenSSL ${process.versions.openssl}`);
+  assert.equal(postQuantumRuntime(), true);
 });

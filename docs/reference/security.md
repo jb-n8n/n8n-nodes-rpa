@@ -11,7 +11,7 @@ What AI repair sends to a chat model, when, and how to limit it: [What the node 
 [Check your layout](#check-your-layout) · [Secret variables](#secret-variables) ·
 [Secrets from an external secrets store](#secrets-from-an-external-secrets-store) ·
 [If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed) · [Desktop runs](#desktop-runs) ·
-[Accepted risks](#accepted-risks)
+[Post-quantum cryptography](#post-quantum-cryptography) · [Accepted risks](#accepted-risks)
 
 The parts, their boundaries and the main threats: [Threat model](threat-model.md). What to back up, and what a restore does: [Backup and restore](backup-and-restore.md).
 
@@ -526,7 +526,8 @@ approver, for the one version that runs.
 n8n's address), and says whether the people who edit bots can approve them, and whether each bot can get its approved
 steps. It changes nothing, and it never prints a key, a secret or a credential's data: it reads none, and names what it
 finds. Each finding is one sentence: what is wrong, where (the workflow, node, credential, project or person, by name),
-and the one thing to do. It finds:
+and the one thing to do. Archived workflows are not looked at, by it or by `--fix`: a Run Steps node in one keeps the
+credentials it has, and `check layout` reports it once the workflow is unarchived. It finds:
 
 - a Run Steps node that holds RPA Step Signing;
 - any other RPA node that holds RPA Step Signing in a workflow outside the approvals side, such as **Check the active
@@ -595,10 +596,13 @@ with the counts (changed, saved as a draft, refused, failed); it exits 1 unless 
    you type `REPLACE`, it says what the replacement loses and lists every Run Steps node that holds RPA Step Signing.
    Then it asks for the 0.2 signing key (not shown as you paste it; Enter goes on without it) and checks it against
    the 0.2 approvals in `playwright_steps` when the API key may read them (scopes `dataTable:list` and
-   `dataTableRow:read`), asking once more for a key that checks none. Only then does it write, in this order: RPA Step
-   Verification with the new public key and that key as its **Legacy HMAC Key**; RPA Step Verification in place of
-   RPA Step Signing on each of those nodes, as `check layout --fix` does it; the key pair in RPA Step Signing. So no
-   Run Steps node ever holds the new private key, and the bots approved in 0.2 keep running. When RPA Step
+   `dataTableRow:read`; without them it says the key was not checked and uses it as pasted), asking once more for a
+   key that checks none. Only then does it write, in this order: RPA Step Verification with the new public key and
+   that key as its **Legacy HMAC Key**; RPA Step Verification in place of RPA Step Signing on each of those nodes, as
+   `check layout --fix` does it; the key pair in RPA Step Signing. So no Run Steps node of a workflow that is not
+   archived holds the new private key, and the bots approved in 0.2 keep running. Archived workflows are not looked
+   at: a Run Steps node in one keeps RPA Step Signing, which then holds the new private key, and `check layout`
+   reports it once the workflow is unarchived. When RPA Step
    Verification cannot be made, nothing is moved and the key is not replaced. When a node cannot be moved, or the
    workflows listed again right before the last write show a Run Steps node that holds the key, the key is not
    replaced either: the run stops and names each such node with the reason, and what it changed already. The nodes
@@ -748,8 +752,10 @@ rely on them.
 
 ## If the signing key is lost or changed
 
-Every signed step list is bound to the key. When the RPA Step Signing key changes, or the credential is lost (for
-example with n8n's encryption key), every signed row stops: Run Steps fails `script_untrusted` and runs nothing. The
+Every signed step list is bound to the key it was signed with. Run Steps checks it with the public keys of RPA Step
+Verification (an HMAC key: its Legacy HMAC Key), so a new signing key alone stops no bot while RPA Step Verification
+still holds the old key. Every signed row stops when RPA Step Verification no longer holds that key, or when n8n's
+credentials are lost (for example with n8n's encryption key): Run Steps fails `script_untrusted` and runs nothing. The
 same happens when workflows move to another n8n, because the Site Login's credential ID changes.
 
 To sign the step lists again with the new key:
@@ -777,7 +783,12 @@ To sign the step lists again with the new key:
 The form cannot tell a row signed with the old key from a row changed in the Data Table since it was approved (see
 [An old key or an edit](#signing-and-approval)). Approve only steps you have read.
 
-Keep a copy of the key where you keep other recovery secrets, so that a lost n8n does not mean re-approving every bot.
+There is no copy of the private key to keep: it is only in RPA Step Signing, the setup command never prints it, and the
+file `keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database with
+`N8N_ENCRYPTION_KEY` kept apart from it ([Backup and restore](backup-and-restore.md)): without that backup, a lost n8n
+means a new key pair and every bot approved again. A lost private key alone stops approving, not running: make a new key
+pair (step 1) and approve new versions with it; a bot approved with the old key runs while RPA Step Verification holds
+its public key.
 
 ## Desktop runs
 
@@ -888,6 +899,67 @@ the gated keys and the export folder. n8n cannot switch it off.
   address first, and the token is checked afterwards by the runner or the browser. So anyone who can reach those ports
   can cause a sign-in and keep the session open for a while, but cannot run anything without the token. The firewall
   rule's `-AllowFrom` addresses are the only limit on who can do that. Give it only n8n's address.
+
+## Post-quantum cryptography
+
+Traffic recorded today could be decrypted later by a quantum computer large enough to break today's key exchanges.
+TLS 1.3 with a hybrid ML-KEM key exchange protects against that: the group combines ML-KEM (FIPS 203) with a classical
+key exchange, and the connection's keys stay secret as long as either of the two holds. OpenSSL has the hybrid groups
+`X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` from version 3.5, which Node.js carries from 22.20 (24.5
+on Node.js 24). Both ends of a connection must have a hybrid group for the connection to use one, and TLS 1.2 has
+none. This product does not claim conformance to CNSA 2.0.
+
+### Key exchange, connection by connection
+
+| Connection | Post-quantum when | How to check |
+|---|---|---|
+| n8n to RPA Control: the RPA node's runs, its credential test and List Machines, with TLS served by RPA Control | n8n runs on Node.js 22.20 or later (24.5 or later on Node.js 24). RPA Control offers `X25519MLKEM768` first (the Node.js of its image has the hybrid groups), and so does n8n. | The RPA Control credential test ends with the key exchange of the connection that carried the client key, for example `Key exchange: X25519MLKEM768 (post-quantum).` or `Key exchange: X25519 (not post-quantum).` n8n on Node.js 24.19 or later names every group. n8n on Node.js 22 names classical groups only: for a TLS 1.3 connection whose group it does not name, the test ends with `Key exchange: not named by this Node.js version (Node.js 22 names classical groups only; Node.js 24.19 or later names every group).` To be sure, use `RPA_CONTROL_TLS_POST_QUANTUM=require` (below). |
+| A Windows machine to RPA Control | The machine's connections use Windows' own TLS, which offers a hybrid ML-KEM group only on the Windows builds Microsoft lists ([Windows 11 24H2 or later and Windows Server 2025](https://learn.microsoft.com/en-us/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)), and only after an administrator turned the groups on: they are off by default ([Windows fleet](../install/windows-fleet.md), section Post-quantum key exchange). Windows Server 2019 has no TLS 1.3 at all. | On the machine, `rpa status` says `Post-quantum key exchange (Windows TLS): on (x25519_mlkem768 first)` or `off, or this Windows build does not have it`. With `RPA_CONTROL_TLS_POST_QUANTUM=require`, RPA Control refuses every machine that does not use a hybrid group, so a machine that connects uses one. |
+| RPA Control behind a load balancer or an ingress that ends TLS (and the console behind your TLS proxy) | That proxy's TLS settings decide. Between the proxy and RPA Control the traffic is plain HTTP on your network. On AWS with the `aws-ecs-control` module and `type = "application"`, the listener's `load_balancer.ssl_policy` decides; the module's default, `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, accepts TLS 1.3 and 1.2 and offers the hybrid groups on TLS 1.3, and `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` accepts TLS 1.3 only ([module README](../../deploy/terraform/modules/aws-ecs-control/README.md), section Post-quantum key exchange). With `type = "network"`, TLS passes through to RPA Control and the rows above apply. An ingress controller offers what its TLS library and its settings offer (for ingress-nginx, the OpenSSL it is built with and its `ssl-ecdh-curve` option). | The credential test, as above: it names what n8n and the proxy agreed. `RPA_CONTROL_TLS_POST_QUANTUM=require` cannot be used here: RPA Control refuses to start with it when it does not serve TLS itself. |
+| n8n to the browser service | With TLS on the browser gate (`wss://`: `BROWSER_GATE_TLS_KEY_FILE` and `BROWSER_GATE_TLS_CERT_FILE`, or the browser on a Windows machine), the gate is a Node.js server with Node's default groups and n8n offers `X25519MLKEM768` first: post-quantum when both run Node.js 22.20 or later (24.5 or later on Node.js 24). Inside one Compose project or one Kubernetes namespace the default address is `ws://`: no TLS at all, so that traffic is not encrypted, post-quantum or otherwise ([Operator guide](operator.md)). | No test names it. |
+| n8n to a Windows runner directly (`-AllowFrom`) | The runner serves TLS with Windows' own TLS: post-quantum only where Windows has the groups and an administrator turned them on, as for a Windows machine above. n8n offers `X25519MLKEM768` first. | No test names it. |
+| RPA Control to PostgreSQL | The database URL asks for TLS (`sslmode`), and the server is PostgreSQL 18 or later, built with OpenSSL 3.5 or later, with `ssl_groups` naming `X25519MLKEM768`. PostgreSQL 16 and 17 cannot. RPA Control offers the group first. The `aws-ecs-control` module's RDS database is PostgreSQL 18 with a parameter group whose `ssl_groups` is `X25519MLKEM768:X25519:prime256v1`, where RDS's own default for 18 has no ML-KEM group ([module README](../../deploy/terraform/modules/aws-ecs-control/README.md), section Post-quantum key exchange). In the Compose stack the database connection has no TLS at all: it stays on the one Compose network. | The server's settings. |
+| RPA Control to the audit receiver, and the RPA node's own audit events | RPA Control offers `X25519MLKEM768` first, and so does n8n on Node.js 22.20 or later. The receiver's TLS decides. | The receiver's settings. |
+| RPA Control to the identity provider (the console's sign-in) | RPA Control offers `X25519MLKEM768` first. The identity provider's TLS decides. | The provider's settings. |
+
+To be sure for everything that reaches RPA Control's service listener, set `RPA_CONTROL_TLS_POST_QUANTUM=require` on
+RPA Control (in this version the Helm chart and the `aws-ecs-control` module cannot set it): the listener then accepts
+only TLS 1.3 with a hybrid ML-KEM group and refuses every other client in the handshake
+([Post-quantum key exchange](../../images/control/README.md#post-quantum-key-exchange)). Before you set it, every
+Windows machine must have the groups turned on and n8n must run on Node.js 22.20 or later. The Kubernetes probes and
+the AWS network load balancer's health check are clients of your platform: we have not tested whether they offer a
+hybrid group, and if they do not, they fail.
+
+### What is already safe against a quantum computer
+
+A quantum computer makes a search for a key or for a hash's input at most quadratically faster (Grover's algorithm):
+256 bits keep about 128 bits of strength.
+
+- **AES-256-GCM between two replicas** (the admin requests one passes to the other): a 256-bit key. The key comes from
+  RPA Control's database, so it is as safe as the connection to the database (above) and the database's backups.
+- **HMAC-SHA256** (audit delivery's `X-RPA-Signature`, HMAC (0.2) approvals) **and HKDF-SHA256** (the derivation of
+  the replicas' keys): keyed hashes, safe as long as the key is long and random (`openssl rand -hex 32`).
+- **SHA-256 hashes of 256-bit random secrets** (RPA Control keeps client keys, enrollment tokens, console sessions and
+  the admin key only as these): finding a secret from its hash stays a search of about 2^128 steps.
+- **scrypt** (the login fingerprints of a Site Login): salted and slow on purpose; its strength is the password's,
+  against a quantum computer as today.
+
+Where SHA-256 is used, it is not the hash size CNSA 2.0 lists (SHA-384 or SHA-512).
+
+### What is not post-quantum in this version
+
+- Approvals are Ed25519 signatures (`pw-steps/3`).
+- Machine identity is ECDSA P-256 (`rpa-control/1`): a machine's enrollment and its answer to every challenge.
+- The certificates the product makes are P-256: the runner's own certificate on a Windows machine, and the self-signed
+  certificate made for the browser gate.
+- Your own certificates are what your CA issues.
+- Build attestations and the identity provider's tokens use what those services use.
+
+A quantum computer large enough to break elliptic curves could forge every one of these signatures. A signature cannot
+be collected today and broken later the way recorded traffic can: it matters once such a computer exists, and then
+whoever has one could forge an approval, answer as a machine, or present a certificate for a name. Both formats carry
+a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new version of the format.
+`maxApprovalDays` in the [instance policy](instance-policy.md) bounds how long one approval is trusted.
 
 ## Accepted risks
 

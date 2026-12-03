@@ -11,9 +11,9 @@ provider that supports OpenID Connect with the authorization code flow works the
 
 | Role | May |
 |---|---|
-| `viewer` | See every page: machines, enrollment tokens, client keys and who is signed in. Changes nothing. |
+| `viewer` | See every page: machines, enrollment tokens, client keys, work queues and who is signed in. Changes nothing. |
 | `operator` | What a viewer may, and run the fleet: approve machines that wait for approval and release machines. |
-| `admin` | Everything: also revoke machines, make and end enrollment tokens, make client keys, add and end their values, end client keys, and end a person's console sessions. |
+| `admin` | Everything: also revoke machines, make and end enrollment tokens, make client keys, add and end their values, end client keys, resolve a work queue item in review, and end a person's console sessions. |
 
 A person with more than one role gets the highest. The role is read when they sign in: a role you take away at the
 identity provider holds until their session ends, at most 8 hours later. To end it at once, an admin opens
@@ -27,15 +27,16 @@ identity provider decides again.
 | **Machines** | Each machine's name, pool, state (online, online and busy, offline since a time, pending approval, released, revoked), version, when it was last seen, and the run in progress (the bot's name and version as n8n declared them, and since when). | Approve (`operator`), Release (`operator`), Revoke (`admin`) |
 | **Enrollment tokens** | Each token's id, pool, uses left, expiry, who made it and when, and its state. Never a token itself. | Make a token (`admin`): pool, uses and hours, within the same limits as `control token`. End a token (`admin`). |
 | **Client keys** | Each key's name, id, pools, queues, who made it and when, and state, and its values (one, or two after a rotation, called old and new): each value's id, when it was made, its expiry and its open connections. Never a key itself. RPA Control does not record when a key was last used; a value's open connections say whether n8n still uses it. | Make a key (`admin`): name, pools, queues, an optional expiry day. Add a second value to a key with one (`admin`, `control key rotate`). End this value, of a key with two (`admin`, `control key revoke --value`); the only value of a key cannot end on its own: end the key. End this key, with all its values (`admin`, `control key revoke`). |
+| **Queues** | Each work queue's name, how many items it holds in each status (ready, deferred, in progress, in review, done, failed; each counted up to 10,000, past that "10,000+"), and how long its oldest ready item has waited since it was added. A queue's **In review** count opens its items in review: each item's id, reference, attempt, why it is in review (it failed after a write may have gone out, or its lock ran out with no result) and since when. The page shows the latest known reason: an item whose lock ran out and whose run then reported a failure after a write shows the second, while the audit trail keeps the one `queue.item.review` event of when it went in. Never an item's payload, result or error text, to any role (only the admin API's item route, with the admin key, reads them), and never its lock token. A reference and a queue name are shown to every role and written to audit events, so a reference must not be a secret or personal data ([Adding items](../reference/rpa-control-protocol.md#adding-items)). | Resolve an item in review (`admin`): run it again, mark it done or mark it failed, on a page that says what each choice does and warns that running it again may repeat a write. The admin API's resolve, with the audit event `queue.item.resolve` naming the person and `reason: "console"`. |
 | **Sessions** | Who is signed in: name, the identity provider's subject, role, when they signed in, when they last made a request. | End this person's sessions (`admin`) |
 
 Every list shows at most 100 rows a page, with the number of rows in its heading, a search by the start of the name
-(of the pool, on Enrollment tokens) and a filter by state (by role, on Sessions). Each action is the same one the
+(of the pool, on Enrollment tokens) and, but on Queues, a filter by state (by role, on Sessions). Each action is the same one the
 admin API and the `control` command line carry out, with the same checks and the same
 [audit event](../reference/audit-events.md); through the console, the event names the person (`actor`
 `user:<subject>`, `user`) and says `via: "console"`.
 
-Revoking a machine, releasing it, ending a client key or one of its values and ending a person's sessions first show a
+Revoking a machine, releasing it, ending a client key or one of its values, resolving a queue item and ending a person's sessions first show a
 page that says exactly what will happen (for example, how many connections a client key or value has now and that
 they are closed), with the button to do it and a link to cancel.
 
@@ -52,6 +53,7 @@ copy it, end it and make a new one.
 | Approve a machine that waits for approval | The console's first page says how many wait, as a link to them (or **Machines**, filter **Pending approval**), then **Approve** on its row: 2 clicks. |
 | Make an enrollment token | **Enrollment tokens**, fill in pool, uses and hours, then **Make token**: 2 clicks. Copy the token from the page that follows. |
 | Revoke a client key | **Client keys**, **End this key** on its row, then **End** on the page that says what happens: 3 clicks. |
+| Resolve an item in review | **Queues**, the queue's **In review** count, **Resolve** on the item's row, then **Run it again**, **Mark it done** or **Mark it failed**: 4 clicks. |
 
 To move n8n to a new value of its client key with no downtime: **Add a second value** on the key's row, then **Add a
 second value** (3 clicks, with an optional expiry); put the value shown into n8n's RPA Control credential; when the
@@ -156,7 +158,7 @@ metrics scraper off that port; never n8n, which runs user code. RPA Control call
 HTTPS, with no outbound proxy, so its host or pod must be allowed to reach the provider.
 
 Open `https://rpa-admin.example.com/console`: it sends you to the provider and back, then shows who you are signed in
-as, with which role, the four pages and a **Sign out** button; when machines wait for approval, a line says how many,
+as, with which role, the pages and a **Sign out** button; when machines wait for approval, a line says how many,
 as a link to them.
 
 The compose stack keeps the admin listener on the container's own loopback and does not offer the console. Use the

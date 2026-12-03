@@ -37,7 +37,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import pg from 'pg';
-import { ConfigError, loadConfig } from './config.mjs';
+import { ConfigError, loadConfig, POST_QUANTUM_GROUPS } from './config.mjs';
 import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
 import { adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
@@ -55,6 +55,7 @@ import { createMachineLeg } from './machine-leg.mjs';
 import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
 import { createQueues, SWEEP } from './queues.mjs';
+import { reviewRoute } from './review-route.mjs';
 import { createRegistry } from './registry.mjs';
 import { lookupClientKey } from './secrets.mjs';
 import { createWorkerLeg } from './worker-leg.mjs';
@@ -257,10 +258,11 @@ export function createControl({
   });
   service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
   service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
+  service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   queues.adminRoutes(admin, { ...adminApi, db: writes });
   closers.push(() => queues.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
-  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry, workerLeg });
+  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry, workerLeg, queues });
   if (consoleUi) closers.push(() => consoleUi.close());
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
@@ -465,6 +467,11 @@ export function runMain({ env = process.env, log = createLogger(), startControl 
     return;
   }
   for (const warning of config.warnings) log.error(warning);
+  if (config.tls?.postQuantum === 'require') {
+    log.info(
+      `the service listener accepts only TLS 1.3 with a hybrid post-quantum key exchange (RPA_CONTROL_TLS_POST_QUANTUM=require: ${POST_QUANTUM_GROUPS.join(', ')}) and refuses every other client`,
+    );
+  }
   const started = startControl(config, { log });
   started.then(
     () => {

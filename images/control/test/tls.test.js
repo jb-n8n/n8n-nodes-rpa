@@ -1,6 +1,8 @@
 // RPA Control's own TLS (RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE): the service listener serves HTTPS
 // and WSS itself, the admin listener stays plain HTTP on its own port, and the image's health check works with and
-// without it. A stand-in pool; no database. The certificates are made with openssl (tls-helpers.js).
+// without it. The key exchange (RPA_CONTROL_TLS_POST_QUANTUM): the group the listener chose is read from its
+// ServerHello on the wire (tls-helpers.js serverHelloRelay), and what the client runtime reports is checked beside it.
+// A stand-in pool; no database. The certificates are made with openssl (tls-helpers.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -10,17 +12,25 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../src/config.mjs';
 import { createControl } from '../src/server.mjs';
 import { fakePool, get, LOOPBACK, memoryLog, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
-import { issuedCertificate, testCa, testCertificate } from './tls-helpers.js';
+import { issuedCertificate, serverHelloRelay, testCa, testCertificate } from './tls-helpers.js';
 
 const SERVER = testCertificate('rpa.example.com');
 const CERT_PATH = '/run/secrets/rpa-control/tls_cert.pem';
 const KEY_PATH = '/run/secrets/rpa-control/tls_key.pem';
 const HEALTHCHECK = fileURLToPath(new URL('../healthcheck.mjs', import.meta.url));
+/**
+ * Node 24.19 and later name a hybrid group in getEphemeralKeyInfo() ({ type: 'TLSGroup', name }); Node 22 returns {}
+ * for one (it reports only a classical group's name).
+ */
+const [NODE_MAJOR, NODE_MINOR] = process.versions.node.split('.').map(Number);
+const NAMES_HYBRID_GROUP = NODE_MAJOR > 24 || (NODE_MAJOR === 24 && NODE_MINOR >= 19);
+/** The TLS options of the engine's worker-leg client (packages/engine/src/desktop/control-client.ts), Node's own groups. */
+const ENGINE_CLIENT = { minVersion: 'TLSv1.2', ALPNProtocols: ['http/1.1'], servername: 'rpa.example.com' };
 
 /** A config with the service listener's certificate and key (read from a map, as testConfig reads the database URL). */
-function tlsConfig(served = SERVER) {
+function tlsConfig(served = SERVER, extra = {}) {
   const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, [CERT_PATH]: served.cert, [KEY_PATH]: served.key };
-  const env = { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url', RPA_CONTROL_TLS_CERT_FILE: CERT_PATH, RPA_CONTROL_TLS_KEY_FILE: KEY_PATH };
+  const env = { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url', RPA_CONTROL_TLS_CERT_FILE: CERT_PATH, RPA_CONTROL_TLS_KEY_FILE: KEY_PATH, ...extra };
   return loadConfig(env, { readFile: (path) => files[path] });
 }
 
@@ -35,15 +45,20 @@ async function withControl(fn, config = tlsConfig()) {
   }
 }
 
-/** GET over HTTPS trusting the test certificate; options are added to the request's (minVersion, maxVersion, ca). */
+/**
+ * GET over HTTPS trusting the test certificate; options are added to the request's (minVersion, maxVersion, ca,
+ * ecdhCurve). keyInfo is what the client's getEphemeralKeyInfo() reported.
+ */
 function httpsGet(base, path, options = {}) {
   const { hostname, port } = new URL(base);
   return new Promise((resolve, reject) => {
     const req = request({ host: hostname, port, path, ca: SERVER.cert, agent: false, ...options }, (res) => {
       let body = '';
+      const protocol = res.socket.getProtocol?.();
+      const keyInfo = { ...res.socket.getEphemeralKeyInfo?.() };
       res.setEncoding('utf8');
       res.on('data', (d) => (body += d));
-      res.on('end', () => resolve({ status: res.statusCode, body, protocol: res.socket.getProtocol?.() }));
+      res.on('end', () => resolve({ status: res.statusCode, body, protocol, keyInfo }));
     });
     req.on('error', reject);
     req.end();
@@ -64,6 +79,83 @@ test('with a certificate and its key the service listener answers over HTTPS, TL
     await assert.rejects(httpsGet(service, '/healthz', { ca: undefined }), /self[- ]signed/);
     assert.equal((await get(admin, '/healthz')).status, 200);
   });
+});
+
+/**
+ * GETs /healthz on the service listener through a serverHelloRelay; resolves to the answer (or the error), the group
+ * the listener chose, as read on the wire, and what the client reported.
+ */
+async function throughRelay(service, options) {
+  const relay = await serverHelloRelay(Number(new URL(service).port));
+  try {
+    const answer = await httpsGet(`https://127.0.0.1:${relay.port}`, '/healthz', options).then((r) => r, (error) => ({ error }));
+    // A client that never connected (its own options refused) leaves the relay without a connection.
+    const none = new Promise((resolve) => setTimeout(resolve, 5000, 'no connection').unref());
+    return { ...answer, group: await Promise.race([relay.group, none]) };
+  } finally {
+    await relay.close();
+  }
+}
+
+test('prefer (the default): a default client, and one with the engine\'s options, negotiate X25519MLKEM768 with the listener; a client without it gets a classical group', async (t) => {
+  assert.equal(tlsConfig().tls.postQuantum, 'prefer');
+  await withControl(async ({ service }) => {
+    for (const [name, options] of [['a default client', {}], ["the engine's client options", ENGINE_CLIENT]]) {
+      const r = await throughRelay(service, options);
+      assert.equal(r.status, 200, name);
+      assert.equal(r.protocol, 'TLSv1.3', name);
+      assert.equal(r.group, 'X25519MLKEM768', `${name}: the group the listener chose`);
+      t.diagnostic(`${name}: Node.js ${process.versions.node}, OpenSSL ${process.versions.openssl}, getEphemeralKeyInfo() ${JSON.stringify(r.keyInfo)}`);
+      if (NAMES_HYBRID_GROUP) assert.deepEqual([r.keyInfo.type, r.keyInfo.name], ['TLSGroup', 'X25519MLKEM768'], name);
+      else assert.ok(r.keyInfo.name === undefined || r.keyInfo.name === 'X25519MLKEM768', `${name}: Node 22 names no hybrid group (or, once it does, this one)`);
+    }
+    const classical = await throughRelay(service, { ecdhCurve: 'X25519' });
+    assert.equal(classical.status, 200, 'a client limited to X25519');
+    assert.equal(classical.group, 'X25519');
+    assert.equal(classical.keyInfo.name, 'X25519', 'every runtime names a classical group');
+    const tls12 = await throughRelay(service, { maxVersion: 'TLSv1.2' });
+    assert.equal(tls12.status, 200, 'a TLS 1.2 client');
+    assert.equal(tls12.group, 'none', 'TLS 1.2 has no key_share: no hybrid group');
+    assert.doesNotMatch(String(tls12.keyInfo.name), /MLKEM/);
+  });
+});
+
+test('require: the listener accepts TLS 1.3 with a hybrid ML-KEM group only, and refuses a classical group and TLS 1.2 in the handshake', async () => {
+  const config = tlsConfig(SERVER, { RPA_CONTROL_TLS_POST_QUANTUM: 'require' });
+  assert.equal(config.tls.postQuantum, 'require');
+  await withControl(async ({ service }) => {
+    for (const [name, options, group] of [
+      ['a default client', {}, 'X25519MLKEM768'],
+      ["the engine's client options", ENGINE_CLIENT, 'X25519MLKEM768'],
+      ['a client limited to SecP256r1MLKEM768', { ecdhCurve: 'SecP256r1MLKEM768' }, 'SecP256r1MLKEM768'],
+      ['a client limited to SecP384r1MLKEM1024', { ecdhCurve: 'SecP384r1MLKEM1024' }, 'SecP384r1MLKEM1024'],
+    ]) {
+      const r = await throughRelay(service, options);
+      assert.equal(r.error, undefined, `${name}: ${r.error?.code}`);
+      assert.equal(r.status, 200, name);
+      assert.equal(r.protocol, 'TLSv1.3', name);
+      assert.equal(r.group, group, name);
+    }
+    for (const [name, options] of [
+      ['a client limited to X25519', { ecdhCurve: 'X25519' }],
+      ['a client limited to classical groups', { ecdhCurve: 'X25519:P-256:P-384' }],
+      ['a TLS 1.2 client', { maxVersion: 'TLSv1.2' }],
+    ]) {
+      const r = await throughRelay(service, options);
+      assert.ok(r.error, `${name} is refused`);
+      // Refused by the listener's alert in the handshake, not by the client's own options.
+      assert.match(`${r.error.code} ${r.error.message}`, /alert/i, name);
+      assert.equal(r.status, undefined, `${name}: no answer`);
+      assert.equal(r.group, undefined, `${name}: no ServerHello, the handshake was refused`);
+    }
+  }, config);
+});
+
+test('require: the image\'s health check (a Node client) passes against the listener', { timeout: 15_000 }, async () => {
+  await withControl(async ({ service }) => {
+    const env = { RPA_CONTROL_TLS_CERT_FILE: SERVER.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_SERVICE_LISTEN: `127.0.0.1:${new URL(service).port}` };
+    assert.equal(await healthcheck(env), 0);
+  }, tlsConfig(SERVER, { RPA_CONTROL_TLS_POST_QUANTUM: 'require' }));
 });
 
 test('without the TLS settings the service listener serves plain HTTP, as for a TLS proxy in front', async () => {

@@ -48,6 +48,8 @@ internal sealed partial class Scenario
         [("wpf", Probe_FarRow)] = ([Not], ""),
         [("wpf", Probe_ComboRead)] = ([Works], ""),
         [("wpf", Probe_CheckRead)] = ([Works], ""),
+        [("wpf", Probe_CheckCheck)] = ([Works], ""),
+        [("wpf", Probe_Uncheck)] = ([Works], ""),
         [("wpf", Probe_DateIso)] = ([Works], ""),
         // Depends on the image's culture: 3/15/2026 is 15 March only with US English.
         [("wpf", Probe_DateUs)] = ([Works, Not], ""),
@@ -333,6 +335,17 @@ internal sealed partial class Scenario
         var box = TW(s.MainTitle, new { automationId = "chkVip" });
         if (s.Wpf)
         {
+            // The first check and the first uncheck are probes: each is read back at once. The sample's box has two states
+            // (it is not three-state), so there is no indeterminate probe. The step after it makes the state right for the
+            // Save, whatever the probe saw.
+            if (firstTime)
+                await Probe(s, on ? Probe_CheckCheck : Probe_Uncheck, async () =>
+                {
+                    await Act(box, on ? "check" : "uncheck");
+                    var shown = await Read(box);
+                    Expect(shown == (on ? "on" : "off"), $"the step succeeded and a read returns \"{shown}\", not \"{(on ? "on" : "off")}\"");
+                    return $"a read after it returned \"{shown}\"";
+                });
             await Step($"WPF: {(on ? "check" : "uncheck")} the VIP box (the file after the next Save tells)", () => Act(box, on ? "check" : "uncheck"));
             return;
         }

@@ -133,7 +133,10 @@ example after an upgrade, it lists what differs and asks `Update this form to th
 place and keeps its address, approvers and credentials. Anything else changed by hand in it is lost, and the question
 names what. A form RPA 0.1.0 made gets the same question: the command says so, and lists only what was changed by hand
 since. Its sign-in becomes n8n's sign-in; add `--form-login basic` to keep its Basic Auth login. An archived workflow is
-not counted. The private key stays in n8n and is never shown, so there is no copy to keep: a key-pair approval holds on this n8n only, and on another n8n, or after a lost one, the bots are approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)). The command's
+not counted. There is no copy of the private key to keep: it is only in RPA Step Signing, the setup command never
+prints it, and the file `keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database
+with `N8N_ENCRYPTION_KEY` kept apart from it: without that backup, a lost n8n means a new key pair and every bot
+approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)). The command's
 other options are in step 2 of the [desktop bot guide](desktop-bot.md#2-set-up-n8n-with-one-command), with the way for
 an n8n where you cannot run a command (an API key).
 

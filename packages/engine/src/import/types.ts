@@ -109,4 +109,18 @@ export type FlowNode =
   | { kind: 'if'; expression: string; then: FlowNode[]; else: FlowNode[]; displayName: string }
   | { kind: 'forEach'; expression: string; body: FlowNode[]; displayName: string }
   | { kind: 'credential'; asset: string; displayName: string }
+  | QueueFlowNode
   | { kind: 'untranslated'; activity: string; displayName: string; note: string };
+
+/**
+ * A work queue activity as the RPA node's work queue operation of the same meaning: `add` (Add Queue Items), `getNext`
+ * (Get Next Queue Item), `complete` (Complete Queue Item with `outcome`; `submitted`: a write may have gone out, set
+ * when the outcome could not be read and the item must go to review) or `defer` (Defer Queue Item). Literal values only;
+ * `payload`: the item information's names, each with its literal value or the expression it had; `note`: what was set
+ * with an expression or not taken, for the node's notes.
+ */
+export interface QueueFlowNode {
+  kind: 'queue'; operation: 'add' | 'getNext' | 'complete' | 'defer'; activity: string; displayName: string;
+  queue?: string; reference?: string; priority?: number; deferUntil?: string; payload?: { name: string; literal?: string; expr?: string }[];
+  outcome?: 'done' | 'business' | 'system'; submitted?: true; errorText?: string; note?: string;
+}

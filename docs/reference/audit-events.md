@@ -68,7 +68,7 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `console.sessions-end` | An admin ended every console session of a person on the console's Sessions page: they are signed out at their next request. | `user` (`subject`, `name`, `role`: the admin), `via: "console"`, `target` (`subject`, `name`: the person), `count` (the sessions ended), `address` |
 | `queue.item.failed` | A claimer completed a work queue item as failed: a business failure, or a system failure with no attempt left. | `queue`, `item` (`id`, `reference` when it has one), `status: "failed"`, `failureKind` (`business` or `system`), `attempt` |
 | `queue.item.review` | A work queue item went to `review`, where a person decides: a system failure after a write may have gone out (`reason: "submitted"`), or its lock ran out with no result (`reason: "lock_expired"`, written by the replica that leads). An alert. | `queue`, `item`, `status: "review"`, `attempt`, `reason`, `failureKind: "system"` for `submitted`, `alert: true` |
-| `queue.item.resolve` | A work queue item left `review`: an admin decided it (`reason: "admin"`), or the claimer whose lock ran out completed it after all (`reason: "late_complete"`, the actor its client key). A late complete that is a system failure after a write keeps the item in `review` and adds no event. | `queue`, `item`, `from: "review"`, `to` (`new`, `done` or `failed`), `attempt`, `reason` |
+| `queue.item.resolve` | A work queue item left `review`: an admin decided it with the admin key (`reason: "admin"`) or on the console's Queues page (`reason: "console"`, the actor the person, with `user` and `via: "console"`), or the claimer whose lock ran out completed it after all (`reason: "late_complete"`, the actor its client key). A late complete that is a system failure after a write keeps the item in `review` and adds no event. | `queue`, `item`, `from: "review"`, `to` (`new`, `done` or `failed`), `attempt`, `reason`; through the console also `user` (`subject`, `name`, `role`) and `via` |
 | `queue.peek` | A client key read the ready items of a work queue without claiming them (a manual test in the editor). | `queue`, `watcher`, `items` (the ids it returned) |
 
 `machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create`,
@@ -343,9 +343,10 @@ explained.
 stops (a restart, a worker scaled down) are lost, on either route, unless `required` covers that action, which then did
 not happen without its event accepted.
 
-**What sends no event.** Sign Steps' Check Only and List Machines, which only read; an n8n process whose policy is not
-valid (it runs nothing) or that has no policy (put the same policy on every process: a process without it carries no
-`policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
+**What sends no event.** Sign Steps' Check Only, List Machines and List Review Items, which only read; the work queue
+operations, since the work queue events (`queue.*`, see [Events](#events)) come from RPA Control alone; an n8n process
+whose policy is not valid (it runs nothing) or that has no policy (put the same policy on every process: a process
+without it carries no `policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
 workflow, a credential (such as an RPA Browser that points at another service), or a row of the `playwright_steps` or
 `playwright_runs` Data Table edited by hand (such as an older approved version set back to `active`). n8n keeps its own
 history of workflows and executions. What such a change leads to is recorded: an edited row whose signature no longer
