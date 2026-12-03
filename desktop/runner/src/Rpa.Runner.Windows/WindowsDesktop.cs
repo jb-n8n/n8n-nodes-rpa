@@ -503,28 +503,18 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
 
     public uint GetClipboardSequenceNumber() => Native.GetClipboardSequenceNumber();
 
+    private readonly TimedCall _clipboard = TimedCall.Clipboard();
+
     /// <summary>
     /// Reads CF_UNICODETEXT (Windows converts plain and OEM text to it) on a short-lived STA thread of the runner, in
     /// the runner's own interactive session. The clipboard is open only while its owner and sequence number are checked
     /// and the text is copied out; a clipboard another application holds open is a retryable failure. At most
-    /// maxChars + 1 characters are copied.
+    /// maxChars + 1 characters are copied. Text the owner renders on demand makes GetClipboardData wait for the owner
+    /// without a limit: the read has <see cref="TimedCall.ClipboardLimit"/>, then a timeout that is not retried, and no
+    /// other read starts while that thread is still waiting (<see cref="TimedCall"/>).
     /// </summary>
-    public string? ReadClipboardText(int maxChars, Action<ClipboardState> check)
-    {
-        string? text = null;
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            try { text = ReadClipboardOnThisThread(maxChars, check); }
-            catch (Exception e) { failure = e; }
-        })
-        { IsBackground = true, Name = "clipboard.read" };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        if (!thread.Join(TimeSpan.FromSeconds(5))) throw new RetryableActionException("the clipboard did not answer");
-        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
-        return text;
-    }
+    public string? ReadClipboardText(int maxChars, Action<ClipboardState> check) =>
+        _clipboard.Run(() => ReadClipboardOnThisThread(maxChars, check));
 
     private static string? ReadClipboardOnThisThread(int maxChars, Action<ClipboardState> check)
     {

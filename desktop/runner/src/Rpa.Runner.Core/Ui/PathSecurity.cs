@@ -14,6 +14,15 @@ public interface IPathSecurity
     /// <summary>True when the runner's user can modify or replace the file (write it, or write its directory).</summary>
     bool IsWritableByRunnerUser(string file);
 
+    /// <summary>
+    /// Why someone other than an administrator (or SYSTEM) could put a program at the path or change the one there, in
+    /// words that name who and where; null when only administrators can. A file: who owns it, or may write, delete or
+    /// re-permission it. A folder: who owns it, or may create, delete or re-permission files and folders in it, or may
+    /// delete, rename or re-permission it or a folder above it; a folder that does not exist yet is judged by the
+    /// nearest one above it that does. Permissions that cannot be read are a reason as well.
+    /// </summary>
+    string? NonAdminWriteAccess(string path);
+
     /// <summary>Writes text (UTF-8) as the whole of path, a file only the runner's user, SYSTEM and administrators can
     /// use: written to a new file of a random name beside it (created only when no file has that name), then moved over
     /// path, so a reader sees the old file or the new one, never part of one.</summary>
@@ -23,8 +32,8 @@ public interface IPathSecurity
     public static string TemporaryName(string path) => $"{path}.{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}.new";
 }
 
-/// <summary>Non-Windows: directories with mode 0700. The writable check is Windows-only (the runner runs there), so it
-/// reports false.</summary>
+/// <summary>Non-Windows: directories with mode 0700. The writable checks are Windows-only (the runner runs there), so
+/// they report nothing.</summary>
 public sealed class DefaultPathSecurity : IPathSecurity
 {
     public void CreatePrivateDirectory(string path)
@@ -36,6 +45,8 @@ public sealed class DefaultPathSecurity : IPathSecurity
     }
 
     public bool IsWritableByRunnerUser(string file) => false;
+
+    public string? NonAdminWriteAccess(string path) => null;
 
     public void WritePrivateFile(string path, string text)
     {

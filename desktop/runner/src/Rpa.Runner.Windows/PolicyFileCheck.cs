@@ -59,6 +59,54 @@ public static class PolicyFileCheck
         return problems;
     }
 
+    /// <summary>
+    /// A place a program the runner trusts comes from (a helper process pattern's fixed folder, or a helper program and
+    /// the folders it sits in): why someone other than an administrator could put a program there or change the one
+    /// there, or null when only administrators can. A file: its owner and who may write, delete or re-permission it. A
+    /// folder: its owner and who may create, delete or re-permission files and folders in it, then each folder above
+    /// it for who may delete, rename or re-permission it. A folder that does not exist yet is judged by the nearest one
+    /// above it (whoever can create folders there can create it). Permissions that cannot be read are a reason too.
+    /// </summary>
+    public static string? ProgramPlaceProblem(string path)
+    {
+        var problems = new List<string>();
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var trusted = Trusted();
+            if (File.Exists(full))
+            {
+                Check(new FileInfo(full).GetAccessControl(), FileRights, Quote(full), trusted, problems);
+            }
+            else
+            {
+                var folder = full;
+                while (!Directory.Exists(folder))
+                    folder = Path.GetDirectoryName(folder) ?? throw new DirectoryNotFoundException(full);
+                var what = string.Equals(folder, full, StringComparison.OrdinalIgnoreCase)
+                    ? Quote(folder)
+                    : $"{Quote(folder)} (where {Quote(full)}, which does not exist yet, would be created)";
+                var acl = new DirectoryInfo(folder).GetAccessControl();
+                Check(acl, FolderRights, what, trusted, problems);
+                foreach (var sid in Others(acl, CreateRights, trusted)) problems.Add($"{Name(sid)} can create files or folders in {what}");
+                for (var above = Path.GetDirectoryName(folder); above is not null; above = Path.GetDirectoryName(above))
+                    Check(new DirectoryInfo(above).GetAccessControl(), FolderRights, Quote(above), trusted, problems);
+            }
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or PrivilegeNotHeldException or ArgumentException or NotSupportedException)
+        {
+            problems.Add($"the permissions of \"{path}\" or a folder above it cannot be read ({e.GetType().Name})");
+        }
+        return problems.Count switch
+        {
+            0 => null,
+            1 => problems[0],
+            _ => $"{problems[0]} (and {problems.Count - 1} more)",
+        };
+    }
+
+    private static string Quote(string path) => $"\"{path}\"";
+
     private static void Check(FileSystemSecurity acl, FileSystemRights rights, string what, HashSet<SecurityIdentifier> trusted, List<string> problems)
     {
         if (acl.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && !trusted.Contains(owner))

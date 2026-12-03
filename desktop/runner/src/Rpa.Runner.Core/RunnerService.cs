@@ -67,7 +67,7 @@ public sealed class RunnerService
         _time = time;
         _log = log;
         _version = version;
-        _scope = new WindowScope(desktop, processes, policy);
+        _scope = new WindowScope(desktop, processes, policy, _paths, log.Warn);
         _resolver = new TargetResolver(_scope, time);
         _files = new ExportFiles(time);
     }

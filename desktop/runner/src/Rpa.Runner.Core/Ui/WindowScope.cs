@@ -39,26 +39,54 @@ public sealed class WindowScope
     private readonly IDesktop _desktop;
     private readonly IProcessHost _processes;
     private readonly RunnerPolicy _policy;
+    private readonly IPathSecurity _paths;
+    private readonly Action<string>? _warn;
+    private readonly HashSet<string> _warned = new(StringComparer.Ordinal);
 
-    public WindowScope(IDesktop desktop, IProcessHost processes, RunnerPolicy policy)
+    /// <param name="paths">Tells whether only administrators can change a helper program's place (default: the
+    /// platform's answer outside Windows).</param>
+    /// <param name="warn">Where a helper program that is not counted for its place is reported (once per reason).</param>
+    public WindowScope(IDesktop desktop, IProcessHost processes, RunnerPolicy policy, IPathSecurity? paths = null, Action<string>? warn = null)
     {
         _desktop = desktop;
         _processes = processes;
         _policy = policy;
+        _paths = paths ?? new DefaultPathSecurity();
+        _warn = warn;
     }
 
     public string? ExeOf(int pid) => _processes.GetExeName(pid);
 
-    /// <summary>True when the process belongs to the run (launched by it, or a descendant) and runs one of the policy's
-    /// pinned executables (by full path, not just the file name), or when it is a helper process of the policy (its exe
-    /// on its path pattern) that descends from a process the run launched. A helper is never the run's on its own: the
-    /// same executable started by anything else is another application.</summary>
+    /// <summary>True when the process belongs to the run (launched by it while its id still belongs to it, or a
+    /// descendant) and runs one of the policy's pinned executables (by full path, not just the file name), or when it is
+    /// a helper process of the policy (its exe on its path pattern) that descends from a process the run launched and
+    /// sits where only administrators can change it. A helper is never the run's on its own: the same executable started
+    /// by anything else is another application.</summary>
     public bool IsRunProcess(RunState run, int pid)
     {
         var path = _processes.GetExePath(pid);
         var launched = run.Processes;
-        if (_policy.IsAllowedPath(path)) return launched.Contains(pid) || _processes.IsDescendantOf(pid, launched);
-        return _policy.IsHelperPath(path) && _processes.IsDescendantOf(pid, launched);
+        if (_policy.IsAllowedPath(path))
+            return (launched.Contains(pid) && _processes.IsLaunched(pid)) || _processes.IsDescendantOf(pid, launched);
+        return _policy.IsHelperPath(path) && _processes.IsDescendantOf(pid, launched) && IsProtectedHelper(path!);
+    }
+
+    /// <summary>Whether only administrators can change the helper program and the folders it sits in below the pattern's
+    /// fixed folder (the runner checked that folder and those above it at start). Anyone else could put their own
+    /// program there, and it would count as the run's.</summary>
+    private bool IsProtectedHelper(string path)
+    {
+        foreach (var place in _policy.HelperPlacesOf(path))
+        {
+            if (_paths.NonAdminWriteAccess(place) is not { } why) continue;
+            var note = $"helper process \"{Path.GetFileName(path)}\" at \"{path}\" is not counted as the run's because {why}; " +
+                       "install it where only administrators can change files";
+            bool first;
+            lock (_warned) first = _warned.Add(note);
+            if (first) _warn?.Invoke(note);
+            return false;
+        }
+        return true;
     }
 
     public bool IsOsSurface(IUiNode window)
