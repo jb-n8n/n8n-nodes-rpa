@@ -844,7 +844,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // Its only forms are the Re-sign 0.2 approvals page's, whose first stop refuses an address with values as the import
     // form does, by the same condition, before anything is read.
     expect(t3.nodes.filter((n) => /\.form(Trigger)?$/.test(n.type)).map((n) => n.name).sort()).toEqual(
-      ['Address with values', 'Confirm re-signing', 'Nothing re-signed', 'Nothing to re-sign', 'Re-sign 0.2 approvals', 'Re-signed'],
+      ['Address with values', 'Confirm re-signing', 'Not saved', 'Nothing re-signed', 'Nothing to re-sign', 'Re-sign 0.2 approvals', 'Re-signed'],
     );
     expect(targets(t3, 'Re-sign 0.2 approvals')).toEqual([['Plain address?']]);
     expect(targets(t3, 'Plain address?')).toEqual([['Steps table'], ['Address with values']]);
