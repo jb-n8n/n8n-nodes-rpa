@@ -19,6 +19,7 @@
     "imagePullSecrets": { "type": "array", "items": { "type": "object" } },
     "sessionsPerReplica": { "type": "integer", "minimum": 1, "maximum": 64 },
     "drainSeconds": { "type": "integer", "minimum": 1, "maximum": 86400 },
+    "requirePolicy": { "type": "boolean" },
     "replicas": { "type": "integer", "minimum": 0 },
     "autoscaling": {
       "type": "object",

@@ -23,6 +23,11 @@ sessionsPerReplica: 4
 # --max-graceful-termination-sec is 600, below the default 630 (see README.md).
 drainSeconds: 600
 
+# Refuse a session without a policy hash (BROWSER_GATE_REQUIRE_POLICY): the RPA node sends the hash of the instance
+# policy it runs under (RPA_POLICY_FILE), so an n8n worker started without one reaches no browser. The hash is not a
+# secret and authenticates nobody; the token does. See docs/reference/instance-policy.md.
+requirePolicy: false
+
 # Pod count when autoscaling.mode is none. With an autoscaler the Deployment carries no replica count. Two by default,
 # like autoscaling.min: one pod's restart, drain or crash then leaves the other serving.
 replicas: 2

@@ -472,6 +472,13 @@ export interface BrowserEndpoint {
    * the connect fails.
    */
   fingerprint?: string;
+  /**
+   * Browser Server mode only: the SHA-256 of the instance policy the node runs under (64 lowercase hex digits), sent as
+   * X-RPA-Policy-Hash beside the token. A browser service whose gate requires a policy (BROWSER_GATE_REQUIRE_POLICY)
+   * refuses a session without it. It is declared, not verified, and it is not a secret: it authenticates nobody (the
+   * token and TLS do). Never sent in CDP mode.
+   */
+  policyHash?: string;
 }
 
 // Desktop step sets (`surface: "desktop"`): they drive a Windows app through the desktop runner (desktop/), never a browser.

@@ -3,7 +3,7 @@ import type { PortalPolicy } from 'n8n-rpa-engine';
 import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, siteLoginConfig, type CredentialData } from './config.js';
 import { checkRpaControl, controlAddress, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
 import type { Engine } from './engine.js';
-import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, type PolicyState } from './policy.js';
+import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, withPolicyHash, type PolicyState } from './policy.js';
 import { pingRedis, REDIS_TEST_OK } from './redis-store.js';
 import { shownName, stepSigningConfig, stepVerifyConfig, type StepKeyEngine } from './step-credentials.js';
 
@@ -96,9 +96,11 @@ export async function browserTestResult(
     if (state.state === 'invalid') throw new PolicyInvalidError(state.reason);
     const endpoint = browserConfig(data);
     checkBrowserEndpoint(state, endpoint);
+    // The policy hash too, so a browser service that requires one (BROWSER_GATE_REQUIRE_POLICY) takes the test's session.
+    const sent = withPolicyHash(endpoint, state);
     hint = endpoint.wsUrl && urlCarriesToken(endpoint.wsUrl) ? `; ${TOKEN_IN_URL_HINT}` : '';
     const session = await engine.openSession({
-      endpoint, policy: PROBE_POLICY, masker: engine.createMasker([endpoint.token]), deadlineMs: Date.now() + waitMs,
+      endpoint: sent, policy: PROBE_POLICY, masker: engine.createMasker([endpoint.token]), deadlineMs: Date.now() + waitMs,
     });
     await session.close();
     const [major, minor] = engine.PLAYWRIGHT_VERSION.split('.');
