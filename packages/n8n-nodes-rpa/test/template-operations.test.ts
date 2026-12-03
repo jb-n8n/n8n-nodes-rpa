@@ -371,7 +371,7 @@ describe('a failed run', () => {
     expect(out[0].text).not.toContain('Planted');
     // Any other value, or an error that is not the RPA node's, adds nothing and quotes nothing.
     for (const context of [{ code: 'drift_detected', evidence: 'Planted-77' }, { code: 'drift_detected', evidence: 'picture' }, { evidence: 'not_kept' }]) {
-      const other = await runCode('Failed run', [failure({ workflow: { id: `w-${String(context.evidence)}-${String(context.code)}`, name: 'Orders feed' } }, { message: 'other: x', context })], {}, {});
+      const other = await runCode('Failed run', [failure({}, { message: 'other: x', context })], {}, {});
       expect(other[0].text).not.toContain('Failure evidence');
       expect(other[0].text).not.toContain('Planted');
     }

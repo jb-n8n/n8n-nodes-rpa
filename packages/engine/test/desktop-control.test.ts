@@ -1236,3 +1236,19 @@ describe('the direct connection (RunnerClient) against a scripted runner', () =>
     expect(client.endedByPeer).toEqual({ code: 1000 });
   });
 });
+
+describe('failure evidence through RPA Control', () => {
+  it('a failed step\'s picture goes through the machine\'s look, which never gets the client key or the signing key to cover', async () => {
+    const { control, runners } = await service(['win-01']);
+    const doc = { ...SIGN_IN, steps: [...SIGN_IN.steps.slice(0, 2), { intent: 'Click Help', click: uia('btnHelp', 'Button'), timeoutMs: 300 }] };
+    const r = failed(await run({ script: doc, trust: signed(doc), control: endpoint(control), secretVars: ['password'], evidence: 'take' }));
+    expect(r.evidence).toBe('picture');
+    const looks = runners[0]!.requests.filter((q) => q.method === 'look');
+    expect(looks).toHaveLength(1);
+    const mask = looks[0]!.params.mask as string[];
+    expect(mask).toEqual(expect.arrayContaining([DEMO_PASSWORD, DEMO_USER]));
+    expect(mask).not.toContain(control.clientKey);
+    expect(mask).not.toContain(KEY);
+    expect(JSON.stringify(runners[0]!.requests)).not.toContain(control.clientKey);
+  });
+});

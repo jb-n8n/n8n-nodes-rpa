@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatModel } from '../src/agent/model.js';
 import {
-  EVIDENCE_MAX_PICTURE_BYTES, EVIDENCE_MAX_TEXT, EVIDENCE_NO_TIME, EVIDENCE_PICTURE_TOO_LARGE, EVIDENCE_TEXT_CUT, failureEvidence,
+  EVIDENCE_MAX_PICTURE_BYTES, EVIDENCE_MAX_TEXT, EVIDENCE_NO_TIME, EVIDENCE_PICTURE_TOO_LARGE, EVIDENCE_SECRETS_WITHHELD, EVIDENCE_TEXT_CUT, failureEvidence,
 } from '../src/desktop/evidence.js';
 import { PICTURE_MASK_TOO_MANY, PICTURE_MAX_MASK_TEXTS, RUNNER_TOO_OLD_FOR_PICTURES, type DesktopSurface, type DesktopView } from '../src/desktop/surface.js';
 import { runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
@@ -116,6 +116,22 @@ describe('desktop failure evidence', () => {
     expect(r.noPicture).toBe(PICTURE_MASK_TOO_MANY);
     expect(methods()).not.toContain('look');
     expect(JSON.stringify(r)).not.toContain('secret-value-');
+  });
+
+  it('unsigned steps with secret variables: the controls only, and no secret value goes to the runner to cover', async () => {
+    const d = doc([
+      { intent: 'Type the user name', fill: { field: uia('txtUser'), value: '{{var.user}}' } },
+      { intent: 'Click Help', click: uia('btnHelp', 'Button'), timeoutMs: 300 },
+    ]);
+    const r = failed(await run({ evidence: 'take', trust: { required: false } }, {}, d));
+    expect(r.evidence).toBe('text');
+    expect(r.noPicture).toBe(EVIDENCE_SECRETS_WITHHELD);
+    expect(r.controls).toContain('Window: ');
+    expect(methods()).not.toContain('look');
+    expect(JSON.stringify(runner!.requests)).not.toContain(DEMO_PASSWORD);
+    // Unsigned steps without secret variables may have a picture: nothing of a secret is at stake.
+    const plain = failed(await run({ evidence: 'take', trust: { required: false }, secretVars: [] }, {}, d));
+    expect(plain.evidence).toBe('picture');
   });
 
   it('with less than 15 s of the run left, the controls only, and the runner is not asked for a picture', async () => {

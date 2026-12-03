@@ -39,8 +39,9 @@ the bot. The node asks the runner for it right after the failing step, before AI
   controls and 12,000 characters, cut with a line that says so. Values typed in this run show as `[secret]`, and a
   password field as `value=(hidden)`.
 - `details.evidence`: `picture` (both), or `text` (the control list only; `details.noPicture` says why, for example
-  that the runner could not cover every value it must, or that less than 15 s of **Max Seconds** was left). A picture
-  larger than 4 MB is left out, never cut.
+  that the runner could not cover every value it must, that less than 15 s of **Max Seconds** was left, or that the
+  steps are not signed and use RPA Secret Variables, whose values never go to the runner). A picture larger than 4 MB
+  is left out, never cut.
 
 The evidence is there only when n8n keeps the failed item, that is with **Settings → On Error** set to **Continue
 (using error output)** or **Continue**. When the node stops the workflow instead, n8n keeps no item of it, as for the

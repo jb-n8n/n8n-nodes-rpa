@@ -731,7 +731,9 @@ the gated keys and the export folder. n8n cannot switch it off.
   picture inside the bot user's session, of the windows of the app the run started only, with the same masking as AI
   repair's screenshots below: black boxes over every password or credential-like field, every control the run typed
   into, and every control that shows a secret variable's value or a value the run typed or read from the clipboard;
-  when it cannot cover all of them, there is no picture, only the list. The list hides the same values. Not masked,
+  when it cannot cover all of them, there is no picture, only the list. Unsigned steps with RPA Secret Variables get
+  the list only: their secret values never go to the runner, which needs them to cover them. The list hides the same
+  values. Not masked,
   and so visible to anyone who can read the execution: everything else the app shows in its own windows, such as
   other records in a grid, names, amounts and messages; a value of 3 characters or fewer that the run typed, in the
   list and wherever the app shows it outside the field it was typed into; and, in the picture only, text drawn without UI Automation (inside images, controls drawn by hand) or shown encoded or split
@@ -754,7 +756,7 @@ the gated keys and the export folder. n8n cannot switch it off.
     or value contains a value the engine masks (every secret variable value, typed in this run or not, the runner's
     token, every value the run typed, every text it read from the clipboard), compared without case. So with each look every value of the attached RPA Secret Variables
     credential goes to the runner, including values this run never types, so that it can cover them; the runner keeps
-    them for that look only and never logs them. The step-signing key never goes to the runner. A control whose value
+    them for that look only and never logs them. The step-signing key and the RPA Control client key never go to the runner. A control whose value
     cannot be read is covered while there are values to look for, and a box the runner would draw outside its
     control's own window, or where UI Automation and the window manager disagree about a control with its own window,
     means no screenshot. The runner looks for these controls in every window before and

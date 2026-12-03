@@ -39,25 +39,28 @@ export const EVIDENCE_MAX_ELEMENTS = 400;
 export const EVIDENCE_TEXT_CUT = `\n… (cut at ${EVIDENCE_MAX_TEXT.toLocaleString('en-US')} characters)`;
 export const EVIDENCE_NO_TIME = 'less than 15 s of the run\'s time was left, so the runner was not asked for a picture';
 export const EVIDENCE_PICTURE_TOO_LARGE = 'the picture was larger than 4 MB';
+export const EVIDENCE_SECRETS_WITHHELD =
+  'the steps are not signed, so the values of RPA Secret Variables never go to the runner, and a picture needs them there to cover them';
 
 /**
  * The evidence of a failed step, as `mode` asks. `masker` is the run's (every secret, and every value typed so far): the
- * view adds the surface's typed values and clipboard texts to it, and the picture's runner covers the same values. Never
- * throws: a failure to take it gives no evidence and never changes the run's own failure.
+ * view adds the surface's typed values and clipboard texts to it, and the picture's runner covers the same values.
+ * `withheld`: the run may not send its secrets to the runner (unsigned steps with secret variables), so no picture is
+ * asked for. Never throws: a failure to take it gives no evidence and never changes the run's own failure.
  */
-export async function failureEvidence(surface: DesktopSurface, masker: Masker, opts: { mode?: EvidenceMode; msLeft: number }): Promise<FailureEvidence> {
+export async function failureEvidence(surface: DesktopSurface, masker: Masker, opts: { mode?: EvidenceMode; msLeft: number; withheld?: boolean }): Promise<FailureEvidence> {
   if (opts.mode === undefined) return {};
   if (opts.mode !== 'take') return { evidence: opts.mode };
   if (surface.isClosed()) return {};
   try {
-    const picture = opts.msLeft >= EVIDENCE_MIN_TIME_MS;
+    const picture = opts.msLeft >= EVIDENCE_MIN_TIME_MS && opts.withheld !== true;
     const wins = await surface.windows().catch(() => []);
     const view = await surface.view(masker, { maxNodes: EVIDENCE_MAX_ELEMENTS, ...(picture ? { picture: true } : {}) });
     const text = viewText(view, otherWindows(wins, masker));
     const controls = text.length > EVIDENCE_MAX_TEXT ? `${text.slice(0, EVIDENCE_MAX_TEXT - EVIDENCE_TEXT_CUT.length)}${EVIDENCE_TEXT_CUT}` : text;
     const png = view.picture ? Buffer.from(view.picture.base64, 'base64') : undefined;
     if (png && png.length > 0 && png.length <= EVIDENCE_MAX_PICTURE_BYTES) return { evidence: 'picture', screenshot: png, controls };
-    const why = !picture ? EVIDENCE_NO_TIME : png && png.length > EVIDENCE_MAX_PICTURE_BYTES ? EVIDENCE_PICTURE_TOO_LARGE : view.noPicture ?? 'the runner sent no picture';
+    const why = opts.withheld === true ? EVIDENCE_SECRETS_WITHHELD : !picture ? EVIDENCE_NO_TIME : png && png.length > EVIDENCE_MAX_PICTURE_BYTES ? EVIDENCE_PICTURE_TOO_LARGE : view.noPicture ?? 'the runner sent no picture';
     return { evidence: 'text', controls, noPicture: why };
   } catch {
     return {};
