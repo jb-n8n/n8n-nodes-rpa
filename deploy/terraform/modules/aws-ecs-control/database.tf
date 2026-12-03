@@ -1,12 +1,14 @@
 # With rds: RPA Control's own PostgreSQL, private and encrypted, and two generated role passwords.
 #
 # - The master user's password is managed by RDS in Secrets Manager (manage_master_user_password): never in the plan or
-#   state, and never given to the task. You use it once, to make the two roles (README: Database roles on RDS).
-# - The owner role (rpa_control_owner) runs the migrations, in the task's migrate container; the runtime role
-#   (rpa_control_app) runs RPA Control with data rights only. Their passwords are generated as aws-ecs-browser's token
-#   is: an ephemeral random_password written with the write-only secret_string_wo, so neither enters plan or state. To
-#   rotate one, change its secret_string_wo_version, apply, ALTER ROLE ... PASSWORD to match, and restart the service.
-# - The database's security group admits the database port from the task (and rds.admin_security_group_ids) only.
+#   state, and never given to a task. You use it once, to make the two roles (README: Database roles on RDS).
+# - The owner role (rpa_control_owner) runs the migrations, in the one-off migration task (migrate.tf), the only task
+#   that reads its password; the runtime role (rpa_control_app) runs RPA Control with data rights only. Their passwords
+#   are generated as aws-ecs-browser's token is: an ephemeral random_password written with the write-only
+#   secret_string_wo, so neither enters plan or state. To rotate one, change its secret_string_wo_version, apply,
+#   ALTER ROLE ... PASSWORD to match, and restart the service.
+# - The database's security group admits the database port from the task's security group (the service and the
+#   migration task) and rds.admin_security_group_ids only.
 
 resource "aws_security_group" "db" {
   count = var.rds == null ? 0 : 1
