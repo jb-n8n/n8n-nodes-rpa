@@ -39,6 +39,23 @@ const TEMPLATE_URL = new URL('../templates/import-and-approve-a-bot.json', impor
 
 // The template's nodes that take what this command makes.
 export const NODE = { form: 'Import a bot', importSteps: 'Import steps', signSteps: 'Sign steps' };
+/**
+ * The node that serves the step editor page, at its Path. The template ships it with neither a path nor a webhook id, so
+ * that n8n's editor gives each copy imported in it an address of its own (n8n 2.45 keeps a Webhook node's path on import,
+ * so two copies of one path would not both publish). This command gives each copy it makes a new one (editorAddress).
+ */
+export const EDITOR_NODE = 'Step editor';
+/**
+ * The Step editor node `n` with an address: the one `old` (that node in the workflow in n8n) has, its webhook id when
+ * it has no path (where n8n serves it then), else a new one, as its webhook id and its path.
+ */
+export function editorAddress(n: Record<string, any>, old?: Record<string, any>): void {
+  if (n.name !== EDITOR_NODE || !/\.webhook$/.test(String(n.type))) return;
+  const had = old && old.type === n.type ? String(old.parameters?.path ?? '').trim() || String(old.webhookId ?? '') : '';
+  const path = had || randomUUID();
+  if (!n.webhookId) n.webhookId = old?.webhookId || path;
+  n.parameters = { ...n.parameters, path };
+}
 /** The node that mails the approvers for every signed version: off in the template, until a person picks a mail account. */
 const NOTIFY = 'Notify approvers';
 
@@ -124,6 +141,7 @@ export function templateNodes(approver: string, formLogin: Options['formLogin'],
     if (n.name === NODE.importSteps && allowPrivateNetwork) n.parameters.options = { ...n.parameters.options, allowPrivateNetwork: true };
     // The form's address is its webhook id: n8n's editor gives one on import, the API does not.
     if (/\.(formTrigger|form)$/.test(n.type) && !n.webhookId) n.webhookId = randomUUID();
+    editorAddress(n);
     if (n.name === NODE.signSteps) n.parameters.approverAllowlist = approver;
     if (n.name === NODE.form && formLogin === 'basic') {
       delete n.parameters.requireExecuteAccess;
@@ -254,7 +272,7 @@ export interface Changes { added: string[]; removed: string[]; changed: string[]
  * its address without one) and title, every credential picked on a node, Allow Private Network, the One-Time Code
  * Workflow and its timeout on Import steps, the values of the template's Settings node and the workflow picked on
  * Approve steps (both set for approval by email), whether Approve steps is on (with a workflow picked), and whether
- * Notify approvers is on, with its sender.
+ * Notify approvers is on, with its sender. The step editor's address (editorAddress) is kept too, or made.
  */
 export function updatedNodes(workflow: any, template: { nodes: Record<string, any>[] } = loadTemplate()): Record<string, any>[] {
   const old = new Map<string, any>((workflow.nodes as any[]).map((n) => [String(n?.name), n]));
@@ -264,6 +282,7 @@ export function updatedNodes(workflow: any, template: { nodes: Record<string, an
     const o = old.get(n.name);
     if (o?.webhookId) n.webhookId = o.webhookId;
     if (/\.(formTrigger|form)$/.test(n.type) && !n.webhookId) n.webhookId = randomUUID();
+    editorAddress(n, o);
     if (!o) return n;
     if (o.credentials && o.type === n.type) n.credentials = structuredClone(o.credentials);
     const op = o.parameters ?? {};

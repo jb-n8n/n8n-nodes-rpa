@@ -161,8 +161,9 @@ form asks for nothing more. Without one, the last page says:
 
 Everything else, such as adding or removing a step, a control found by a selector, a test id or its position, or a
 desktop control, is changed as JSON: choose
-**Change the steps as JSON**, copy the steps into an editor, change what you need, and paste the whole step document
-into the box. To sign the steps again as they are, for example after the signing key changed, choose **Sign the
+**Change the steps as JSON**, open the steps in the step editor (the link at the end of the page; it checks each change
+as you make it and never sends the steps anywhere) or copy them into an editor of your own, change what you need, and
+paste the whole step document into the box. To sign the steps again as they are, for example after the signing key changed, choose **Sign the
 approved steps again, unchanged** and leave the box empty.
 
 On the values page, only the values and names you change change. Where a step's own description quotes the old value
