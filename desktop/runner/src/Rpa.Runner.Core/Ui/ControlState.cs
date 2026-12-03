@@ -234,7 +234,7 @@ public static class FillCheck
         if (t.Length == 0 || s.Length == 0) return false;
         // A mask adds its separators to what was typed: (555) 123-4567 for 5551234567.
         if (t.All(char.IsLetterOrDigit) && string.Equals(t, new string(s.Where(char.IsLetterOrDigit).ToArray()), StringComparison.OrdinalIgnoreCase)) return true;
-        if (Number(t, culture) is { } tn && Number(s, culture) is { } sn && tn == sn) return true;
+        if (Number(t, culture, typed: true) is { } tn && Number(s, culture, typed: false) is { } sn && tn == sn) return true;
         return Date(t, culture) is { } td && Date(s, culture) is { } sd && td == sd;
     }
 
@@ -253,11 +253,39 @@ public static class FillCheck
 
     private static string Normalize(string s) => s.ReplaceLineEndings("\n").Trim();
 
-    private static decimal? Number(string s, CultureInfo culture)
+    /// <summary>
+    /// The number a text reads as, in the culture or else in the invariant culture. What was typed counts only where its
+    /// group separators stand where that culture puts them (<c>1,000</c>, <c>12,345.60</c>): the parser accepts a group
+    /// separator anywhere, so <c>1,5</c> would read as 15 and a field that dropped the comma would pass with a tenfold
+    /// error. What the field shows may group freely (the control adds the grouping).
+    /// </summary>
+    private static decimal? Number(string s, CultureInfo culture, bool typed)
     {
-        const NumberStyles style = NumberStyles.Number;
-        if (decimal.TryParse(s, style, culture, out var d)) return d;
-        return decimal.TryParse(s, style, CultureInfo.InvariantCulture, out d) ? d : null;
+        foreach (var c in new[] { culture, CultureInfo.InvariantCulture })
+            if ((!typed || WellGrouped(s, c.NumberFormat)) && decimal.TryParse(s, NumberStyles.Number, c, out var d)) return d;
+        return null;
+    }
+
+    /// <summary>True when the text has no group separator, or has its groups of the sizes the culture uses (counted from
+    /// the decimal separator leftwards; the leftmost group may be shorter).</summary>
+    internal static bool WellGrouped(string s, NumberFormatInfo nf)
+    {
+        var sep = nf.NumberGroupSeparator;
+        if (string.IsNullOrEmpty(sep) || !s.Contains(sep, StringComparison.Ordinal)) return true;
+        var dot = s.IndexOf(nf.NumberDecimalSeparator, StringComparison.Ordinal);
+        var whole = (dot < 0 ? s : s[..dot]).Trim().TrimStart(("+-" + nf.NegativeSign + nf.PositiveSign).ToCharArray());
+        var groups = whole.Split(sep);
+        var sizes = nf.NumberGroupSizes is { Length: > 0 } g ? g : [3];
+        var size = sizes[0];
+        for (var i = groups.Length - 1; i >= 0; i--)
+        {
+            var k = groups.Length - 1 - i;
+            if (k < sizes.Length && sizes[k] > 0) size = sizes[k];
+            var leftmost = i == 0;
+            if (groups[i].Length == 0 || !groups[i].All(char.IsAsciiDigit)) return false;
+            if (leftmost ? groups[i].Length > size : groups[i].Length != size) return false;
+        }
+        return true;
     }
 
     private static readonly string[] IsoForms = ["yyyy-MM-dd", "yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss"];

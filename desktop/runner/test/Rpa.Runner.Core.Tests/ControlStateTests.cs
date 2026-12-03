@@ -363,6 +363,25 @@ public sealed class ControlStateTests
         Assert.False(FillCheck.Shows(typed, shown, Us));
 
     [Fact]
+    public void A_typed_number_counts_only_with_its_groups_where_the_culture_puts_them()
+    {
+        // A group separator the parser takes anywhere would read 1,5 as 15: a tenfold error reported as a success.
+        var de = CultureInfo.GetCultureInfo("de-DE");
+        Assert.False(FillCheck.Shows("1,5", "15", Us));
+        Assert.False(FillCheck.Shows("1.5", "15", de));
+        Assert.False(FillCheck.Shows("12,34", "1234", Us));
+        Assert.True(FillCheck.Shows("1000", "1,000", Us));
+        Assert.True(FillCheck.Shows("1,000", "1000", Us));
+        Assert.True(FillCheck.Shows("12,345.60", "12345.6", Us));
+        Assert.True(FillCheck.Shows("-1,000", "-1000", Us));
+        Assert.True(FillCheck.Shows("1.000", "1000", de));
+        Assert.True(FillCheck.Shows("1,5", "1,50", de));
+        Assert.True(FillCheck.Shows("03", "3", Us));
+        Assert.True(FillCheck.WellGrouped("1,23,456", CultureInfo.GetCultureInfo("en-IN").NumberFormat)
+            || CultureInfo.GetCultureInfo("en-IN").NumberFormat.NumberGroupSizes is [3]);
+    }
+
+    [Fact]
     public void A_typed_date_is_read_in_the_machine_s_culture()
     {
         // 3/12/2026 is 3 December where the day comes first, as the app reads it on such a machine.
