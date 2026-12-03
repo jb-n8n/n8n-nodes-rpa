@@ -1,7 +1,7 @@
 # The RPA Control end-to-end test's additions to the queue-mode stack (deploy/test/control-e2e.sh starts them with
 # docker-compose.yml and docker-compose.queue.yml, profile desktop). Test-only: never part of a real stack.
-# - control: the break-glass admin key, from the secrets folder the script makes, so the script can use the admin API
-#   (inside the container: the admin listener stays on its loopback).
+# RPA Control's admin key comes from docker-compose.yml's own settings (RPA_CONTROL_ADMIN_KEY_FILE and _EXPIRES, set in
+# the script's env file), so the script runs the admin command line inside the control container.
 # - control-tls: a TLS front (tls-front.mjs) on control-tls:8443 with a certificate from the script's own test CA. The
 #   RPA node, the engine and the machines accept only https:// and wss://, and RPA_CONTROL_PUBLIC_HOSTS names this
 #   address. n8n's workers reach it on the `control` network, the machines on `machines`.
@@ -32,11 +32,6 @@ x-machine: &machine
   networks: [machines]
 
 services:
-  control:
-    environment:
-      RPA_CONTROL_ADMIN_KEY_FILE: /run/secrets/rpa-control/admin_key
-      RPA_CONTROL_ADMIN_KEY_EXPIRES: ${RPA_E2E_ADMIN_KEY_EXPIRES:?set by deploy/test/control-e2e.sh}
-
   control-tls:
     <<: *e2e-node
     command: [node, /repo/deploy/test/tls-front.mjs, --listen, "0.0.0.0:8443", --to, "control:8090", --cert, /tls/cert.pem, --key, /tls/key.pem]

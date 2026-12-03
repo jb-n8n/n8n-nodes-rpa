@@ -54,8 +54,10 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 mask() { if [ -n "${GITHUB_ACTIONS:-}" ] && [ -n "$1" ]; then printf '::add-mask::%s\n' "$1"; fi; }
 # One field of a JSON answer in a file, as text ('' when it has none).
 field() { node -e 'const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const v = j[process.argv[2]]; process.stdout.write(v === undefined || v === null ? "" : String(v))' "$1" "$2"; }
-# RPA Control's admin API, inside the control container (deploy/test/control-e2e-admin.mjs).
-admin() { compose exec -T control node --input-type=module - "$@" <"$here/control-e2e-admin.mjs"; }
+# RPA Control's admin command line, inside the control container, as an operator runs it; --json prints the answer.
+admin() { compose exec -T control /opt/rpa-control/entrypoint.sh control "$@" --json; }
+# Workers waiting for a machine (deploy/test/control-e2e-waiting.mjs, inside the control container).
+waiting() { compose exec -T control node --input-type=module - <"$here/control-e2e-waiting.mjs"; }
 
 pids=()
 started=0
@@ -85,7 +87,7 @@ step "0. secrets, the test CA and the TLS front's certificate"
 encryption_key="$(openssl rand -hex 32)"
 mask "$encryption_key"
 admin_expires="$(node -e 'process.stdout.write(new Date(Date.now() + 2 * 3600e3).toISOString())')"
-printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QUEUE_N8N_PORT=%s\nRPA_QUEUE_CONTROL_PORT=%s\nRPA_EXPORTS_DIR=%s\nRPA_CONTROL_SECRETS_DIR=%s\nRPA_CONTROL_PUBLIC_HOSTS=%s\nRPA_E2E_ADMIN_KEY_EXPIRES=%s\nRPA_E2E_UID=%s\nRPA_E2E_GID=%s\nRPA_E2E_REPO=%s\nRPA_E2E_WORK=%s\n' \
+printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QUEUE_N8N_PORT=%s\nRPA_QUEUE_CONTROL_PORT=%s\nRPA_EXPORTS_DIR=%s\nRPA_CONTROL_SECRETS_DIR=%s\nRPA_CONTROL_PUBLIC_HOSTS=%s\nRPA_CONTROL_ADMIN_KEY_FILE=/run/secrets/rpa-control/admin_key\nRPA_CONTROL_ADMIN_KEY_EXPIRES=%s\nRPA_E2E_UID=%s\nRPA_E2E_GID=%s\nRPA_E2E_REPO=%s\nRPA_E2E_WORK=%s\n' \
   "$project" "$encryption_key" "$(openssl rand -hex 32)" "$n8n_port" "$control_port" "$work/exports" "$work/secrets" "$control_host" \
   "$admin_expires" "$(id -u)" "$(id -g)" "$root" "$work" >"$env_file"
 unset encryption_key
@@ -128,13 +130,13 @@ compose exec -T -e NODE_EXTRA_CA_CERTS=/ca/ca.pem control-tls node -e '
 ' "$control_url" || fail "RPA Control is not reachable at $control_url with the test CA"
 
 step "2. the admin API: an enrollment token for pool $pool and a client key scoped to it"
-admin token "$pool" 3 >"$out/token.json" || fail "the admin API made no enrollment token"
+admin token --pool "$pool" --uses 3 --hours 1 >"$out/token.json" || fail "the admin API made no enrollment token"
 token="$(field "$out/token.json" token)"
 mask "$token"
 [ -n "$token" ] || fail "the admin API's answer has no token"
 printf '%s' "$token" >"$work/machine/enroll_token"
 unset token
-admin client-key n8n-e2e "$pool" >"$out/client-key.json" || fail "the admin API made no client key"
+admin key create --pools "$pool" --name n8n-e2e >"$out/client-key.json" || fail "the admin API made no client key"
 client_key="$(field "$out/client-key.json" clientKey)"
 mask "$client_key"
 mask "${client_key%%@*}"
@@ -234,7 +236,7 @@ run rpa-e2e-machine "$out/revoked.json" &
 pids+=("$!")
 waiting=0
 for _ in $(seq 1 30); do
-  waiting="$(admin waiting)"
+  waiting="$(waiting)"
   [ "$waiting" -ge 1 ] && break
   sleep 1
 done
