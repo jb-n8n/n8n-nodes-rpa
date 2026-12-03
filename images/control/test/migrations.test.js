@@ -433,6 +433,11 @@ async function releaseUpTo(last) {
   return tempDir(files);
 }
 
+/** The versions of this build's migrations after `last`: what a database of that release gets applied. */
+async function versionsAfter(last) {
+  return (await loadMigrations(migrationsDir)).map((m) => m.version).filter((v) => v > last);
+}
+
 test('the case rule is the third migration and spells out the same expression the helper builds', async () => {
   const list = await loadMigrations(migrationsDir);
   assert.equal(list[2].name, '0003_names_ascii_case.sql');
@@ -561,7 +566,7 @@ test('statements and data of the previous release work on the migrated schema', 
       await old.query('COMMIT');
 
       const r = await migrate(pool, { schema });
-      assert.deepEqual(r.applied.map((m) => m.version), [3]);
+      assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(2));
 
       // Data survived as written, and the old statements run unchanged on the new schema.
       assert.deepEqual((await q('SELECT name, pool FROM machines')).rows, [{ name: 'Alpha-Bot', pool: 'Finance' }]);
@@ -587,7 +592,7 @@ test('statements and data of the previous release work on the migrated schema', 
     // and then it applies nothing.
     await assert.rejects(migrate(pool, { schema, dir: previous }), { code: 'ahead' });
     const quiet = await migrate(pool, { schema, dir: previous, allowAhead: true, log: () => {} });
-    assert.deepEqual([quiet.applied, quiet.ahead], [[], [3]]);
+    assert.deepEqual([quiet.applied, quiet.ahead], [[], await versionsAfter(2)]);
   });
 });
 
@@ -623,7 +628,7 @@ test('a database that already holds names differing only in case stops the migra
     // The operator resolves it (move the items, delete the empty queue) and the next start succeeds.
     await q("UPDATE items SET queue = 'Invoices'");
     await q("DELETE FROM queues WHERE name = 'INVOICES'");
-    assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), [3]);
+    assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), await versionsAfter(2));
     await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['invoices']), { code: '23505' });
   });
 });
@@ -702,7 +707,7 @@ test('a migration behind an open writer waits at most the lock timeout times the
     } finally {
       writer.release();
     }
-    assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), [3]);
+    assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), await versionsAfter(2));
   });
 });
 
