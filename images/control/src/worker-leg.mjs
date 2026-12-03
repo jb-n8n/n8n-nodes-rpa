@@ -16,13 +16,11 @@
 // not_leader at the stop. A worker that closes with runner_busy keeps that machine from being offered until its next
 // heartbeat. RPA Control never forwards a peer's close code.
 //
-// Client keys: the option lookupClientKey(presentedKey) resolves to { id, name, pools, queues } or undefined. The
-// exported lookupClientKey(db, presentedKey) reads the client_keys table: a key is stored as the SHA-256 hex of the
-// whole key string, found by that hash, compared timing-safe, and taken only while it is neither revoked nor expired.
-import { timingSafeEqual } from 'node:crypto';
+// Client keys: the option lookupClientKey(presentedKey) resolves to { id, name, pools, queues } or undefined; the
+// service passes lookupClientKey(db, presentedKey) of secrets.mjs, which reads the client_keys table.
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { closeFor, message, newChannelId, newNonce, parseClientKey, parseConnectRequest, parseSecret, secretHash } from '../protocol/messages.mjs';
+import { closeFor, message, newChannelId, newNonce, parseClientKey, parseConnectRequest } from '../protocol/messages.mjs';
 import { acceptKey, FrameReader, isWebSocketKey, OPCODE, WsProtocolError } from '../protocol/ws.mjs';
 import { answerPing, createDataChannels, joinChannel, serverFrame, writeClose } from './channels.mjs';
 import { refuseUpgrade } from './http.mjs';
@@ -52,30 +50,6 @@ const MESSAGES = Object.freeze({
   no_free_machine: 'No machine was free.',
   internal_error: 'RPA Control could not answer this request.',
 });
-
-/**
- * The client key of a presented key string: { id, name, pools, queues }, or undefined. A string that is not a client
- * key is refused without a query. Until the shared secrets module is on main this is the worker leg's own copy, with
- * the same signature.
- */
-export async function lookupClientKey(db, presentedKey) {
-  try {
-    parseSecret('clientKey', presentedKey);
-  } catch {
-    return undefined;
-  }
-  const hash = secretHash(presentedKey);
-  const r = await db.query(
-    'SELECT id::text AS id, name, hash, pools, queues FROM client_keys WHERE hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())',
-    [hash],
-  );
-  const row = r.rows[0];
-  if (!row || typeof row.hash !== 'string') return undefined;
-  const stored = Buffer.from(row.hash, 'utf8');
-  const given = Buffer.from(hash, 'utf8');
-  if (stored.length !== given.length || !timingSafeEqual(stored, given)) return undefined;
-  return { id: row.id, name: row.name, pools: [...row.pools], queues: [...row.queues] };
-}
 
 /**
  * @param {{ registry: ReturnType<import('./registry.mjs').createRegistry>, log: any, publicHosts: readonly string[],

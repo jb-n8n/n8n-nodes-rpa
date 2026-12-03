@@ -39,7 +39,8 @@ import { createLogger } from './log.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
 import { createRegistry } from './registry.mjs';
-import { createWorkerLeg, lookupClientKey } from './worker-leg.mjs';
+import { lookupClientKey } from './secrets.mjs';
+import { createWorkerLeg } from './worker-leg.mjs';
 
 /** Time limits on the database, in milliseconds. */
 export const DATABASE_TIMEOUTS = Object.freeze({

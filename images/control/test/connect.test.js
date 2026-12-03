@@ -20,7 +20,8 @@ import { createListener, proxyList } from '../src/http.mjs';
 import { createMachineLeg } from '../src/machine-leg.mjs';
 import { createRegistry } from '../src/registry.mjs';
 import { createControl } from '../src/server.mjs';
-import { createWorkerLeg, lookupClientKey, WORKER_LEG_LIMITS } from '../src/worker-leg.mjs';
+import { lookupClientKey } from '../src/secrets.mjs';
+import { createWorkerLeg, WORKER_LEG_LIMITS } from '../src/worker-leg.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { fakePool, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
 
