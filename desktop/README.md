@@ -540,7 +540,6 @@ change a `PackageReference`, run `dotnet restore desktop/Rpa.Desktop.sln --force
 it changes with the project.
 The UI parts run only on Windows: the `desktop` workflow builds and publishes everything on `windows-latest` (Windows
 Server 2025 in November 2026), starts
-
 the runner and drives the ERP Demo through it with the scenario client, records the same flow with `RpaRecorder.exe`, then builds the Windows package, installs it
 without the browser and drives it, adds the browser with `-WithBrowser` and drives that, upgrades and uninstalls it, and installs it again with `-Unattended` (without the browser) and drives it through the RPA Supervisor. Its artifact `rpa-windows-package` holds the two zips, `rpa-windows-x64.zip` and `rpa-browser-windows-x64.zip`, with their SHA-256 and `Get-Rpa.ps1` (see
 "Releasing the Windows package"); the artifacts `rpa-desktop-runner` and `erp-demo` are the self-contained win-x64
