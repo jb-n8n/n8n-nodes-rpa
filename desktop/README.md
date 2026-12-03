@@ -533,10 +533,12 @@ The maintainers release the Windows package, `rpa-windows-x64.zip` and the brows
 from the `Desktop release` workflow
 (`.github/workflows/desktop-release.yml`). Pushing a tag `desktop-v<version>`, where `<version>` is the `<Version>` in
 `desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it. For a pre-release the `<Version>` is
-`<major>.<minor>.<patch>-beta.<N>` (for example `0.3.0-beta.1`; `<N>` is a number from 1 without leading zeros) and the
-tag is `desktop-v0.3.0-beta.1`: the tag is always `desktop-v` and the `<Version>`, nothing else. The GitHub Release of
-a version with `-beta.<N>` is a prerelease; no other suffix is accepted (not `-rc.1`, `-beta`, `-beta.01`, `-beta.1.2`
-or `+build`). A pre-release carries its whole version everywhere: the `VERSION` files, `Get-Rpa.ps1` (which downloads
+`<major>.<minor>.0-beta.<N>` (for example `0.3.0-beta.1`; `<N>` is a number from 1 to 999 without leading zeros) and
+the tag is `desktop-v0.3.0-beta.1`: the tag is always `desktop-v` and the `<Version>`, nothing else. The GitHub Release
+of a version with `-beta.<N>` is a prerelease. The version is one the MSI can carry: major and minor at most 255, a
+release's patch below 9000, a beta's patch 0 (and not `0.0.0-beta.N`); no other suffix is accepted (not `-rc.1`,
+`-beta`, `-beta.01`, `-beta.1.2` or `+build`), and a refused version is stopped in the first job, with the part that
+is wrong. A pre-release carries its whole version everywhere: the `VERSION` files, `Get-Rpa.ps1` (which downloads
 its own release), the SBOMs, the version the runner and the RPA Supervisor report, and the `CHANGELOG.md` section
 `## 0.3.0-beta.1`, which becomes its notes. The environment's deployment tag rule `desktop-v*` (below) matches these
 tags too.

@@ -1,85 +1,99 @@
-// The tag rule of the Windows package's release workflow (.github/scripts/desktop-release-tag.mjs), and that the
-// workflow's one inline copy of it (the release job has no checkout) is the same text.
+// The version and tag rule of the Windows package's release workflow (.github/scripts/desktop-release-tag.mjs), and
+// that the workflow's one inline copy of it (the release job has no checkout) is the same text and gives the same
+// answers. The rule is what an MSI version can carry; desktop/installer/test holds it to ConvertTo-RpaMsiVersion.
 // Run with: node --test ".github/scripts/test/*.test.mjs"
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { TAG_ERE, VERSION_ERE, checkRef } from '../desktop-release-tag.mjs';
+import { TAG_ERE, VERSION_ERE, checkRef, versionProblem } from '../desktop-release-tag.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../desktop-release-tag.mjs', import.meta.url));
 const WORKFLOW = fileURLToPath(new URL('../../workflows/desktop-release.yml', import.meta.url));
 
-test('a plain version tag is accepted and is not a prerelease', () => {
-  assert.deepEqual(checkRef('refs/tags/desktop-v0.3.0', '0.3.0'), { tag: 'desktop-v0.3.0', prerelease: false });
-  assert.deepEqual(checkRef('refs/tags/desktop-v10.20.30', '10.20.30'), { tag: 'desktop-v10.20.30', prerelease: false });
+const ACCEPTED = ['0.3.0', '0.3.8999', '0.0.0', '0.2.0', '10.20.30', '255.255.8999', '0.3.0-beta.1', '0.3.0-beta.12', '0.3.0-beta.999', '1.0.0-beta.3', '0.1.0-beta.1', '255.255.0-beta.999'];
+
+for (const version of ACCEPTED) {
+  test(`accepted: the version and the tag ${version}`, () => {
+    assert.equal(versionProblem(version), null);
+    assert.deepEqual(checkRef(`refs/tags/desktop-v${version}`, version), { tag: `desktop-v${version}`, prerelease: version.includes('-beta.') });
+  });
+}
+
+// [version, a word the sentence says about the part that is wrong]
+const REFUSED_VERSIONS = [
+  ['0.3.1-beta.1', /patch number .* must be 0/],
+  ['0.3.0-beta.1000', /beta number 1000 .* above 999/],
+  ['0.0.0-beta.1', /not a beta version an MSI can carry/],
+  ['0.3.9000', /patch number 9000 .* not below 9000/],
+  ['0.3.9999', /patch number 9999 .* not below 9000/],
+  ['256.0.0', /major number 256 .* above 255/],
+  ['0.256.0', /minor number 256 .* above 255/],
+  ['256.0.0-beta.1', /major number 256 .* above 255/],
+  ['0.3.0-beta.0', /beta number of .* must be 1 or higher/],
+  ['0.3.0-beta.01', /beta number 01 .* leading zero/],
+  ['01.3.0', /major number 01 .* leading zero/],
+  ['0.03.0', /minor number 03 .* leading zero/],
+  ['0.3.00', /patch number 00 .* leading zero/],
+  ['0.3.0-rc.1', /suffix "-rc\.1" .* is not -beta\.N/],
+  ['0.3.0-beta', /suffix "-beta" .* is not -beta\.N/],
+  ['0.3.0-beta.', /suffix "-beta\." .* is not -beta\.N/],
+  ['0.3.0-beta.1.2', /suffix .* is not -beta\.N/],
+  ['0.3.0-beta.-1', /suffix .* is not -beta\.N/],
+  ['0.3.0-Beta.1', /suffix .* is not -beta\.N/],
+  ['0.3.0-alpha.1', /suffix .* is not -beta\.N/],
+  ['0.3.0-', /suffix .* is not -beta\.N/],
+  ['0.3.0-beta.1-beta.2', /suffix .* is not -beta\.N/],
+  ['0.3.0-beta.1\n', /suffix .* is not -beta\.N/],
+  ['0.3.0+build', /is not major\.minor\.patch/],
+  ['0.3.0-beta.1+build', /suffix .* is not -beta\.N/],
+  ['0.3.0\n', /is not major\.minor\.patch/],
+  ['0.3.0 ', /is not major\.minor\.patch/],
+  [' 0.3.0', /is not major\.minor\.patch/],
+  ['0.3', /is not major\.minor\.patch/],
+  ['0.3.0.1', /is not major\.minor\.patch/],
+  ['v0.3.0', /is not major\.minor\.patch/],
+  ['٠.٣.٠', /is not major\.minor\.patch/],
+  ['0.3.0-beta.١', /suffix .* is not -beta\.N/],
+  ['', /is not major\.minor\.patch/],
+];
+
+for (const [version, says] of REFUSED_VERSIONS) {
+  test(`refused: the version ${JSON.stringify(version)} says which part is wrong`, () => {
+    assert.match(versionProblem(version) ?? '', says);
+    assert.throws(() => checkRef(`refs/tags/desktop-v${version}`, '0.3.0'), says, 'as a tag');
+    assert.throws(() => checkRef('refs/tags/desktop-v0.3.0', version), says, 'as the props version');
+  });
+}
+
+test('a props version that is missing is refused', () => {
+  for (const version of [undefined, null, 3]) assert.throws(() => checkRef('refs/tags/desktop-v0.3.0', version), /the version is missing/);
 });
 
-test('a beta tag of a beta props version is accepted and is a prerelease', () => {
-  for (const version of ['0.3.0-beta.1', '0.3.0-beta.12', '0.3.0-beta.100']) {
-    assert.deepEqual(checkRef(`refs/tags/desktop-v${version}`, version), { tag: `desktop-v${version}`, prerelease: true });
+test('a tag that is not exactly desktop-v and the props version is refused', () => {
+  for (const [ref, version] of [
+    ['refs/tags/desktop-v0.3.1', '0.3.0'], ['refs/tags/desktop-v0.2.0', '0.3.0'], ['refs/tags/desktop-v0.3.0-beta.1', '0.3.0'],
+    ['refs/tags/desktop-v0.3.0', '0.3.0-beta.1'], ['refs/tags/desktop-v0.3.0-beta.2', '0.3.0-beta.1'], ['refs/tags/desktop-v0.3.0-beta.10', '0.3.0-beta.1'],
+    ['refs/tags/desktop-v0.4.0-beta.1', '0.3.0-beta.1'],
+  ]) {
+    assert.throws(() => checkRef(ref, version), new RegExp(`does not match desktop/Directory\\.Build\\.props version ${version.replaceAll('.', '\\.')}`), ref);
   }
 });
 
-const REFUSED = [
-  'refs/tags/desktop-v0.3.0-rc.1',
-  'refs/tags/desktop-v0.3.0-beta',
-  'refs/tags/desktop-v0.3.0-beta.',
-  'refs/tags/desktop-v0.3.0-beta.0',
-  'refs/tags/desktop-v0.3.0-beta.01',
-  'refs/tags/desktop-v0.3.0-beta.1.2',
-  'refs/tags/desktop-v0.3.0-beta.-1',
-  'refs/tags/desktop-v0.3.0-beta.1-beta.2',
-  'refs/tags/desktop-v0.3.0-Beta.1',
-  'refs/tags/desktop-v0.3.0-alpha.1',
-  'refs/tags/desktop-v0.3.0+build',
-  'refs/tags/desktop-v0.3.0+build.5',
-  'refs/tags/desktop-v0.3.0-beta.1+build',
-  'refs/tags/desktop-v0.3.0-',
-  'refs/tags/desktop-v0.3.0.',
-  'refs/tags/desktop-v0.3.0 ',
-  'refs/tags/desktop-v0.3.0\n',
-  'refs/tags/desktop-v0.3.0-beta.1\n',
-  'refs/tags/desktop-v0.3.0\n-beta.1',
-  'refs/tags/desktop-v0.3.0\nrefs/tags/desktop-v0.3.0',
-  'refs/tags/desktop-v0.3',
-  'refs/tags/desktop-v0.3.0.1',
-  'refs/tags/desktop-v0.3.x',
-  'refs/tags/desktop-v',
-  'refs/tags/desktop-v-beta.1',
-  'refs/tags/desktop-0.3.0',
-  'refs/tags/v0.3.0',
-  'refs/tags/xdesktop-v0.3.0',
-  'refs/tags/desktop-v0.3.0/x',
-  'refs/heads/desktop-v0.3.0',
-  'refs/heads/desktop-v0.3.0-beta.1',
-  'refs/pull/1/merge',
-  'desktop-v0.3.0',
-  'desktop-v0.3.0-beta.1',
-  'refs/tags/desktop-v٠.٣.٠',
-  'refs/tags/desktop-v0.3.0-beta.١',
-  '',
+const NOT_TAGS = [
+  'refs/heads/desktop-v0.3.0', 'refs/heads/desktop-v0.3.0-beta.1', 'refs/pull/1/merge', 'refs/tags/v0.3.0', 'refs/tags/xdesktop-v0.3.0',
+  'refs/tags/desktop-0.3.0', 'desktop-v0.3.0', 'desktop-v0.3.0-beta.1', '', ' refs/tags/desktop-v0.3.0',
 ];
-for (const ref of REFUSED) {
-  test(`refused: ${JSON.stringify(ref)}`, () => {
+for (const ref of NOT_TAGS) {
+  test(`refused: the ref ${JSON.stringify(ref)} is no desktop-v tag`, () => {
     assert.throws(() => checkRef(ref, '0.3.0'), /only from a desktop-v<major>\.<minor>\.<patch> or desktop-v<major>\.<minor>\.<patch>-beta\.<N> tag, not from/);
   });
 }
 
-test('a tag that is not exactly desktop-v and the props version is refused', () => {
-  for (const ref of ['refs/tags/desktop-v0.3.1', 'refs/tags/desktop-v0.2.0', 'refs/tags/desktop-v0.3.1-beta.1', 'refs/tags/desktop-v1.3.0-beta.1', 'refs/tags/desktop-v0.3.0-beta.1', 'refs/tags/desktop-v0.3.0-beta.2']) {
-    assert.throws(() => checkRef(ref, '0.3.0'), /does not match desktop\/Directory\.Build\.props version 0\.3\.0/);
-  }
-  // A beta props version needs the beta tag: the plain tag of its final release does not match, nor another beta.
-  for (const ref of ['refs/tags/desktop-v0.3.0', 'refs/tags/desktop-v0.3.0-beta.2', 'refs/tags/desktop-v0.3.0-beta.10', 'refs/tags/desktop-v0.3.1-beta.1']) {
-    assert.throws(() => checkRef(ref, '0.3.0-beta.1'), /does not match desktop\/Directory\.Build\.props version 0\.3\.0-beta\.1/);
-  }
-});
-
-test('a props version that is not major.minor.patch or major.minor.patch-beta.N is refused', () => {
-  for (const version of ['', '0.3', '0.3.0-rc.1', '0.3.0-beta', '0.3.0-beta.0', '0.3.0-beta.01', '0.3.0-beta.1.2', '0.3.0+build', '0.3.0\n', '0.3.0-beta.1\n', 'x', undefined]) {
-    assert.throws(() => checkRef('refs/tags/desktop-v0.3.0', version), /<Version>/, JSON.stringify(version));
+test('other trailing characters and extra lines on the ref are refused', () => {
+  for (const ref of ['refs/tags/desktop-v0.3.0/x', 'refs/tags/desktop-v0.3.0\nrefs/tags/desktop-v0.3.0', 'refs/tags/desktop-v0.3.0\n-beta.1', 'refs/tags/desktop-v\n0.3.0']) {
+    assert.throws(() => checkRef(ref, '0.3.0'));
   }
 });
 
@@ -87,8 +101,8 @@ test('a ref that is not a string is refused', () => {
   for (const ref of [undefined, null, 3, {}]) assert.throws(() => checkRef(ref, '0.3.0'), /only from a desktop-v/);
 });
 
-function run(env) {
-  return spawnSync(process.execPath, [SCRIPT], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+function run(env, ...args) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
 }
 
 test('the command line: exit 0 and one line for a tag, exit 1 and a workflow error for a refusal', () => {
@@ -100,52 +114,85 @@ test('the command line: exit 0 and one line for a tag, exit 1 and a workflow err
   assert.equal(final.stdout, 'desktop-v0.3.0: a release\n');
   const mismatch = run({ REF: 'refs/tags/desktop-v0.3.0-beta.2', VERSION: '0.3.0' });
   assert.equal(mismatch.status, 1);
-  const bad = run({ REF: 'refs/tags/desktop-v0.3.0-rc.1', VERSION: '0.3.0' });
+  const bad = run({ REF: 'refs/tags/desktop-v0.3.1-beta.1', VERSION: '0.3.1-beta.1' });
   assert.equal(bad.status, 1);
-  assert.match(bad.stdout, /^::error::the Windows package is released only from a desktop-v<major>\.<minor>\.<patch> or desktop-v<major>\.<minor>\.<patch>-beta\.<N> tag, not from/);
-  const missing = run({ VERSION: '0.3.0' });
-  assert.equal(missing.status, 1);
-  const noVersion = run({ REF: 'refs/tags/desktop-v0.3.0' });
-  assert.equal(noVersion.status, 1);
+  assert.match(bad.stdout, /^::error::desktop\/Directory\.Build\.props: the patch number of the beta version 0\.3\.1-beta\.1 must be 0/);
+  assert.equal(run({ VERSION: '0.3.0' }).status, 1);
+  assert.equal(run({ REF: 'refs/tags/desktop-v0.3.0' }).status, 1);
+});
+
+test('the command line with the argument version checks the version only', () => {
+  const ok = run({ VERSION: '0.3.0-beta.1' }, 'version');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout, '0.3.0-beta.1: a version the Windows package can have\n');
+  const bad = run({ VERSION: '0.3.9000' }, 'version');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stdout, /^::error::desktop\/Directory\.Build\.props: the patch number 9000 /);
+  assert.equal(run({}, 'version').status, 1);
 });
 
 test('a refusal message cannot start a workflow command of its own', () => {
-  const bad = run({ REF: 'refs/tags/desktop-v0.3.0\n::set-output name=x::y', VERSION: '0.3.0' });
-  assert.equal(bad.status, 1);
-  assert.equal(bad.stdout.split('\n').filter((l) => l !== '').length, 1);
-  assert.ok(!bad.stdout.includes('\n::set-output'));
+  for (const ref of ['refs/tags/desktop-v0.3.0\n::set-output name=x::y', 'refs/tags/desktop-v0.3.0-beta.1\r\n::error::x', 'refs/heads/x\n::warning::y']) {
+    const bad = run({ REF: ref, VERSION: '0.3.0' });
+    assert.equal(bad.status, 1);
+    assert.equal(bad.stdout.split('\n').filter((l) => l !== '').length, 1, ref);
+    assert.ok(!bad.stdout.includes('\n::'));
+  }
 });
 
 // The release job has no checkout, so it cannot call the script; its inline pattern is this one's text.
 const workflow = readFileSync(WORKFLOW, 'utf8');
+const lines = workflow.split('\n');
 
 test('the release job checks the tag with the same pattern as the script', () => {
-  const uses = workflow.split('\n').filter((l) => l.includes('=~ ') && l.includes('refs/tags/desktop-v'));
+  const uses = lines.filter((l) => l.includes('=~ ') && l.includes('refs/tags/desktop-v'));
   assert.equal(uses.length, 1, 'one inline tag pattern in the workflow');
   assert.ok(uses[0].includes(`[[ "$REF" =~ ${TAG_ERE} ]]`), uses[0]);
 });
 
-test('the inline pattern accepts and refuses what the script does (bash)', () => {
-  const probe = 'if [[ "$1" =~ ' + TAG_ERE + ' ]]; then printf "%s|%s" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else printf no; fi';
+// The release job's inline limits, run in bash over the same ref and version tables as the script: the same answer.
+function inlineAnswer(ref) {
+  const start = lines.findIndex((l) => l.includes('[[ "$REF" =~ ') && l.includes('refs/tags/desktop-v'));
+  const end = lines.findIndex((l, i) => i > start && l.includes('test "$version" = "$CHECKED_VERSION"'));
+  assert.ok(start > 0 && end > start, 'the inline tag check is found');
+  // From the pattern's line to the line before the comparison with the check job's version; the error branches `exit`.
+  const body = lines.slice(start, end).map((l) => l.replace(/^\s+/, '')).filter((l) => !l.startsWith('#')).join('\n');
+  const r = spawnSync('bash', ['-c', `set -euo pipefail\nREF="$1"\n${body}\nprintf '%s|%s' "$version" "$prerelease"`, 'probe', ref], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout : null;
+}
+
+test('the inline check accepts and refuses the same refs as the script (bash)', () => {
+  const versions = [...ACCEPTED, ...REFUSED_VERSIONS.map(([v]) => v).filter((v) => /^[\x20-\x7e\n]*$/.test(v) && v !== '')];
+  for (const version of versions) {
+    const ref = `refs/tags/desktop-v${version}`;
+    let expected = null;
+    try { const { prerelease } = checkRef(ref, version); expected = `${version}|${prerelease}`; } catch { /* refused */ }
+    assert.equal(inlineAnswer(ref), expected, JSON.stringify(ref));
+  }
+  for (const ref of [...NOT_TAGS, 'refs/tags/desktop-v0.3.0/x', 'refs/tags/desktop-v0.3.0\nrefs/tags/desktop-v0.3.0']) assert.equal(inlineAnswer(ref), null, JSON.stringify(ref));
+});
+
+test('the inline pattern matches what the script reads (bash)', () => {
+  const probe = 'if [[ "$1" =~ ' + TAG_ERE + ' ]]; then printf "%s|%s" "${BASH_REMATCH[1]}" "${BASH_REMATCH[5]}"; else printf no; fi';
   const bash = (ref) => execFileSync('bash', ['-c', probe, 'probe', ref], { encoding: 'utf8' });
   assert.equal(bash('refs/tags/desktop-v0.3.0'), '0.3.0|');
   assert.equal(bash('refs/tags/desktop-v0.3.0-beta.12'), '0.3.0-beta.12|-beta.12');
-  for (const ref of REFUSED.filter((r) => r.startsWith('refs/tags/desktop-v') && /^[\x20-\x7e\n]*$/.test(r))) {
-    assert.equal(bash(ref), 'no', JSON.stringify(ref));
-  }
+  assert.equal(bash('refs/tags/desktop-v0.3.0\n'), 'no');
 });
 
-test('the check job reads the props version with the same version pattern as the script', () => {
-  const body = VERSION_ERE.slice(1, -1);
-  const reads = workflow.split('\n').filter((l) => l.includes('desktop/Directory.Build.props') && l.includes('grep -oE'));
+test('the version pattern is a part of the tag pattern', () => {
+  assert.equal(TAG_ERE, `^refs/tags/desktop-v(${VERSION_ERE.slice(1, -1)})$`);
+});
+
+test('the check job reads the props version loosely and lets the script say what is wrong', () => {
+  const reads = lines.filter((l) => l.includes('desktop/Directory.Build.props') && l.includes('grep -oE'));
   assert.equal(reads.length, 1);
-  assert.ok(reads[0].includes(`grep -oE '<Version>${body}</Version>' desktop/Directory.Build.props`), reads[0]);
+  assert.ok(reads[0].includes("grep -oE '<Version>[^<]*</Version>' desktop/Directory.Build.props"), reads[0]);
 });
 
-test('the check job calls the script once, with the ref in env and the version from its own variable', () => {
-  const calls = workflow.split('\n').filter((l) => l.includes('node .github/scripts/desktop-release-tag.mjs'));
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].trim(), 'VERSION="$version" node .github/scripts/desktop-release-tag.mjs');
+test('the check job calls the script for a tag, or for the version alone in a dry run, with the ref in env', () => {
+  const calls = lines.filter((l) => l.includes('node .github/scripts/desktop-release-tag.mjs')).map((l) => l.trim());
+  assert.deepEqual(calls, ['VERSION="$version" node .github/scripts/desktop-release-tag.mjs version', 'VERSION="$version" node .github/scripts/desktop-release-tag.mjs']);
   const at = workflow.indexOf(calls[0]);
   const step = workflow.slice(workflow.lastIndexOf('- name:', at), at);
   assert.match(step, /env:\n\s+REF: \$\{\{ github\.ref \}\}\n/);
@@ -156,8 +203,8 @@ test('a prerelease tag starts the workflow: the trigger is still desktop-v*', ()
 });
 
 test('the release is a prerelease only when the release job parsed a beta tag, and is never marked latest', () => {
-  assert.equal(workflow.split('\n').filter((l) => l.includes('--latest=false')).length, 1);
-  assert.equal(workflow.split('\n').filter((l) => l.includes('"--prerelease=$PRERELEASE"')).length, 1);
+  assert.equal(lines.filter((l) => l.includes('--latest=false')).length, 1);
+  assert.equal(lines.filter((l) => l.includes('"--prerelease=$PRERELEASE"')).length, 1);
   assert.ok(workflow.includes('PRERELEASE: ${{ steps.check.outputs.prerelease }}'));
   assert.ok(workflow.includes('[ "$PRERELEASE" = true ] || [ "$PRERELEASE" = false ]'));
 });

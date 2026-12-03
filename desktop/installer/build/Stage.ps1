@@ -113,13 +113,22 @@ function Get-ReleaseGetRpa([string]$Source, [string]$Version, [string]$Sha256, [
   $Source.Replace("`$Version = ''", ("`$Version = '{0}'" -f $Version)).Replace("`$PackageSha256 = ''", ("`$PackageSha256 = '{0}'" -f $Sha256)).Replace("`$BrowserPackageSha256 = ''", ("`$BrowserPackageSha256 = '{0}'" -f $BrowserSha256))
 }
 
-# The one <Version> of desktop\Directory.Build.props (-Properties is the file's text): major.minor.patch, or
-# major.minor.patch-beta.<N> for a pre-release (N from 1, no leading zeros), as the release tag desktop-v<version> names it.
+# The one <Version> of desktop\Directory.Build.props (-Properties is the file's text), as the release tag desktop-v<version>
+# names it and as the MSI can carry it (the same rule as .github/scripts/desktop-release-tag.mjs, which a test holds to
+# desktop\installer\msi\RpaMsi.Version.ps1): a release X.Y.Z, X and Y at most 255 and Z below 9000, or a pre-release
+# X.Y.0-beta.N, X and Y at most 255 and not both 0, N from 1 to 999; no leading zeros, no other suffix.
 function Read-DesktopVersion([string]$Properties) {
   $found = [regex]::Matches($Properties, '<Version>([^<]*)</Version>')
   if ($found.Count -ne 1) { throw 'desktop\Directory.Build.props must hold exactly one <Version>.' }
   $version = $found[0].Groups[1].Value
-  if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?\z') { throw ('desktop\Directory.Build.props names the <Version> {0}, not major.minor.patch or major.minor.patch-beta.N.' -f $version) }
+  $named = 'desktop\Directory.Build.props names the <Version> {0}' -f $version
+  if (-not ($version -cmatch '^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,3})(-beta\.[1-9][0-9]{0,2})?\z')) { throw ('{0}, which is not major.minor.patch or major.minor.patch-beta.N (N from 1 to 999), with no leading zeros.' -f $named) }
+  $major = [int]$Matches[1]; $minor = [int]$Matches[2]; $patch = [int]$Matches[3]; $beta = $Matches[4]
+  if ($major -gt 255 -or $minor -gt 255) { throw ('{0}: the major and the minor number are at most 255, which an MSI version carries.' -f $named) }
+  if ($beta) {
+    if ($patch -ne 0) { throw ('{0}: the patch number of a beta version must be 0 (X.Y.0-beta.N).' -f $named) }
+    if ($major -eq 0 -and $minor -eq 0) { throw ('{0}: 0.0.0-beta.N is not a version an MSI can carry.' -f $named) }
+  } elseif ($patch -ge 9000) { throw ('{0}: the patch number must be below 9000, which an MSI version keeps for betas.' -f $named) }
   $version
 }
 

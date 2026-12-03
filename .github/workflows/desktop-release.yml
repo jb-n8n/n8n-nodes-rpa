@@ -1,8 +1,9 @@
 # Publishes the Windows package (rpa-windows-x64.zip, the browser package rpa-browser-windows-x64.zip, their SHA-256
 # and Get-Rpa.ps1, which downloads, checks, unpacks and installs them) as the GitHub Release desktop-v<version> when a
 # desktop-v<version> tag is pushed and a reviewer of the desktop-release environment approves it. <version> is the whole
-# <Version> of desktop/Directory.Build.props: major.minor.patch, or major.minor.patch-beta.<N> (N a number from 1,
-# without leading zeros) for a pre-release, which the release is marked as; no other suffix is accepted, and the
+# <Version> of desktop/Directory.Build.props: major.minor.patch (major and minor at most 255, patch below 9000), or
+# major.minor.0-beta.<N> (N from 1 to 999) for a pre-release, which the release is marked as: the versions the MSI can
+# carry, with no leading zeros; no other suffix is accepted, and the
 # package, its VERSION files, Get-Rpa.ps1, the SBOMs and the CHANGELOG.md section all carry that whole version. The
 # package is the one the desktop workflow builds, installs and drives: this workflow calls desktop.yml and publishes the artifact it
 # uploads. The package is not code-signed; the release carries the zip's SHA-256 and a build attestation, which shows
@@ -110,12 +111,13 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          mapfile -t versions < <(grep -oE '<Version>[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?</Version>' desktop/Directory.Build.props || true)
-          test "${#versions[@]}" -eq 1 || { echo "::error::desktop/Directory.Build.props must hold exactly one <Version>major.minor.patch</Version> or <Version>major.minor.patch-beta.N</Version>"; exit 1; }
+          mapfile -t versions < <(grep -oE '<Version>[^<]*</Version>' desktop/Directory.Build.props || true)
+          test "${#versions[@]}" -eq 1 || { echo "::error::desktop/Directory.Build.props must hold exactly one <Version>"; exit 1; }
           version="${versions[0]#<Version>}"
           version="${version%</Version>}"
           if [ "$EVENT" != push ]; then
             echo "Dry run: the version is ${version} (desktop/Directory.Build.props), the ref ${REF} is not checked as a tag"
+            VERSION="$version" node .github/scripts/desktop-release-tag.mjs version
           else
             VERSION="$version" node .github/scripts/desktop-release-tag.mjs
           fi
@@ -344,10 +346,21 @@ jobs:
           # The tag rule of .github/scripts/desktop-release-tag.mjs, written out here because this job has no checkout and
           # must not run code of the tagged commit: keep the pattern the same text (a guard test compares them). A
           # -beta.<N> suffix, and only that one, makes a prerelease. The tag's version, the suffix included, is the
-          # version of the package and of its notes.
-          [[ "$REF" =~ ^refs/tags/desktop-v([0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?)$ ]] || { echo "::error::the Windows package is released only from a desktop-v<major>.<minor>.<patch> or desktop-v<major>.<minor>.<patch>-beta.<N> tag, not from ${REF}"; exit 1; }
+          # version of the package and of its notes, and one an MSI version can carry: major and minor at most 255,
+          # a release's patch below 9000, a beta's patch 0 and not 0.0 (the pattern allows no more than three digits).
+          [[ "$REF" =~ ^refs/tags/desktop-v((0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,3})(-beta\.[1-9][0-9]{0,2})?)$ ]] || { echo "::error::the Windows package is released only from a desktop-v<major>.<minor>.<patch> or desktop-v<major>.<minor>.<patch>-beta.<N> tag, not from ${REF}"; exit 1; }
           version="${BASH_REMATCH[1]}"
-          if [ -n "${BASH_REMATCH[2]}" ]; then prerelease=true; else prerelease=false; fi
+          major="${BASH_REMATCH[2]}"; minor="${BASH_REMATCH[3]}"; patch="${BASH_REMATCH[4]}"; beta="${BASH_REMATCH[5]}"
+          test "$major" -le 255 || { echo "::error::the major number ${major} of ${version} is above 255, the most an MSI version carries"; exit 1; }
+          test "$minor" -le 255 || { echo "::error::the minor number ${minor} of ${version} is above 255, the most an MSI version carries"; exit 1; }
+          if [ -n "$beta" ]; then
+            test "$patch" = 0 || { echo "::error::the patch number of the beta version ${version} must be 0: a beta is X.Y.0-beta.N"; exit 1; }
+            [ "$major.$minor" != 0.0 ] || { echo "::error::${version} is not a beta version an MSI can carry"; exit 1; }
+            prerelease=true
+          else
+            test "$patch" -lt 9000 || { echo "::error::the patch number ${patch} of ${version} is not below 9000, which an MSI version keeps for betas"; exit 1; }
+            prerelease=false
+          fi
           test "$version" = "$CHECKED_VERSION" || { echo "::error::the tag's version ${version} is not the checked version ${CHECKED_VERSION}"; exit 1; }
           files=(*)
           test "${#files[@]}" -eq 5 || { echo "::error::expected five files in the artifact, found ${#files[@]}"; exit 1; }

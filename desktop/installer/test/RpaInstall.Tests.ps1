@@ -7222,6 +7222,40 @@ public static class Program {
       Read-DesktopVersion (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir '../Directory.Build.props')) | Should -Match '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$'
     }
 
+    It 'accepts the versions the release rule accepts and refuses the others, each with the part that is wrong' {
+      foreach ($ok in '0.3.0', '0.3.8999', '0.3.0-beta.1', '0.3.0-beta.999', '255.255.8999') { Read-DesktopVersion "<Version>$ok</Version>" | Should -BeExactly $ok }
+      foreach ($case in @(@('0.3.1-beta.1', '*patch number of a beta*'), @('0.0.0-beta.1', '*0.0.0-beta.N*'), @('0.3.0-beta.1000', '*not major.minor.patch*'), @('0.3.9000', '*below 9000*'),
+          @('256.0.0', '*at most 255*'), @('0.256.0', '*at most 255*'), @('0.3.0-beta.0', '*not major.minor.patch*'), @('01.3.0', '*leading zeros*'))) {
+        { Read-DesktopVersion ('<Version>{0}</Version>' -f $case[0]) } | Should -Throw -ExpectedMessage $case[1]
+      }
+    }
+
+    # The release rule (.github/scripts/desktop-release-tag.mjs and Read-DesktopVersion) is what an MSI version can carry:
+    # every version it accepts is one ConvertTo-RpaMsiVersion converts, and every one it refuses is one that function
+    # refuses too (a bad version is stopped in the release's check job, not in the msi step), so the two cannot drift.
+    It 'accepts exactly the versions ConvertTo-RpaMsiVersion converts' {
+      . (Join-Path $script:InstallerDir 'msi\RpaMsi.Version.ps1')
+      $seen = 0
+      foreach ($major in '0', '1', '255', '256', '01') {
+        foreach ($minor in '0', '1', '255', '256') {
+          foreach ($patch in '0', '1', '8999', '9000', '9999', '10000') {
+            foreach ($beta in '', '-beta.1', '-beta.12', '-beta.999', '-beta.1000', '-beta.0', '-beta.01', '-rc.1', '-beta') {
+              $version = '{0}.{1}.{2}{3}' -f $major, $minor, $patch, $beta
+              $rule = $true
+              try { Read-DesktopVersion "<Version>$version</Version>" | Out-Null } catch { $rule = $false }
+              $msi = $true
+              try { ConvertTo-RpaMsiVersion $version | Out-Null } catch { $msi = $false }
+              if ($rule -ne $msi) { throw ('{0}: the release rule says {1}, ConvertTo-RpaMsiVersion says {2}.' -f $version, $rule, $msi) }
+              $seen++
+            }
+          }
+        }
+      }
+      $seen | Should -BeGreaterThan 1000
+      foreach ($ok in '0.3.0', '0.3.8999', '0.3.0-beta.1', '0.3.0-beta.999') { { ConvertTo-RpaMsiVersion $ok } | Should -Not -Throw }
+      foreach ($bad in '0.3.1-beta.1', '0.0.0-beta.1', '0.3.0-beta.1000', '0.3.9000') { { ConvertTo-RpaMsiVersion $bad } | Should -Throw }
+    }
+
     It 'puts rpa.cmd and scripts\rpa.ps1 into the package, and Get-Rpa.ps1 beside the zips' {
       $source = Get-Content -Raw -LiteralPath $script:Stage
       $source | Should -Match ([regex]::Escape("'RpaInstall.SignIn.ps1', 'RpaInstall.Machine.ps1', 'rpa.cmd') `$stage"))

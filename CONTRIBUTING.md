@@ -123,7 +123,8 @@ the workflows cut out the section whose heading starts `## <version>` and do not
 - **The `rpa-browser` image**, `.github/workflows/browser-image.yml`, from a `browser-v<version>` tag. Its Playwright
   version must equal the node's `playwright-core`.
 - **The Windows package**, `.github/workflows/desktop-release.yml`, from a `desktop-v<version>` tag, where `<version>`
-  is the `<Version>` in `desktop/Directory.Build.props`. It builds, tests and attests both zips and `Get-Rpa.ps1`, and
+  is the `<Version>` in `desktop/Directory.Build.props` (`X.Y.Z`, or `X.Y.0-beta.N` for a pre-release, which makes the
+  release a prerelease). It builds, tests and attests both zips and `Get-Rpa.ps1`, and
   creates the GitHub Release `desktop-v<version>`. A manual run on `main` is a dry run that publishes nothing
   ([desktop/README.md](desktop/README.md#releasing-the-windows-package)).
 
