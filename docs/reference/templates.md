@@ -10,6 +10,7 @@ folder). Import one with **⋯ → Import → From File** in a new workflow. In 
 | `example-connection-check.json` | `RPA example: Connection check` | One screenshot of the URL in **Site to check**: shows the browser reaches your site before anyone writes steps |
 | `example-scheduled-bot.json` | `RPA example: Scheduled bot with self-repair` | Runs every 6 hours: the newest approved steps, a run log, your destination, an alert. A chat model builds the first version from a Goal and repairs the steps when the site changes |
 | `approve-by-email.json` | `RPA: Approve by email` | Approval by email: emails the evidence, waits for a person's answer, signs the steps |
+| `approved-steps.json` | `RPA: Approved steps` | The one way a bot reads what was approved: every other workflow that runs or looks at approved steps calls it instead of reading `playwright_steps` itself. The setup command makes it, publishes it and picks it where it is called ([RPA: Approved steps](#rpa-approved-steps)) |
 | `import-and-approve-a-bot.json` | `RPA: Import and approve a bot` | A form: upload a bot, review and approve it on the next page, download the workflow that runs it ([Move a bot](../guides/move-a-bot.md)) |
 | `one-time-sign-in-code.json` | `RPA: One-time sign-in code` | The workflow for **Options → One-Time Code Workflow**: returns a sign-in's one-time code from an email, an authenticator app on the Windows machine, or a person who types it ([When the site sends a one-time code](../guides/many-accounts.md#when-the-site-sends-a-one-time-code)) |
 | `coding-agent-access.json` | `RPA: Coding agent access` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
@@ -19,8 +20,10 @@ Workflows imported from 0.2.0 or earlier keep the numbered names they had until 
 renames the import form and **RPA: Coding agent access** itself, and everything that finds one of these workflows by its
 name accepts the old name too ([Changelog](../../CHANGELOG.md)).
 
-The import form, **RPA: Approve by email**, the scheduled bot example and the workflow the import form hands over create
-the two Data Tables when they are missing, first, before anything reads or writes them.
+The import form and **RPA: Approve by email** create the two Data Tables when they are missing, first, before anything
+reads or writes them. The scheduled bot example and the workflow the import form hands over create only the run log,
+`playwright_runs`: they get approved steps from **RPA: Approved steps**, which reads `playwright_steps` and creates
+nothing.
 
 ## RPA: Import and approve a bot
 
@@ -227,7 +230,10 @@ By hand:
 6. On **Import steps**, pick that **RPA Step Verification**, and your **RPA Desktop Runner** for desktop bots, in the
    two slots marked "only passed on to the workflow file". The import never reads them. The workflow it hands over then
    has them picked. Left empty, you pick them on that workflow's **Run steps**.
-7. Click **Publish**. The form's address is the production URL on **Import a bot**.
+7. Import `approved-steps.json` and publish it. On **Import steps**, add **Options → Approved Steps Workflow** and
+   pick **RPA: Approved steps** from the list. The workflow the form hands over calls it for the approved steps. Left
+   empty, you pick it on that workflow's **Get active steps** nodes.
+8. Click **Publish**. The form's address is the production URL on **Import a bot**.
 
 ## RPA example: Scheduled bot with self-repair
 
@@ -237,12 +243,13 @@ proves the repaired steps with no model, and **RPA: Approve by email** asks a pe
 with no model call.
 
 - **Settings** holds `name`, the step list's name. Every Data Table filter and the Run Steps **Name** option use it.
-- **Get active steps**: the newest `active` row of that name. **Run steps** runs it with **Require Signed Steps** on,
+- **Get active steps**: the newest `active` row of that name, as **RPA: Approved steps** returns it (pick that workflow
+  on **Get active steps** and **Get pending**). **Run steps** runs it with **Require Signed Steps** on,
   **Expected Version** from the row, the Site Login, **ID Pattern** `N26-\d{4}` and **Stated Total Pattern**
   `Showing \d+-\d+ of (\d+)` (the sandbox's "Showing <first>-<last> of <total>" line). Change both for your site.
 - **AI Repair** is on only when no unexpired `pending` row exists, so a waiting approval is not repaired again, and
   no `failed` row newer than the version in use: an approval that **RPA: Approve by email** could not sign, which a new
-  repair would meet again. **Get pending** reads both.
+  repair would meet again. **Get pending** gets both from **RPA: Approved steps**.
 - **The first run.** With no active row, the model builds version 1 from the **Goal**, and the only output is the
   Repaired steps item, which goes to approval. Nothing reads the site's data until version 1 is approved. Each such run
   signs in and spends model tokens.
@@ -424,6 +431,8 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   `entryName` set to `appEntry`. The sample `docs/samples/authenticator-code.steps.json` waits for the app's window,
   types the entry into Search, clicks its Copy button and reads the clipboard. Change the window title and the control
   names to your app's, then upload it on your import form. The runner's policy needs the app and `clipboardRead`.
+  **Get app steps** gets the approved version from **RPA: Approved steps**, which the setup command makes: pick it
+  there from the list.
 - **Typed**: the **Type a code** form (n8n sign-in, for people who may run this workflow) keeps a code in the
   `rpa_typed_codes` Data Table (`code`, `account`). The code request takes the newest code typed since the request,
   for its account or for none, removes it, and returns it. It looks again every 5 seconds.
@@ -431,6 +440,43 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   code. Its file says not to save successful executions, but n8n's import from file does not keep a workflow's
   settings: set **Save successful production executions** to **Do not save** in its **⋯ → Settings**. While you set
   it up, you may turn saving on to see each step's data, and off again once it works: the codes are in that data.
+
+## RPA: Approved steps
+
+The one way a workflow reads what was approved. The workflow the import form hands over, the scheduled bot example,
+the patterns the coding agent builds from, **RPA: Coding agent access** and **RPA: One-time sign-in code** call it
+(an **Execute Workflow** node, by its id) instead of reading `playwright_steps` themselves. It reads `playwright_steps`
+of its own project, where the import form and **RPA: Approve by email** write it. A workflow that finds the table by
+name reads the table of its own project, so a bot in another project than the approvals would find none of them; one
+that calls this workflow gets the approvals' rows. Only the import form, **RPA: Approve by email**, this workflow and
+**RPA: Operations** use `playwright_steps` directly.
+
+It only reads: it makes no table and writes nothing. Before the first approval it returns no row. It takes `name`, the
+bot's name, and `want`, and returns one item per row, with no more than that caller needs:
+
+| `want` | Rows | Fields |
+|---|---|---|
+| `active` | the newest `active` row of the name, or none | `name`, `version`, `steps`, `signature`, `approvedBy`: what **Run Steps** checks and runs. The signature covers the approver, so the check needs `approvedBy` |
+| `pending` | the rows of the name waiting for a decision or that failed to sign (not `active`, `superseded`, `rejected` or `expired`) | `name`, `version`, `status`, `expiresAt`, `hash`: what turns AI Repair off |
+| `versions` | every row of the name | `name`, `version`, `status`, `expiresAt`: the next version and an open approval, no steps |
+| `status` | the same | the same, and on the newest `active` row also `steps`, `signature` and `approvedBy`, which the agent entry checks |
+| `list` | every row of every name | `name`, `version`, `status`, `expiresAt`, no steps |
+
+Any other `want` returns no row. The setup command makes it in its project, brings it up to this version's template on
+every run, publishes it, and picks it where it is called: on the import form's **Import steps** (**Options → Approved
+Steps Workflow**, which the workflow the form hands over calls) and on the three reads of **RPA: Coding agent access**.
+On **RPA: One-time sign-in code**, the scheduled bot example and a pattern, you pick it from the list.
+
+**Who may call it.** It ships with **This workflow can be called by: workflows in the same project**. A bot in
+another project is let in by its id: in its **⋯ → Settings**, choose the workflows in a list and add each caller's id.
+The setup command keeps the setting a person chose. It never chooses **any workflow**: on an n8n several teams share,
+that lets every workflow of every user read every bot's steps and who approved them
+([Security](security.md#who-may-read-approved-steps)).
+
+**After an upgrade from 0.2 or an earlier 0.3.** A workflow the import form handed over before keeps reading
+`playwright_steps` itself. In one project, which is where the setup command puts everything, that is the same table,
+so it keeps working as it is. Hand the bot over again (or pick **RPA: Approved steps** on a copy of the new workflow's
+**Get active steps**) before you move it to another project.
 
 ## RPA: Operations
 

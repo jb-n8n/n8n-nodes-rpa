@@ -10,8 +10,10 @@
 #   4. the daily retention pass of RPA: Operations, run by this n8n on rows made now, deletes nothing as shipped, and
 #      with its cutoff moved ahead deletes exactly the run rows and the rejected and superseded step rows
 #      (docker/test/n8n-retention-proof.mjs, inside the container);
-#   5. a Data Table is found by name in the workflow's own project, and a workflow called from another project reads
-#      its own project's table (docker/test/n8n-compat-tables.mjs, with an invited member's personal project).
+#   5. approvals in the owner's project and a bot in a member's: the member's own read of playwright_steps finds none
+#      of the owner's rows; RPA: Approved steps as shipped refuses the bot, and with the bot on its list of callers gives
+#      it the owner's signed row, which its Run steps runs against the sample site; a row the member writes into its own
+#      playwright_steps is not what runs (docker/test/n8n-compat-tables.mjs, with an invited member's personal project).
 # Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
 # Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
 # COMPAT_SANDBOX_PORT and COMPAT_MAILPIT_PORT, the ports published on 127.0.0.1 (default 51078, 51080, 51025);
@@ -104,7 +106,7 @@ compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-run.mjs
 echo "== n8n $version: what the retention pass of RPA: Operations deletes"
 compose exec -T n8n node --input-type=module - <docker/test/n8n-retention-proof.mjs
 
-echo "== n8n $version: Data Tables are per project"
+echo "== n8n $version: approvals in one project, a bot in another, through RPA: Approved steps"
 # A member, invited by the owner (no mail is sent: n8n has no SMTP here), has a personal project of their own. The
 # answer holds the invitation link with a token: only the member's id is kept, and nothing of it is printed.
 member_id="$(curl -fsS -b "$jar" -H 'content-type: application/json' -H 'browser-id: n8n-compat' \
@@ -115,22 +117,5 @@ member_id="$(curl -fsS -b "$jar" -H 'content-type: application/json' -H 'browser
       process.stdout.write(String(first.user.id));
     });')"
 MEMBER_ID="$member_id" compose exec -T -e MEMBER_ID n8n node --input-type=module - <docker/test/n8n-compat-tables.mjs
-# n8n registers the webhooks of workflows published from its command line when it starts.
-compose restart n8n >/dev/null
-for _ in $(seq 1 90); do
-  curl -fsS "$base/healthz/readiness" >/dev/null 2>&1 && break
-  sleep 2
-done
-written="$(curl -fsS --retry 5 --retry-all-errors --retry-delay 2 "$base/webhook/compat-tables-write")" || { echo "FAIL: the owner's workflow did not answer" >&2; exit 1; }
-answer="$(curl -fsS --retry 5 --retry-all-errors --retry-delay 2 "$base/webhook/compat-tables-bots")" || { echo "FAIL: the member's workflow did not answer" >&2; exit 1; }
-WRITTEN="$written" ANSWER="$answer" node -e '
-  const written = JSON.parse(process.env.WRITTEN);
-  const { here, asked } = JSON.parse(process.env.ANSWER);
-  if (written.name !== "compat-tables-bot") { console.error(`FAIL: the workflow of the owner wrote no row: ${process.env.WRITTEN.slice(0, 300)}`); process.exit(1); }
-  console.log(`tables: the workflow of the owner wrote 1 row; the workflow of the member read ${here} of it by name from playwright_steps, and the workflow of the owner it called returned ${asked}`);
-  if (here !== 0) { console.error("FAIL: the workflow of the member found the row of the owner: n8n did not keep playwright_steps per project"); process.exit(1); }
-  if (asked !== 1) { console.error("FAIL: the workflow of the owner, called from that of the member, did not return the row of the table of its own project"); process.exit(1); }
-  console.log("tables: a Data Table is found by name in the project of the workflow; a called workflow reads the table of its own project");
-'
 
 echo "== n8n $version: passed"

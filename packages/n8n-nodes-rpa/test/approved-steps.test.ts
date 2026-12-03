@@ -10,6 +10,7 @@ import type { Draft, FlowNode, UiPathFlow } from 'n8n-rpa-engine';
 import { buildWorkflow, type WorkflowJson } from '../nodes/Playwright/import/workflow.js';
 import { APPROVED_STEPS_WANTS, APPROVED_STEPS_WORKFLOW, approvedStepsCall, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
+import { approvedStepsSettings } from '../setup/approved-steps.mjs';
 import { tablesNotMadeFirst } from './tables-made-first.js';
 import { byName, evaluate, load, targets, type Template } from './template-harness.js';
 
@@ -17,7 +18,7 @@ const TEMPLATES = new URL('../templates/', import.meta.url);
 const PATTERNS = new URL('../template-src/patterns/', import.meta.url);
 const READER = SHIPPED_WORKFLOWS.approvedSteps.file;
 /** The shipped workflows that may hold a Data Table node on playwright_steps. */
-const MAY_USE_THE_TABLE = [SHIPPED_WORKFLOWS.importForm.file, SHIPPED_WORKFLOWS.approveByEmail.file, READER, 'operations.json'];
+const MAY_USE_THE_TABLE: string[] = [SHIPPED_WORKFLOWS.importForm.file, SHIPPED_WORKFLOWS.approveByEmail.file, READER, SHIPPED_WORKFLOWS.operations.file];
 
 type Flow = { name: string; nodes: { name: string; type: string; parameters: Record<string, unknown> }[] };
 /** The nodes of a workflow that name playwright_steps as a value: a table to make, read, write or list. */
@@ -101,11 +102,19 @@ describe('RPA: Approved steps', () => {
   });
   const ROWS = [row(1, 'superseded'), row(2, 'active'), row(3, 'rejected'), row(4, 'pending'), row(5, 'failed'), row(6, 'expired')];
 
-  it('is called by another workflow with name and want, and may be called by any workflow', () => {
+  it('is called by another workflow with name and want, and only by the workflows of its own project', () => {
     expect(t.name).toBe(APPROVED_STEPS_WORKFLOW);
     expect(byName(t, 'Called')).toMatchObject({ type: 'n8n-nodes-base.executeWorkflowTrigger', typeVersion: 1.1, parameters: { inputSource: 'workflowInputs', workflowInputs: { values: [{ name: 'name' }, { name: 'want' }] } } });
     expect(t.nodes.filter((n) => /trigger|webhook|form/i.test(n.type)).map((n) => n.name)).toEqual(['Called']);
-    expect(t.settings).toMatchObject({ executionOrder: 'v1', callerPolicy: 'any', availableInMCP: false });
+    // Least privilege: what it returns is how a bot works and who approved it. Never "any workflow", which on an n8n
+    // several teams share lets each read the others'; a caller of another project is let in by id (workflowsFromAList).
+    expect(t.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
+    expect(byName(t, 'About this workflow').parameters.content).toContain('**This workflow can be called by: workflows in the same project.**');
+  });
+  it('the setup command writes it as the template has it, and keeps a caller list a person set, never "any workflow" of its own', () => {
+    expect(approvedStepsSettings(undefined)).toMatchObject({ callerPolicy: 'workflowsFromSameOwner', availableInMCP: false });
+    expect(approvedStepsSettings({ callerPolicy: 'workflowsFromAList', callerIds: 'w-1,w-2', availableInMCP: true })).toMatchObject({ callerPolicy: 'workflowsFromAList', callerIds: 'w-1,w-2', availableInMCP: false });
+    expect(approvedStepsSettings({ timezone: 'Europe/Berlin' })).toMatchObject({ callerPolicy: 'workflowsFromSameOwner' });
   });
   it('only reads: it lists the tables, reads rows, and makes, writes and deletes nothing', () => {
     const tables = t.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable');

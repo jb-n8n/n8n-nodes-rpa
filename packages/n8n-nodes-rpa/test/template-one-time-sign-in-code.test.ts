@@ -403,7 +403,7 @@ describe('one-time-sign-in-code.json: what a person reads', () => {
   it('a Set once checklist, in the order a person acts', () => {
     const set = sticky(t, 'Set once').content;
     expectChecklist(set);
-    for (const text of ['`source`', '**Read new mail**', 'docs/samples/authenticator-code.steps.json', '**Type a code**', 'Publish this workflow', '**Options → One-Time Code Workflow**', 'the workflow **RPA: Approved steps** on **Get app steps** (the setup command picks it)']) expect(set).toContain(text);
+    for (const text of ['`source`', '**Read new mail**', 'docs/samples/authenticator-code.steps.json', '**Type a code**', 'Publish this workflow', '**Options → One-Time Code Workflow**', 'the workflow **RPA: Approved steps** on **Get app steps** (the setup command makes it)']) expect(set).toContain(text);
     // n8n's Import from File drops a workflow's own settings (n8n 2.45, seen live): the note asks for the one that matters.
     expect(set).toContain('set **Save successful production executions** to **Do not save**');
     expect(set.indexOf('Publish this workflow')).toBeLessThan(set.indexOf('One-Time Code Workflow'));

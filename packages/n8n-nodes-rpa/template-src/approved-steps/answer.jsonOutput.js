@@ -4,7 +4,8 @@
 //
 // What the caller asked for (want), of the rows this project's playwright_steps holds, with the least each caller
 // needs: the signed steps only where something runs or checks them.
-//   active   the newest active row of the name: name, version, steps, signature, approvedBy (what Run Steps takes)
+//   active   the newest active row of the name: name, version, steps, signature, approvedBy (what Run Steps takes;
+//            the signature binds the approver, so the check cannot run without approvedBy)
 //   pending  the rows of the name that wait for a decision or failed to sign: name, version, status, expiresAt, hash
 //   versions every row of the name: name, version, status, expiresAt (the next version, an open approval)
 //   status   the same, and on the newest active row also its steps, signature and approvedBy (the entry checks it)
