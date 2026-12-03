@@ -105,7 +105,8 @@ public sealed partial class DataChannels
 /// waits for a resume while the runner holds the run (the window: the run's lease as RunWatch counts it, or
 /// DefaultResumeWindowMs after the open before run.begin names one). When the window passes, or what it keeps goes over
 /// the cap while it is down, it closes the runner's connection and ends.
-/// A resume (ResumeOnAsync) is checked in the protocol's order: the secret in constant time (resume_refused), that it
+/// A connection for a resume (ResumeOnAsync) that brings no first frame within FirstFrameLimit is closed, and one whose
+/// first frame is larger than a resume frame is refused, before more of it is read. A resume is checked in the protocol's order: the secret in constant time (resume_refused), that it
 /// can still resume (resume_lost), lastReceived (invalid_message). A refused one changes nothing: the connection that
 /// brought it is refused and closed, an earlier one goes on. An accepted one closes the earlier connection, answers
 /// resumed, and sends again in order what the worker lacks. The channel ends with end when the runner closed and the
@@ -119,6 +120,9 @@ internal sealed class ResumableChannel
     private static readonly TimeSpan DefaultWindow = TimeSpan.FromMilliseconds(ResumableFrames.DefaultResumeWindowMs);
     private const int MaxMessageBytes = ResumableFrames.MaxFrameBytes - ResumableFrames.DataHeaderBytes;
     private const int FirstReceiveBytes = 16 * 1024;
+    /// <summary>The worker's resume must arrive this long after RPA Control opened the connection for it (the time a
+    /// machine has to open a channel, OpenTimeoutMs).</summary>
+    internal static readonly TimeSpan FirstFrameLimit = DataChannels.OpenLimit;
 
     private readonly object _gate = new();
     // Frames go out on a connection one at a time, in order.
@@ -580,29 +584,41 @@ internal sealed class ResumableChannel
     }
 
     /// <summary>A connection RPA Control opened for a resume of this channel: its first frame must be the worker's
-    /// resume. Returns when the connection ends.</summary>
+    /// resume, within FirstFrameLimit of the connection and no larger than a resume frame. Returns when the connection
+    /// ends.</summary>
     public async Task ResumeOnAsync(WebSocket socket, CancellationToken leg)
     {
         var connection = new Connection(socket, leg);
         ResumeFrame resume;
-        try
+        using (var limit = new CancellationTokenSource(FirstFrameLimit, _time))
+        using (var first = CancellationTokenSource.CreateLinkedTokenSource(connection.Token, limit.Token))
         {
-            if (await ReceiveFrameAsync(connection) is not { } first)
+            try
+            {
+                if (await ReceiveFirstFrameAsync(connection.Socket, first.Token) is not { } frame)
+                {
+                    connection.Dispose();
+                    return;
+                }
+                resume = ResumableFrames.Decode(frame) as ResumeFrame ?? throw new ResumableChannelException(ControlErrors.InvalidMessage, "kind");
+            }
+            catch (ResumableChannelException e)
+            {
+                await RefuseResumeAsync(connection, e.Code);
+                return;
+            }
+            catch (Exception) when (limit.IsCancellationRequested && !connection.LegClosed)
+            {
+                // Only this connection is closed; the channel and its earlier connection are as they were.
+                _log.Failure(null, $"A connection for a resume of the data channel {Id} was closed: the worker's resume did not come within {FirstFrameLimit.TotalSeconds:0} s. The channel is as it was.");
+                connection.Dispose();
+                return;
+            }
+            catch (Exception)
             {
                 connection.Dispose();
                 return;
             }
-            resume = ResumableFrames.Decode(first) as ResumeFrame ?? throw new ResumableChannelException(ControlErrors.InvalidMessage, "kind");
-        }
-        catch (ResumableChannelException e)
-        {
-            await RefuseResumeAsync(connection, e.Code);
-            return;
-        }
-        catch (Exception)
-        {
-            connection.Dispose();
-            return;
         }
 
         // Checked before anything changes, so a refused resume leaves the channel and its connection as they were.
@@ -649,6 +665,7 @@ internal sealed class ResumableChannel
             var ended = false;
             var down = false;
             ResumeResult? accepted = null;
+            Connection? replaced = null;
             lock (_gate)
             {
                 if (_window is null)
@@ -660,6 +677,9 @@ internal sealed class ResumableChannel
                     try
                     {
                         accepted = _window.Resume(resume.LastReceived, resume.Secret);
+                        // Another resume accepted since this one was checked carried the channel until now: it is
+                        // replaced as well.
+                        replaced = _current;
                         _current = connection;
                         _windowTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                     }
@@ -667,11 +687,15 @@ internal sealed class ResumableChannel
                     {
                         // What was checked changed meanwhile (the cap went over while the earlier connection closed).
                         refused = e.Code;
-                        var (resumable, left) = DownLocked();
-                        down = !resumable || left <= TimeSpan.Zero;
+                        if (_current is null)
+                        {
+                            var (resumable, left) = DownLocked();
+                            down = !resumable || left <= TimeSpan.Zero;
+                        }
                     }
                 }
             }
+            replaced?.Dispose();
             if (ended)
             {
                 connection.Dispose();
@@ -829,6 +853,23 @@ internal sealed class ResumableChannel
             length += received.Count;
             if (length > ResumableFrames.MaxFrameBytes) throw new ResumableChannelException(ControlErrors.TooLarge, "$");
             if (received.EndOfMessage) return buffer.AsMemory(0, length);
+        }
+    }
+
+    // The first message of a connection for a resume, or null at its close: at most a resume frame's size is read, so a
+    // larger message (or a text one) is invalid_message, as any first frame other than resume.
+    private static async Task<ReadOnlyMemory<byte>?> ReceiveFirstFrameAsync(WebSocket socket, CancellationToken ct)
+    {
+        var buffer = new byte[ResumableFrames.ResumeBytes + 1];
+        var length = 0;
+        while (true)
+        {
+            var received = await socket.ReceiveAsync(buffer.AsMemory(length), ct);
+            if (received.MessageType == WebSocketMessageType.Close) return null;
+            if (received.MessageType == WebSocketMessageType.Text) throw new ResumableChannelException(ControlErrors.InvalidMessage, "$");
+            length += received.Count;
+            if (received.EndOfMessage) return buffer.AsMemory(0, length);
+            if (length == buffer.Length) throw new ResumableChannelException(ControlErrors.InvalidMessage, "length");
         }
     }
 

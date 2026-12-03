@@ -822,9 +822,10 @@ The worker resumes; the machine never starts a resume.
    secret, and it sends nothing else until `resumed` arrives. The machine checks, in this order: the secret (else it
    sends `refuse` `resume_refused`); that it can still resume (else `refuse` `resume_lost`); that `lastReceived` is
    neither above the highest `seq` it has sent nor below the highest ack it had from the worker (else `refuse`
-   `invalid_message`). A first frame other than `resume` gets `refuse` `invalid_message`. **A refused resume changes
-   nothing on the machine:** it closes the connection that brought it and keeps its earlier connection if that is
-   still open, or goes on waiting for a resume until its window ends. So a request with the right client key and a
+   `invalid_message`). A first frame other than `resume` gets `refuse` `invalid_message`. The machine closes a
+   resumed connection whose first frame has not arrived within **10 seconds** of the connection, and changes nothing
+   else. **A refused resume changes nothing on the machine:** it closes the connection that brought it and keeps its
+   earlier connection if that is still open, or goes on waiting for a resume until its window ends. So a request with the right client key and a
    wrong secret can neither take the channel over nor break the connection the run is using.
 6. **Each sends the rest.** On a resume it accepts, the machine closes its earlier connection for the channel if one is
    still open, answers `resumed` with its own `lastReceived`, sends again every data frame above the worker's

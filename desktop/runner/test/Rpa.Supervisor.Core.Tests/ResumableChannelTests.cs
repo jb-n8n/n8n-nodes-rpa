@@ -124,6 +124,26 @@ public sealed class ResumableChannelTests : IAsyncLifetime
             }
         }
 
+        /// <summary>Reads frames until a data frame with seq (Ended false) or the connection's end, a close or a break
+        /// (Ended true).</summary>
+        public async Task<(List<ResumableFrame> Frames, bool Ended)> Until(uint seq)
+        {
+            var frames = new List<ResumableFrame>();
+            try
+            {
+                while (true)
+                {
+                    var frame = await Frame();
+                    frames.Add(frame);
+                    if (frame is DataFrame data && data.Seq == seq) return (frames, false);
+                }
+            }
+            catch (Exception e) when (e is WebSocketException or IOException)
+            {
+                return (frames, true);
+            }
+        }
+
         /// <summary>The connection breaks (a network fault, or the RPA Control replica that relayed it is gone).</summary>
         public void Drop()
         {
@@ -462,6 +482,111 @@ public sealed class ResumableChannelTests : IAsyncLifetime
         await SendText(s.Runner, Answer);
         var answer = Assert.IsType<DataFrame>(await worker.Frame());
         Assert.Equal((2u, 2u), (answer.Seq, answer.Ack));
+        Assert.Equal(1, s.Rig.Runner.Dials);
+    }
+
+    [Fact]
+    public async Task A_connection_for_a_resume_that_sends_nothing_is_closed_after_10_s_and_the_live_connection_goes_on()
+    {
+        var s = await Open();
+        var start = _time.GetUtcNow();
+        _ = s.Channels.ResumeAsync(ResumeRequest(), CancellationToken.None);
+        var (_, silent) = await Patience.Next(s.Rig.Control.Opened.Reader);
+        var ends = silent.Until(1);
+
+        await Wait.AdvanceUntil(_time, () => ends.IsCompleted, TimeSpan.FromSeconds(1), tries: 30);
+
+        Assert.True((await ends.WaitAsync(Patience.Limit)).Ended);
+        Assert.True(_time.GetUtcNow() - start >= TimeSpan.FromSeconds(10));
+        Assert.Contains(_log.Failures, f => f.Message ==
+            $"A connection for a resume of the data channel {Channel1} was closed: the worker's resume did not come within 10 s. The channel is as it was.");
+        await s.Worker.Send(Data(1, 0, Hello));
+        Assert.Equal(Hello, await ReceiveText(s.Runner));
+        await SendText(s.Runner, Answer);
+        Assert.Equal(1u, Assert.IsType<DataFrame>(await s.Worker.Frame()).Seq);
+        Assert.Equal(Channel1, s.Channels.HeldChannel);
+    }
+
+    [Fact]
+    public async Task A_first_frame_larger_than_a_resume_is_refused_before_the_machine_reads_it_and_the_live_connection_goes_on()
+    {
+        var s = await Open();
+        _ = s.Channels.ResumeAsync(ResumeRequest(), CancellationToken.None);
+        var (_, large) = await Patience.Next(s.Rig.Control.Opened.Reader);
+
+        // 64 MiB: more than the sockets between them buffer, so the send completes only if the machine reads it all.
+        var sending = large.Socket.SendAsync(new byte[64 * MiB], WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => sending.WaitAsync(Patience.Limit));
+        await Wait.PollUntil(() => _log.Failures.Count > 0);
+        Assert.Equal($"A resume of the data channel {Channel1} was refused (invalid_message); the channel is as it was.", Assert.Single(_log.Failures).Message);
+        await s.Worker.Send(Data(1, 0, Hello));
+        Assert.Equal(Hello, await ReceiveText(s.Runner));
+        await SendText(s.Runner, Answer);
+        Assert.Equal(1u, Assert.IsType<DataFrame>(await s.Worker.Frame()).Seq);
+    }
+
+    [Fact]
+    public async Task A_resume_while_the_earlier_connection_is_still_open_closes_it_and_nothing_arrives_twice()
+    {
+        var s = await Open();
+        await s.Worker.Send(Data(1, 0, Hello));
+        Assert.Equal(Hello, await ReceiveText(s.Runner));
+        await SendText(s.Runner, Answer);
+        Assert.Equal(1u, Assert.IsType<DataFrame>(await s.Worker.Frame()).Seq);
+
+        // The worker saw its connection drop; the machine did not.
+        var worker = await Resume(s, lastReceived: 1);
+
+        Assert.Equal(1u, Assert.IsType<ResumedFrame>(await worker.Frame()).LastReceived);
+        var earlier = await s.Worker.Until(2).WaitAsync(Patience.Limit);
+        Assert.True(earlier.Ended);
+        Assert.Empty(earlier.Frames);
+        await SendText(s.Runner, Next);
+        var next = Assert.IsType<DataFrame>(await worker.Frame());
+        Assert.Equal((2u, Next), (next.Seq, Utf8(next.Payload)));
+        // The worker's request sent again is a duplicate: acknowledged, and not handed to the runner again.
+        await worker.Send(Data(1, 2, Hello));
+        Assert.Equal(1u, Assert.IsType<AckFrame>(await worker.Frame()).Ack);
+        await worker.Send(Data(2, 2, Next));
+        Assert.Equal(Next, await ReceiveText(s.Runner));
+        Assert.DoesNotContain(_log.Infos, i => i.Contains("dropped", StringComparison.Ordinal));
+        Assert.Equal(1, s.Rig.Runner.Dials);
+    }
+
+    [Fact]
+    public async Task Two_resumes_accepted_one_after_the_other_close_the_first_and_the_channel_runs_on_the_second()
+    {
+        var s = await Open();
+        await s.Worker.Send(Data(1, 0, Hello));
+        Assert.Equal(Hello, await ReceiveText(s.Runner));
+        await SendText(s.Runner, Answer);
+        Assert.Equal(1u, Assert.IsType<DataFrame>(await s.Worker.Frame()).Seq);
+        s.Worker.Drop();
+        await Dropped();
+
+        // Two connections for a resume, both valid, the second before the first's reader has read anything.
+        _ = s.Channels.ResumeAsync(ResumeRequest(), CancellationToken.None);
+        var (_, a) = await Patience.Next(s.Rig.Control.Opened.Reader);
+        _ = s.Channels.ResumeAsync(ResumeRequest(), CancellationToken.None);
+        var (_, b) = await Patience.Next(s.Rig.Control.Opened.Reader);
+        var readA = a.Until(2);
+        var readB = b.Until(2);
+        await Task.WhenAll(a.Send(ResumableFrames.EncodeResume(1, Secret)), b.Send(ResumableFrames.EncodeResume(1, Secret)));
+
+        // The one accepted first is closed when the other is accepted.
+        var first = await (await Task.WhenAny(readA, readB)).WaitAsync(Patience.Limit);
+        Assert.True(first.Ended);
+        var (winner, read) = readA.IsCompleted ? (b, readB) : (a, readA);
+        await SendText(s.Runner, Next);
+        var won = await read.WaitAsync(Patience.Limit);
+
+        Assert.False(won.Ended);
+        Assert.Single(won.Frames.OfType<DataFrame>());
+        Assert.Equal(Next, Utf8(((DataFrame)won.Frames[^1]).Payload));
+        Assert.DoesNotContain(first.Frames, f => f is DataFrame);
+        await winner.Send(Data(2, 2, Next));
+        Assert.Equal(Next, await ReceiveText(s.Runner));
         Assert.Equal(1, s.Rig.Runner.Dials);
     }
 
