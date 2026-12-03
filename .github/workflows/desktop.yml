@@ -1353,7 +1353,8 @@ jobs:
           $saidWrong | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 1 -and $saidWrong.Count -eq 1 -and $saidWrong[0] -like 'Windows did not accept the password given for rpa-ci-outbound: *It was tried once and is not stored*') "a password Windows does not accept is not stored (exit code $code)"
 
-          $new = 'Rpa-' + [guid]::NewGuid().ToString('N') + '-9'
+          # Windows' complexity rule refuses a password that holds a part of the user's name or full name (RPA Runner).
+          $new = 'Bot-' + [guid]::NewGuid().ToString('N') + '-9Q'
           $secure = New-Object Security.SecureString
           foreach ($char in $new.ToCharArray()) { $secure.AppendChar($char) }
           Set-LocalUser -Name rpa-ci-outbound -Password $secure
