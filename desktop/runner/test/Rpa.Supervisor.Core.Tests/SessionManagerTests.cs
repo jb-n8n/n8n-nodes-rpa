@@ -24,8 +24,8 @@ public sealed class SessionManagerTests : IDisposable
 
     private string StateFile => Path.Combine(_dir, "supervisor-state.json");
 
-    private SessionManager Manager(int idleSeconds = 15, int readySeconds = 45) =>
-        new(_sessions, _host, _remoteDesktop, new SupervisorOptions(Bot, [new PortMap(8765, 18765)], ["127.0.0.1"], idleSeconds,
+    private SessionManager Manager(int idleSeconds = 15, int readySeconds = 45, string user = Bot) =>
+        new(_sessions, _host, _remoteDesktop, new SupervisorOptions(user, [new PortMap(8765, 18765)], ["127.0.0.1"], idleSeconds,
             readySeconds, StateFile), _log, _time);
 
     private void WriteState(uint sessionId, DateTimeOffset logonTime) =>
@@ -521,5 +521,93 @@ public sealed class SessionManagerTests : IDisposable
         Assert.Null(ReadState()["sessionId"]);
         await Fails(() => manager.EnsureAsync(CancellationToken.None));
         Assert.Equal(1, _host.Calls);
+    }
+
+    // A local bot user and a domain bot user of one name are two accounts (a machine moved from a local rpa-bot to
+    // CORP\rpa-bot still has the local one). The supervisor takes a session as its own only when it is the bot user's
+    // account: name and domain, a local user's domain being the machine's name.
+    [Theory]
+    [InlineData("bot", FakeSessions.MachineName, "bot", true)]
+    [InlineData(@".\bot", "botpc", "BOT", true)]
+    [InlineData("bot", "CORP", "bot", false)]
+    [InlineData(@"CORP\bot", "corp", "Bot", true)]
+    [InlineData(@"CORP\bot", FakeSessions.MachineName, "bot", false)]
+    [InlineData(@"CORP\bot", "OTHER", "bot", false)]
+    [InlineData(@"CORP\bot", "CORP", "bot2", false)]
+    public void A_session_is_the_bot_users_own_only_with_its_name_and_its_domain(string user, string domain, string name, bool own)
+    {
+        var session = new SessionInfo(1, name, SessionState.Active, DateTimeOffset.UnixEpoch, domain);
+
+        Assert.Equal(own, session.IsOf(user, FakeSessions.MachineName));
+        Assert.Equal(name != "bot2", session.HasName(user));
+        Assert.Equal($@"{domain}\{name}", session.Account);
+    }
+
+    [Fact]
+    public async Task A_domain_bot_user_is_signed_in_and_its_session_is_taken_as_its_own()
+    {
+        var manager = Manager(user: @"CORP\bot");
+
+        await manager.EnsureAsync(CancellationToken.None);
+
+        var session = Assert.Single(_sessions.ForUser(@"CORP\bot"));
+        Assert.Equal(("CORP", "bot"), (session.Domain, session.User));
+        Assert.Equal(session.Id, ReadState()["sessionId"]!.GetValue<uint>());
+        Assert.Null(manager.LastFailure);
+    }
+
+    // A person signs in as the other account of the bot user's name in the seconds of the sign-in, and the connection
+    // reports that session: it is not adopted, not signed out, and the connection is refused.
+    [Theory]
+    [InlineData(@"CORP\bot", "bot", @"BOTPC\bot")]
+    [InlineData("bot", @"CORP\bot", @"CORP\bot")]
+    public async Task An_Active_session_of_another_account_of_the_same_name_during_the_sign_in_is_not_taken(string botUser, string other, string listed)
+    {
+        var manager = Manager(user: botUser);
+        _host.SessionAccount = other;
+
+        var e = await Drive(Fails(() => manager.EnsureAsync(CancellationToken.None)));
+
+        Assert.Equal(SessionFailure.UserSignedIn, e.Reason);
+        Assert.Contains($"(session 10 of {listed}, Active)", e.Message);
+        Assert.Equal(1, _host.Calls);
+        Assert.Empty(_sessions.SignOuts);
+        Assert.Empty(_sessions.ForUser(botUser));
+        Assert.Equal(10u, Assert.Single(_sessions.WithName(botUser)).Id);
+        Assert.Null(ReadState()["sessionId"]);
+        Assert.True(_host.Connections[0].Disposed);
+    }
+
+    [Theory]
+    [InlineData(@"CORP\bot", "bot")]
+    [InlineData("bot", @"CORP\bot")]
+    public async Task A_session_of_another_account_left_after_a_failed_attempt_is_not_signed_out(string botUser, string other)
+    {
+        var manager = Manager(user: botUser);
+        _host.SessionAccount = other;
+        _host.LeaveSessionOnFailure = SessionState.Disconnected;
+        _host.Outcomes.Enqueue(SessionFailure.Timeout);
+
+        var e = await Drive(Fails(() => manager.EnsureAsync(CancellationToken.None)));
+
+        Assert.Equal(SessionFailure.UserSignedIn, e.Reason);
+        Assert.Equal(1, _host.Calls);
+        Assert.Empty(_sessions.SignOuts);
+        Assert.Equal(SessionState.Disconnected, Assert.Single(_sessions.WithName(botUser)).State);
+        Assert.Contains(_log.Infos, i => i.Contains("does not take as its own") && i.Contains("left alone"));
+    }
+
+    [Fact]
+    public async Task A_session_of_the_domain_bot_users_own_account_left_after_a_failed_attempt_is_signed_out()
+    {
+        var manager = Manager(user: @"CORP\bot");
+        _host.AttemptDuration = TimeSpan.FromSeconds(10);
+        _host.LeaveSessionOnFailure = SessionState.Disconnected;
+        _host.Outcomes.Enqueue(SessionFailure.Timeout);
+
+        await manager.EnsureAsync(CancellationToken.None);
+
+        Assert.Equal(["connect", "signout 10", "connect"], _events);
+        Assert.Equal(11u, Assert.Single(_sessions.ForUser(@"CORP\bot")).Id);
     }
 }

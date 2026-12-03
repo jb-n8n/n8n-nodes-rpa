@@ -201,8 +201,8 @@ browser's when the browser is installed. When n8n connects, it signs the bot use
 connection from the machine to itself, waits until the runner listens, and passes the connection through unchanged:
 TLS, the token and the n8n credentials stay as they are. A run after a quiet time waits about 5 to 20 seconds for the
 sign-in. The node waits up to 60 seconds, and tries once more when the connection drops during the TLS handshake. The
-bot user must be a local user. Through RPA Control the service listens on `127.0.0.1` only: it holds the connection to
-RPA Control and signs the bot user in when RPA Control sends a run.
+bot user is local or a [domain user](windows-domain.md). Through RPA Control the service listens on `127.0.0.1` only: it
+holds the connection to RPA Control and signs the bot user in when RPA Control sends a run.
 
 What it changes:
 - the bot user joins **Remote Desktop Users**,
@@ -215,9 +215,8 @@ A bot user the installer creates gets a random password nobody knows. `Uninstall
 gone: [section 9](#9-upgrade-and-uninstall) says how to install again.
 
 - **While someone is signed in as the bot user, runs are refused.** Record and inspect as an administrator.
-- **A new password set by an administrator** makes the runner unable to read its certificate. Store the new password
-  with `-Unattended -UserPassword (...)`, remove the runner's certificate (section 10), and put the new fingerprint into
-  n8n. Data the bot user's programs protect with the old password (an authenticator app's codes) is lost.
+- **A new password** of the bot user: store it with `rpa set-password` (section 5). One an administrator set for a local
+  user also needs a new runner certificate: [new passwords](windows-domain.md#4-a-new-password).
 - **Anything that connects to the ports**, a health check or a port scanner too, makes the supervisor sign the bot user in.
 - Windows Server allows two remote sessions without the Remote Desktop Session Host role, so one administrator can
   connect during a run. Whether the bot user's session needs client access licences: [the licensing note](licensing.md#remote-desktop-to-windows-server).
@@ -268,6 +267,7 @@ the RPA Desktop Runner credential (new fingerprint, same token).
 | `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens` | Prints the Connection Lines for n8n, with the tokens. Without `-ShowTokens` the tokens are hidden. Add `-Address <name or address>` for another address than the one section 6 describes. |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" status` | Whether the runner (and the browser) listen, the mode, the bot user's sessions, and in unattended mode the supervisor and its last failure; through RPA Control also its address and the machine id. No secrets. |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <https address>` | Asks for an enrollment token without showing it, and switches an install with `-Unattended` to dial out to RPA Control (it refuses any other install before it asks). It removes the inbound firewall rules, and the RPA Supervisor then listens on 127.0.0.1 only (`-KeepInbound` keeps both). |
+| `& "C:\Program Files\RPA Runner\rpa.cmd" set-password` | Asks for a new password of the bot user without showing it (or reads it from the input), has Windows check it once, and stores it for the RPA Supervisor or automatic sign-in. A wrong one is not stored or tried again. [New passwords](windows-domain.md#4-a-new-password). |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" policy apply <file>` | Applies a policy change file. The tool copies the file into `policy-changes\`, shows what it changes, and asks `Apply these changes? [y/N]`. |
 
 Do administrator work from an administrator's own session (a second Remote Desktop session on Windows Server, or a
@@ -458,7 +458,7 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | `supervisor.log`: `The data channel <id> was not opened: ...` | A run through RPA Control did not start: `it was not open within 10 s of the open`, `RPA Control refused it with HTTP <status>` (401: it was offered to another machine, or too late), or `RPA Control could not be reached: ...` (the system's error). | Check the address from here (`Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz` answers `{"status":"ok"}`; not `curl.exe`, which fails on a private authority's certificate without a revocation list), and RPA Control's log. |
 | `supervisor.log`: `The data channel <id> ended before the runner was reached. ...` | The machine could not hand the run to its runner: `The bot user was not signed in within <n> s.`, `Signing the bot user in failed: <reason>`, or `The runner did not answer on 127.0.0.1:<port> within <n> s: ...` (`it refused the token of its token file (HTTP 401)`, a certificate, or the system's error). | Act on the reason as the rows below say (`UserSignedIn`, `WrongPassword`, the runner's certificate), then `rpa status`. |
 | `rpa status` says `Supervisor's last failure: UserSignedIn: ...` | Someone is signed in as the bot user. | Sign that session out. |
-| `WrongPassword: ...` or `PasswordExpired: ...`, and `sign-ins are blocked until the service is restarted` | The stored password is wrong or expired. The supervisor stops trying so it does not lock the account. | Give the bot user a password that does not expire, store it with `Install-Rpa.ps1 -Unattended -UserPassword (...)`, then change the runner's certificate (section 10). |
+| `WrongPassword: ...` or `PasswordExpired: ...`, and `sign-ins are blocked until the service is restarted` | The stored password is wrong or expired. The supervisor stops trying so it does not lock the account. | Store the right password with `rpa set-password` (section 5), which restarts the supervisor. After an administrator set a local user's password, also change the runner's certificate (section 10). |
 | `Nothing listened on 127.0.0.1:18765 within 90 s ...` | The runner did not start in the bot user's session. | Read `logs\runner.out.log`. `cannot read the runner certificate` there means the bot user's password was changed: remove the certificate (section 10). |
 | `runner_unavailable: the desktop runner's Windows session is locked ...` | The bot user's desktop is locked or disconnected (signed-in modes). | Sign in again, or hand the session back to the console (section 4). |
 | `The desktop runner at ... refused the token.` or `The browser server at ... refused the token.` | The token in n8n is not the machine's. | Paste the Connection Line again (section 6). |

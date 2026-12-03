@@ -23,6 +23,11 @@ sessionsPerReplica: 4
 # --max-graceful-termination-sec is 600, below the default 630 (see README.md).
 drainSeconds: 600
 
+# Refuse a session without a policy hash (BROWSER_GATE_REQUIRE_POLICY): the RPA node sends the hash of the instance
+# policy it runs under (RPA_POLICY_FILE), so an n8n worker started without one reaches no browser. The hash is not a
+# secret and authenticates nobody; the token does. See docs/reference/instance-policy.md.
+requirePolicy: false
+
 # Pod count when autoscaling.mode is none. With an autoscaler the Deployment carries no replica count. Two by default,
 # like autoscaling.min: one pod's restart, drain or crash then leaves the other serving.
 replicas: 2
@@ -225,6 +230,35 @@ control:
     key: admin-key
     # Required with existingSecret: when the key stops working, an RFC 3339 time (2027-01-31T00:00:00Z).
     expires: ""
+  # The admin console with single sign-on (docs/install/rpa-control-console.md): off unless issuer is set, and then
+  # clientId, clientSecret.existingSecret and url are required. The console is on the admin listener, so it also needs
+  # networkPolicy.enabled (the admin listener then has its Service, <release>-control-admin, port 8081), an Ingress of
+  # yours for url's host to that Service, your ingress controller's pods in networkPolicy.admin.from, and the identity
+  # provider in identityProviderTo.
+  console:
+    # RPA_CONTROL_OIDC_ISSUER, as the provider's discovery document gives it.
+    issuer: ""
+    # RPA_CONTROL_OIDC_CLIENT_ID.
+    clientId: ""
+    # An existing Secret whose key holds the client secret (RPA_CONTROL_OIDC_CLIENT_SECRET_FILE).
+    clientSecret:
+      existingSecret: ""
+      key: client-secret
+    # RPA_CONTROL_CONSOLE_URL: https://<host>, the address admins open; <url>/console/callback is the redirect URI.
+    url: ""
+    # RPA_CONTROL_OIDC_ROLES_CLAIM and RPA_CONTROL_OIDC_ROLE_MAP; empty: RPA Control's defaults (the roles claim, its
+    # values admin, operator and viewer).
+    rolesClaim: ""
+    roleMap: ""
+    # A ConfigMap holding the CA certificates (PEM) of a provider whose certificate a private CA issued (AD FS, a
+    # Keycloak in the cluster), mounted at /etc/rpa-control/console-ca/ca.crt (RPA_CONTROL_OIDC_CA_FILE). Empty: the
+    # public CAs only.
+    caConfigMap:
+      name: ""
+      key: ca.crt
+    # Required while networkPolicy.enabled: where the identity provider is (egress on 443), for example
+    # [{ipBlock: {cidr: 0.0.0.0/0}}] for a provider on the internet such as Entra ID, or a podSelector for one in the cluster.
+    identityProviderTo: []
   # A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES).
   approveNewMachines: false
   # Refuse a worker that sends no policy hash (RPA_CONTROL_REQUIRE_POLICY).

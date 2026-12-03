@@ -220,9 +220,11 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     err(`RPA Control's admin listener does not answer at ${origin}.`);
     return EXIT.refused;
   }
-  // With two replicas, only the one that leads serves; this command reaches the replica it runs in, never the other.
+  // With two replicas a command works in either: the replica that does not lead passes it on to the one that leads.
+  // not_leader comes back only when it cannot: no replica leads (a takeover), or the leader's admin listener cannot be
+  // reached from here (it listens on its loopback only).
   if (res.status === 503 && answer?.error === 'not_leader') {
-    err('This replica of RPA Control does not lead: run the command in the other replica (its log has the line "leading", its /metrics says rpa_control_leader 1).');
+    err('No replica of RPA Control leads just now, or this one cannot reach the one that leads: try again shortly, and if it stays, run the command in the replica that leads (its log has the line "leading", its /metrics says rpa_control_leader 1).');
     return EXIT.refused;
   }
   if (!res.ok || answer === undefined) {

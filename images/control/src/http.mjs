@@ -7,7 +7,9 @@
 // front. The admin listener is always plain HTTP. Which paths belong to which is fixed here, and a route for the
 // other listener's paths cannot be registered (it throws), so an admin route can never be reached from the network
 // the machines use, and the reverse. /healthz is on both. A replica that does not lead (leader.mjs) answers /healthz
-// and /metrics, and every other route and upgrade with 503 not_leader and Retry-After: 1.
+// and /metrics, and every other route and upgrade with 503 not_leader and Retry-After: 1; on the admin listener it
+// passes every other request on to the leader instead (admin-forward.mjs), and answers 503 not_leader only when it
+// cannot.
 //
 // Paths are matched as written: no percent-decoding, no dot segments, no absolute-form request target. Answers are
 // JSON ({ error, message }, the protocol's error shape). A `message` names only what the caller already knows: no
@@ -35,8 +37,8 @@ import { redact } from './log.mjs';
 
 /** Paths of the service listener: the machine leg, the worker leg, data channels, enrollment, queues, audit intake, the machine list. */
 const SERVICE_PATHS = ['/v1/machine', '/v1/connect', '/v1/data/', '/v1/enroll', '/v1/queues/', '/v1/items/', '/v1/audit', '/v1/machines'];
-/** Paths of the admin listener that must never be on the service listener. The console's own paths are admin too. */
-const ADMIN_PATHS = ['/v1/admin', '/metrics'];
+/** Paths of the admin listener that must never be on the service listener: the admin API, metrics and the console. */
+const ADMIN_PATHS = ['/v1/admin', '/metrics', '/console'];
 /** On both listeners. */
 const SHARED_PATHS = ['/healthz'];
 /** Successful answers on these paths are not logged (probes and scrapes every few seconds). */
@@ -223,14 +225,17 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  * write is refused because the replica stopped leading meanwhile (an error with code not_leader) gets the same answer.
  * @param {'service' | 'admin'} kind
  * @param {{ log: ReturnType<import('./log.mjs').createLogger>, proxies: BlockList, limits?: Partial<typeof DEFAULT_LIMITS>,
- *   maxConnections?: number, tls?: { cert: string, key: string }, leading?: () => boolean }} options maxConnections:
+ *   maxConnections?: number, tls?: { cert: string, key: string }, leading?: () => boolean,
+ *   forwarding?: ReturnType<typeof import('./admin-forward.mjs').createAdminForwarding> }} options maxConnections:
  *   none when absent; tls: the service listener's certificate chain and key (config.tls), HTTPS and WSS instead of
- *   plain HTTP; leading: whether this replica leads (leader.mjs isLeader; default: always)
+ *   plain HTTP; leading: whether this replica leads (leader.mjs isLeader; default: always); forwarding: the admin
+ *   listener's, which then passes requests on to the leader instead of answering 503 not_leader
  */
-export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections, tls, leading = () => true }) {
+export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections, tls, leading = () => true, forwarding }) {
   const limits = { ...DEFAULT_LIMITS, ...limitOptions };
   if (kind !== 'service' && kind !== 'admin') throw new TypeError(`unknown listener ${kind}`);
   if (tls !== undefined && kind !== 'service') throw new TypeError('only the service listener serves TLS');
+  if (forwarding !== undefined && kind !== 'admin') throw new TypeError('only the admin listener passes requests on to the leader');
   /** @type {Map<string, Map<string, Function>>} exact path -> method -> handler */
   const exact = new Map();
   /** @type {{prefix: string, methods: Map<string, Function>}[]} longest first */
@@ -357,7 +362,6 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
       res.shouldKeepAlive = false;
       sendError(res, 503, 'not_leader', MESSAGES.not_leader, NOT_LEADER_HEADERS);
     };
-    if (!ANY_REPLICA_PATHS.has(path) && !leading()) return notLeader();
     const ctx = context(req, path, req.url);
     ctx.json = (status, body, headers) => sendJson(res, status, body, headers);
     ctx.error = (status, code, message, headers) => sendError(res, status, code, message, headers);
@@ -368,12 +372,19 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
       else res.destroy();
       return undefined;
     };
-    try {
-      const result = handler(req, res, ctx);
-      if (result && typeof result.then === 'function') result.then(undefined, failed);
-    } catch (err) {
-      failed(err);
-    }
+    const run = () => {
+      try {
+        const result = handler(req, res, ctx);
+        if (result && typeof result.then === 'function') result.then(undefined, failed);
+      } catch (err) {
+        failed(err);
+      }
+    };
+    if (ANY_REPLICA_PATHS.has(path)) return run();
+    // The admin listener passes requests on to the leader (admin-forward.mjs); the service listener does not.
+    if (forwarding?.applies(req, leading())) return forwarding.handle(req, res, ctx, { leading, run, notLeader }).then(undefined, failed);
+    if (!leading()) return notLeader();
+    return run();
   });
 
   server.on('upgrade', (req, socket, head) => {

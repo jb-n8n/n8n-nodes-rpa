@@ -221,6 +221,9 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
   `Authorization` value from a file in `control-secrets/` named by `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE`, and one whose
   certificate a private CA issued needs that CA in `RPA_CONTROL_AUDIT_CA_FILE`, set the same way. `control audit` shows
   the backlog and the last delivery error. The events, their fields and how to check their signature: [Audit events](../reference/audit-events.md).
+- **Sign administrators in with your identity provider**: the console on the admin listener, with single sign-on and
+  the roles admin, operator and viewer, is off until you give RPA Control four settings. Setting it up with Entra ID or
+  Keycloak: [The RPA Control console with single sign-on](rpa-control-console.md).
 - **A workflow that still reaches a machine directly**: [Moving from a direct runner](../reference/operations.md#moving-from-a-direct-runner)
   switches its nodes to RPA Control, and the List Machines operation ([operations](../reference/operations.md#list-machines)) lists
   the machines a client key sees.

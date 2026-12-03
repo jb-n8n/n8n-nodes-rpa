@@ -29,6 +29,7 @@ locals {
       { name = "BROWSER_GATE_METRICS_PORT", value = "9464" },
       { name = "BROWSER_GATE_MAX_SESSIONS", value = tostring(var.sessions_per_task) },
       { name = "BROWSER_GATE_DRAIN_SECONDS", value = tostring(var.max_run_seconds) },
+      { name = "BROWSER_GATE_REQUIRE_POLICY", value = var.require_policy ? "1" : "0" },
       { name = "BROWSER_GATE_ECS_PROTECTION", value = "on" },
       { name = "BROWSER_GATE_EMF", value = "on" },
       { name = "BROWSER_GATE_SERVICE_NAME", value = local.metric_service_name },

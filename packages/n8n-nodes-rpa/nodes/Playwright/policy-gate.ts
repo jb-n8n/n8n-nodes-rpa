@@ -1,10 +1,13 @@
 import { NodeOperationError, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
-import { browserConfig, type CredentialData } from './config.js';
+import type { BrowserEndpoint } from 'n8n-rpa-engine';
+import { browserConfig, CREDENTIALS, type CredentialData } from './config.js';
 import { controlAddress, type RpaControlEndpoint } from './control.js';
 import type { NodeContext } from './context.js';
 import { nodeOutputs } from './description/io.js';
 import { errorJson } from './errors.js';
-import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, POLICY_INVALID, readInstancePolicy, type PolicyState } from './policy.js';
+import {
+  checkBrowserEndpoint, checkControlAddress, checkDirectRunner, POLICY_INVALID, PolicyInvalidError, readInstancePolicy, requirePolicy, withPolicyHash, type PolicyState,
+} from './policy.js';
 
 /**
  * The instance policy (policy.ts) in a node run: read once per node execution, before its first item, and the same for
@@ -79,11 +82,40 @@ function stampPolicyHash(out: INodeExecutionData[][], hash: string, runSteps: bo
 }
 
 /**
- * The RPA Browser credential's data, after the policy's services.browser allowed its endpoint (InstancePolicyError
- * when not, before anything connects). An endpoint the credential cannot describe throws its own ConfigError.
+ * The RPA Browser credential's endpoint, after the policy's services.browser allowed it (InstancePolicyError when not,
+ * before anything connects), with the policy hash of a valid policy (`policyHash`): the engine sends it to a Browser
+ * Server as X-RPA-Policy-Hash, so a browser service that requires a policy (BROWSER_GATE_REQUIRE_POLICY) takes the
+ * session. An endpoint the credential cannot describe throws its own ConfigError.
  */
-export async function allowedBrowser<T extends CredentialData>(ctx: object, data: T): Promise<T> {
-  checkBrowserEndpoint(await executionPolicy(ctx), browserConfig(data));
+export async function allowedBrowser(ctx: object, data: CredentialData): Promise<BrowserEndpoint> {
+  const policy = await executionPolicy(ctx);
+  const endpoint = browserConfig(data);
+  checkBrowserEndpoint(policy, endpoint);
+  return withPolicyHash(endpoint, policy);
+}
+
+/** The credentials that hold secrets, each with the name a refusal gives it. Both carry Require Instance Policy. */
+export const SECRET_CREDENTIALS = { [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.secretVariables]: 'RPA Secret Variables' } as const;
+export type SecretCredential = keyof typeof SECRET_CREDENTIALS;
+/** The switch's field on both credentials: "Require Instance Policy". Stored in credentials: never rename it. */
+export const REQUIRE_POLICY_FIELD = 'requireInstancePolicy';
+
+/**
+ * The only way the node reads a credential that holds secrets (RPA Site Login, RPA Secret Variables): every operation,
+ * mode and lane goes through here (a test scans the node's code for any other getCredentials of these two types).
+ *
+ * An invalid policy refuses before n8n is asked for the credential. Otherwise n8n hands over the credential as a whole
+ * (it decrypts no single field), and the switch is the only field read here: with Require Instance Policy on and no
+ * valid policy, PolicyInvalidError (policy_invalid) is thrown and the data is dropped, before any value of it is used.
+ * The switch counts as off only when it is false or absent (n8n fills in its default, false, for a credential saved
+ * before it existed); anything else counts as on.
+ */
+export async function secretCredential(ctx: Pick<NodeContext, 'getCredentials'>, type: SecretCredential, i: number): Promise<CredentialData> {
+  const policy = await executionPolicy(ctx);
+  if (policy.state === 'invalid') throw new PolicyInvalidError(policy.reason);
+  const data = await ctx.getCredentials(type, i);
+  const on = data[REQUIRE_POLICY_FIELD];
+  if (on !== false && on !== undefined) requirePolicy(policy, `The ${SECRET_CREDENTIALS[type]} credential has Require Instance Policy on, so it`);
   return data;
 }
 

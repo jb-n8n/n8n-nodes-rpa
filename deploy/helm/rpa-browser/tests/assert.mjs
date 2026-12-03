@@ -28,7 +28,7 @@ const SETS = [
     image: 'ghcr.io/example/rpa-browser:1.63.0',
   },
   {
-    name: 'hpa', release: 'browsers', namespace: 'automation', mode: 'hpa-cpu', drainSeconds: 900, sessions: 6,
+    name: 'hpa', release: 'browsers', namespace: 'automation', mode: 'hpa-cpu', drainSeconds: 900, sessions: 6, requirePolicy: true,
     secret: { name: 'browser-gate', key: 'gate-token' },
     n8nPods: { app: 'n8n-worker' }, n8nNamespaces: null, metricsFrom: [],
     networkPolicy: true, podMonitor: false, cilium: false, min: 2, max: 10, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
@@ -65,6 +65,10 @@ const SETS = [
       adminFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
       databaseTo: [{ ipBlock: { cidr: '10.20.0.0/24' } }],
       serviceMonitor: true, ingress: false,
+      console: {
+        issuer: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0', clientId: '11111111-1111-1111-1111-111111111111',
+        secret: { name: 'rpa-console-oidc', key: 'client-secret' }, url: 'https://rpa-admin.example.com', ca: { name: 'rpa-console-idp-ca', key: 'ca.crt' }, identityProviderTo: [{ ipBlock: { cidr: '0.0.0.0/0' } }],
+      },
     },
   },
   {
@@ -377,6 +381,7 @@ for (const set of SETS) {
     assert.equal(env.BROWSER_GATE_MAX_SESSIONS, String(set.sessions));
     assert.equal(env.BROWSER_GATE_PORT, String(GATE_PORT));
     assert.equal(env.BROWSER_GATE_METRICS_PORT, String(METRICS_PORT));
+    assert.equal(env.BROWSER_GATE_REQUIRE_POLICY, set.requirePolicy ? '1' : '0', 'requirePolicy, off unless set');
     assert.equal(env.XDG_CACHE_HOME, '/tmp/.cache', 'caches go to the writable /tmp');
     assert.equal(env.XDG_CONFIG_HOME, '/tmp/.config', 'config goes to the writable /tmp');
     assert.deepEqual(c.readinessProbe.httpGet, { path: '/healthz', port: 'gate' });
@@ -543,6 +548,21 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_FILE, undefined, 'no admin key unless control.adminKey.existingSecret');
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_EXPIRES, undefined);
     }
+    if (c.console) {
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_OIDC_CLIENT_SECRET_FILE.value), { kind: 'Secret', name: c.console.secret.name, key: c.console.secret.key, mode: 0o440 });
+      assert.equal(e.RPA_CONTROL_OIDC_ISSUER.value, c.console.issuer);
+      assert.equal(e.RPA_CONTROL_OIDC_CLIENT_ID.value, c.console.clientId);
+      assert.equal(e.RPA_CONTROL_CONSOLE_URL.value, c.console.url);
+      if (c.console.ca) {
+        assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_OIDC_CA_FILE.value), { kind: 'ConfigMap', name: c.console.ca.name, key: c.console.ca.key, mode: 0o444 });
+      } else {
+        assert.equal(e.RPA_CONTROL_OIDC_CA_FILE, undefined, 'no CA file unless control.console.caConfigMap.name');
+      }
+    } else {
+      for (const name of ['RPA_CONTROL_OIDC_ISSUER', 'RPA_CONTROL_OIDC_CLIENT_ID', 'RPA_CONTROL_OIDC_CLIENT_SECRET_FILE', 'RPA_CONTROL_CONSOLE_URL', 'RPA_CONTROL_OIDC_CA_FILE']) {
+        assert.equal(e[name], undefined, `no console unless control.console.issuer (${name})`);
+      }
+    }
     // Only the migration Job reads the owner role's URL; the service never mounts it, and the Job never mounts the runtime one.
     const owner = c.migrateSecret?.name;
     if (owner) assert.ok(!JSON.stringify(deployment()).includes(owner), 'the service never mounts the owner role');
@@ -567,7 +587,7 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_TRUSTED_PROXIES, undefined, 'no proxy is trusted unless control.trustedProxies names it');
     }
     if (c.databaseCa) {
-      const ca = pod().volumes.find((v) => v.configMap);
+      const ca = pod().volumes.find((v) => v.name === 'database-ca');
       assert.deepEqual([ca.configMap.name, ca.configMap.items[0].key], [c.databaseCa.name, c.databaseCa.key]);
     }
   });
@@ -625,9 +645,9 @@ function controlChecks(set, all, t) {
     assert.ok(!JSON.stringify(ing).includes('-admin'), 'the Ingress never reaches the admin listener');
   });
 
-  t('control: one NetworkPolicy per listener; the admin listener only from named namespaces and pods', () => {
+  t('control: one NetworkPolicy per listener and one between the replicas; the admin listener only from named namespaces and pods', () => {
     const policies = ofKind(control, 'NetworkPolicy');
-    assert.equal(policies.length, 2);
+    assert.equal(policies.length, 3);
     const podLabels = deployment().spec.template.metadata.labels;
     for (const np of policies) assert.ok(matches(np.spec.podSelector.matchLabels, podLabels), `${np.metadata.name} selects the RPA Control pod`);
     const service = named('NetworkPolicy', base);
@@ -640,7 +660,8 @@ function controlChecks(set, all, t) {
     assert.deepEqual(service.spec.egress, [
       { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
       { to: c.databaseTo, ports: [{ port: 5432, protocol: 'TCP' }] },
-    ], 'egress: DNS and the database, nothing else');
+      ...(c.console ? [{ to: c.console.identityProviderTo, ports: [{ port: 443, protocol: 'TCP' }] }] : []),
+    ], 'egress: DNS, the database and (with the console) the identity provider on 443, nothing else');
     const admin = named('NetworkPolicy', `${base}-admin`);
     assert.deepEqual(admin.spec.policyTypes, ['Ingress']);
     if (c.adminFrom.length === 0) {
@@ -655,6 +676,15 @@ function controlChecks(set, all, t) {
       }
     }
     for (const np of policies) for (const rule of np.spec.ingress ?? []) assert.ok(rule.ports.length > 0 && rule.from.length > 0, 'no ingress rule for every port or every source');
+    // The replicas reach each other's admin listener, and nothing else: the service's pods only (not the migration Job),
+    // port 8081 only, both ways.
+    const replicas = named('NetworkPolicy', `${base}-replicas`);
+    const selector = deployment().spec.selector.matchLabels;
+    assert.deepEqual(replicas.spec.podSelector.matchLabels, selector);
+    assert.deepEqual(replicas.spec.policyTypes, ['Ingress', 'Egress']);
+    assert.deepEqual(replicas.spec.ingress, [{ from: [{ podSelector: { matchLabels: selector } }], ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }]);
+    assert.deepEqual(replicas.spec.egress, [{ to: [{ podSelector: { matchLabels: selector } }], ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }]);
+    for (const job of ofKind(control, 'Job')) assert.ok(!matches(selector, job.spec.template.metadata.labels), 'the migration Job is not one of the replicas');
   });
 
   t('control: a disruption budget, and the ServiceMonitor on the admin listener', () => {
