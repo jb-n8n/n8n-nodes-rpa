@@ -1,0 +1,369 @@
+# RPA Control on Kubernetes and Amazon ECS
+
+RPA Control is the service your Windows machines dial out to; n8n asks it for a free machine and the run goes through
+it. [The compose install](rpa-control.md) runs it on one Docker host. This page runs it the way a cluster runs other
+services: with the `rpa-browser` Helm chart (or the `k8s-browser` Terraform module, which installs that chart) on
+Kubernetes, and with the `aws-ecs-control` Terraform module on Amazon ECS ([Amazon ECS](#amazon-ecs), at the end).
+
+**One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `control.publicHosts`, which the
+chart passes as `RPA_CONTROL_PUBLIC_HOSTS`) and the RPA Control credential in n8n (**RPA Control URL**) use the same
+`https://host[:port]`, for example `https://rpa.example.com`. Write the port only when it is not 443. RPA Control binds
+the client keys it makes to that address, and there is no `http://` address for the machines or for n8n. On this page,
+put your own name in place of `rpa.example.com`, your namespace in place of `rpa` and your release in place of
+`rpa-browser`. RPA Control's objects are named after the release: `rpa-browser-control` (the Deployment and the service
+listener's Service), `rpa-browser-control-admin` (the admin listener's Service) and `rpa-browser-control-migrate` (the
+migration Job).
+
+## 1. What you need
+
+- **The `rpa-browser` chart installed, or ready to install.** RPA Control is a section of the same chart
+  ([chart README](../../deploy/helm/rpa-browser/README.md)), off by default: the browser service's values stay as they
+  are, and a release that does not turn it on upgrades in place.
+- **A CNI that enforces NetworkPolicy.** The chart's policies are what keep everything but the machines away from the
+  service listener and everything but your named pods away from the admin listener.
+- **A PostgreSQL 13 or later database for RPA Control alone**, reachable from the cluster, for example a managed one.
+  The chart does not run a database.
+- **A DNS name** for the one address, and a way in for the machines on TCP 443: a `LoadBalancer` Service (TLS in the
+  pod) or your ingress controller (TLS at the ingress). See [4. The values](#4-the-values).
+- **A certificate for that name**, from a public certificate authority or your own. Every Windows machine and n8n must
+  trust it, as on [the compose page](rpa-control.md#1-what-you-need).
+- **The image** `ghcr.io/jb-n8n/rpa-control`, released with `rpa-browser` under the same version and tag. Check it as
+  the browser image: `gh attestation verify oci://ghcr.io/jb-n8n/rpa-control:<version> --repo jb-n8n/n8n-nodes-rpa`.
+
+## 2. The database
+
+RPA Control uses two database roles. The **owner** runs the migrations and owns the tables; the **runtime** role has
+data rights only, so a compromised service cannot change the schema or the triggers that protect its audit records
+([Database roles](../../images/control/README.md#database-roles)). Make both roles and the database once, as an
+administrator of the database server, with the statements at the top of `images/control/migrations/0001_init.sql`
+(for RDS: [the module README](../../deploy/terraform/modules/aws-ecs-control/README.md#database-roles-on-rds) shows how
+to do it without a password on a command line or in a log).
+
+Each role connects with a `postgres://` URL, password included. With TLS to the database (do this outside a lab), the
+URL checks the server's certificate against your provider's CA certificate, which the chart mounts at
+`/etc/rpa-control/database-ca/ca.crt`:
+
+```
+postgres://rpa_control_app:<password>@db.example.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/etc/rpa-control/database-ca/ca.crt
+postgres://rpa_control_owner:<password>@db.example.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/etc/rpa-control/database-ca/ca.crt
+```
+
+Percent-encode any character of a password that is not a letter, a digit, `-`, `.`, `_` or `~`.
+
+## 3. The secrets
+
+The chart never creates a Secret and never takes a secret as a value. Each secret comes from a Secret you make in the
+release namespace (by hand, as below, or with External Secrets), and the chart mounts it into the pod as a file:
+RPA Control refuses a secret in its environment. Make the files in a folder only you can read, so that no secret is on
+a command line or in your shell history, and remove them afterwards:
+
+```sh
+mkdir -m 700 ~/rpa-control-secrets && cd ~/rpa-control-secrets
+```
+
+**The database URLs.** Write the runtime role's URL into `app.url` and the owner's into `owner.url` with an editor,
+one line each, then:
+
+```sh
+kubectl -n rpa create secret generic rpa-control-database --from-file=url=app.url
+kubectl -n rpa create secret generic rpa-control-database-owner --from-file=url=owner.url
+kubectl -n rpa create configmap rpa-control-database-ca --from-file=ca.crt=<your provider's CA bundle>.pem
+```
+
+Only the migration Job mounts the owner's URL; the service never sees it.
+
+**The certificate**, with TLS in the pod (the chain, the server's certificate first, and its unencrypted key):
+
+```sh
+kubectl -n rpa create secret tls rpa-control-tls --cert=chain.pem --key=key.pem
+```
+
+**The admin key** lets the `control` commands make enrollment tokens and client keys. It always has an end, which you
+set in `control.adminKey.expires`:
+
+```sh
+printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key
+kubectl -n rpa create secret generic rpa-control-admin --from-file=admin-key=admin-key
+```
+
+Then remove the folder: `rm admin-key app.url owner.url && cd && rmdir ~/rpa-control-secrets`. The admin commands run
+inside the pod, which reads the key from its own file, so you do not need a copy.
+
+## 4. The values
+
+Add a `control` section to the release's values file, beside the browser service's values. Every value is documented
+in `deploy/helm/rpa-browser/values.yaml`, and every one this page does not set has a safe default. These are the ones
+every install sets:
+
+```yaml
+control:
+  enabled: true
+  image:
+    tag: "<version>"
+  publicHosts:
+    - rpa.example.com
+  database:
+    urlSecret:
+      name: rpa-control-database
+    caConfigMap:
+      name: rpa-control-database-ca
+    migrate:
+      urlSecret:
+        name: rpa-control-database-owner
+  adminKey:
+    existingSecret: rpa-control-admin
+    expires: "2027-01-31T18:00:00Z"
+  networkPolicy:
+    database:
+      to:
+        - ipBlock:
+            cidr: 10.0.20.0/24
+```
+
+`control.image.tag` is the release, the same as the browser's. The admin key is there for day one (enrollment tokens
+and client keys need it); remove it when you are done ([6. Admin commands](#6-admin-commands)).
+`control.networkPolicy.database.to` is where the database is, the only place RPA Control may connect to besides DNS.
+The chart refuses to render without it, and refuses a range that covers a cloud metadata address. `control.replicas`
+stays 1 ([8. What is not there yet](#8-what-is-not-there-yet)).
+
+Then pick where TLS ends.
+
+### TLS in the pod
+
+RPA Control serves HTTPS and WSS itself with the certificate of `control.tls.existingSecret`, and the machines reach it
+through a TCP load balancer: the Service `rpa-browser-control` as a `LoadBalancer` on 443. The certificate never leaves
+the pod, and `externalTrafficPolicy: Local` keeps each machine's own address for RPA Control's per-address limits.
+
+```yaml
+control:
+  tls:
+    mode: pod
+    existingSecret: rpa-control-tls
+  service:
+    type: LoadBalancer
+    loadBalancerSourceRanges:
+      - 192.0.2.0/24
+  networkPolicy:
+    service:
+      from:
+        - ipBlock:
+            cidr: 192.0.2.0/24
+```
+
+- `control.service.loadBalancerSourceRanges` and `control.networkPolicy.service.from` are the machines' ranges as they
+  arrive at the pod. n8n's pods (`n8n.podSelector`) are admitted to the service listener without being listed.
+- Cloud load balancers take their options from `control.service.annotations`, for example a TCP (network) load balancer
+  that keeps the client's address. A load balancer that ends TLS itself does not fit this mode: use the next one.
+- n8n connects to the one address too. If its connection leaves the cluster and comes back through the load balancer,
+  it arrives from the cluster's outbound address, not from n8n's pod: add that address to both lists, or make the name
+  resolve to the Service inside the cluster (a CoreDNS rewrite of `rpa.example.com` to
+  `rpa-browser-control.rpa.svc.cluster.local`). n8n then still checks the certificate against `rpa.example.com`.
+- RPA Control reads the certificate at start: after you renew the Secret, run
+  `kubectl -n rpa rollout restart deploy/rpa-browser-control`.
+
+### TLS at the ingress
+
+TLS ends at your ingress controller (or another proxy in front), which forwards plain HTTP to the Service
+`rpa-browser-control` on port 80. Use this when your certificates already live at the ingress.
+
+```yaml
+control:
+  tls:
+    mode: proxy
+  ingress:
+    enabled: true
+    className: nginx
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    tlsSecretName: rpa-control-ingress-tls
+  networkPolicy:
+    service:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+```
+
+- `control.networkPolicy.service.from` must name the proxy and nothing else: the listener is plain HTTP, so it must not
+  be reachable any other way. n8n's pods are not admitted here; n8n reaches RPA Control through the ingress, at the one
+  address.
+- **Trusted proxies.** By default RPA Control trusts no `X-Forwarded-For`, and its per-address limits count the
+  ingress controller's own addresses, so the machines behind it share them. `control.trustedProxies`
+  (`RPA_CONTROL_TRUSTED_PROXIES`) makes the limits count each machine: RPA Control reads the header from the right and
+  takes the first address that is not listed. The trusted ranges must hold only the load balancer or ingress: a range
+  with anything else in it, such as the cluster's pod or node range where n8n runs user code, lets that thing choose
+  the address it is counted under. List the controller's addresses only if they are fixed, for example a dedicated
+  range or node pool.
+- The machines and n8n keep long-lived WebSockets open: raise the controller's read and send timeouts above RPA
+  Control's 20 s pings, as in the annotations above for ingress-nginx.
+- `control.service.type` stays `ClusterIP`, and the chart refuses `control.ingress.enabled` with TLS in the pod.
+
+## 5. Install
+
+```sh
+helm upgrade --install rpa-browser deploy/helm/rpa-browser -n rpa -f values.yaml
+kubectl -n rpa get pods -l app.kubernetes.io/component=control
+```
+
+Before the Deployment, a Job (`rpa-browser-control-migrate`, a Helm hook) applies the schema with the owner role. The
+pod shows `Running` and `1/1` once RPA Control has checked the schema as the runtime role and opened its listeners. When
+it does not, read why: RPA Control stops at start with one line that names the setting or the file that is wrong.
+
+```sh
+kubectl -n rpa logs job/rpa-browser-control-migrate
+kubectl -n rpa logs deploy/rpa-browser-control
+```
+
+Point the DNS name at the load balancer's address (`kubectl -n rpa get service rpa-browser-control`, or your ingress),
+then check it from a machine's network: `https://rpa.example.com/healthz` answers `{"status":"ok"}`.
+
+With Terraform, the `k8s-browser` module takes the same values as its `control` input
+([module README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-control)):
+
+```hcl
+module "rpa_browser" {
+  source = "../../modules/k8s-browser"
+
+  namespace         = "rpa"
+  token_secret_name = "rpa-browser-token"
+  image             = { repository = "ghcr.io/jb-n8n/rpa-browser", tag = "<version>" }
+  n8n_pod_selector  = { "app.kubernetes.io/component" = "worker" }
+
+  control = {
+    image           = { tag = "<version>" }
+    public_hosts    = ["rpa.example.com"]
+    tls_mode        = "pod"
+    tls_secret_name = "rpa-control-tls"
+    database_url    = { secret_name = "rpa-control-database" }
+    database_ca     = { config_map_name = "rpa-control-database-ca" }
+    migrate_url     = { secret_name = "rpa-control-database-owner" }
+    admin_key       = { secret_name = "rpa-control-admin", expires = "2027-01-31T18:00:00Z" }
+    service_type    = "LoadBalancer"
+    service_from    = [{ cidr = "192.0.2.0/24" }]
+    database_to     = [{ cidr = "10.0.20.0/24" }]
+  }
+}
+```
+
+Its output `control_address` is the one address.
+
+## 6. Admin commands
+
+The admin commands run inside the pod, which reaches the admin listener on its own loopback with its own admin key.
+Nothing outside the pod needs the key:
+
+```sh
+kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control machines
+```
+
+Every command of [the compose page](rpa-control.md) works the same way, with `kubectl -n rpa exec
+deploy/rpa-browser-control --` in place of `docker compose exec control`:
+
+```sh
+kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control token --pool erp
+kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control key create --pools erp
+kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control key list
+kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control revoke <name>
+```
+
+A token or a client key is printed once. Then go on with [the RPA Control credential](rpa-control.md#7-the-rpa-control-credential-in-n8n)
+and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on the compose page.
+
+- **Who may run them**: whoever may `exec` into pods of the namespace. Give that right (`pods/exec`) to administrators
+  of RPA Control only.
+- **Turn the admin key off** when you are done: remove `control.adminKey` from the values and upgrade, then delete the
+  Secret `rpa-control-admin`. To turn it on again, make a new key (section 3) with a new `expires`.
+- **The admin listener on the network.** With `networkPolicy.enabled` the admin listener (8081: admin API and
+  `/metrics`) listens on the pod's address behind its own NetworkPolicy and the Service `rpa-browser-control-admin`.
+  Only the pods and namespaces in `control.networkPolicy.admin.from` reach it, for example your Prometheus with
+  `control.serviceMonitor.enabled`; an address range is refused. Without `networkPolicy.enabled` it stays on the pod's
+  loopback. Never admit n8n: n8n runs user code.
+
+## 7. Upgrade and roll back
+
+**Upgrade.** Set `control.image.tag` (and the browser's `image.tag`) to the new version and run the same
+`helm upgrade`. The migration Job runs first, with the new image. Then the old pod stops before the new one starts,
+because two replicas must not serve at once: the machines connect again on their own within a minute, and a run that
+goes through RPA Control at that moment fails as when a connection drops. Upgrade when no bot runs. With
+`control.database.migrate.enabled: false`, run the migration step yourself first (`entrypoint.sh migrate`, with the
+owner's URL in `RPA_CONTROL_DATABASE_URL_FILE`): RPA Control refuses to start on a schema behind its build.
+
+**Roll back by one release.** Migrations only add, so the previous release can run on the new schema, but it refuses
+to start on it until you allow it. Run `helm upgrade` with the previous `control.image.tag` and
+`control.database.allowNewerSchema: true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`); `helm rollback` alone restores the old
+values without that switch. Turn the switch off again when you roll forward.
+
+**A new certificate or a new admin key** in an existing Secret: RPA Control reads files at start only, so run
+`kubectl -n rpa rollout restart deploy/rpa-browser-control`.
+
+## 8. What is not there yet
+
+- **One replica.** `control.replicas` must be 1, and the chart refuses any other count: two replicas need leadership
+  between them (a lease in the database), which a later release adds. Until then a node drain or an upgrade stops RPA
+  Control for the time its pod takes to start again, and the PodDisruptionBudget does not hold a drain back.
+- **No web console.** The admin commands, the admin API and `/metrics` are what there is.
+- **No database in the chart.** Bring your own PostgreSQL; the chart only reaches it.
+
+## Amazon ECS
+
+The `aws-ecs-control` module runs RPA Control as one Fargate task in an existing ECS cluster, next to an n8n on ECS,
+behind a load balancer on 443 ([module README](../../deploy/terraform/modules/aws-ecs-control/README.md),
+[example](../../deploy/terraform/examples/ecs-control)). The one address rule is the same; the module's
+`control_address` output is that address, and its `notes` output lists what is left after `terraform apply`.
+
+```hcl
+module "rpa_control" {
+  source = "../../modules/aws-ecs-control"
+
+  vpc_id       = "vpc-0123456789abcdef0"
+  subnet_ids   = ["subnet-0123456789abcdef1", "subnet-0123456789abcdef2"]
+  cluster_arn  = "arn:aws:ecs:eu-west-1:111122223333:cluster/n8n"
+  image        = "ghcr.io/jb-n8n/rpa-control:<version>"
+  public_hosts = ["rpa.example.com"]
+
+  load_balancer = {
+    type          = "network"
+    allowed_cidrs = ["192.0.2.0/24"]
+  }
+  n8n_security_group_ids     = ["sg-0123456789abcdef3"]
+  tls_certificate_secret_arn = "<ARN of the certificate chain's secret>"
+  tls_key_secret_arn         = "<ARN of the key's secret>"
+
+  rds             = { admin_security_group_ids = ["sg-0123456789abcdef4"] }
+  database_ca_pem = file("eu-west-1-bundle.pem")
+
+  admin_key_secret_arn = "<ARN of the admin key's secret>"
+  admin_key_expires    = "2027-01-31T18:00:00Z"
+}
+```
+
+- **What reaches it.** Only TCP 443 on the load balancer, from `load_balancer.allowed_cidrs` (the machines) and n8n's
+  security groups; the task's 8080 only from the load balancer. The admin listener is never behind the load balancer.
+- **Where TLS ends.** `type = "network"` (the default): TLS passes through and RPA Control serves it with the
+  certificate and key in Secrets Manager, as TLS in the pod above; client address preservation puts each machine's
+  address on the connection, and no proxy is trusted. `type = "application"`: the load balancer ends TLS with an ACM
+  `certificate_arn` and appends the address it saw to `X-Forwarded-For`, and the module trusts the load balancer's
+  subnets (`RPA_CONTROL_TRUSTED_PROXIES`). The trusted ranges must hold only the load balancer, so the module needs
+  `load_balancer.subnet_ids` of its own there, none of the task's `subnet_ids`, and refuses the plan without them.
+- **Secrets.** Each secret is a Secrets Manager ARN; no input takes a secret value, so none is in the plan or the state.
+  ECS has no secret files: a short shell at the start of the container writes each secret to a file on the task's own
+  storage and removes it from the environment before RPA Control starts. That is why the module runs on Fargate only
+  ([Secrets as files](../../deploy/terraform/modules/aws-ecs-control/README.md#secrets-as-files)).
+- **The database.** With `rds`, the module makes an encrypted, Multi-AZ PostgreSQL and the two role passwords; you make
+  the roles once ([Database roles on RDS](../../deploy/terraform/modules/aws-ecs-control/README.md#database-roles-on-rds)).
+  Or give `database_url_secret_arn` and `migrate_database_url_secret_arn` for a database you run.
+- **Admin commands.** The task has no ECS Exec (that needs a task role, and the task has none), and its admin listener
+  stays on its loopback. To run the commands, set `admin_security_group_ids` to a bastion's security group, then from your computer
+  forward a port through the bastion to the task's address (`aws ecs describe-tasks`), for example with
+  `aws ssm start-session --document-name AWS-StartPortForwardingSessionToRemoteHost`, and run
+  `npx n8n-nodes-rpa control machines --admin-key-file admin-key` against `http://127.0.0.1:8081`, with the admin key
+  in a file only you can read. Remove `admin_security_group_ids` again when you are done.
+- **Upgrade.** Change `image` to the new version and apply. The task's `migrate` container runs the migrations with the
+  owner role first; the old task stops before the new one starts, as on Kubernetes. Roll back by one release with the
+  previous `image` and `allow_newer_schema = true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`), and set it back to `false` when
+  you roll forward.
+- **One task.** The same limit as on Kubernetes: one RPA Control until the later leadership work.

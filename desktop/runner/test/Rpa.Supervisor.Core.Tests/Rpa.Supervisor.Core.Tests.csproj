@@ -13,14 +13,15 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rpa.Supervisor.Core\Rpa.Supervisor.Core.csproj" />
   </ItemGroup>
-  <!-- The machine key in the Windows key store, the protected files and the supervisor's own files (Rpa.Supervisor, a
+  <!-- The machine key in the Windows key store, the protected files, the supervisor's own files and its WinHTTP and DPAPI calls (Rpa.Supervisor, a
        Windows program this project cannot reference) are compiled in here as well, for the tests of the Windows
-       category (MachineKeyWindowsTests, ProtectedFileWindowsTests, SupervisorFilesWindowsTests). The desktop workflow's
+       category (MachineKeyWindowsTests, ProtectedFileWindowsTests, SupervisorFilesWindowsTests, ProxySettingsTests). The desktop workflow's
        core-tests job leaves that category out on Linux; its windows job runs it. -->
   <ItemGroup>
     <Compile Include="..\..\src\Rpa.Supervisor\MachineKey.cs" Link="Windows\MachineKey.cs" />
     <Compile Include="..\..\src\Rpa.Supervisor\ProtectedFile.cs" Link="Windows\ProtectedFile.cs" />
     <Compile Include="..\..\src\Rpa.Supervisor\SupervisorFiles.cs" Link="Windows\SupervisorFiles.cs" />
+    <Compile Include="..\..\src\Rpa.Supervisor\WindowsProxy.cs" Link="Windows\WindowsProxy.cs" />
   </ItemGroup>
   <!-- The rpa-control/1 fixtures (images/control/protocol/fixtures, shared with RPA Control and the engine) are read from
        the source tree by ControlMessagesTests, not copied into the output, so a fixture removed there is gone here too. -->

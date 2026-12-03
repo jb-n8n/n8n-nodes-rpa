@@ -58,5 +58,8 @@ for vars in "$HERE"/values/*.tfvars; do
       expect "kube-dns still allowed next to dns_ip_blocks" 'k8s-app: kube-dns'; expect "the NodeLocal DNSCache block" 'cidr: 169.254.20.10/32' ;;
     minimal) expect "a CPU HPA" '^kind: HorizontalPodAutoscaler$'; refuse "a ScaledObject" '^kind: ScaledObject$' ;;
     none) refuse "a scaler" '^kind: (ScaledObject|HorizontalPodAutoscaler)$'; expect "2 fixed replicas" '^  replicas: 2$' ;;
+    control) expect "the RPA Control Deployment" '^  name: rpa-browser-control$'; expect "the migration Job" '^kind: Job$'
+      expect "the ServiceMonitor" '^kind: ServiceMonitor$'; expect "TLS in the pod" 'RPA_CONTROL_TLS_CERT_FILE' ;;
+    *) refuse "RPA Control without control" 'rpa-control' ;;
   esac
 done

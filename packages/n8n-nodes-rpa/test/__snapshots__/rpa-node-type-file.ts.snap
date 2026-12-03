@@ -526,6 +526,20 @@ export interface PlaywrightV2Params {
  */
     allowedRequests?: string | Expression<string>;
 /**
+ * Whether the approver lets AI repair work on this bot, as chosen on the review page. Signed with the steps in a key-pair approval (RPA Step Signing with Key Type Ed25519); an HMAC approval carries no AI choice. Map it from the approval answer.
+ * @hint Key-pair approvals only
+ * @displayOptions.show { operation: ["signSteps"] }
+ * @default true
+ */
+    aiRepairAllowed?: boolean | Expression<boolean>;
+/**
+ * Whether the approver lets an AI repair of this bot send screenshots to the model, as chosen on the review page. Signed with the steps in a key-pair approval (RPA Step Signing with Key Type Ed25519); an HMAC approval carries no AI choice. Map it from the approval answer.
+ * @hint Key-pair approvals only
+ * @displayOptions.show { operation: ["signSteps"] }
+ * @default false
+ */
+    picturesAllowed?: boolean | Expression<boolean>;
+/**
  * Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Signing key and Site Login. RPA: Import and approve a bot does this before its review page.
  * @hint On signs and records nothing
  * @displayOptions.show { operation: ["signSteps"] }

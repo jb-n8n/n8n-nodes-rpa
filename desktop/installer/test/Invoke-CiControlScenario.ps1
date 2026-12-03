@@ -18,6 +18,12 @@
 #      the same command with the good token then installs. It makes no firewall rule,
 #      records outbound and 127.0.0.1, nothing listens on the runner's ports but on the loopback, the machine comes
 #      online, and neither what the install says, install.log nor the supervisor's log holds the token.
+#      Both runs reach RPA Control through a forward proxy that asks for a user name and password
+#      (forward-proxy.mjs on 127.0.0.1:18128, tunnels to 127.0.0.1:8443 only), with -Proxy, -ProxyCredentialFile and
+#      the test CA pinned with -ControlCa. Before them, an install without the proxy's credentials and one with another
+#      CA pinned are refused by the reach check before anything changes (HTTP 407; the pinned CA). Afterwards rpa
+#      status and the supervisor's log name the route and the pin, the proxy carried the supervisor's tunnels (the
+#      machine leg and, in step 6, the data channel), and no output, log or connection.json holds the proxy's password.
 #   6. The scenario as an n8n worker against that install: the worker leg with the client key, RPA Control's ready, then
 #      every step goes worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
 #
@@ -227,12 +233,49 @@ $line | & dotnet $Scenario --describe-input
   $said | ForEach-Object { Write-Host "  | $_" }
   Assert ($code -eq 0 -and -not (Test-Path -LiteralPath $data)) "Uninstall-Rpa.ps1 -RemoveData exits 0 (it was $code) and the data directory, connection.json in it, is gone"
 
+  # From here on RPA Control is reached through a forward proxy that asks for a user name and password, as a company's
+  # proxy does, with the test CA pinned. The proxy's password is a secret: in files under -Work only, never on a
+  # command line.
+  $proxyAddress = '127.0.0.1:18128'
+  $proxyUrl = "http://$proxyAddress"
+  $proxyPassword = New-Secret
+  Write-SecretFile "$Work\proxy-users" "rpa-ci-proxy`n$proxyPassword`n"
+  Write-SecretFile "$Work\proxy-credential" "rpa-ci-proxy`r`n$proxyPassword`r`n"
+  $processes += Start-Process -FilePath node -ArgumentList (Join-Path $Workspace 'desktop\installer\test\forward-proxy.mjs'), '--listen', $proxyAddress, '--allow', $public, '--users', "$Work\proxy-users", '--log', "$Out\forward-proxy.log" `
+    -WindowStyle Hidden -PassThru -RedirectStandardOutput "$Out\forward-proxy-stdout.log" -RedirectStandardError "$Out\forward-proxy-stderr.log"
+  $listening = $false
+  for ($i = 0; $i -lt 30 -and -not $listening; $i++) { Start-Sleep -Milliseconds 500; $listening = [bool](Select-String -LiteralPath "$Out\forward-proxy.log" -Pattern 'listening' -Quiet -ErrorAction SilentlyContinue) }
+  Assert $listening "the forward proxy listens on $proxyAddress and asks for sign-in"
+  function Get-ProxyLines { @(Get-Content -LiteralPath "$Out\forward-proxy.log" -ErrorAction SilentlyContinue) }
+  # Another root CA, to pin in place of the one RPA Control's certificate chains to.
+  $otherKey = [Security.Cryptography.ECDsa]::Create($curve)
+  $otherRequest = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=RPA CI other CA', $otherKey, [Security.Cryptography.HashAlgorithmName]::SHA256)
+  $otherRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true, $false, 0, $true))
+  [IO.File]::WriteAllText("$Work\other-ca.pem", $otherRequest.CreateSelfSigned($now.AddDays(-1), $now.AddDays(2)).ExportCertificatePem())
+  $proxyLeaked = { param([string]$text) $text.Contains($proxyPassword) }
+
+  # The reach check refuses before anything changes: the proxy's credentials missing (HTTP 407), and another CA pinned.
+  Write-SecretFile "$Work\enrollment-token" ('rpa_et_' + ('A' * 43))
+  foreach ($case in @(
+      @{ What = 'without the proxy''s credentials'; Arguments = @('-ControlCa', "$Work\ca.cer"); Expected = '*HTTP 407*' }
+      @{ What = 'with another CA pinned'; Arguments = @('-ProxyCredentialFile', "$Work\proxy-credential", '-ControlCa', "$Work\other-ca.pem"); Expected = '*pinned at enrollment*' }
+    )) {
+    $global:LASTEXITCODE = 0
+    $arguments = $case.Arguments
+    $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Install-Rpa.ps1') -User $OutboundUser -ControlUrl $controlUrl -EnrollmentTokenFile "$Work\enrollment-token" -Name $OutboundName -Proxy $proxyUrl @arguments -Force 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $said | ForEach-Object { Write-Host "  | $_" }
+    Assert ($code -eq 1 -and @($said | Where-Object { $_ -like "RPA Control could not be reached at $controlUrl ($($case.Expected)" }).Count -eq 1 -and $said -contains 'Nothing was changed.') "an install $($case.What) is refused by the reach check (exit code $code)"
+    Assert (-not (Test-Path -LiteralPath $data) -and -not (& $proxyLeaked ($said -join "`n"))) "nothing was made, and what it says holds no proxy password ($($case.What))"
+  }
+  Assert (@(Get-ProxyLines | Where-Object { $_ -eq "CONNECT ${public}: 407 no credentials" }).Count -ge 1) 'the proxy asked the check without credentials to sign in'
+
   # First with a made-up token of the token's form (not a secret), which RPA Control refuses at the last step: the undo
   # removes the user and the data directory the run made, so the same command with a good token then installs.
-  Write-SecretFile "$Work\enrollment-token" ('rpa_et_' + ('A' * 43))
+  $route = @('-Proxy', $proxyUrl, '-ProxyCredentialFile', "$Work\proxy-credential", '-ControlCa', "$Work\ca.cer")
   $started = Get-Date
   $global:LASTEXITCODE = 0
-  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Install-Rpa.ps1') -User $OutboundUser -ControlUrl $controlUrl -EnrollmentTokenFile "$Work\enrollment-token" -Name $OutboundName -Force 2>&1 | ForEach-Object { "$_" })
+  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Install-Rpa.ps1') -User $OutboundUser -ControlUrl $controlUrl -EnrollmentTokenFile "$Work\enrollment-token" -Name $OutboundName @route -Force 2>&1 | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
   $said | ForEach-Object { Write-Host "  | $_" }
   Write-Host ("  the refused install took {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
@@ -246,7 +289,7 @@ $line | & dotnet $Scenario --describe-input
 
   $started = Get-Date
   $global:LASTEXITCODE = 0
-  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Install-Rpa.ps1') -User $OutboundUser -ControlUrl $controlUrl -EnrollmentTokenFile "$Work\enrollment-token" -Name $OutboundName -Force 2>&1 | ForEach-Object { "$_" })
+  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Install-Rpa.ps1') -User $OutboundUser -ControlUrl $controlUrl -EnrollmentTokenFile "$Work\enrollment-token" -Name $OutboundName @route -Force 2>&1 | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
   Remove-Item -LiteralPath "$Work\enrollment-token"
   $said | ForEach-Object { Write-Host "  | $_" }
@@ -264,6 +307,20 @@ $line | & dotnet $Scenario --describe-input
   Assert ((@($record.listenAddresses) -join ',') -eq '127.0.0.1') 'install.json has the RPA Supervisor listen on 127.0.0.1 only'
   Wait-Online $OutboundName
   Assert-LoopbackOnly 'install with -ControlUrl'
+  # The route: through the proxy, signed in, the CA pinned, said by rpa status and the supervisor's log, and taken.
+  $viaProxy = "through the proxy $proxyAddress given at enrollment, with the user name and password given then"
+  $status = @(& (Join-Path $Install 'rpa.cmd') status 2>&1 | ForEach-Object { "$_" })
+  $status | ForEach-Object { Write-Host "  status | $_" }
+  Assert ($status -contains "The connection to RPA Control goes $viaProxy.") 'rpa status says the connection goes through the proxy given at the install, signed in'
+  Assert (@($status | Where-Object { $_ -like "RPA Control's certificate must chain to the CA pinned at enrollment (SHA-256 *); the Windows trust store is not used." }).Count -eq 1) 'rpa status says the certificate must chain to the pinned CA'
+  $supervisorLog = [string](Get-Content -Raw -LiteralPath (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue)
+  Assert ($supervisorLog.Contains("goes $viaProxy.") -and $supervisorLog.Contains('must chain to the CA pinned at enrollment')) "the supervisor's log names the route and the pinned CA"
+  $tunnels = @(Get-ProxyLines | Where-Object { $_ -eq "CONNECT ${public}: tunnel" }).Count
+  Assert ($tunnels -ge 3) "the proxy carried the reach check, the enrollment and the supervisor's machine leg ($tunnels tunnels)"
+  $connectionText = [IO.File]::ReadAllText((Join-Path $data 'connection.json'))
+  Assert ($connectionText -match '"proxy":\s*"http://127\.0\.0\.1:18128/?"' -and $connectionText -match '"proxyCredential":' -and $connectionText -match '"ca":') 'connection.json holds the proxy, its protected credential and the pinned CA'
+  $leaked = (& $proxyLeaked ($said -join "`n")) -or (& $proxyLeaked ($status -join "`n")) -or (& $proxyLeaked $installLog) -or (& $proxyLeaked $supervisorLog) -or (& $proxyLeaked $connectionText) -or $connectionText.Contains('rpa-ci-proxy')
+  Assert (-not $leaked) "neither what the install and rpa status say, install.log, the supervisor's log nor connection.json holds the proxy's user name or password in clear"
 
   # The new install's policy allows no app yet: the two demo apps, as for the install before. Then no session of the
   # new bot user is left from the install's first sign-in, so the run's session is the supervisor's own.
@@ -289,10 +346,13 @@ $line | & dotnet $Scenario --describe-input
   $log | Select-Object -Last 30 | ForEach-Object { Write-Host "  log | $_" }
   Assert ($code -eq 0) "the protocol scenario passes through RPA Control (exit code $code)"
   Assert ([bool]($log | Select-String 'The data channel [0-9a-f]+ is open\.')) 'the supervisor served the run on a data channel'
+  $after = @(Get-ProxyLines | Where-Object { $_ -eq "CONNECT ${public}: tunnel" }).Count
+  Assert ($after -gt $tunnels) "the data channels went through the proxy too ($($after - $tunnels) more tunnels)"
+  Assert (-not (& $proxyLeaked ($log -join "`n"))) "the supervisor log holds no proxy password"
   Assert (-not ($log -join "`n").Contains($clientKey)) 'the supervisor log holds no client key'
   exit 0
 } finally {
   foreach ($p in $processes) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
   if ($caThumbprint) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$caThumbprint" -ErrorAction SilentlyContinue }
-  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
+  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token', 'proxy-users', 'proxy-credential') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
 }

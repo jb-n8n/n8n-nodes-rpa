@@ -1,0 +1,105 @@
+# With rds: RPA Control's own PostgreSQL, private and encrypted, and two generated role passwords.
+#
+# - The master user's password is managed by RDS in Secrets Manager (manage_master_user_password): never in the plan or
+#   state, and never given to the task. You use it once, to make the two roles (README: Database roles on RDS).
+# - The owner role (rpa_control_owner) runs the migrations, in the task's migrate container; the runtime role
+#   (rpa_control_app) runs RPA Control with data rights only. Their passwords are generated as aws-ecs-browser's token
+#   is: an ephemeral random_password written with the write-only secret_string_wo, so neither enters plan or state. To
+#   rotate one, change its secret_string_wo_version, apply, ALTER ROLE ... PASSWORD to match, and restart the service.
+# - The database's security group admits the database port from the task (and rds.admin_security_group_ids) only.
+
+resource "aws_security_group" "db" {
+  count = var.rds == null ? 0 : 1
+
+  name        = "${var.name}-db"
+  description = "RPA Control database: from the RPA Control task only"
+  vpc_id      = var.vpc_id
+  tags        = merge(var.tags, { Name = "${var.name}-db" })
+}
+
+resource "aws_vpc_security_group_ingress_rule" "db_from_task" {
+  count = var.rds == null ? 0 : 1
+
+  security_group_id            = aws_security_group.db[0].id
+  description                  = "RPA Control"
+  referenced_security_group_id = aws_security_group.task.id
+  ip_protocol                  = "tcp"
+  from_port                    = var.database_port
+  to_port                      = var.database_port
+  tags                         = var.tags
+}
+
+resource "aws_vpc_security_group_ingress_rule" "db_from_admin" {
+  for_each = var.rds == null ? {} : { for i, id in var.rds.admin_security_group_ids : tostring(i) => id }
+
+  security_group_id            = aws_security_group.db[0].id
+  description                  = "One-time role setup from an admin host"
+  referenced_security_group_id = each.value
+  ip_protocol                  = "tcp"
+  from_port                    = var.database_port
+  to_port                      = var.database_port
+  tags                         = var.tags
+}
+
+resource "aws_db_subnet_group" "this" {
+  count = var.rds == null ? 0 : 1
+
+  name       = var.name
+  subnet_ids = coalesce(var.rds.subnet_ids, var.subnet_ids)
+  tags       = var.tags
+}
+
+resource "aws_db_instance" "this" {
+  count = var.rds == null ? 0 : 1
+
+  identifier                  = var.name
+  engine                      = "postgres"
+  engine_version              = var.rds.engine_version
+  instance_class              = var.rds.instance_class
+  allocated_storage           = var.rds.allocated_storage
+  storage_type                = "gp3"
+  storage_encrypted           = true
+  kms_key_id                  = var.rds.kms_key_arn
+  db_name                     = "rpa_control"
+  username                    = "rpa_control_admin"
+  manage_master_user_password = true
+  port                        = var.database_port
+  db_subnet_group_name        = aws_db_subnet_group.this[0].name
+  vpc_security_group_ids      = [aws_security_group.db[0].id]
+  publicly_accessible         = false
+  multi_az                    = var.rds.multi_az
+  deletion_protection         = var.rds.deletion_protection
+  backup_retention_period     = var.rds.backup_retention_days
+  copy_tags_to_snapshot       = true
+  skip_final_snapshot         = false
+  final_snapshot_identifier   = "${var.name}-final"
+  auto_minor_version_upgrade  = true
+  # PostgreSQL 15 and later refuse connections without TLS by default (rds.force_ssl); RPA Control connects with
+  # sslmode=verify-full against database_ca_pem.
+  tags = var.tags
+}
+
+ephemeral "random_password" "role" {
+  for_each = var.rds == null ? toset([]) : toset(["app", "owner"])
+
+  # 40 letters and digits: nothing a URL, SQL or a shell needs escaped.
+  length  = 40
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "role" {
+  for_each = var.rds == null ? toset([]) : toset(["app", "owner"])
+
+  name_prefix = "${var.name}-db-${each.key}-"
+  description = "Password of the RPA Control database role rpa_control_${each.key} (${var.name})."
+  kms_key_id  = var.rds.kms_key_arn
+  tags        = var.tags
+}
+
+resource "aws_secretsmanager_secret_version" "role" {
+  for_each = var.rds == null ? toset([]) : toset(["app", "owner"])
+
+  secret_id                = aws_secretsmanager_secret.role[each.key].id
+  secret_string_wo         = ephemeral.random_password.role[each.key].result
+  secret_string_wo_version = 1
+}

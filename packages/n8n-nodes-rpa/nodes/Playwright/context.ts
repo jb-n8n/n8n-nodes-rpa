@@ -1,6 +1,6 @@
 import type {
   AINodeConnectionType, ContextType, ExecuteWorkflowData, IBinaryData, IContextObject, ICredentialDataDecryptedObject, IDataObject, IExecuteWorkflowInfo, INode,
-  INodeExecutionData, IWorkflowSettings, NodeConnectionType, NodeTypeAndVersion, WorkflowExecuteMode,
+  INodeExecutionData, IWorkflowSettings, NodeConnectionType, NodeExecutionHint, NodeTypeAndVersion, WorkflowExecuteMode,
 } from 'n8n-workflow';
 
 /**
@@ -24,6 +24,10 @@ export interface NodeContext {
   /** The workflow's settings: Sign Steps reads availableInMCP (optional so small test stubs may leave it out; n8n has it). */
   getWorkflowSettings?(): IWorkflowSettings;
   getExecutionId(): string;
+  /** n8n's instance id: a key-pair approval is bound to it (Sign Steps signs it, Run Steps checks it). */
+  getInstanceId(): string;
+  /** Hints n8n shows with the node's output in the execution (Run Steps: an HMAC approval's last day). */
+  addExecutionHints(...hints: NodeExecutionHint[]): void;
   /** The workflow's id (n8n always has it; optional so small test stubs may leave it out). Keys a failed repair's record. */
   getWorkflow?(): { id?: string };
   /** Evaluates an n8n expression (`{{ … }}`) for one item: Sign Steps reads who signed in on the approval form page. */

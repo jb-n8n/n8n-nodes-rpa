@@ -7,8 +7,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy, policyHashOf, PolicyInvalidError,
-  readInstancePolicy, requirePolicy, trustedKeysFor, type PolicyState,
+  acceptHmacUntilFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 
 const sha256 = (b: string | Uint8Array) => createHash('sha256').update(b).digest('hex');
@@ -265,6 +265,23 @@ describe('instance policy: the schema', () => {
     expect(reasonOf(await read('{"version":"1"}'))).toContain('"version" must be the number 1');
   });
 
+  it("acceptHmacUntil: a day (YYYY-MM-DD) no later than the node's own last day for HMAC approvals", async () => {
+    expect(policyOf(await read(json({ version: 1, acceptHmacUntil: engine.ACCEPT_HMAC_UNTIL }))).acceptHmacUntil).toBe('2027-06-30');
+    expect(policyOf(await read(json({ version: 1, acceptHmacUntil: '2026-12-31' }))).acceptHmacUntil).toBe('2026-12-31');
+    const problem = 'acceptHmacUntil must be a day written as YYYY-MM-DD, no later than 2027-06-30: a policy can only end HMAC (pw-steps/2) approvals earlier';
+    for (const day of ['2027-07-01', '2030-01-01', '2026-02-30', '2026-1-01', '31.12.2026', '2026-12-31T00:00:00Z', 20261231, null, '']) {
+      expect(reasonOf(await read(json({ version: 1, acceptHmacUntil: day }))), String(day)).toContain(problem);
+    }
+  });
+
+  it('maxApprovalDays: a whole number of days from 1 to 3,660', async () => {
+    expect(policyOf(await read(json({ version: 1, maxApprovalDays: 1 }))).maxApprovalDays).toBe(1);
+    expect(policyOf(await read(json({ version: 1, maxApprovalDays: engine.MAX_APPROVAL_DAYS }))).maxApprovalDays).toBe(3660);
+    for (const days of [0, -1, 3661, 1.5, '30', null, 1e300]) {
+      expect(reasonOf(await read(json({ version: 1, maxApprovalDays: days }))), String(days)).toContain('maxApprovalDays must be a whole number of days from 1 to 3,660');
+    }
+  });
+
   it('refuses an unknown key at every level, naming it', async () => {
     expect(reasonOf(await read('{"version":1,"sites":[]}'))).toContain('unknown key "sites" at the top level');
     expect(reasonOf(await read('{"version":1,"signing":{"trusted":[]}}'))).toContain('unknown key "trusted" in signing');
@@ -416,9 +433,19 @@ describe('instance policy: the rules', () => {
   const invalid: PolicyState = { state: 'invalid', reason: 'The instance policy in RPA_POLICY is not valid: it is empty. Nothing runs until it is fixed.', source: { kind: 'inline' } };
   const unset: PolicyState = { state: 'unset' };
 
+  it("acceptHmacUntil and maxApprovalDays: the policy's when set, else none (the node's defaults apply)", async () => {
+    expect(acceptHmacUntilFor(unset)).toBeUndefined();
+    expect(approvalDaysFor(unset)).toBeUndefined();
+    expect(acceptHmacUntilFor(await valid({}))).toBeUndefined();
+    expect(approvalDaysFor(await valid({}))).toBeUndefined();
+    const s = await valid({ acceptHmacUntil: '2027-01-31', maxApprovalDays: 90 });
+    expect(acceptHmacUntilFor(s)).toBe('2027-01-31');
+    expect(approvalDaysFor(s)).toBe(90);
+  });
+
   it('every rule refuses on an invalid policy with policy_invalid', () => {
     for (const check of [
-      () => trustedKeysFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid),
+      () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid),
       () => checkBrowserEndpoint(invalid, { mode: 'playwright', wsUrl: 'ws://browser:3000/' }), () => checkControlAddress(invalid, { url: 'https://c' }),
     ]) {
       expect(check).toThrow(PolicyInvalidError);
