@@ -110,12 +110,17 @@ function healthcheck(env) {
   });
 }
 
-test('the image\'s health check asks /healthz over HTTPS when the TLS settings are set, without trusting the certificate', { timeout: 20_000 }, async () => {
-  const tlsEnv = { RPA_CONTROL_TLS_CERT_FILE: CERT_PATH, RPA_CONTROL_TLS_KEY_FILE: KEY_PATH };
+test('the image\'s health check asks /healthz over HTTPS when the TLS settings are set, trusting the served certificate file only', { timeout: 20_000 }, async () => {
+  const tlsEnv = { RPA_CONTROL_TLS_CERT_FILE: SERVER.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com' };
+  const other = testCertificate('rpa.example.com');
   await withControl(async ({ service }) => {
     const listen = `127.0.0.1:${new URL(service).port}`;
-    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv }), 0, 'HTTPS on loopback');
+    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv }), 0, 'HTTPS on loopback, the name checked against the public host');
     assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen }), 1, 'plain HTTP to a TLS listener fails');
+    // The certificate is checked: another certificate file, or a public host it does not name, fails the check.
+    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv, RPA_CONTROL_TLS_CERT_FILE: other.certFile }), 1, 'another certificate');
+    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv, RPA_CONTROL_PUBLIC_HOSTS: 'other.example.com:8443' }), 1, 'another name');
+    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv, RPA_CONTROL_TLS_CERT_FILE: `${SERVER.certFile}.missing` }), 1, 'no file');
   });
   await withControl(async ({ service }) => {
     const listen = `127.0.0.1:${new URL(service).port}`;

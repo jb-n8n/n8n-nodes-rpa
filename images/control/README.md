@@ -35,8 +35,9 @@ both listeners carries `Cache-Control: no-store`, so no cache in between serves 
 **On Kubernetes**, point the liveness and readiness probes at `/healthz` on the service listener (port 8080 by
 default; `scheme: HTTPS` when RPA Control serves TLS itself, which the kubelet does without checking the certificate):
 the admin listener is on `127.0.0.1` and a probe from the kubelet cannot reach it there. The image's own health check
-asks the same `/healthz` on the container's loopback, over HTTPS when `RPA_CONTROL_TLS_CERT_FILE` is set, without
-checking the certificate (it names the public host, not the loopback address). To scrape
+asks the same `/healthz` on the container's loopback, over HTTPS when `RPA_CONTROL_TLS_CERT_FILE` is set. It needs no
+CA in a trust store: it trusts the certificate in that file and checks it against the first of
+`RPA_CONTROL_PUBLIC_HOSTS`, so a certificate that does not name that host makes the container unhealthy. To scrape
 `/metrics`, set `RPA_CONTROL_ADMIN_LISTEN` to the pod's address (`$(POD_IP):8081` from the downward API, or `8081` for
 every address) and add a NetworkPolicy that admits only the metrics scraper to that port.
 
