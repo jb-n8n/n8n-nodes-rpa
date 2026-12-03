@@ -139,7 +139,8 @@ Azure's WireServer, GCP's IPv6 metadata.
 {{- end -}}
 
 {{/*
-ipBlock peers as a YAML list, for a dict of root, cidrs, excepts, what (the value name, for messages) and allowInside.
+ipBlock peers as a YAML list, for a dict of root, cidrs, excepts, what (the value name, for messages), allowInside and,
+optionally, exceptsWhat and who (for messages; default egress.exceptCIDRs and the browser).
 The metadata ranges, then the excepts, are cut out of each CIDR that contains them. Kubernetes requires every except to
 lie inside its CIDR, so a CIDR that doesn't contain a range gets no except for it (and can't reach it anyway). A CIDR
 inside a metadata range or inside an except is refused, unless it is listed in allowInside (only NodeLocal DNSCache's
@@ -156,9 +157,9 @@ inside a metadata range or inside an except is refused, unless it is listed in a
     {{- range $e := uniq (concat $metadata $.excepts) -}}
       {{- if include "rpa-browser.cidrContains" (dict "outer" $e "inner" $cidr) -}}
         {{- if has $e $metadata -}}
-          {{- fail (printf "%s: %s is inside the metadata range %s, which the browser may never reach" $.what $cidr $e) -}}
+          {{- fail (printf "%s: %s is inside the metadata range %s, which %s may never reach" $.what $cidr $e ($.who | default "the browser")) -}}
         {{- end -}}
-        {{- fail (printf "egress.exceptCIDRs: %s covers all of %s entry %s; remove one of them" $e $.what $cidr) -}}
+        {{- fail (printf "%s: %s covers all of %s entry %s; remove one of them" ($.exceptsWhat | default "egress.exceptCIDRs") $e $.what $cidr) -}}
       {{- else if include "rpa-browser.cidrContains" (dict "outer" $cidr "inner" $e) -}}
         {{- $except = append $except $e -}}
       {{- end -}}
@@ -174,6 +175,25 @@ inside a metadata range or inside an except is refused, unless it is listed in a
 {{/* The web egress peers: egress.allowedCIDRs minus the metadata ranges and egress.exceptCIDRs. */}}
 {{- define "rpa-browser.webIpBlocks" -}}
 {{- include "rpa-browser.ipBlocks" (dict "root" . "cidrs" (.Values.egress.allowedCIDRs | default list) "excepts" (.Values.egress.exceptCIDRs | default list) "what" "egress.allowedCIDRs" "allowInside" (list)) -}}
+{{- end -}}
+
+{{/*
+The console's identity provider peers (control.console.identityProviderTo): selector peers as given; each ipBlock with
+the metadata and link-local ranges cut out of it as except (with its own except kept), by the helper above, so a wide
+range such as 0.0.0.0/0 on 443 reaches the provider and never a metadata service. Private ranges are not cut out: an
+identity provider inside the company's network is normal. A range inside a metadata range is refused.
+*/}}
+{{- define "rpa-browser.controlIdentityProviderTo" -}}
+{{- $peers := list -}}
+{{- range .Values.control.console.identityProviderTo -}}
+{{- if .ipBlock -}}
+{{- $args := dict "root" $ "cidrs" (list .ipBlock.cidr) "excepts" (.ipBlock.except | default list) "what" "control.console.identityProviderTo" "allowInside" (list) "exceptsWhat" "control.console.identityProviderTo except" "who" "RPA Control" -}}
+{{- $peers = concat $peers (include "rpa-browser.ipBlocks" $args | fromYamlArray) -}}
+{{- else -}}
+{{- $peers = append $peers . -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $peers -}}
 {{- end -}}
 
 {{/* Extra DNS peers on port 53 (egress.dns.ipBlocks), for example NodeLocal DNSCache at 169.254.20.10/32. */}}
@@ -370,9 +390,6 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- end -}}
 {{- $metadata := include "rpa-browser.metadataRanges" . | fromJsonArray -}}
 {{- $egress := list (list "control.networkPolicy.database.to" $c.networkPolicy.database.to "database") (list "control.networkPolicy.audit.to" $c.networkPolicy.audit.to "collector") -}}
-{{- if $c.console.issuer -}}
-{{- $egress = append $egress (list "control.console.identityProviderTo" $c.console.identityProviderTo "identity provider") -}}
-{{- end -}}
 {{- range $e := $egress -}}
 {{- range (index $e 1) -}}
 {{- with .ipBlock -}}
@@ -409,8 +426,9 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- fail "control.console needs control.networkPolicy.admin.from: your ingress controller's pods, which carry the console's address to the admin listener" -}}
 {{- end -}}
 {{- if empty $c.console.identityProviderTo -}}
-{{- fail "control.console.identityProviderTo is required with control.console.issuer: where the identity provider is (egress on 443): the address ranges it publishes for its sign-in endpoints as ipBlocks, or a podSelector for one in the cluster" -}}
+{{- fail "control.console.identityProviderTo is required with control.console.issuer: where the identity provider is (egress on 443), for example [{ipBlock: {cidr: 0.0.0.0/0}}] for one on the internet (the chart cuts the metadata and link-local ranges out of it)" -}}
 {{- end -}}
+{{- $_ := include "rpa-browser.controlIdentityProviderTo" . -}}
 {{- else if or $c.console.clientId $c.console.clientSecret.existingSecret $c.console.url $c.console.rolesClaim $c.console.roleMap $c.console.caConfigMap.name -}}
 {{- fail "control.console.issuer is required with the other control.console values: the console is off without it" -}}
 {{- end -}}

@@ -703,6 +703,7 @@ function controlChecks(set, all, t) {
       { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
       { to: c.databaseTo, ports: [{ port: 5432, protocol: 'TCP' }] },
       ...(c.audit ? [{ to: c.audit.to, ports: [{ port: c.audit.port, protocol: 'TCP' }] }] : []),
+      // The identity provider's range overlaps no metadata range here, so it renders as given, with no except.
       ...(c.console ? [{ to: c.console.identityProviderTo, ports: [{ port: 443, protocol: 'TCP' }] }] : []),
     ], 'egress: DNS, the database, with control.audit.url the collector on its port, and with the console the identity provider on 443, nothing else');
     const admin = named('NetworkPolicy', `${base}-admin`);

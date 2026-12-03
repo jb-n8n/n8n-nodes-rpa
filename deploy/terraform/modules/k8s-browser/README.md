@@ -136,7 +136,7 @@ the client secret named by its Secret; the chart checks them, and it needs `netw
       client_id            = "<application (client) id>"
       client_secret        = { secret_name = "rpa-console-oidc" }
       url                  = "https://rpa-admin.example.com"
-      identity_provider_to = [{ cidr = "<a range the provider publishes>" }]
+      identity_provider_to = [{ cidr = "0.0.0.0/0" }] # the chart cuts the metadata ranges out
     }
 ```
 

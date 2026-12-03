@@ -32,6 +32,6 @@ control = {
     client_id            = "11111111-1111-1111-1111-111111111111"
     client_secret        = { secret_name = "rpa-console-oidc" }
     url                  = "https://rpa-admin.example.com"
-    identity_provider_to = [{ cidr = "203.0.113.0/24" }]
+    identity_provider_to = [{ cidr = "0.0.0.0/0" }]
   }
 }

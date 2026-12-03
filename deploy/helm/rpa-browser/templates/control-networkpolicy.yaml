@@ -62,7 +62,7 @@ spec:
     {{- if $c.console.issuer }}
     # The console's identity provider (HTTPS), only with the console on.
     - to:
-        {{- toYaml $c.console.identityProviderTo | nindent 8 }}
+        {{- include "rpa-browser.controlIdentityProviderTo" . | nindent 8 }}
       ports:
         - port: 443
           protocol: TCP

@@ -290,10 +290,10 @@ control:
     caConfigMap:
       name: ""
       key: ca.crt
-    # Required while networkPolicy.enabled: where the identity provider is (egress on 443): for a provider on the
-    # internet the address ranges it publishes for its sign-in endpoints, each an ipBlock, or a podSelector for one in
-    # the cluster. As for database.to and audit.to, a range that overlaps a cloud metadata range (networkPolicy above),
-    # 0.0.0.0/0 among them, is refused.
+    # Required while networkPolicy.enabled: where the identity provider is (egress on 443), for example
+    # [{ipBlock: {cidr: 0.0.0.0/0}}] for a provider on the internet such as Entra ID, or a podSelector for one in the cluster.
+    # The chart cuts the metadata and link-local ranges (networkPolicy above) out of each ipBlock as except; private
+    # ranges stay in, for a provider inside your network. A range inside a metadata range is refused.
     identityProviderTo: []
   # A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES).
   approveNewMachines: false

@@ -191,10 +191,8 @@ must_fail "control: no switch to skip the collector's certificate check" 'contro
   --set control.audit.insecureSkipVerify=true
 must_fail 'control: an audit address behind the NetworkPolicy without the collector' 'control.networkPolicy.audit.to is required' "${CONTROL[@]}" \
   --set control.networkPolicy.audit.to=null
-must_fail 'control: the whole internet as the identity provider (it holds the metadata ranges)' 'control.console.identityProviderTo: 0.0.0.0/0 overlaps the metadata range' \
-  "${CONTROL[@]}" --set 'control.console.identityProviderTo[0].ipBlock.cidr=0.0.0.0/0'
-must_fail 'control: a metadata range as the identity provider' 'control.console.identityProviderTo.*metadata' "${CONTROL[@]}" \
-  --set 'control.console.identityProviderTo[0].ipBlock.cidr=168.63.129.16/32'
+must_fail 'control: a metadata address as the identity provider' 'control.console.identityProviderTo: 168.63.129.16/32 is inside the metadata range' \
+  "${CONTROL[@]}" --set 'control.console.identityProviderTo[0].ipBlock.cidr=168.63.129.16/32'
 must_fail 'control: a metadata range as the audit collector' 'control.networkPolicy.audit.to.*metadata' "${CONTROL[@]}" \
   --set 'control.networkPolicy.audit.to[0].ipBlock.cidr=169.254.169.254/32'
 
@@ -256,6 +254,14 @@ helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.network
 cmp -s "$WORK/control-from-given.yaml" "$WORK/control-from-derived.yaml" \
   || { echo "render.sh: an empty service.from must render as the load balancer's source ranges given as service.from" >&2; exit 1; }
 echo "ok: control.networkPolicy.service.from defaults to the load balancer's source ranges where they are one rule"
+# The identity provider's egress: 0.0.0.0/0 keeps working with the metadata and link-local ranges cut out of it (never
+# the private ranges); a narrow range that overlaps none renders as given (assert.mjs checks the control-pod set's).
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set 'control.console.identityProviderTo[0].ipBlock.cidr=0.0.0.0/0' \
+  >"$WORK/control-idp-wide.yaml"
+grep -A12 "The console's identity provider" "$WORK/control-idp-wide.yaml" | tr -d ' ' | tr '\n' ' ' \
+  | grep -q -- '-ipBlock: cidr:0.0.0.0/0 except: -169.254.0.0/16 -100.100.100.200/32 -168.63.129.16/32 ports:' \
+  || { echo "render.sh: identityProviderTo 0.0.0.0/0 must render with the IPv4 metadata ranges as except, and nothing else" >&2; exit 1; }
+echo "ok: control.console.identityProviderTo 0.0.0.0/0 renders with the metadata ranges cut out"
 
 echo "== assert.mjs"
 node "$HERE/assert.mjs" "$WORK"

@@ -177,9 +177,9 @@ control:
     clientSecret:
       existingSecret: rpa-console-oidc     # kubectl -n rpa create secret generic rpa-console-oidc --from-file=client-secret=./client-secret
     url: https://rpa-admin.example.com
-    identityProviderTo:                    # egress to the provider on 443: each range it publishes for sign-in
+    identityProviderTo:                    # egress to the provider on 443
       - ipBlock:
-          cidr: <a range the provider publishes>   # not 0.0.0.0/0: the chart refuses a range that holds the cloud metadata addresses
+          cidr: 0.0.0.0/0
   networkPolicy:
     admin:
       from:                                # your ingress controller's pods
