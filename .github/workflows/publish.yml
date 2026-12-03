@@ -396,6 +396,8 @@ jobs:
             ${{ runner.temp }}/release/${{ steps.check.outputs.tarball }}
             ${{ runner.temp }}/release/${{ steps.check.outputs.sbom }}
           create-storage-record: false
+      # The install line names the version: a prerelease is on npm under the dist-tag next, so the package name alone
+      # installs the latest release instead.
       - name: Create the GitHub Release
         working-directory: ${{ runner.temp }}/release
         env:
@@ -413,7 +415,7 @@ jobs:
             echo
             echo '### Install'
             echo
-            echo "In n8n: **Settings → Community nodes → Install**, package ${tick}n8n-nodes-rpa${tick} (the same tarball, on npm). Or install the tarball attached here: check it, install it into the nodes folder of the n8n main instance and of every worker, then restart n8n:"
+            echo "In n8n: **Settings → Community nodes → Install**, package ${tick}n8n-nodes-rpa@${GITHUB_REF_NAME#v}${tick} (the same tarball, on npm). Or install the tarball attached here: check it, install it into the nodes folder of the n8n main instance and of every worker, then restart n8n:"
             echo
             echo "${fence}sh"
             echo "gh attestation verify ${TARBALL} --repo ${GITHUB_REPOSITORY} \\"

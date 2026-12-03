@@ -41,9 +41,9 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 ```
 
 An administrator PowerShell starts in `C:\Windows\system32`: the first line downloads into your Downloads folder
-instead. `<version>` is the version of the latest Windows release on the
-[Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (its tag is `desktop-v<version>`). `-AllowFrom`
-takes an IP address, or a range such as `10.0.0.0/24`, not a host name.
+instead. `<version>` is the version of the latest Windows release not marked Pre-release on the
+[Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (its tag is `desktop-v<version>`), or a beta's such
+as `0.3.0-beta.1` to try it. `-AllowFrom` takes an IP address, or a range such as `10.0.0.0/24`, not a host name.
 
 The installer lists what it will change and asks you to type `YES`. On Windows Server it sets up the **unattended**
 mode: a Windows service signs the bot user in when n8n connects and signs it out afterwards, so nobody needs to stay
