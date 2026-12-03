@@ -18,6 +18,11 @@
 // (BROWSER_GATE_TLS_KEY_FILE and BROWSER_GATE_TLS_CERT_FILE, BROWSER_GATE_TOKEN_FILE, BROWSER_GATE_HOST; all unset by
 // default). The metrics port stays plain HTTP and needs no token: with TLS on it listens on 127.0.0.1, with TLS off
 // on the address BROWSER_GATE_HOST names, unless BROWSER_GATE_METRICS_HOST names another.
+//
+// With BROWSER_GATE_REQUIRE_POLICY=1 the gate also refuses (403) an authorised upgrade that carries no policy hash
+// (X-RPA-Policy-Hash, 64 lowercase hex digits): the RPA node sends the SHA-256 of the instance policy it runs under, so
+// an n8n process started without a policy reaches no browser. The hash is declared by the caller, not verified, and is
+// not a secret: it does not authenticate anybody (the token and TLS do). The gate logs neither the hash nor the token.
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { connect } from 'node:net';
@@ -123,6 +128,11 @@ function requestAllowed(req, url) {
   return true;
 }
 
+/** A policy hash as the RPA node sends it: the SHA-256 of the instance policy, 64 lowercase hex digits. */
+const POLICY_HASH = /^[0-9a-f]{64}$/;
+/** Whether an upgrade carries one policy hash. Two headers arrive joined ("h, h"), so they do not match. */
+const policyHashPresent = (req) => typeof req.headers['x-rpa-policy-hash'] === 'string' && POLICY_HASH.test(req.headers['x-rpa-policy-hash']);
+
 const refuse = (socket, status) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
 
 /**
@@ -135,6 +145,19 @@ function unavailable(socket, state) {
   socket.end(
     `HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nX-RPA-Browser: ${state}\r\nContent-Type: text/plain\r\n` +
       `Connection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    () => socket.destroy(),
+  );
+}
+
+/**
+ * 403 to an authorised upgrade without a policy hash while requirePolicy is on. The body names the reason, so the RPA
+ * node tells it from a refused token (playwright-core puts the status line and the body in its connect error).
+ */
+function policyRequired(socket) {
+  const body = 'rpa-browser policy_invalid\n';
+  socket.end(
+    `HTTP/1.1 403 Forbidden\r\nX-RPA-Browser: policy_invalid\r\nContent-Type: text/plain\r\nConnection: close\r\n` +
+      `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
     () => socket.destroy(),
   );
 }
@@ -201,6 +224,9 @@ function metricsText(s) {
  * TLS_HANDSHAKE_TIMEOUT_MS, one that it has not accepted as a session TLS_REQUEST_DEADLINE_MS after the handshake (open
  * sessions are left alone), and holds at most TLS_MAX_CONNECTIONS connections. The metrics server stays plain HTTP.
  * tlsHandshakeTimeoutMs and tlsRequestDeadlineMs are for tests.
+ * requirePolicy (default false): refuse an authorised upgrade that carries no policy hash (X-RPA-Policy-Hash) with 403
+ * and the body `rpa-browser policy_invalid`, counted as forbidden. Checked after the token and the request checks, so a
+ * caller without the token learns nothing about it. Off, the header is not looked at.
  * defaultLaunchOptions (optional; the browser host sets it, the gate's own main block does not) is an object of launch
  * options on the allowlist, such as { headless: false }; anything else throws here. When it has a key, every accepted
  * session is replayed with exactly one x-playwright-launch-options header: the client's launch options (query or
@@ -210,7 +236,7 @@ function metricsText(s) {
 export function createGate({
   token, upstreamHost = '127.0.0.1', upstreamPort, upstreamPath, maxSessions = 4, metricsPort,
   upstreamConnectTimeoutMs = UPSTREAM_CONNECT_TIMEOUT_MS, tls, tlsHandshakeTimeoutMs = TLS_HANDSHAKE_TIMEOUT_MS,
-  tlsRequestDeadlineMs = TLS_REQUEST_DEADLINE_MS, defaultLaunchOptions,
+  tlsRequestDeadlineMs = TLS_REQUEST_DEADLINE_MS, defaultLaunchOptions, requirePolicy = false,
 }) {
   if (typeof token !== 'string' || token.length < MIN_TOKEN_LENGTH) {
     throw new Error(`BROWSER_GATE_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters`);
@@ -222,6 +248,7 @@ export function createGate({
     throw new Error('tls must be { key, cert }, both PEM text');
   }
   const defaults = launchDefaults(defaultLaunchOptions);
+  if (typeof requirePolicy !== 'boolean') throw new Error('requirePolicy must be true or false');
 
   let active = 0;
   let sessionsTotal = 0;
@@ -290,6 +317,7 @@ export function createGate({
     if (!authorized(req.headers.authorization, token)) return refuseFor('unauthorized', '401 Unauthorized');
     const url = URL.canParse(req.url, 'http://gate') ? new URL(req.url, 'http://gate') : undefined;
     if (!url || !requestAllowed(req, url)) return refuseFor('forbidden', '403 Forbidden');
+    if (requirePolicy && !policyHashPresent(req)) { refused.forbidden += 1; return policyRequired(socket); }
     // After the token and request checks, so a wrong token or option is still 401/403 (the engine retries only on 503).
     if (draining) { refused.draining += 1; return unavailable(socket, 'draining'); }
     if (active >= maxSessions) { refused.capacity += 1; return unavailable(socket, 'busy'); }
@@ -462,6 +490,14 @@ if (isMain) {
   };
   const ecsProtection = flagEnv('BROWSER_GATE_ECS_PROTECTION');
   const emf = flagEnv('BROWSER_GATE_EMF');
+  // As RPA Control's RPA_CONTROL_REQUIRE_POLICY: unset, empty or 0 is off, 1 is on; anything else exits 1, so a typo
+  // never starts a gate that is more open than meant.
+  const requirePolicyRaw = (process.env.BROWSER_GATE_REQUIRE_POLICY ?? '').trim();
+  if (!['', '0', '1'].includes(requirePolicyRaw)) {
+    console.error('browser-gate: BROWSER_GATE_REQUIRE_POLICY must be 1 or 0');
+    process.exit(1);
+  }
+  const requirePolicy = requirePolicyRaw === '1';
   // The service name is the operator's own setting, so a missing or bad one stops the gate at start, like the others.
   const serviceName = process.env.BROWSER_GATE_SERVICE_NAME ?? '';
   if (emf && !validServiceName(serviceName)) {
@@ -470,7 +506,7 @@ if (isMain) {
   }
   const port = Number(process.env.BROWSER_GATE_PORT ?? '3000');
   const upstreamPort = Number(process.env.BROWSER_UPSTREAM_PORT ?? '3001');
-  const gate = createGate({ token, upstreamPort, upstreamPath, maxSessions, metricsPort, tls });
+  const gate = createGate({ token, upstreamPort, upstreamPath, maxSessions, metricsPort, tls, requirePolicy });
   const listenFailed = (what) => (err) => {
     console.error(`browser-gate: cannot listen for ${what}: ${err.code ?? err.message}`);
     process.exit(1);
@@ -487,7 +523,7 @@ if (isMain) {
   /** Where a server listens, for the log: ":3000", "127.0.0.1:3000" or "[::1]:3000". */
   const at = (server, onHost) => `${onHost.includes(':') ? `[${onHost}]` : onHost}:${server.address().port}`;
   listen(gate.server, port, host, () => {
-    console.log(`browser-gate: listening on ${at(gate.server, host)}${tls ? ' with TLS' : ''} (max sessions ${maxSessions}), forwarding authorised upgrades to the run-server on 127.0.0.1:${upstreamPort}`);
+    console.log(`browser-gate: listening on ${at(gate.server, host)}${tls ? ' with TLS' : ''} (max sessions ${maxSessions}), forwarding authorised upgrades to the run-server on 127.0.0.1:${upstreamPort}${requirePolicy ? ', refusing a session without a policy hash (X-RPA-Policy-Hash)' : ''}`);
   });
   if (gate.metricsServer) {
     gate.metricsServer.on('error', listenFailed('metrics'));
