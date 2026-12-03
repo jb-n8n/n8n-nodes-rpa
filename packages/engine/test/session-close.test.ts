@@ -20,7 +20,8 @@ const outcome = (p: Promise<unknown>, ms: number) => Promise.race([
 
 describe('session close always ends', () => {
   it('a context close that never returns: the browser is closed anyway, the part is named, and a waiting evaluate settles', async () => {
-    const session = await openSession({ endpoint: LOCAL, policy: publicPolicy(portal), masker: createMasker([]), closeStepMs: 300 });
+    // 1500 ms: the browser's close gets the same bound as the context's and needs more than 300 ms on a slow runner.
+    const session = await openSession({ endpoint: LOCAL, policy: publicPolicy(portal), masker: createMasker([]), closeStepMs: 1500 });
     await session.page.goto(`${portal.url}/public/table`);
     session.context.close = () => new Promise<void>(() => undefined);
     const waiting = evaluateWhileOpen(session.page, (p) => p.evaluate(() => new Promise<never>(() => undefined)));

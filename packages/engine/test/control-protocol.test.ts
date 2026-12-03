@@ -9,10 +9,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   CONTROL_AUDIT_LIMITS, CONTROL_BOT_NAME_REFUSED, CONTROL_BYTES, CONTROL_ENUMS, CONTROL_ERRORS, CONTROL_FAILURE_KINDS, CONTROL_FORMATS,
   CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_MACHINE_CLOSES, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_PURPOSES, CONTROL_QUEUE_ITEM_STATUSES,
-  CONTROL_QUEUE_LIMITS, CONTROL_QUEUE_NEXT, CONTROL_SECRET_PREFIXES, CONTROL_WORKER_LIMITS, controlConnectRequest, controlErrorAnswer, controlNameKey,
+  CONTROL_QUEUE_LIMITS, CONTROL_QUEUE_NEXT, CONTROL_QUEUE_OUTCOMES, CONTROL_SECRET_PREFIXES, CONTROL_WORKER_LIMITS, controlConnectRequest, controlErrorAnswer, controlNameKey,
   controlPublicKeyObject, controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, controlSecretHash, controlSignedText, ControlProtocolError, encodeRunMetadata,
   matchesControlFormat, parseConnectRequest, parseControlErrorAnswer, parseControlSecret, parseControlWorkerMessage, parseDataRequest,
-  parseEnrollAnswer, parseEnrollRequest, parseMachineMessage, parseQueueClaim, parseQueueClaimAnswer, parseQueuePath, parseRunMetadata,
+  itemPath, parseEnrollAnswer, parseEnrollRequest, parseItemPath, parseMachineMessage, parseQueueAdd, parseQueueAddAnswer, parseQueueClaim,
+  parseQueueClaimAnswer, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueueItemAnswer, parseQueuePath, parseRunMetadata,
   parseServiceMessage, queuePath, verifyControlSignature, type ControlConnectOptions, type ControlFormat, type ControlReconnectInput,
   type ControlRunMetadata,
 } from '../src/desktop/control-protocol.js';
@@ -52,9 +53,16 @@ const RUNNERS: Record<string, (c: Case) => unknown> = {
   'enroll-request.json': (c) => outcome(() => parseEnrollRequest(textOf(c))),
   'enroll-answer.json': (c) => outcome(() => parseEnrollAnswer(textOf(c))),
   'error-answer.json': (c) => outcome(() => parseControlErrorAnswer(textOf(c))),
-  'queue-path.json': (c) => outcome(() => parseQueuePath(c.path as string)),
-  'queue-claim.json': (c) => outcome(() => parseQueueClaim(textOf(c))),
-  'queue-claim-answer.json': (c) => outcome(() => parseQueueClaimAnswer(textOf(c))),
+  'queue/path.json': (c) => outcome(() => parseQueuePath(c.path as string)),
+  'queue/item-path.json': (c) => outcome(() => parseItemPath(c.path as string)),
+  'queue/add.json': (c) => outcome(() => parseQueueAdd(textOf(c))),
+  'queue/add-answer.json': (c) => outcome(() => parseQueueAddAnswer(textOf(c))),
+  'queue/claim.json': (c) => outcome(() => parseQueueClaim(textOf(c))),
+  'queue/claim-answer.json': (c) => outcome(() => parseQueueClaimAnswer(textOf(c))),
+  'queue/complete.json': (c) => outcome(() => parseQueueComplete(textOf(c))),
+  'queue/extend.json': (c) => outcome(() => parseQueueExtend(textOf(c))),
+  'queue/defer.json': (c) => outcome(() => parseQueueDefer(textOf(c))),
+  'queue/item-answer.json': (c) => outcome(() => parseQueueItemAnswer(textOf(c))),
   'secrets.json': (c) => outcome(() => controlSecretHash(parseControlSecret(c.kind as string, c.secret))),
   'signatures.json': (c) => {
     const text = outcome(() => controlSignedText(c.purpose as string, c.fields)) as { value?: string; error?: unknown };
@@ -75,7 +83,9 @@ const OTHER_KEY = `rpa_ck_${'Q'.repeat(42)}A`;
 // audience.json is RPA Control's and the RPA Supervisor's: a worker never derives an audience. not-leader-again.json is a
 // machine's: a worker never opens a data channel.
 const NOT_A_WORKERS = ['constants.json', 'audience.json', 'not-leader-again.json'];
-const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && !NOT_A_WORKERS.includes(f)).sort();
+// The top level and queue/ (the work queues: the service's and the workers').
+const jsonIn = (dir: string) => readdirSync(new URL(dir, FIXTURES)).filter((f) => f.endsWith('.json')).map((f) => dir + f);
+const files = [...jsonIn(''), ...jsonIn('queue/')].filter((f) => !NOT_A_WORKERS.includes(f)).sort();
 
 describe('rpa-control/1 fixtures', () => {
   it('every fixture file has a runner, and every runner a file', () => {
@@ -107,6 +117,7 @@ describe('rpa-control/1 constants and builders', () => {
     expect(CONTROL_PURPOSES).toEqual(k.purposes);
     expect(CONTROL_QUEUE_ITEM_STATUSES).toEqual(k.queueItemStatuses);
     expect(CONTROL_FAILURE_KINDS).toEqual(k.failureKinds);
+    expect(CONTROL_QUEUE_OUTCOMES).toEqual(k.queueOutcomes);
     expect(CONTROL_QUEUE_NEXT).toEqual(k.queueNext);
     expect(CONTROL_QUEUE_LIMITS).toEqual(k.queueLimits);
     expect(CONTROL_AUDIT_LIMITS).toEqual(k.auditLimits);
@@ -176,7 +187,8 @@ describe('rpa-control/1 constants and builders', () => {
   it('has no section of constants.json it does not read, and samples both ways for every format', () => {
     expect(Object.keys(k).sort()).toEqual([
       'auditLimits', 'botNameRefused', 'bytes', 'description', 'enums', 'errors', 'failureKinds', 'formats', 'headers', 'limits',
-      'machineCloses', 'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'secretPrefixes',
+      'machineCloses', 'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'queueOutcomes',
+      'secretPrefixes',
     ]);
     for (const [name, f] of Object.entries(k.formats)) {
       expect(f.accept.length, `${name} accept`).toBeGreaterThan(0);
@@ -222,12 +234,20 @@ describe('rpa-control/1 constants and builders', () => {
     expect(outcome(() => controlConnectRequest(withResume))).toEqual({ error: { code: 'invalid_message', field: 'resume' } });
   });
 
-  it('builds the path of a queue claim that parseQueuePath reads back, for every name the fixture accepts', () => {
-    for (const c of read('queue-path.json').cases) {
-      const v = (c.expect as { value?: { queue: string } }).value;
-      if (v) expect(queuePath(v.queue)).toBe(c.path);
+  it('builds the queue and item paths that parseQueuePath and parseItemPath read back, for every one the fixtures accept', () => {
+    for (const c of read('queue/path.json').cases) {
+      const v = (c.expect as { value?: { queue: string; action: 'next' | 'items' } }).value;
+      if (v) expect(queuePath(v.queue, v.action)).toBe(c.path);
     }
+    expect(queuePath('invoices')).toBe('/v1/queues/invoices/next');
     for (const bad of ['a/b', '_q', 'q'.repeat(64), '', 'in%76oices', 'a b']) expect(outcome(() => queuePath(bad))).toEqual({ error: { code: 'invalid_message', field: 'queue' } });
+    expect(outcome(() => queuePath('invoices', 'watch' as 'next'))).toEqual({ error: { code: 'invalid_message', field: 'action' } });
+    for (const c of read('queue/item-path.json').cases) {
+      const v = (c.expect as { value?: { id: string; action: 'complete' | 'extend' | 'defer' } }).value;
+      if (v) expect(itemPath(v.id, v.action)).toBe(c.path);
+    }
+    expect(outcome(() => itemPath('9.1', 'complete'))).toEqual({ error: { code: 'invalid_message', field: 'item' } });
+    expect(outcome(() => itemPath('9001', 'release' as 'complete'))).toEqual({ error: { code: 'invalid_message', field: 'action' } });
   });
 
   it('reads a queue claim answer up to 16 MiB of UTF-8 bytes and refuses one byte more', () => {
@@ -244,6 +264,21 @@ describe('rpa-control/1 constants and builders', () => {
     };
     expect(parseQueueClaimAnswer(answerOf(limit)).items.length).toBe(50);
     expect(outcome(() => parseQueueClaimAnswer(answerOf(limit + 1)))).toEqual({ error: { code: 'too_large', field: '$' } });
+  });
+
+  it('reads a queue add up to 16 MiB of UTF-8 bytes in all and refuses one byte more', () => {
+    const limit = CONTROL_QUEUE_LIMITS.maxAddBytes;
+    expect(limit).toBe(16 * 1024 * 1024);
+    const items = Array.from({ length: 64 }, () => ({ payload: { d: 'x'.repeat(262_000) } }));
+    const addOf = (bytes: number) => {
+      const head = `${JSON.stringify({ items }).slice(0, -1)},"pad":"`;
+      const room = bytes - Buffer.byteLength(head) - 2;
+      const text = `${head}${'é'.repeat(Math.floor(room / 2))}${'x'.repeat(room % 2)}"}`;
+      expect(Buffer.byteLength(text)).toBe(bytes);
+      return text;
+    };
+    expect(parseQueueAdd(addOf(limit)).items.length).toBe(64);
+    expect(outcome(() => parseQueueAdd(addOf(limit + 1)))).toEqual({ error: { code: 'too_large', field: '$' } });
   });
 
   it('makes the JSON body of a refusal, and compares names without ASCII case only', () => {

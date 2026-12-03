@@ -3,7 +3,7 @@ import { flattenSteps, validateScript } from '../policy/validate.js';
 import type { ProveResult } from '../prove/prove.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
 import { canonicalize, MAC_DOMAIN, scriptHash, signScript } from '../sign.js';
-import { statementFor } from '../sign3.js';
+import { statementFor, type StepsStatement } from '../sign3.js';
 import { signStepStatement, type StepSigningKey } from '../step-keys.js';
 import { parseScript } from '../steps/parse.js';
 import { applyChoices, CHOICES_PRESET, hasChoices, type AllowChoice, type GroupChoice } from './choices.js';
@@ -239,21 +239,32 @@ export type StepSigner = string | KeyPairSigner;
 /**
  * The `signature` column of an approved document: the pw-steps/2 MAC with an HMAC key, or with a key pair the pw3
  * envelope of a statement whose `at` is the approval time in whole seconds and whose `exp` is `days` days later.
- * `migratedFrom` marks a key-pair approval re-signed from a pw-steps/2 one (an HMAC key cannot carry it).
+ * `migratedFrom` marks a key-pair approval re-signed from a pw-steps/2 one (an HMAC key cannot carry it). `rebound`
+ * marks one re-signed here from a key-pair approval made on another instance (approvalFromElsewhere): the statement's
+ * `rebound` holds that approval's key, approver, time, start, Site Login and instance. `notAfter` caps `exp` (the source
+ * approval's own expiry, so that re-signing never makes an approval last longer).
  * Throws for a document or a statement that cannot be signed (StatementError says which field and its limit).
  */
 export function signApproval(
-  doc: unknown, signer: StepSigner, binding: { approvedBy: string; siteLoginId?: string; at: Date; migratedFrom?: typeof MAC_DOMAIN },
+  doc: unknown, signer: StepSigner,
+  binding: {
+    approvedBy: string; siteLoginId?: string; at: Date; migratedFrom?: typeof MAC_DOMAIN;
+    rebound?: { statement: StepsStatement; fingerprint: string }; notAfter?: number;
+  },
 ): { hash: string; signature: string } {
   if (typeof signer === 'string') {
     if (binding.migratedFrom !== undefined) throw new Error('Only a key pair re-signs an HMAC (pw-steps/2) approval.');
+    if (binding.rebound !== undefined) throw new Error('Only a key pair re-signs an approval made on another instance.');
     return signScript(doc, signer, { approvedBy: binding.approvedBy, ...(binding.siteLoginId ? { siteLoginId: binding.siteLoginId } : {}) });
   }
   const at = Math.floor(binding.at.getTime() / 1000);
-  const exp = Number.isSafeInteger(signer.days) && signer.days >= 1 ? at + signer.days * 86_400 : Number.NaN;
+  const days = Number.isSafeInteger(signer.days) && signer.days >= 1 ? at + signer.days * 86_400 : Number.NaN;
+  const exp = binding.notAfter !== undefined ? Math.min(days, binding.notAfter) : days;
+  const r = binding.rebound;
   const statement = statementFor(doc, {
     kid: signer.kid, siteLogin: binding.siteLoginId ?? '', instance: signer.instance, by: binding.approvedBy, at, exp, ai: signer.ai,
     ...(binding.migratedFrom !== undefined ? { migratedFrom: binding.migratedFrom } : {}),
+    ...(r ? { rebound: { kid: r.statement.kid, fp: r.fingerprint, by: r.statement.by, at: r.statement.at, start: r.statement.bind.start, siteLogin: r.statement.bind.siteLogin, instance: r.statement.bind.instance } } : {}),
   });
   return { hash: scriptHash(doc), signature: signStepStatement(statement, signer.key) };
 }

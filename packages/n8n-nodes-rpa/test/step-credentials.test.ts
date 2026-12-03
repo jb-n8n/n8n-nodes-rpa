@@ -26,6 +26,7 @@ const pair = () => {
 };
 const A = pair();
 const B = pair();
+const C = pair();
 const HMAC = 'hmac-signing-key-0123456789abcdef';
 
 const row = (keyId: string, publicKey: string, use?: string) => ({ keyId, publicKey, ...(use ? { use } : {}) });
@@ -154,23 +155,27 @@ describe('RPA Step Verification', () => {
   const IN = 'in the RPA Step Verification credential';
   const withKey = (over: Record<string, unknown>) => ({ ...verifyData(row('approvals-2026', A.publicPem)), ...over });
 
-  it('reads This Instance keys and Re-Bind Source keys as two lists; only This Instance keys verify runs', () => {
-    const v = stepVerifyConfig(verifyData(row('old-site', B.publicPem.replace(/\n/g, '\r\n'), 'rebind'), row('approvals-2026', A.publicPem), row('', '')), engine);
-    expect(v.instanceKeys).toEqual([{ kid: 'approvals-2026', pem: A.publicPem, fingerprint: A.fingerprint }]);
-    expect(v.rebindKeys).toEqual([{ kid: 'old-site', pem: B.publicPem, fingerprint: B.fingerprint }]);
-    expect(instanceKeyPems(v)).toEqual([A.publicPem]);
-    // No property holds the two lists together.
-    expect(Object.keys(v).sort()).toEqual(['instanceKeys', 'legacyHmacKey', 'rebindKeys', 'revokedBelow']);
+  it('reads the keys of Use This Instance (or of no Use); a row of any other Use, such as one a development build saved, is trusted for nothing', () => {
+    const v = stepVerifyConfig(verifyData(row('old-site', B.publicPem.replace(/\n/g, '\r\n'), 'rebind'), row('approvals-2026', A.publicPem), row('', ''), row('plain', C.publicPem, '')), engine);
+    expect(v.instanceKeys).toEqual([{ kid: 'approvals-2026', pem: A.publicPem, fingerprint: A.fingerprint }, { kid: 'plain', pem: C.publicPem, fingerprint: C.fingerprint }]);
+    expect(v.ignoredKeys).toEqual([{ kid: 'old-site', pem: B.publicPem, fingerprint: B.fingerprint }]);
+    expect(instanceKeyPems(v)).toEqual([A.publicPem, C.publicPem]);
+    expect(Object.keys(v).sort()).toEqual(['ignoredKeys', 'instanceKeys', 'legacyHmacKey', 'revokedBelow']);
     expect(v.legacyHmacKey).toBe('');
+    // Any other value is not This Instance either; with no key of this instance the credential holds no key.
+    expect(stepVerifyConfig(verifyData(row('a', A.publicPem), row('b', B.publicPem, 'everywhere')), engine).ignoredKeys.map((k) => k.kid)).toEqual(['b']);
+    expect(message(() => stepVerifyConfig(verifyData(row('old-site', B.publicPem, 'rebind')), engine))).toBe(
+      'The RPA Step Verification credential holds no key: add the public key of your RPA Step Signing credential under Public Keys.',
+    );
   });
 
   it('its public keys cannot sign: each key row holds a Key ID, a public key and a fingerprint only, and the signing function refuses all of it', () => {
     const v = stepVerifyConfig({ ...verifyData(row('approvals-2026', A.publicPem), row('old-site', B.publicPem, 'rebind')), legacySecretKey: HMAC }, engine);
-    for (const k of [...v.instanceKeys, ...v.rebindKeys]) expect(Object.keys(k).sort()).toEqual(['fingerprint', 'kid', 'pem']);
+    for (const k of [...v.instanceKeys, ...v.ignoredKeys]) expect(Object.keys(k).sort()).toEqual(['fingerprint', 'kid', 'pem']);
     const doc = { name: 'orders-export', version: 2, startUrl: 'https://erp-test.example.com/', steps: [{ intent: 'Open', goto: 'https://erp-test.example.com/orders' }] };
     const at = Math.floor(Date.now() / 1000);
     const statement = engine.statementFor(doc, { kid: 'approvals-2026', instance: '', by: 'ops@example.com', at, exp: at + 3600, ai: { repair: false, pictures: false } });
-    for (const candidate of [v.instanceKeys[0], v.instanceKeys[0].pem, v.rebindKeys[0], v, v.legacyHmacKey]) {
+    for (const candidate of [v.instanceKeys[0], v.instanceKeys[0].pem, v.ignoredKeys[0], v, v.legacyHmacKey]) {
       expect(() => engine.signStepStatement(statement, candidate as never)).toThrow('Only a private key read from the signing credential can sign steps.');
     }
   });
@@ -183,7 +188,6 @@ describe('RPA Step Verification', () => {
       [verifyData(row('approvals-2026', '')), `Public Key 1 ${IN} is empty: paste the whole key from -----BEGIN PUBLIC KEY----- to -----END PUBLIC KEY-----.`],
       [verifyData(row('a', A.publicPem), row('b', '={{ $json.key }}')), `Public Key 2 ${IN} must be typed in, not set with an expression.`],
       [verifyData(row('={{ $json.kid }}', A.publicPem)), `Key ID 1 ${IN} must be typed in, not set with an expression.`],
-      [verifyData(row('a', A.publicPem, 'everywhere')), `Use of key 1 ${IN} must be This Instance or Re-Bind Source.`],
       [verifyData(row('a', A.publicPem), row('', ''), row('b', A.publicPem.replace(/\n/g, ''))), `Public Key 3 ${IN} is the same key as public key 1: list each key once.`],
       [verifyData(row('a', A.publicPem), row('b', A.publicPem, 'rebind')), `Public Key 2 ${IN} is the same key as public key 1: list each key once.`],
       [verifyData(row('a', A.publicPem), row('a', B.publicPem, 'rebind')), `Key ID 2 ${IN} is the Key ID of public key 1 as well: give each key its own.`],
@@ -191,7 +195,7 @@ describe('RPA Step Verification', () => {
     ];
     for (const [data, expected] of cases) expect(message(() => stepVerifyConfig(data, engine)), expected).toBe(expected);
     // Only a Legacy HMAC Key: HMAC (0.2) approvals keep verifying.
-    expect(stepVerifyConfig({ legacySecretKey: HMAC }, engine)).toEqual({ instanceKeys: [], rebindKeys: [], revokedBelow: new Map(), legacyHmacKey: HMAC });
+    expect(stepVerifyConfig({ legacySecretKey: HMAC }, engine)).toEqual({ instanceKeys: [], ignoredKeys: [], revokedBelow: new Map(), legacyHmacKey: HMAC });
   });
 
   it('counts the key rows before it reads any: more than verification takes is refused for the count', () => {
@@ -277,10 +281,15 @@ describe('RPA Step Verification', () => {
 
   it('a saved credential keeps every field through n8n-workflow\'s parameter functions for save and read', () => {
     const props = new RpaStepVerifyApi().properties;
-    const data: INodeParameters = { keys: { values: [row('approvals-2026', A.publicPem, 'rebind')] }, revokedVersions: 'orders-export: below 7', legacySecretKey: HMAC };
+    const data: INodeParameters = { keys: { values: [row('approvals-2026', A.publicPem, 'instance')] }, revokedVersions: 'orders-export: below 7', legacySecretKey: HMAC };
     const saved = NodeHelpers.getNodeParameters(props, data, false, false, null, null) ?? {};
     const read = NodeHelpers.getNodeParameters(props, saved, true, false, null, null) ?? {};
     expect(stepVerifyConfig(read, engine)).toEqual(stepVerifyConfig(data, engine));
+    // A row a development build saved with a Use this version does not offer keeps that Use through n8n's read
+    // (credentials are read with their defaults applied, as here), so it is still not a key of this instance.
+    const dev: INodeParameters = { keys: { values: [row('approvals-2026', A.publicPem), row('old-site', B.publicPem, 'rebind')] } };
+    const devRead = NodeHelpers.getNodeParameters(props, dev, true, false, null, null) ?? {};
+    expect(stepVerifyConfig(devRead, engine)).toMatchObject({ instanceKeys: [{ kid: 'approvals-2026' }], ignoredKeys: [{ kid: 'old-site' }] });
     // A row saved without Use (its default) is a key of this instance.
     const plain = NodeHelpers.getNodeParameters(props, NodeHelpers.getNodeParameters(props, verifyData(row('a', A.publicPem)) as INodeParameters, false, false, null, null) ?? {}, true, false, null, null) ?? {};
     expect(stepVerifyConfig(plain, engine).instanceKeys.map((k) => k.kid)).toEqual(['a']);
@@ -288,7 +297,7 @@ describe('RPA Step Verification', () => {
 
   it('its test lists each key with its use and fingerprint, every revoked bot with its version, and whether a Legacy HMAC Key is set', () => {
     const two = verifyData(row('approvals-2026', A.publicPem), row('old-site', B.publicPem, 'rebind'));
-    const keys = `Public keys: approvals-2026 (this instance) ${A.fingerprint}; old-site (re-bind source) ${B.fingerprint}.`;
+    const keys = `Public keys: approvals-2026 (this instance) ${A.fingerprint}; old-site (not trusted: its Use is not This Instance; set it to This Instance or remove it) ${B.fingerprint}.`;
     expect(stepVerifyResult({ ...two, revokedVersions: 'orders-export: below 7\nMonthly report: below 3' }, engine)).toEqual({
       status: 'OK',
       message: `Valid. ${keys} Revoked versions: orders-export: below 7; Monthly report: below 3. No Legacy HMAC Key.`,

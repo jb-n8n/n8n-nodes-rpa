@@ -31,6 +31,7 @@ import type { DownloadTemplate } from '../steps/file-check.js';
 import type { SecretTargets } from '../secrets/secret-targets.js';
 import { approvalAi, isEmptySteps, type TrustInput } from './trust.js';
 import { learningTasks } from './learning.js';
+import type { FailureEvidence } from '../desktop/evidence.js';
 import { AI_OFF_FIRST_RUN, effectiveAi, type AiPolicy } from '../ai-setting.js';
 
 export { MAX_AGENT_ACTIONS, MAX_AGENT_TOKENS, PROVE_RESERVE_MS } from './agent-lane.js';
@@ -158,7 +159,7 @@ export type TaskFailure = LaneFailure & RepairOff & {
   lane: 'script' | 'agent'; configError?: boolean; agentLog?: AgentActionSummary[]; tokens?: number; llmCalls?: number; transcript?: ChatMessage[];
   /** Desktop repair: screenshots the model got and their estimated share of `tokens`; why it went on without them. */
   pictures?: { count: number; tokens: number }; pictureNote?: string;
-};
+} & FailureEvidence;
 /**
  * A script-lane success: when its run last typed a sign-in code made from the Site Login's TOTP Secret (the start of that
  * code's 30-second window, epoch ms), or null when it typed none. Absent when it is not known.

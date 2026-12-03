@@ -53,14 +53,7 @@ export class RpaStepVerifyApi implements ICredentialType {
               name: 'use',
               type: 'options',
               noDataExpression: true,
-              options: [
-                { name: 'This Instance', value: 'instance', description: 'Run Steps on this n8n accepts the steps this key signed' },
-                {
-                  name: 'Re-Bind Source',
-                  value: 'rebind',
-                  description: 'A key of another n8n instance: only for bringing its approved steps here to be approved again, never for running them',
-                },
-              ],
+              options: [{ name: 'This Instance', value: 'instance', description: 'Run Steps on this n8n accepts the steps this key signed' }],
               default: 'instance',
               description: 'What this key is trusted for',
             },

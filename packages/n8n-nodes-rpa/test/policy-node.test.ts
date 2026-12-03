@@ -370,6 +370,7 @@ describe('instance policy: no value from the file reaches a message, an item or 
     ['unknown key', json({ version: 1, x: MARKER })],
     ['version', json({ version: MARKER })],
     ['desktop.direct', json({ version: 1, desktop: { direct: MARKER } })],
+    ['desktop.evidence', json({ version: 1, desktop: { evidence: MARKER } })],
     ['trusted key text', json({ version: 1, signing: { trustedKeys: [MARKER] } })],
     ['trusted key PEM', json({ version: 1, signing: { trustedKeys: [pem(`MCowBQYDK2VwAyEA${MARKER}`)] } })],
     ['private key', json({ version: 1, signing: { trustedKeys: [`-----BEGIN PRIVATE KEY-----\n${MARKER}\n-----END PRIVATE KEY-----`] } })],
