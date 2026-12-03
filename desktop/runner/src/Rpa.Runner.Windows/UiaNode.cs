@@ -81,9 +81,9 @@ internal sealed class UiaNode : IUiNode
     /// their range values show them; empty for any other element.</summary>
     public IReadOnlyList<FieldPart> Parts => Guard<IReadOnlyList<FieldPart>>(() =>
     {
-        if (Element.Properties.ControlType.ValueOrDefault != ControlType.Edit) return [];
+        if (Element.Properties.ControlType.ValueOrDefault != FlaUI.Core.Definitions.ControlType.Edit) return [];
         var parts = new List<FieldPart>();
-        foreach (var spinner in Element.FindAllChildren(_automation.ConditionFactory.ByControlType(ControlType.Spinner)))
+        foreach (var spinner in Element.FindAllChildren(_automation.ConditionFactory.ByControlType(FlaUI.Core.Definitions.ControlType.Spinner)))
         {
             if (!spinner.Patterns.RangeValue.IsSupported)
             {
