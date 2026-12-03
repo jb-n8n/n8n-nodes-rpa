@@ -282,6 +282,9 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
   Only the pods and namespaces in `control.networkPolicy.admin.from` reach it, for example your Prometheus with
   `control.serviceMonitor.enabled`; an address range is refused. Without `networkPolicy.enabled` it stays on the pod's
   loopback. Never admit n8n: n8n runs user code.
+- **The console for administrators**, with single sign-on: `control.console` in the values, an Ingress of yours to
+  the admin Service, and your ingress controller in `control.networkPolicy.admin.from`. See
+  [The RPA Control console with single sign-on](rpa-control-console.md#on-kubernetes).
 
 ## 7. Upgrade and roll back
 
