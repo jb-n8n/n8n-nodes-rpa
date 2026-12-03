@@ -98,7 +98,7 @@ of its service listener serves that address, and `RPA_CONTROL_PUBLIC_HOSTS` name
 
    Without a file, `-EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString)` asks for the token without
    showing it. A token typed as text on the command line is refused. The installer lists what it will change and asks
-   you to type `YES`. Its last step enrolls the machine under the computer's name and prints
+   you to type `YES`. Its last step enrolls the machine under the computer's name (or `-Name <name>`) and prints
    `This machine is enrolled with RPA Control as <name> in pool <pool> (machine id <id>).` When RPA Control approves
    each new machine, it adds `Its status is pending`: run `control approve <name>` on RPA Control's side.
 3. **See it online.** On RPA Control's side, `control machines` (as in step 1) lists the machine, its pool and whether
@@ -139,7 +139,7 @@ The parameters (all of them work with `Get-Rpa.ps1` and `Install-Rpa.ps1`):
 
 | Parameter | What it does |
 |---|---|
-| `-ControlUrl <https address>` | RPA Control's address: the machine dials out to it and is enrolled as the install's last step. No inbound firewall rule. Unattended only, without the browser, on a machine without RPA. |
+| `-ControlUrl <https address>` | RPA Control's address: the machine dials out to it and is enrolled as the install's last step, under the computer's name or `-Name <name>`. No inbound firewall rule. Unattended only, without the browser, on a machine without RPA. |
 | `-EnrollmentTokenFile <file>` | With `-ControlUrl`: a file whose one line is the enrollment token. It is read once, before the first step. |
 | `-EnrollmentToken <SecureString>` | With `-ControlUrl`: the token, for example `-EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString)`. It is never shown or written to the install log. |
 | `-AllowFrom <IP address>[,<IP address>...]` | The firewall rules let in only these IP addresses (or ranges such as `10.0.0.0/24`; a host name is refused), normally the n8n host's. List every address of n8n's workers in queue mode. |
@@ -276,7 +276,7 @@ the RPA Desktop Runner credential (new fingerprint, same token).
 |---|---|
 | `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens` | Prints the Connection Lines for n8n, with the tokens. Without `-ShowTokens` the tokens are hidden. Add `-Address <name or address>` for another address than the one section 6 describes. |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" status` | Whether the runner (and the browser) listen, the mode, the bot user's sessions, and in unattended mode the supervisor and its last failure; through RPA Control also its address and the machine id. No secrets. |
-| `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <https address>` | Asks for an enrollment token without showing it, and switches an unattended install to dial out to RPA Control. It removes the inbound firewall rules (`-KeepInbound` keeps them). |
+| `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <https address>` | Asks for an enrollment token without showing it, and switches an install with `-Unattended` to dial out to RPA Control (it refuses any other install before it asks). It removes the inbound firewall rules, and the RPA Supervisor then listens on 127.0.0.1 only (`-KeepInbound` keeps both). |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" policy apply <file>` | Applies a policy change file. The tool copies the file into `policy-changes\`, shows what it changes, and asks `Apply these changes? [y/N]`. |
 
 Do administrator work from an administrator's own session (a second Remote Desktop session on Windows Server, or a
@@ -453,7 +453,7 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | What you see | What it means | What to do |
 |---|---|---|
 | `runner_unavailable: Could not connect to the desktop runner at ... Is it running, and is the port open?` | n8n cannot reach the runner, or the supervisor could not sign the bot user in. | Run it again once. Then `rpa status`: is the runner listening, and what is the supervisor's last failure? Check the firewall rule (`Get-NetFirewallRule -Name RPA-Runner-In \| Get-NetFirewallAddressFilter`) and the network path. |
-| `The enrollment did not go through: RPA Control at ... could not be reached` or `... refused the enrollment` | This machine cannot open RPA Control's address, or the token is used, expired or from another RPA Control. The install did not finish, and nothing was enrolled. | Check the `https://` address from this machine, make a new token (section 2) and run the install command again. |
+| `The enrollment did not go through: RPA Control at ... could not be reached` or `... refused the enrollment` | This machine cannot open RPA Control's address, or RPA Control refused the token, the name or the address (the message then says what to do). The install did not finish, and nothing was enrolled. | Check the `https://` address from this machine, or do what the message says, and run the install command again. |
 | `rpa status` says `Supervisor's last failure: UserSignedIn: ...` | Someone is signed in as the bot user. | Sign that session out. |
 | `WrongPassword: ...` or `PasswordExpired: ...`, and `sign-ins are blocked until the service is restarted` | The stored password is wrong or expired. The supervisor stops trying so it does not lock the account. | Give the bot user a password that does not expire, store it with `Install-Rpa.ps1 -Unattended -UserPassword (...)`, then change the runner's certificate (section 10). |
 | `Nothing listened on 127.0.0.1:18765 within 90 s ...` | The runner did not start in the bot user's session. | Read `logs\runner.out.log`. `cannot read the runner certificate` there means the bot user's password was changed: remove the certificate (section 10). |
