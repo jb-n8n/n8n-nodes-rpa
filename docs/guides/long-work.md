@@ -204,7 +204,9 @@ Next Queue Item** and **Max Items** above 1, a session can work several claimed 
 anything was written as items run one by one do. Every `not_started` item has `details.nothingWritten: true`, so
 Complete Queue Item's default gives it back to the queue. The failed item has it only when its own run wrote nothing
 and its outcome is known; after a write, or when the connection ended during it, it goes to review. An item refused
-before the session started (a configuration error) does not have it, and goes to review.
+before the session started (a configuration error) has it too, as a single run's refusal does: it goes back to the
+queue and fails once its attempts run out. A person sees it among the queue's failed items, and in the
+`queue.item.failed` event RPA Control records.
 
 ## What the audit trail records
 
