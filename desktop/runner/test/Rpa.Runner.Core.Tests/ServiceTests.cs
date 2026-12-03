@@ -1499,17 +1499,15 @@ public sealed class ServiceTests : IDisposable
         h.Processes.Names[2000] = "msedgewebview2.exe";
         h.Processes.Paths[2000] = h.HelperPath();
         h.Processes.Parents[2000] = app;
-        h.Ok("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 });
-        // Its version folder and the program itself are what is asked about.
         var version = Path.GetDirectoryName(h.HelperPath())!;
-        Assert.Contains(version, h.Paths.AskedNonAdmin);
-        Assert.Contains(h.HelperPath(), h.Paths.AskedNonAdmin);
 
         // Someone other than an administrator can add files to its folder, or change the program: never the run's,
-        // and the log says why (once).
+        // and the log says why (once). A refusal is not kept: each resolve asks again.
         h.Paths.NonAdmin[version] = "BUILTIN\\Users can create files or folders in the version folder";
         h.Err("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 }, RpcErrors.NotFoundCode);
+        var asked = h.Paths.AskedNonAdmin.Count;
         h.Err("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 }, RpcErrors.NotFoundCode);
+        Assert.True(h.Paths.AskedNonAdmin.Count > asked, "a refused place is checked again");
         var log = h.LogText();
         Assert.Contains("BUILTIN\\Users can create files or folders in the version folder", log);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(log, "is not counted as the run's"));
@@ -1517,9 +1515,21 @@ public sealed class ServiceTests : IDisposable
         h.Paths.NonAdmin[h.HelperPath()] = "BOT\\bot can change or replace the program";
         h.Err("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 }, RpcErrors.NotFoundCode);
 
-        // Back to administrators only: the run's again.
+        // Administrators only: the run's. Its version folder and the program itself are what is asked about.
         h.Paths.NonAdmin.Clear();
+        h.Paths.AskedNonAdmin.Clear();
         h.Ok("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 });
+        Assert.Contains(version, h.Paths.AskedNonAdmin);
+        Assert.Contains(h.HelperPath(), h.Paths.AskedNonAdmin);
+
+        // A pass is kept for the rest of the run, by program path (only an administrator can change such a place):
+        // the same program is not asked about again, a program at another path is.
+        h.Paths.AskedNonAdmin.Clear();
+        h.Ok("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 });
+        Assert.Empty(h.Paths.AskedNonAdmin);
+        h.Processes.Paths[2000] = h.HelperPath("157.0.1.2");
+        h.Ok("resolve", new { runId = Harness.RunId, target = CopyButton(), timeoutMs = 0 });
+        Assert.Contains(h.HelperPath("157.0.1.2"), h.Paths.AskedNonAdmin);
     }
 
     [Fact]

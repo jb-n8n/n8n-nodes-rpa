@@ -73,14 +73,20 @@ public sealed class WindowScope
         var launched = run.Processes;
         if (_policy.IsAllowedPath(path))
             return (launched.Contains(pid) && _processes.IsLaunched(pid)) || _processes.IsDescendantOf(pid, launched);
-        return _policy.IsHelperPath(path) && _processes.IsDescendantOf(pid, launched) && IsProtectedHelper(path!);
+        return _policy.IsHelperPath(path) && _processes.IsDescendantOf(pid, launched) && IsProtectedHelper(run, path!);
     }
 
     /// <summary>Whether only administrators can change the helper program and the folders it sits in below the pattern's
     /// fixed folder (the runner checked that folder and those above it at start). Anyone else could put their own
     /// program there, and it would count as the run's.</summary>
-    private bool IsProtectedHelper(string path)
+    private bool IsProtectedHelper(RunState run, string path)
     {
+        // Reading the access rules of each place costs about a millisecond or more, and windows are resolved many times
+        // a step, so a pass is kept for the rest of the run, by program path. That is sound: a place that passed can be
+        // changed only by an administrator (who can change the policy as well), and the descent check before this one,
+        // which ties the process to one the run launched by its start time, still runs every time. A refusal is never
+        // kept: the place is checked again.
+        if (run.ProtectedHelpers.ContainsKey(path)) return true;
         var watch = System.Diagnostics.Stopwatch.StartNew();
         string? why = null;
         foreach (var place in _policy.HelperPlacesOf(path))
@@ -91,7 +97,11 @@ public sealed class WindowScope
         var check = Interlocked.Increment(ref _helperChecks);
         if (TimedHelperChecks.Contains(check))
             _log?.Info($"helper place check {check} took {watch.Elapsed.TotalMilliseconds.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)} ms");
-        if (why is null) return true;
+        if (why is null)
+        {
+            run.ProtectedHelpers.TryAdd(path, true);
+            return true;
+        }
         var note = $"helper process \"{Path.GetFileName(path)}\" at \"{path}\" is not counted as the run's because {why}; " +
                    "install it where only administrators can change files";
         bool first;

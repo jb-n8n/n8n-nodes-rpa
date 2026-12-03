@@ -2333,15 +2333,15 @@ function Get-RpaPolicyProblem([string]$Exe) {
 }
 
 # What RpaPolicy.exe printed as one line of text: it prints a long line in rows, and every row after the first starts
-# with eight spaces (put together without them, the rows are the line); lines are joined with a space, and its
-# "Press Enter to close." is left out.
+# with eight spaces (put together without them, the rows are the line: a row broken after a space ends with it);
+# lines are joined with a space, and its "Press Enter to close." is left out.
 function Join-RpaToolRows([string]$Text) {
   $lines = New-Object Collections.Generic.List[string]
   foreach ($row in ($Text -split "`r?`n")) {
     if ($row.StartsWith('        ') -and $lines.Count -gt 0) { $lines[$lines.Count - 1] += $row.Substring(8) }
-    elseif ($row.Trim() -and $row.Trim() -ne 'Press Enter to close.') { $lines.Add($row.Trim()) }
+    elseif ($row.Trim() -and $row.Trim() -ne 'Press Enter to close.') { $lines.Add($row.TrimStart()) }
   }
-  ($lines -join ' ').Trim()
+  (@($lines | ForEach-Object { $_.Trim() }) -join ' ').Trim()
 }
 
 # Runs -Exe (RpaSupervisor.exe, the program rpa enroll runs) as `enroll --url <-Url> [--name <-Name>]` and the route
