@@ -6,7 +6,7 @@
 
 
 export interface PlaywrightV2Params {
-  operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps' | 'listMachines' | 'addQueueItems' | 'getNextQueueItem' | 'completeQueueItem' | 'extendQueueItem' | 'deferQueueItem';
+  operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps' | 'listMachines' | 'addQueueItems' | 'getNextQueueItem' | 'completeQueueItem' | 'extendQueueItem' | 'deferQueueItem' | 'listReviewItems';
 /**
  * This only chooses which credentials and fields the node asks for, and the steps themselves decide where they run
  * @hint Choosing A browser or A Windows desktop app removes a credential whose slot it hides

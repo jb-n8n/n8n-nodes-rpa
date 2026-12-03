@@ -829,6 +829,34 @@ of such an item stays `lock_lost`. Only "system failure, nothing submitted" is t
 
 RPA Control records an audit event when an item fails and when it goes to `review`.
 
+### The review list
+
+`GET /v1/review` on the service listener, with `Authorization: Bearer rpa_ck_…` (the client key; never the admin
+key). It answers `200` with the items in `review` of the queues the key names, and no others; a key that names no queue
+gets an empty list. A key names a queue with one right, to add and to claim, and this asks for that right. The replica
+that leads answers it; another answers `503` `not_leader`, and the node asks again. It is how the RPA node's List Review
+Items reads RPA Control.
+
+```json
+{ "items": [ { "queue": "invoices", "id": "42", "reference": "INV-1001", "attempt": 2, "reason": "lock_expired",
+               "since": "2026-12-03T09:30:00.000Z" } ],
+  "total": 1 }
+```
+
+| Field | Value |
+|---|---|
+| `items` | The items in review, the oldest first (by `since`, then id), at most **100**. |
+| `queue`, `id`, `reference` | The item's queue as stored, its id, and its reference when it has one. |
+| `attempt` | The attempt the item was on. |
+| `reason` | `submitted`: its claimer completed it as a system failure after a write may have gone out. `lock_expired`: its lock ran out with no result. An item that went to review as `lock_expired` reads `submitted` once its claimer reports a system failure after a write. |
+| `since` | When the item last changed: when it went to review, or when its claimer reported on it since. |
+| `total` | How many items of those queues are in review, listed or not. |
+
+The answer holds no payload, result, error text or lock token. The key is looked up before anything else of the request
+is read: a missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and an audit key `403`
+`forbidden`, in the words of the queue routes. An admin decides an item with `POST /v1/admin/items/<id>/resolve` on the
+admin API (`control item resolve <id> --to new|done|failed`).
+
 ## Audit intake
 
 `POST /v1/audit` on the service listener, with `Authorization: Bearer rpa_ck_…`: an audit key, a client key made for
@@ -1205,6 +1233,7 @@ this section's tables with `constants.json`.
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
 | Queue add: items; size; reference; priority | 100; 16 MiB; 256 characters; 0 to 100 | `queueLimits` |
 | Queue defer: how far ahead (an add's time: at most the same) | 30 s to 30 days | `queueLimits` |
+| Review list: items in one answer | 100 | `queueLimits` |
 | Audit intake: event; events, body of one request | 65,536 bytes; 100, 1 MiB | `auditLimits` |
 
 ## Versions

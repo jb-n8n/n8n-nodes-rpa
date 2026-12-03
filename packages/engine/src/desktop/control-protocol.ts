@@ -32,7 +32,7 @@ export const CONTROL_HEADERS = Object.freeze({
 });
 
 /** The path prefix /v1 is the protocol version. */
-export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', items: '/v1/items/', machines: '/v1/machines', audit: '/v1/audit' });
+export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', items: '/v1/items/', machines: '/v1/machines', audit: '/v1/audit', review: '/v1/review' });
 
 /** Every secret the service issues: its kind's prefix, then 32 random bytes in base64url without padding. */
 export const CONTROL_SECRET_PREFIXES = Object.freeze({
@@ -263,6 +263,7 @@ export const CONTROL_QUEUE_NEXT = Object.freeze({
 export const CONTROL_QUEUE_LIMITS = Object.freeze({
   maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024,
   maxAddItems: 100, maxAddBytes: 16 * 1024 * 1024, maxReferenceChars: 256, maxPriority: 100, minDeferSeconds: 30, maxDeferSeconds: 30 * 24 * 3600,
+  maxReviewItems: 100,
 });
 /** POST /v1/audit: one event as JSON text (UTF-8 bytes), events in one request, the body (bytes). */
 export const CONTROL_AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536, maxEvents: 100, maxBodyBytes: 1_048_576 });

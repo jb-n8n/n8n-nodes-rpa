@@ -55,6 +55,7 @@ import { createMachineLeg } from './machine-leg.mjs';
 import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
 import { createQueues, SWEEP } from './queues.mjs';
+import { reviewRoute } from './review-route.mjs';
 import { createRegistry } from './registry.mjs';
 import { lookupClientKey } from './secrets.mjs';
 import { createWorkerLeg } from './worker-leg.mjs';
@@ -257,6 +258,7 @@ export function createControl({
   });
   service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
   service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
+  service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   queues.adminRoutes(admin, { ...adminApi, db: writes });
   closers.push(() => queues.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
