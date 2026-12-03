@@ -44,7 +44,7 @@ public sealed class RdpFailuresTests
         var e = RdpFailures.FromDisconnect(Bot, reason, 0, "", None);
 
         Assert.Equal(SessionFailure.PasswordExpired, e.Reason);
-        Assert.Equal($"The password of rpabot has expired or must be changed (Remote Desktop disconnect reason {reason}, extended reason 0). Set a new one and store it for the RPA Supervisor again.", e.Message);
+        Assert.Equal($"The password of rpabot has expired or must be changed (Remote Desktop disconnect reason {reason}, extended reason 0). Set a new one and store it for the RPA Supervisor with rpa set-password.", e.Message);
     }
 
     [Fact]

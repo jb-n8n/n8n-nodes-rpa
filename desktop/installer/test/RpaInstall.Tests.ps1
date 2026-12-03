@@ -956,7 +956,7 @@ Describe 'Get-RpaInstallPlan' {
       $parameters = New-TestParameters @{ AutoSignIn = $true; UserPassword = New-TestPassword }
       $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts @{ UserExists = $true; UserPasswordExpires = $true })
       $plan.Refusals.Count | Should -Be 0
-      $plan.Warnings | Should -BeExactly @("rpa-runner's password expires; automatic sign-in stops working when it does.")
+      $plan.Warnings | Should -BeExactly @("rpa-runner's password expires; automatic sign-in stops working when it does, until the new one is stored with rpa set-password.")
     }
 
     It 'gives no warning on a clean first install' {
@@ -1395,9 +1395,26 @@ Describe 'Get-RpaInstallPlan' {
       (Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ IsServer = $false })).Refusals.Count | Should -Be 0
     }
 
-    It 'refuses a domain user: the RPA Supervisor signs in a local user of this machine' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; User = 'CORP\svc-rpa' }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
-      $plan.Refusals | Should -BeExactly @('-Unattended needs a local user of this machine as the bot user; CORP\svc-rpa is a domain user.')
+    It 'takes a domain user that exists: it creates no user and grants only Remote Desktop, the tasks and the data directory' {
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; User = 'CORP\bot'; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
+      $plan.Refusals | Should -BeNullOrEmpty
+      $plan.Steps | Should -Not -Contain 'create user'
+      foreach ($step in $script:UnattendedSteps) { $plan.Steps | Should -Contain $step }
+      $plan.Steps | Should -Contain 'protect the data directory'
+      $plan.Steps | Should -Contain 'register the runner task'
+      # The bot user is never made an administrator: no step adds it to any group but Remote Desktop Users.
+      ($plan.Steps | Where-Object { $_ -match 'administrator|group' }) | Should -BeNullOrEmpty
+    }
+
+    It 'needs the password of a domain user, and says how to store the next one' {
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; User = 'CORP\bot' }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
+      $plan.Refusals | Should -BeExactly @("-Unattended for the domain user CORP\bot needs its password, which the RPA Supervisor signs CORP\bot in with: -UserPassword (Read-Host 'Password of CORP\bot' -AsSecureString). When your directory changes it, store the new one with rpa set-password.")
+      $plan.Steps.Count | Should -Be 0
+    }
+
+    It 'refuses a domain user that is an administrator, as any other' {
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; User = 'CORP\bot'; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true; UserIsAdmin = $true })
+      $plan.Refusals | Should -BeExactly @('CORP\bot is an administrator. The bot user must be a standard user.')
     }
 
     It 'refuses it over an install that turned automatic sign-in on for another user' {
@@ -1552,7 +1569,7 @@ Describe 'Get-RpaInstallPlan' {
 
     It "warns that an expiring password stops the supervisor's sign-ins" {
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true; UserPasswordExpires = $true })
-      $plan.Warnings | Should -BeExactly @("rpa-runner's password expires; when it does, the RPA Supervisor cannot sign rpa-runner in until a new one is stored with Install-Rpa.ps1 -Unattended -UserPassword.")
+      $plan.Warnings | Should -BeExactly @("rpa-runner's password expires; when it does, the RPA Supervisor cannot sign rpa-runner in until the new one is stored with rpa set-password.")
     }
 
     It 'shows what it changes before anything changes, the first time only, and never the password' {
@@ -4186,6 +4203,222 @@ Describe 'Get-RpaAccount' {
   }
 }
 
+# A domain user as the bot user: DOMAIN\name, which must exist, is never created or changed, and gets only what a run
+# needs. CI has no domain: these are the decisions, from hand-made facts.
+Describe 'A domain bot user' {
+  It 'CORP\bot creates no user, with or without -Unattended, and through RPA Control too' {
+    $facts = New-TestFacts @{ UserIsDomain = $true; UserExists = $true }
+    foreach ($change in @(
+        @{ User = 'CORP\bot'; UserPassword = New-TestPassword }
+        @{ User = 'CORP\bot'; UserPassword = New-TestPassword; AutoSignIn = $true }
+        @{ User = 'CORP\bot'; UserPassword = New-TestPassword; Unattended = $true }
+        @{ User = 'CORP\bot'; UserPassword = New-TestPassword; Unattended = $true; AllowFrom = @(); WithBrowser = $false; ControlUrl = 'https://rpa.example.com'; EnrollmentTokenFile = 'C:\token.txt' })) {
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $change) -Facts $facts
+      $plan.Refusals | Should -BeNullOrEmpty
+      $plan.Steps | Should -Not -Contain 'create user'
+      $plan.Steps.Count | Should -BeGreaterThan 0
+    }
+  }
+
+  It 'refuses <User>, which is not DOMAIN\name as Windows signs a domain user in' -ForEach @(
+    @{ User = 'bot@corp.example.com'; IsDomain = $false }
+    @{ User = 'CORP\bot@corp'; IsDomain = $true }
+    @{ User = 'corp.example.com\bot'; IsDomain = $true }
+    @{ User = 'SIXTEENCHARSLONG\bot'; IsDomain = $true }
+    @{ User = 'CORP\twenty-one-characters'; IsDomain = $true }
+    @{ User = 'CORP\a\b'; IsDomain = $true }
+    @{ User = 'CORP\'; IsDomain = $true }
+    @{ User = 'CORP\bot:1'; IsDomain = $true }
+  ) {
+    $text = '{0} is not a user the installer takes: give a domain user as DOMAIN\name, with the domain''s short name (at most 15 characters, without a dot) and the user''s logon name (at most 20 characters), such as CORP\rpa-bot.' -f $User
+    InModuleScope RpaInstall -Parameters @{ User = $User; IsDomain = $IsDomain } { Get-RpaUserNameRefusal $User $IsDomain } | Should -BeExactly $text
+    $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ User = $User; UserPassword = New-TestPassword; Unattended = $true }) -Facts (New-TestFacts @{ UserIsDomain = $IsDomain; UserExists = $true })
+    $plan.Refusals | Should -Contain $text
+    $plan.Steps.Count | Should -Be 0
+  }
+
+  It 'takes <User>' -ForEach @(
+    @{ User = 'CORP\bot'; IsDomain = $true }
+    @{ User = 'FIFTEENCHARSLON\twenty-characters-ok'; IsDomain = $true }
+    @{ User = 'rpa-runner'; IsDomain = $false }
+  ) {
+    InModuleScope RpaInstall -Parameters @{ User = $User; IsDomain = $IsDomain } { Get-RpaUserNameRefusal $User $IsDomain } | Should -BeNullOrEmpty
+  }
+
+  It 'a domain user goes into Remote Desktop Users by its name with its domain, recorded by SID, and into no other group' {
+    $source = InModuleScope RpaInstall { ${function:Add-RpaRemoteDesktopUser}.ToString() }
+    $source | Should -Match ([regex]::Escape('if ($Run.Account.IsDomain) { $member = $Run.Account.Qualified }'))
+    $source | Should -Match ([regex]::Escape("Add-RpaSignInChange `$Run ([ordered]@{ kind = 'group'; key = `$script:RemoteDesktopUsers; name = `$Run.Sid; value = `$Run.Account.Display })"))
+    # The only groups the installer adds anyone to: Remote Desktop Users (the bot user), and Users for a local user it
+    # creates. Administrators never.
+    $adds = [regex]::Matches($script:ModuleSource, 'Add-LocalGroupMember[^\r\n]*') | ForEach-Object { $_.Value }
+    $adds | Should -BeExactly @(
+      "Add-LocalGroupMember -SID 'S-1-5-32-545' -Member `$Account.Name -ErrorAction SilentlyContinue"
+      'Add-LocalGroupMember -SID $script:RemoteDesktopUsers -Member $Run.Sid')
+    (InModuleScope RpaInstall { $script:RemoteDesktopUsers }) | Should -BeExactly 'S-1-5-32-555'
+  }
+
+  # Uninstall takes back exactly what was granted: the records in install.json, each a change on this machine. A user
+  # is removed only by the failed run that created it, and no account is ever changed: no domain account, no password.
+  It 'the uninstall never deletes or changes a domain account' {
+    $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ User = 'CORP\bot'; UserPassword = New-TestPassword; Unattended = $true }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
+    $plan.Steps | Should -Not -Contain 'create user'
+    # Only the step 'create user' marks a user as created, and only a created user is removed.
+    ([regex]::Matches($script:ModuleSource, '\$run\.CreatedUser = \$true')).Count | Should -Be 1
+    $script:ModuleSource | Should -Match ([regex]::Escape("'create user' {`n          `$run.Password = New-RpaUser `$account `$run.Password`n          `$run.CreatedUser = `$true"))
+    ([regex]::Matches($script:ModuleSource, '(?m)^\s*Remove-LocalUser ')).Count | Should -Be 1
+    ([regex]::Matches($script:ModuleSource, '(?m)^\s*try \{ Remove-RpaUser |^\s*Remove-RpaUser ')).Count | Should -Be 1
+    $script:ModuleSource | Should -Match ([regex]::Escape("if (`$Run.CreatedUser) {`n    # The RPA Supervisor signed the user in during the run."))
+    $script:ModuleSource | Should -Match ([regex]::Escape('$createUser = -not $Facts.UserExists -and -not $Facts.UserIsDomain'))
+    foreach ($change in 'Set-LocalUser', 'Disable-LocalUser', 'Rename-LocalUser', 'Set-ADAccountPassword', 'Set-ADUser', 'Remove-ADUser', 'LDAP://', '.SetPassword(', '.ChangePassword(', 'Unlock-ADAccount') {
+      $script:ModuleSource | Should -Not -Match ([regex]::Escape($change))
+    }
+    # A domain user's membership in Remote Desktop Users goes by its SID, from the local group only.
+    Mock -ModuleName RpaInstall Remove-RpaGroupMember { }
+    $record = New-Object psobject -Property ([ordered]@{ kind = 'group'; key = 'S-1-5-32-555'; name = 'S-1-5-21-9-8-7-1105'; value = 'CORP\bot' })
+    InModuleScope RpaInstall -Parameters @{ Record = $record } { Restore-RpaSignInChange $Record }
+    Should -Invoke -ModuleName RpaInstall Remove-RpaGroupMember -Times 1 -Exactly -ParameterFilter { $Group -eq 'S-1-5-32-555' -and $Member -eq 'S-1-5-21-9-8-7-1105' }
+  }
+}
+
+# rpa set-password: a new password of the bot user, stored where the install keeps it, after one check by Windows.
+Describe 'rpa set-password' {
+  BeforeAll {
+    # An install folder (install.json, install.log), the supervisor's folder and, as on a machine enrolled with RPA
+    # Control, connection.json with the name of its machine key.
+    function New-PasswordLayout([hashtable]$Install, [string]$State) {
+      $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+      $layout = @{ InstallDir = (Join-Path $dir 'RPA Runner'); DataDir = (Join-Path $dir 'data') }
+      $layout.InstallFile = Join-Path $layout.InstallDir 'install.json'
+      $layout.SupervisorDir = Join-Path $layout.DataDir 'supervisor'
+      New-Item -ItemType Directory -Force -Path $layout.InstallDir, $layout.SupervisorDir | Out-Null
+      if ($Install) { [IO.File]::WriteAllText($layout.InstallFile, ($Install | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false)) }
+      if ($State) { [IO.File]::WriteAllText((Join-Path $layout.SupervisorDir 'supervisor-state.json'), $State) }
+      [IO.File]::WriteAllText((Join-Path $layout.DataDir 'connection.json'), '{"url":"https://rpa.example.com","machineId":"m-1","keyName":"rpa-machine-1"}')
+      $layout
+    }
+    function Get-FileBytes([hashtable]$Layout) {
+      @($Layout.InstallFile, (Join-Path $Layout.DataDir 'connection.json')) | ForEach-Object { [Convert]::ToBase64String([IO.File]::ReadAllBytes($_)) }
+    }
+    $script:Blocked = '{"sessionId":null,"lastFailure":"WrongPassword: Windows refused the password of CORP\\bot. No further sign-in is tried until the RPA Supervisor service is restarted."}'
+    $script:DomainUnattended = @{ version = '0.3.0'; user = 'CORP\bot'; mode = 'unattended'; autoSignIn = $false; runnerPort = 8765 }
+  }
+
+  BeforeEach {
+    Mock -ModuleName RpaInstall Test-RpaAccountPassword { @{ Code = 0; Reason = 'The operation completed successfully.' } }
+    Mock -ModuleName RpaInstall Save-RpaLsaSecret { }
+    Mock -ModuleName RpaInstall Restart-RpaSupervisorService { }
+    # What would make a new machine key or enroll again.
+    Mock -ModuleName RpaInstall Invoke-RpaSupervisorProgram { throw 'not expected' }
+    Mock -ModuleName RpaInstall Invoke-RpaEnrollment { throw 'not expected' }
+  }
+
+  It 'stores an accepted password for the RPA Supervisor, checked once, and leaves install.json and the machine key alone' {
+    $password = New-MadeUpPassword
+    $layout = New-PasswordLayout $script:DomainUnattended
+    $before = Get-FileBytes $layout
+    $result = Set-RpaBotPassword -Layout $layout -Password $password.Secure
+    $result.Code | Should -Be 0
+    $result.Lines | Should -BeExactly @(
+      'Windows accepted the new password of CORP\bot (checked once).'
+      'It is stored for the RPA Supervisor, which signs CORP\bot in with it from its next sign-in on; a run in progress goes on.'
+      'Nothing else changed: install.json, the tokens and, on a machine enrolled with RPA Control, its machine key and enrollment stay as they are.')
+    Should -Invoke -ModuleName RpaInstall Test-RpaAccountPassword -Times 1 -Exactly -ParameterFilter { $Account.IsDomain -and $Account.Domain -eq 'CORP' -and $Account.Name -eq 'bot' }
+    Should -Invoke -ModuleName RpaInstall Save-RpaLsaSecret -Times 1 -Exactly
+    Should -Invoke -ModuleName RpaInstall Save-RpaLsaSecret -Times 1 -Exactly -ParameterFilter { $Name -eq 'L$RpaRunnerBotPassword' }
+    Should -Invoke -ModuleName RpaInstall Restart-RpaSupervisorService -Times 0 -Exactly
+    Should -Invoke -ModuleName RpaInstall Invoke-RpaSupervisorProgram -Times 0 -Exactly
+    Should -Invoke -ModuleName RpaInstall Invoke-RpaEnrollment -Times 0 -Exactly
+    Get-FileBytes $layout | Should -BeExactly $before
+    $log = [IO.File]::ReadAllText((Join-Path $layout.InstallDir 'install.log'))
+    $log | Should -Match ([regex]::Escape('rpa set-password: Windows accepted a new password of CORP\bot (checked once); stored for the RPA Supervisor.'))
+    $log | Should -Not -Match ([regex]::Escape($password.Text))
+    ($result.Lines -join "`n") | Should -Not -Match ([regex]::Escape($password.Text))
+  }
+
+  It 'stores it for automatic sign-in as well when the install has it, and only there without -Unattended' {
+    $password = New-MadeUpPassword
+    $layout = New-PasswordLayout @{ version = '0.3.0'; user = 'rpa-runner'; mode = 'signedIn'; autoSignIn = $true }
+    $result = Set-RpaBotPassword -Layout $layout -Password $password.Secure
+    $result.Code | Should -Be 0
+    Should -Invoke -ModuleName RpaInstall Save-RpaLsaSecret -Times 1 -Exactly
+    Should -Invoke -ModuleName RpaInstall Save-RpaLsaSecret -Times 1 -Exactly -ParameterFilter { $Name -eq 'DefaultPassword' }
+    $result.Lines | Should -Contain 'It is stored for automatic sign-in, which Windows uses at the next start of this machine.'
+    [IO.File]::ReadAllText((Join-Path $layout.InstallDir 'install.log')) | Should -Not -Match ([regex]::Escape($password.Text))
+  }
+
+  It 'a password Windows does not accept is tried once, not stored, and not retried; the log has no password' {
+    Mock -ModuleName RpaInstall Test-RpaAccountPassword { @{ Code = 1326; Reason = 'The user name or password is incorrect.' } }
+    $password = New-MadeUpPassword
+    $layout = New-PasswordLayout $script:DomainUnattended $script:Blocked
+    $before = Get-FileBytes $layout
+    $result = Set-RpaBotPassword -Layout $layout -Password $password.Secure
+    $result.Code | Should -Be 1
+    $result.Lines | Should -BeExactly @('Windows did not accept the password given for CORP\bot: the user name or password is incorrect. It was tried once and is not stored; the password stored before stays. Check it and run rpa set-password again: each wrong try counts towards the lockout of CORP\bot.')
+    Should -Invoke -ModuleName RpaInstall Test-RpaAccountPassword -Times 1 -Exactly
+    Should -Invoke -ModuleName RpaInstall Save-RpaLsaSecret -Times 0 -Exactly
+    # A blocked supervisor stays blocked: a restart would try the old password again.
+    Should -Invoke -ModuleName RpaInstall Restart-RpaSupervisorService -Times 0 -Exactly
+    Get-FileBytes $layout | Should -BeExactly $before
+    $log = [IO.File]::ReadAllText((Join-Path $layout.InstallDir 'install.log'))
+    $log | Should -Match ([regex]::Escape('rpa set-password: Windows did not accept the password given for CORP\bot (tried once, code 1326); nothing was stored.'))
+    $log | Should -Not -Match ([regex]::Escape($password.Text))
+  }
+
+  It 'restarts the RPA Supervisor only when it had stopped signing the bot user in' {
+    $password = New-MadeUpPassword
+    $layout = New-PasswordLayout $script:DomainUnattended $script:Blocked
+    $result = Set-RpaBotPassword -Layout $layout -Password $password.Secure
+    $result.Code | Should -Be 0
+    Should -Invoke -ModuleName RpaInstall Restart-RpaSupervisorService -Times 1 -Exactly
+    $result.Lines | Should -Contain 'The RPA Supervisor had stopped signing CORP\bot in after Windows refused the password it had. It was restarted, and signs CORP\bot in again.'
+    [IO.File]::ReadAllText((Join-Path $layout.InstallDir 'install.log')) | Should -Match ([regex]::Escape('stored for the RPA Supervisor, which was restarted.'))
+
+    $layout = New-PasswordLayout $script:DomainUnattended '{"sessionId":3,"lastFailure":null}'
+    Set-RpaBotPassword -Layout $layout -Password $password.Secure | Out-Null
+    Should -Invoke -ModuleName RpaInstall Restart-RpaSupervisorService -Times 1 -Exactly
+  }
+
+  It 'checks nothing and stores nothing for an install that keeps no password, or none at all' {
+    $password = New-MadeUpPassword
+    $layout = New-PasswordLayout @{ version = '0.3.0'; user = 'rpa-runner'; mode = 'signedIn'; autoSignIn = $false }
+    $result = Set-RpaBotPassword -Layout $layout -Password $password.Secure
+    $result | Should -Not -BeNullOrEmpty
+    $result.Code | Should -Be 1
+    $result.Lines | Should -BeExactly @('This install keeps no password of rpa-runner: a person signs rpa-runner in. rpa set-password is for an install with -Unattended (the RPA Supervisor signs the bot user in) or -AutoSignIn. Nothing was changed.')
+    $layout = New-PasswordLayout $null
+    (Set-RpaBotPassword -Layout $layout -Password $password.Secure).Lines | Should -BeExactly @(('RPA is not installed here: {0} cannot be read. Nothing was changed.' -f $layout.InstallFile))
+    Should -Invoke -ModuleName RpaInstall Test-RpaAccountPassword -Times 0 -Exactly
+    Should -Invoke -ModuleName RpaInstall Save-RpaLsaSecret -Times 0 -Exactly
+  }
+
+  It 'says what Windows said for any other answer, and stores nothing' -ForEach @(
+    @{ Code = 1909; Reason = 'The referenced account is currently locked out and may not be logged on to.' }
+    @{ Code = 1311; Reason = 'There are currently no logon servers available to service the logon request.' }
+  ) {
+    $check = InModuleScope RpaInstall -Parameters @{ Code = $Code; Reason = $Reason } { Get-RpaPasswordCheck $Code 'CORP\bot' $Reason }
+    $check.Accepted | Should -BeFalse
+    $check.Text | Should -BeExactly ('Windows cannot sign CORP\bot in with the password given: {0} It was tried once and is not stored; the password stored before stays.' -f $Reason)
+  }
+
+  It 'takes 1385 (this kind of logon is not granted) as a right password' {
+    (InModuleScope RpaInstall { Get-RpaPasswordCheck 1385 'CORP\bot' 'Logon failure: the user has not been granted the requested logon type at this computer.' }).Accepted | Should -BeTrue
+  }
+
+  It 'tries the password with one call of the check, and the check itself does not retry' {
+    $source = InModuleScope RpaInstall { ${function:Set-RpaBotPassword}.ToString() }
+    ([regex]::Matches($source, 'Test-RpaAccountPassword')).Count | Should -Be 1
+    $source | Should -Not -Match '\b(while|do|for)\b *[\({]'
+    (InModuleScope RpaInstall { ${function:Test-RpaAccountPassword}.ToString() }) | Should -Match ([regex]::Escape('[RpaAccounts]::CheckPassword($domain, $Account.Name, $Password)'))
+  }
+
+  It 'the sentence it looks for in the state file is the one the supervisor writes, and the one rpa status looks for' {
+    $sentence = InModuleScope RpaInstall { $script:SupervisorBlocked }
+    Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../runner/src/Rpa.Supervisor.Core/SessionManager.cs') | Should -Match ([regex]::Escape($sentence))
+    Get-Content -Raw -LiteralPath (Join-Path (Join-Path $script:InstallerDir 'scripts') 'Show-RpaConnection.ps1') | Should -Match ([regex]::Escape("`$failure.Contains('$sentence')"))
+  }
+}
+
 # What Install-Rpa.ps1 says when it has finished: 'RPA is installed.', what is installed in three lines, then one Next
 # block. Where everything is goes to the install log. The Connection Line follows an unattended install, with its token
 # only after a yes at a console.
@@ -5171,7 +5404,7 @@ Describe 'Show-RpaConnection.ps1' {
         $output = @(& $script:ShowScript)
         $output | Should -Contain 'Supervisor: running'
         $output | Should -Contain "Supervisor's last failure: $blocked"
-        $output | Should -Contain "Supervisor: sign-ins are blocked until the service is restarted. Store the right password with Install-Rpa.ps1 -Unattended -UserPassword, which restarts it, or fix the cause and run: Restart-Service 'RPA Supervisor'"
+        $output | Should -Contain "Supervisor: sign-ins are blocked until the service is restarted. Store the right password with rpa set-password, which restarts it, or fix the cause and run: Restart-Service 'RPA Supervisor'"
         # Written before the service started: that block ended with the restart.
         (Get-Item -LiteralPath $script:StateFile).LastWriteTime = (Get-Process -Id $PID).StartTime.AddMinutes(-1)
         ((@(& $script:ShowScript)) -join "`n") | Should -Not -Match 'sign-ins are blocked'
@@ -5265,6 +5498,7 @@ public static class Program {
       '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
       '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
       '             [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
+      '  rpa set-password                                           stores a new password of the bot user (read from the input)'
     )
   }
   AfterAll { Remove-Item -LiteralPath $script:RpaRoot -Recurse -Force -ErrorAction SilentlyContinue }
@@ -5293,6 +5527,9 @@ public static class Program {
     @{ Why = 'status with -ControlUrl'; Arguments = @('status', '-ControlUrl', 'https://rpa.example.com') }
     @{ Why = 'connection with -Proxy'; Arguments = @('connection', '-Proxy', 'http://proxy.example.com:3128') }
     @{ Why = 'enroll with -ControlCa but no -ControlUrl'; Arguments = @('enroll', '-ControlCa', 'ca.pem') }
+    @{ Why = 'set-password with a word after it (a password is never an argument)'; Arguments = @('set-password', 'Secret-1') }
+    @{ Why = 'set-password with -ShowTokens'; Arguments = @('set-password', '-ShowTokens') }
+    @{ Why = 'set-password with -ControlUrl'; Arguments = @('set-password', '-ControlUrl', 'https://rpa.example.com') }
   ) {
     $output = @(& $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript @Arguments)
     $output | Should -BeExactly $script:Usage
@@ -5319,6 +5556,79 @@ public static class Program {
 
   # rpa enroll switches only an install with -Unattended whose RPA Supervisor is registered, and checks both before it
   # reads the token. Run where no service RPA Supervisor is registered (the windows job runs it before it installs).
+  # rpa set-password through a stand-in of the installer's module in the install folder: the real decisions, with the
+  # administrator check and the store replaced. The stand-in says whether the password it got is the one piped in,
+  # never the password.
+  Context 'rpa set-password' {
+    BeforeAll {
+      $install = Split-Path -Parent $script:RpaInstallFile
+      $real = $script:InstallerDir.Replace("'", "''")
+      Set-Content -LiteralPath (Join-Path $install 'RpaInstall.psd1') -Value "@{ ModuleVersion = '1.0'; RootModule = 'RpaInstall.psm1' }"
+      Set-Content -LiteralPath (Join-Path $install 'RpaInstall.psm1') -Value (@'
+foreach ($file in 'RpaInstall.Plan.ps1', 'RpaInstall.SignIn.ps1', 'RpaInstall.Machine.ps1') { . (Join-Path 'REAL' $file) }
+function Test-RpaAdministrator { $env:RPA_TEST_NOT_ADMIN -ne '1' }
+function Get-RpaLayout { @{ InstallDir = ''; InstallFile = ''; SupervisorDir = '' } }
+function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password) {
+  $same = 'not the password piped in'
+  if ((New-Object Net.NetworkCredential('', $Password)).Password -ceq $env:RPA_TEST_PASSWORD) { $same = 'the password piped in' }
+  @{ Code = 5; Lines = @(('stand-in: {0}, {1}, read-only {2}' -f (Split-Path -Leaf $Layout.InstallFile), $same, $Password.IsReadOnly())) }
+}
+'@).Replace('REAL', $real)
+      # A made-up password with spaces around it and inside it, which are part of it.
+      $script:PipedPassword = ' made-up ' + [guid]::NewGuid().ToString('N') + ' '
+    }
+    AfterEach {
+      $env:RPA_TEST_PASSWORD = $null
+      $env:RPA_TEST_NOT_ADMIN = $null
+    }
+
+    It 'takes the password from the input as it is and hands it on as a read-only SecureString' {
+      Set-RpaTestInstall $script:Unattended
+      $env:RPA_TEST_PASSWORD = $script:PipedPassword
+      $output = @($script:PipedPassword | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript set-password)
+      $output | Should -BeExactly @('stand-in: install.json, the password piped in, read-only True')
+      $LASTEXITCODE | Should -Be 5
+    }
+
+    It 'refuses <Why> before it reads the password, and says nothing of it' -ForEach @(
+      @{ Why = 'a prompt that is not an administrator''s'; NotAdmin = $true; Record = $null; Expected = 'rpa set-password stores the password where only SYSTEM and administrators can read it: run it from an administrator PowerShell. Nothing was changed.' }
+      @{ Why = 'an install where a person signs the bot user in'; NotAdmin = $false; Record = @{ version = '0.3.0'; user = 'rpa-runner'; mode = 'signedIn'; autoSignIn = $false }; Expected = 'This install keeps no password of rpa-runner: a person signs rpa-runner in. rpa set-password is for an install with -Unattended (the RPA Supervisor signs the bot user in) or -AutoSignIn. Nothing was changed.' }
+    ) {
+      if ($Record) { Set-RpaTestInstall $Record } else { Set-RpaTestInstall $script:Unattended }
+      if ($NotAdmin) { $env:RPA_TEST_NOT_ADMIN = '1' }
+      $before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:RpaInstallFile))
+      $output = @($script:PipedPassword | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript set-password)
+      $output | Should -BeExactly @($Expected)
+      $LASTEXITCODE | Should -Be 1
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:RpaInstallFile)) | Should -BeExactly $before
+    }
+
+    It 'refuses where RPA is not installed' {
+      Remove-Item -LiteralPath $script:RpaInstallFile -Force -ErrorAction SilentlyContinue
+      $output = @($script:PipedPassword | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript set-password)
+      $output.Count | Should -Be 1
+      $output[0] | Should -Match '^RPA is not installed here: .*install\.json cannot be read\. Nothing was changed\.$'
+      $LASTEXITCODE | Should -Be 1
+      Set-RpaTestInstall $script:Unattended
+    }
+
+    It 'refuses an empty password' {
+      Set-RpaTestInstall $script:Unattended
+      $output = @('' | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript set-password)
+      $output | Should -BeExactly @('No password was given. Nothing was changed.')
+      $LASTEXITCODE | Should -Be 1
+    }
+
+    It 'has no parameter a password could be given with' {
+      $tokens = $null
+      $errors = $null
+      $ast = [Management.Automation.Language.Parser]::ParseFile($script:RpaScript, [ref]$tokens, [ref]$errors)
+      $names = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+      $names | Should -Not -BeNullOrEmpty
+      @($names | Where-Object { $_ -match 'Password|Secret' }) | Should -BeNullOrEmpty
+    }
+  }
+
   Context 'rpa enroll without the RPA Supervisor' -Skip:($env:OS -ne 'Windows_NT' -or [bool](Get-Command Get-Service -ErrorAction SilentlyContinue | ForEach-Object { Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue })) {
     It 'refuses before it reads the token when the service RPA Supervisor is not registered, and changes nothing' {
       Set-RpaTestInstall $script:Unattended

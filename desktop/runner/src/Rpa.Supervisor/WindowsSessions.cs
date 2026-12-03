@@ -19,11 +19,15 @@ internal sealed class WindowsSessions : ISessions
 
     private readonly ConcurrentDictionary<uint, long> _signOuts = new();
 
-    /// <summary>Every session of the user in any state, the console session included. A local and a domain user of
-    /// the same name both count: listing too much makes the supervisor refuse, never sign out a person. Throws when a
-    /// session that is still listed cannot be read.</summary>
-    public IReadOnlyList<SessionInfo> ForUser(string user) =>
-        All().Where(s => string.Equals(s.User, user, StringComparison.OrdinalIgnoreCase)).ToArray();
+    /// <summary>Every session of the user (a local user's name, or DOMAIN\name) in any state, the console session
+    /// included. Sessions are matched by the name alone: a local and a domain user of the same name both count, since
+    /// listing too much makes the supervisor refuse, never sign out a person. Throws when a session that is still listed
+    /// cannot be read.</summary>
+    public IReadOnlyList<SessionInfo> ForUser(string user)
+    {
+        var name = InstallFile.Account(user).Name;
+        return All().Where(s => string.Equals(s.User, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
 
     /// <summary>Signs the session out without waiting in Windows, then waits up to 45 s until it is no longer listed,
     /// asking again every 5 s. While it goes away a session can be listed and not readable for a moment; during this

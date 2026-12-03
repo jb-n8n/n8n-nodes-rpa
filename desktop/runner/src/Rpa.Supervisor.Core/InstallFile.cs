@@ -7,7 +7,8 @@ namespace Rpa.Supervisor.Core;
 /// The fields of install.json the RPA Supervisor reads. The installer writes the file; it uses these names. The proxy
 /// listens on runnerPort and passes connections to runnerInnerPort on 127.0.0.1, where the runner listens in the bot
 /// user's session; the same for browserPort and browserInnerPort when browserPort is there. connection "outbound"
-/// makes the supervisor dial out to RPA Control in every mode.
+/// makes the supervisor dial out to RPA Control in every mode. screenWidth and screenHeight, both or neither, are the
+/// size of the bot user's desktop that the supervisor signs in (an administrator sets them; upgrades keep them).
 /// </summary>
 public static class InstallFile
 {
@@ -20,6 +21,8 @@ public static class InstallFile
     public const string IdleSeconds = "idleSeconds";
     public const string ListenAddresses = "listenAddresses";
     public const string Connection = "connection";
+    public const string ScreenWidth = "screenWidth";
+    public const string ScreenHeight = "screenHeight";
 
     /// <summary>The value of mode with which the supervisor runs the port proxy and signs the bot user in; with any other
     /// it does neither.</summary>
@@ -33,12 +36,22 @@ public static class InstallFile
     public const string Inbound = "inbound";
 
     private const int MaxIdleSeconds = 86400;
-    // What a local Windows user name may not hold (and @, which would make it read as a domain user).
+    // What a Windows user name may not hold (and @, which would make it read as a domain user), and what a domain's
+    // short (NetBIOS) name may not hold besides: a dot.
     private static readonly char[] NotInUserName = ['"', '/', '\\', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>', '@'];
+    private static readonly char[] NotInDomain = [.. NotInUserName, '.'];
+
+    /// <summary>The desktop size the supervisor signs the bot user in with when install.json sets none.</summary>
+    public const int DefaultScreenWidth = 1280;
+    public const int DefaultScreenHeight = 800;
+    private const int MinScreenWidth = 640;
+    private const int MinScreenHeight = 480;
+    private const int MaxScreenSide = 4096;
 
     /// <summary>The supervisor's options from install.json's text, or null when mode is not unattended. Throws
     /// InvalidDataException, naming the field, when a field is missing or wrong. user may be written name, .\name or
-    /// machineName\name; the options hold the name alone.</summary>
+    /// machineName\name for a local user, which the options hold as the name alone, or DOMAIN\name for a domain user (the
+    /// domain's short name, at most 15 characters without a dot), which they hold as it is (Account splits it).</summary>
     public static SupervisorOptions? ToOptions(string json, string stateFile, string machineName)
     {
         var root = Parse(json);
@@ -49,8 +62,9 @@ public static class InstallFile
         if (user.Split('\\') is [var prefix, var name]
             && (prefix == "." || string.Equals(prefix, machineName, StringComparison.OrdinalIgnoreCase)))
             user = name;
-        if (user.Length is 0 or > 20 || user.Trim(' ', '.').Length == 0 || user.IndexOfAny(NotInUserName) >= 0 || user.Any(char.IsControl))
-            throw Wrong($"{User} must name a local Windows user of this machine: name, .\\name or {machineName}\\name, the name at most 20 characters.");
+        var (domain, account) = Account(user);
+        if (!IsName(account, 20, NotInUserName) || (domain != LocalDomain && !IsName(domain, 15, NotInDomain)))
+            throw Wrong($"{User} must name a local Windows user of this machine (name, .\\name or {machineName}\\name) or a domain user (DOMAIN\\name), the name at most 20 characters and the domain's short name at most 15 without a dot.");
 
         var ports = new List<PortMap> { new(Port(root, RunnerPort), Port(root, RunnerInnerPort)) };
         if (root.TryGetProperty(BrowserPort, out var browser) && browser.ValueKind != JsonValueKind.Null)
@@ -76,9 +90,31 @@ public static class InstallFile
             addresses = listen.EnumerateArray().Select(a => a.GetString()!).ToList();
         }
 
-        var options = new SupervisorOptions(user, ports, addresses, StateFile: stateFile);
+        var (width, height) = (DefaultScreenWidth, DefaultScreenHeight);
+        var hasWidth = root.TryGetProperty(ScreenWidth, out var w) && w.ValueKind != JsonValueKind.Null;
+        var hasHeight = root.TryGetProperty(ScreenHeight, out var h) && h.ValueKind != JsonValueKind.Null;
+        if (hasWidth || hasHeight)
+        {
+            if (!hasWidth || !hasHeight
+                || w.ValueKind != JsonValueKind.Number || !w.TryGetInt32(out width) || width is < MinScreenWidth or > MaxScreenSide
+                || h.ValueKind != JsonValueKind.Number || !h.TryGetInt32(out height) || height is < MinScreenHeight or > MaxScreenSide)
+                throw Wrong($"{ScreenWidth} and {ScreenHeight} go together: whole numbers from {MinScreenWidth} to {MaxScreenSide} and from {MinScreenHeight} to {MaxScreenSide} (pixels), or neither for {DefaultScreenWidth} x {DefaultScreenHeight}.");
+        }
+
+        var options = new SupervisorOptions(user, ports, addresses, StateFile: stateFile, ScreenWidth: width, ScreenHeight: height);
         return idleSeconds is { } value ? options with { IdleSeconds = value } : options;
     }
+
+    /// <summary>The domain written for a local user of this machine: "." (the Remote Desktop client's name for it).</summary>
+    public const string LocalDomain = ".";
+
+    /// <summary>The bot user of the options (User) as its domain and its name: DOMAIN\name gives both, a plain name is a
+    /// local user (LocalDomain). Windows lists a session with the name alone.</summary>
+    public static (string Domain, string Name) Account(string user) =>
+        user.Split('\\') is [var domain, var name] ? (domain, name) : (LocalDomain, user);
+
+    private static bool IsName(string text, int maxLength, char[] notIn) =>
+        text.Length > 0 && text.Length <= maxLength && text.Trim(' ', '.').Length > 0 && text.IndexOfAny(notIn) < 0 && !text.Any(char.IsControl);
 
     /// <summary>Whether install.json's connection is outbound. Missing, null or inbound: not. Throws
     /// InvalidDataException, naming the field, for any other value.</summary>

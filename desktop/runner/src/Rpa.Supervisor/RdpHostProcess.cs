@@ -9,14 +9,15 @@ namespace Rpa.Supervisor;
 
 /// <summary>
 /// Signs the bot user in by starting a Remote Desktop host process (RpaSupervisor.exe rdp-host, RdpHostWindow), one
-/// per connection, in a job object that ends it when the service ends. The host gets the user name and the password on
-/// its standard input, never on its command line, and answers with RdpHostEvent lines. A host that writes nothing for
+/// per connection, in a job object that ends it when the service ends. The host gets the desktop size (screenWidth and
+/// screenHeight of install.json) as its arguments, the user name and the password on its standard input, never on its
+/// command line, and answers with RdpHostEvent lines. A host that writes nothing for
 /// 30 s is ended. ConnectAsync waits at most 60 s for the session (a first sign-in after boot or of a new user takes
 /// long; ReadySeconds is 90). When an attempt fails or is cancelled, the host is ended, and ConnectAsync throws only
 /// after it has ended and no session of the user that began during the attempt is Active (at most about 10 s more), so
 /// that the session manager can tell a half-made session from a person's.
 /// </summary>
-internal sealed class RdpHostProcess(WindowsSessions sessions, ISupervisorLog log) : IRdpHost
+internal sealed class RdpHostProcess(WindowsSessions sessions, ISupervisorLog log, int screenWidth, int screenHeight) : IRdpHost
 {
     private static readonly TimeSpan ConnectLimit = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(30);
@@ -28,7 +29,7 @@ internal sealed class RdpHostProcess(WindowsSessions sessions, ISupervisorLog lo
     {
         ct.ThrowIfCancellationRequested();
         var startedAt = DateTimeOffset.UtcNow;
-        var host = Host.Start(user, LsaSecret.Read(LsaSecret.BotPasswordName), sessions, log);
+        var host = Host.Start(user, LsaSecret.Read(LsaSecret.BotPasswordName), screenWidth, screenHeight, sessions, log);
         try
         {
             using var limit = new CancellationTokenSource(ConnectLimit);
@@ -122,7 +123,7 @@ internal sealed class RdpHostProcess(WindowsSessions sessions, ISupervisorLog lo
         /// <summary>The first message box the client showed, and its last logon error and warning.</summary>
         public ClientReports Reports => new(_dialog, _logonError, _warning);
 
-        public static Host Start(string user, string password, WindowsSessions sessions, ISupervisorLog log)
+        public static Host Start(string user, string password, int screenWidth, int screenHeight, WindowsSessions sessions, ISupervisorLog log)
         {
             if (password.AsSpan().IndexOfAny('\r', '\n') >= 0)
                 throw new SessionException(SessionFailure.NoPassword,
@@ -140,6 +141,8 @@ internal sealed class RdpHostProcess(WindowsSessions sessions, ISupervisorLog lo
                 WorkingDirectory = AppContext.BaseDirectory,
             };
             info.ArgumentList.Add(Program.RdpHostMode);
+            info.ArgumentList.Add(screenWidth.ToString(CultureInfo.InvariantCulture));
+            info.ArgumentList.Add(screenHeight.ToString(CultureInfo.InvariantCulture));
             Process process;
             try
             {
