@@ -93,9 +93,10 @@ const SQL = Object.freeze({
   take: `SELECT epoch, holder FROM leader
           WHERE id AND (holder IS NULL OR renewed_at <= now() - make_interval(secs => $1::double precision))
           FOR UPDATE`,
-  raise: 'UPDATE leader SET epoch = epoch + 1, holder = $1, renewed_at = now() WHERE id RETURNING epoch',
-  renew: 'UPDATE leader SET renewed_at = now() WHERE id AND epoch = $1 AND holder = $2',
-  release: 'UPDATE leader SET holder = NULL WHERE id AND epoch = $1 AND holder = $2',
+  // admin_address: where the other replica passes admin requests on to (admin-forward.mjs); NULL when it cannot.
+  raise: 'UPDATE leader SET epoch = epoch + 1, holder = $1, renewed_at = now(), admin_address = $2 WHERE id RETURNING epoch',
+  renew: 'UPDATE leader SET renewed_at = now(), admin_address = $3 WHERE id AND epoch = $1 AND holder = $2',
+  release: 'UPDATE leader SET holder = NULL, admin_address = NULL WHERE id AND epoch = $1 AND holder = $2',
   check: `SELECT set_config('idle_in_transaction_session_timeout', $3, true) AS hold
             FROM leader WHERE id AND epoch = $1 AND holder = $2 FOR KEY SHARE`,
 });
@@ -108,13 +109,14 @@ const textOf = (q) => (typeof q === 'string' ? q : q?.text ?? '');
  * The leadership of one replica.
  * @param {{ pool: { query: Function, connect: Function }, leasePool?: { query: Function, connect: Function },
  *   log: ReturnType<import('./log.mjs').createLogger>, holder?: string, now?: () => number,
- *   times?: typeof LEASE, instance?: string }} options
+ *   times?: typeof LEASE, instance?: string, adminAddress?: () => string | null }} options
  *   pool: the service's pool, which `fenced` wraps for its writes; leasePool: the connection the lease is kept on (the
  *   service gives it one of its own, so a pool busy with the service's queries cannot delay a renewal); holder: this
  *   replica's name; now: the monotonic clock in ms (tests move it); times: LEASE (tests pass shorter ones of the same
- *   proportions); instance: the audit instance the control.failover event is written as
+ *   proportions); instance: the audit instance the control.failover event is written as; adminAddress: this replica's
+ *   admin listener as the other replica reaches it ("10.1.2.3:8081", or null), written with the lease
  */
-export function createLeader({ pool, leasePool = pool, log, holder = replicaName(), now = () => performance.now(), times = LEASE, instance = AUDIT_INSTANCE }) {
+export function createLeader({ pool, leasePool = pool, log, holder = replicaName(), now = () => performance.now(), times = LEASE, instance = AUDIT_INSTANCE, adminAddress = () => null }) {
   let leading = false;
   /** The epoch this replica leads (or last led) under; null before it ever led. */
   let epoch = null;
@@ -189,7 +191,7 @@ export function createLeader({ pool, leasePool = pool, log, holder = replicaName
     const e = epoch;
     let r;
     try {
-      r = await leasePool.query({ text: SQL.renew, values: [e, holder], query_timeout: retryMs });
+      r = await leasePool.query({ text: SQL.renew, values: [e, holder, adminAddress()], query_timeout: retryMs });
     } catch (err) {
       unreachable(err);
       return false;
@@ -232,7 +234,7 @@ export function createLeader({ pool, leasePool = pool, log, holder = replicaName
         return times.renewMs;
       }
       const from = { epoch: Number(row.epoch), holder: row.holder ?? null };
-      const raised = Number((await client.query(SQL.raise, [holder])).rows[0].epoch);
+      const raised = Number((await client.query(SQL.raise, [holder, adminAddress()])).rows[0].epoch);
       const reason = from.holder === null ? 'released' : 'expired';
       await recordEvent(client, 'control.failover', {
         actor: `replica:${holder}`,

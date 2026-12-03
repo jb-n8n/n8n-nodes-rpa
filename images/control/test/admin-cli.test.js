@@ -100,13 +100,13 @@ test('the admin key off, a refusal and no answer are exit code 2 with the reason
   assert.match(down.err, /does not answer at http:\/\/127\.0\.0\.1:8081/);
 });
 
-test('in a replica that does not lead, every command says to run it in the other replica and how to find it', async () => {
+test('when no replica leads or the leader cannot be reached, every command says to try again and how to find the leader', async () => {
   const answer = () => ({ status: 503, body: { error: 'not_leader', message: 'This replica of RPA Control does not lead; try again shortly.' } });
   for (const argv of [['token', '--pool', 'finance'], ['token', 'list'], ['key', 'list'], ['machines'], ['revoke', 'PC-01'], ['audit']]) {
     const r = await cli(argv, { answer });
     assert.equal(r.code, 2, argv.join(' '));
     assert.equal(r.out, '');
-    assert.equal(r.err, 'This replica of RPA Control does not lead: run the command in the other replica (its log has the line "leading", its /metrics says rpa_control_leader 1).\n', argv.join(' '));
+    assert.equal(r.err, 'No replica of RPA Control leads just now, or this one cannot reach the one that leads: try again shortly, and if it stays, run the command in the replica that leads (its log has the line "leading", its /metrics says rpa_control_leader 1).\n', argv.join(' '));
   }
   // Another 503 is still said as it came.
   const busy = await cli(['machines'], { answer: () => ({ status: 503, body: { error: 'unavailable', message: 'The database does not answer.' } }) });

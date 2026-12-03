@@ -1,8 +1,9 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, fstatSync, futimesSync, mkdirSync, mkdtempSync, openSync, promises as fsp, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, fstatSync, futimesSync, mkdirSync, mkdtempSync, openSync, promises as fsp, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
@@ -10,6 +11,8 @@ import {
   acceptHmacUntilFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
   policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
+import type { NodeContext } from '../nodes/Playwright/context.js';
+import { allowedBrowser, REQUIRE_POLICY_FIELD, SECRET_CREDENTIALS, secretCredential, type SecretCredential } from '../nodes/Playwright/policy-gate.js';
 
 const sha256 = (b: string | Uint8Array) => createHash('sha256').update(b).digest('hex');
 const dir = mkdtempSync(join(tmpdir(), 'rpa-policy-'));
@@ -563,5 +566,103 @@ describe('instance policy: the rules', () => {
     expect(() => checkDirectRunner(absent)).not.toThrow();
     expect(() => checkDirectRunner(on)).not.toThrow();
     expect(() => checkDirectRunner(off)).toThrow('instance policy: direct desktop runners are turned off on this n8n instance (desktop.direct is false)');
+  });
+});
+
+describe('Require Instance Policy: the one check before a secret credential is used', () => {
+  /** Credential data that records the name of every field (but `then`, which every await of it looks up) read from it. */
+  const recorded = (data: Record<string, unknown>) => {
+    const reads: string[] = [];
+    const proxy = new Proxy(data, { get: (t, k, r) => { if (typeof k === 'string' && k !== 'then') reads.push(k); return Reflect.get(t, k, r); } });
+    return { proxy, reads };
+  };
+  /** A node run whose getCredentials hands out `data`; one context is one node execution (the policy is read once for it). */
+  const runWith = (data: Record<string, unknown>) => {
+    const getCredentials = vi.fn(async () => data);
+    return { ctx: { getCredentials } as unknown as NodeContext, getCredentials };
+  };
+  const SECRET = 'Pw-5513-secret-value';
+  const site = (requireInstancePolicy?: unknown) => recorded({ loginUrl: 'https://example.com/login', username: 'u', password: SECRET, ...(requireInstancePolicy === undefined ? {} : { requireInstancePolicy }) });
+  afterEach(() => vi.unstubAllEnvs());
+  const noPolicy = () => {
+    vi.stubEnv('RPA_POLICY_FILE', undefined);
+    vi.stubEnv('RPA_POLICY', undefined);
+  };
+
+  it('both secret credentials carry the switch, by the stored name requireInstancePolicy', () => {
+    expect(SECRET_CREDENTIALS).toEqual({ playwrightSiteLoginApi: 'RPA Site Login', rpaSecretVariablesApi: 'RPA Secret Variables' });
+    expect(REQUIRE_POLICY_FIELD).toBe('requireInstancePolicy');
+  });
+
+  it('switch on and no policy: policy_invalid, and nothing but the switch is read', async () => {
+    noPolicy();
+    for (const [type, label] of Object.entries(SECRET_CREDENTIALS) as [SecretCredential, string][]) {
+      const data = site(true);
+      const { ctx } = runWith(data.proxy);
+      const error = await secretCredential(ctx, type, 0).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(PolicyInvalidError);
+      expect((error as Error).message).toBe(
+        `policy_invalid: The ${label} credential has Require Instance Policy on, so it requires an instance policy, and this n8n process has none (RPA_POLICY_FILE and RPA_POLICY are not set). Nothing ran.`,
+      );
+      expect((error as Error).message).not.toContain(SECRET);
+      expect(data.reads).toEqual(['requireInstancePolicy']);
+    }
+  });
+
+  it('a switch that is not plainly off counts as on (fail closed): a leftover expression, null', async () => {
+    noPolicy();
+    for (const value of ['{{ false }}', 'false', null, 1]) {
+      await expect(secretCredential(runWith(site(value).proxy).ctx, 'playwrightSiteLoginApi', 0), String(value)).rejects.toThrow(PolicyInvalidError);
+    }
+  });
+
+  it('an invalid policy refuses before the credential is read at all', async () => {
+    vi.stubEnv('RPA_POLICY', '{"version":2}');
+    const data = site(false);
+    const { ctx, getCredentials } = runWith(data.proxy);
+    await expect(secretCredential(ctx, 'rpaSecretVariablesApi', 0)).rejects.toThrow('policy_invalid: The instance policy in RPA_POLICY is not valid: "version" must be the number 1.');
+    expect(getCredentials).not.toHaveBeenCalled();
+    expect(data.reads).toEqual([]);
+  });
+
+  it('switch on with a valid policy, and switch off or absent without one: the data as n8n gave it', async () => {
+    vi.stubEnv('RPA_POLICY', '{"version":1}');
+    const on = site(true);
+    expect(await secretCredential(runWith(on.proxy).ctx, 'playwrightSiteLoginApi', 3)).toBe(on.proxy);
+    noPolicy();
+    for (const value of [false, undefined]) {
+      const off = site(value);
+      const { ctx, getCredentials } = runWith(off.proxy);
+      expect(await secretCredential(ctx, 'playwrightSiteLoginApi', 2)).toBe(off.proxy);
+      expect(getCredentials).toHaveBeenCalledWith('playwrightSiteLoginApi', 2);
+    }
+  });
+
+  it('no other code of the node reads the RPA Site Login or RPA Secret Variables credential', () => {
+    const nodes = fileURLToPath(new URL('../nodes', import.meta.url));
+    const files = (readdirSync(nodes, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts')).map((f) => join(nodes, f));
+    const reads: string[] = [];
+    for (const path of files) {
+      for (const m of readFileSync(path, 'utf8').matchAll(/\.getCredentials\(\s*([^,)]+)/g)) reads.push(`${path.slice(nodes.length + 1)}: ${m[1].trim()}`);
+    }
+    // Every read names its credential type by a constant; the one that takes a type is the check itself.
+    const allowed = /: (CREDENTIALS\.(browser|redis|desktopRunner|signing)|STEP_VERIFY_CREDENTIAL|RPA_CONTROL_CREDENTIAL)$/;
+    expect(reads.filter((r) => !allowed.test(r))).toEqual([join('Playwright', 'policy-gate.ts: type')]);
+    expect(reads.join('\n')).not.toMatch(/siteLogin|secretVariables|playwrightSiteLoginApi|rpaSecretVariablesApi/);
+  });
+});
+
+describe('the policy hash on the browser endpoint', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const BROWSER = { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: 't'.repeat(32) };
+
+  it('a valid policy puts its hash on the endpoint the engine connects with; none without a policy', async () => {
+    const text = json({ version: 1, services: { browser: [{ url: 'ws://browser:3000' }] } });
+    vi.stubEnv('RPA_POLICY', text);
+    expect(await allowedBrowser({}, BROWSER)).toEqual({ mode: 'playwright', wsUrl: 'ws://browser:3000/', token: 't'.repeat(32), policyHash: sha256(text) });
+    await expect(allowedBrowser({}, { ...BROWSER, wsUrl: 'ws://other:3000/' })).rejects.toThrow(InstancePolicyError);
+    vi.stubEnv('RPA_POLICY', undefined);
+    vi.stubEnv('RPA_POLICY_FILE', undefined);
+    expect(await allowedBrowser({}, BROWSER)).not.toHaveProperty('policyHash');
   });
 });

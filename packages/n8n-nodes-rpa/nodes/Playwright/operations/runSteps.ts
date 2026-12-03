@@ -1,6 +1,6 @@
 import { NodeConnectionTypes, NodeOperationError, type IDataObject, type INodeExecutionData, type IPairedItemData } from 'n8n-workflow';
 import type { BrowserEndpoint, ErrorCode, PortalPolicy, TaskInput, TaskResult } from 'n8n-rpa-engine';
-import { browserConfig, ConfigError, CREDENTIALS, policyFor, siteLoginConfig, UrlPolicyError, type SiteLogin } from '../config.js';
+import { ConfigError, CREDENTIALS, policyFor, siteLoginConfig, UrlPolicyError, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
 import { nodeOutputs } from '../description/io.js';
 import type { Engine } from '../engine.js';
@@ -11,7 +11,7 @@ import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairFailed, repairHel
 import { lazyChatModel } from '../model.js';
 import { configErrorItem, dataItem, failureItem, OUTPUT_NOT_BUILT, repairedStepsItem } from '../output.js';
 import { codeSettingsFor } from './codeWorkflow.js';
-import { browserCredentials, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData } from './common.js';
+import { browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData } from './common.js';
 import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopStepsItem } from './runDesktopSteps.js';
 import {
   approvalHints, approvalKeys, expectedDownload, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type ApprovalKeys, type RunStepsParams,
@@ -60,7 +60,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   // Routed by the steps' own (signed) surface: desktop steps run on the desktop runner, never in a browser.
   if (p.steps.kind === 'steps' && engine.isDesktopDocument(p.steps.raw)) return await runDesktopStepsItem(ctx, engine, i, p, deps);
   try {
-    endpoint = browserConfig(await browserCredentials(ctx, i, BROWSER_STEPS_NEED_BROWSER_CREDENTIAL));
+    endpoint = await browserEndpoint(ctx, i, BROWSER_STEPS_NEED_BROWSER_CREDENTIAL);
     // A CDP connection cannot read downloaded files: stored steps with a download, or a first run asked for an Expected File.
     refuseCdpDownload(engine, endpoint, (p.steps.kind === 'steps' && hasDownloadStep(p.steps.raw)) || (p.steps.kind === 'empty' && p.aiRepair && expectedDownload(engine, p.expectedFile) !== undefined));
     if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));

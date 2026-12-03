@@ -217,6 +217,13 @@ variable "max_run_seconds" {
   }
 }
 
+variable "require_policy" {
+  description = "Refuse a browser session that sends no instance policy hash (BROWSER_GATE_REQUIRE_POLICY): an n8n worker started without its policy reaches no browser. The hash is not a secret and authenticates nobody; the token does."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "deregistration_delay_seconds" {
   description = "How long the load balancer drains a stopping task before ECS sends it SIGTERM (0-3600). Null: max_run_seconds + 60, at most 3600. Shorter scales in and deploys faster; task protection, not this delay, keeps busy tasks out of scale-in. The scale-in cooldown is max(300, this + 180)."
   type        = number

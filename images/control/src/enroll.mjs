@@ -49,11 +49,16 @@ export function newMachineUuid() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+/** Where the admin listener keeps a body it has read already (admin-forward.mjs reads it to check a proof). */
+export const PREREAD_BODY = Symbol('rpa-control.preread-body');
+
 /**
  * A request's body, at most maxBytes: a Buffer, or undefined when it is larger (a declared Content-Length over the
- * limit is refused before anything is read).
+ * limit is refused before anything is read). A body read already (PREREAD_BODY) is that body.
  */
 export function readBody(req, maxBytes) {
+  const preread = req[PREREAD_BODY];
+  if (preread !== undefined) return Promise.resolve(preread.length > maxBytes ? undefined : preread);
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > maxBytes) {

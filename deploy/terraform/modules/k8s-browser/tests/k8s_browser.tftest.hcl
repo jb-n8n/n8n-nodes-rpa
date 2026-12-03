@@ -30,6 +30,7 @@ run "renders_the_release_with_the_chart_values" {
   variables {
     sessions_per_replica = 6
     drain_seconds        = 900
+    require_policy       = true
     autoscaling = {
       mode              = "keda"
       min               = 2
@@ -64,6 +65,10 @@ run "renders_the_release_with_the_chart_values" {
   assert {
     condition     = yamldecode(helm_release.this.values[0]).drainSeconds == 900
     error_message = "drain_seconds maps to drainSeconds."
+  }
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).requirePolicy == true
+    error_message = "require_policy maps to requirePolicy."
   }
   assert {
     condition = yamldecode(helm_release.this.values[0]).autoscaling == {
@@ -176,6 +181,10 @@ run "defaults_follow_the_plan" {
   assert {
     condition     = yamldecode(helm_release.this.values[0]).sessionsPerReplica == 4 && yamldecode(helm_release.this.values[0]).drainSeconds == 600
     error_message = "4 sessions per replica and 600 s of drain by default."
+  }
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).requirePolicy == false
+    error_message = "The gate takes a session without a policy hash by default."
   }
   assert {
     condition = yamldecode(helm_release.this.values[0]).autoscaling == {

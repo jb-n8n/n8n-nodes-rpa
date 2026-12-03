@@ -34,13 +34,28 @@ public sealed class FakeSessions(List<string> events) : ISessions
 
     public IReadOnlyList<uint> SignOuts { get { lock (_signOuts) return _signOuts.ToArray(); } }
 
-    public void Add(SessionInfo session) { lock (_sessions) _sessions.Add(session); }
+    /// <summary>The machine's name: the domain Windows lists a local user's session with.</summary>
+    public const string MachineName = "BOTPC";
+
+    /// <summary>Adds a session as Windows lists it: a User of DOMAIN\name is split into its name and Domain, and a
+    /// session without a domain is a local user's (MachineName).</summary>
+    public void Add(SessionInfo session)
+    {
+        if (session.User.Split('\\') is [var domain, var name]) session = session with { User = name, Domain = domain };
+        if (session.Domain.Length == 0) session = session with { Domain = MachineName };
+        lock (_sessions) _sessions.Add(session);
+    }
 
     public IReadOnlyList<SessionInfo> All { get { lock (_sessions) return _sessions.ToArray(); } }
 
     public IReadOnlyList<SessionInfo> ForUser(string user)
     {
-        lock (_sessions) return _sessions.Where(s => s.User == user).ToArray();
+        lock (_sessions) return _sessions.Where(s => s.IsOf(user, MachineName)).ToArray();
+    }
+
+    public IReadOnlyList<SessionInfo> WithName(string user)
+    {
+        lock (_sessions) return _sessions.Where(s => s.HasName(user)).ToArray();
     }
 
     public Task SignOutAsync(uint sessionId, CancellationToken ct)
@@ -79,6 +94,10 @@ public sealed class FakeRdpHost(FakeSessions sessions, TimeProvider time, List<s
     /// <summary>How long each attempt takes (advances the fake time).</summary>
     public TimeSpan AttemptDuration { get; set; }
 
+    /// <summary>When set, the session an attempt makes (or leaves) is this account's instead of the user's: another
+    /// account of the same name signing in during the attempt, which a host that matched by name alone would report.</summary>
+    public string? SessionAccount { get; set; }
+
     /// <summary>When set, each attempt waits for it before it does anything else.</summary>
     public TaskCompletionSource? Gate { get; set; }
 
@@ -103,10 +122,10 @@ public sealed class FakeRdpHost(FakeSessions sessions, TimeProvider time, List<s
         var id = _nextId++;
         if (outcome is { } failure)
         {
-            if (LeaveSessionOnFailure is { } state) sessions.Add(new SessionInfo(id, user, state, time.GetUtcNow()));
+            if (LeaveSessionOnFailure is { } state) sessions.Add(new SessionInfo(id, SessionAccount ?? user, state, time.GetUtcNow()));
             throw new SessionException(failure, $"the fake failed with {failure}");
         }
-        sessions.Add(new SessionInfo(id, user, SessionState.Active, time.GetUtcNow()));
+        sessions.Add(new SessionInfo(id, SessionAccount ?? user, SessionState.Active, time.GetUtcNow()));
         var connection = new FakeConnection(id);
         lock (Connections) Connections.Add(connection);
         if (ClosedOnReturn > 0)
