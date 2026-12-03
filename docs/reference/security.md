@@ -453,8 +453,8 @@ key (0.2), or when that RPA Step Verification has no Legacy HMAC Key: n8n's test
 checks a 0.2 approval with the Legacy HMAC Key first, so the bots keep running, but n8n never gives a key back:
 making sure the Legacy HMAC Key is the 0.2 signing key is yours. It lists every workflow and node, then asks once, at
 a terminal: type `CHANGE`. Each published workflow gets a new version and is published again, as Publish in n8n does
-(its triggers are registered again; running executions are not stopped). Each workflow is read just before it is
-written and read back after; one that n8n did not keep as written is counted as not changed. An API key that may not
+(its triggers are registered again; running executions are not stopped). Each workflow is read again right before it
+is written and read back after; one that n8n did not keep as written is counted as not changed. An API key that may not
 publish a workflow leaves it saved as a draft, still live with the old version: publish it in n8n. It goes on after a
 workflow that fails and ends with the counts (changed, saved as a draft, refused, failed); it exits 1 unless every
 listed workflow was changed.
