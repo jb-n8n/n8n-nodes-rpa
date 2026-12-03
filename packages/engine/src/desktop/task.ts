@@ -38,6 +38,7 @@ import {
   DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, PolicyRefusedError,
   RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError, RUNNER_ERROR_CODES,
 } from './protocol.js';
+import { failureEvidence, type EvidenceMode } from './evidence.js';
 import { createDesktopSurface, DesktopDriftError, MIN_MASKED_TYPED, RunnerTooOldError, type DesktopSurface } from './surface.js';
 import './handlers.js';
 import { unrepairable, type FailedPart } from './repair/patch.js';
@@ -81,6 +82,8 @@ export interface DesktopTaskInput {
   leaseMs?: number;
   /** AI repair: present only when repair is on and a chat model is connected. */
   repair?: DesktopRepairInput;
+  /** Failure evidence of a failed step (evidence.ts): take it, or only say why there is none. Absent: none at all. */
+  evidence?: EvidenceMode;
 }
 
 /** AI repair of a desktop run (signed steps only). */
@@ -606,6 +609,8 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
       // code); the engine's own wording follows without a limit or capture prefix, so the intent is not said twice.
       const said = cause instanceof RunnerError ? withoutRunnerCode(failure.message) : stripShownPrefix(failure.message);
       const shown = desktopStepFailure(res.failure.index + 1, res.failure.intent.replace(/\s+/g, ' ').trim(), said);
+      // Before AI repair touches the app; every failure from here on carries it, a repaired run does not.
+      if (!lost) Object.assign(base, await failureEvidence(desktop, m, { ...(input.evidence ? { mode: input.evidence } : {}), msLeft: deadline - Date.now() }));
       if (!input.repair || code !== 'drift_detected' || lost) return fail(code, `${shown}${lost}`, base);
 
       // AI repair: refused for the reasons below (the drift carries the reason), else the session, then the proof.
