@@ -39,12 +39,13 @@ and the n8n settings that matter.
 ## Upgrade the node
 
 Install the new version as above, then run `npx n8n-nodes-rpa setup` once with the options you set it up with. It
-brings every shipped workflow your project has up to date: the import form, **RPA: Coding agent access**, **RPA:
+brings every shipped workflow your project has up to date: the import form, **RPA: Approved steps**, **RPA: Coding agent access**, **RPA:
 Approve by email**, **RPA: One-time sign-in code**, **RPA: Operations** and the examples. It finds each one by the
 version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keeps each workflow's name, id, settings and
 credentials, and what its **Set once** note has you set. A copy nobody changed is updated without a question. For a
 copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
-keeps that copy as it is. It adds no workflow the project does not have.
+keeps that copy as it is. It adds no workflow the project does not have, except **RPA: Approved steps**, which it
+makes and publishes when the project has none ([Templates](templates.md#rpa-approved-steps)).
 
 ## Where the browser runs
 
@@ -165,8 +166,8 @@ both, the endpoint must allow a browser-level DevTools session, which the engine
 **Deploy at scale.** `deploy/` runs the same `rpa-browser` image as a scaled service next to an n8n in queue mode, so
 Chromium does not run in an n8n pod or task. Each replica serves a fixed number of sessions. The service scales on
 session use (ECS, or Kubernetes with KEDA and Prometheus) or on CPU, and drains open sessions on scale-in. The Helm
-chart is `deploy/helm/rpa-browser`. The Terraform modules are `deploy/terraform/modules/k8s-browser` and
-`deploy/terraform/modules/aws-ecs-browser`, and `deploy/terraform/examples/` has examples. After `terraform apply`,
+chart is `deploy/helm/rpa-browser`. The Terraform modules are [`deploy/terraform/modules/k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) and
+[`deploy/terraform/modules/aws-ecs-browser`](../../deploy/terraform/modules/aws-ecs-browser/README.md), and `deploy/terraform/examples/` has examples. After `terraform apply`,
 `deploy/scripts/configure-n8n.mjs` creates the RPA Browser credential through n8n's public API and imports the
 templates, with `N8N_API_KEY` and `RPA_BROWSER_TOKEN` in the environment. Then run `example-connection-check.json`
 against your login page. `deploy/test/kind-e2e.sh` runs the chart on a throwaway kind cluster. The runbooks:

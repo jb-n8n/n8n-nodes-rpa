@@ -34,7 +34,15 @@ const CASES = [
   ['the engine (the n8n image bakes it into the node)', ['packages/engine/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
   ["the engine's package.json (the image tests use its playwright-core)", ['packages/engine/package.json'], only('engine', 'acceptance', 'packages', 'browser_image', 'n8n_image', 'control_e2e')],
   ['the node package', ['packages/n8n-nodes-rpa/nodes/Playwright/execute.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
-  ["the node package's README (not a .ts file)", ['packages/n8n-nodes-rpa/README.md'], only('acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node package's README (the npm package and the n8n image carry it; no run reads it)", ['packages/n8n-nodes-rpa/README.md'], only('packages', 'n8n_image')],
+  ['the skill (the n8n image copies it)', ['skills/rpa-bot-builder/SKILL.md'], only('packages', 'n8n_image')],
+  ["the control service's README (its tests read it; the image leaves it out)", ['images/control/README.md'], only('packages', 'control_db')],
+  ["a Terraform module's README", ['deploy/terraform/modules/aws-ecs-browser/README.md'], only('packages')],
+  ["the Helm chart's README", ['deploy/helm/rpa-browser/README.md'], only('packages')],
+  ["the desktop runner's README", ['desktop/README.md'], only('packages')],
+  ['a Markdown file under images/browser (the image copies none)', ['images/browser/NOTES.md'], only('packages')],
+  ['one Markdown file and one code file: what the code file runs', ['deploy/terraform/modules/aws-ecs-browser/README.md', 'deploy/helm/rpa-browser/values.yaml'], only('packages', 'deploy')],
+  ['a Markdown file and an image file: what the image file runs', ['docs/guides/browser-bot.md', 'images/browser/Dockerfile'], only('packages', 'browser_image', 'images')],
   ["the node package's templates (the engine checks their steps)", ['packages/n8n-nodes-rpa/templates/approve-by-email.json'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
   ['the eval package (it is not part of the node: no end-to-end run)', ['packages/eval/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
   ['the sample site', ['sandbox/portal/erp.js'], only('engine', 'acceptance', 'packages', 'n8n_image')],
@@ -89,7 +97,8 @@ for (const [name, paths, want] of CASES) {
 test('every tracked file of the engine and the node package is an input of control_e2e', () => {
   const tracked = execFileSync('git', ['ls-files', '-z', 'packages/engine', 'packages/n8n-nodes-rpa'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
   assert.ok(tracked.length > 50, `found only ${tracked.length}`);
-  const missed = tracked.filter((p) => classify([p]).control_e2e !== 'true');
+  // Markdown is the exception: the package README is packed, but no run through RPA Control reads it.
+  const missed = tracked.filter((p) => !p.endsWith('.md') && classify([p]).control_e2e !== 'true');
   assert.deepEqual(missed, []);
 });
 

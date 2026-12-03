@@ -17,6 +17,9 @@ on:
       - "images/browser/**"
       - "images/control/**"
       - "deploy/**"
+      # The chart and the images behave the same whatever their READMEs say.
+      - "!images/**/*.md"
+      - "!deploy/**/*.md"
       - ".github/workflows/kind-e2e.yml"
       - "packages/engine/package.json"
       - "pnpm-lock.yaml"

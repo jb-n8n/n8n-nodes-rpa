@@ -117,8 +117,9 @@ With a TOTP Secret the run makes the code itself, and you are done (see **Codes 
      let this mailbox get these mails only from the site: a rule in your mail system is the stricter way. `mailFor`
      ties a mail to its login, the user name by default: see **One mailbox, many logins** below.
    - `app`: copy `docs/samples/authenticator-code.steps.json` and change the window title and control names to your
-     app's. Upload it on your import form and approve it. Pick **RPA Desktop Runner** on **Read the code from the
-     app**. The runner's policy needs the app and `clipboardRead` ([Steps](../reference/steps.md#desktop-steps)).
+     app's. Upload it on your import form and approve it under the name in **Settings** `appSteps`
+     (`authenticator-code`). Pick **RPA Desktop Runner** on **Read the code from the app**, and **RPA: Approved steps**
+     on **Get app steps**. The runner's policy needs the app and `clipboardRead` ([Steps](../reference/steps.md#desktop-steps)).
    - `typed`: nothing more.
 3. In its **⋯ → Settings**, set **Save successful production executions** to **Do not save**: the code is in each
    execution. Click **Publish**.
@@ -274,7 +275,9 @@ The RPA node masks them in its outputs, errors, logs, traces and screenshots, no
   a store that holds nothing else: with `$secrets.vault[$json.account]` whoever writes the items chooses which secret
   of the store is typed into the portal. n8n's project rules for a store are the only boundary
   ([Secrets from an external secrets store](../reference/security.md#secrets-from-an-external-secrets-store)).
-- Keep the workflow, the Site Login and the account data in a project that only the bot's owners can open.
+- Keep the workflow, the Site Login and the account data in a project that only the bot's owners can open. In
+  another project than the approvals, the bot reads its steps only once **RPA: Approved steps** lets it in by its id
+  ([Who may call it](../reference/templates.md#rpa-approved-steps)).
 - Send alerts with the fields you need, never the whole failed item: it carries the password.
 
 Anyone who can edit the workflow or the account data can make the bot sign in with any user name and password they

@@ -54,7 +54,7 @@ export const CONTROL_LIMITS = Object.freeze({
   welcomeTimeoutMs: 30_000,
   /** A machine's time to open the data channel after an `open`. */
   openTimeoutMs: 10_000,
-  /** A one-shot request (a machine's data channel open, an enrollment) answered 503 `not_leader` is sent again this long after, within its time. */
+  /** A one-shot request (a machine's data channel open, an enrollment) or a worker's connect answered 503 `not_leader` is sent again this long after, within its time. */
   notLeaderRetryMs: 250,
   /** A machine leg refused or closed with not_leader waits by the leader backoff for this long from the first of a row. */
   leaderSearchMs: 60_000,
@@ -767,6 +767,9 @@ export function controlReconnectAction({ side, code, status, closeCode, ready = 
 
 /** `ms` lengthened by a random 0 to retryJitterPercent of it: from ms up to (not including) 1.5 times ms. */
 const jittered = (ms: number, random: number) => ms + Math.floor(random * Math.floor((ms * CONTROL_LIMITS.retryJitterPercent) / 100));
+
+/** The wait before a request answered 503 `not_leader` is sent again: notLeaderRetryMs plus a random part of up to half of it. */
+export const controlNotLeaderRetryMs = (random: number): number => jittered(CONTROL_LIMITS.notLeaderRetryMs, random);
 
 /**
  * The wait before the next attempt, from one random number per wait (0 <= random < 1): "retry" is full jitter up to
