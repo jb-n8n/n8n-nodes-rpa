@@ -66,6 +66,8 @@ import {
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { entryFailed, entryLine, setupEntry } from './entry.mjs';
 import { setupAlerts } from './alerts.mjs';
+import { differenceLines, judge, syncShipped, SYNCED, type Verdict } from './sync.mjs';
+import { SHIPPED_WORKFLOWS, stampOf } from '../nodes/Playwright/shipped-workflows.js';
 import { offerBrowser, removeBrowserTrial } from './browser.mjs';
 import { closingControl, readControl, setupControl } from './control.mjs';
 import {
@@ -263,14 +265,30 @@ const someNames = (names: string[]) => `${names.slice(0, 8).map((n) => `"${clean
  * A form to bring up to date: how it differs from this version's template, and for a form RPA 0.1.0 made (made010),
  * what a person changed in it since, as 0.1.0's own template tells it (handChanges010).
  */
-interface Update { changes: Changes; made010?: { hand?: Changes; toN8nSignIn: boolean } }
+interface Update { changes: Changes; made010?: { hand?: Changes; toN8nSignIn: boolean }; since?: Verdict }
+
+/**
+ * Where a form this command made stands against what its version shipped (sync.mts judge), with what an update keeps
+ * (updatedNodes) not counted as a change.
+ */
+const formVerdict = (workflow: any): Verdict => judge(workflow, SHIPPED_WORKFLOWS.importForm.id, (t, o) => updatedNodes(o, t), loadTemplate());
 
 /**
  * Says how a form this command (or RPA 0.1.0) made differs from this version's template and asks whether to update it.
  * Default no; without a terminal it asks nothing and changes nothing.
  */
-async function askUpdate(workflow: any, { changes, made010 }: Update, key?: Ref): Promise<boolean> {
+async function askUpdate(workflow: any, { changes, made010, since }: Update, key?: Ref): Promise<boolean> {
   const what = nameAndId(workflow);
+  // The form an older version of this command made, unchanged since: brought up to date without a question.
+  if (since?.state === 'shipped') {
+    detail(`updating the form ${what}: it is the form RPA ${since.version === '0.2.0' && !stampOf(workflow) ? '0.2.0 or earlier' : since.version} made, unchanged since`);
+    return true;
+  }
+  // Made by a later version than this command's: never taken back to this one.
+  if (since?.state === 'newer') {
+    say(`The form ${what} was made by RPA ${since.version}, later than this command's ${PACKAGE_VERSION}: it is not changed. Run the setup command of that version or later.`);
+    return false;
+  }
   // A name up to 0.2.0 becomes this version's (renamedForm): said here, as the update does it.
   const newName = renamedForm(String(workflow.name ?? ''));
   const nameKept = newName ? `the workflow's id (its name becomes "${newName}")` : "the workflow's name and id";
@@ -283,6 +301,12 @@ async function askUpdate(workflow: any, { changes, made010 }: Update, key?: Ref)
   if (changes.connections) say('  Connected differently:     the links between its nodes');
   const hand = made010?.hand;
   if (made010 && !hand) say('  Changed by hand since:     nothing. It is the form 0.1.0 made, with what you set in it.');
+  // What a person changed since the older version that made it (sync.mts): what an update loses.
+  if (since?.state === 'unknown') say(`  This command has no record of what RPA ${since.version} made, so it cannot tell what was changed by hand.`);
+  if (since?.state === 'edited') {
+    say(`  Changed in n8n since RPA ${stampOf(workflow) ? since.version : `${since.version} or earlier`} made it:`);
+    for (const line of differenceLines(since.edits)) say(`  ${line}`);
+  }
   if (hand) {
     say('  Changed by hand since 0.1.0 made it:');
     if (hand.removed.length) say(`    Added by hand:           ${someNames(hand.removed)}`);
@@ -436,7 +460,7 @@ async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], h
       continue;
     }
     const update: Update | undefined = !credentialWhy && changes && (own || made010)
-      ? { changes, ...(made010 ? { made010: { hand: handChanges010(r.json), toN8nSignIn: auth010 !== FORM_AUTH[options.formLogin] } } : {}) } : undefined;
+      ? { changes, ...(made010 ? { made010: { hand: handChanges010(r.json), toN8nSignIn: auth010 !== FORM_AUTH[options.formLogin] } } : { since: formVerdict(r.json) }) } : undefined;
     differs ??= {
       id: String(w.id), name: String(w.name), active: r.json.active === true, made010,
       why: credentialWhy ?? structuralDifference(r.json) ?? "its nodes' settings or connections differ from this version's template",
@@ -641,8 +665,10 @@ async function run(inputs: Inputs): Promise<number> {
   const siteIds = new Set(siteForm ? list.items.filter((c) => c?.type === CREDENTIALS.siteLogin && c?.name === options.siteLogin).map((c) => String(c.id)) : []);
   const carriesSite = (w: any) => startsAsForm(String(w?.name ?? ''))
     && siteIds.has(String(w?.nodes?.find((n: any) => n?.name === NODE.importSteps)?.credentials?.[CREDENTIALS.siteLogin]?.id));
+  // The first import form under another name: found by its stamp (a Site Login's own form keeps a name that says so).
+  const renamedFirst = (w: any) => !siteForm && !startsAsForm(String(w?.name ?? '')) && stampOf(w)?.id === SHIPPED_WORKFLOWS.importForm.id;
   // An archived workflow is not counted: n8n's API and its command line both list it, with isArchived true.
-  const named = workflows.items.filter((w) => w?.isArchived !== true && (names.test(String(w?.name ?? '')) || carriesSite(w)));
+  const named = workflows.items.filter((w) => w?.isArchived !== true && (names.test(String(w?.name ?? '')) || carriesSite(w) || renamedFirst(w)));
 
   // The project this run works in. Without --project-id, the key owner's personal project, learned from a workflow that
   // lives there; when none does, it is learned from the workflow this run makes, before any credential is chosen. Through
@@ -656,6 +682,9 @@ async function run(inputs: Inputs): Promise<number> {
   let home = projectId ?? (own ? own.ownerProject.id : await personalProject(client, workflows.items, inputs.userId));
   if (own) setProject(projectId ? own.projects.get(projectId) : own.ownerProject, home as string, inputs.userId, !projectId);
   else if (projectId) setProject(await projectOf(client, workflows.items, projectId), projectId, inputs.userId);
+  // Every other shipped workflow the project has (RPA: Approve by email, One-time sign-in code, Operations, the examples):
+  // brought up to this version when it is an older version's copy, asked about when somebody changed it (sync.mts).
+  await syncShipped({ client, workflows: workflows.items, home }, SYNCED);
   // --code-workflow: found by its name before anything is made, as a literal pick (never an expression).
   const code = options.codeWorkflow !== undefined ? codeWorkflowRef(workflows.items, options.codeWorkflow, home) : undefined;
   // The project is not known yet (no workflow tells it): the one of that name is used only when n8n says it is in the

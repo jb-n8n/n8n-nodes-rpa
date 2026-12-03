@@ -702,6 +702,10 @@
           "importFormName": "={{ $workflow.name }}",
           "importFormAddress": "={{ ((path, waiting) => (path && waiting.includes('/form-waiting/') ? waiting.split('/form-waiting/')[0] + '/form/' + path : ''))(String($('Import a bot').params.options?.path ?? ''), String($execution.resumeFormUrl ?? '')) }}",
           "handOverAccounts": "={{ String($('Import a bot').params.formTitle ?? '').startsWith('Import a bot for ') }}"
+        },
+        "shippedWorkflow": {
+          "id": "import-and-approve-a-bot",
+          "version": "0.2.0"
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000505",
@@ -1146,7 +1150,11 @@
         "allowedRequests": "={{ [].concat($('Review and approve').first().json['allow_' + $itemIndex] ?? []).concat(String($('Review and approve').first().json['moreAllow_' + $itemIndex] ?? '').split('\\n')).map((l) => String(l).trim()).filter((l) => l).join('\\n') }}",
         "aiRepairAllowed": "={{ [].concat($('Review and approve').first().json['aiRepair_' + $itemIndex] ?? []).includes('Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them') }}",
         "picturesAllowed": "={{ [].concat($('Review and approve').first().json['pictures_' + $itemIndex] ?? []).includes('Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any') }}",
-        "checkOnly": "={{ !$('Review and approve').isExecuted }}"
+        "checkOnly": "={{ !$('Review and approve').isExecuted }}",
+        "shippedWorkflow": {
+          "id": "import-and-approve-a-bot",
+          "version": "0.2.0"
+        }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000520",
       "name": "Sign steps",

@@ -1,0 +1,210 @@
+// setup/sync.mts: how the setup command tells the shipped copy of a workflow from one somebody changed, what an update
+// keeps, and the updates themselves against a fake n8n (test/fixtures/fake-n8n-api.ts), with an older release given
+// here. The setup command's own runs are in setup-sync.test.ts.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
+import { SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOWS, stampOf, withStamp, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
+import { createClient } from '../setup/n8n-api.mjs';
+import {
+  compareVersions, differences, judge, keptNodes, loadShipped, RELEASES, syncShipped, SYNCED, UNSTAMPED, type Releases, type Workflow,
+} from '../setup/sync.mjs';
+import { API_KEY, HOME, n8n, type Wf } from './fixtures/fake-n8n-api.js';
+
+const OLD = '0.1.9';
+const keepOf = (key: ShippedWorkflow) => (t: Workflow, o: Workflow) => keptNodes(t, o, SHIPPED_WORKFLOWS[key].id);
+const byName = (w: Workflow, name: string) => w.nodes.find((n) => n.name === name)!;
+const RPA = 'n8n-nodes-rpa.playwright';
+
+/**
+ * An older release of a shipped workflow, made from this version's: one node's note says something else, one node less,
+ * stamped OLD. What the updates below go from.
+ */
+function older(key: ShippedWorkflow): Workflow {
+  const t = loadShipped(key);
+  const working = t.nodes.filter((n) => n.type !== 'n8n-nodes-base.stickyNote' && !/[Tt]rigger$/.test(n.type));
+  const gone = working.at(-1)!.name;
+  const nodes = t.nodes.filter((n) => n.name !== gone).map((n) => (n.name === working[0].name ? { ...n, notes: 'As it was in the older version.' } : n));
+  const connections = Object.fromEntries(Object.entries(t.connections).filter(([from]) => from !== gone).map(([from, kinds]) => [from, Object.fromEntries(Object.entries(kinds as Record<string, any[]>).map(([k, outs]) => [k, outs.map((out) => out.filter((c: any) => c.node !== gone))]))]));
+  return withStamp({ ...t, nodes, connections }, { id: SHIPPED_WORKFLOWS[key].id, version: OLD });
+}
+
+/** A shipped workflow as n8n holds it once a person set it up: n8n's ids, moved, credentials picked on every node that takes some. */
+function asInstalled(w: Workflow, id: string, over: Partial<Wf> = {}): Wf {
+  const nodes = structuredClone(w.nodes).map((n: any, i: number) => ({
+    ...n, id: `n8n-${i}`, position: [n.position[0] + 40, n.position[1] + 20],
+    ...(n.type === RPA || /emailSend$/.test(n.type) ? { credentials: { [n.type === RPA ? 'playwrightBrowserApi' : 'smtp']: { id: `c-${i}`, name: `Picked ${i}` } } } : {}),
+    ...(/formTrigger$|webhook$/.test(n.type) ? { webhookId: `hook-${i}` } : {}),
+  }));
+  return { id, name: String(w.name), active: false, versionId: 'v-0', nodes, connections: structuredClone(w.connections), settings: { executionOrder: 'v1', timezone: 'Europe/Berlin' }, ...over };
+}
+
+describe('versions', () => {
+  it('compares versions as releases go, a pre-release before its release', () => {
+    expect(compareVersions('0.2.0', '0.3.0')).toBe(-1);
+    expect(compareVersions('0.10.0', '0.9.9')).toBe(1);
+    expect(compareVersions('0.3.0', '0.3.0')).toBe(0);
+    expect(compareVersions('0.3.0-beta.2', '0.3.0')).toBe(-1);
+    expect(compareVersions('0.3.0-beta.10', '0.3.0-beta.2')).toBe(1);
+    expect(compareVersions('dev', '0.3.0')).toBeUndefined();
+  });
+});
+
+describe('what counts as a change somebody made, and what an update keeps', () => {
+  const key: ShippedWorkflow = 'approveByEmail';
+  const { id } = SHIPPED_WORKFLOWS[key];
+  const t = loadShipped(key);
+  const keep = keepOf(key);
+
+  it('what n8n changes and what a person sets is not a change: ids, positions, credentials, webhook ids, Set once values', () => {
+    const w = asInstalled(t, 'w-1', { active: true });
+    byName(w, 'Settings').parameters.assignments.assignments.find((a: any) => a.name === 'approver').value = 'boss@example.com';
+    byName(w, 'Sign steps').parameters.approverAllowlist = 'boss@example.com';
+    byName(w, 'Email signed steps').parameters.fromEmail = 'rpa@example.com';
+    // Sticky notes are layout but for their text.
+    const sticky = w.nodes.find((n) => n.type === 'n8n-nodes-base.stickyNote')!;
+    Object.assign(sticky.parameters, { width: 999, height: 999, color: 3 });
+    expect(differences(w, { nodes: keep(t, w), connections: t.connections })).toBeUndefined();
+    expect(judge(w, id, keep, t)).toEqual({ state: 'current', version: PACKAGE_VERSION });
+  });
+
+  it("what n8n's editor does when it saves is not a change: a parameter left out at its default, an = taken off, a filter's defaults filled in", () => {
+    const w = asInstalled(t, 'w-1');
+    const rpa = w.nodes.find((n) => n.type === RPA)!;
+    const dropped = Object.keys(rpa.parameters).find((k) => k !== 'operation' && k !== SHIPPED_WORKFLOW_PARAMETER)!;
+    delete rpa.parameters[dropped];
+    const ifNode = w.nodes.find((n) => /\.if$/.test(n.type) && n.parameters.conditions)!;
+    delete ifNode.parameters.conditions.combinator;
+    ifNode.parameters.conditions = { ...ifNode.parameters.conditions, combinator: 'and', options: { ...ifNode.parameters.conditions.options, caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 } };
+    expect(differences(w, { nodes: keep(t, w), connections: t.connections })).toBeUndefined();
+    const plain = { nodes: [{ name: 'A', type: 'x', typeVersion: 1, parameters: { mode: '=raw' } }], connections: {} };
+    expect(differences({ ...plain, nodes: [{ ...plain.nodes[0], parameters: { mode: 'raw' } }] }, plain)).toBeUndefined();
+    expect(differences({ ...plain, nodes: [{ ...plain.nodes[0], parameters: { mode: 'raw', extra: {} } }] }, plain)).toBeUndefined();
+  });
+
+  it('a change somebody made is named by node: added, removed, changed (a value, a new option, a node setting), and the links', () => {
+    const w = asInstalled(t, 'w-1');
+    w.nodes.push({ id: 'mine', name: 'My own node', type: 'n8n-nodes-base.noOp', typeVersion: 1, position: [0, 0], parameters: {} });
+    w.nodes = w.nodes.filter((n) => n.name !== 'Email refusal');
+    byName(w, 'Sign steps').parameters.options = { ...byName(w, 'Sign steps').parameters.options, signInsPerHour: 50 };
+    byName(w, 'Mark pending').parameters.operation = 'get';
+    byName(w, 'Version taken?').executeOnce = false;
+    const d = differences(w, { nodes: keep(t, w), connections: t.connections })!;
+    expect(d.added).toEqual(['My own node']);
+    expect(d.removed).toEqual(['Email refusal']);
+    expect(d.changed.sort()).toEqual(['Mark pending', 'Sign steps', 'Version taken?']);
+    expect(d.connections).toBe(false);
+    (w.connections as Record<string, unknown>)['My own node'] = { main: [[{ node: 'Sign steps', type: 'main', index: 0 }]] };
+    expect(differences(w, { nodes: keep(t, w), connections: t.connections })!.connections).toBe(true);
+    // A turned-off security setting is a change, not a default left out.
+    const off = asInstalled(t, 'w-2');
+    byName(off, 'Sign steps').parameters.requireSignedSteps = false;
+    expect(differences(off, { nodes: keep(t, off), connections: t.connections })?.changed).toEqual(['Sign steps']);
+  });
+
+  it('an older copy as it shipped is "shipped"; changed since, "edited", against what that version shipped; a later one, "newer"', () => {
+    const releases: Releases = { [OLD]: { [id]: older(key) } };
+    const w = asInstalled(older(key), 'w-1');
+    expect(judge(w, id, keep, t, { releases })).toEqual({ state: 'shipped', version: OLD });
+    byName(w, 'Mark pending').parameters.operation = 'get';
+    expect(judge(w, id, keep, t, { releases })).toEqual({ state: 'edited', version: OLD, edits: { added: [], removed: [], changed: ['Mark pending'], connections: false } });
+    expect(judge(w, id, keep, t, { releases: {} }).state).toBe('unknown');
+    const later = withStamp(w, { id, version: '99.0.0' });
+    expect(judge(later, id, keep, t, { releases })).toEqual({ state: 'newer', version: '99.0.0' });
+  });
+
+  it('a 0.2 copy (no stamp) is compared with what 0.2.0 shipped', () => {
+    const shipped = RELEASES[UNSTAMPED][id];
+    const w = asInstalled(shipped, 'w-1');
+    expect(stampOf(w)).toBeUndefined();
+    expect(judge(w, id, keep, t)).toEqual({ state: 'shipped', version: UNSTAMPED });
+  });
+
+  it('an update keeps what a person set, node by node, and takes the rest from this version', () => {
+    const w = asInstalled(older(key), 'w-1');
+    byName(w, 'Settings').parameters.assignments.assignments.find((a: any) => a.name === 'approver').value = 'boss@example.com';
+    const nodes = keep(t, w);
+    expect(nodes.map((n) => n.name)).toEqual(t.nodes.map((n) => n.name));
+    for (const n of nodes.filter((x) => x.type === RPA)) expect(n.parameters[SHIPPED_WORKFLOW_PARAMETER]).toEqual({ id, version: PACKAGE_VERSION });
+    expect(byName({ nodes, connections: {} }, 'Settings').parameters.assignments.assignments.find((a: any) => a.name === 'approver').value).toBe('boss@example.com');
+    const was = byName(w, 'Sign steps');
+    expect(byName({ nodes, connections: {} }, 'Sign steps')).toMatchObject({ id: was.id, credentials: was.credentials });
+  });
+});
+
+describe('syncShipped against n8n: every shipped workflow the setup command syncs', () => {
+  const lines: string[] = [];
+  beforeEach(() => {
+    lines.length = 0;
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: any) => {
+      lines.push(String(chunk));
+      return true;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const releases: Releases = { ...RELEASES, [OLD]: Object.fromEntries(SYNCED.map((k) => [SHIPPED_WORKFLOWS[k].id, older(k)])) };
+  const clientOf = (url: string) => createClient({ base: `${url}/api/v1`, apiKey: API_KEY, redact: (x: unknown) => String(x) });
+  const list = async (client: ReturnType<typeof clientOf>) => {
+    const l = await client.listAll('/workflows');
+    if (!l.ok) throw new Error('no list');
+    return l.items;
+  };
+
+  it('each one, from an older stamp: updated to this version, credentials kept, published again when it was; a second run writes nothing', async () => {
+    const installed = SYNCED.map((k, i) => asInstalled(older(k), `w-${i}`, { active: i % 2 === 0 }));
+    const fake = await n8n({ workflows: installed });
+    const client = clientOf(fake.url);
+    const said = await syncShipped({ client, workflows: await list(client), home: HOME }, SYNCED, { releases });
+    expect(said).toHaveLength(SYNCED.length);
+    SYNCED.forEach((k, i) => {
+      const w = fake.state.workflows.find((x) => x.id === `w-${i}`)!;
+      const t = loadShipped(k);
+      expect(stampOf(w), k).toEqual({ id: SHIPPED_WORKFLOWS[k].id, version: PACKAGE_VERSION });
+      expect(w.nodes.map((n: any) => n.name), k).toEqual(t.nodes.map((n) => n.name));
+      expect(w.connections, k).toEqual(t.connections);
+      expect(w.name, k).toBe(installed[i].name);
+      expect(w.settings, k).toEqual(installed[i].settings);
+      for (const n of installed[i].nodes.filter((x: any) => x.credentials)) expect(byName(w, n.name)?.credentials, `${k}: ${n.name}`).toEqual(n.credentials);
+      expect(w.active, k).toBe(i % 2 === 0);
+      expect(said[i]).toBe(`Updated "${installed[i].name}" (id w-${i}) from version ${OLD} to ${PACKAGE_VERSION}.`);
+    });
+    const writes = fake.posts().length;
+    expect(await syncShipped({ client, workflows: await list(client), home: HOME }, SYNCED, { releases })).toEqual([]);
+    expect(fake.posts()).toHaveLength(writes);
+  });
+
+  it('one somebody changed: named, node by node, and kept (no terminal to ask at); another project\'s and an archived one are left alone', async () => {
+    const mine = asInstalled(older('approveByEmail'), 'w-mine');
+    byName(mine, 'Mark pending').parameters.operation = 'get';
+    const theirs = asInstalled(older('approveByEmail'), 'w-theirs', { projectId: 'P-other' });
+    const archived = { ...asInstalled(older('approveByEmail'), 'w-arch'), isArchived: true } as Wf;
+    const fake = await n8n({ workflows: [mine, theirs, archived] });
+    const client = clientOf(fake.url);
+    const said = await syncShipped({ client, workflows: await list(client), home: HOME }, ['approveByEmail'], { releases });
+    expect(said).toEqual([]);
+    expect(fake.posts()).toEqual([]);
+    const out = lines.join('');
+    expect(out).toContain(`The workflow "RPA: Approve by email" (id w-mine) was changed in n8n since RPA ${OLD} shipped it:\n  Changed in n8n:        "Mark pending"\n`);
+    expect(out).toContain('Not updated: without a terminal this command does not ask. To update it, run this command again at a terminal and answer y.');
+    expect(out).toContain(`Kept "RPA: Approve by email" (id w-mine) as it is, at version ${OLD}.`);
+    expect(out).not.toContain('w-theirs');
+    expect(out).not.toContain('w-arch');
+  });
+
+  it('found by its stamp under another name, by its name without one; not a workflow that only shares a name or a copied node', async () => {
+    const renamed = asInstalled(older('helloWorld'), 'w-renamed', { name: 'My first bot' });
+    const unstamped = asInstalled(RELEASES[UNSTAMPED][SHIPPED_WORKFLOWS.oneTimeCode.id], 'w-02');
+    const sameName: Wf = { id: 'w-name', name: 'RPA example: Connection check', active: false, versionId: 'v', nodes: [{ id: 'x', name: 'Mine', type: 'n8n-nodes-base.noOp', typeVersion: 1, position: [0, 0], parameters: {} }], connections: {}, settings: {} };
+    const copied = asInstalled(loadShipped('approveByEmail'), 'w-copied', { name: 'My bot' });
+    copied.nodes = copied.nodes.filter((n: any) => n.name === 'Sign steps');
+    const fake = await n8n({ workflows: [renamed, unstamped, sameName, copied] });
+    const client = clientOf(fake.url);
+    const said = await syncShipped({ client, workflows: await list(client), home: HOME }, SYNCED, { releases });
+    expect(said.sort()).toEqual([
+      `Updated "My first bot" (id w-renamed) from version ${OLD} to ${PACKAGE_VERSION}.`,
+      `Updated "${SHIPPED_WORKFLOWS.oneTimeCode.was}" (id w-02) from version ${UNSTAMPED} or earlier to ${PACKAGE_VERSION}.`,
+    ].sort());
+    expect(fake.state.workflows.find((w) => w.id === 'w-renamed')!.name).toBe('My first bot');
+    expect(fake.state.workflows.find((w) => w.id === 'w-name')!.nodes).toEqual(sameName.nodes);
+    expect(fake.state.workflows.find((w) => w.id === 'w-copied')!.nodes).toEqual(copied.nodes);
+  });
+});

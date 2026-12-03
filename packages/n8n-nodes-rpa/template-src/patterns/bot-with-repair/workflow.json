@@ -267,6 +267,10 @@
         "options": {
           "name": "__BOT_NAME__",
           "expectedVersion": "={{ $('Get active steps').first().json.version }}"
+        },
+        "shippedWorkflow": {
+          "id": "pattern-bot-with-repair",
+          "version": "0.2.0"
         }
       },
       "credentials": {},

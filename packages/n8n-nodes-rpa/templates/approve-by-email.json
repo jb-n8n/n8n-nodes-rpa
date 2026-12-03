@@ -255,7 +255,11 @@
       "parameters": {
         "operation": "signSteps",
         "approverAllowlist": "not used with Check Only",
-        "checkOnly": true
+        "checkOnly": true,
+        "shippedWorkflow": {
+          "id": "approve-by-email",
+          "version": "0.2.0"
+        }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000323",
       "name": "Check the approved version",
@@ -447,7 +451,11 @@
         "approverAllowlist": "approver@example.com",
         "writeSteps": "={{ $('Timed out?').item.json.data.writeSteps ?? '' }}",
         "aiRepairAllowed": "={{ $('Timed out?').item.json.data.aiRepair === true }}",
-        "picturesAllowed": "={{ $('Timed out?').item.json.data.pictures === true }}"
+        "picturesAllowed": "={{ $('Timed out?').item.json.data.pictures === true }}",
+        "shippedWorkflow": {
+          "id": "approve-by-email",
+          "version": "0.2.0"
+        }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000311",
       "name": "Sign steps",
@@ -905,7 +913,11 @@
       "parameters": {
         "operation": "signSteps",
         "approverAllowlist": "not used with Check Only",
-        "checkOnly": true
+        "checkOnly": true,
+        "shippedWorkflow": {
+          "id": "approve-by-email",
+          "version": "0.2.0"
+        }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003d3",
       "name": "Check 0.2 approvals",
@@ -1079,7 +1091,11 @@
         "approverFrom": "formSignIn",
         "approvalFormPage": "Confirm re-signing",
         "approverAllowlist": "approver@example.com",
-        "resignHmac": true
+        "resignHmac": true,
+        "shippedWorkflow": {
+          "id": "approve-by-email",
+          "version": "0.2.0"
+        }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003dc",
       "name": "Re-sign",

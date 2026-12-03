@@ -4,16 +4,19 @@
  * and the coding agent access workflow by either name and gives an old-named one its new name when it writes it, and
  * every lookup by name accepts both. This is the one list of the old names; nothing else names them. A workflow first
  * shipped after 0.2.0 has none (`was` null).
+ *
+ * `id` names the shipped workflow in its stamp (below) for good: it never changes, whatever the workflow's name or file
+ * becomes, and no two shipped workflows or patterns share one.
  */
 export const SHIPPED_WORKFLOWS = {
-  importForm: { name: 'RPA: Import and approve a bot', was: 'RPA: 5 Import a bot', file: 'import-and-approve-a-bot.json' },
-  approveByEmail: { name: 'RPA: Approve by email', was: 'RPA: 3 Approve steps', file: 'approve-by-email.json' },
-  codingAgentAccess: { name: 'RPA: Coding agent access', was: 'RPA: 7 Agent entry', file: 'coding-agent-access.json' },
-  oneTimeCode: { name: 'RPA: One-time sign-in code', was: 'RPA: 6 One-time code', file: 'one-time-sign-in-code.json' },
-  scheduledBot: { name: 'RPA example: Scheduled bot with self-repair', was: 'RPA: 2 Data feed', file: 'example-scheduled-bot.json' },
-  connectionCheck: { name: 'RPA example: Connection check', was: 'RPA: 0 Connection check', file: 'example-connection-check.json' },
-  helloWorld: { name: 'RPA example: Hello world', was: 'RPA: Hello world', file: 'example-hello-world.json' },
-  operations: { name: 'RPA: Operations', was: null, file: 'operations.json' },
+  importForm: { id: 'import-and-approve-a-bot', name: 'RPA: Import and approve a bot', was: 'RPA: 5 Import a bot', file: 'import-and-approve-a-bot.json' },
+  approveByEmail: { id: 'approve-by-email', name: 'RPA: Approve by email', was: 'RPA: 3 Approve steps', file: 'approve-by-email.json' },
+  codingAgentAccess: { id: 'coding-agent-access', name: 'RPA: Coding agent access', was: 'RPA: 7 Agent entry', file: 'coding-agent-access.json' },
+  oneTimeCode: { id: 'one-time-sign-in-code', name: 'RPA: One-time sign-in code', was: 'RPA: 6 One-time code', file: 'one-time-sign-in-code.json' },
+  scheduledBot: { id: 'example-scheduled-bot', name: 'RPA example: Scheduled bot with self-repair', was: 'RPA: 2 Data feed', file: 'example-scheduled-bot.json' },
+  connectionCheck: { id: 'example-connection-check', name: 'RPA example: Connection check', was: 'RPA: 0 Connection check', file: 'example-connection-check.json' },
+  helloWorld: { id: 'example-hello-world', name: 'RPA example: Hello world', was: 'RPA: Hello world', file: 'example-hello-world.json' },
+  operations: { id: 'operations', name: 'RPA: Operations', was: null, file: 'operations.json' },
 } as const;
 
 export type ShippedWorkflow = keyof typeof SHIPPED_WORKFLOWS;
@@ -22,3 +25,72 @@ export type RenamedWorkflow = { [K in ShippedWorkflow]: (typeof SHIPPED_WORKFLOW
 
 /** A shipped workflow's name as a text names it for a reader whose n8n may still hold it under its old name. */
 export const nameAndWas = (w: RenamedWorkflow): string => `${SHIPPED_WORKFLOWS[w].name} (named ${SHIPPED_WORKFLOWS[w].was} if it was imported from 0.2.0 or earlier)`;
+
+/** The id in the stamp of a workflow pattern (template-src/patterns/<folder>/workflow.json). */
+export const patternId = (folder: string): string => `pattern-${folder}`;
+
+/**
+ * The stamp: which shipped workflow this is, and the package version it shipped with. The build (scripts/build-templates.mjs
+ * and scripts/build-patterns.mjs) writes it; nobody types it. It is the hidden parameter SHIPPED_WORKFLOW_PARAMETER on every
+ * RPA node of the workflow: n8n keeps a node's parameters, and its editor keeps this one because the node declares it
+ * (description/index.ts). A shipped workflow without an RPA node carries it in the text of a sticky note named
+ * SHIPPED_WORKFLOW_STICKY instead. The setup command reads it to bring the workflow up to date (setup/sync.mts).
+ */
+export interface Stamp { id: string; version: string }
+export const SHIPPED_WORKFLOW_PARAMETER = 'shippedWorkflow';
+export const SHIPPED_WORKFLOW_STICKY = 'RPA workflow';
+// node-type.ts RPA_NODE_TYPE: written out, so that build scripts can load this file as it is (it imports nothing).
+const RPA_NODE = 'n8n-nodes-rpa.playwright';
+const STICKY_NOTE = 'n8n-nodes-base.stickyNote';
+const STAMP_TEXT = /Shipped with the RPA node: workflow `([a-z0-9-]+)`, version `([0-9A-Za-z.+-]+)`/;
+
+/** The sticky note's text for a stamp. */
+export const stampSticky = (stamp: Stamp): string =>
+  `### ${SHIPPED_WORKFLOW_STICKY}\nShipped with the RPA node: workflow \`${stamp.id}\`, version \`${stamp.version}\`. After an upgrade, \`npx n8n-nodes-rpa setup\` brings this workflow up to date. Leave this note as it is.`;
+
+const isStamp = (v: unknown): v is Stamp => !!v && typeof v === 'object' && typeof (v as Stamp).id === 'string' && typeof (v as Stamp).version === 'string'
+  && (v as Stamp).id !== '' && (v as Stamp).version !== '';
+
+/**
+ * A workflow's stamp, or undefined: the one every RPA node carries (all the same, or none counts: a node copied from
+ * another shipped workflow does not make this one that workflow), else the sticky note's when it has no RPA node.
+ */
+export function stampOf(workflow: { nodes?: unknown }): Stamp | undefined {
+  const nodes = Array.isArray(workflow?.nodes) ? (workflow.nodes as Record<string, any>[]) : [];
+  const rpa = nodes.filter((n) => n?.type === RPA_NODE);
+  if (rpa.length) {
+    const stamps = rpa.map((n) => n?.parameters?.[SHIPPED_WORKFLOW_PARAMETER]);
+    const [first] = stamps;
+    return isStamp(first) && stamps.every((s) => isStamp(s) && s.id === first.id && s.version === first.version) ? { id: first.id, version: first.version } : undefined;
+  }
+  const sticky = nodes.find((n) => n?.type === STICKY_NOTE && n?.name === SHIPPED_WORKFLOW_STICKY);
+  const m = STAMP_TEXT.exec(String(sticky?.parameters?.content ?? ''));
+  return m ? { id: m[1], version: m[2] } : undefined;
+}
+
+/**
+ * The workflow with this stamp, as the build writes it: on every RPA node (a new one the last parameter), else in a sticky note
+ * named SHIPPED_WORKFLOW_STICKY, made when it has none. Only the stamp changes.
+ */
+export function withStamp<W extends { nodes: Record<string, any>[] }>(workflow: W, stamp: Stamp): W {
+  const value = { id: stamp.id, version: stamp.version };
+  if (workflow.nodes.some((n) => n.type === RPA_NODE)) {
+    return {
+      ...workflow,
+      nodes: workflow.nodes.map((n) => {
+        // In its place when the node has one, else last.
+        return n.type === RPA_NODE ? { ...n, parameters: { ...n.parameters, [SHIPPED_WORKFLOW_PARAMETER]: value } } : n;
+      }),
+    };
+  }
+  const content = stampSticky(stamp);
+  if (workflow.nodes.some((n) => n.type === STICKY_NOTE && n.name === SHIPPED_WORKFLOW_STICKY)) {
+    return { ...workflow, nodes: workflow.nodes.map((n) => (n.type === STICKY_NOTE && n.name === SHIPPED_WORKFLOW_STICKY ? { ...n, parameters: { ...n.parameters, content } } : n)) };
+  }
+  const left = Math.min(0, ...workflow.nodes.map((n) => (Array.isArray(n.position) ? Number(n.position[0]) || 0 : 0)));
+  const top = Math.min(0, ...workflow.nodes.map((n) => (Array.isArray(n.position) ? Number(n.position[1]) || 0 : 0)));
+  const sticky = {
+    parameters: { content, height: 160, width: 380, color: 7 }, id: `rpa-workflow-${stamp.id}`, name: SHIPPED_WORKFLOW_STICKY, type: STICKY_NOTE, typeVersion: 1, position: [left, top - 260],
+  };
+  return { ...workflow, nodes: [...workflow.nodes, sticky] };
+}
