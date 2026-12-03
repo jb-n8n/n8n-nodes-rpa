@@ -116,7 +116,8 @@ values. It uses your project's **RPA Step Signing** credential whatever its name
 `RPA Step Signing account`), and names it in the `Signing key:` line. With several, it asks which at a terminal, or
 takes `--signing-key "<its name>"`: bots signed with one key do not run with another. The same goes for **RPA Browser**.
 A signing key it finds is kept as it is, also an HMAC key (0.2): the line says so, and `--replace-signing-key` makes a
-key pair in its place. The private key stays in n8n and is never shown, so there is no copy to keep: a key-pair approval holds on this n8n only, and on another n8n, or after a lost one, the bots are approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
+key pair in its place. It overwrites an HMAC key, which nothing shows again: have that key at hand first, as
+[From 0.2 to key-pair approvals](../reference/security.md#from-02-to-key-pair-approvals) says. The private key stays in n8n and is never shown, so there is no copy to keep: a key-pair approval holds on this n8n only, and on another n8n, or after a lost one, the bots are approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
 Run the command again at any time: it reuses only what your own project owns, and asks first about what it finds in
 another project. A form it made, or RPA 0.1.0 made, that differs from this version's template, for example after an
 upgrade, is listed by what differs, with the question `Update this form to this version? (y/N)`. `--form-login basic` serves approvers with

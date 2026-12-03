@@ -27,10 +27,13 @@
 //
 // --fix, Run Steps: every Run Steps node that holds RPA Step Signing gets the RPA Step Verification of its workflow's
 // project (owned by or shared with it; exactly one, else the workflow is refused) in place of RPA Step Signing. Before it
-// asks, n8n's tests of the two credentials must say that the signing key is HMAC (0.2) and that the verify credential has
-// a Legacy HMAC Key (the 0.2 approvals then verify through it, as Run Steps reads that key first). n8n never gives a key
-// back, so whether the two keys are the same is the operator's to make sure: the question says so. A workflow is changed
-// whole or not at all, read again just before its write and once after: the write is counted only when n8n kept both
+// asks, n8n's tests of the two credentials must say one of two things. An HMAC (0.2) signing key: the verify credential
+// has a Legacy HMAC Key (the 0.2 approvals then verify through it, as Run Steps reads that key first); n8n never gives a
+// key back, so whether the two keys are the same is the operator's to make sure: the question says so. A key pair (as
+// setup --replace-signing-key of an earlier version left it in place of the 0.2 key): the verify credential lists its
+// fingerprint as a This Instance key, both fingerprints read from the two tests' sentences, never from the credentials'
+// data; the approvals made with it then go on running, and the 0.2 ones run again once a Legacy HMAC Key is there.
+// A workflow is changed whole or not at all, read again just before its write and once after: the write is counted only when n8n kept both
 // slots as written (with sharing licensed, n8n reverts a node whose credential the API key's user may not use). n8n 2.45
 // makes a new version of every changed workflow and publishes a published one again (publishIfActive); a key that may not
 // publish leaves the change as a draft and the old version live, which is said per workflow.
@@ -96,14 +99,14 @@ const couldNotLook = (code: string, message: string, fix: string): Outcome => ({
 const q = (name: unknown, fallback?: unknown) => `"${clean(name, fallback)}"`;
 const refOf = (x: Json): Ref => ({ id: String(x?.id ?? ''), name: String(x?.name ?? x?.id ?? '') });
 const isRpa = (n: Json) => n?.type === RPA_NODE;
-const isRunSteps = (n: Json) => isRpa(n) && n.parameters?.operation === 'runSteps';
+export const isRunSteps = (n: Json) => isRpa(n) && n.parameters?.operation === 'runSteps';
 /** A Sign Steps node that signs: Check Only is on only when it is exactly true (an expression may turn it off). */
 const signs = (n: Json) => isRpa(n) && n.parameters?.operation === 'signSteps' && n.parameters?.checkOnly !== true;
-const nodesOf = (w: Json): Json[] => (Array.isArray(w?.nodes) ? w.nodes : []);
+export const nodesOf = (w: Json): Json[] => (Array.isArray(w?.nodes) ? w.nodes : []);
 const isApproval = (w: Json) => nodesOf(w).some(signs);
 const isBot = (w: Json) => !isApproval(w) && nodesOf(w).some(isRunSteps);
 const isAgent = (w: Json) => w?.settings?.availableInMCP === true && nodesOf(w).some(isRpa);
-const credIdOf = (n: Json, type: string): string | undefined => {
+export const credIdOf = (n: Json, type: string): string | undefined => {
   const id = n?.credentials?.[type]?.id;
   return typeof id === 'string' || typeof id === 'number' ? String(id) : undefined;
 };
@@ -495,7 +498,101 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
 }
 
 type Result = 'ready' | 'refused_before' | 'changed' | 'draft' | 'refused' | 'failed';
-interface Change { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify?: Ref; project?: string; result: Result; note?: string }
+interface Change { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify?: Ref; project?: string; result: Result; note?: string; hmac?: boolean }
+/** Run Steps nodes of one workflow that hold RPA Step Signing, and the RPA Step Verification to put in its place. */
+export interface RunStepsMove { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify: Ref; project: string }
+
+/** The fingerprint an RPA Step Signing key pair's own test names ("Its fingerprint, for the instance policy: …"). */
+const signingFingerprint = (message: string) => /Its fingerprint, for the instance policy: ([0-9a-f]{64})\s*$/.exec(message)?.[1];
+/** The fingerprints of the This Instance keys an RPA Step Verification's own test lists ("<key id> (this instance) <fingerprint>"). */
+const thisInstanceFingerprints = (message: string) => [...message.matchAll(/ \(this instance\) ([0-9a-f]{64})/g)].map((m) => m[1]);
+
+/**
+ * The RPA Step Verification the Run Steps nodes of a workflow take in place of RPA Step Signing: the one a node holds
+ * already, else the only one the workflow's project owns or has shared in; never a guess. Without one, why not.
+ * check layout --fix and setup --replace-signing-key pick it the same way.
+ */
+export function verifyFor(workflow: Json, nodes: Json[], credentials: Json[], projectName: (id: string) => string): { verify: Ref; project: string } | { note: string } {
+  const project = ownerProject(workflow, 'workflow');
+  if (!project) return { note: "n8n does not say which project owns the workflow, so its RPA Step Verification cannot be picked" };
+  const held = new Set(nodes.map((n) => credIdOf(n, VERIFY)).filter((x): x is string => x !== undefined));
+  const inProject = credentials.filter((x) => x?.type === VERIFY && projectsOfCredential(x).some((p) => p.id === project));
+  if (held.size > 1) return { note: 'its Run Steps nodes hold different RPA Step Verification credentials: pick one on each by hand' };
+  if (held.size === 1) {
+    const verify = inProject.find((x) => String(x.id) === [...held][0]);
+    return verify ? { verify: refOf(verify), project } : { note: `the RPA Step Verification on it is not one the project ${q(projectName(project))} owns or has shared in` };
+  }
+  if (inProject.length !== 1) {
+    return {
+      note: inProject.length === 0
+        ? `the project ${q(projectName(project))} has no RPA Step Verification: make one there (with the 0.2 Signing Key as its Legacy HMAC Key) or share one with it, then run this again`
+        : `the project ${q(projectName(project))} has ${inProject.length} RPA Step Verification credentials (${inProject.map((x) => q(x.name, x.id)).join(', ')}): pick one on each Run Steps node by hand, as this never guesses`,
+    };
+  }
+  return { verify: refOf(inProject[0]), project };
+}
+
+/**
+ * On the Run Steps nodes of one workflow, RPA Step Verification in place of RPA Step Signing, and nothing else: the
+ * workflow is read again right before it is written (unchanged project, every node still holding the same RPA Step
+ * Signing), written as a new version (published again when it is published), and read back. What became of it, as a
+ * line, the result and n8n's reason.
+ */
+export async function moveToVerify(client: Client, ch: RunStepsMove): Promise<{ result: Result; line: string; note?: string }> {
+  const id = String(ch.workflow.id);
+  let fresh: ApiResponse;
+  try {
+    fresh = await client.api('GET', `/workflows/${encodeURIComponent(id)}`);
+  } catch (err) {
+    return { result: 'failed', line: `FAILED (${clean((err as Error).message)}): it is as it was.`, note: clean((err as Error).message) };
+  }
+  if (fresh.status !== 200 || !Array.isArray(fresh.json?.nodes)) {
+    return { result: fresh.status === 403 || fresh.status === 404 ? 'refused' : 'failed', line: `refused by n8n (${client.reason(fresh)}): nothing changed.`, note: client.reason(fresh) };
+  }
+  const w = fresh.json as Json;
+  // Read again just now: the same project, and every node still holding the same RPA Step Signing.
+  const nowIn = ownerProject({ shared: (w.shared ?? []).map((s: Json) => ({ ...s, projectId: s.projectId ?? s.project?.id })) }, 'workflow');
+  const moved = nowIn !== ch.project || ch.nodes.some(({ node, signing }) => {
+    const now = nodesOf(w).find((n) => n.name === node.name);
+    return !now || !isRunSteps(now) || credIdOf(now, SIGNING) !== signing.id || (credIdOf(now, VERIFY) !== undefined && credIdOf(now, VERIFY) !== ch.verify.id);
+  });
+  if (moved) return { result: 'failed', line: 'not changed: it changed in n8n since it was read. Run this again.', note: 'changed in n8n meanwhile' };
+  const names = new Set(ch.nodes.map((x) => String(x.node.name)));
+  // Exactly two slots: RPA Step Signing out, RPA Step Verification in; every other key of every node as it was.
+  const nodes = w.nodes.map((n: Json) => {
+    if (!names.has(String(n.name))) return n;
+    const { [SIGNING]: _signing, ...kept } = n.credentials ?? {};
+    return { ...n, credentials: { ...kept, [VERIFY]: { id: ch.verify.id, name: ch.verify.name } } };
+  });
+  let put: ApiResponse | undefined;
+  let putError: string | undefined;
+  try {
+    put = await client.api('PUT', `/workflows/${encodeURIComponent(id)}?publishIfActive=true`, { name: w.name, nodes, connections: w.connections, settings: w.settings ?? {} });
+  } catch (err) {
+    putError = clean((err as Error).message);
+  }
+  // Read back whatever n8n answered: a refused publish keeps the change as a draft, a tampered node keeps its old slots.
+  let back: ApiResponse | undefined;
+  try {
+    back = await client.api('GET', `/workflows/${encodeURIComponent(id)}`);
+  } catch {
+    back = undefined;
+  }
+  const written = back?.status === 200 && Array.isArray(back.json?.nodes) && ch.nodes.every(({ node }) => {
+    const now = back!.json.nodes.find((n: Json) => n.name === node.name);
+    return now && credIdOf(now, SIGNING) === undefined && credIdOf(now, VERIFY) === ch.verify.id;
+  });
+  const said = put ? client.reason(put) : putError ?? 'no answer';
+  if (!written) {
+    if (put && put.status === 200) return { result: 'failed', line: 'not changed: n8n kept the node as it was (the API key\'s user may not use one of the two credentials).', note: 'n8n kept the node as it was' };
+    if (put && (put.status === 403 || put.status === 404)) return { result: 'refused', line: `refused by n8n (${said}): nothing changed.`, note: said };
+    return { result: 'failed', line: `FAILED (${said}): nothing changed.`, note: said };
+  }
+  const wasLive = w.active === true || (typeof w.activeVersionId === 'string' && w.activeVersionId !== '');
+  const live = !wasLive || (typeof back!.json.activeVersionId === 'string' && back!.json.activeVersionId === back!.json.versionId);
+  if (!live) return { result: 'draft', line: `saved as a draft, still live with the old version: publish it in n8n (n8n said: ${said}).`, note: said };
+  return { result: 'changed', line: wasLive ? 'changed, and published again.' : 'changed.' };
+}
 /** Workflows that call `reader` to put on its list of callers. */
 interface ReaderChange { reader: Json; add: Json[]; policy: string; becomesList: boolean; result: Result; note?: string }
 
@@ -531,42 +628,36 @@ async function fixLayout(client: Client, c: {
   const refuse = (ch: Change, note: string) => Object.assign(ch, { result: 'refused_before' as Result, note });
 
   for (const ch of changes) {
-    const project = ownerProject(ch.workflow, 'workflow');
-    if (!project) {
-      refuse(ch, "n8n does not say which project owns the workflow, so its RPA Step Verification cannot be picked");
-      continue;
-    }
-    ch.project = project;
     // The verify credential: one a node holds already, else the only one the workflow's project owns or has shared in.
-    const held = new Set(ch.nodes.map((x) => credIdOf(x.node, VERIFY)).filter((x): x is string => x !== undefined));
-    const inProject = credentials.filter((x) => x?.type === VERIFY && projectsOfCredential(x).some((p) => p.id === project));
-    let verify: Json | undefined;
-    if (held.size > 1) {
-      refuse(ch, 'its Run Steps nodes hold different RPA Step Verification credentials: pick one on each by hand');
+    const chosen = verifyFor(ch.workflow, ch.nodes.map((x) => x.node), credentials, projectName);
+    if ('note' in chosen) {
+      refuse(ch, chosen.note);
       continue;
     }
-    if (held.size === 1) {
-      verify = inProject.find((x) => String(x.id) === [...held][0]);
-      if (!verify) {
-        refuse(ch, `the RPA Step Verification on it is not one the project ${q(projectName(project))} owns or has shared in`);
-        continue;
-      }
-    } else if (inProject.length !== 1) {
-      refuse(ch, inProject.length === 0
-        ? `the project ${q(projectName(project))} has no RPA Step Verification: make one there (with the 0.2 Signing Key as its Legacy HMAC Key) or share one with it, then run this again`
-        : `the project ${q(projectName(project))} has ${inProject.length} RPA Step Verification credentials (${inProject.map((x) => q(x.name, x.id)).join(', ')}): pick one on each Run Steps node by hand, as this never guesses`);
-      continue;
-    } else verify = inProject[0];
-    ch.verify = refOf(verify);
+    ch.project = chosen.project;
+    ch.verify = chosen.verify;
+    // What each RPA Step Signing holds, by n8n's test of it: an HMAC (0.2) key, or a key pair named by its fingerprint.
     let refused: string | undefined;
+    const pairs: { s: Ref; fingerprint: string }[] = [];
     for (const s of new Map(ch.nodes.map((x) => [x.signing.id, x.signing])).values()) {
       const t = await test(s.id);
+      const fingerprint = t.ok ? signingFingerprint(t.message) : undefined;
       if (t.why) refused ??= `n8n could not test RPA Step Signing ${q(s.name, s.id)} (${t.why}; the API key needs the scope credential:read)`;
-      else if (!t.ok || t.message !== 'Signing key accepted') refused ??= `RPA Step Signing ${q(s.name, s.id)} is not an HMAC (0.2) key, so its bots were not approved with a key a Legacy HMAC Key can hold: pick RPA Step Verification and clear RPA Step Signing on it by hand`;
+      else if (t.ok && t.message === 'Signing key accepted') ch.hmac = true;
+      else if (fingerprint) pairs.push({ s, fingerprint });
+      else refused ??= `n8n's test of RPA Step Signing ${q(s.name, s.id)} names neither an HMAC (0.2) key nor a key pair's fingerprint, so this cannot tell which RPA Step Verification checks its bots: pick RPA Step Verification and clear RPA Step Signing on it by hand`;
     }
     const v = await test(ch.verify.id);
     if (!refused && v.why) refused = `n8n could not test RPA Step Verification ${q(ch.verify.name, ch.verify.id)} (${v.why}; the API key needs the scope credential:read)`;
-    else if (!refused && (!v.ok || !v.message.includes('A Legacy HMAC Key is set'))) refused = `RPA Step Verification ${q(ch.verify.name, ch.verify.id)} has no Legacy HMAC Key: paste the 0.2 Signing Key there first, or the bots approved with it stop`;
+    // An HMAC key: its bots run on only with the 0.2 key as the Legacy HMAC Key there.
+    else if (!refused && ch.hmac && (!v.ok || !v.message.includes('A Legacy HMAC Key is set'))) refused = `RPA Step Verification ${q(ch.verify.name, ch.verify.id)} has no Legacy HMAC Key: paste the 0.2 Signing Key there first, or the bots approved with it stop`;
+    // A key pair: taking the private key off a node that runs bots loses nothing, as long as the verify credential holds
+    // its public key as a This Instance key, so the approvals made with it go on running. A 0.2 approval was refused on
+    // that node already (its key is no longer an HMAC key); with a Legacy HMAC Key there it runs again.
+    const trusted = v.ok ? thisInstanceFingerprints(v.message) : [];
+    for (const { s, fingerprint } of pairs) {
+      if (!refused && !trusted.includes(fingerprint)) refused = `RPA Step Signing ${q(s.name, s.id)} is a key pair (fingerprint ${fingerprint.slice(0, 16)}...) whose public key RPA Step Verification ${q(ch.verify.name, ch.verify.id)} does not hold as a This Instance key: add it there (Use This Instance), then run this again, or the bots approved with it stop`;
+    }
     if (refused) refuse(ch, refused);
   }
 
@@ -623,7 +714,7 @@ async function fixLayout(client: Client, c: {
   }
   const ask = c.deps.ask ?? askOnTerminal;
   // The list and what the change means, before the one question (on stderr: --json keeps stdout to its one object).
-  process.stderr.write(`${redactor.redact([...head, PUBLISHED_AGAIN, ...(ready.length ? [SAME_KEYS] : [])].join('\n'))}\n`);
+  process.stderr.write(`${redactor.redact([...head, PUBLISHED_AGAIN, ...(ready.some((ch) => ch.hmac) ? [SAME_KEYS] : [])].join('\n'))}\n`);
   const answer = await ask(`Type ${CONFIRM_WORD} to change ${writes === 1 ? 'this workflow' : `these ${writes} workflows`}, anything else to stop: `);
   if (answer !== CONFIRM_WORD) {
     for (const ch of [...ready, ...lists]) Object.assign(ch, { result: 'refused_before', note: 'not changed: you did not type CHANGE' });
@@ -632,69 +723,10 @@ async function fixLayout(client: Client, c: {
 
   const results: string[] = [];
   for (const ch of ready) {
-    const id = String(ch.workflow.id);
-    const say = (result: Result, line: string, note?: string) => {
-      Object.assign(ch, { result, ...(note ? { note } : {}) });
-      for (const { node } of ch.nodes) results.push(`  ${where(ch, node)}: ${line}`);
-    };
-    let fresh: ApiResponse;
-    try {
-      fresh = await client.api('GET', `/workflows/${encodeURIComponent(id)}`);
-    } catch (err) {
-      say('failed', `FAILED (${clean((err as Error).message)}): it is as it was.`, clean((err as Error).message));
-      continue;
-    }
-    if (fresh.status !== 200 || !Array.isArray(fresh.json?.nodes)) {
-      say(fresh.status === 403 || fresh.status === 404 ? 'refused' : 'failed', `refused by n8n (${client.reason(fresh)}): nothing changed.`, client.reason(fresh));
-      continue;
-    }
-    const w = fresh.json as Json;
-    // Read again just now: the same project, and every node still holding the same RPA Step Signing.
-    const nowIn = ownerProject({ shared: (w.shared ?? []).map((s: Json) => ({ ...s, projectId: s.projectId ?? s.project?.id })) }, 'workflow');
-    const moved = nowIn !== ch.project || ch.nodes.some(({ node, signing }) => {
-      const now = nodesOf(w).find((n) => n.name === node.name);
-      return !now || !isRunSteps(now) || credIdOf(now, SIGNING) !== signing.id || (credIdOf(now, VERIFY) !== undefined && credIdOf(now, VERIFY) !== ch.verify!.id);
-    });
-    if (moved) {
-      say('failed', 'not changed: it changed in n8n since it was read. Run this again.', 'changed in n8n meanwhile');
-      continue;
-    }
-    const names = new Set(ch.nodes.map((x) => String(x.node.name)));
-    // Exactly two slots: RPA Step Signing out, RPA Step Verification in; every other key of every node as it was.
-    const nodes = w.nodes.map((n: Json) => {
-      if (!names.has(String(n.name))) return n;
-      const { [SIGNING]: _signing, ...kept } = n.credentials ?? {};
-      return { ...n, credentials: { ...kept, [VERIFY]: { id: ch.verify!.id, name: ch.verify!.name } } };
-    });
-    let put: ApiResponse | undefined;
-    let putError: string | undefined;
-    try {
-      put = await client.api('PUT', `/workflows/${encodeURIComponent(id)}?publishIfActive=true`, { name: w.name, nodes, connections: w.connections, settings: w.settings ?? {} });
-    } catch (err) {
-      putError = clean((err as Error).message);
-    }
-    // Read back whatever n8n answered: a refused publish keeps the change as a draft, a tampered node keeps its old slots.
-    let back: ApiResponse | undefined;
-    try {
-      back = await client.api('GET', `/workflows/${encodeURIComponent(id)}`);
-    } catch {
-      back = undefined;
-    }
-    const written = back?.status === 200 && Array.isArray(back.json?.nodes) && ch.nodes.every(({ node }) => {
-      const now = back!.json.nodes.find((n: Json) => n.name === node.name);
-      return now && credIdOf(now, SIGNING) === undefined && credIdOf(now, VERIFY) === ch.verify!.id;
-    });
-    const said = put ? client.reason(put) : putError ?? 'no answer';
-    if (!written) {
-      if (put && put.status === 200) say('failed', 'not changed: n8n kept the node as it was (the API key\'s user may not use one of the two credentials).', 'n8n kept the node as it was');
-      else if (put && (put.status === 403 || put.status === 404)) say('refused', `refused by n8n (${said}): nothing changed.`, said);
-      else say('failed', `FAILED (${said}): nothing changed.`, said);
-      continue;
-    }
-    const wasLive = w.active === true || (typeof w.activeVersionId === 'string' && w.activeVersionId !== '');
-    const live = !wasLive || (typeof back!.json.activeVersionId === 'string' && back!.json.activeVersionId === back!.json.versionId);
-    if (!live) say('draft', `saved as a draft, still live with the old version: publish it in n8n (n8n said: ${said}).`, said);
-    else say('changed', wasLive ? 'changed, and published again.' : 'changed.');
+    // Read again right before the write, written, read back (moveToVerify).
+    const done = await moveToVerify(client, { workflow: ch.workflow, nodes: ch.nodes, verify: ch.verify!, project: ch.project! });
+    Object.assign(ch, { result: done.result, ...(done.note ? { note: done.note } : {}) });
+    for (const { node } of ch.nodes) results.push(`  ${where(ch, node)}: ${done.line}`);
   }
 
   // The lists of callers: only the reader's settings change; read again just before, read back after.

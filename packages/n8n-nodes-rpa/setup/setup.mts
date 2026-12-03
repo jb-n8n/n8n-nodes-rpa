@@ -41,7 +41,8 @@
 // workflow must match the template (node names and types, credentials of its project) before it is
 // published. Only a flag made for it changes one: --new-form-password (the form's login) and --replace-signing-key,
 // which also asks for the word REPLACE at a terminal, because every bot signed with the old key stops until it is
-// approved again. n8n's API never returns a secret, so a second run cannot show a password made earlier. One exception
+// approved again; before the new key is written, the Run Steps nodes that hold the old one get RPA Step Verification
+// (replace-key.mts). n8n's API never returns a secret, so a second run cannot show a password made earlier. One exception
 // is a name: a form still named as up to 0.2.0 (template.mts renamedForm) is found as its own and gets this version's
 // name, and the run says so in one line.
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
@@ -63,6 +64,7 @@ import {
   byNameAndId, byType, credential, keyAdvice, keyClaims, keyOwnerEmail, leftAlone, noDesktopRunner, noSiteLogin, ownerEntryProject, ownerProject,
   personalProject, projectCredentials, projectOf, record, type Ref, replaceData, sameName, setProject, shared, useFound,
 } from './ownership.mjs';
+import { askLegacyKey, moveHolders, planLines, planReplace, type ReplacePlan } from './replace-key.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { ENTRY_NODE, entryFailed, entryLine, setupEntry } from './entry.mjs';
 import { approvedStepsOn, approvedStepsValue, letCallersIn, setupApprovedSteps } from './approved-steps.mjs';
@@ -405,12 +407,18 @@ async function publish(client: Client, id: string, versionId: unknown, name: str
   }
 }
 
-/** Says what a new signing key means and goes on only when the person types REPLACE at a terminal. */
-async function confirmReplace() {
+/**
+ * Says what a new signing key means (for a key the project has: what replacing it loses, and the Run Steps nodes it
+ * moves first, planReplace) and goes on only when the person types REPLACE at a terminal.
+ */
+async function confirmReplace(plan: () => Promise<{ lines: string[]; plan?: ReplacePlan }>): Promise<ReplacePlan | undefined> {
   const what = `A new signing key stops every bot signed with the old one (script_untrusted) until it is approved again, unless RPA Step Verification still holds the old key's public key (an HMAC key: its Legacy HMAC Key): ${LOST_KEY_DOC}`;
   if (!interactive()) throw new Stop(`--replace-signing-key needs you at a terminal, to type REPLACE. ${what} Run it by hand. Nothing was changed.`, 2);
+  const planned = await plan();
   say(what);
+  for (const line of planned.lines) say(line);
   if ((await ask('Type REPLACE to make a new key, anything else to stop: ')) !== 'REPLACE') throw new Stop('Nothing was changed.');
+  return planned.plan;
 }
 
 /**
@@ -867,7 +875,24 @@ async function run(inputs: Inputs): Promise<number> {
 
   // An existing signing key is replaced only with --replace-signing-key and the typed word, asked before anything is
   // changed. Nothing else decides it: a key may sign bots this command cannot see. Only this project's key is replaced.
-  if (options.replaceSigningKey && list.items.some((c) => c?.type === SIGNING.type)) await confirmReplace();
+  // For a key this project has: whether it is an HMAC (0.2) key, and the Run Steps nodes that hold it, which get RPA Step
+  // Verification before the new key is written (replace-key.mts); after REPLACE, an HMAC key itself for the Legacy HMAC
+  // Key of the RPA Step Verification this run makes.
+  const keyToReplace = options.replaceSigningKey ? found.get(SIGNING.name)?.mine : undefined;
+  const verifyThere = found.get(VERIFY.name)?.mine;
+  let replacePlan: ReplacePlan | undefined;
+  let legacyKey: string | undefined;
+  if (options.replaceSigningKey && list.items.some((c) => c?.type === SIGNING.type)) {
+    replacePlan = await confirmReplace(async () => {
+      if (!keyToReplace) return { lines: [] };
+      const p = await planReplace(client, { id: String(keyToReplace.id), name: String(keyToReplace.name) }, workflows.items, { cli: Boolean(inputs.cli), verifyMade: !verifyThere && !verifyNotPicked });
+      return { lines: planLines(p, verifyThere ? { id: String(verifyThere.id), name: String(verifyThere.name) } : undefined), plan: p };
+    });
+    if (replacePlan?.asksKey) {
+      const siteLogins = list.items.filter((c) => c?.type === CREDENTIALS.siteLogin).map((c) => String(c.id));
+      legacyKey = await askLegacyKey(client, siteLogins);
+    }
+  }
 
   // A workflow to make: made first without credentials when the project is not known yet, so that its project is.
   let made: Record<string, any> | undefined;
@@ -943,20 +968,27 @@ async function run(inputs: Inputs): Promise<number> {
   const pair = madeKey;
   const signing = await credential(client, of(SIGNING), projectId, SIGNING, () => signingData(pair),
     replaceKey ? 'a new key pair is set below' : 'its key stays as it is');
-  if (!signing.created) {
-    if (replaceKey) await replaceData(client, signing.ref, SIGNING.type, signingData(pair));
-    else madeKey = undefined;
-  }
+  if (!signing.created && !replaceKey) madeKey = undefined;
   // RPA Step Verification: the project's own is used and never changed (n8n gives no credential's data back, so its
-  // public keys cannot be added to); one is made only beside a key pair made now, holding its public key.
+  // public keys cannot be added to); one is made only beside a key pair made now, holding its public key, and the 0.2
+  // key given after REPLACE as its Legacy HMAC Key.
   let verifyRef: Ref | undefined;
   let addPublicKey = false;
   if (verifyNotPicked) {
     say(`not picked: your project has several RPA Step Verification credentials, ${verifyNotPicked}, and without a terminal this run picks none. Pick one on "${NODE.importSteps}" in n8n.`);
   } else if (of(VERIFY).mine || madeKey) {
-    const verify = await credential(client, of(VERIFY), createIn(VERIFY), VERIFY, () => verifyData(pair), 'its public keys stay as they are');
+    const verify = await credential(client, of(VERIFY), createIn(VERIFY), VERIFY, () => ({ ...verifyData(pair), ...(legacyKey ? { legacySecretKey: legacyKey } : {}) }), 'its public keys stay as they are');
     verifyRef = verify.ref;
     addPublicKey = madeKey !== undefined && !verify.created;
+  }
+  // A key replaced in place: first the Run Steps nodes that hold it get RPA Step Verification, then the key pair is
+  // written. Without an RPA Step Verification nothing is moved and the key stays.
+  if (!signing.created && replaceKey) {
+    if (replacePlan?.holders.length) {
+      if (!verifyRef) throw new Stop(`This run has no RPA Step Verification to put on the Run Steps nodes that hold ${nameAndId(signing.ref)}: pick one at a terminal, or make one, then run this again. Nothing was moved and the key was not replaced.`);
+      await moveHolders(client, replacePlan);
+    }
+    await replaceData(client, signing.ref, SIGNING.type, signingData(pair));
   }
 
   // A Windows machine is tested, and reported on at the end, only when this run is given one: a Connection Line, or

@@ -533,10 +533,11 @@ reads, a usage error). `--json` prints the findings, what could not be checked a
 
 - On every Run Steps node that holds RPA Step Signing, it puts RPA Step Verification in its place, and changes nothing
   else. It picks the RPA Step Verification of the workflow's own project (owned by or shared with it), and refuses a
-  workflow, with the reason, when the project has none or several, when the signing key is not an HMAC key (0.2), or
-  when that RPA Step Verification has no Legacy HMAC Key: n8n's test of each credential tells. Run Steps checks a 0.2
-  approval with the Legacy HMAC Key first, so the bots keep running, but n8n never gives a key back: making sure the
-  Legacy HMAC Key is the 0.2 signing key is yours.
+  workflow, with the reason, when the project has none or several, or when that RPA Step Verification would not check
+  the bots the key approved: for an HMAC key (0.2), when it has no Legacy HMAC Key; for a key pair, when it does not
+  hold that key's public key as a This Instance key. n8n's test of each credential tells (the fingerprints it names,
+  never a credential's data). Run Steps checks a 0.2 approval with the Legacy HMAC Key first, so the bots keep running,
+  but n8n never gives a key back: making sure the Legacy HMAC Key is the 0.2 signing key is yours.
 - On the list of callers of **RPA: Approved steps**, it adds each workflow that calls it and is not let in. Its **This
   workflow can be called by** becomes the workflows in a list, with every workflow that calls it and was let in before,
   those of its own project too, so that no running workflow is shut out; `setup --profile enterprise` follows the same
@@ -552,14 +553,31 @@ with the counts (changed, saved as a draft, refused, failed); it exits 1 unless 
 
 ### From 0.2 to key-pair approvals
 
-1. Replace the signing key: `npx n8n-nodes-rpa setup --replace-signing-key` makes a key pair in RPA Step Signing and
-   puts its public key in RPA Step Verification. It also makes **RPA: Approved steps** and picks it on the import form.
-2. Paste the 0.2 signing key as the **Legacy HMAC Key** of RPA Step Verification, so that the bots approved with it
-   keep running.
-3. Run `npx n8n-nodes-rpa check layout --fix`, so that no Run Steps node holds RPA Step Signing and every bot that
-   calls **RPA: Approved steps** may call it, and act on what else it finds. A 0.2 bot reads `playwright_steps`
-   itself, which works only in the project of the approvals: before you move it to another project, hand it over
-   again from the import form.
+0. Have the 0.2 signing key at hand. Step 1 overwrites it in RPA Step Signing, and nothing can show it again
+   afterwards. Use your copy from `setup --show-signing-key`; on a self-hosted n8n without one, n8n's own command line
+   gives it where n8n runs, as n8n's user, as `secretKey` in the file it writes:
+   `n8n export:credentials --id=<the id of RPA Step Signing> --decrypted --output=<file>`. Delete that file once step 1
+   is done: it holds the credential in clear text. Without the key, the bots approved in 0.2 are approved again; an
+   HMAC approval cannot be re-signed.
+1. Replace the signing key, with an API key, at a terminal: `npx n8n-nodes-rpa setup --replace-signing-key`. Before
+   you type `REPLACE`, it says what the replacement loses and lists every Run Steps node that holds RPA Step Signing.
+   Then it asks for the 0.2 signing key (not shown as you paste it; Enter goes on without it) and checks it against
+   the 0.2 approvals in `playwright_steps` when the API key may read them (scopes `dataTable:list` and
+   `dataTableRow:read`), asking once more for a key that checks none. Only then does it write, in this order: RPA Step
+   Verification with the new public key and that key as its **Legacy HMAC Key**; RPA Step Verification in place of
+   RPA Step Signing on each of those nodes, as `check layout --fix` does it; the key pair in RPA Step Signing. So no
+   Run Steps node ever holds the new private key, and the bots approved in 0.2 keep running. A node it cannot move
+   is named, for step 3; when RPA Step Verification cannot be made, nothing is moved and the key is not replaced.
+   It also makes **RPA: Approved steps** and picks it on the import form. Through n8n's command line, without an API
+   key, it cannot change a workflow it did not make: when a Run Steps node holds the key, it names it and stops
+   before anything changes; run it with `--api-key`.
+2. Only when you went on without the key at step 1, or RPA Step Verification was there already (step 1 never changes
+   one it finds): paste the 0.2 signing key as the **Legacy HMAC Key** of RPA Step Verification, so that the bots
+   approved with it keep running.
+3. Run `npx n8n-nodes-rpa check layout --fix`, so that no Run Steps node holds RPA Step Signing (it moves what step 1
+   named) and every bot that calls **RPA: Approved steps** may call it, and act on what else it finds. A 0.2 bot
+   reads `playwright_steps` itself, which works only in the project of the approvals: before you move it to another
+   project, hand it over again from the import form.
 4. When the instance policy lists trusted keys (`signing.trustedKeys`), add the new key:
    `npx n8n-nodes-rpa keys trust <fingerprint>`, with the fingerprint setup printed.
 5. Set up **RPA: Approve by email** ([Templates](templates.md#rpa-approve-by-email)).
@@ -704,7 +722,9 @@ To sign the step lists again with the new key:
    ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)). With an API key, at a terminal:
    `npx n8n-nodes-rpa@<version> setup --replace-signing-key`, with the version of the RPA node in your n8n. It puts a new key pair in the **RPA Step Signing** credential and never prints its private key. When
    **RPA Step Verification** exists already, it prints the new public key to add there (it never changes that
-   credential's public keys). By hand instead, give **RPA Step Signing** Key Type **Ed25519** and a new private key,
+   credential's public keys). When a **Run steps** node still holds RPA Step Signing (a 0.2 layout), follow
+   [From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals) instead: without an API key the command stops
+   there before it changes anything. By hand instead, give **RPA Step Signing** Key Type **Ed25519** and a new private key,
    add its public key to **RPA Step Verification**, and keep RPA Step Signing on **Sign steps** only (in the import
    form and in **RPA: Approve by email**) and RPA Step Verification on every **Run steps** node.
 2. For each bot, open the **Import a bot** form, leave **Bot file** empty and type the bot's name. The next page

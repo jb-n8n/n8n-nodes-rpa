@@ -2,7 +2,9 @@ import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import * as engine from 'n8n-rpa-engine';
 import { afterEach } from 'vitest';
+import { scriptSigningResult, stepVerifyResult } from '../../nodes/Playwright/credential-tests.js';
 
 export const CLI = fileURLToPath(new URL('../../dist/setup.mjs', import.meta.url));
 export const FAKE_TTY = fileURLToPath(new URL('./fake-tty.mjs', import.meta.url));
@@ -41,7 +43,9 @@ export const FIELDS: Record<string, string[]> = {
 };
 
 export interface Cred { id: string; name: string; type: string; data: Record<string, any>; projectId?: string; sharedWith?: string[] }
-export interface Wf { id: string; name: string; active: boolean; versionId: string; nodes: any[]; connections: unknown; settings: unknown; projectId?: string; updatedAt?: string }
+export interface Wf { id: string; name: string; active: boolean; versionId: string; activeVersionId?: string; nodes: any[]; connections: unknown; settings: unknown; projectId?: string; updatedAt?: string; isArchived?: boolean }
+/** A Data Table and its rows, as n8n 2.45's public API lists them (GET /data-tables, GET /data-tables/{id}/rows). */
+export interface Table { id: string; name: string; projectId?: string; rows: Record<string, unknown>[] }
 export interface Options {
   teamName?: string; knowsNode?: boolean; echo?: 'credentials' | 'activate' | 'rpaControlApi'; credentials?: Cred[]; workflows?: Wf[]; patch?: boolean; ownership?: boolean;
   /** GET /users/{id}: false answers 403 (a key whose owner may not read users). */
@@ -69,6 +73,8 @@ export interface Options {
    * owner, as project:admin), or 'forbidden': a 403, as for a key without the scope user:list.
    */
   members?: Record<string, Member[]> | 'forbidden';
+  /** The Data Tables the API key may read; without it n8n has no route for them (as before n8n's Data Table API). */
+  dataTables?: Table[];
 }
 export type Member = { id: string; email: string; firstName?: string; lastName?: string; role: string };
 const KEY_OWNER_MEMBER: Member = { id: 'u-owner', email: 'owner@example.com', firstName: 'O', lastName: 'Wner', role: 'project:admin' };
@@ -179,6 +185,9 @@ export async function fakeN8n(o: Options = {}) {
         if (tested.type === 'playwrightBrowserApi') {
           return send(200, o.browserTest === 'error' ? { status: 'Error', message: BROWSER_REFUSED } : { status: 'OK', message: BROWSER_CONNECTED });
         }
+        // The node's own tests of the signing and verify credentials: one sentence, never the key.
+        if (tested.type === 'playwrightScriptSigningApi') return send(200, scriptSigningResult(tested.data, engine));
+        if (tested.type === 'rpaStepVerifyApi') return send(200, stepVerifyResult(tested.data, engine));
         const fixed = o.testOkWhen !== undefined && String(tested.data?.connectionLine ?? '').includes(o.testOkWhen);
         if (o.test === 'error' && !fixed) return send(200, { status: 'Error', message: o.testMessage ?? RUNNER_UNREACHABLE });
         return send(200, { status: 'OK', message: RUNNER_CONNECTED });
@@ -199,6 +208,11 @@ export async function fakeN8n(o: Options = {}) {
         c.data = patch.isPartialData === true ? { ...c.data, ...patch.data } : patch.data;
         return send(200, { id: c.id, name: c.name, type: c.type });
       }
+      if (o.dataTables && route === 'GET /api/v1/data-tables') return send(200, page(o.dataTables.map(({ rows: _rows, ...t }) => t)));
+      if (o.dataTables && (m = /^GET \/api\/v1\/data-tables\/([\w-]+)\/rows$/.exec(route))) {
+        const table = o.dataTables.find((t) => t.id === m![1]);
+        return table ? send(200, page(table.rows)) : send(404, { message: 'Not Found' });
+      }
       if (route === 'GET /api/v1/workflows') return send(200, page(state.workflows.map((w) => wfItem(w))));
       if (route === 'POST /api/v1/workflows') {
         const w = JSON.parse(body);
@@ -210,6 +224,8 @@ export async function fakeN8n(o: Options = {}) {
         const w = state.workflows.find((x) => x.id === m![2]);
         if (!w) return send(404, { message: 'Not Found' });
         if (m[1] === 'PUT') Object.assign(w, JSON.parse(body), { versionId: `v-${++n}` });
+        // ?publishIfActive=true (n8n 2.45): a published workflow's new version is published at once.
+        if (m[1] === 'PUT' && w.active && url.searchParams.get('publishIfActive') === 'true') w.activeVersionId = w.versionId;
         if (m[1] === 'DELETE') state.workflows = state.workflows.filter((x) => x !== w);
         return send(200, wfItem(w, true));
       }
