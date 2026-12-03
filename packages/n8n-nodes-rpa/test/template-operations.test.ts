@@ -337,20 +337,23 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
     expect(out?.text).toBe(`Began (1):\n- Item 7 of queue invoices went to review on attempt 1: its bot reported a system failure after a write may have gone out, so "new" may make that write twice. ${decide('7')}\n\nOpen now: 1.`);
   });
 
-  it('a burst: 500 items to review at once is one mail of 50 lines that says how many wait; the rest are mailed as those are decided', async () => {
+  it('a backlog: 250 items to review at once is one mail of 50 lines that says how many wait; the rest are mailed as those are decided, and the state holds the listed 100 only', async () => {
     const page = (from: number, total: number) => Array.from({ length: 100 }, (_, i) => inReview(String(from + i), { total }));
-    const burst = await one([machine('win-01')], undefined, page(1, 500));
+    const burst = await one([machine('win-01')], undefined, page(1, 250));
     expect(burst).toMatchObject({ subject: 'RPA Operations: 100 began, 0 ended', began: 100, open: 100 });
     expect(burst?.text.split('\n').filter((l) => l.startsWith('- '))).toHaveLength(51);
     expect(burst?.text).toContain('- and 50 more');
-    expect(burst?.text).toContain('In review now: 500 items. List review items reads the oldest 100: the others are mailed as those are decided.');
+    expect(burst?.text).toContain('In review now: 250 items. List review items reads the oldest 100: the others are mailed as those are decided.');
     expect(Object.values(staticData.open as Json).every((v) => v === 'review')).toBe(true);
     // The same 100 next time: nothing.
-    expect(await one([machine('win-01')], undefined, page(1, 500))).toBeUndefined();
-    // Ten were decided: the next ten show up and are mailed; the ten not listed may still be in review, and stay open.
-    const next = await one([machine('win-01')], undefined, page(11, 490));
-    expect(next).toMatchObject({ began: 10, ended: 0, open: 110 });
+    expect(await one([machine('win-01')], undefined, page(1, 250))).toBeUndefined();
+    // The oldest 100 were decided: the next 100 are mailed, and the decided ones close without a mail, so the state holds
+    // 100 marks, not 200.
+    const next = await one([machine('win-01')], undefined, page(101, 150));
+    expect(next).toMatchObject({ subject: 'RPA Operations: 100 began, 0 ended', began: 100, ended: 0, open: 100 });
     expect(next?.text).toContain('- Item 101 (reference INV-101)');
+    expect(next?.text).toContain('In review now: 150 items.');
+    expect(Object.keys(staticData.open as Json).sort()).toEqual(page(101, 150).map((i) => `review:${String(i.id)}`).sort());
     // Every one decided: all close, without a mail.
     expect(await one([machine('win-01')])).toBeUndefined();
     expect(staticData.open).toEqual({});

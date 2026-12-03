@@ -573,11 +573,12 @@ hand in the editor).
   oldest 100: [List Review Items](operations.md#list-review-items)). Each is mailed once, when it shows up, with its
   queue, id, reference, attempt and reason, and the two ways to decide it: the console's **Queues** page, or
   `control item resolve <id> --to new|done|failed`. For `submitted`, the line says that `new` may make the write twice.
-  An item is not mailed again when its reason changes, and nothing is mailed when it leaves review. When more than 100
-  are in review, the mail says how many, and the others are mailed as the oldest are decided. When **List review
-  items** cannot read RPA Control, that is one state of its own, and no item is mailed until it reads it again; without
-  an RPA Control credential the review checks are off and send nothing. RPA Control also writes `queue.item.review`,
-  marked `alert: true`, for your audit receiver ([Audit events](audit-events.md)).
+  Nothing is mailed when it leaves review. When more than 100 are in review, the mail says how many, and the others are
+  mailed as the oldest are decided. An item whose claimer reports late, after it went to review, can leave the oldest
+  100 and is mailed once more, with its new reason, when it comes back. When **List review items** cannot read RPA
+  Control, that is one state of its own, and no item is mailed until it reads it again; without an RPA Control
+  credential the review checks are off and send nothing. RPA Control also writes `queue.item.review`, marked
+  `alert: true`, for your audit receiver ([Audit events](audit-events.md)).
 - **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
   workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at,
   and the RPA node's error code (such as `script_untrusted`); never the error message, which can hold a page's text or
