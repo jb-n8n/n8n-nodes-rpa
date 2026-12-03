@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeHelpers, type ICredentialDataDecryptedObject } from 'n8n-workflow';
 import { Playwright, DISPATCH } from '../nodes/Playwright/Playwright.node.js';
 import { OPERATION_OPTIONS } from '../nodes/Playwright/description/index.js';
-import { CONTROL_MACHINE_FIELDS } from '../nodes/Playwright/control.js';
+import { CONTROL_MACHINE_FIELDS, listRpaControlMachines, loadControlProtocol, rpaControlConfig, rpaControlReplicasChanging } from '../nodes/Playwright/control.js';
 import { executeListMachines } from '../nodes/Playwright/operations/listMachines.js';
 import { harness } from './harness.js';
 
@@ -132,6 +132,52 @@ describe('List Machines', () => {
     const control = await fakeControl({ [key]: [machine('win-01', 'finance')] }, (n) => (n === 1 ? { status: 503, body: { error: 'not_leader', message: 'x' }, headers: { 'retry-after': '0' } } : undefined));
     const [data] = await run(control.credential(key));
     expect(data.map((i) => i.json.name)).toEqual(['win-01']);
+  });
+
+  describe('while the replicas change over (503 not_leader)', () => {
+    // A clock of the test: sleeping moves it, so nothing waits.
+    const clock = () => {
+      let at = 0;
+      const waits: number[] = [];
+      return { waits, now: () => at, random: () => 0.5, sleep: async (ms: number) => void (waits.push(ms), (at += ms)) };
+    };
+    const notLeader: Reply = { status: 503, body: { error: 'not_leader', message: 'x' }, headers: { 'retry-after': '1' } };
+    const list = async (control: Awaited<ReturnType<typeof fakeControl>>, key: string, time: ReturnType<typeof clock>) => {
+      const protocol = await loadControlProtocol();
+      return listRpaControlMachines(rpaControlConfig(control.credential(key), protocol), protocol, time);
+    };
+
+    it('asks again after the protocol\'s backoff, and lists when a replica leads', async () => {
+      const key = newKey();
+      const control = await fakeControl({ [key]: [machine('win-01', 'finance')] }, (n) => (n <= 2 ? notLeader : undefined));
+      const time = clock();
+      const r = await list(control, key, time);
+      expect(r).toMatchObject({ ok: true, machines: [{ name: 'win-01' }] });
+      expect(time.waits).toEqual([1250, 1000]);
+      expect(control.seen).toHaveLength(3);
+    });
+
+    it('gives up after about 15 s with one sentence', async () => {
+      const key = newKey();
+      const control = await fakeControl({ [key]: [] }, () => notLeader);
+      const time = clock();
+      const r = await list(control, key, time);
+      expect(r).toEqual({ ok: false, message: rpaControlReplicasChanging(control.url) });
+      expect(time.waits.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(15_000);
+      expect(r.ok === false && r.message).toContain('its replicas are changing over');
+    });
+
+    it('does not ask again for a 503 without the code, or for a 4xx', async () => {
+      const key = newKey();
+      const proxy = await fakeControl({ [key]: [] }, () => ({ status: 503, body: 'Service Unavailable', headers: { 'retry-after': '1' } }));
+      const time = clock();
+      expect((await list(proxy, key, time)).ok).toBe(false);
+      expect([proxy.seen.length, time.waits]).toEqual([1, []]);
+      await stop?.();
+      const refused = await fakeControl({}, undefined);
+      expect((await list(refused, key, time)).ok).toBe(false);
+      expect([refused.seen.length, time.waits]).toEqual([1, []]);
+    });
   });
 
   it('the instance policy decides first: an address services.control does not list is refused before anything connects', async () => {

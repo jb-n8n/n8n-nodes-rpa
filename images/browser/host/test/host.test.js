@@ -1288,9 +1288,30 @@ async function spawnHost(t, env = {}, copy = {}) {
   child.stdout.on('data', (c) => { output.stdout += c; });
   child.stderr.on('data', (c) => { output.stderr += c; });
   const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
+  // The host's cleanup, which runs before the removal of the install and of the data directory (the cleanups run last in,
+  // first out, and both were registered above): the host has exited, and so has the browser server it started. That is
+  // a process of its own, the launcher, with the install as its current folder; it ends by itself when the host's end of
+  // its stdin is gone, and is ended here when it does not. A folder that is the current folder of a live process cannot
+  // be removed on Windows (EBUSY).
   later(t, async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
+    let pid;
+    try {
+      pid = files.started().pid;
+    } catch {
+      return; // the browser server never wrote its note: it never got as far as listening
+    }
+    try {
+      await until(() => !alive(pid), 'the browser server to end by itself', 5_000);
+    } catch {
+      try {
+        process.kill(pid);
+      } catch {
+        // it ended meanwhile
+      }
+      await until(() => !alive(pid), 'the browser server to end', 10_000);
+    }
   });
   return { child, dir, port, output, exited, started: files.started, files };
 }
