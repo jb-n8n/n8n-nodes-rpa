@@ -252,7 +252,7 @@ function Get-RpaMsiParameters([hashtable]$Properties, $Install) {
     if ([string]$Install.connection -ne 'outbound') {
       $refusals.Add('RPA is installed on this machine, and n8n connects to it directly. The MSI installs and upgrades only machines that dial out to RPA Control: switch this one with rpa enroll first, or upgrade it with Get-Rpa.ps1.')
     } elseif ($url -or $name -or $proxy -or $ca -or $null -ne $Properties.ENROLLMENT_TOKEN -or $null -ne $proxyUser -or $null -ne $proxyPassword) {
-      $notes.Add('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN, PROXYUSER and PROXYPASSWORD are not used, and the token keeps its uses.')
+      $notes.Add('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN, PROXYUSER and PROXYPASSWORD are not used, and the token keeps its uses. To change the route, run rpa set-route on the machine.')
     }
   } elseif (-not $url) {
     $refusals.Add('The MSI installs a machine that dials out to RPA Control: give CONTROL_URL (its https address) and ENROLLMENT_TOKEN. To install a machine that n8n connects to, use Get-Rpa.ps1.')
@@ -631,8 +631,13 @@ function Get-RpaInstallPlan {
         $refusals.Add(('The password given for {0} is not correct.' -f $user))
       }
     }
-    # A domain user's password is known to your directory and its owners: only the stored copy is gone.
-    if ($Facts.UserIsDomain) {
+    # A domain user's password is known to your directory and its owners: only the stored copy is gone. Under the MSI
+    # (msiexec /x ran the uninstaller) the ways out are its properties.
+    if ($Parameters.FromMsi -and $Facts.UserIsDomain) {
+      $afterUnattendedRefusal = ('{0} was the bot user of an unattended install, and the uninstall removed the password stored for it. Give its password as BOTPASSWORD.' -f $user)
+    } elseif ($Parameters.FromMsi) {
+      $afterUnattendedRefusal = ('{0} was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of {0} as BOTPASSWORD. When the installer made {0}, nobody knows its password: set a new one for {0} on this machine, remove runner-certificate.pfx.bin from the data directory (the runner cannot read it after a new password, and makes a new one), and give that as BOTPASSWORD.' -f $user)
+    } elseif ($Facts.UserIsDomain) {
       $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended, and Uninstall-Rpa.ps1 removed the password stored for it. To have the RPA Supervisor sign {0} in again, run this again with -Unattended -UserPassword (Read-Host ''Password of {0}'' -AsSecureString). To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
     } else {
       $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign {0} in unattended. Either set a new password for {0} and run this again with -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove it and put the new fingerprint into the n8n credential, docs/install/windows.md, section 10); or run Uninstall-Rpa.ps1 -RemoveData, remove {0} and install again, which makes new tokens and Connection Lines. To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
@@ -729,8 +734,11 @@ function Get-RpaInstallPlan {
       }
       if ($tokenGiven -and $tokenFileGiven) { $refusals.Add('Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.') }
       elseif (-not $tokenGiven -and -not $tokenFileGiven) { $refusals.Add("-ControlUrl needs the enrollment token RPA Control made for this machine: -EnrollmentTokenFile <file>, or -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString).") }
-      # rpa enroll is the way to switch an install: it keeps the inbound rules until the enrollment went through.
-      if ($upgrade) { $refusals.Add(('RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl {0} (rpa.cmd in the install folder; it reads the token from its input).' -f $controlUrl)) }
+      # A machine enrolled already keeps its enrollment and its route through an upgrade; rpa set-route changes the
+      # route. rpa enroll is the way to switch an install n8n connects to: it keeps the inbound rules until the
+      # enrollment went through.
+      if ($upgrade -and [string]$Facts.InstalledConnection -eq 'outbound') { $refusals.Add('This machine is enrolled with RPA Control already, and an upgrade keeps its enrollment and its route. Upgrade it without -ControlUrl, the enrollment token, -Name, -Proxy, its credentials and -ControlCa; to change how it reaches RPA Control, run rpa set-route (rpa.cmd in the install folder), which needs no token.') }
+      elseif ($upgrade) { $refusals.Add(('RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl {0} (rpa.cmd in the install folder; it reads the token from its input).' -f $controlUrl)) }
     }
     if ($outbound) {
       if ($given.Count -gt 0 -or $any -or $includePublic) { $refusals.Add('-AllowFrom, -AllowFromAnyAddress and -IncludePublicNetwork let n8n in through the firewall, and a machine that dials out to RPA Control needs no inbound port. Leave them out.') }

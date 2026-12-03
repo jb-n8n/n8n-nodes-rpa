@@ -252,7 +252,7 @@ Describe 'Get-RpaMsiParameters: the MSI properties as Install-Rpa.ps1 parameters
     $mapped.Parameters.Proxy | Should -BeNullOrEmpty
     $mapped.Parameters.ProxyCredential | Should -BeNullOrEmpty
     $mapped.Parameters.ControlCa | Should -BeExactly ''
-    $mapped.Notes | Should -BeExactly @('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN, PROXYUSER and PROXYPASSWORD are not used, and the token keeps its uses.')
+    $mapped.Notes | Should -BeExactly @('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN, PROXYUSER and PROXYPASSWORD are not used, and the token keeps its uses. To change the route, run rpa set-route on the machine.')
     (Get-Mapped @{ PROXY = (New-Secure 'http://proxy.example.com:3128') } $script:Outbound).Notes.Count | Should -Be 1
     (Get-Mapped @{} $script:Outbound).Notes | Should -BeNullOrEmpty
   }

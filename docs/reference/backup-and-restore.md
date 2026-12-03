@@ -226,7 +226,7 @@ them as they are. Keep them in your secret store. Its other settings, which are 
 |---|---|
 | The admin key (`RPA_CONTROL_ADMIN_KEY_FILE`) | Make a new one ([Changing the admin key](../../images/control/README.md#changing-the-admin-key)). Nothing else depends on it. |
 | The audit key (`RPA_CONTROL_AUDIT_HMAC_KEY_FILE`), and the `Authorization` value | Make a new key and give the receiver the same one. Events wait in the outbox while the receiver refuses them; after 7 days of failed delivery they are marked abandoned and kept ([Delivery](audit-events.md#delivery)). |
-| The TLS certificate and key | A new certificate for the same name. A machine that pinned a CA accepts only a certificate that chains to that CA; for another CA it must enroll again ([Pinning RPA Control's CA](../install/windows-proxy.md#3-pinning-rpa-controls-ca)). |
+| The TLS certificate and key | A new certificate for the same name. A machine that pinned a CA accepts only a certificate that chains to that CA; for another CA, pin that CA with `rpa set-route -ControlCa` ([Changing the route](../install/windows-proxy.md#6-changing-the-route)). |
 | The database URL or password | Set a new password for the role in Postgres and write it into the file. |
 | The console's client secret | Make a new one at the identity provider. |
 

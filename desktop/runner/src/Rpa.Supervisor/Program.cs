@@ -20,6 +20,9 @@ internal static class Program
     /// <summary>The route and certificate rule of this machine's connection.json, for rpa status.</summary>
     internal const string RouteMode = "route";
 
+    /// <summary>The command that changes how an enrolled machine reaches RPA Control (rpa set-route runs it).</summary>
+    internal const string SetRouteMode = "set-route";
+
     // STA: the Remote Desktop host holds an ActiveX control.
     [STAThread]
     private static int Main(string[] args)
@@ -36,6 +39,8 @@ internal static class Program
                 return Check(rest);
             case [RouteMode]:
                 return Route();
+            case [SetRouteMode, .. var rest]:
+                return SetRoute(rest);
             case [] when !Environment.UserInteractive:
                 try
                 {
@@ -59,16 +64,19 @@ internal static class Program
     /// [--ca &lt;CA certificate file&gt;], and on standard input (RouteInput: never an argument, which process auditing
     /// records) the enrollment token, then with --proxy the proxy's address or PAC URL, then with --proxy-credential its
     /// user name and password, one line each. Makes a
-    /// new machine key (MachineKey.Create, a new key name each time, so an earlier key is never replaced), enrolls it
+    /// new machine key (MachineKey.Create, a new key name each time, so an earlier key is never replaced; a key no
+    /// enrollment took is removed again, or said to stay when the key store refuses), enrolls it
     /// (Enrollment) by the route the proxy gives (ProxySettings: else the machine's WinHTTP proxy, else directly) and,
     /// with --ca, accepting only a certificate that chains to that CA; writes connection.json (SYSTEM and Administrators
     /// only) with the proxy, its credentials protected with DPAPI in machine scope, and the CA; and sets install.json's
     /// connection to outbound. RPA Control's URL must be https or wss (Enrollment.ServiceUrl), and its answer must come
-    /// within Enrollment.AnswerLimit. Exit 0 when enrolled, 1 when it did not go through, 2 for wrong arguments.
+    /// within Enrollment.AnswerLimit. When RPA Control accepted but connection.json could not be written, it says that
+    /// the name is now held in RPA Control and must be released before enrolling again. Exit 0 when enrolled, 1 when it
+    /// did not go through or connection.json was not written, 2 for wrong arguments.
     /// </summary>
     private static int Enroll(string[] args)
     {
-        if (ParseArguments(args, withName: true) is not { } given) return Usage();
+        if (ParseArguments(args, withName: true, withUrl: true) is not { } given) return Usage();
         if (!Console.IsInputRedirected)
         {
             Console.Error.WriteLine("Give the enrollment token on standard input: rpa enroll asks for it.");
@@ -88,7 +96,7 @@ internal static class Program
         ControlTransport transport;
         try
         {
-            service = Enrollment.ServiceUrl(given.Url);
+            service = Enrollment.ServiceUrl(given.Url!);
             transport = Transport(given, lines.Skip(1).ToList());
         }
         catch (Exception e) when (e is EnrollmentException or ControlRouteException or InvalidDataException or IOException or UnauthorizedAccessException)
@@ -104,17 +112,37 @@ internal static class Program
         try
         {
             EnrollAnswer answer;
+            EnrollAnswer? accepted = null;
             var route = new RouteLog(new ConsoleAndLog(log), ControlSignatures.AudienceOf(service));
             using var key = MachineKey.Create(keyName);
             // Once the key is made: the installer removes the key this line names when its first install fails.
             Console.WriteLine($"Made the machine key {keyName} in the Windows key store.");
-            using (var handler = transport.Handler(route.Routed))
-            using (var http = new HttpMessageInvoker(handler))
-                answer = Enrollment.EnrollAsync(http, service, token, name, key, log, CancellationToken.None).GetAwaiter().GetResult();
+            try
+            {
+                using (var handler = transport.Handler(route.Routed))
+                using (var http = new HttpMessageInvoker(handler))
+                    answer = Enrollment.EnrollAsync(http, service, token, name, key, log, CancellationToken.None).GetAwaiter().GetResult();
+                accepted = answer;
 
-            var credential = transport.Proxy.Credential is { } c ? MachineSecret.Protect(c.ToBytes()) : null;
-            ProtectedFile.Write(ConnectionFilePath, ConnectionFile.Write(new ConnectionSettings(service, answer.MachineId, keyName,
-                transport.Ca?.Pem, transport.Proxy.Install?.Stored, credential)));
+                var credential = transport.Proxy.Credential is { } c ? MachineSecret.Protect(c.ToBytes()) : null;
+                ProtectedFile.Write(ConnectionFilePath, ConnectionFile.Write(new ConnectionSettings(service, answer.MachineId, keyName,
+                    transport.Ca?.Pem, transport.Proxy.Install?.Stored, credential)));
+            }
+            catch (Exception e) when (e is EnrollmentException or MachineKeyException or InvalidDataException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                // No connection.json names the key: it is removed again, when the key store lets this account.
+                if (accepted is null)
+                {
+                    Remove(key, "no enrollment uses it");
+                    throw;
+                }
+                // RPA Control took the enrollment, so its name is held there; without connection.json this machine
+                // cannot use it, and enrolling again under that name is refused until the name is released.
+                Console.Error.WriteLine($"RPA Control accepted this machine as {accepted.Name} (machine id {accepted.MachineId}), but connection.json could not be written: {e.Message}");
+                Console.Error.WriteLine($"The name {accepted.Name} is now held in RPA Control: release it on RPA Control's side (control release {accepted.Name}) before you enroll this machine again.");
+                Remove(key, "without connection.json this machine cannot use it");
+                return 1;
+            }
             File.WriteAllText(SupervisorService.InstallFilePath, InstallFile.WithOutbound(File.ReadAllText(SupervisorService.InstallFilePath)));
             Console.WriteLine($"This machine is enrolled with RPA Control as {answer.Name} in pool {answer.Pool} (machine id {answer.MachineId}).");
             Console.WriteLine($"RPA Control's certificate {transport.DescribeCertificate()}.");
@@ -129,6 +157,96 @@ internal static class Program
         }
     }
 
+    // Removes a key no connection.json names, and says whether it is gone and why (unused: why no one uses it); a key
+    // the store keeps stays, unused.
+    private static void Remove(CreatedMachineKey key, string unused)
+    {
+        try
+        {
+            key.Remove();
+            Console.WriteLine($"Removed the machine key {key.Name} from the Windows key store again: {unused}.");
+        }
+        catch (MachineKeyException e)
+        {
+            Console.WriteLine($"{e.Message} It stays there, unused: {unused}.");
+        }
+    }
+
+    /// <summary>
+    /// set-route [--proxy [--proxy-credential]] [--ca &lt;CA certificate file&gt;], and on standard input the lines of
+    /// enroll's input after its token (RouteInput: the proxy, then its user name and password): replaces the route of
+    /// this enrolled machine to RPA Control (RouteChange) whole, without an enrollment: RPA Control at the enrolled URL
+    /// must answer /healthz by the new route first; then connection.json is written once with the same URL, machine id
+    /// and key, and the new proxy, credentials (DPAPI, machine scope) and CA. The proxy is the one given (none without
+    /// --proxy); a machine that pins a CA must be given --ca (RouteChange.PinRefusal, exit 2 before anything is read or
+    /// checked), so set-route never stops pinning. Says what changed. Exit 0 when connection.json was
+    /// written (rpa set-route then restarts the RPA Supervisor), 1 when nothing was changed (not enrolled, or RPA Control
+    /// did not answer by the new route, or the file could not be written), 2 for wrong arguments or settings.
+    /// </summary>
+    private static int SetRoute(string[] args)
+    {
+        if (ParseArguments(args, withName: false, withUrl: false) is not { } given) return Usage();
+        ConnectionSettings current;
+        try
+        {
+            current = SupervisorFiles.ReadConnection(ConnectionFilePath);
+        }
+        catch (FileNotFoundException)
+        {
+            Console.Error.WriteLine("This machine is not enrolled with RPA Control (it has no connection.json): enroll it with rpa enroll, which takes the same -Proxy, -ProxyCredentialFile, -ProxyCredential and -ControlCa. Nothing was changed.");
+            return 1;
+        }
+        catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+        {
+            Console.Error.WriteLine($"{e.Message} Nothing was changed.");
+            return 1;
+        }
+        // A pinned CA is never left out: refused before the input (the proxy's credentials) is read or anything checked.
+        if (RouteChange.PinRefusal(current, given.Ca is not null) is { } pinned)
+        {
+            Console.Error.WriteLine(pinned);
+            return 2;
+        }
+        ControlTransport transport;
+        try
+        {
+            if (given.Proxy && !Console.IsInputRedirected) throw new IOException("Give the proxy, and its user name and password, on standard input.");
+            IReadOnlyList<string> lines = given.Proxy ? EnrollmentInput.ReadLines(Console.OpenStandardInput(), RouteLines(given)) : Array.Empty<string>();
+            transport = Transport(given, lines);
+        }
+        catch (Exception e) when (e is ControlRouteException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"{e.Message} Nothing was changed.");
+            return 2;
+        }
+
+        var log = SupervisorFiles.Log(SupervisorService.SupervisorDirectory, TimeProvider.System);
+        var route = new RouteLog(new ConsoleAndLog(null), ControlSignatures.AudienceOf(current.Url));
+        RouteChangeResult result;
+        try
+        {
+            result = RouteChange.ApplyAsync(current, transport, async (t, ct) =>
+                {
+                    using var handler = t.Handler(route.Routed);
+                    using var http = new HttpMessageInvoker(handler);
+                    return await ControlReach.ProblemAsync(http, current.Url, ct);
+                },
+                MachineSecret.Protect, text => ProtectedFile.Write(ConnectionFilePath, text), CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            Console.Error.WriteLine($"The new route was not written: {e.Message}");
+            return 1;
+        }
+        foreach (var line in result.Lines)
+        {
+            if (result.Changed) log.Info($"rpa set-route: {line}");
+            (result.Changed ? Console.Out : Console.Error).WriteLine(line);
+        }
+        if (result.Changed) Console.WriteLine($"RPA Control's certificate {transport.DescribeCertificate()}.");
+        return result.Changed ? 0 : 1;
+    }
+
     /// <summary>
     /// check --url &lt;RPA Control's URL&gt; [--proxy [--proxy-credential]] [--ca &lt;file&gt;], and on standard input the
     /// lines of enroll's input after its token (RouteInput: the proxy, then its user name and password): GET /healthz
@@ -139,14 +257,14 @@ internal static class Program
     /// </summary>
     private static int Check(string[] args)
     {
-        if (ParseArguments(args, withName: false) is not { } given) return Usage();
+        if (ParseArguments(args, withName: false, withUrl: true) is not { } given) return Usage();
         Uri service;
         ControlTransport transport;
         try
         {
             if (given.Proxy && !Console.IsInputRedirected) throw new IOException("Give the proxy, and its user name and password, on standard input.");
             IReadOnlyList<string> lines = given.Proxy ? EnrollmentInput.ReadLines(Console.OpenStandardInput(), RouteLines(given)) : Array.Empty<string>();
-            service = Enrollment.ServiceUrl(given.Url);
+            service = Enrollment.ServiceUrl(given.Url!);
             transport = Transport(given, lines);
         }
         catch (Exception e) when (e is EnrollmentException or ControlRouteException or InvalidDataException or IOException or UnauthorizedAccessException)
@@ -184,15 +302,16 @@ internal static class Program
         }
     }
 
-    private sealed record Arguments(string Url, string? Name, bool Proxy, bool ProxyCredential, string? Ca);
+    private sealed record Arguments(string? Url, string? Name, bool Proxy, bool ProxyCredential, string? Ca);
 
     // RouteInput, the one input format of enroll and check: after enroll's token, with --proxy the proxy's address or PAC
     // URL, then with --proxy-credential its user name and password, one line each. The proxy is never an argument: a PAC
     // URL's query can hold a key, and Windows process auditing (event 4688), Sysmon and EDR agents record command lines.
     private static int RouteLines(Arguments given) => (given.Proxy ? 1 : 0) + (given.ProxyCredential ? 2 : 0);
 
-    // --url (required), --name (with withName), --proxy, --proxy-credential (with --proxy), --ca; each once.
-    private static Arguments? ParseArguments(string[] args, bool withName)
+    // --url (required with withUrl, refused without), --name (with withName), --proxy, --proxy-credential (with --proxy),
+    // --ca; each once.
+    private static Arguments? ParseArguments(string[] args, bool withName, bool withUrl)
     {
         string? url = null, name = null, ca = null;
         bool proxy = false, credential = false;
@@ -200,7 +319,7 @@ internal static class Program
         {
             switch (args[i])
             {
-                case "--url" when i + 1 < args.Length && url is null:
+                case "--url" when withUrl && i + 1 < args.Length && url is null:
                     url = args[++i];
                     break;
                 case "--name" when withName && i + 1 < args.Length && name is null:
@@ -219,7 +338,7 @@ internal static class Program
                     return null;
             }
         }
-        if (url is null || (credential && !proxy)) return null;
+        if ((withUrl && url is null) || (credential && !proxy)) return null;
         return new Arguments(url, name, proxy, credential, ca);
     }
 
@@ -251,6 +370,7 @@ internal static class Program
         Console.Error.WriteLine("Usage: RpaSupervisor.exe enroll --url <RPA Control's URL> [--name <machine name>] [--proxy [--proxy-credential]] [--ca <CA certificate file>], and on standard input the enrollment token, then with --proxy the proxy's address or PAC URL, then with --proxy-credential its user name and password, one line each.");
         Console.Error.WriteLine("       RpaSupervisor.exe check --url <RPA Control's URL> [--proxy [--proxy-credential]] [--ca <CA certificate file>], and the same lines on standard input without the token.");
         Console.Error.WriteLine("       RpaSupervisor.exe route");
+        Console.Error.WriteLine("       RpaSupervisor.exe set-route [--proxy [--proxy-credential]] [--ca <CA certificate file>], and the same lines on standard input as check.");
         return 2;
     }
 

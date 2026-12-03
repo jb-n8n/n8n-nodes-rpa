@@ -16,7 +16,7 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\nPick credentials (the run log table is created on the first run):\n- **RPA Browser**: Run steps\n- **RPA Site Login**: Run steps here, Sign steps in workflow 3\n- **RPA Step Verification**: Run steps\n- **RPA Step Signing**: Sign steps in workflow 3 only, never Run steps\n- **Chat model**: your model provider\n- **Alert on failure**: your SMTP account, and the address it mails in To Email\n\nIn **Approve steps**, choose **RPA: Approve by email**. In **Get pending** and **Get active steps**, choose **RPA: Approved steps**.",
+        "content": "### Set once (green)\nPick credentials (the run log table is created on the first run):\n- **RPA Browser**: Run steps\n- **RPA Site Login**: Run steps here, Sign steps in RPA: Approve by email\n- **RPA Step Verification**: Run steps\n- **RPA Step Signing**: Sign steps in RPA: Approve by email only, never Run steps\n- **Chat model**: your model provider\n- **Alert on failure**: your SMTP account, and the address it mails in To Email\n\nIn **Approve steps**, choose **RPA: Approve by email**. In **Get pending** and **Get active steps**, choose **RPA: Approved steps**.",
         "height": 300,
         "width": 420,
         "color": 4
@@ -29,7 +29,7 @@
     },
     {
       "parameters": {
-        "content": "### Change per site\nTo copy this feed for another site, change these and nothing else:\n1. `name` in **Settings**\n2. the **RPA Site Login** credential on **Run steps** (and on **Sign steps** in your copy of workflow 3: the signature binds the credential), and point **Approve steps** at that copy (it signs with its own Site Login)\n3. **Goal** on **Run steps**\n4. **Options → ID Pattern** on **Run steps**",
+        "content": "### Change per site\nTo copy this feed for another site, change these and nothing else:\n1. `name` in **Settings**\n2. the **RPA Site Login** credential on **Run steps** (and on **Sign steps** in your copy of RPA: Approve by email: the signature binds the credential), and point **Approve steps** at that copy (it signs with its own Site Login)\n3. **Goal** on **Run steps**\n4. **Options → ID Pattern** on **Run steps**",
         "height": 320,
         "width": 420,
         "color": 2

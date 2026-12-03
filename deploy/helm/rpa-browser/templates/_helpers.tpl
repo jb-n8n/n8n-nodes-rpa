@@ -139,8 +139,10 @@ Azure's WireServer, GCP's IPv6 metadata.
 {{- end -}}
 
 {{/*
-ipBlock peers as a YAML list, for a dict of root, cidrs, excepts, what (the value name, for messages) and allowInside.
-The metadata ranges, then the excepts, are cut out of each CIDR that contains them. Kubernetes requires every except to
+ipBlock peers as a YAML list, for a dict of root, cidrs, excepts, what (the value name, for messages), allowInside and,
+optionally, exceptsWhat and who (for messages; default egress.exceptCIDRs and the browser) and cutOut (ranges cut out
+of a CIDR that contains them and skipped for a CIDR inside one of them; the browser's peers pass none).
+The metadata ranges, then cutOut, then the excepts, are cut out of each CIDR that contains them. Kubernetes requires every except to
 lie inside its CIDR, so a CIDR that doesn't contain a range gets no except for it (and can't reach it anyway). A CIDR
 inside a metadata range or inside an except is refused, unless it is listed in allowInside (only NodeLocal DNSCache's
 169.254.20.10/32, and only for the DNS rule).
@@ -153,12 +155,15 @@ inside a metadata range or inside an except is refused, unless it is listed in a
   {{- if has (toString $cidr) $.allowInside -}}
     {{- $_ := include "rpa-browser.parseCidr" $cidr -}}
   {{- else -}}
-    {{- range $e := uniq (concat $metadata $.excepts) -}}
-      {{- if include "rpa-browser.cidrContains" (dict "outer" $e "inner" $cidr) -}}
+    {{- $cutOut := $.cutOut | default list -}}
+    {{- range $e := uniq (concat $metadata $cutOut $.excepts) -}}
+      {{- if and (has $e $cutOut) (not (has $e $metadata)) (include "rpa-browser.cidrContains" (dict "outer" $e "inner" $cidr)) -}}
+        {{- /* the CIDR lies inside this range: naming it is the choice, nothing to cut */ -}}
+      {{- else if include "rpa-browser.cidrContains" (dict "outer" $e "inner" $cidr) -}}
         {{- if has $e $metadata -}}
-          {{- fail (printf "%s: %s is inside the metadata range %s, which the browser may never reach" $.what $cidr $e) -}}
+          {{- fail (printf "%s: %s is inside the metadata range %s, which %s may never reach" $.what $cidr $e ($.who | default "the browser")) -}}
         {{- end -}}
-        {{- fail (printf "egress.exceptCIDRs: %s covers all of %s entry %s; remove one of them" $e $.what $cidr) -}}
+        {{- fail (printf "%s: %s covers all of %s entry %s; remove one of them" ($.exceptsWhat | default "egress.exceptCIDRs") $e $.what $cidr) -}}
       {{- else if include "rpa-browser.cidrContains" (dict "outer" $cidr "inner" $e) -}}
         {{- $except = append $except $e -}}
       {{- end -}}
@@ -174,6 +179,31 @@ inside a metadata range or inside an except is refused, unless it is listed in a
 {{/* The web egress peers: egress.allowedCIDRs minus the metadata ranges and egress.exceptCIDRs. */}}
 {{- define "rpa-browser.webIpBlocks" -}}
 {{- include "rpa-browser.ipBlocks" (dict "root" . "cidrs" (.Values.egress.allowedCIDRs | default list) "excepts" (.Values.egress.exceptCIDRs | default list) "what" "egress.allowedCIDRs" "allowInside" (list)) -}}
+{{- end -}}
+
+{{/* The private ranges, IPv4 (RFC 1918 and the shared 100.64.0.0/10) and IPv6 (unique local, link-local), as a JSON list. */}}
+{{- define "rpa-browser.privateRanges" -}}
+{{- list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "fc00::/7" "fe80::/10" | toJson -}}
+{{- end -}}
+
+{{/*
+The console's identity provider peers (control.console.identityProviderTo): selector peers as given; each ipBlock, by
+the helper above, with the metadata and link-local ranges and every private range it is not itself inside cut out as
+except (its own except kept). So 0.0.0.0/0 on 443 reaches public addresses only, never the cluster or the company
+network; a block inside a private range (a provider in your network) keeps that range. A block inside a metadata range
+is refused.
+*/}}
+{{- define "rpa-browser.controlIdentityProviderTo" -}}
+{{- $peers := list -}}
+{{- range .Values.control.console.identityProviderTo -}}
+{{- if .ipBlock -}}
+{{- $args := dict "root" $ "cidrs" (list .ipBlock.cidr) "excepts" (.ipBlock.except | default list) "what" "control.console.identityProviderTo" "allowInside" (list) "exceptsWhat" "control.console.identityProviderTo except" "who" "RPA Control" "cutOut" (include "rpa-browser.privateRanges" $ | fromJsonArray) -}}
+{{- $peers = concat $peers (include "rpa-browser.ipBlocks" $args | fromYamlArray) -}}
+{{- else -}}
+{{- $peers = append $peers . -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $peers -}}
 {{- end -}}
 
 {{/* Extra DNS peers on port 53 (egress.dns.ipBlocks), for example NodeLocal DNSCache at 169.254.20.10/32. */}}
@@ -247,15 +277,39 @@ app.kubernetes.io/part-of: rpa
 app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 {{- end -}}
 
+{{/* RPA Control's image. With neither control.image.tag nor control.image.digest, the tag is image.tag: the two images
+are released under one version. */}}
 {{- define "rpa-browser.controlImage" -}}
 {{- $i := .Values.control.image -}}
 {{- $repo := required "control.image.repository is required with control.enabled (for example ghcr.io/jb-n8n/rpa-control, the same version as rpa-browser)" $i.repository -}}
-{{- if and (empty $i.tag) (empty $i.digest) -}}
-{{- fail "control.image.tag or control.image.digest is required" -}}
+{{- $tag := $i.tag -}}
+{{- if and (empty $tag) (empty $i.digest) -}}
+{{- $tag = .Values.image.tag -}}
+{{- end -}}
+{{- if and (empty $tag) (empty $i.digest) -}}
+{{- fail "control.image.tag or control.image.digest is required: it takes image.tag when both are empty, and image.tag is empty too (the browser image by digest only)" -}}
 {{- end -}}
 {{- $repo -}}
-{{- with $i.tag }}:{{ . }}{{ end -}}
+{{- with $tag }}:{{ . }}{{ end -}}
 {{- with $i.digest }}@{{ . }}{{ end -}}
+{{- end -}}
+
+{{/*
+Who reaches the service listener besides n8n's pods, as a JSON list of NetworkPolicy peers: control.networkPolicy.service.from
+as given; when it is empty, control.service.loadBalancerSourceRanges as ipBlocks, but only where the two are one rule:
+TLS in the pod, a Service of type LoadBalancer and externalTrafficPolicy Local, so the pod sees each machine's own
+address. In any other case an empty list stays empty (and the validation refuses it).
+*/}}
+{{- define "rpa-browser.controlServiceFrom" -}}
+{{- $c := .Values.control -}}
+{{- $from := $c.networkPolicy.service.from | default list -}}
+{{- if and (empty $from) (eq $c.tls.mode "pod") (eq $c.service.type "LoadBalancer") (eq $c.service.externalTrafficPolicy "Local") -}}
+{{- range $c.service.loadBalancerSourceRanges -}}
+{{- $_ := include "rpa-browser.parseCidr" . -}}
+{{- $from = append $from (dict "ipBlock" (dict "cidr" .)) -}}
+{{- end -}}
+{{- end -}}
+{{- $from | toJson -}}
 {{- end -}}
 
 {{/* The admin listener: on the pod (port 8081, every address) behind its NetworkPolicy, else on the loopback only. */}}
@@ -321,8 +375,8 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- end -}}
 {{- if $c.audit.url -}}
 {{- $_ = required "control.audit.hmacKeySecret.name is required with control.audit.url: an existing Secret whose key holds the HMAC key that signs every delivery, at least 32 characters (openssl rand -hex 32 > hmac-key && kubectl create secret generic rpa-control-audit --from-file=hmac-key=hmac-key)" $c.audit.hmacKeySecret.name -}}
-{{- else if or $c.audit.hmacKeySecret.name $c.audit.caConfigMap.name $c.networkPolicy.audit.to -}}
-{{- fail "control.audit.hmacKeySecret, control.audit.caConfigMap and control.networkPolicy.audit.to need control.audit.url, the collector's https:// address: set it too, or none of them (events then stay in RPA Control's database)" -}}
+{{- else if or $c.audit.hmacKeySecret.name $c.audit.authorizationSecret.name $c.audit.caConfigMap.name $c.networkPolicy.audit.to -}}
+{{- fail "control.audit.hmacKeySecret, control.audit.authorizationSecret, control.audit.caConfigMap and control.networkPolicy.audit.to need control.audit.url, the collector's https:// address: set it too, or none of them (events then stay in RPA Control's database)" -}}
 {{- end -}}
 {{- if eq $c.tls.mode "pod" -}}
 {{- $_ = required "control.tls.existingSecret is required with control.tls.mode pod: a kubernetes.io/tls Secret with the certificate for the public hosts (or set control.tls.mode proxy for TLS at an ingress)" $c.tls.existingSecret -}}
@@ -345,20 +399,21 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- fail "control.networkPolicy.audit.to is required with control.audit.url while networkPolicy.enabled: where the audit collector is (an ipBlock, or a podSelector for one in the cluster); egress is DNS, the database and the collector only" -}}
 {{- end -}}
 {{- $metadata := include "rpa-browser.metadataRanges" . | fromJsonArray -}}
-{{- range $what := list "database" "audit" -}}
-{{- range (get $c.networkPolicy $what).to -}}
+{{- $egress := list (list "control.networkPolicy.database.to" $c.networkPolicy.database.to "database") (list "control.networkPolicy.audit.to" $c.networkPolicy.audit.to "collector") -}}
+{{- range $e := $egress -}}
+{{- range (index $e 1) -}}
 {{- with .ipBlock -}}
 {{- $cidr := .cidr -}}
 {{- range $m := $metadata -}}
 {{- if or (include "rpa-browser.cidrContains" (dict "outer" $m "inner" $cidr)) (include "rpa-browser.cidrContains" (dict "outer" $cidr "inner" $m)) -}}
-{{- fail (printf "control.networkPolicy.%s.to: %s overlaps the metadata range %s; name the %s's own range" $what $cidr $m (ternary "database" "collector" (eq $what "database"))) -}}
+{{- fail (printf "%s: %s overlaps the metadata range %s; name the %s's own range" (index $e 0) $cidr $m (index $e 2)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if empty $c.networkPolicy.service.from -}}
-{{- fail (ternary "control.networkPolicy.service.from is required while networkPolicy.enabled: the machines' or the load balancer's address ranges (n8n's pods are admitted already)" "control.networkPolicy.service.from is required while networkPolicy.enabled: your ingress controller's pods, the only peer of the plain service listener" (eq $c.tls.mode "pod")) -}}
+{{- if empty (include "rpa-browser.controlServiceFrom" . | fromJsonArray) -}}
+{{- fail (ternary "control.networkPolicy.service.from is required while networkPolicy.enabled: the machines' or the load balancer's address ranges (n8n's pods are admitted already; with service.type LoadBalancer and externalTrafficPolicy Local, control.service.loadBalancerSourceRanges serves for it)" "control.networkPolicy.service.from is required while networkPolicy.enabled: your ingress controller's pods, the only peer of the plain service listener" (eq $c.tls.mode "pod")) -}}
 {{- end -}}
 {{- include "rpa-browser.namedPeers" (dict "peers" ($c.networkPolicy.admin.from | default list) "what" "control.networkPolicy.admin.from") -}}
 {{- end -}}
@@ -381,8 +436,9 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- fail "control.console needs control.networkPolicy.admin.from: your ingress controller's pods, which carry the console's address to the admin listener" -}}
 {{- end -}}
 {{- if empty $c.console.identityProviderTo -}}
-{{- fail "control.console.identityProviderTo is required with control.console.issuer: where the identity provider is (egress on 443), for example [{ipBlock: {cidr: 0.0.0.0/0}}] for one on the internet" -}}
+{{- fail "control.console.identityProviderTo is required with control.console.issuer: where the identity provider is (egress on 443), for example [{ipBlock: {cidr: 0.0.0.0/0}}] for one on the internet, which reaches public addresses only (the chart cuts the private, link-local and metadata ranges out of it); for one inside your network, its own range" -}}
 {{- end -}}
+{{- $_ := include "rpa-browser.controlIdentityProviderTo" . -}}
 {{- else if or $c.console.clientId $c.console.clientSecret.existingSecret $c.console.url $c.console.rolesClaim $c.console.roleMap $c.console.caConfigMap.name -}}
 {{- fail "control.console.issuer is required with the other control.console values: the console is off without it" -}}
 {{- end -}}
