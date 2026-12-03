@@ -833,3 +833,38 @@ the gated keys and the export folder. n8n cannot switch it off.
   no proof produced. Approve only items from your own import and data-feed workflows, and read the steps against the
   safety flags.
 - **Retries.** A submit is not idempotent: **Retry On Fail** sends it again.
+- **A compromised RPA Control.** RPA Control relays each desktop run between n8n's worker and the machine. It holds no
+  signing key and cannot approve a bot: Sign Steps approves in n8n, and Run Steps checks the approval in n8n before
+  any step leaves it. It does read what it relays: TLS ends at RPA Control, which passes the run's messages on
+  unchanged, so a compromised one sees the steps, every value a run types (secret variable values included) and the
+  texts, files and screenshots the machine sends back. A machine runs what reaches it within the runner's local
+  policy, as for whoever holds the RPA Desktop Runner credential ([Desktop runs](#desktop-runs)), and RPA Control's
+  records of a run are its own. Keep each runner's policy narrow (the allowed apps and every write control), run RPA
+  Control and its database apart from other services, and keep the RPA node's audit events, which n8n sends itself
+  ([Events of the RPA node](audit-events.md#events-of-the-rpa-node)), beside RPA Control's.
+- **A proxy that inspects TLS, where no CA is pinned.** A Windows machine enrolled without `-ControlCa` (`CONTROL_CA`
+  in the MSI) accepts a certificate for RPA Control's name from any CA in its trusted roots, and n8n with an empty
+  **CA Certificate** in the RPA Control credential one from any CA it trusts. A proxy whose CA is among them can read
+  those connections (the runs, and n8n's client key) and answer in RPA Control's place, since RPA Control's answers
+  to machines are authenticated by TLS only ([Errors](rpa-control-protocol.md#errors)). It does not get a machine's
+  key. Pin RPA Control's CA on the machines ([Pinning RPA Control's CA](../install/windows-proxy.md#3-pinning-rpa-controls-ca))
+  and in the credential's **CA Certificate**, or put RPA Control's host on the proxy's bypass list.
+- **A run that waits holds a worker slot.** A run that waits for a free machine waits inside its n8n execution, up to
+  **Wait for a Free Machine** (300 s by default, 3,600 s at most), so while the machines are busy, waiting runs can
+  take all of n8n's worker slots. One client key holds at most 100 waiting connects; the next is refused
+  (`429 rate_limited`). Keep **Wait for a Free Machine** as short as your runs allow, give each team a client key of
+  its own, and size n8n's workers for the runs that wait as well as those that run ([Capacity](capacity.md)).
+- **The break-glass admin key.** Whoever holds RPA Control's admin key can make enrollment tokens and client keys,
+  approve, release and revoke machines, and read the state of audit delivery. A machine enrolled with a token they
+  made receives the runs of its pool. Its events name the key, not a person (`actor: "admin-key"`). It is off unless
+  set, always expires, is taken only on the admin listener (the loopback by default), and every use is a `key.use`
+  event that names the action, written before the action runs; every enrollment is a `machine.enroll` event with
+  `alert: true` ([Audit events](audit-events.md#events)). Use the console with single sign-on, which names the person,
+  and leave the key off; when you turn it on, give it a short expiry and alert on `key.use`.
+- **An audit receiver down for more than seven days.** RPA Control keeps every event in its outbox until the receiver
+  accepts it, and runs go on meanwhile. After 7 days of failed delivery in a row, the events that waited that long are
+  marked abandoned: they stay in the outbox for good and are not sent again, so the SIEM's copy has a gap in `seq`.
+  The RPA node's events wait only in the memory of the n8n process, unless the instance policy's `audit.required`
+  makes approvals or runs wait for the receiver. Alert when `rpa_control_audit_outbox_lag_seconds` passes an hour and
+  when `rpa_control_audit_outbox_abandoned` is above 0, and read abandoned events from the outbox with SQL (their
+  `abandoned_at` is set; [Delivery](audit-events.md#delivery)).
