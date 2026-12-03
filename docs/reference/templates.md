@@ -541,7 +541,9 @@ runs (not between runs by hand in the editor).
 - **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
   workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at,
   and the RPA node's error code (such as `script_untrusted`); never the error message, which can hold a page's text or
-  a typed value. At most one mail an hour per workflow: the next one says how many failures were not mailed. A
+  a typed value. When a desktop run stopped the workflow, the mail adds that no
+  [failure evidence](errors.md#failure-evidence-of-a-desktop-run) was kept and how to keep it; it never attaches
+  or quotes evidence. At most one mail an hour per workflow: the next one says how many failures were not mailed. A
   failed pass or check of **RPA: Operations** itself is mailed the same way: when a workflow holds an Error Trigger and
   has no **Error Workflow** set, n8n runs it as its own error workflow after a failed production run (n8n 2.45.3 and
   2.49.9 do). It does not for a run by hand, and not again when that error run fails, such as when the mail

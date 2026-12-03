@@ -726,6 +726,20 @@ the gated keys and the export folder. n8n cannot switch it off.
 - The installer adds the browser beside the runner only with `-WithBrowser`. With it, whoever holds the browser token
   acts as the bot user through the browser, which the runner's policy does not limit. Add it only when your bots need a
   browser on that machine. The [Windows guide](../install/windows.md#who-can-reach-the-ports) says more.
+- **Failure evidence.** A failed desktop step returns, with the failed item, a picture of the app's windows and the
+  list of its controls as text ([Failure evidence](errors.md#failure-evidence-of-a-desktop-run)). The runner makes the
+  picture inside the bot user's session, of the windows of the app the run started only, with the same masking as AI
+  repair's screenshots below: black boxes over every password or credential-like field, every control the run typed
+  into, and every control that shows a secret variable's value or a value the run typed or read from the clipboard;
+  when it cannot cover all of them, there is no picture, only the list. The list hides the same values. Not masked,
+  and so visible to anyone who can read the execution: everything else the app shows in its own windows, such as
+  other records in a grid, names, amounts and messages; a value of 3 characters or fewer that the run typed, in the
+  list and wherever the app shows it outside the field it was typed into; and, in the picture only, text drawn without UI Automation (inside images, controls drawn by hand) or shown encoded or split
+  across controls. The evidence stays in n8n's own binary data store with the execution until n8n prunes it (n8n's
+  settings for saving and pruning executions decide). Anyone who can open the workflow's executions can read it, and
+  so can any node fed from the RPA node's error output; the **RPA: Operations** mail never attaches or quotes it, and
+  the `bot.run` audit event says only that it was returned. Nothing of it goes to a chat model. The instance policy's
+  `desktop.evidence: "off"` turns it off for every bot ([Instance policy](instance-policy.md)).
 - **AI repair of desktop steps** looks at the app through UI Automation (names, types, ids; typed values, secrets
   and clipboard texts masked) and, only when someone turned screenshots on, through screenshots. A screenshot goes only
   when the node's **Show the Model Screenshots** is on (off by default), the approval allows **Pictures** (a key-pair

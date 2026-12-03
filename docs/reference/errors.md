@@ -27,6 +27,30 @@ failure, then how many more failed and their codes; the run log names each accou
 an earlier version whose columns n8n does not report, it writes only the first version's columns.
 The error output is output 1 on every operation, and output 2 on Run Steps with AI Repair on and on Import Steps.
 
+### Failure evidence of a desktop run
+
+When a desktop step fails, the failed item shows what the app looked like at that moment, for the person who fixes
+the bot. The node asks the runner for it right after the failing step, before AI repair changes anything:
+
+- binary `screenshot` (`<name>-failure.png`): a picture of the app's own windows, with secrets and typed values
+  covered by black boxes. It is the same masked picture AI repair uses, and it is at most 1,280 pixels on its longer
+  side. Each number drawn on it is the number of a control in the list below (12 is `[e12]`).
+- binary `controls` (`<name>-controls.txt`): the window's controls as text, as AI repair reads them: at most 400
+  controls and 12,000 characters, cut with a line that says so. Values typed in this run show as `[secret]`, and a
+  password field as `value=(hidden)`.
+- `details.evidence`: `picture` (both), or `text` (the control list only; `details.noPicture` says why, for example
+  that the runner could not cover every value it must, or that less than 15 s of **Max Seconds** was left). A picture
+  larger than 4 MB is left out, never cut.
+
+The evidence is there only when n8n keeps the failed item, that is with **Settings → On Error** set to **Continue
+(using error output)** or **Continue**. When the node stops the workflow instead, n8n keeps no item of it, as for the
+failure picture of browser steps: then nothing is taken, `evidence` is `not_kept` in the error's context, and the
+**RPA: Operations** mail says so. The first 10 failed items of one node run carry evidence; later ones say `limit`.
+There is none for a run that failed before its first step (no machine, the app did not start), lost its runner, was
+cancelled or ran out of time, and none when AI repair fixed the steps. The instance policy can turn it off
+(`desktop.evidence`). What the picture and the list do not hide, and who can read them:
+[Security: Desktop runs](security.md#desktop-runs).
+
 A configuration error (a missing credential, a bad option, a setting that must be typed given as an expression) is
 not a run failure. On the error output it has `details` `{ configError: true, code: null, ..., guidance }`, the
 guidance reading `Check the node parameters and the RPA credentials.` An optional group's variable that is neither
