@@ -1,6 +1,6 @@
 # aws-ecs-control
 
-A Terraform module that runs RPA Control, the service the Windows machines dial out to, on Amazon ECS next to an existing n8n. It runs the `rpa-control` image as one Fargate task in an existing cluster, behind a load balancer on 443: the one address the machines and n8n use. Its database is one you run, or an RDS PostgreSQL instance the module creates.
+A Terraform module that runs RPA Control, the service the Windows machines dial out to, on Amazon ECS next to an existing n8n. It runs the `rpa-control` image on Fargate in an existing cluster, as one task by default (`desired_count = 1`) or two with `desired_count = 2` (one leads, the other takes over), behind a load balancer on 443: the one address the machines and n8n use. Its database is one you run, or an RDS PostgreSQL instance the module creates.
 
 The operator guide, with what goes in front, the admin commands and upgrades: [RPA Control on Kubernetes and Amazon ECS](../../../../docs/install/rpa-control-kubernetes.md#amazon-ecs).
 
