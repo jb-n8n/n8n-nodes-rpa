@@ -1,7 +1,7 @@
 // Writes the templates' long expressions from their readable source files: `pnpm --filter n8n-nodes-rpa templates`.
 //
 // templates/*.json stay the files n8n loads and the source of everything else (nodes, positions, notes, stickies). Each
-// parameter over 300 characters that holds {{ … }} has a source file in template-src/<template>/. This script folds
+// expression parameter (an "=" first) over 300 characters that holds {{ … }} has a source file in template-src/<template>/. This script folds
 // each source file and puts the result in place of that one JSON string in the template's text, so no other byte of
 // the file changes. On a clean checkout it changes nothing. test/template-sources.test.ts checks that every source file
 // folds to its parameter and that every long parameter has a source file.
@@ -30,6 +30,9 @@
 // apart from the piece's other words. Such a piece is used only as NAME(…), and only in source files and in pieces
 // with parameters.
 //
+// The step editor page: scripts/build-editor.mjs builds it from editor/, and this script writes it, as plain text, into
+// the Step editor page node of RPA: Import and approve a bot (withEditorPage). test/step-editor.test.ts checks it.
+//
 // The package's version: written into every template (stampTemplate), from package.json, so nobody types it. Each
 // template gets its stamp (nodes/Playwright/shipped-workflows.ts: { id, version } as the hidden parameter shippedWorkflow
 // on every RPA node, or a sticky note named "RPA workflow" in a template without one), and a Code node's
@@ -47,6 +50,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildEditorPage } from './build-editor.mjs';
 import { compareVersions, SHIPPED_WORKFLOWS, stampOf, stampSticky, withStamp, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOW_STICKY } from '../nodes/Playwright/shipped-workflows.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -216,17 +220,36 @@ export function parameterAt(workflow, node, parameter) {
   return pathOf(parameter).reduce((v, k) => (v === null || typeof v !== 'object' ? undefined : v[k]), n.parameters);
 }
 
-/** Every parameter of a workflow over LONG characters that holds {{ … }}, by node and path. */
+/** Every expression parameter of a workflow over LONG characters that holds {{ … }}, by node and path. */
 export function longParameters(workflow) {
   const found = [];
   const walk = (v, path, node) => {
     if (typeof v === 'string') {
-      if (v.length > LONG && v.includes('{{')) found.push({ node, parameter: path });
+      // Only an expression ("=" first): a plain text such as the step editor page is never evaluated.
+      if (v.length > LONG && v.startsWith('=') && v.includes('{{')) found.push({ node, parameter: path });
     } else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}[${i}]`, node));
     else if (v !== null && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, path ? `${path}.${k}` : k, node);
   };
   for (const n of workflow.nodes) walk(n.parameters, '', n.name);
   return found;
+}
+
+/**
+ * Where the step editor page goes (scripts/build-editor.mjs builds it): a plain text, never an expression, so n8n serves
+ * the same bytes to every visit.
+ */
+export const EDITOR_PAGE = { template: 'import-and-approve-a-bot.json', node: 'Step editor page', parameter: 'responseBody' };
+const EDITOR_TEMPLATE = join(TEMPLATES, EDITOR_PAGE.template);
+
+/** The import template's text with the step editor page as built now in its node: only that JSON string changes. */
+export async function withEditorPage(before, page) {
+  const built = page ?? (await buildEditorPage());
+  const old = parameterAt(JSON.parse(before), EDITOR_PAGE.node, EDITOR_PAGE.parameter);
+  if (typeof old !== 'string') throw new Error(`templates/${EDITOR_PAGE.template} has no text parameter ${EDITOR_PAGE.parameter} on a node "${EDITOR_PAGE.node}"`);
+  if (old === built) return { before, after: before };
+  const needle = JSON.stringify(old);
+  if (before.split(needle).length !== 2) throw new Error(`the step editor page's JSON string is not once in templates/${EDITOR_PAGE.template}`);
+  return { before, after: before.replace(needle, () => JSON.stringify(built)) };
 }
 
 /** Each template that has source files: its text now, and its text with every folded source written in. */
@@ -423,6 +446,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       writeFileSync(file, after);
       console.log(`templates/${template}: written`);
     }
+  }
+  const page = await withEditorPage(readFileSync(EDITOR_TEMPLATE, 'utf8'));
+  if (page.after === page.before) console.log(`templates/${EDITOR_PAGE.template}: step editor page unchanged`);
+  else {
+    writeFileSync(EDITOR_TEMPLATE, page.after);
+    console.log(`templates/${EDITOR_PAGE.template}: step editor page written`);
   }
   for (const { template, file, before, after } of stamped()) {
     if (after === before) {

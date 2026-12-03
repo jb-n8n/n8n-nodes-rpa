@@ -11,7 +11,7 @@ import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { siteLoginData } from './feed-fixtures.js';
 import { harness } from './harness.js';
-import { template5 as t, CHROME, COLOUR, COMPARED, COMPLETION, DATA_TABLE, NOT_ADOPTABLE, REVIEW, SITE, type TemplateNode, byName, changePath, changedUpload, changedUploadOf, compared, completion, escapeHtml, evaluate, expectChecklist, form, formItem, imp, importEngine, importedRecording, jsonFormFields, load, nodesRan, render, resolved, review, reviewFields, reviewHead, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets } from './template-harness.js';
+import { template5 as t, CHROME, COLOUR, COMPARED, COMPLETION, DATA_TABLE, NOT_ADOPTABLE, REVIEW, SITE, type TemplateNode, byName, changePath, changedUpload, changedUploadOf, compared, completion, escapeHtml, evaluate, expectChecklist, form, formItem, imp, importEngine, importedRecording, jsonFormFields, load, nodesRan, render, resolved, review, reviewFields, reviewHead, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, withoutEditor } from './template-harness.js';
 
 describe('import-and-approve-a-bot.json (the first-day import)', () => {
   const SIGN_AGAIN = 'Sign the approved steps again, unchanged';
@@ -969,7 +969,9 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       expect(html.replace(/<pre>[\s\S]*<\/pre>/, '<pre/>')).toBe('<p>These are the steps that run now as <b>feed &lt;b&gt;</b> (version 1).</p><pre/>'
         + '<p>Choose what to do below. To change the steps, choose Change the steps as JSON and paste the changed steps in the box. This bot has no value or control name that a page of fields can offer, so Change values is not offered.</p>'
         + '<p><em>This form cannot tell steps signed with an older key from steps changed in the table, so read every step on the next page.</em></p>'
-        + `<p><em>${who}</em></p>`);
+        + `<p><em>${who}</em></p>`
+        // Last, the step editor's link (template-import-form-editor.test.ts): none while its node has no path.
+        + '<p><em>To get the step editor link here, open the Step editor node of this workflow in n8n once and save the workflow, or run npx n8n-nodes-rpa setup.</em></p>');
       expect(render(String((page.parameters.options as IDataObject).formTitle), { $ })).toBe('Change or sign again: feed <b>');
     }
     // The block scrolls at a sensible height and one click selects it all.
@@ -1095,12 +1097,13 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
         html: `<p><b>${escapeHtml(told + marks)}</b></p><p>Desktop steps are signed for the app they start, without a Site Login.</p>`
           + "<p><strong>⚠ Version 1 does not fit this form: it was signed with another signing key, or its row was changed after it was approved. This page cannot tell which. Read every step before you approve: approving signs the steps shown here with this form's key, which is the way back after a new signing key.</strong></p>",
       });
-      const fields = all.slice(1);
+      // The step editor's block, last on the page, is template-import-form-editor.test.ts's.
+      const fields = withoutEditor(all).slice(1);
       // Its first sentence stands again directly above the Decision, as for browser steps.
       expect(fields.map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'writes_0', 'html', 'moreWrites_0', 'html', 'aiRepair_0', 'pictures_0', 'decision_0']);
       expect(fields[4].html).toBe('<p><strong>⚠ Version 1 does not fit this form: it was signed with another signing key, or its row was changed after it was approved. The warning at the top says what to do.</strong></p>');
       // Every step list is the same without the line: an ordinary import shows none.
-      expect(jsonFormFields(String(byName(t, REVIEW).parameters.jsonOutput), { $: nodesRan({ ...after, [COMPARED]: undefined as never }) }).slice(1)).toEqual(fields);
+      expect(withoutEditor(jsonFormFields(String(byName(t, REVIEW).parameters.jsonOutput), { $: nodesRan({ ...after, [COMPARED]: undefined as never }) })).slice(1)).toEqual(fields);
       const signed = await signAfterReview(after, answer, {}, false, by, undefined, NEW_KEY);
       return { after, fields, ...signed };
     };

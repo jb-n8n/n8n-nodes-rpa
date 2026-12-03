@@ -70,10 +70,14 @@ export const targets = (t: Template, from: string, type = 'main') => (t.connecti
 export const table = (n: TemplateNode) => n.parameters as unknown as TableParams;
 export const sticky = (t: Template, name: string) => byName(t, name).parameters as { content: string; color: number };
 
-/** Evaluates one n8n expression ("={{ … }}", or "{{ … }}" as a node evaluates one) as JavaScript with the given globals. */
+/**
+ * Evaluates one n8n expression ("={{ … }}", or "{{ … }}" as a node evaluates one) as JavaScript with the given globals.
+ * $execution, which n8n always gives, is the form's waiting run (FORM_EXECUTION) unless the scope gives its own.
+ */
 export function evaluate(expression: string, scope: Record<string, unknown>): unknown {
   const code = expression.replace(/^=?\{\{/, '').replace(/\}\}$/, '');
-  return new Function(...Object.keys(scope), `return (${code});`)(...Object.values(scope)) as unknown;
+  const all: Record<string, unknown> = { $execution: FORM_EXECUTION, ...scope };
+  return new Function(...Object.keys(all), `return (${code});`)(...Object.values(all)) as unknown;
 }
 /**
  * A JSON-mode form's fields as n8n 2.45 builds them (Form utils parseJsonFormFields): the expression must not hold "{{" or
@@ -200,10 +204,18 @@ export const review = byName(t, REVIEW);
  * the warning when the approved version does not fit.
  */
 export function reviewFields(scope: Record<string, unknown>) {
-  const all = jsonFormFields(String(review.parameters.jsonOutput), scope);
+  const all = withoutEditor(jsonFormFields(String(review.parameters.jsonOutput), scope));
   expect(all[0].fieldType).toBe('html');
   expect(String(all[0].html)).toMatch(/<p>(Signs for the Site Login named "|These steps do not sign in, and are signed for the Site Login named "|Signs for no RPA Site Login|Desktop steps are signed)/);
   return all.slice(1);
+}
+/**
+ * The review page's fields without the step editor's block, last on the page (its line, and the box for edited steps
+ * on a new import of one list): test/template-import-form-editor.test.ts checks that block.
+ */
+export function withoutEditor<F extends { fieldType?: string; html?: string }>(all: F[]): F[] {
+  const at = all.findIndex((f) => f.fieldType === 'html' && String(f.html).includes('To use edited steps'));
+  return at < 0 ? all : all.slice(0, at);
 }
 /** The review page's opening lines (its first field). */
 export const reviewHead = (scope: Record<string, unknown>) => String(jsonFormFields(String(review.parameters.jsonOutput), scope)[0].html);

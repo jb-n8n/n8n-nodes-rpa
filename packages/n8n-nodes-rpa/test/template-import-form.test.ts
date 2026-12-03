@@ -90,7 +90,9 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // v1 order runs the topmost child's branch to its end first: every step list is signed and saved before the last page.
     // Once the review page is answered, the steps table is read again, and only if no other approval or rejection of a
     // name on the page came first do Step lists (to sign) and the last pages follow.
-    expect(targets(t, REVIEW)).toEqual([['Versions now']]);
+    // Edited steps from the review page go through the import again (template-import-form-editor.test.ts).
+    expect(targets(t, REVIEW)).toEqual([['Edited steps?']]);
+    expect(targets(t, 'Edited steps?')).toEqual([['The edited steps'], ['Versions now']]);
     expect(targets(t, 'Versions now')).toEqual([['Still the next version?']]);
     expect(targets(t, 'Still the next version?')).toEqual([['Step lists', 'Workflow file?'], ['Approved meanwhile']]);
     expect(targets(t, 'Approved meanwhile')).toEqual([]);
@@ -119,9 +121,9 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const working = t.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort();
     expect(working).toEqual([
       'Add the login page', 'Address with values', 'Approval by email?', 'Approve on this form?', 'Approve steps', 'Approved bot found?', 'Approved bots', 'Approved meanwhile', 'Approved on another form?', 'Asks about a download?', 'Change an approved bot?',
-      'Change it on its own form', 'Change or sign again', 'Change page next?', 'Change values', 'Change values?', 'Checked?', 'Choice and box differ', 'Choice fits the box?', 'Compared with the approved version', 'Compared with the running version', 'Create run log table', 'Create steps table', 'Fits this form?', 'Import a bot', 'Import failed', 'Import steps', 'Imported', 'Imported, with the workflow file', 'Missing login page?',
-      'No approved bot', 'Notify approvers', 'Page answered?', 'Plain address?', 'Read the upload', 'Record rejection', REVIEW, 'Rows to check', 'Running versions', 'Save signed steps', 'Settings', 'Sign it again here?', 'Sign steps', 'Signed?', 'Step lists', 'Step lists to sign', 'Still the next version?', 'Supersede older versions',
-      'The approved version', 'The bot to change', 'The file it downloads', 'The steps as a file', 'The upload', 'Value not taken', 'Values taken?', 'Values to steps', 'Versions now', 'What it replaces', 'Workflow file?',
+      'Change it on its own form', 'Change or sign again', 'Change page next?', 'Change values', 'Change values?', 'Checked?', 'Choice and box differ', 'Choice fits the box?', 'Compared with the approved version', 'Compared with the running version', 'Create run log table', 'Create steps table', 'Edited steps?', 'Fits this form?', 'Import a bot', 'Import failed', 'Import steps', 'Imported', 'Imported, with the workflow file', 'Missing login page?',
+      'No approved bot', 'Notify approvers', 'Page answered?', 'Plain address?', 'Read the upload', 'Record rejection', REVIEW, 'Rows to check', 'Running versions', 'Save signed steps', 'Settings', 'Sign it again here?', 'Sign steps', 'Signed?', 'Step editor', 'Step editor page', 'Step lists', 'Step lists to sign', 'Still the next version?', 'Supersede older versions',
+      'The approved version', 'The bot to change', 'The edited steps', 'The file it downloads', 'The steps as a file', 'The upload', 'Value not taken', 'Values taken?', 'Values to steps', 'Versions now', 'What it replaces', 'Workflow file?',
     ]);
     expect(t.nodes.filter((n) => n.type === COMPLETION).map((n) => n.typeVersion)).toEqual(Array(15).fill(2.5));
     // A form page pauses the run until the browser loads it; a closed tab must not leave the execution waiting for ever.
@@ -524,7 +526,8 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // in plain words what it allows.
     expect(fields[4]).toEqual({ fieldLabel: 'AI Repair', fieldName: 'aiRepair_0', fieldType: 'checkbox', fieldOptions: { values: [{ option: AI_REPAIR }] }, defaultValue: AI_REPAIR });
     expect(fields[5]).toEqual({ fieldLabel: 'Pictures', fieldName: 'pictures_0', fieldType: 'checkbox', fieldOptions: { values: [{ option: PICTURES }] } });
-    expect(fields[6]).toEqual({ fieldLabel: 'Decision', fieldName: 'decision_0', fieldType: 'radio', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] }, requiredField: true });
+    // A new import of one list may also take edited steps instead (template-import-form-editor.test.ts).
+    expect(fields[6]).toEqual({ fieldLabel: 'Decision', fieldName: 'decision_0', fieldType: 'radio', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }, { option: 'Check the edited steps instead' }] }, requiredField: true });
     // The page ends at the decision. Settings → showDetails puts the full detail (the item's own texts, escaped, small and
     // grey) back, above the question, in place of the pointer.
     expect(settingsJson().showDetails).toBe(false);
