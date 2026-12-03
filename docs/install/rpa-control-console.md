@@ -13,7 +13,7 @@ provider that supports OpenID Connect with the authorization code flow works the
 |---|---|
 | `viewer` | See every page: machines, enrollment tokens, client keys and who is signed in. Changes nothing. |
 | `operator` | What a viewer may, and run the fleet: approve machines that wait for approval and release machines. Also work the queues' items: retry, resolve and delete them. |
-| `admin` | Everything: also revoke machines, make and end enrollment tokens, make and revoke client keys, make queues, and end a person's console sessions. |
+| `admin` | Everything: also revoke machines, make and end enrollment tokens, make client keys, add and end their values, end client keys, make queues, and end a person's console sessions. |
 
 A person with more than one role gets the highest. The role is read when they sign in: a role you take away at the
 identity provider holds until their session ends, at most 8 hours later. To end it at once, an admin opens
@@ -26,7 +26,7 @@ identity provider decides again.
 |---|---|---|
 | **Machines** | Each machine's name, pool, state (online, online and busy, offline since a time, pending approval, released, revoked), version, when it was last seen, and the run in progress (the bot's name and version as n8n declared them, and since when). | Approve (`operator`), Release (`operator`), Revoke (`admin`) |
 | **Enrollment tokens** | Each token's id, pool, uses left, expiry, who made it and when, and its state. Never a token itself. | Make a token (`admin`): pool, uses and hours, within the same limits as `control tokens create`. End a token (`admin`). |
-| **Client keys** | Each key's name, id, pools, queues, who made it and when, expiry and state. Never a key itself. RPA Control does not record when a key was last used. | Make a key (`admin`): name, pools, queues, an optional expiry day. Revoke a key (`admin`). |
+| **Client keys** | Each key's name, id, pools, queues, who made it and when, and state, and its values (one, or two after a rotation, called old and new): each value's id, when it was made, its expiry and its open connections. Never a key itself. RPA Control does not record when a key was last used; a value's open connections say whether n8n still uses it. | Make a key (`admin`): name, pools, queues, an optional expiry day. Add a second value to a key with one (`admin`, `control key rotate`). End this value, of a key with two (`admin`, `control key revoke --value`); the only value of a key cannot end on its own: end the key. End this key, with all its values (`admin`, `control key revoke`). |
 | **Sessions** | Who is signed in: name, the identity provider's subject, role, when they signed in, when they last made a request. | End this person's sessions (`admin`) |
 
 Every list shows at most 100 rows a page, with the number of rows in its heading, a search by the start of the name
@@ -35,15 +35,15 @@ admin API and the `control` command line carry out, with the same checks and the
 [audit event](../reference/audit-events.md); through the console, the event names the person (`actor`
 `user:<subject>`, `user`) and says `via: "console"`.
 
-Revoking a machine, releasing it, revoking a client key and ending a person's sessions first show a page that says
-exactly what will happen (for example, how many connections a client key has now and that they are closed), with the
-button to do it and a link to cancel.
+Revoking a machine, releasing it, ending a client key or one of its values and ending a person's sessions first show a
+page that says exactly what will happen (for example, how many connections a client key or value has now and that
+they are closed), with the button to do it and a link to cancel.
 
-**A new token or key is shown once**, on the page that answers the button, and never again: RPA Control keeps only its
-hash. It is not in the address bar, a cookie, a log line or an audit event. Each form to make one carries a form id
-that RPA Control marks used in the same database transaction that makes the token or key; sending the same form again
+**A new token, key or value is shown once**, on the page that answers the button, and never again: RPA Control keeps
+only its hash. It is not in the address bar, a cookie, a log line or an audit event. Each form to make one carries a
+form id that RPA Control marks used in the same database transaction that makes it; sending the same form again
 (reloading that page, the back button, a second click) makes nothing and shows nothing, and says so. If you did not
-copy it, end or revoke it and make a new one.
+copy it, end it and make a new one.
 
 ### Three common jobs
 
@@ -51,7 +51,11 @@ copy it, end or revoke it and make a new one.
 |---|---|
 | Approve a machine that waits for approval | **Machines** (filter **Pending approval** when there are many), then **Approve** on its row: 2 clicks. |
 | Make an enrollment token | **Enrollment tokens**, fill in pool, uses and hours, then **Make token**: 2 clicks. Copy the token from the page that follows. |
-| Revoke a client key | **Client keys**, **Revoke** on its row, then **Revoke** on the page that says what happens: 3 clicks. |
+| Revoke a client key | **Client keys**, **End this key** on its row, then **End** on the page that says what happens: 3 clicks. |
+
+To move n8n to a new value of its client key with no downtime: **Add a second value** on the key's row, then **Add a
+second value** (3 clicks, with an optional expiry); put the value shown into n8n's RPA Control credential; when the
+list shows no open connection for the old value, **End this value** on it and confirm (2 more clicks).
 
 ## How sign-in is protected
 

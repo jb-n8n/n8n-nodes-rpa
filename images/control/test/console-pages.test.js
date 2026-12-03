@@ -18,7 +18,7 @@ import { createControl, createPool } from '../src/server.mjs';
 import { consoleRoutes, CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { csrfToken } from '../src/console/csrf.mjs';
 import { htmlText } from '../src/console/html.mjs';
-import { keyConsequences, keysBody } from '../src/console/pages/keys.mjs';
+import { keyConsequences, keysBody, valueConsequences } from '../src/console/pages/keys.mjs';
 import { machineConsequences, machinesBody, machineState } from '../src/console/pages/machines.mjs';
 import { sessionsBody, sessionsConsequences } from '../src/console/pages/sessions.mjs';
 import { tokensBody } from '../src/console/pages/tokens.mjs';
@@ -55,6 +55,18 @@ const viewer = { name: 'Vera', role: 'viewer', csrf: 'c'.repeat(43) };
 const operator = { name: 'Otto', role: 'operator', csrf: 'c'.repeat(43) };
 const admin = { name: 'Ada', role: 'admin', csrf: 'c'.repeat(43) };
 const firstPage = { prefix: '', state: undefined, page: 1, offset: 0 };
+const OLD_VALUE = '00000000-0000-0000-0000-0000000000a1';
+const NEW_VALUE = '00000000-0000-0000-0000-0000000000a2';
+/** A client key as client-keys.mjs lists it; with two values unless `values` says otherwise. */
+const twoValueKey = (fields = {}) => ({
+  id: '00000000-0000-0000-0000-000000000002', name: 'n8n-prod', pools: ['finance'], queues: [], createdAt: '2026-12-03T09:00:00.000Z',
+  createdBy: 'admin-key', expiresAt: null, revokedAt: null,
+  values: [
+    { id: OLD_VALUE, createdAt: '2026-12-03T09:00:00.000Z', expiresAt: null, expired: false },
+    { id: NEW_VALUE, createdAt: '2026-12-04T09:00:00.000Z', expiresAt: '2027-01-31T00:00:00.000Z', expired: false },
+  ],
+  ...fields,
+});
 
 /** No raw markup of a hostile value: escaped, with the control and bidirectional characters shown as U+FFFD. */
 function assertEscaped(text, where) {
@@ -73,9 +85,10 @@ test('every page writes hostile names, versions, bots and people escaped, with n
   assertEscaped(htmlText(machineConsequences('revoke', machine, { connected: true, run: runs.get('m-1') })), 'machine confirm');
   const token = { id: '00000000-0000-0000-0000-000000000001', pool: HOSTILE, usesLeft: 1, createdAt: '2026-12-03T09:00:00.000Z', expiresAt: '2026-12-04T09:00:00.000Z', createdBy: HOSTILE, ended: false };
   assertEscaped(htmlText(tokensBody({ tokens: [token], total: 1, query: firstPage, session: admin })), 'tokens');
-  const key = { id: '00000000-0000-0000-0000-000000000002', name: HOSTILE, pools: [HOSTILE], queues: [], createdAt: '2026-12-03T09:00:00.000Z', createdBy: HOSTILE, expiresAt: null, revokedAt: null };
-  assertEscaped(htmlText(keysBody({ keys: [key], total: 1, query: firstPage, session: admin })), 'keys');
+  const key = twoValueKey({ name: HOSTILE, pools: [HOSTILE], createdBy: HOSTILE });
+  assertEscaped(htmlText(keysBody({ keys: [key], total: 1, query: firstPage, session: admin, connections: () => 0 })), 'keys');
   assertEscaped(htmlText(keyConsequences(key, 3)), 'key confirm');
+  assertEscaped(htmlText(valueConsequences(key, key.values[0].id, 3)), 'value confirm');
   const session = { subject: HOSTILE, name: HOSTILE, role: 'admin', since: '2026-12-03T09:00:00.000Z', lastUsed: '2026-12-03T09:05:00.000Z', current: false };
   const sessions = htmlText(sessionsBody({ sessions: [session], total: 1, query: firstPage, session: admin }));
   assertEscaped(sessions, 'sessions');
@@ -139,13 +152,30 @@ test('a viewer sees every list and no button; an operator approves and releases;
   assert.match(tokens(admin), /Make token/);
   assert.match(tokens(admin), /name="once" value="[A-Za-z0-9_-]{22}"/, 'the make form carries a form id');
   assert.notEqual(tokens(admin).match(/name="once" value="([^"]+)"/)[1], tokens(admin).match(/name="once" value="([^"]+)"/)[1], 'a new one each time');
-  assert.doesNotMatch(htmlText(keysBody({ keys: [], total: 0, query: firstPage, session: operator })), /Make key/);
+  const keys = (session, k) => htmlText(keysBody({ keys: [k], total: 1, query: firstPage, session, connections: (v) => (v === OLD_VALUE ? 2 : 0) }));
+  const one = twoValueKey({ values: [twoValueKey().values[0]] });
+  assert.doesNotMatch(keys(operator, one), /Make key|Add a second value|End this/);
+  assert.match(keys(operator, one), new RegExp(`<code>${OLD_VALUE}</code>, made .*; 2 open connections`), 'each value with its id and connections');
+  assert.match(keys(admin, one), /Make key/);
+  assert.match(keys(admin, one), new RegExp(`href="/console/client-keys/${one.id}/rotate">Add a second value`), 'a key with one value can get a second');
+  assert.doesNotMatch(keys(admin, one), /End this value/, 'the only value is not ended on its own');
+  const two = keys(admin, twoValueKey());
+  assert.doesNotMatch(two, /Add a second value/, 'a key with two values gets no third');
+  assert.match(two, /<strong>Old<\/strong>.*<strong>New<\/strong>/s);
+  assert.match(two, new RegExp(`href="/console/client-keys/${one.id}/values/${NEW_VALUE}/revoke">End this value`));
+  assert.match(two, new RegExp(`href="/console/client-keys/${one.id}/revoke">End this key`));
+  // An expired value says so; a key whose every value expired is Expired; an ended key has no action.
+  const expiredOld = twoValueKey({ values: [{ ...twoValueKey().values[0], expiresAt: '2026-12-01T00:00:00.000Z', expired: true }, twoValueKey().values[1]] });
+  assert.match(keys(admin, expiredOld), /expired <time datetime="2026-12-01T00:00:00.000Z">.*<span class="state good">Active<\/span>/s);
+  const allExpired = twoValueKey({ values: [{ ...twoValueKey().values[0], expiresAt: '2026-12-01T00:00:00.000Z', expired: true }] });
+  assert.match(keys(admin, allExpired), /<span class="state bad">Expired<\/span>/);
+  const ended = keys(admin, twoValueKey({ revokedAt: '2026-12-02T00:00:00.000Z' }));
+  assert.match(ended, /<span class="state bad">Ended<\/span>/);
+  assert.doesNotMatch(ended, /End this|Add a second value/);
   assert.doesNotMatch(htmlText(sessionsBody({ sessions: [], total: 0, query: firstPage, session: operator })), /End this person/);
   // The rights: viewers read, operators run the fleet, admins grant and take away access.
-  assert.deepEqual(
-    ['machines.approve', 'machines.release', 'machines.revoke', 'tokens.create', 'tokens.revoke', 'client-keys.create', 'client-keys.revoke', 'sessions.end'].map((a) => CONSOLE_RIGHTS[a]),
-    ['operator', 'operator', 'admin', 'admin', 'admin', 'admin', 'admin', 'admin'],
-  );
+  const actions = ['machines.approve', 'machines.release', 'machines.revoke', 'tokens.create', 'tokens.revoke', 'client-keys.create', 'client-keys.rotate', 'client-keys.revoke-value', 'client-keys.revoke', 'sessions.end'];
+  assert.deepEqual(actions.map((a) => CONSOLE_RIGHTS[a]), ['operator', 'operator', ...Array(8).fill('admin')]);
 });
 
 test('the confirm pages say exactly what will happen', () => {
@@ -155,22 +185,33 @@ test('the confirm pages say exactly what will happen', () => {
   assert.match(connected, /Its run in progress \(bot Invoices version 3\) ends/);
   assert.match(connected, /never accepts that key again/);
   assert.match(htmlText(machineConsequences('release', m, { connected: false })), /not connected now, so no connection is closed/);
-  assert.match(htmlText(keyConsequences({ name: 'n8n', id: 'k' }, 3)), /It has 3 connections to RPA Control now/);
-  assert.match(htmlText(keyConsequences({ name: 'n8n', id: 'k' }, 0)), /no connection to RPA Control now/);
+  assert.match(htmlText(keyConsequences(twoValueKey(), 3)), /with both its values.*It has 3 connections to RPA Control now/);
+  assert.match(htmlText(keyConsequences(twoValueKey({ values: [twoValueKey().values[0]] }), 0)), /with its value.*no connection to RPA Control now/);
+  const value = htmlText(valueConsequences(twoValueKey(), OLD_VALUE, 1));
+  assert.match(value, new RegExp(`Ending the old value \\(<code>${OLD_VALUE}</code>\\).*It has 1 open connection now.*it is closed`));
+  assert.match(value, new RegExp(`The other value \\(<code>${NEW_VALUE}</code>\\) keeps working`));
   assert.match(htmlText(sessionsConsequences({ name: 'Bob', subject: 's-1', count: 2, self: false })), /signs them out of 2 sessions at once/);
   assert.match(htmlText(sessionsConsequences({ name: 'Ada', subject: 's-0', count: 1, self: true })), /you are signed out too/);
 });
 
 // ---- With a database
 
-/** A worker leg as the pages use it: the runs in progress and a key's connections, set by the test. */
+/** A worker leg as the pages use it: the runs in progress and each client key value's connections, set by the test. */
 function standInWorkerLeg() {
-  const leg = { runsByMachine: new Map(), connections: new Map(), ended: [] };
+  // connections: value id -> open connections; valuesOf: key id -> its value ids (for ending a whole key).
+  const leg = { runsByMachine: new Map(), connections: new Map(), valuesOf: new Map(), ended: [] };
   leg.runs = () => leg.runsByMachine;
-  leg.connectionsOfKey = (id) => leg.connections.get(id) ?? 0;
-  leg.endKey = (id) => {
-    leg.ended.push(id);
-    return leg.connections.get(id) ?? 0;
+  leg.valueConnections = (valueId) => leg.connections.get(valueId) ?? 0;
+  /** As the worker leg's: a key (all its values' connections) or one value; how many ended. */
+  leg.endKey = (keyId, { valueId } = {}) => {
+    leg.ended.push(valueId === undefined ? keyId : `${keyId}/${valueId}`);
+    const ids = valueId === undefined ? leg.valuesOf.get(keyId) ?? [] : [valueId];
+    let n = 0;
+    for (const id of ids) {
+      n += leg.connections.get(id) ?? 0;
+      leg.connections.delete(id);
+    }
+    return n;
   };
   return leg;
 }
@@ -381,7 +422,7 @@ test('tokens: 100 to a page, newest first, search by pool', { skip: dbSkip, time
   });
 });
 
-test('client keys: made once and shown once, refused by role and without CSRF; revoking asks first, names the connections and ends them', { skip: dbSkip, timeout: 60_000 }, async () => {
+test('client keys: a key and a second value made and shown once; ending a value or the key asks first, names the connections and ends them; refused by role and without CSRF', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withPages(async ({ base, pool, mem, workerLeg, signedIn }) => {
     const o = await signedIn('operator');
     const a = await signedIn('admin');
@@ -405,21 +446,79 @@ test('client keys: made once and shown once, refused by role and without CSRF; r
     for (const text of [mem.text(), outbox, list.body, JSON.stringify((await pool.query('SELECT * FROM sessions')).rows)]) assert.ok(!text.includes(bare));
     const [event] = await events(pool, 'client-key.create');
     assert.deepEqual([event.actor, event.via, event.clientKey.name, event.clientKey.pools], ['user:admin-1', 'console', 'n8n-prod', ['finance', 'hr']]);
-    // Revoke.
-    const id = (await pool.query('SELECT id FROM client_keys')).rows[0].id;
-    workerLeg.connections.set(id, 3);
-    assertPage(await page(base, `/console/client-keys/${id}/revoke`, o), 403, 'an operator asks to revoke');
+    assert.equal((await pool.query('SELECT created_by FROM client_keys')).rows[0].created_by, 'user:admin-1');
+    const { id, value_id: oldValue } = (await pool.query('SELECT id, value_id::text FROM client_keys')).rows[0];
+    workerLeg.connections.set(oldValue, 2);
+    assert.match((await page(base, '/console/client-keys', a)).body, new RegExp(`<code>${oldValue}</code>, made .*no expiry; 2 open connections`), 'its value, with its open connections');
+
+    // The only value cannot end on its own: the module's sentence, and the way to end the key.
+    const last = await page(base, `/console/client-keys/${id}/values/${oldValue}/revoke`, a);
+    assertPage(last, 409, 'the last value');
+    assert.match(last.body, /This is the only value of the client key: to turn the key off, revoke the key itself\./);
+    assert.match(last.body, new RegExp(`href="/console/client-keys/${id}/revoke">End n8n-prod`));
+    assertPage(await post(base, `/console/client-keys/${id}/values/${oldValue}/revoke`, a), 409, 'the last value, sent anyway');
+
+    // A second value: asked for on a page of its own, shown once, a resent form makes nothing, no third.
+    assertPage(await page(base, `/console/client-keys/${id}/rotate`, o), 403, 'an operator asks to rotate');
+    const ask = await page(base, `/console/client-keys/${id}/rotate`, a);
+    assertPage(ask, 200, 'the rotate page');
+    assert.match(ask.body, /works next to its value/);
+    const rotateOnce = onceOf(ask.body);
+    assertPage(await post(base, `/console/client-keys/${id}/rotate`, o, { once: rotateOnce }), 403, 'an operator rotates');
+    assertPage(await post(base, `/console/client-keys/${id}/rotate`, a, { once: rotateOnce }, { csrf: null }), 403, 'no CSRF token');
+    assertPage(await post(base, `/console/client-keys/${id}/rotate`, a, { once: rotateOnce, expires: '2001-01-01' }), 400, 'an expiry in the past');
+    const rotated = await post(base, `/console/client-keys/${id}/rotate`, a, { once: rotateOnce, expires: '' });
+    assertPage(rotated, 201, 'the second value, shown');
+    const second = rotated.body.match(/rpa_ck_[A-Za-z0-9_-]{43}@rpa\.example\.com/)[0];
+    assert.notEqual(second, key);
+    assert.equal(rotated.body.split(second).length - 1, 1);
+    assert.match(rotated.body, new RegExp(`no open connection for the old value \\(<code>${oldValue}</code>\\)`));
+    const resent = await post(base, `/console/client-keys/${id}/rotate`, a, { once: rotateOnce, expires: '' });
+    assertPage(resent, 409, 'the rotate form sent again');
+    assert.doesNotMatch(resent.body, /rpa_ck_/);
+    const { next_value_id: newValue } = (await pool.query('SELECT next_value_id::text FROM client_keys')).rows[0];
+    assert.ok(newValue);
+    const third = await page(base, `/console/client-keys/${id}/rotate`, a);
+    assertPage(third, 409, 'no third value');
+    assert.match(third.body, /The client key has two values already/);
+    const [rotateEvent] = await events(pool, 'client-key.rotate');
+    assert.deepEqual([rotateEvent.actor, rotateEvent.via, rotateEvent.value.id, rotateEvent.oldValue.id], ['user:admin-1', 'console', newValue, oldValue]);
+    const listed = (await page(base, '/console/client-keys', a)).body;
+    assert.match(listed, /<strong>Old<\/strong>.*<strong>New<\/strong>/s);
+    for (const text of [mem.text(), JSON.stringify((await pool.query('SELECT event FROM audit_outbox')).rows), listed, JSON.stringify((await pool.query('SELECT * FROM sessions')).rows)]) {
+      assert.ok(!text.includes(second.split('@')[0]), 'the second value is nowhere else');
+    }
+
+    // End the old value: asked first, with its connections; the new one keeps working.
+    assertPage(await page(base, `/console/client-keys/${id}/values/${oldValue}/revoke`, o), 403, 'an operator asks to end a value');
+    const confirmValue = await page(base, `/console/client-keys/${id}/values/${oldValue}/revoke`, a);
+    assertPage(confirmValue, 200, 'the value confirm page');
+    assert.match(confirmValue.body, /It has 2 open connections now/);
+    assert.equal((await pool.query('SELECT value_id::text FROM client_keys')).rows[0].value_id, oldValue, 'the confirm page changes nothing');
+    assertPage(await post(base, `/console/client-keys/${id}/values/${oldValue}/revoke`, a, {}, { csrf: null }), 403, 'no CSRF token');
+    const endedValue = await post(base, `/console/client-keys/${id}/values/${oldValue}/revoke`, a);
+    assertPage(endedValue, 200, 'the value ended');
+    assert.match(endedValue.body, /2 connections were closed\. The other value keeps working/);
+    assert.deepEqual(workerLeg.ended, [`${id}/${oldValue}`], 'only its connections ended, as the admin API ends them');
+    assert.deepEqual((await pool.query('SELECT value_id::text, next_value_id FROM client_keys')).rows[0], { value_id: newValue, next_value_id: null });
+    assert.equal((await events(pool, 'client-key.revoke-value'))[0].via, 'console');
+
+    // End the key.
+    workerLeg.connections.set(newValue, 3);
+    workerLeg.valuesOf.set(id, [newValue]);
+    assertPage(await page(base, `/console/client-keys/${id}/revoke`, o), 403, 'an operator asks to end the key');
     const confirm = await page(base, `/console/client-keys/${id}/revoke`, a);
     assertPage(confirm, 200, 'the confirm page');
     assert.match(confirm.body, /It has 3 connections to RPA Control now/);
     assert.equal((await pool.query('SELECT revoked_at FROM client_keys')).rows[0].revoked_at, null, 'the confirm page changes nothing');
     assertPage(await post(base, `/console/client-keys/${id}/revoke`, a, {}, { csrf: null }), 403, 'no CSRF token');
     const done = await post(base, `/console/client-keys/${id}/revoke`, a);
-    assertPage(done, 200, 'revoked');
+    assertPage(done, 200, 'ended');
     assert.match(done.body, /3 connections were closed/);
-    assert.deepEqual(workerLeg.ended, [id], 'its connections ended, as the admin API ends them');
+    assert.deepEqual(workerLeg.ended, [`${id}/${oldValue}`, id], 'its connections ended, as the admin API ends them');
     assert.equal((await events(pool, 'client-key.revoke'))[0].actor, 'user:admin-1');
     assert.match((await page(base, '/console/client-keys?state=revoked', a)).body, /<h1>Client keys \(1\)<\/h1>/);
+    assertPage(await page(base, `/console/client-keys/${id}/rotate`, a), 409, 'an ended key gets no value');
   });
 });
 

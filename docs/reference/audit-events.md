@@ -62,8 +62,8 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `console.refused` | A console request of a signed-in user was refused: for the user's role (`reason: "role"`) or for a missing or wrong CSRF token, or a request from another site (`reason: "csrf"`). | `user` (`subject`, `name`, `role`), `reason`, `need` (the role the page needs), `method`, `path`, `address` |
 | `console.sessions-end` | An admin ended every console session of a person on the console's Sessions page: they are signed out at their next request. | `user` (`subject`, `name`, `role`: the admin), `via: "console"`, `target` (`subject`, `name`: the person), `count` (the sessions ended), `address` |
 
-`machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create` and
-`client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,
+`machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create`,
+`client-key.rotate`, `client-key.revoke-value` and `client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,
 which calls it) or through the console: with the admin key, `actor` is `admin-key`; through the console, `actor` is
 `user:<subject>` and the event also has `user` (`subject`, `name`, `role`) and `via: "console"`.
 

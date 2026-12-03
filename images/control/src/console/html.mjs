@@ -106,5 +106,6 @@ td.actions{white-space:nowrap}
 .secret{font-family:ui-monospace,monospace;font-size:1rem;word-break:break-all;background:#fff;border:2px solid #1d1d1f;padding:.75rem;display:block;margin:.5rem 0 1rem}
 .pager{display:flex;gap:1.5rem;align-items:center;margin:1rem 0}
 .empty{background:#fff;border:1px dashed #9a9aa0;padding:1.25rem}
+ul.values{margin:0;padding-left:1.1rem}ul.values li{margin:.15rem 0}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 `;
