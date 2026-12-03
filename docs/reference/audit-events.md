@@ -60,6 +60,12 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `console.sign-in-refused` | A sign-in to the console was refused. After the ID token was checked, so with a user's account behind it, one event each: `reason` `no_role` (the roles claim gives none of `admin`, `operator`, `viewer`) or `claim_overage` (the provider sent a reference instead of the claim: Entra ID past 200 groups). Every other refusal has no verified user behind it and is counted, written as one event per reason per minute: a sign-in this browser did not start (`no_sign_in`), one that came back after 10 minutes (`expired`) or with a state that does not match (`state_mismatch`), the provider refusing it (`idp_error`), a code or ID token that did not pass the checks (`token_invalid`), the provider out of reach (`idp_unreachable`), and an address answered 429 after 10 such refusals in a minute (`rate_limited`). | `reason`; one by one: `user` (`subject`, `name`) and `address`; counted: `count`, `addresses` (at most 10), `errors` (the OAuth or library error codes seen, at most 10, never a message or a token) where there were any, `firstAt`, `lastAt` |
 | `console.sign-out` | A user signed out of the console: the session was deleted. | `user` (`subject`, `name`, `role`), `address` |
 | `console.refused` | A console request of a signed-in user was refused: for the user's role (`reason: "role"`) or for a missing or wrong CSRF token, or a request from another site (`reason: "csrf"`). | `user` (`subject`, `name`, `role`), `reason`, `need` (the role the page needs), `method`, `path`, `address` |
+| `console.sessions-end` | An admin ended every console session of a person on the console's Sessions page: they are signed out at their next request. | `user` (`subject`, `name`, `role`: the admin), `via: "console"`, `target` (`subject`, `name`: the person), `count` (the sessions ended), `address` |
+
+`machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create`,
+`client-key.rotate`, `client-key.revoke-value` and `client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,
+which calls it) or through the console: with the admin key, `actor` is `admin-key`; through the console, `actor` is
+`user:<subject>` and the event also has `user` (`subject`, `name`, `role`) and `via: "console"`.
 
 `machine` is `{ id, name, pool }`, and in the admin events also `status`, the status after the change. `alert: true`
 marks the events to alert on in your audit receiver; the RPA: Operations workflow does not read audit events
@@ -72,7 +78,11 @@ leaves no event. `bot.run`, `machine.connect`, `machine.disconnect`, `machine.du
 `console.sign-in-refused` and `console.refused` record no change of the database and are written on their own, by the
 replica that saw them (also the ends of the connections a replica closes when it stops leading). A data channel whose
 start cannot be written is not
-opened: the worker is refused with `internal_error`, so no run goes through RPA Control without its record.
+opened: the worker is refused with `internal_error`, so no run goes through RPA Control without its record. The others
+(the end of `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate`, the refused `key.use`,
+`console.sign-in-refused`, `console.refused`) wait in RPA Control's memory while the database does not take them, at
+most 10,000 (past that the oldest are dropped), and are lost if RPA Control stops before the database is back; the
+event of a change is never among them, since it is written with the change.
 
 **Run metadata is declared, not verified.** In `bot.run`, `run` holds what the n8n worker declared in `X-RPA-Run`
 (`workflowId`, `executionId`, `mode`, and when given `bot`, `version`, `hash`, `keyFingerprint`; see

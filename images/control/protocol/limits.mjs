@@ -58,6 +58,17 @@ export const CONTROL_LIMITS = Object.freeze({
   welcomeTimeoutMs: 30_000,
   /** A machine has this long to open the data channel after an `open`. */
   openTimeoutMs: 10_000,
+  /**
+   * A one-shot request (a data channel open, an enrollment) answered 503 `not_leader` (the connection reached the
+   * replica that does not lead) is sent again on a new connection this long (plus up to retryJitterPercent of it)
+   * after, within the request's time.
+   */
+  notLeaderRetryMs: 250,
+  /**
+   * A machine leg refused with 503 not_leader or closed 1012 not_leader waits by the leader backoff, without raising
+   * the back off's attempt count, while less than this has passed since the first not_leader of an unbroken row of them.
+   */
+  leaderSearchMs: 60_000,
   /** A machine tries at most this many data channels in any minute; it ignores an `open` beyond that. */
   maxChannelAttemptsPerMinute: 10,
   /**

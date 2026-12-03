@@ -54,6 +54,10 @@ export const CONTROL_LIMITS = Object.freeze({
   welcomeTimeoutMs: 30_000,
   /** A machine's time to open the data channel after an `open`. */
   openTimeoutMs: 10_000,
+  /** A one-shot request (a machine's data channel open, an enrollment) answered 503 `not_leader` is sent again this long after, within its time. */
+  notLeaderRetryMs: 250,
+  /** A machine leg refused or closed with not_leader waits by the leader backoff for this long from the first of a row. */
+  leaderSearchMs: 60_000,
   /** A machine tries at most this many data channels in any minute. */
   maxChannelAttemptsPerMinute: 10,
   /** A machine remembers at least this many channel ids it acted on and ignores an `open` for any of them. */

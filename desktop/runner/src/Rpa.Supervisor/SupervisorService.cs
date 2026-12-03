@@ -41,8 +41,9 @@ internal sealed class SupervisorService : ServiceBase
         CanPauseAndContinue = false;
         // Start failures are written once, by the service itself, without a stack trace.
         AutoLog = false;
+        // The kind of the exception only, never its message, which can hold what a peer or a proxy wrote.
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
-            _log.Failure(null, $"The RPA Supervisor failed: {(e.ExceptionObject as Exception)?.Message}");
+            _log.Failure(null, $"The RPA Supervisor failed: {e.ExceptionObject?.GetType().FullName}");
     }
 
     /// <summary>Where the installer keeps install.json: the install directory, which only administrators can change.</summary>
