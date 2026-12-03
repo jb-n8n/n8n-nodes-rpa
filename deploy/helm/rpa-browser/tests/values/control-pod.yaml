@@ -45,6 +45,8 @@ control:
     clientSecret:
       existingSecret: rpa-console-oidc
     url: https://rpa-admin.example.com
+    caConfigMap:
+      name: rpa-console-idp-ca
     identityProviderTo:
       - ipBlock:
           cidr: 0.0.0.0/0

@@ -131,6 +131,10 @@ spec:
             - name: RPA_CONTROL_OIDC_ROLE_MAP
               value: {{ . | quote }}
             {{- end }}
+            {{- if $c.console.caConfigMap.name }}
+            - name: RPA_CONTROL_OIDC_CA_FILE
+              value: /etc/rpa-control/console-ca/ca.crt
+            {{- end }}
             {{- end }}
           # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. The kubelet
           # does not check the certificate over HTTPS. Liveness waits a minute: a database outage alone is better
@@ -176,6 +180,11 @@ spec:
             - name: console-client-secret
               mountPath: /run/secrets/rpa-control/console
               readOnly: true
+            {{- if $c.console.caConfigMap.name }}
+            - name: console-ca
+              mountPath: /etc/rpa-control/console-ca
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- if $c.database.caConfigMap.name }}
             - name: database-ca
@@ -223,6 +232,15 @@ spec:
             items:
               - key: {{ $c.console.clientSecret.key }}
                 path: client-secret
+        {{- if $c.console.caConfigMap.name }}
+        - name: console-ca
+          configMap:
+            name: {{ $c.console.caConfigMap.name }}
+            defaultMode: 292 # 0444
+            items:
+              - key: {{ $c.console.caConfigMap.key }}
+                path: ca.crt
+        {{- end }}
         {{- end }}
         {{- if $c.database.caConfigMap.name }}
         - name: database-ca

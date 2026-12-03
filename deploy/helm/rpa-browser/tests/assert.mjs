@@ -67,7 +67,7 @@ const SETS = [
       serviceMonitor: true, ingress: false,
       console: {
         issuer: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0', clientId: '11111111-1111-1111-1111-111111111111',
-        secret: { name: 'rpa-console-oidc', key: 'client-secret' }, url: 'https://rpa-admin.example.com', identityProviderTo: [{ ipBlock: { cidr: '0.0.0.0/0' } }],
+        secret: { name: 'rpa-console-oidc', key: 'client-secret' }, url: 'https://rpa-admin.example.com', ca: { name: 'rpa-console-idp-ca', key: 'ca.crt' }, identityProviderTo: [{ ipBlock: { cidr: '0.0.0.0/0' } }],
       },
     },
   },
@@ -552,8 +552,13 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_OIDC_ISSUER.value, c.console.issuer);
       assert.equal(e.RPA_CONTROL_OIDC_CLIENT_ID.value, c.console.clientId);
       assert.equal(e.RPA_CONTROL_CONSOLE_URL.value, c.console.url);
+      if (c.console.ca) {
+        assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_OIDC_CA_FILE.value), { kind: 'ConfigMap', name: c.console.ca.name, key: c.console.ca.key, mode: 0o444 });
+      } else {
+        assert.equal(e.RPA_CONTROL_OIDC_CA_FILE, undefined, 'no CA file unless control.console.caConfigMap.name');
+      }
     } else {
-      for (const name of ['RPA_CONTROL_OIDC_ISSUER', 'RPA_CONTROL_OIDC_CLIENT_ID', 'RPA_CONTROL_OIDC_CLIENT_SECRET_FILE', 'RPA_CONTROL_CONSOLE_URL']) {
+      for (const name of ['RPA_CONTROL_OIDC_ISSUER', 'RPA_CONTROL_OIDC_CLIENT_ID', 'RPA_CONTROL_OIDC_CLIENT_SECRET_FILE', 'RPA_CONTROL_CONSOLE_URL', 'RPA_CONTROL_OIDC_CA_FILE']) {
         assert.equal(e[name], undefined, `no console unless control.console.issuer (${name})`);
       }
     }
@@ -581,7 +586,7 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_TRUSTED_PROXIES, undefined, 'no proxy is trusted unless control.trustedProxies names it');
     }
     if (c.databaseCa) {
-      const ca = pod().volumes.find((v) => v.configMap);
+      const ca = pod().volumes.find((v) => v.name === 'database-ca');
       assert.deepEqual([ca.configMap.name, ca.configMap.items[0].key], [c.databaseCa.name, c.databaseCa.key]);
     }
   });

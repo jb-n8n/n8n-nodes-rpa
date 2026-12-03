@@ -245,6 +245,12 @@ control:
     # values admin, operator and viewer).
     rolesClaim: ""
     roleMap: ""
+    # A ConfigMap holding the CA certificates (PEM) of a provider whose certificate a private CA issued (AD FS, a
+    # Keycloak in the cluster), mounted at /etc/rpa-control/console-ca/ca.crt (RPA_CONTROL_OIDC_CA_FILE). Empty: the
+    # public CAs only.
+    caConfigMap:
+      name: ""
+      key: ca.crt
     # Required while networkPolicy.enabled: where the identity provider is (egress on 443), for example
     # [{ipBlock: {cidr: 0.0.0.0/0}}] for a provider on the internet such as Entra ID, or a podSelector for one in the cluster.
     identityProviderTo: []

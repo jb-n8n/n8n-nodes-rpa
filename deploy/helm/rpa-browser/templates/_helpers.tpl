@@ -366,7 +366,7 @@ secrets (always existing Secrets mounted as files), the TLS choice, then the Net
 {{- if empty $c.console.identityProviderTo -}}
 {{- fail "control.console.identityProviderTo is required with control.console.issuer: where the identity provider is (egress on 443), for example [{ipBlock: {cidr: 0.0.0.0/0}}] for one on the internet" -}}
 {{- end -}}
-{{- else if or $c.console.clientId $c.console.clientSecret.existingSecret $c.console.url $c.console.rolesClaim $c.console.roleMap -}}
+{{- else if or $c.console.clientId $c.console.clientSecret.existingSecret $c.console.url $c.console.rolesClaim $c.console.roleMap $c.console.caConfigMap.name -}}
 {{- fail "control.console.issuer is required with the other control.console values: the console is off without it" -}}
 {{- end -}}
 {{- end -}}

@@ -183,6 +183,7 @@
             "url": { "type": "string", "pattern": "^$|^https://[^/]+/?$" },
             "rolesClaim": { "type": "string" },
             "roleMap": { "type": "string" },
+            "caConfigMap": { "type": "object", "additionalProperties": false, "properties": { "name": { "type": "string" }, "key": { "type": "string", "minLength": 1 } } },
             "identityProviderTo": { "type": "array", "items": { "type": "object" } }
           }
         },
