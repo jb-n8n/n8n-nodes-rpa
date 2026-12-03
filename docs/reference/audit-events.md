@@ -77,7 +77,11 @@ leaves no event. `bot.run`, `machine.connect`, `machine.disconnect`, `machine.du
 `console.sign-in-refused` and `console.refused` record no change of the database and are written on their own, by the
 replica that saw them (also the ends of the connections a replica closes when it stops leading). A data channel whose
 start cannot be written is not
-opened: the worker is refused with `internal_error`, so no run goes through RPA Control without its record.
+opened: the worker is refused with `internal_error`, so no run goes through RPA Control without its record. The others
+(the end of `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate`, the refused `key.use`,
+`console.sign-in-refused`, `console.refused`) wait in RPA Control's memory while the database does not take them, at
+most 10,000 (past that the oldest are dropped), and are lost if RPA Control stops before the database is back; the
+event of a change is never among them, since it is written with the change.
 
 **Run metadata is declared, not verified.** In `bot.run`, `run` holds what the n8n worker declared in `X-RPA-Run`
 (`workflowId`, `executionId`, `mode`, and when given `bot`, `version`, `hash`, `keyFingerprint`; see

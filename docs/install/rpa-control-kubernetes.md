@@ -344,6 +344,8 @@ values without that switch. Turn the switch off again when you roll forward.
 **A new certificate, admin key or audit key** in an existing Secret: RPA Control reads files at start only, so run
 `kubectl -n rpa rollout restart deploy/rpa-browser-control`.
 
+**Back up and restore** the database and the Secrets: [Backup and restore](../reference/backup-and-restore.md).
+
 ## 8. What is not there yet
 
 - **One replica.** `control.replicas` must be 1, and the chart refuses any other count: two replicas need leadership
