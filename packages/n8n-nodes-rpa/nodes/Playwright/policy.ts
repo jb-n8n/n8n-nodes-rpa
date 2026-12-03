@@ -84,6 +84,11 @@ export interface InstancePolicy {
   version: typeof POLICY_VERSION;
   /** signing.trustedKeys as fingerprints (keyFingerprintOf, 64 lowercase hex). Empty only when the key is left out: every key of the verify credential. */
   trustedKeys: readonly string[];
+  /**
+   * signing.required: true makes Run Steps run only approved steps, whatever its Require Signed Steps and Allow Unsigned
+   * Writes say (checkSigningRequired). Default false.
+   */
+  signingRequired: boolean;
   /** services.browser and services.control; an absent list allows any address, an empty one none. */
   services: { browser?: readonly AllowedService[]; control?: readonly AllowedService[] };
   /** desktop.direct: false turns direct desktop runners (RPA Desktop Runner) off. Default true. */
@@ -414,7 +419,7 @@ const refuse = (problem: string): never => {
 
 const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'acceptHmacUntil', 'maxApprovalDays', 'audit', 'ai'] as const;
 const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'required'] as const;
-const SIGNING_KEYS = ['trustedKeys'] as const;
+const SIGNING_KEYS = ['trustedKeys', 'required'] as const;
 const SERVICES_KEYS = ['browser', 'control'] as const;
 const SERVICE_KEYS = ['url', 'fingerprints'] as const;
 const DESKTOP_KEYS = ['direct'] as const;
@@ -556,9 +561,15 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   if (version !== POLICY_VERSION) refuse(`"version" must be the number ${POLICY_VERSION}`);
 
   const trustedKeys: string[] = [];
+  let signingRequired = false;
   const signing = top.get('signing');
   if (signing !== undefined) {
     const s = objectAt(signing, 'signing', SIGNING_KEYS);
+    const required = s.get('required');
+    if (required !== undefined) {
+      if (typeof required !== 'boolean') refuse('signing.required must be true or false');
+      signingRequired = required as boolean;
+    }
     const keys = s.get('trustedKeys');
     if (keys !== undefined) {
       const list = listAt(keys, 'signing.trustedKeys', engine.MAX_TRUSTED_KEYS);
@@ -615,7 +626,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     ...(allowed.control ? { control: frozen(allowed.control) } : {}),
   });
   return Object.freeze({
-    version: POLICY_VERSION, trustedKeys: Object.freeze(trustedKeys), services: lists, desktopDirect,
+    version: POLICY_VERSION, trustedKeys: Object.freeze(trustedKeys), signingRequired, services: lists, desktopDirect,
     ...(hmacDay !== undefined ? { acceptHmacUntil: hmacDay as string } : {}),
     ...(days !== undefined ? { maxApprovalDays: days as number } : {}),
     ...(audit ? { audit } : {}),
@@ -774,6 +785,49 @@ export function checkControlAddress(state: PolicyState, address: { url: string; 
   if (s.state !== 'valid') return;
   checkService(s.policy.services.control, 'control', 'RPA Control', address.url, address.caFingerprints ?? []);
 }
+
+/** The two settings of Run Steps that let unapproved steps run, as the node shows them. */
+export type UnapprovedSetting = 'Require Signed Steps' | 'Allow Unsigned Writes';
+const SIGNING_REQUIRED_FIX: Record<UnapprovedSetting, string> = {
+  'Require Signed Steps': 'Require Signed Steps is off on this node. Turn on Require Signed Steps on this node',
+  'Allow Unsigned Writes': "Allow Unsigned Writes is on in this node's Options. Turn off Allow Unsigned Writes on this node",
+};
+/** The refusal of a run under signing.required, after "instance policy: ". */
+export const SIGNING_REQUIRED = (setting: UnapprovedSetting): string =>
+  `signing.required is true on this n8n instance, so Run Steps runs only approved steps, and ${SIGNING_REQUIRED_FIX[setting]}, or have an administrator change the instance policy.`;
+
+/**
+ * Refuses a Run Steps item that could run steps nobody approved when signing.required is true (InstancePolicyError),
+ * before anything connects: Require Signed Steps off, or Allow Unsigned Writes on. Without the key it refuses nothing.
+ */
+export function checkSigningRequired(state: PolicyState, settings: { requireSignedSteps: boolean; allowUnsignedWrites: boolean }): void {
+  const s = usable(state);
+  if (s.state !== 'valid' || !s.policy.signingRequired) return;
+  if (!settings.requireSignedSteps) throw new InstancePolicyError(SIGNING_REQUIRED('Require Signed Steps'));
+  if (settings.allowUnsignedWrites) throw new InstancePolicyError(SIGNING_REQUIRED('Allow Unsigned Writes'));
+}
+
+/** Whether a valid policy sets signing.required: true. Throws PolicyInvalidError for an invalid policy. */
+export function signingRequiredFor(state: PolicyState): boolean {
+  const s = usable(state);
+  return s.state === 'valid' && s.policy.signingRequired;
+}
+
+/** The refusal of Fill and Submit Form under signing.required, after "instance policy: ". */
+export const SIGNING_REQUIRED_FILL_FORM =
+  'signing.required is true on this n8n instance, so it runs only approved steps, and Fill and Submit Form would submit a form with steps nobody approved. Put the form\'s steps into Run Steps and have them approved, or have an administrator change the instance policy.';
+
+/** Refuses Fill and Submit Form under signing.required (InstancePolicyError), before anything connects. */
+export function checkFillForm(state: PolicyState): void {
+  if (signingRequiredFor(state)) throw new InstancePolicyError(SIGNING_REQUIRED_FILL_FORM);
+}
+
+/**
+ * Why a desktop run's AI repair does not start under signing.required: on a desktop nothing at the network stops a
+ * click, so a model would act in the app with steps nobody approved. The drift's message ends with it in brackets.
+ */
+export const SIGNING_REQUIRED_DESKTOP_REPAIR =
+  'AI repair did not run because signing.required is true on this n8n instance, and on a desktop a repair would act in the app with steps nobody approved: fix the steps (Import Steps, or edit them) and have them approved';
 
 export const DIRECT_RUNNER_OFF =
   'direct desktop runners are turned off on this n8n instance (desktop.direct is false), so the RPA Desktop Runner credential is not used. Ask the n8n administrator how desktop steps run here.';

@@ -313,7 +313,7 @@ export function isPolicyRefusal(message: unknown): boolean {
   return typeof message === 'string' && (message.startsWith('instance policy: ') || message.startsWith(`${POLICY_INVALID}: `));
 }
 // `ai` only where the policy refuses a run that is all AI (a first run): "instance policy: ai is "off", ...".
-const RULE = /\b(services\.browser|services\.control|desktop\.direct|signing\.trustedKeys|ai(?= is "))\b/;
+const RULE = /\b(services\.browser|services\.control|desktop\.direct|signing\.trustedKeys|signing\.required|ai(?= is "))\b/;
 
 /** One policy.refuse for a refusal by the instance policy. */
 async function policyRefused(ctx: NodeContext, operation: string, message: string, name: unknown): Promise<void> {
@@ -322,6 +322,14 @@ async function policyRefused(ctx: NodeContext, operation: string, message: strin
     ...(RULE.exec(message) ? { rule: RULE.exec(message)![1] } : {}),
     ...(typeof name === 'string' ? { bot: { name } } : {}),
   });
+}
+
+/**
+ * One policy.refuse for what the instance policy held back inside a run that went on: a desktop run's AI repair under
+ * signing.required. The item itself keeps the run's own failure.
+ */
+export async function auditRepairHeldByPolicy(ctx: NodeContext, bot: { name: string | null; version: number | null }): Promise<void> {
+  await emitAudit(ctx, 'policy.refuse', { actor: workflowActor(ctx), outcome: 'refused', code: 'policy_violation', operation: 'runSteps', rule: 'signing.required', bot });
 }
 
 /**

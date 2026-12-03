@@ -4,6 +4,8 @@ This page says what a run may do, what signing and approval cover, where secrets
 accepts. It describes what the software does. It does not promise that nothing can go wrong: read it as the rules you
 can check, and report a gap as [`SECURITY.md`](../../SECURITY.md) describes.
 
+What AI repair sends to a chat model, when, and how to limit it: [What the node sends to an AI model](ai-data.md).
+
 **Contents:** [Browser runs](#browser-runs) · [Settings you must type](#settings-you-must-type) ·
 [Signing and approval](#signing-and-approval) · [Secret variables](#secret-variables) ·
 [If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed) · [Desktop runs](#desktop-runs) ·

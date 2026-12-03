@@ -64,6 +64,20 @@ describe('AI Repair of desktop steps through the node', () => {
     );
   });
 
+  it('under signing.required the approved steps run and drift, and no model acts in the app: no call, no Repaired Steps, the drift says why', async () => {
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, signing: { required: true } }));
+    runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
+    const model = fakeModel(V2_TURNS);
+    const { out } = await run(signedV1(), model, { options: { showModelScreenshots: true } });
+    const [data, repaired] = out as [INodeExecutionData[], INodeExecutionData[]];
+    expect(model.invocations).toHaveLength(0);
+    expect(repaired).toEqual([]);
+    expect(details(data[0]!.json)).toMatchObject({ code: 'drift_detected', lane: 'script' });
+    expect(String(data[0]!.json.message)).toMatch(
+      /^Step \d+ \(.*\(AI repair did not run because signing\.required is true on this n8n instance, and on a desktop a repair would act in the app with steps nobody approved: fix the steps \(Import Steps, or edit them\) and have them approved\)$/,
+    );
+  });
+
   it('repairs v1 on ERP Demo v2, the approver signs version 2 with its writes, and the next run uses it without the model', async () => {
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
     const v1 = signedV1();

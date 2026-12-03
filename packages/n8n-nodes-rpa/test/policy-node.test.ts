@@ -127,6 +127,70 @@ describe('instance policy: the node', () => {
     expect(desktopRuns).not.toHaveBeenCalled();
   });
 
+  it('signing.required: Run Steps with Require Signed Steps off or Allow Unsigned Writes on is refused before any credential, browser or machine; on, it runs as before', async () => {
+    vi.stubEnv('RPA_POLICY', json({ version: 1, signing: { required: true } }));
+    const { engine, desktopRuns } = engineFor();
+    const desktop = { surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ controlType: 'Button', automationId: 'ok' }] } } }] };
+    const runner = { url: 'wss://runner.example.com:8765', token: 'runner-token-0123456789abcdef', fingerprint: 'ab'.repeat(32) };
+    const off = 'instance policy: signing.required is true on this n8n instance, so Run Steps runs only approved steps, and Require Signed Steps is off on this node. Turn on Require Signed Steps on this node, or have an administrator change the instance policy.';
+    const writes = "instance policy: signing.required is true on this n8n instance, so Run Steps runs only approved steps, and Allow Unsigned Writes is on in this node's Options. Turn off Allow Unsigned Writes on this node, or have an administrator change the instance policy.";
+    const withWrites = { requireSignedSteps: true, options: { saveTrace: 'never', allowUnsignedWrites: true } };
+    for (const [params, message] of [
+      [RUN_STEPS, off],
+      [{ ...RUN_STEPS, ...withWrites }, writes],
+      [{ ...RUN_STEPS, steps: desktop, startUrl: '' }, off],
+      [{ ...RUN_STEPS, steps: desktop, startUrl: '', ...withWrites }, writes],
+      // A first run too: Require Signed Steps off is refused whatever the steps.
+      [{ ...RUN_STEPS, steps: '', aiRepair: true, goal: 'Read the items' }, off],
+    ] as const) {
+      const ctx = ctxOf(params, { credentials: { playwrightBrowserApi: LISTED, rpaDesktopRunnerApi: runner, rpaSecretVariablesApi: { pairs: 'not read' } } });
+      const read = vi.spyOn(ctx, 'getCredentials');
+      const [items] = await exec(ctx);
+      expect(items[0].json.message).toBe(message);
+      expect(details(items[0])).toMatchObject({ configError: true });
+      expect(read).not.toHaveBeenCalled();
+    }
+    // Without continue-on-fail the execution stops with the same sentence.
+    expect((await failure(ctxOf(RUN_STEPS, { continueOnFail: false, credentials: { playwrightBrowserApi: LISTED } })))?.message).toBe(off);
+    expect(engine.calls).toHaveLength(0);
+    expect(desktopRuns).not.toHaveBeenCalled();
+    // Require Signed Steps on (its default) and Allow Unsigned Writes off: the run goes ahead, browser and desktop.
+    await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true }, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(1);
+    expect(engine.calls[0].trust).toMatchObject({ required: true, allowUnsignedWrites: false });
+    const { requireSignedSteps: _default, ...unsaved } = RUN_STEPS;
+    await exec(ctxOf(unsaved, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(2);
+    await exec(ctxOf({ ...RUN_STEPS, steps: desktop, startUrl: '', requireSignedSteps: true }, { credentials: { rpaDesktopRunnerApi: runner } }));
+    expect(desktopRuns).toHaveBeenCalledTimes(1);
+  });
+
+  it('signing.required: a browser first run and a browser AI repair still run (the no-write policy holds them)', async () => {
+    vi.stubEnv('RPA_POLICY', json({ version: 1, signing: { required: true } }));
+    const { engine } = engineFor();
+    const credentials = { playwrightBrowserApi: LISTED };
+    const options = { saveTrace: 'never', name: 'items', idPattern: 'SKU-\\d{4}' };
+    const reads = { ...STEPS, steps: [...STEPS.steps, { intent: 'Read the items', extract: { scope: { css: 'main' }, idPattern: 'SKU-\\d{4}' } }] };
+    await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true, steps: '', aiRepair: true, goal: 'Read the items', options }, { credentials, model: {} }));
+    await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true, steps: reads, aiRepair: true, goal: 'Read the items', options }, { credentials, model: {} }));
+    expect(engine.calls).toHaveLength(2);
+    expect(engine.calls[0]).toMatchObject({ script: null, trust: { required: true } });
+    for (const call of engine.calls) {
+      expect(call.repair).toBeDefined();
+      expect(call.repair).not.toHaveProperty('held');
+    }
+  });
+
+  it('signing.required false or left out: Run Steps with Require Signed Steps off runs as before', async () => {
+    for (const policy of [{ version: 1, signing: { required: false } }, { version: 1, signing: { trustedKeys: ['cd'.repeat(32)] } }]) {
+      vi.stubEnv('RPA_POLICY', json(policy));
+      const { engine } = engineFor();
+      await exec(ctxOf({ ...RUN_STEPS, options: { saveTrace: 'never', allowUnsignedWrites: true } }, { credentials: { playwrightBrowserApi: LISTED } }));
+      expect(engine.calls).toHaveLength(1);
+      expect(engine.calls[0].trust).toMatchObject({ required: false, allowUnsignedWrites: true });
+    }
+  });
+
   it('puts the policy hash on Run Steps Data items and on every error item, on no other item, and nowhere without a policy', async () => {
     const text = json({ version: 1 });
     const credentials = { playwrightBrowserApi: LISTED };
