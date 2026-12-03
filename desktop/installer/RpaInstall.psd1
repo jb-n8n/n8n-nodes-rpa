@@ -20,6 +20,7 @@
     'Read-RpaProxyCredentialFile'
     'Read-RpaMsiInput'
     'Get-RpaMsiParameters'
+    'Format-RpaMsiProperties'
     'Read-RpaInstallFile'
     'Get-RpaInstallEnding'
     'Get-RpaInstallLog'

@@ -3,10 +3,11 @@
 //                   its input;
 //   RunUninstaller  runs Uninstall-Rpa.ps1 from there (msiexec /x; not during an upgrade).
 // Each reads its CustomActionData: PACKAGE=<the package folder>, and for the installer ;CONTROL_URL=... up to the end,
-// the properties as Read-RpaMsiInput (RpaInstall.Plan.ps1) reads them. That text, with the enrollment token and the
-// password in it, goes to the script's input as UTF-8 and nowhere else: not on the command line of Windows PowerShell,
-// not into a file, the registry or the MSI log. What the script prints goes into the MSI log, line by line, with any
-// copy of the token or the password replaced by <hidden> (the scripts print neither; this is a second guard). The
+// the properties as Read-RpaMsiInput (RpaInstall.Plan.ps1) reads them. That text, with the hidden ones in it (the
+// enrollment token, the proxy, its user name and password, the bot user's password), goes to the script's input as
+// UTF-8 and nowhere else: not on the command line of Windows PowerShell, not into a file, the registry or the MSI log.
+// What the script prints goes into the MSI log, line by line, with any copy of a hidden value replaced by <hidden>
+// (the scripts print none; this is a second guard). The
 // action fails, and so the MSI rolls back with 1603, when the script ends with another exit code than 0.
 using System;
 using System.Collections.Concurrent;
@@ -22,9 +23,9 @@ namespace Rpa.Msi
   public static class RpaMsiActions
   {
     const string PackageName = "PACKAGE=";
-    // Where the two hidden properties start in the installer's part of the data; the password runs to its end.
-    const string TokenName = ";ENROLLMENT_TOKEN=";
-    const string PasswordName = ";BOTPASSWORD=";
+    // Where the hidden properties start in the installer's part of the data, in their order (MsiHiddenProperties in
+    // RpaInstall.Plan.ps1); each runs up to the next, the bot user's password to the end.
+    static readonly string[] HiddenNames = { ";ENROLLMENT_TOKEN=", ";PROXY=", ";PROXYUSER=", ";PROXYPASSWORD=", ";BOTPASSWORD=" };
     // A value this short is not looked for in the output: replacing it there would garble every line.
     const int HiddenMinimum = 6;
 
@@ -69,15 +70,20 @@ namespace Rpa.Msi
       }
     }
 
-    // The values of the two hidden properties in -text, for the output guard.
+    // The values of the hidden properties in -text, for the output guard; none when one of their names is missing.
     static List<string> Secrets(string text)
     {
       var found = new List<string>();
-      int token = text.IndexOf(TokenName, StringComparison.Ordinal);
-      int password = token < 0 ? -1 : text.IndexOf(PasswordName, token + TokenName.Length, StringComparison.Ordinal);
-      if (token < 0 || password < 0) return found;
-      found.Add(text.Substring(token + TokenName.Length, password - token - TokenName.Length));
-      found.Add(text.Substring(password + PasswordName.Length));
+      int at = text.IndexOf(HiddenNames[0], StringComparison.Ordinal);
+      for (int i = 0; i < HiddenNames.Length; i++)
+      {
+        if (at < 0) return new List<string>();
+        int start = at + HiddenNames[i].Length;
+        int end = i + 1 < HiddenNames.Length ? text.IndexOf(HiddenNames[i + 1], start, StringComparison.Ordinal) : text.Length;
+        if (end < 0) return new List<string>();
+        found.Add(text.Substring(start, end - start));
+        at = end;
+      }
       found.RemoveAll(value => value.Length < HiddenMinimum);
       return found;
     }

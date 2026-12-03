@@ -115,13 +115,15 @@
 #                  one of the install), and upgrade even while the runner is running (a run in progress fails).
 #   -FromMsi       Read the MSI's properties from the input, one text the MSI's custom action writes there (NAME=value,
 #                  joined by ;): CONTROL_URL, MACHINENAME, BOTUSER, SIGNINMODE (unattended, the default; autosignin;
-#                  signedin), WITHBROWSER (0 or 1), and the hidden ENROLLMENT_TOKEN and BOTPASSWORD, which no MSI log
-#                  shows and which reach this script on its input only, never as an argument. They stand for
-#                  -ControlUrl, -Name, -User, the sign-in mode, -WithBrowser, -EnrollmentToken and -UserPassword, with
-#                  -Force (nobody answers a question under msiexec /qn). Without BOTUSER an upgrade keeps the user of the
-#                  install. An upgrade of a machine that dials out keeps its connection, and uses neither CONTROL_URL nor
-#                  the token; an install that n8n connects to is refused (Get-Rpa.ps1 upgrades it). No other parameter
-#                  goes with -FromMsi.
+#                  signedin), WITHBROWSER (0 or 1), PROXY, CONTROL_CA (a full path), and the hidden ENROLLMENT_TOKEN,
+#                  PROXYUSER, PROXYPASSWORD and BOTPASSWORD, which no MSI log shows and which reach this script on its
+#                  input only, never as an argument. They stand for -ControlUrl, -Name, -User, the sign-in mode,
+#                  -WithBrowser, -Proxy, -ControlCa, -EnrollmentToken, -ProxyCredential and -UserPassword, with -Force
+#                  (nobody answers a question under msiexec /qn). Without BOTUSER an upgrade keeps the user of the
+#                  install. An upgrade of a machine that dials out keeps its connection and its route, and uses none of
+#                  CONTROL_URL, MACHINENAME, the token, the proxy and the CA; an install that n8n connects to is refused
+#                  (Get-Rpa.ps1 upgrades it). A first install that fails leaves nothing it made: the undo also removes
+#                  the tasks, the program files and a data directory it created. No other parameter goes with -FromMsi.
 #
 # Unpack the package on a local drive where only you or administrators can change it, for example under your own
 # profile or under C:\Program Files: when it starts, the installer finds the real location of the package and reads
@@ -347,8 +349,9 @@ $package = $check.Package
 Import-Module (Join-Path $package 'RpaInstall.psd1') -Force
 
 $unattendedGiven = $PSBoundParameters.ContainsKey('Unattended')
-# The MSI's properties, from the input, as the parameters above (Get-RpaMsiParameters). The token and the password stay
-# SecureStrings; what is said here names neither.
+$proxyCredentialGiven = $PSBoundParameters.ContainsKey('ProxyCredential')
+# The MSI's properties, from the input, as the parameters above (Get-RpaMsiParameters). The token and the passwords
+# stay SecureStrings; what is said here names none of the hidden ones (Format-RpaMsiProperties).
 if ($FromMsi) {
   $others = @($PSBoundParameters.Keys | Where-Object { $_ -ne 'FromMsi' })
   if ($others.Count -gt 0) {
@@ -365,11 +368,7 @@ if ($FromMsi) {
     Write-Host 'Nothing was changed.'
     exit 1
   }
-  $given = @{ $true = 'given'; $false = 'not given' }
-  Write-Host ('From the MSI: CONTROL_URL {0}, MACHINENAME {1}, BOTUSER {2}, SIGNINMODE {3}, WITHBROWSER {4}, ENROLLMENT_TOKEN {5}, BOTPASSWORD {6}.' -f
-    $(if ($msi.CONTROL_URL) { $msi.CONTROL_URL } else { 'not given' }), $(if ($msi.MACHINENAME) { $msi.MACHINENAME } else { 'not given' }),
-    $(if ($msi.BOTUSER) { $msi.BOTUSER } else { 'not given' }), $(if ($msi.SIGNINMODE) { $msi.SIGNINMODE } else { 'not given' }),
-    $(if ($msi.WITHBROWSER) { $msi.WITHBROWSER } else { 'not given' }), $given[$null -ne $msi.ENROLLMENT_TOKEN], $given[$null -ne $msi.BOTPASSWORD])
+  Write-Host (Format-RpaMsiProperties $msi)
   foreach ($note in $mapped.Notes) { Write-Host $note }
   if ($mapped.Refusals.Count -gt 0) {
     foreach ($refusal in $mapped.Refusals) { Write-Host $refusal }
@@ -380,6 +379,7 @@ if ($FromMsi) {
   $User = $from.User; $UserPassword = $from.UserPassword; $ControlUrl = $from.ControlUrl; $EnrollmentToken = $from.EnrollmentToken
   $Name = $from.Name; $Unattended = [switch]$from.Unattended; $unattendedGiven = $from.UnattendedGiven
   $AutoSignIn = [switch]$from.AutoSignIn; $WithBrowser = [switch]$from.WithBrowser; $Force = [switch]$from.Force
+  $Proxy = $from.Proxy; $ProxyCredential = $from.ProxyCredential; $proxyCredentialGiven = $from.ProxyCredentialGiven; $ControlCa = $from.ControlCa
   $msi = $null; $from = $null
 }
 
@@ -389,8 +389,8 @@ $parameters = @{
   NoBrowser = [bool]$NoBrowser; WithBrowser = [bool]$WithBrowser; NoFirewall = [bool]$NoFirewall; AutoSignIn = [bool]$AutoSignIn; Unattended = [bool]$Unattended
   UnattendedGiven = $unattendedGiven; IdleSeconds = $IdleSeconds; IdleSecondsGiven = $PSBoundParameters.ContainsKey('IdleSeconds'); Force = [bool]$Force
   ControlUrl = $ControlUrl; EnrollmentToken = $EnrollmentToken; EnrollmentTokenFile = $EnrollmentTokenFile; Name = $Name
-  Proxy = $Proxy; ProxyCredential = $ProxyCredential; ProxyCredentialGiven = $PSBoundParameters.ContainsKey('ProxyCredential')
-  ProxyCredentialFile = $ProxyCredentialFile; ControlCa = $null
+  Proxy = $Proxy; ProxyCredential = $ProxyCredential; ProxyCredentialGiven = $proxyCredentialGiven
+  ProxyCredentialFile = $ProxyCredentialFile; ControlCa = $null; FromMsi = [bool]$FromMsi
 }
 # The CA file as a full path (a relative one from the current folder), and the proxy's credentials from their file,
 # before the check that RPA Control answers, which uses both as the RPA Supervisor will.
@@ -484,8 +484,9 @@ if ($upgrade) { Write-Host 'Upgrading RPA:' } else { Write-Host 'Installing RPA:
 try { Invoke-RpaInstallPlan -Plan $plan -Parameters $parameters -SourceDir $package }
 catch {
   Write-Host $_.Exception.Message
-  # The steps up to the one that failed, and why, in the install log (when the install folder is there by then).
-  try { Add-RpaInstallLog $layout (Get-RpaInstallLog -Plan $plan -Version $version -Time ([DateTimeOffset]::Now) -Failure $_.Exception.Message -FailedStep ([string]$_.Exception.Data['Step'])) } catch { }
+  # The steps up to the one that failed, and why, in the install log (when the install folder is there by then). Not
+  # for a first install from the MSI, which leaves nothing it made; the MSI log has these lines.
+  if (-not $FromMsi -or $upgrade) { try { Add-RpaInstallLog $layout (Get-RpaInstallLog -Plan $plan -Version $version -Time ([DateTimeOffset]::Now) -Failure $_.Exception.Message -FailedStep ([string]$_.Exception.Data['Step'])) } catch { } }
   $notPutBack = @($_.Exception.Data['NotPutBack'] | Where-Object { $_ })
   $userKept = $_.Exception.Data['UserKept']
   $dataDirCreated = [bool]$_.Exception.Data['DataDirCreated']

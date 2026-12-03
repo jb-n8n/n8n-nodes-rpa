@@ -11,9 +11,10 @@ What the MSI does:
 - As its last step, as SYSTEM, it runs the installer of that package, which installs RPA unattended (no browser, no
   inbound firewall rule), creates the bot user, and enrolls the machine with RPA Control
   ([section 3 of the Windows guide](windows.md#3-what-the-install-changes) lists every change).
-- When that step fails (RPA Control refuses the token, for example), the installer undoes what it changed, Windows
-  Installer removes the package files, and `msiexec` ends with 1603. Nothing is left that stops the same command from
-  running again.
+- When that step fails on a first install (RPA Control refuses the token, for example), the installer removes what it
+  made and puts back what it changed, Windows Installer removes the package files, and `msiexec` ends with 1603.
+  Nothing is registered and nothing is left: no programs, data directory, service, task or stored password, and no
+  bot user the install created. The same command can run again. A failed upgrade is section 6.
 
 The machines need what [section 1 of the Windows guide](windows.md#1-before-you-start) lists for an install through
 RPA Control: 64-bit Windows Server 2019 or later, RPA Control's `https://` address reachable, and its certificate
@@ -39,14 +40,18 @@ The properties:
 | `BOTPASSWORD` | The password of an existing local `BOTUSER`. Hidden. Leave it out for a user the install creates. |
 | `SIGNINMODE` | `unattended`, the default. A machine that dials out runs unattended, so `autosignin` and `signedin` are refused. |
 | `WITHBROWSER` | `0`, the default. A machine that dials out has no browser, so `1` is refused. |
+| `CONTROL_CA` | The full path of a file on the machine with the certificate of the root CA RPA Control's certificate must chain to (section 7). Default: the Windows trust store. |
+| `PROXY` | The proxy to RPA Control: its address (`http://proxy.example.com:3128`) or its PAC file's URL (section 7). Default: the machine's WinHTTP proxy, else directly. Hidden, as a PAC file's URL can hold a key. |
+| `PROXYUSER` | The proxy's user name, for a proxy that asks for one. Hidden. |
+| `PROXYPASSWORD` | The proxy's password, with `PROXYUSER`. Hidden. |
 
-The installer refuses any other value, with the reason in the log, and changes nothing. The MSI has no property for a
-proxy or for RPA Control's certificate authority (section 7). Settings change only through a new install or an
-upgrade with the properties: a repair (`msiexec /f`) changes nothing and runs no installer.
+The installer refuses any other value, with the reason in the log, and changes nothing. Settings change only through
+a new install or an upgrade with the properties: a repair (`msiexec /f`) changes nothing and runs no installer.
 
 **Hidden** properties: Windows Installer writes `**********` in their place in every log line, the command line it
 logs included, and keeps them out of the registry. The MSI hands them to the installer on its input, never on a
-command line. What it cannot hide is the `msiexec` command line itself: section 4.
+command line, and the installer says only whether each was given. What it cannot hide is the `msiexec` command line
+itself: section 4.
 
 **The version.** Programs and Features shows the name `RPA Runner <version>` and the MSI's version. A release `X.Y.Z`
 is MSI version `X.Y.Z`; a pre-release `X.Y.0-beta.N` comes before it, as `X.(Y-1).(9000+N)`: `0.3.0-beta.2` is
@@ -94,7 +99,8 @@ command line to a whole group. So a rollout uses one token for many machines:
 The token is on the command line: the management tool shows it in its console to whoever can read the app, may write
 it in its logs on each machine (the Intune Management Extension's logs, Configuration Manager's `AppEnforce.log`), and
 Windows records it with each process start where process auditing logs command lines. The MSI's own log does not show
-it. Treat the token as used once the rollout starts: keep it short-lived, approval on, and end it afterwards.
+it. Treat the token as used once the rollout starts: keep it short-lived, approval on, and end it afterwards. The same
+goes for `PROXYPASSWORD`: where the proxy takes the machine's account, leave `PROXYUSER` and `PROXYPASSWORD` out.
 
 ## 5. Enroll at first boot, never image an enrolled machine
 
@@ -107,8 +113,13 @@ task that runs once at startup), so that each machine enrolls with a key of its 
 
 Push the MSI of the new version with the same command line. Windows Installer replaces the version installed (the MSI
 keeps the same upgrade code across versions), and the installer upgrades RPA in place: the enrollment, the machine
-key, the bot user and the data stay, and the token, `CONTROL_URL` and `MACHINENAME` are not used (the log says so).
-An older MSI than the one installed is refused.
+key, the bot user and the data stay, and the token, `CONTROL_URL`, `MACHINENAME` and the route of section 7 are not
+used (the log says so). An older MSI than the one installed is refused.
+
+When an upgrade fails, `msiexec` ends with 1603 and Windows Installer puts the earlier version back, registered as
+before. The installer puts back what it changed: the enrollment, the machine key, the bot user, the data, the service
+and the tasks stay, and the machine connects again. When it failed after it copied the new programs, those stay in
+`C:\Program Files\RPA Runner`; pushing the MSI again finishes the upgrade.
 
 In Intune, add the new version as a new Win32 app with its own detection rule, and set **Supersedence** to the old one
 with **Uninstall previous version: No**. In Configuration Manager, add a supersedence relationship on the new
@@ -120,14 +131,22 @@ directly is refused: switch it with `rpa enroll` first ([section 5 of the Window
 
 ## 7. Network: the proxy and RPA Control's certificate
 
-- **Proxy**: the RPA Supervisor holds a long connection to RPA Control and uses the machine's system proxy when one is
-  set. Put RPA Control's host name on the proxy's bypass list (and on any proxy that inspects TLS), so that the
-  connection goes straight to it: a proxy that ends long connections or replaces the certificate breaks it.
-- **The certificate**: each machine checks RPA Control's certificate against the Windows trust store. With your own
-  certificate authority, deploy its certificate to **Trusted Root Certification Authorities** of the machines first
-  (a group policy, or an Intune trusted certificate profile). The MSI has no `CONTROL_CA` property to pin RPA Control
-  to one authority: in production, use a certificate authority for RPA Control that issues nothing else the machines
-  trust.
+The properties give what `-Proxy`, `-ProxyCredential` and `-ControlCa` give the installer by hand; the
+[proxy guide](windows-proxy.md) has the rules, what the machine says, and what to do when it is refused. The install
+checks the route before its first step, so a proxy or a CA that would fail refuses the install before anything
+changes. An upgrade keeps the route of the enrollment; to change it, enroll the machine again with `rpa enroll`.
+
+- **Proxy**: without `PROXY`, the machine takes its WinHTTP proxy (`netsh winhttp show proxy`), else goes directly.
+  With `PROXYUSER` and `PROXYPASSWORD`, they go to the proxy as the proxy guide's table says, and the machine keeps
+  them encrypted for itself (DPAPI); without them, a proxy that asks gets the machine's account (NTLM or Negotiate),
+  which puts no password on a command line. The RPA Supervisor holds a long connection to RPA Control: put RPA
+  Control's host name on the bypass list of a proxy that ends long connections or inspects TLS.
+- **The certificate**: without `CONTROL_CA`, each machine checks RPA Control's certificate against the Windows trust
+  store; with your own certificate authority, deploy its certificate to **Trusted Root Certification Authorities**
+  first (a group policy, or an Intune trusted certificate profile). With `CONTROL_CA`, only a certificate that chains to
+  that root CA is accepted, and a proxy that inspects TLS is refused. Pin it in production. Put the file on each
+  machine before the install, in a folder only administrators can change, and give its full path; the machine keeps a
+  copy, so the file can go afterwards.
 
 ## 8. Signed packages and application control
 

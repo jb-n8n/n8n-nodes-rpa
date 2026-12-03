@@ -8,8 +8,11 @@
   last step before the install is committed, its custom action (actions\RpaMsiActions.cs, deferred, as SYSTEM) runs
   Install-Rpa.ps1 -FromMsi from there and writes the properties below to the installer's input. That installer makes
   the machine dial out to RPA Control and enrolls it; on a machine the MSI installed before, it upgrades and keeps the
-  enrollment. A repair or a modify runs no installer. When it fails, the action fails, the installer undoes what it changed, Windows Installer removes the
-  package again, and msiexec ends with 1603; the same command can then run again. On removal (msiexec /x) the action
+  enrollment. A repair or a modify runs no installer. When a first install fails, the action fails, the installer
+  removes what it made (the tasks, the programs, a data directory it created, a bot user it created, and puts back
+  what it changed), Windows Installer removes the package again, and msiexec ends with 1603: nothing is registered or
+  left, and the same command can run again. When an upgrade fails, Windows Installer puts the earlier product back,
+  and the installer keeps the install with its enrollment and data. On removal (msiexec /x) the action
   runs Uninstall-Rpa.ps1 before the package goes: the service, the tasks and the programs go; C:\ProgramData\RPA Runner
   (with the enrollment), the bot user and the machine key stay, and the MSI log says so.
 
@@ -21,6 +24,12 @@
     BOTPASSWORD       the password of an existing BOTUSER; hidden
     SIGNINMODE        unattended (default), autosignin or signedin
     WITHBROWSER       0 (default) or 1
+    CONTROL_CA        the full path of the file of the root CA RPA Control's certificate must chain to (default: the
+                      Windows trust store)
+    PROXY             the proxy to RPA Control, its address or its PAC file's URL (default: the WinHTTP proxy, else
+                      none); hidden, since a PAC file's URL can hold a key in its query
+    PROXYUSER         the proxy's user name; hidden
+    PROXYPASSWORD     the proxy's password; hidden
   Hidden: in MsiHiddenProperties, so no MSI log shows their values, also not the command line it logs. They reach the
   custom action only in its CustomActionData (the property RpaInstall, hidden too, set by an action whose target is
   hidden), and the custom action writes them to the installer's input: no registry value, no file, no command line.
@@ -32,8 +41,10 @@
   <Package Name="RPA Runner $(var.RpaVersion)" Manufacturer="n8n RPA contributors" Version="$(var.RpaMsiVersion)"
            UpgradeCode="5A0A1DC9-5EC5-4D19-88D1-2286361522A2" Scope="perMachine" Language="1033">
     <SummaryInformation Description="RPA Runner $(var.RpaVersion), the Windows machine of RPA for n8n, which dials out to RPA Control" />
-    <!-- A rebuild of the same version replaces the one installed; an older one is refused. -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of RPA Runner is installed. Uninstall it first to install this one." />
+    <!-- A rebuild of the same version replaces the one installed; an older one is refused. The earlier product is
+         removed inside the upgrade's transaction (afterInstallInitialize), so a failed upgrade puts it back; the
+         default (afterInstallValidate) would leave no product registered. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of RPA Runner is installed. Uninstall it first to install this one." />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="CONTROL_URL" Secure="yes" />
@@ -41,9 +52,13 @@
     <Property Id="BOTUSER" Secure="yes" />
     <Property Id="SIGNINMODE" Secure="yes" />
     <Property Id="WITHBROWSER" Secure="yes" />
+    <Property Id="CONTROL_CA" Secure="yes" />
     <Property Id="ENROLLMENT_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="PROXY" Secure="yes" Hidden="yes" />
+    <Property Id="PROXYUSER" Secure="yes" Hidden="yes" />
+    <Property Id="PROXYPASSWORD" Secure="yes" Hidden="yes" />
     <Property Id="BOTPASSWORD" Secure="yes" Hidden="yes" />
-    <!-- The deferred action's data, which holds the two above. -->
+    <!-- The deferred action's data, which holds the hidden ones above. -->
     <Property Id="RpaInstall" Hidden="yes" />
     <!-- Settings change through the MSI's properties and a new install, not through Programs and Features. -->
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -70,7 +85,7 @@
     <Binary Id="RpaMsiActions" SourceFile="$(var.RpaActionsDll)" />
     <!-- The order is the one Read-RpaMsiInput (RpaInstall.Plan.ps1) reads; the custom action takes PACKAGE off. -->
     <CustomAction Id="RpaInstallData" Property="RpaInstall" HideTarget="yes"
-                  Value="PACKAGE=[RpaPackageDir];CONTROL_URL=[CONTROL_URL];MACHINENAME=[MACHINENAME];BOTUSER=[BOTUSER];SIGNINMODE=[SIGNINMODE];WITHBROWSER=[WITHBROWSER];ENROLLMENT_TOKEN=[ENROLLMENT_TOKEN];BOTPASSWORD=[BOTPASSWORD]" />
+                  Value="PACKAGE=[RpaPackageDir];CONTROL_URL=[CONTROL_URL];MACHINENAME=[MACHINENAME];BOTUSER=[BOTUSER];SIGNINMODE=[SIGNINMODE];WITHBROWSER=[WITHBROWSER];CONTROL_CA=[CONTROL_CA];ENROLLMENT_TOKEN=[ENROLLMENT_TOKEN];PROXY=[PROXY];PROXYUSER=[PROXYUSER];PROXYPASSWORD=[PROXYPASSWORD];BOTPASSWORD=[BOTPASSWORD]" />
     <CustomAction Id="RpaInstall" BinaryRef="RpaMsiActions" DllEntry="RunInstaller" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
     <CustomAction Id="RpaUninstallData" Property="RpaUninstall" Value="PACKAGE=[RpaPackageDir]" />
     <CustomAction Id="RpaUninstall" BinaryRef="RpaMsiActions" DllEntry="RunUninstaller" Execute="deferred" Impersonate="no" Return="check" />

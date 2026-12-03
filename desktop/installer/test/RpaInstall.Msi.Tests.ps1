@@ -33,39 +33,57 @@ BeforeAll {
 }
 
 Describe 'The properties the MSI hands to Install-Rpa.ps1 -FromMsi' {
-  It 'are the plan''s, without POOL (the token carries it), the two secrets last' {
+  It 'are the plan''s, without POOL (the token carries it), the secrets last, the bot user''s password at the end' {
     $script:Properties | Should -Not -Contain 'POOL'
-    foreach ($name in 'CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'ENROLLMENT_TOKEN', 'BOTPASSWORD') { $script:Properties | Should -Contain $name }
-    $script:Hidden | Should -BeExactly @('ENROLLMENT_TOKEN', 'BOTPASSWORD')
-    $script:Properties[-2..-1] | Should -BeExactly $script:Hidden
+    foreach ($name in 'CONTROL_URL', 'CONTROL_CA', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'PROXY', 'ENROLLMENT_TOKEN', 'BOTPASSWORD') { $script:Properties | Should -Contain $name }
+    $script:Hidden | Should -BeExactly @('ENROLLMENT_TOKEN', 'PROXY', 'PROXYUSER', 'PROXYPASSWORD', 'BOTPASSWORD')
+    $script:Properties[(-$script:Hidden.Count)..-1] | Should -BeExactly $script:Hidden
   }
 
-  It 'declares PROXY and CONTROL_CA exactly when Install-Rpa.ps1 takes -Proxy and -ControlCa' {
-    $parameters = ([Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir 'Install-Rpa.ps1'), [ref]$null, [ref]$null)).ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }
-    ($script:Properties -contains 'PROXY') | Should -Be ($parameters -contains 'Proxy')
-    ($script:Properties -contains 'CONTROL_CA') | Should -Be ($parameters -contains 'ControlCa')
+  # A proxy or CA parameter added to Install-Rpa.ps1 fails this until the MSI has its property.
+  It 'has one property for each proxy and CA parameter of Install-Rpa.ps1' {
+    $parameters = @(([Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir 'Install-Rpa.ps1'), [ref]$null, [ref]$null)).ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+    $route = @{ Proxy = @('PROXY'); ProxyCredential = @('PROXYUSER', 'PROXYPASSWORD'); ProxyCredentialFile = @('PROXYUSER', 'PROXYPASSWORD'); ControlCa = @('CONTROL_CA') }
+    @($parameters | Where-Object { $_ -match '^(Proxy|ControlCa)' } | Sort-Object) | Should -BeExactly @($route.Keys | Sort-Object)
+    foreach ($names in $route.Values) { foreach ($name in $names) { $script:Properties | Should -Contain $name } }
   }
 
   It 'reads every property, the secrets as SecureStrings' {
     $token = New-MadeUp 'rpa_et_'
     $password = New-MadeUp 'Pw-'
-    $read = Read-Input (New-MsiInput @{ CONTROL_URL = 'https://rpa.example.com'; MACHINENAME = 'bot-07'; BOTUSER = 'rpa-fleet'; SIGNINMODE = 'unattended'; WITHBROWSER = '0'; ENROLLMENT_TOKEN = $token; BOTPASSWORD = $password })
+    $proxy = New-MadeUp 'https://wpad.example.com/proxy.pac?key='
+    $proxyUser = New-MadeUp 'CORP\u-'
+    $proxyPassword = New-MadeUp 'Px-'
+    $read = Read-Input (New-MsiInput @{ CONTROL_URL = 'https://rpa.example.com'; MACHINENAME = 'bot-07'; BOTUSER = 'rpa-fleet'; SIGNINMODE = 'unattended'; WITHBROWSER = '0'
+        CONTROL_CA = 'C:\ca\rpa-ca.cer'; ENROLLMENT_TOKEN = $token; PROXY = $proxy; PROXYUSER = $proxyUser; PROXYPASSWORD = $proxyPassword; BOTPASSWORD = $password })
     $read.CONTROL_URL | Should -BeExactly 'https://rpa.example.com'
     $read.MACHINENAME | Should -BeExactly 'bot-07'
     $read.BOTUSER | Should -BeExactly 'rpa-fleet'
     $read.SIGNINMODE | Should -BeExactly 'unattended'
     $read.WITHBROWSER | Should -BeExactly '0'
-    $read.ENROLLMENT_TOKEN | Should -BeOfType [Security.SecureString]
-    $read.BOTPASSWORD | Should -BeOfType [Security.SecureString]
+    $read.CONTROL_CA | Should -BeExactly 'C:\ca\rpa-ca.cer'
+    foreach ($name in $script:Hidden) { $read[$name] | Should -BeOfType [Security.SecureString] }
     Show-Secure $read.ENROLLMENT_TOKEN | Should -BeExactly $token
+    Show-Secure $read.PROXY | Should -BeExactly $proxy
+    Show-Secure $read.PROXYUSER | Should -BeExactly $proxyUser
+    Show-Secure $read.PROXYPASSWORD | Should -BeExactly $proxyPassword
     Show-Secure $read.BOTPASSWORD | Should -BeExactly $password
   }
 
   It 'takes a password with ; and = and the names of other properties in it whole (it comes last)' {
-    $password = ';BOTUSER=x;' + (New-MadeUp 'a=b;') + ' '
+    $password = ';BOTUSER=x;;PROXYPASSWORD=y;' + (New-MadeUp 'a=b;') + ' '
     $read = Read-Input (New-MsiInput @{ CONTROL_URL = 'https://rpa.example.com'; BOTPASSWORD = $password })
     Show-Secure $read.BOTPASSWORD | Should -BeExactly $password
     $read.BOTUSER | Should -BeExactly ''
+    $read.PROXYPASSWORD | Should -BeNullOrEmpty
+  }
+
+  # The proxy's password would end at ;BOTPASSWORD= and leave the rest in the bot user's password.
+  It 'refuses a value that holds ;<the next name>=, without showing it' {
+    $proxyPassword = New-MadeUp 'Px-'
+    $thrown = $null
+    try { Read-Input (New-MsiInput @{ CONTROL_URL = 'https://rpa.example.com'; PROXYPASSWORD = "$proxyPassword;BOTPASSWORD=$proxyPassword"; BOTPASSWORD = 'other' }) } catch { $thrown = $_.Exception.Message }
+    $thrown | Should -BeExactly 'A value given to the MSI holds ;BOTPASSWORD=, which cannot be told from where BOTPASSWORD starts. Leave that text out of the values.'
   }
 
   It 'reads an empty property as empty text, and an empty secret as none' {
@@ -109,8 +127,12 @@ Describe 'Get-RpaMsiParameters: the MSI properties as Install-Rpa.ps1 parameters
       foreach ($key in $Values.Keys) { $properties[$key] = $Values[$key] }
       Get-RpaMsiParameters -Properties $properties -Install $Install
     }
-    $script:Token = New-Object Security.SecureString
-    'rpa_et_test'.ToCharArray() | ForEach-Object { $script:Token.AppendChar($_) }
+    function New-Secure([string]$Text) {
+      $secure = New-Object Security.SecureString
+      $Text.ToCharArray() | ForEach-Object { $secure.AppendChar($_) }
+      $secure
+    }
+    $script:Token = New-Secure 'rpa_et_test'
   }
 
   It 'a first install: the address, the token, the name, the user and its password, unattended, without a question' {
@@ -162,13 +184,65 @@ Describe 'Get-RpaMsiParameters: the MSI properties as Install-Rpa.ps1 parameters
     (Get-Mapped @{ ENROLLMENT_TOKEN = $script:Token } $null).Refusals | Should -Contain 'The MSI installs a machine that dials out to RPA Control: give CONTROL_URL (its https address) and ENROLLMENT_TOKEN. To install a machine that n8n connects to, use Get-Rpa.ps1.'
   }
 
-  It 'an upgrade of a machine that dials out keeps its connection: the address, the name and the token are not used' {
-    $mapped = Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token; MACHINENAME = 'bot-07' } $script:Outbound
+  It 'a first install: the proxy, its user name and password as a PSCredential, and the pinned CA' {
+    $proxyPassword = New-Secure 'proxy-password'
+    $mapped = Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token; PROXY = (New-Secure ' http://proxy.example.com:3128 ')
+      PROXYUSER = (New-Secure 'CORP\rpa-proxy'); PROXYPASSWORD = $proxyPassword; CONTROL_CA = 'C:\ca\rpa-ca.cer' } $null
+    $mapped.Refusals | Should -BeNullOrEmpty
+    $p = $mapped.Parameters
+    $p.Proxy | Should -BeExactly 'http://proxy.example.com:3128'
+    $p.ProxyCredential | Should -BeOfType [Management.Automation.PSCredential]
+    $p.ProxyCredential.UserName | Should -BeExactly 'CORP\rpa-proxy'
+    [object]::ReferenceEquals($p.ProxyCredential.Password, $proxyPassword) | Should -BeTrue
+    $p.ProxyCredentialGiven | Should -BeTrue
+    $p.ControlCa | Should -BeExactly 'C:\ca\rpa-ca.cer'
+  }
+
+  It 'without them: no proxy (the WinHTTP proxy, else directly), no credential, the Windows trust store' {
+    $p = (Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token } $null).Parameters
+    $p.Proxy | Should -BeExactly ''
+    $p.ProxyCredential | Should -BeNullOrEmpty
+    $p.ProxyCredentialGiven | Should -BeFalse
+    $p.ControlCa | Should -BeExactly ''
+  }
+
+  It 'refuses <Why>' -ForEach @(
+    @{ Why = 'PROXYUSER without PROXYPASSWORD'; User = 'rpa-proxy'; Password = $null; Ca = ''; Expected = "PROXYUSER and PROXYPASSWORD go together: give both for a proxy that asks for them, or neither, and the proxy gets this machine's account." }
+    @{ Why = 'PROXYPASSWORD without PROXYUSER'; User = $null; Password = 'x'; Ca = ''; Expected = "PROXYUSER and PROXYPASSWORD go together: give both for a proxy that asks for them, or neither, and the proxy gets this machine's account." }
+    @{ Why = 'a blank PROXYUSER'; User = '  '; Password = 'x'; Ca = ''; Expected = "PROXYUSER and PROXYPASSWORD go together: give both for a proxy that asks for them, or neither, and the proxy gets this machine's account." }
+    @{ Why = 'a CONTROL_CA that is not a full path'; User = $null; Password = $null; Ca = 'rpa-ca.cer'; Expected = "CONTROL_CA=rpa-ca.cer is not a full path: give the full path of the CA certificate's file on this machine." }
+  ) {
+    $values = @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token; PROXY = (New-Secure 'http://proxy.example.com:3128'); CONTROL_CA = $Ca }
+    if ($null -ne $User) { $values.PROXYUSER = New-Secure $User }
+    if ($null -ne $Password) { $values.PROXYPASSWORD = New-Secure $Password }
+    (Get-Mapped $values $null).Refusals | Should -BeExactly @($Expected)
+  }
+
+  It 'the proxy and its credential reach the plan, which checks them as it checks -Proxy and -ProxyCredential' {
+    $p = (Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token; PROXY = (New-Secure 'http://wpad.example.com/proxy.pac')
+        PROXYUSER = (New-Secure 'rpa-proxy'); PROXYPASSWORD = (New-Secure 'x') } $null).Parameters
+    $parameters = @{ RunnerPort = 8765; BrowserPort = 3000; AllowFrom = @(); AllowFromAnyAddress = $false; IncludePublicNetwork = $false; Address = $null
+      NoBrowser = $false; NoFirewall = $false; IdleSeconds = 15; IdleSecondsGiven = $false; EnrollmentTokenFile = $null; ProxyCredentialFile = $null }
+    foreach ($key in $p.Keys) { $parameters[$key] = $p[$key] }
+    $missing = @{ Exists = $false; IsLink = $false; Links = 0; OwnerTrusted = $false; Owner = '' }
+    $facts = @{ IsAdmin = $true; Is64Bit = $true; OsBuild = 20348; IsServer = $true; UserExists = $false; UserIsDomain = $false; PortsInUse = @{}
+      Installed = $false; RemoteDesktopPort = 3389; DataDir = 'C:\ProgramData\RPA Runner'; DataDirState = $missing; LogDirState = $missing
+      PolicyBackupsState = $missing; PolicyChangesState = $missing; SupervisorDirState = $missing; DataFiles = @{}; EarlierUsers = @() }
+    (Get-RpaInstallPlan -Parameters $parameters -Facts $facts).Refusals | Should -Contain '-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http: credentials are sent only to a proxy given by its address (-Proxy http://host:port) or named by a PAC file fetched over https://, because a PAC file fetched over http:// can be changed on the way to name another proxy.'
+  }
+
+  It 'an upgrade of a machine that dials out keeps its connection and route: the address, the name, the token, the proxy and the CA are not used' {
+    $mapped = Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token; MACHINENAME = 'bot-07'; PROXY = (New-Secure 'http://proxy.example.com:3128')
+      PROXYUSER = (New-Secure 'rpa-proxy'); PROXYPASSWORD = (New-Secure 'x'); CONTROL_CA = 'C:\ca\rpa-ca.cer' } $script:Outbound
     $mapped.Refusals | Should -BeNullOrEmpty
     $mapped.Parameters.ControlUrl | Should -BeExactly ''
     $mapped.Parameters.EnrollmentToken | Should -BeNullOrEmpty
     $mapped.Parameters.Name | Should -BeExactly ''
-    $mapped.Notes | Should -Contain 'This machine is enrolled with RPA Control already, and the upgrade keeps that: CONTROL_URL, MACHINENAME and ENROLLMENT_TOKEN are not used, and the token keeps its uses.'
+    $mapped.Parameters.Proxy | Should -BeExactly ''
+    $mapped.Parameters.ProxyCredential | Should -BeNullOrEmpty
+    $mapped.Parameters.ControlCa | Should -BeExactly ''
+    $mapped.Notes | Should -BeExactly @('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN, PROXYUSER and PROXYPASSWORD are not used, and the token keeps its uses.')
+    (Get-Mapped @{ PROXY = (New-Secure 'http://proxy.example.com:3128') } $script:Outbound).Notes.Count | Should -Be 1
     (Get-Mapped @{} $script:Outbound).Notes | Should -BeNullOrEmpty
   }
 
@@ -220,6 +294,17 @@ Describe 'Install-Rpa.ps1 -FromMsi' {
     $read | Should -BeGreaterThan $check
     $plan | Should -BeGreaterThan $read
     $script:Source | Should -Match 'UnattendedGiven = \$unattendedGiven'
+    $script:Source | Should -Match 'ProxyCredentialGiven = \$proxyCredentialGiven'
+    $script:Source | Should -Match 'FromMsi = \[bool\]\$FromMsi'
+  }
+
+  It 'says which properties it got, with the value of a public one only' {
+    $proxy = New-MadeUp 'https://wpad.example.com/proxy.pac?key='
+    $user = New-MadeUp 'CORP\u-'
+    $read = Read-Input (New-MsiInput @{ CONTROL_URL = 'https://rpa.example.com'; MACHINENAME = 'bot-07'; CONTROL_CA = 'C:\ca\rpa-ca.cer'; PROXY = $proxy; PROXYUSER = $user; PROXYPASSWORD = 'x' })
+    $said = Format-RpaMsiProperties $read
+    $said | Should -BeExactly 'From the MSI: CONTROL_URL https://rpa.example.com, MACHINENAME bot-07, BOTUSER not given, SIGNINMODE not given, WITHBROWSER not given, CONTROL_CA C:\ca\rpa-ca.cer, ENROLLMENT_TOKEN not given, PROXY given, PROXYUSER given, PROXYPASSWORD given, BOTPASSWORD not given.'
+    $script:Source | Should -Match 'Write-Host \(Format-RpaMsiProperties \$msi\)'
   }
 }
 
@@ -275,7 +360,7 @@ Describe 'Rpa.wxs' {
       $property[0].Secure | Should -BeExactly 'yes' -Because $name
       $property[0].HasAttribute('Value') | Should -BeFalse -Because "$name has no default"
     }
-    @(Select-Wix "//w:Property[@Hidden='yes']" | ForEach-Object { $_.Id } | Sort-Object) | Should -BeExactly @('BOTPASSWORD', 'ENROLLMENT_TOKEN', 'RpaInstall')
+    @(Select-Wix "//w:Property[@Hidden='yes']" | ForEach-Object { $_.Id } | Sort-Object) | Should -BeExactly @(@($script:Hidden) + 'RpaInstall' | Sort-Object)
   }
 
   It 'hands every property to the deferred action in the order Read-RpaMsiInput reads them, behind the package folder' {
@@ -335,6 +420,8 @@ Describe 'Rpa.wxs' {
     $script:Package.Name | Should -BeExactly 'RPA Runner $(var.RpaVersion)'
     @(Select-Wix '//w:MajorUpgrade').Count | Should -Be 1
     @(Select-Wix '//w:MajorUpgrade')[0].AllowSameVersionUpgrades | Should -BeExactly 'yes'
+    # The earlier product's removal is in the upgrade's transaction: a failed upgrade puts it back.
+    @(Select-Wix '//w:MajorUpgrade')[0].Schedule | Should -BeExactly 'afterInstallInitialize'
   }
 
   It 'installs the package under Program Files\RPA package\msi, in a folder no command line can move' {
@@ -353,6 +440,11 @@ Describe 'The MSI''s custom action' {
     $arguments = [regex]::Matches($script:Action, 'Arguments = (.+);') | ForEach-Object { $_.Groups[1].Value }
     @($arguments).Count | Should -Be 1
     $arguments | Should -Not -Match '(?i)data|input|token|password'
+  }
+
+  It 'masks the hidden properties in what the script prints, in the order the installer reads them' {
+    $script:Action -match 'HiddenNames = \{ ([^}]+) \}' | Should -BeTrue
+    @([regex]::Matches($Matches[1], '";([A-Z_]+)="') | ForEach-Object { $_.Groups[1].Value }) | Should -BeExactly $script:Hidden
   }
 }
 

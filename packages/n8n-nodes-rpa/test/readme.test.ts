@@ -273,7 +273,7 @@ describe('the fleet guide (the MSI)', () => {
 
   it('lists exactly the public properties the MSI declares, the hidden ones as hidden', () => {
     const declared = [...wxs.matchAll(/<Property Id="([A-Z_]+)" Secure="yes"( Hidden="yes")? \/>/g)];
-    expect(declared.map((m) => m[1])).toEqual(['CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'ENROLLMENT_TOKEN', 'BOTPASSWORD']);
+    expect(declared.map((m) => m[1])).toEqual(['CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'CONTROL_CA', 'ENROLLMENT_TOKEN', 'PROXY', 'PROXYUSER', 'PROXYPASSWORD', 'BOTPASSWORD']);
     const rows = [...doc.fleet.matchAll(/^\| `([A-Z_]+)` \| (.+) \|$/gm)];
     expect(rows.map((m) => m[1]).sort()).toEqual(declared.map((m) => m[1]).sort());
     for (const m of declared) expect(rows.find((r) => r[1] === m[1])![2].includes('Hidden'), m[1]).toBe(Boolean(m[2]));
