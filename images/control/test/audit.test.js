@@ -31,7 +31,14 @@ import { testCertificate } from './tls-helpers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (promise, ms, what) => Promise.race([promise, sleep(ms).then(() => { throw new Error(`${what}: not within ${ms} ms`); })]);
-const until = async (cond, ms, what) => within((async () => { while (!(await cond())) await sleep(10); })(), ms, what);
+/** Resolves once cond() holds; fails after ms, and stops checking then (a check left running keeps the file running). */
+const until = async (cond, ms, what) => {
+  const end = performance.now() + ms;
+  while (!(await cond())) {
+    if (performance.now() >= end) throw new Error(`${what}: not within ${ms} ms`);
+    await sleep(10);
+  }
+};
 const DAY = 86_400_000;
 const FUTURE = '2999-01-01T00:00:00Z';
 

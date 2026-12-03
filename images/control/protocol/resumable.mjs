@@ -1,11 +1,16 @@
 // The resumable data channel of rpa-control/1 (docs/reference/rpa-control-protocol.md, Resumable data channel): the
 // names, frame layout, limits and error codes RPA Control needs to agree a channel, route a resume and keep a dropped
-// channel's record. RPA Control relays the channel's frames without reading them, so it has no frame codec.
+// channel's record; the worker's X-RPA-Features header; and the two fields RPA Control adds to `open` and `ready`
+// (parseChannelOffer runs the cases of protocol/fixtures/resume/offer.json). RPA Control relays the channel's frames
+// without reading them, so it has no frame codec.
 //
 // Copies of this contract exist on purpose: this one (RPA Control, Node), the engine's
 // (packages/engine/src/desktop/resumable.ts, published alone) and the RPA Supervisor's
 // (desktop/runner/src/Rpa.Supervisor.Core/Control/ResumableFrames.cs: C#). Each checks itself against
 // protocol/fixtures/resume. A change goes to the document, the fixtures and all copies together. Zero dependencies.
+import { ControlProtocolError } from './errors.mjs';
+import { CONTROL_LIMITS } from './limits.mjs';
+import { matchesFormat, parseSecret } from './messages.mjs';
 
 /** The feature token: a machine lists it in its heartbeat, a worker in X-RPA-Features, RPA Control in channelFeatures. */
 export const RESUME_FEATURE = 'resumable-channel';
@@ -65,3 +70,70 @@ export const RESUME_ERRORS = Object.freeze({
   resume_refused: Object.freeze({ http: null, close: null, frame: true, sender: 'machine', worker: 'stop' }),
   resume_lost: Object.freeze({ http: null, close: null, frame: true, sender: 'machine', worker: 'stop' }),
 });
+
+const invalid = (field) => new ControlProtocolError('invalid_message', field);
+const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+const trimSpaces = (s) => s.replace(/^[ \t]+|[ \t]+$/g, '');
+
+/**
+ * The features a worker announces on its connect request: the X-RPA-Features header from the request's raw headers
+ * (name, value, name, value, ...: Node joins a repeated header into one value, so the count comes from these). Tokens
+ * are separated by commas, with spaces and tabs around them allowed, at most maxFeatures. Absent (or blank): none. A
+ * second header, an empty token or a token outside the feature format throws invalid_message at "x-rpa-features".
+ */
+export function parseFeaturesHeader(rawHeaders) {
+  const name = asciiLower(RESUME_HEADERS.features);
+  const values = [];
+  for (let i = 0; i + 1 < (rawHeaders?.length ?? 0); i += 2) if (asciiLower(String(rawHeaders[i])) === name) values.push(String(rawHeaders[i + 1]));
+  if (values.length === 0) return [];
+  if (values.length > 1) throw invalid(name);
+  if (trimSpaces(values[0]) === '') return [];
+  const tokens = values[0].split(',').map(trimSpaces);
+  if (tokens.length > CONTROL_LIMITS.maxFeatures || !tokens.every((t) => matchesFormat('feature', t))) throw invalid(name);
+  return tokens;
+}
+
+/** Keeps a secret out of JSON.stringify, console.log and a spread: readable by name, but not enumerable. */
+const withSecret = (obj, value) => Object.defineProperty(obj, 'channelSecret', { value, enumerable: false });
+
+/**
+ * Reads channelFeatures and channelSecret from an `open` (the machine) or `ready` (the worker) message as an object.
+ * Without channelFeatures the channel runs as version 1 describes. channelSecret is there exactly when channelFeatures
+ * holds the feature, except in the ready that answers a resume (`resume: true`), which names the feature and never
+ * carries a secret. Returns { channelFeatures, resumable, channelSecret (not enumerable) } or throws invalid_message
+ * at the field.
+ */
+export function parseChannelOffer(message, { resume = false } = {}) {
+  let channelFeatures = [];
+  if (Object.hasOwn(message, RESUME_FIELDS.channelFeatures)) {
+    const v = message[RESUME_FIELDS.channelFeatures];
+    if (!Array.isArray(v) || v.length > CONTROL_LIMITS.maxFeatures || !v.every((t) => matchesFormat('feature', t))) throw invalid(RESUME_FIELDS.channelFeatures);
+    channelFeatures = [...v];
+  }
+  const resumable = channelFeatures.includes(RESUME_FEATURE);
+  if (resume && !resumable) throw invalid(RESUME_FIELDS.channelFeatures);
+  const hasSecret = Object.hasOwn(message, RESUME_FIELDS.channelSecret);
+  if (resume || !resumable) {
+    if (hasSecret) throw invalid(RESUME_FIELDS.channelSecret);
+    return { channelFeatures, resumable };
+  }
+  let secret;
+  try {
+    secret = parseSecret(RESUME_SECRET_KIND, message[RESUME_FIELDS.channelSecret]);
+  } catch {
+    throw invalid(RESUME_FIELDS.channelSecret);
+  }
+  return withSecret({ channelFeatures, resumable }, secret);
+}
+
+/**
+ * A control message (JSON text, built by messages.mjs) with the two fields of a resumable channel added: the feature,
+ * and the secret when one is given (`open` and the first `ready`; never the ready that answers a resume). The result is
+ * read back with parseChannelOffer, so nothing invalid leaves. It carries the secret: send it, never log or keep it.
+ */
+export function withChannelOffer(text, { secret } = {}) {
+  const m = { ...JSON.parse(text), [RESUME_FIELDS.channelFeatures]: [RESUME_FEATURE] };
+  if (secret !== undefined) m[RESUME_FIELDS.channelSecret] = secret;
+  parseChannelOffer(m, { resume: secret === undefined });
+  return JSON.stringify(m);
+}

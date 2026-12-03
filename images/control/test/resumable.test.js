@@ -1,13 +1,15 @@
 // The resumable data channel in RPA Control: its constants are the ones protocol/fixtures/resume/constants.json fixes,
 // they agree with rpa-control/1, and the document's section on the channel names the same codes and limits. RPA
-// Control relays the channel's frames without reading them, so it holds the constants only; the engine and the RPA
-// Supervisor run the frame and window cases. node:test, no dependencies.
+// Control relays the channel's frames without reading them, so it holds the constants and runs the offer cases (the two
+// fields it adds to open and ready) and its X-RPA-Features header; the engine and the RPA Supervisor run the frame and
+// window cases. node:test, no dependencies.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { message, newSecret } from '../protocol/messages.mjs';
 import {
-  RESUME_DATA_FLAGS, RESUME_ERRORS, RESUME_FEATURE, RESUME_FIELDS, RESUME_FRAME_BYTES, RESUME_FRAME_KINDS, RESUME_HEADERS, RESUME_LIMITS,
-  RESUME_QUERY, RESUME_SECRET_KIND,
+  parseChannelOffer, parseFeaturesHeader, RESUME_DATA_FLAGS, RESUME_ERRORS, RESUME_FEATURE, RESUME_FIELDS, RESUME_FRAME_BYTES, RESUME_FRAME_KINDS,
+  RESUME_HEADERS, RESUME_LIMITS, RESUME_QUERY, RESUME_SECRET_KIND, withChannelOffer,
 } from '../protocol/resumable.mjs';
 import { CONTROL_ERRORS, CONTROL_FORMATS, CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_SECRET_PREFIXES } from '../protocol/limits.mjs';
 
@@ -48,6 +50,42 @@ test('they agree with rpa-control/1', () => {
   // A frame of the largest file answer fits the cap with room for the requests around it.
   assert.ok(RESUME_LIMITS.maxFrameBytes < RESUME_LIMITS.maxUnackedBytesPerChannel);
   assert.ok(RESUME_LIMITS.maxUnackedBytesPerChannel < RESUME_LIMITS.engineBudgetBytes);
+});
+
+test('offer.json: channelFeatures and channelSecret of open and ready read as the shared cases say; the secret is not enumerable', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('offer.json', FIXTURES), 'utf8'));
+  for (const c of cases) {
+    if (c.expect.error) {
+      assert.throws(() => parseChannelOffer(c.message, { resume: c.resume }), (e) => e.code === c.expect.error.code && e.field === c.expect.error.field, c.name);
+      continue;
+    }
+    const offer = parseChannelOffer(c.message, { resume: c.resume });
+    assert.deepEqual({ ...offer, ...(offer.channelSecret ? { channelSecret: offer.channelSecret } : {}) }, c.expect.value, c.name);
+    if (offer.channelSecret) assert.doesNotMatch(JSON.stringify(offer), /rpa_ch_/, `${c.name}: the secret stays out of JSON`);
+  }
+});
+
+test('withChannelOffer adds the feature, and the secret only to an open or a first ready; what it builds reads back', () => {
+  const secret = newSecret('channelSecret');
+  const open = JSON.parse(withChannelOffer(message.open('8ab10da91324e43d5eb22c2e78e3b918', 'a'.repeat(64)), { secret }));
+  assert.deepEqual([open.channelFeatures, open.channelSecret], [[RESUME_FEATURE], secret]);
+  const resumed = JSON.parse(withChannelOffer(message.ready({ machine: 'PC-01', channel: '8ab10da91324e43d5eb22c2e78e3b918' })));
+  assert.deepEqual(resumed.channelFeatures, [RESUME_FEATURE]);
+  assert.equal(Object.hasOwn(resumed, 'channelSecret'), false, 'the ready that answers a resume carries no secret');
+  assert.throws(() => withChannelOffer(message.open('8ab10da91324e43d5eb22c2e78e3b918', 'a'.repeat(64)), { secret: newSecret('clientKey') }), { field: 'channelSecret' });
+});
+
+test('X-RPA-Features: tokens separated by commas, spaces and tabs around them; malformed or repeated is invalid_message', () => {
+  const raw = (...values) => values.flatMap((v) => ['X-RPA-Features', v]);
+  assert.deepEqual(parseFeaturesHeader([]), []);
+  assert.deepEqual(parseFeaturesHeader(['Host', 'x']), []);
+  assert.deepEqual(parseFeaturesHeader(raw('resumable-channel')), ['resumable-channel']);
+  assert.deepEqual(parseFeaturesHeader(['x-rpa-features', ' \tlater-thing , resumable-channel\t']), ['later-thing', 'resumable-channel']);
+  assert.deepEqual(parseFeaturesHeader(raw('  ')), [], 'blank: none');
+  for (const bad of ['a,,b', 'Resumable-channel', 'resumable_channel', 'a'.repeat(33), ',a', Array.from({ length: 33 }, (_, i) => `f${i}`).join(',')]) {
+    assert.throws(() => parseFeaturesHeader(raw(bad)), { code: 'invalid_message', field: 'x-rpa-features' }, bad);
+  }
+  assert.throws(() => parseFeaturesHeader(raw('resumable-channel', 'resumable-channel')), { code: 'invalid_message', field: 'x-rpa-features' }, 'a second header');
 });
 
 test('every resume fixture file has cases', () => {

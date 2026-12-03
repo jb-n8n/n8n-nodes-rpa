@@ -1,6 +1,6 @@
 // A stand-in Postgres server for the tests that need one to misbehave: it speaks just enough of the v3 protocol for
 // node-postgres (no TLS, cleartext password, simple and extended queries) and answers the queries RPA Control makes at
-// start, for health, for metrics and for the lease (leader.mjs). Modes:
+// start, for health, for metrics, for the lease (leader.mjs) and for the records of resumable channels. Modes:
 //   ok      answer every query;
 //   hang    accept connections and log in, never answer a query (a database that stopped answering);
 //   silent  accept connections, never answer the start-up message;
@@ -77,6 +77,8 @@ export async function startPgStub({ mode = 'ok', leader = 'held' } = {}) {
     if (s.includes('FROM machines')) return table(['status', 'n'], [['active', '3']]);
     if (s.includes('FROM queues')) return table(['queue', 'status', 'n'], [['invoices', 'new', '4']]);
     if (s.includes('FROM audit_outbox')) return table(['pending', 'abandoned', 'lag'], [['2', '0', '12.5']]);
+    // The records of resumable channels: none (the renewal and the sweep a leader runs every 20 s).
+    if (/\b(FROM|INTO|UPDATE) channels\b/.test(s)) return table(['id'], []);
     return [msg('E', Buffer.concat([cstr('SERROR'), cstr('C42601'), cstr('Mthe stub does not know this query'), Buffer.from('\0')]))];
   }
 

@@ -279,9 +279,10 @@ export function answerPing(socket, payload) {
 /**
  * Joins a waiting worker to a machine's data channel: sends the worker `ready` (one text message), then relays frames
  * both ways. When either side closes, breaks the frame rules or drops, both sides are closed (the other with 1001 and
- * an empty reason) and onEnd({ runnerBusy, by }) is called once: runnerBusy when the worker closed with runner_busy's
- * close code; by: the side that ended it, 'worker', 'machine' (a close, a breach of the frame rules or a drop) or
- * 'service' (close()). Returns { close(code, { reason, machineCode }) }, which ends the channel from the service's side: the worker is
+ * an empty reason) and onEnd({ runnerBusy, by, closeCode }) is called once: runnerBusy when the worker closed with
+ * runner_busy's close code; by: the side that ended it, 'worker', 'machine' (a close, a breach of the frame rules or a
+ * drop) or 'service' (close()); closeCode: the code of that side's close frame (absent without one: a breach, a drop,
+ * the service). Returns { close(code, { reason, machineCode }) }, which ends the channel from the service's side: the worker is
  * closed with the code and the reason, the machine with machineCode (default: the code).
  */
 export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMessageBytes = CONTROL_LIMITS.maxDataMessageBytes }) {
@@ -294,13 +295,13 @@ export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMes
     if (into.get(socket)?.midFrame) endWithoutClose(socket);
     else writeClose(socket, code, reason);
   };
-  const end = ({ workerClose, workerReason = '', machineClose, runnerBusy = false, by }) => {
+  const end = ({ workerClose, workerReason = '', machineClose, runnerBusy = false, by, closeCode }) => {
     if (ended) return;
     ended = true;
     for (const r of into.values()) r.stop();
     closeSide(worker, workerClose, workerReason);
     closeSide(machine, machineClose);
-    onEnd({ runnerBusy, by });
+    onEnd(closeCode === undefined ? { runnerBusy, by } : { runnerBusy, by, closeCode });
   };
   const side = (self, other, isWorker, head) => {
     const onControl = (opcode, payload) => {
@@ -313,8 +314,8 @@ export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMes
       const code = payload.length >= 2 ? payload.readUInt16BE(0) : undefined;
       const runnerBusy = isWorker && code === CONTROL_ERRORS.runner_busy.close;
       end(isWorker
-        ? { workerClose: CLOSE.normal, machineClose: CLOSE.goingAway, runnerBusy, by: 'worker' }
-        : { workerClose: CLOSE.goingAway, machineClose: CLOSE.normal, by: 'machine' });
+        ? { workerClose: CLOSE.normal, machineClose: CLOSE.goingAway, runnerBusy, by: 'worker', closeCode: code }
+        : { workerClose: CLOSE.goingAway, machineClose: CLOSE.normal, by: 'machine', closeCode: code });
     };
     const by = isWorker ? 'worker' : 'machine';
     const onBreach = (closeCode) => end(isWorker ? { workerClose: closeCode, machineClose: CLOSE.goingAway, by } : { workerClose: CLOSE.goingAway, machineClose: closeCode, by });
