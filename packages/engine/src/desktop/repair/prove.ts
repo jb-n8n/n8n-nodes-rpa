@@ -9,6 +9,7 @@ import { runSteps, type StepContext } from '../../steps/run.js';
 import type { DesktopScript, ErrorCode, PortalPolicy, Script, Step, StepLogEntry, StepOutput, DownloadedFile } from '../../types.js';
 import type { RunnerClient } from '../client.js';
 import { RunnerError } from '../protocol.js';
+import { gridPartOf } from '../rows.js';
 import { createDesktopSurface, runnerTarget, type ChangedStep, type DesktopSurface } from '../surface.js';
 import { firstStopIndex, signInChecks, signInWindow, signInWindowClear, stepTarget, type RepairStop } from './session.js';
 
@@ -117,7 +118,8 @@ export async function proveDesktopRepair(input: DesktopProveInput): Promise<Desk
       const target = stepTarget(doc.steps[stopAt]!);
       if (target) {
         try {
-          const r = await client.callWithin('resolve', { runId, target: runnerTarget(target), timeoutMs: input.defaultStepTimeoutMs });
+          // A row step where the proof stopped: its grid (the runner takes a row condition in act alone).
+          const r = await client.callWithin('resolve', { runId, target: runnerTarget(gridPartOf(target)), timeoutMs: input.defaultStepTimeoutMs });
           if (changed.has(stopAt) && r.candidate !== 0) return fail('drift_detected', `step ${stopAt + 1} was found only by a fallback during the proof`, res.state.log);
         } catch (err) {
           if (!(err instanceof RunnerError)) throw err;
