@@ -44,3 +44,8 @@ output "autoscaling_mode" {
   description = "The scaling mode the chart uses: keda, hpa-cpu or none."
   value       = local.autoscaling_mode
 }
+
+output "control_address" {
+  description = "RPA Control's one address, https://<first public host>: the machines' -ControlUrl and the RPA Control credential's URL in n8n. Null without control."
+  value       = var.control == null ? null : "https://${var.control.public_hosts[0]}"
+}

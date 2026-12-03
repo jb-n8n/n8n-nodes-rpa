@@ -523,3 +523,229 @@ run "refuses_a_fractional_cpu_target" {
   }
   expect_failures = [var.autoscaling]
 }
+
+# RPA Control (the chart's control section). Off unless control is set, so a release that runs only the browser service
+# keeps its values.
+run "control_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(yamldecode(helm_release.this.values[0])), "control")
+    error_message = "Without control the module writes no control values: the chart's default (off) applies."
+  }
+  assert {
+    condition     = output.control_address == null
+    error_message = "No RPA Control address without control."
+  }
+}
+
+run "control_maps_to_the_chart_values" {
+  command = plan
+
+  variables {
+    control = {
+      image                = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts         = ["rpa.example.com", "rpa.example.com:8443"]
+      tls_secret_name      = "rpa-control-tls"
+      database_url         = { secret_name = "rpa-control-db-app" }
+      database_ca          = { config_map_name = "rpa-control-db-ca" }
+      migrate_url          = { secret_name = "rpa-control-db-owner", key = "owner-url" }
+      admin_key            = { secret_name = "rpa-control-admin-key", expires = "2027-01-31T00:00:00Z" }
+      service_type         = "LoadBalancer"
+      service_from         = [{ cidr = "198.51.100.0/24" }]
+      admin_from           = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
+      database_to          = [{ cidr = "10.20.0.0/24" }]
+      service_monitor      = { enabled = true, labels = { release = "kube-prometheus-stack" } }
+      approve_new_machines = true
+    }
+  }
+
+  assert {
+    condition = yamldecode(helm_release.this.values[0]).control == {
+      enabled        = true
+      image          = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0", digest = "" }
+      replicas       = 1
+      publicHosts    = ["rpa.example.com", "rpa.example.com:8443"]
+      tls            = { mode = "pod", existingSecret = "rpa-control-tls" }
+      trustedProxies = []
+      database = {
+        urlSecret        = { name = "rpa-control-db-app", key = "url" }
+        caConfigMap      = { name = "rpa-control-db-ca", key = "ca.crt" }
+        poolMax          = 10
+        allowNewerSchema = false
+        migrate          = { enabled = true, urlSecret = { name = "rpa-control-db-owner", key = "owner-url" } }
+      }
+      adminKey           = { existingSecret = "rpa-control-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
+      approveNewMachines = true
+      requirePolicy      = false
+      service            = { type = "LoadBalancer", annotations = {}, loadBalancerSourceRanges = [] }
+      ingress            = { enabled = false, className = "", annotations = {}, tlsSecretName = "" }
+      networkPolicy = {
+        service  = { from = [{ ipBlock = { cidr = "198.51.100.0/24" } }] }
+        admin    = { from = [{ namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "monitoring" } }, podSelector = { matchLabels = { "app.kubernetes.io/name" = "prometheus" } } }] }
+        database = { to = [{ ipBlock = { cidr = "10.20.0.0/24" } }], port = 5432 }
+      }
+      serviceMonitor = { enabled = true, interval = "30s", labels = { release = "kube-prometheus-stack" } }
+    }
+    error_message = "control maps to the chart's control values: secrets by name and key only, peers as NetworkPolicy peers."
+  }
+  assert {
+    condition     = output.control_address == "https://rpa.example.com"
+    error_message = "The one address is https:// and the first public host."
+  }
+  assert {
+    condition = alltrue([
+      for k in keys(yamldecode(helm_release.this.values[0]).control) :
+      contains(keys(jsondecode(file("${helm_release.this.chart}/values.schema.json")).properties.control.properties), k)
+    ])
+    error_message = "A control value name the module writes is not in the chart's schema."
+  }
+}
+
+run "control_with_tls_at_an_ingress" {
+  command = plan
+
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+      public_hosts    = ["rpa.example.com"]
+      tls_mode        = "proxy"
+      trusted_proxies = ["10.42.0.0/16"]
+      ingress         = { class_name = "nginx", tls_secret_name = "rpa-control-tls" }
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ namespace_selector = { "kubernetes.io/metadata.name" = "ingress-nginx" } }]
+      database_to     = [{ pod_selector = { app = "rpa-control-db" } }]
+    }
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.this.values[0]).control.tls == { mode = "proxy", existingSecret = "" } &&
+      yamldecode(helm_release.this.values[0]).control.trustedProxies == ["10.42.0.0/16"] &&
+      yamldecode(helm_release.this.values[0]).control.ingress == { enabled = true, className = "nginx", annotations = {}, tlsSecretName = "rpa-control-tls" } &&
+      yamldecode(helm_release.this.values[0]).control.database.migrate == { enabled = false, urlSecret = { name = "", key = "url" } } &&
+      yamldecode(helm_release.this.values[0]).control.adminKey == { existingSecret = "", key = "admin-key", expires = "" }
+    )
+    error_message = "TLS at the ingress: trusted proxies, the Ingress, no migration Job, no admin key."
+  }
+}
+
+run "refuses_control_tls_in_the_pod_without_a_certificate" {
+  command = plan
+  variables {
+    control = {
+      image        = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts = ["rpa.example.com"]
+      database_url = { secret_name = "rpa-control-db" }
+      migrate      = false
+      service_from = [{ cidr = "198.51.100.0/24" }]
+      database_to  = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_trusted_proxies_with_tls_in_the_pod" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      trusted_proxies = ["10.0.0.0/8"]
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_migrations_without_the_owner_role" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_an_admin_key_without_expiry" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      admin_key       = { secret_name = "rpa-control-admin-key" }
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_an_address_range_on_the_admin_listener" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      admin_from      = [{ cidr = "10.0.0.0/8" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_without_network_peers_behind_the_network_policy" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_a_url_as_public_host" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["https://rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_extra_values_that_set_control" {
+  command = plan
+  variables {
+    extra_values = ["control:\n  enabled: true\n"]
+  }
+  expect_failures = [var.extra_values]
+}
