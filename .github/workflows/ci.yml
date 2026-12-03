@@ -404,13 +404,16 @@ jobs:
   # missing database fail the run instead of skipping the tests, which is why this job is a required check: the
   # packages job runs these tests without a database, so they skip there. A required matrix job, like deploy: when the
   # change filter does not need it, each step is skipped (the legs still report under their names and pass); a job-level
-  # skip would report one unexpanded name and never the two required ones.
+  # skip would report one unexpanded name and never the two required ones. The console's sign-in runs against a real
+  # identity provider here too: a Keycloak (pinned by digest) over HTTPS with a certificate for localhost made in the job,
+  # started before the install so that it is up by the time the tests run (images/control/test/console-keycloak.test.js;
+  # the console tests need the database, so they belong to this job rather than one of their own).
   control-db:
     name: control-db (postgres ${{ matrix.postgres }})
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -446,6 +449,10 @@ jobs:
       RPA_CONTROL_REQUIRE_DB: "1"
       RPA_CONTROL_OWNER_PASSWORD: ci-only-owner-password
       RPA_CONTROL_APP_PASSWORD: ci-only-app-password
+      RPA_CONTROL_TEST_KEYCLOAK_URL: https://localhost:8443
+      RPA_CONTROL_TEST_KEYCLOAK_CA_FILE: /tmp/rpa-keycloak/tls.crt
+      RPA_CONTROL_TEST_KEYCLOAK_ADMIN_PASSWORD: ci-only-keycloak-admin-password
+      KEYCLOAK_IMAGE: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
       # "true" unless `changes` succeeded and said control_db=false: a failed `changes`, or a missing or empty output, runs.
       CONTROL_DB_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.control_db != 'false' }}
     steps:
@@ -456,6 +463,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Test material only: a throwaway key and certificate for localhost, readable by Keycloak's user in the container.
+      - name: Start Keycloak (HTTPS on localhost:8443)
+        if: env.CONTROL_DB_NEEDED == 'true'
+        env:
+          KC_BOOTSTRAP_ADMIN_USERNAME: admin
+          KC_BOOTSTRAP_ADMIN_PASSWORD: ${{ env.RPA_CONTROL_TEST_KEYCLOAK_ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rpa-keycloak
+          openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost,IP:127.0.0.1 -keyout /tmp/rpa-keycloak/tls.key -out /tmp/rpa-keycloak/tls.crt 2>/dev/null
+          chmod 0644 /tmp/rpa-keycloak/tls.key
+          docker run -d --name keycloak -p 8443:8443 -v /tmp/rpa-keycloak:/certs:ro \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME -e KC_BOOTSTRAP_ADMIN_PASSWORD \
+            -e KC_HTTPS_CERTIFICATE_FILE=/certs/tls.crt -e KC_HTTPS_CERTIFICATE_KEY_FILE=/certs/tls.key \
+            "$KEYCLOAK_IMAGE" start-dev
       - if: env.CONTROL_DB_NEEDED == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - if: env.CONTROL_DB_NEEDED == 'true'
@@ -470,6 +493,20 @@ jobs:
         run: psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f images/control/test/setup-roles.sql
         env:
           PGPASSWORD: ci-only-superuser-password
+      - name: Wait for Keycloak
+        if: env.CONTROL_DB_NEEDED == 'true'
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 90); do
+            if curl -fsS --cacert "$RPA_CONTROL_TEST_KEYCLOAK_CA_FILE" -o /dev/null "$RPA_CONTROL_TEST_KEYCLOAK_URL/realms/master/.well-known/openid-configuration"; then
+              echo "Keycloak answers"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Keycloak did not answer within 180 s"
+          docker logs keycloak 2>&1 | tail -50
+          exit 1
       - name: Tests, direct to Postgres
         if: env.CONTROL_DB_NEEDED == 'true'
         run: pnpm --filter n8n-rpa-control test

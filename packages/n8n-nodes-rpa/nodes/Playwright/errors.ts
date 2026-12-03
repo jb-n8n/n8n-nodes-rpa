@@ -1,6 +1,6 @@
 import { NodeOperationError, type IDataObject, type INode } from 'n8n-workflow';
 import type { ErrorCode } from 'n8n-rpa-engine';
-import { configGuidanceFor } from './guidance.js';
+import { configCodeFor, configGuidanceFor } from './guidance.js';
 
 // The guidance texts and their choice live in guidance.ts (no n8n-workflow, so the setup command can bundle them).
 export * from './guidance.js';
@@ -89,6 +89,6 @@ export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number)
 export function configNodeError(node: INode, message: string, itemIndex: number): NodeOperationError {
   const error = new NodeOperationError(node, message, { itemIndex, description: configGuidanceFor(message) });
   error.message = message;
-  Object.assign(error.context, { configError: true, code: null });
+  Object.assign(error.context, { configError: true, code: configCodeFor(message) });
   return error;
 }

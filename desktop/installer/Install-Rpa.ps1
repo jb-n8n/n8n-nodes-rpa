@@ -54,8 +54,9 @@
 #                  store is not used, and a proxy that inspects TLS is refused. Without it, the Windows trust store.
 #
 #   -User          The bot user (default rpa-runner). A local user that does not exist is created as a standard user;
-#                  DOMAIN\name must exist already. An existing user's password is never changed, and an existing user
-#                  that is an administrator is refused.
+#                  a domain user, DOMAIN\name with the domain's short name, must exist already and is never changed.
+#                  An existing user's password is never changed, and an existing user that is an administrator is
+#                  refused. A new password later: rpa set-password. See docs/install/windows-domain.md.
 #   -UserPassword  The password for a new local user, or, with -AutoSignIn or -Unattended, the existing user's
 #                  password to store (it is tried against the account first).
 #                  For example: -UserPassword (Read-Host 'Password' -AsSecureString)

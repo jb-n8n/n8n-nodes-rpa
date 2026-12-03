@@ -17,8 +17,15 @@
 // callers pass fields they chose, and every string is passed through the log's redact() as well, so a secret of this
 // service's shape cannot reach the outbox by a mistake (a declared bot name that looks like a key included).
 //
-// Delivery (createAudit, when an audit address is configured). One replica delivers at a time (a lease in the settings
-// row audit.delivery). It takes the oldest undelivered events by seq (at most AUDIT_DELIVERY.batchEvents, and
+// Events with no change of their own record what this process saw (a connection, a channel, a refusal), under its own
+// instance and numbers, and change no shared state: they are written by any replica, leading or not, so a replica that
+// stops leading still records the connections it closes. Events of a change are written in that change's transaction,
+// which is a leader's write (leader.mjs).
+//
+// Delivery (createAudit, when an audit address is configured) belongs to the replica that leads (leader.mjs): a round
+// runs only while it leads, its writes are the leader's (checked against its epoch), and a request in flight is
+// aborted when it stops leading, so it has ended before another replica can lead and deliver (the fence comes 3 s
+// before a takeover). It takes the oldest undelivered events by seq (at most AUDIT_DELIVERY.batchEvents, and
 // batchBytes of JSON), POSTs them as JSON lines to the address with X-RPA-Signature: sha256=<hex HMAC-SHA256 of the body
 // with the configured key>, and marks them delivered on any 2xx answer. Anything else (another status, no answer in
 // requestTimeoutMs, a TLS error) counts as a failed attempt: the batch is tried again after a backoff that doubles from
@@ -66,6 +73,11 @@ export const AUDIT_EVENTS = Object.freeze({
   'client-key.create': 'an admin made a client key',
   'client-key.revoke': 'an admin revoked a client key',
   'key.use': 'a request to the admin API with the admin key (outcome ok), or refused without a valid one (outcome refused, counted per minute)',
+  'control.failover': 'a replica took the lead: the lease was given up (reason released) or ran out (reason expired, an alert)',
+  'console.sign-in': 'a user signed in to the console with single sign-on and got a session',
+  'console.sign-in-refused': 'a sign-in to the console was refused (no role, the identity provider refused it, or it was not one this browser started), with the reason',
+  'console.sign-out': 'a user signed out of the console',
+  'console.refused': "a console request was refused for the user's role or for a missing or wrong CSRF token",
 });
 
 /** How delivery works: the numbers the page documents. */
@@ -82,10 +94,8 @@ export const AUDIT_DELIVERY = Object.freeze({
   maxBackoffMs: 300_000,
   /** One request: no answer within this is a failed attempt. */
   requestTimeoutMs: 30_000,
-  /** How often the outbox is looked at when nothing waits. */
+  /** How often the outbox is looked at when nothing waits (and whether this replica leads). */
   pollMs: 2_000,
-  /** How long one replica's turn to deliver lasts without being renewed. */
-  leaseSeconds: 60,
   /** Refused admin requests are written as one key.use event per this window. */
   refusedWindowMs: 60_000,
   /** Addresses one refused-requests event names at most. */
@@ -156,9 +166,10 @@ function attemptError(err) {
 
 /**
  * POSTs the body to the endpoint over HTTPS, following no redirect. Resolves on a 2xx answer; rejects with { status }
- * for another status, or with an error whose code says why (ETIMEDOUT for no answer in time).
+ * for another status, or with an error whose code says why (ETIMEDOUT for no answer in time, ABORT_ERR when `signal`
+ * aborted it).
  */
-export function postBatch(endpoint, body, { timeoutMs = AUDIT_DELIVERY.requestTimeoutMs } = {}) {
+export function postBatch(endpoint, body, { timeoutMs = AUDIT_DELIVERY.requestTimeoutMs, signal } = {}) {
   return new Promise((resolve, reject) => {
     const headers = {
       'Content-Type': 'application/x-ndjson',
@@ -171,6 +182,7 @@ export function postBatch(endpoint, body, { timeoutMs = AUDIT_DELIVERY.requestTi
       method: 'POST',
       headers,
       ...(endpoint.ca !== undefined ? { ca: [...rootCertificates, endpoint.ca] } : {}),
+      ...(signal !== undefined ? { signal } : {}),
       minVersion: 'TLSv1.2',
     });
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('no answer in time'), { code: 'ETIMEDOUT' })), timeoutMs);
@@ -226,10 +238,20 @@ export async function auditStatus(db, settings) {
 /**
  * The audit of a running service: events written outside a change, refused admin requests counted, and the delivery.
  * @param {{ pool: { query: Function }, settings: { endpoint?: object, retentionDays: number }, log: any,
- *   now?: () => number, random?: () => number, instance?: string, post?: typeof postBatch }} options settings:
- *   config.audit; now: the clock delivery acts on (ms); post: how a batch is sent
+ *   now?: () => number, random?: () => number, instance?: string, post?: typeof postBatch,
+ *   leader?: { isLeader: () => boolean, fenced: { query: Function }, subscribe: Function } }} options settings:
+ *   config.audit; now: the clock delivery acts on (ms); post: how a batch is sent; leader: this replica's leadership
+ *   (leader.mjs): delivery runs only while it leads, with its checked writes (without one, as the tests of delivery
+ *   alone run it, it always delivers)
  */
-export function createAudit({ pool, settings, log, now = Date.now, random = Math.random, instance = AUDIT_INSTANCE, post = postBatch }) {
+export function createAudit({ pool, settings, log, now = Date.now, random = Math.random, instance = AUDIT_INSTANCE, post = postBatch, leader }) {
+  /** Where delivery writes: the leader's checked writes. Events are written through the pool (see the top). */
+  const db = leader?.fenced ?? pool;
+  /** The request in flight, aborted when this replica stops leading. */
+  let inFlightPost;
+  leader?.subscribe((change) => {
+    if (!change.leading) inFlightPost?.abort();
+  });
   const endpoint = settings?.endpoint;
   const retentionDays = settings?.retentionDays ?? 30;
   const counters = { delivered: 0, failures: 0, abandoned: 0 };
@@ -330,33 +352,29 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     if (!closed) scheduleUnwritten();
   }
 
-  /** The lease for delivery: true when this instance holds it now (taken or renewed). */
-  async function lease() {
-    const { rows } = await pool.query(
-      `INSERT INTO settings (key, value, updated_by)
-       VALUES ($1, jsonb_build_object('holder', $2::text, 'until', now() + make_interval(secs => $3)), $2)
-       ON CONFLICT (key) DO UPDATE
-          SET value = settings.value || jsonb_build_object('holder', $2::text, 'until', now() + make_interval(secs => $3)),
-              updated_at = now(), updated_by = $2
-        WHERE settings.value->>'holder' = $2 OR (settings.value->>'until') IS NULL OR (settings.value->>'until')::timestamptz < now()
-       RETURNING key`,
-      [STATUS_KEY, instance, AUDIT_DELIVERY.leaseSeconds],
-    );
-    return rows.length > 0;
-  }
-  const noteStatus = (patch) => pool.query('UPDATE settings SET value = value || $2::jsonb, updated_at = now() WHERE key = $1', [STATUS_KEY, JSON.stringify(patch)]);
+  /** Adds to the delivery status `control audit` shows (one settings row, made by the first delivery). */
+  const noteStatus = (patch) => db.query(
+    `INSERT INTO settings (key, value, updated_by) VALUES ($1, $2::jsonb, $3)
+     ON CONFLICT (key) DO UPDATE SET value = settings.value || EXCLUDED.value, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+    [STATUS_KEY, JSON.stringify(patch), instance],
+  );
+  const leads = () => leader === undefined || leader.isLeader();
 
   /**
-   * One round of delivery: the lease, events past their days of retries abandoned, delivered events past their
-   * retention deleted (once an hour), then one batch from the oldest undelivered event. Resolves to { delivered,
-   * failed, abandoned, waitMs }: waitMs is how long to wait before the next round (0: go on at once).
+   * One round of delivery, while this replica leads: events past their days of retries abandoned, delivered events
+   * past their retention deleted (once an hour), then one batch from the oldest undelivered event. Resolves to
+   * { delivered, failed, abandoned, waitMs }: waitMs is how long to wait before the next round (0: go on at once).
    */
   async function tick() {
     const result = { delivered: 0, failed: 0, abandoned: 0, waitMs: AUDIT_DELIVERY.pollMs };
     if (endpoint === undefined) return result;
-    if (!(await lease())) return result;
+    if (!leads()) {
+      // When it leads again, another replica may have delivered or failed meanwhile.
+      failing = true;
+      return result;
+    }
     const at = new Date(now());
-    const gaveUp = await pool.query(
+    const gaveUp = await db.query(
       `UPDATE audit_outbox SET abandoned_at = now()
         WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since < $1::timestamptz - make_interval(days => $2)`,
       [at, AUDIT_DELIVERY.retryDays],
@@ -369,7 +387,7 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     if (at.getTime() - lastRetention >= 3_600_000) {
       lastRetention = at.getTime();
       // The database's clock, which the guard checks too (it refuses a delivered row younger than a day).
-      await pool.query(
+      await db.query(
         `DELETE FROM audit_outbox WHERE seq IN (
            SELECT seq FROM audit_outbox
             WHERE delivered_at IS NOT NULL AND abandoned_at IS NULL
@@ -378,7 +396,7 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
         [retentionDays],
       );
     }
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `SELECT seq, event, attempts, next_attempt_at FROM audit_outbox
         WHERE delivered_at IS NULL AND abandoned_at IS NULL ORDER BY seq LIMIT $1`,
       [AUDIT_DELIVERY.batchEvents],
@@ -400,14 +418,18 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       bytes += line.length;
     }
     const body = Buffer.concat(lines);
+    const sending = new AbortController();
+    inFlightPost = sending;
     try {
-      await post(endpoint, body);
+      await post(endpoint, body, { signal: sending.signal });
     } catch (err) {
+      // Stopped leading while it was sent: nothing is noted; the replica that leads next sends these events (again).
+      if (!leads()) return result;
       if (err?.status === 413 && seqs.length > 1) {
         // Too large for the receiver: an answer, not an outage. Halve the batch and send again at once.
         beforeHalving ??= limit;
         limit = { events: Math.max(1, Math.floor(seqs.length / 2)), bytes: Math.max(1, Math.floor(bytes / 2)) };
-        await pool.query('UPDATE audit_outbox SET attempts = attempts + 1, last_error = $2 WHERE seq = ANY($1::bigint[])', [seqs, 'HTTP 413']);
+        await db.query('UPDATE audit_outbox SET attempts = attempts + 1, last_error = $2 WHERE seq = ANY($1::bigint[])', [seqs, 'HTTP 413']);
         await noteStatus({ lastError: 'HTTP 413', lastErrorAt: at.toISOString(), lastAttemptAt: at.toISOString() });
         counters.failures++;
         log.warn('the audit receiver refused a batch as too large; it is sent again at once in smaller ones', { events: seqs.length, bytes, nextEvents: limit.events, nextBytes: limit.bytes });
@@ -422,15 +444,15 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       const backoff = Math.min(AUDIT_DELIVERY.maxBackoffMs, AUDIT_DELIVERY.minBackoffMs * 2 ** Math.min(attempts - 1, 20));
       const waitMs = Math.round(backoff / 2 + (random() * backoff) / 2);
       const error = attemptError(err);
-      await pool.query(
+      await db.query(
         'UPDATE audit_outbox SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3 WHERE seq = ANY($1::bigint[])',
         [seqs, new Date(at.getTime() + waitMs), error],
       );
       if (oversized) {
-        await pool.query('UPDATE audit_outbox SET failing_since = $1 WHERE seq = ANY($2::bigint[]) AND failing_since IS NULL', [at, seqs]);
+        await db.query('UPDATE audit_outbox SET failing_since = $1 WHERE seq = ANY($2::bigint[]) AND failing_since IS NULL', [at, seqs]);
       } else {
         // Every event waiting now is held back by this failure: its days of retries count from the first one in a row.
-        await pool.query(
+        await db.query(
           'UPDATE audit_outbox SET failing_since = $1 WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NULL',
           [at],
         );
@@ -440,15 +462,17 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       counters.failures++;
       log.warn('audit delivery failed; it is tried again', { error, events: seqs.length, waitMs });
       return { ...result, failed: seqs.length, waitMs };
+    } finally {
+      inFlightPost = undefined;
     }
-    await pool.query(
+    await db.query(
       'UPDATE audit_outbox SET attempts = attempts + 1, delivered_at = now(), failing_since = NULL WHERE seq = ANY($1::bigint[])',
       [seqs],
     );
     beforeHalving = null;
     // Delivery works again: the events still waiting start a new count of days (another replica may have failed too).
     if (failing) {
-      await pool.query('UPDATE audit_outbox SET failing_since = NULL WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NOT NULL');
+      await db.query('UPDATE audit_outbox SET failing_since = NULL WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NOT NULL');
       failing = false;
     }
     await noteStatus({ lastDeliveredAt: at.toISOString(), lastAttemptAt: at.toISOString() });
@@ -461,7 +485,8 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     ticking = tick().then(
       (r) => r.waitMs,
       (err) => {
-        log.warn('audit delivery could not read or write the outbox; it is tried again', { error: err });
+        // A write refused because this replica stopped leading is the end of its turn, not a failure.
+        if (err?.code !== 'not_leader') log.warn('audit delivery could not read or write the outbox; it is tried again', { error: err });
         return AUDIT_DELIVERY.pollMs;
       },
     ).then((waitMs) => {

@@ -14,18 +14,18 @@ import { pingRedis, REDIS_KEY_PREFIX, REDIS_NO_REPLICA, redisGuardStore } from '
 //    promoted replica refuses writes while it has no replica, and takes them again once the killed server is back.
 // Runs when REDIS_SENTINEL_TEST_PROJECT is set (a compose project name, or 1 for a fresh name per run): ci.yml's
 // `packages` job sets it on the step "The packages' tests"; without it the suite skips. It needs Docker and the host
-// ports 57220 to 57224 on 127.0.0.1. It first takes down whatever an interrupted run left under that project.
+// ports 28420 to 28424 on 127.0.0.1. It first takes down whatever an interrupted run left under that project.
 const SETTING = process.env.REDIS_SENTINEL_TEST_PROJECT;
 const PROJECT = SETTING === '1' ? `rpa-redis-sentinel-${process.pid}` : SETTING;
 const COMPOSE = fileURLToPath(new URL('./fixtures/redis-sentinel/compose.yml', import.meta.url));
-const PORTS = [57220, 57221, 57222, 57223, 57224];
-const SENTINEL_PORTS = [57222, 57223, 57224];
-const FIRST = { service: 'master', address: '127.0.0.1:57220' };
-const SECOND = { service: 'replica', address: '127.0.0.1:57221' };
+const PORTS = [28420, 28421, 28422, 28423, 28424];
+const SENTINEL_PORTS = [28422, 28423, 28424];
+const FIRST = { service: 'master', address: '127.0.0.1:28420' };
+const SECOND = { service: 'replica', address: '127.0.0.1:28421' };
 const REDIS_PASSWORD = 'redis-password-for-tests';
 const SENTINEL_PASSWORD = 'sentinel-password-for-tests';
 const CREDS: CredentialData = {
-  connectionType: 'sentinel', sentinels: '127.0.0.1:57222, 127.0.0.1:57223, 127.0.0.1:57224', masterName: 'mymaster',
+  connectionType: 'sentinel', sentinels: '127.0.0.1:28422, 127.0.0.1:28423, 127.0.0.1:28424', masterName: 'mymaster',
   password: REDIS_PASSWORD, sentinelPassword: SENTINEL_PASSWORD,
 };
 const RECORD: BreakerRecord = { code: 'login_failed', at: '2026-12-02T10:00:00.000Z', resetKey: '', message: 'login_failed: the site rejected the sign-in' };
@@ -126,7 +126,7 @@ describe.skipIf(!PROJECT)('RPA Redis through Redis Sentinel: failovers (Docker; 
     const held = await before.acquireLock('pf:lock', 10 * 60_000);
     expect(held).not.toBeNull();
 
-    await ask('127.0.0.1:57222', SENTINEL_PASSWORD, ['SENTINEL', 'FAILOVER', 'mymaster']);
+    await ask('127.0.0.1:28422', SENTINEL_PASSWORD, ['SENTINEL', 'FAILOVER', 'mymaster']);
     // Through the whole failover, the store opened before it keeps writing. Whatever it reports as written must be there
     // afterwards; whatever was lost must have been reported as a failure.
     const reported: string[] = [];
@@ -167,7 +167,7 @@ describe.skipIf(!PROJECT)('RPA Redis through Redis Sentinel: failovers (Docker; 
 
     // During: the sentinels still name the dead master (down-after-milliseconds is 3 s). A run that starts now fails
     // before any login, and the store of the run already under way fails its next command.
-    expect(await sentinelNames(57222)).toBe(master.address);
+    expect(await sentinelNames(28422)).toBe(master.address);
     const during = await redisGuardStore(CREDS, { connectTimeoutMs: 1000 }).catch((e: unknown) => e);
     expect(during).toBeInstanceOf(ConfigError);
     expect((during as Error).message).toMatch(/, so no login was tried\.$/);

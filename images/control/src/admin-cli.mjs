@@ -220,6 +220,13 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     err(`RPA Control's admin listener does not answer at ${origin}.`);
     return EXIT.refused;
   }
+  // With two replicas a command works in either: the replica that does not lead passes it on to the one that leads.
+  // not_leader comes back only when it cannot: no replica leads (a takeover), or the leader's admin listener cannot be
+  // reached from here (it listens on its loopback only).
+  if (res.status === 503 && answer?.error === 'not_leader') {
+    err('No replica of RPA Control leads just now, or this one cannot reach the one that leads: try again shortly, and if it stays, run the command in the replica that leads (its log has the line "leading", its /metrics says rpa_control_leader 1).');
+    return EXIT.refused;
+  }
   if (!res.ok || answer === undefined) {
     err(`RPA Control refused: ${typeof answer?.error === 'string' ? answer.error : `HTTP ${res.status}`}${typeof answer?.message === 'string' ? ` (${answer.message})` : ''}`);
     return EXIT.refused;

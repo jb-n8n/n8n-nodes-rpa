@@ -131,7 +131,8 @@ async function machines(...args: string[]) {
   vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => ((err += String(chunk)), true));
   const code = await runCli(['machines', 'migrate', '--url', n8nUrl, '--control', controlUrl, '--control-key-file', KEY_FILE, ...args], { protocolDir: PROTOCOL_DIR });
   vi.restoreAllMocks();
-  return { code, out, err };
+  // `all`: the report of a run that exits non-zero goes to stderr, as the command prints it.
+  return { code, out, err, all: out + err };
 }
 /** Every call that is not a read, n8n's test of a credential included. */
 const writes = () => state.requests.filter((r) => r.method !== 'GET');
@@ -188,7 +189,9 @@ describe('machines migrate --apply', () => {
   it('rewrites only the matching nodes: Desktop Connection, Machine or Pool, the machine, the credential; nothing else changes', async () => {
     const before = structuredClone(state.workflows);
     const r = await machines('--apply', ...MAP_ALL);
-    expect(r.code).toBe(EXIT.ok);
+    // Runner C names a machine that is not enrolled: what could be switched was, and the exit code says one was not.
+    expect(r.code).toBe(EXIT.problems);
+    expect(r.all).toContain('Switched to RPA Control.');
     const puts = state.requests.filter((q) => q.method === 'PUT');
     expect(puts.map((q) => q.path)).toEqual(['/api/v1/workflows/wf-a']);
     const a = state.workflows[0];
@@ -212,9 +215,9 @@ describe('machines migrate --apply', () => {
     }
     // The other workflows are not written at all; the unenrolled use is reported, not switched.
     expect(state.workflows.slice(1)).toEqual(before.slice(1));
-    expect(r.out).toContain('"Orders" (id wf-a), node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": switched');
-    expect(r.out).toContain('NOT ENROLLED');
-    expect(r.out).toContain('2 switched, 1 not');
+    expect(r.all).toContain('"Orders" (id wf-a), node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": switched');
+    expect(r.all).toContain('NOT ENROLLED');
+    expect(r.all).toContain('2 switched, 1 not');
   });
 
   it('a published workflow is published again with its new version; one that was not published stays so', async () => {
@@ -227,17 +230,40 @@ describe('machines migrate --apply', () => {
   it('says when a workflow was saved but could not be published again', async () => {
     state.activateFails = true;
     const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02');
-    expect(r.out).toContain('saved, but not published again (HTTP 400: could not publish)');
-    expect(r.out).toContain('Open it in n8n and publish it');
+    expect(r.all).toContain('saved, but not published again (HTTP 400: could not publish)');
+    expect(r.all).toContain('Open it in n8n and publish it');
   });
 
-  it('run again, it finds nothing more to switch for the nodes it switched', async () => {
+  it('run again, it finds nothing more to switch for the nodes it switched, does not say it switched, and exits non-zero for the use left', async () => {
     await machines('--apply', ...MAP_ALL);
     state.requests = [];
     const r = await machines('--apply', ...MAP_ALL);
     expect(writes()).toEqual([]);
-    expect(r.out).not.toContain('node "Run on one"');
-    expect(r.out).toContain('NOT ENROLLED');
+    expect(r.all).not.toContain('node "Run on one"');
+    expect(r.all).toContain('NOT ENROLLED');
+    expect(r.all).not.toContain('Switched to RPA Control.');
+    expect(r.all).toContain('Nothing was switched.');
+    expect(r.code).toBe(EXIT.problems);
+    const json = await machines('--apply', ...MAP_ALL, '--json');
+    expect(JSON.parse(json.out)).toMatchObject({ ok: false, command: 'machines migrate', error: { code: 'NOT_SWITCHED' }, data: { applied: true, summary: { switched: 0, notEnrolled: 1 } } });
+  });
+
+  it('run again with nothing left to switch: exit 0, and no claim that anything was switched', async () => {
+    const some = ['--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-01'];
+    const first = await machines('--apply', ...some);
+    expect(first.code).toBe(EXIT.ok);
+    expect(first.all).toContain('Switched to RPA Control.');
+    state.requests = [];
+    const again = await machines('--apply', ...some);
+    expect(again.code).toBe(EXIT.ok);
+    expect(writes()).toEqual([]);
+    expect(again.all).not.toContain('Switched to RPA Control.');
+    expect(again.all).toContain('No Run Steps node uses the RPA Desktop Runner credential directly.');
+  });
+
+  it('a use with no machine named, or a credential problem, is a non-zero exit with --apply, and a dry run stays 0', async () => {
+    expect((await machines('--apply', '--machine', 'Runner A=win-01')).code).toBe(EXIT.problems);
+    expect((await machines('--machine', 'Runner A=win-01')).code).toBe(EXIT.ok);
   });
 
   it('a node that changed between the list and the write holds the whole workflow back, and says so', async () => {
@@ -245,9 +271,9 @@ describe('machines migrate --apply', () => {
     state.onFresh = (w) => ({ ...w, nodes: w.nodes.map((n: Json) => (n.name === 'Run on one' ? { ...n, parameters: { ...n.parameters, desktopConnection: 'control' }, credentials: { rpaControlApi: CONTROL_CRED } } : n)) });
     const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02');
     expect(changes()).toEqual([]);
-    expect(r.out).toContain('node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": changed in n8n since it was listed, left alone');
-    expect(r.out).toContain('node "Run on two": RPA Desktop Runner "Runner B" -> machine "win-02": left alone: a node of this workflow changed');
-    expect(r.code).toBe(EXIT.ok);
+    expect(r.all).toContain('node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": changed in n8n since it was listed, left alone');
+    expect(r.all).toContain('node "Run on two": RPA Desktop Runner "Runner B" -> machine "win-02": left alone: a node of this workflow changed');
+    expect(r.code).toBe(EXIT.problems);
   });
 
   it('a workflow is switched whole or not at all: one node that cannot be switched holds the others back, with the reason', async () => {
@@ -255,17 +281,17 @@ describe('machines migrate --apply', () => {
     // wf-a: its second node names an unknown machine, so its first stays on the runner. wf-b is whole and switches.
     expect(changes().filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual(['/api/v1/workflows/wf-b']);
     expect(state.workflows[0].nodes[1].credentials.rpaDesktopRunnerApi).toEqual(RUNNER_A);
-    expect(r.out).toContain('node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": left alone: node "Run on two" of the same workflow cannot be switched');
-    expect(r.out).toContain('node "Run on two": RPA Desktop Runner "Runner B" -> machine "win-99": NOT ENROLLED');
+    expect(r.all).toContain('node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": left alone: node "Run on two" of the same workflow cannot be switched');
+    expect(r.all).toContain('node "Run on two": RPA Desktop Runner "Runner B" -> machine "win-99": NOT ENROLLED');
     const unnamed = await machines('--apply', '--machine', 'Runner A=win-01');
-    expect(unnamed.out).toContain('left alone: node "Run on two" of the same workflow cannot be switched');
+    expect(unnamed.all).toContain('left alone: node "Run on two" of the same workflow cannot be switched');
   });
 
   it('a workflow moved to another project between the listing and the write is held, and the others still switch', async () => {
     state.onFresh = (w) => (w.id === 'wf-a' ? { ...w, shared: [{ role: 'workflow:owner', projectId: 'p9' }] } : w);
     const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-01');
     expect(changes().filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual(['/api/v1/workflows/wf-b']);
-    expect(r.out).toContain('moved to another project while this ran');
+    expect(r.all).toContain('moved to another project while this ran');
     expect(state.workflows[0].nodes[1].credentials.rpaDesktopRunnerApi).toEqual(RUNNER_A);
     state.requests = [];
     state.onFresh = (w) => (w.id === 'wf-a' ? { ...w, shared: [] } : w);
@@ -286,7 +312,7 @@ describe('machines migrate --apply', () => {
     });
     const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-01');
     expect(changes().filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual(['/api/v1/workflows/wf-b']);
-    expect(r.out).toContain('no longer owned by or shared with the workflow');
+    expect(r.all).toContain('no longer owned by or shared with the workflow');
   });
 
   it('a dry run makes no call that writes: not a save, not a publish, not even a test of a credential', async () => {
@@ -301,7 +327,7 @@ describe('machines migrate --apply', () => {
     const r = await machines('--apply', '--machine', 'Runner A=win-01', '--machine', 'Runner B=win-02', '--machine', 'Runner C=win-01');
     expect(changes().filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual(['/api/v1/workflows/wf-a']);
     expect(state.workflows[1].nodes[0].credentials).toEqual({ rpaDesktopRunnerApi: RUNNER_C });
-    expect(r.out).toContain('"Invoices" (id wf-b), node "Run": RPA Desktop Runner "Runner C" -> machine "win-01": NOT SWITCHED: the workflow\'s project has no RPA Control credential');
+    expect(r.all).toContain('"Invoices" (id wf-b), node "Run": RPA Desktop Runner "Runner C" -> machine "win-01": NOT SWITCHED: the workflow\'s project has no RPA Control credential');
     expect(state.requests.some((q) => q.path.includes('/share') || q.path.includes('/transfer'))).toBe(false);
     // One shared into the project counts; the other project\'s still does not.
     state.credentials.find((c) => c.id === 'k1')!.shared.push({ id: 'p2', role: 'credential:user' });
@@ -313,10 +339,10 @@ describe('machines migrate --apply', () => {
   it('several credentials in the project need --control-credential; it picks one of the project\'s, never another project\'s', async () => {
     state.credentials.push({ id: 'k2', name: 'RPA Control (hr)', type: 'rpaControlApi', shared: [{ id: 'p1', role: 'credential:owner' }] });
     const several = await machines('--apply', ...MAP_ALL);
-    expect(several.out).toContain('the workflow\'s project has several RPA Control credentials ("RPA Control", "RPA Control (hr)"): name one with --control-credential');
+    expect(several.all).toContain('the workflow\'s project has several RPA Control credentials ("RPA Control", "RPA Control (hr)"): name one with --control-credential');
     expect(changes().filter((q) => q.method === 'PUT')).toEqual([]);
     const picked = await machines('--apply', ...MAP_ALL, '--control-credential', 'RPA Control (hr)');
-    expect(picked.code).toBe(EXIT.ok);
+    expect(picked.code).toBe(EXIT.problems); // Invoices (p2) has no credential of that name
     expect(state.workflows[0].nodes[1].credentials.rpaControlApi).toEqual({ id: 'k2', name: 'RPA Control (hr)' });
     // Invoices (p2) has no credential of that name: it is not given Orders\' one.
     expect(state.workflows[1].nodes[0].credentials).toEqual({ rpaDesktopRunnerApi: RUNNER_C });
@@ -326,8 +352,8 @@ describe('machines migrate --apply', () => {
     state.origins.k1 = 'http://127.0.0.1:9';
     const r = await machines('--apply', ...MAP_ALL);
     expect(changes().filter((q) => q.method === 'PUT')).toEqual([]);
-    expect(r.out).toContain(`does not reach the RPA Control at ${controlUrl}`);
-    expect(r.out).toContain('NOT SWITCHED');
+    expect(r.all).toContain(`does not reach the RPA Control at ${controlUrl}`);
+    expect(r.all).toContain('NOT SWITCHED');
     expect(state.workflows[0].nodes[1].credentials.rpaDesktopRunnerApi).toEqual(RUNNER_A);
   });
 
@@ -337,7 +363,7 @@ describe('machines migrate --apply', () => {
     n8n.on('request', (req: IncomingMessage, res: ServerResponse) => (/\/test$/.test(req.url ?? '') ? json(res, 403, { message: 'forbidden' }) : original(req, res)));
     const r = await machines('--apply', ...MAP_ALL);
     expect(changes().filter((q) => q.method === 'PUT')).toEqual([]);
-    expect(r.out).toContain('its RPA Control address cannot be confirmed');
+    expect(r.all).toContain('its RPA Control address cannot be confirmed');
   });
 });
 

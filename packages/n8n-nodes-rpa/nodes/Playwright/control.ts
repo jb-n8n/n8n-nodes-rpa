@@ -32,6 +32,10 @@ export interface ControlProtocol {
   paths: { readonly connect: string; readonly machines: string };
   /** The protocol's error codes (CONTROL_ERRORS): the only words of an answer a message shows. */
   errors: ReadonlySet<string>;
+  /** The protocol's wait before the next try (reconnectDelayMs): full-jitter backoff, with a Retry-After as its floor. */
+  reconnectDelayMs(input: { action: 'retry'; attempt: number; retryAfterSeconds?: number; random: number }): number;
+  /** A Retry-After's whole seconds from the values of the answer's headers, or null when it has none the protocol reads. */
+  retryAfterSeconds(values: string[]): number | null;
 }
 
 /** Where the module is beside this file once built (dist/nodes/Playwright → dist/control). A constant, as in engine.ts. */
@@ -51,6 +55,8 @@ export function loadControlProtocol(dir: string = CONTROL_DIR): Promise<ControlP
       parseErrorAnswer: messages.parseErrorAnswer,
       paths: { connect: limits.CONTROL_PATHS.connect, machines: limits.CONTROL_PATHS.machines },
       errors: new Set(Object.keys(limits.CONTROL_ERRORS)),
+      reconnectDelayMs: messages.reconnectDelayMs,
+      retryAfterSeconds: messages.retryAfterSeconds,
     }));
     // A failed import is not kept: the next call tries again.
     protocol.catch(() => loaded.delete(dir));
@@ -97,7 +103,7 @@ export function clientKeyRefused(key: string): string {
   const what = 'The Client Key in the RPA Control credential';
   if (key.startsWith('rpa_ak_')) return `${what} is RPA Control's admin key, which never goes into n8n: make a client key for this n8n in RPA Control, and paste that.`;
   if (key.startsWith('rpa_et_')) return `${what} is an enrollment token, which enrolls a Windows machine: make a client key for this n8n in RPA Control, and paste that.`;
-  return `${what} is not a client key: one starts with rpa_ck_ and has 50 characters. Copy it again from where RPA Control showed it.`;
+  return `${what} is not a client key: one starts with rpa_ck_ and has 50 characters, not counting the @ and the address after it. Copy it again from where RPA Control showed it.`;
 }
 
 /**
@@ -193,21 +199,25 @@ export function controlAddress(data: CredentialData, endpoint: RpaControlEndpoin
 
 /** How long each request of the credential test waits for an answer. */
 export const RPA_CONTROL_TEST_TIMEOUT_MS = 10_000;
-/** How many times the test asks when a replica that does not lead answers (503 not_leader, Retry-After: 1). */
-export const RPA_CONTROL_TEST_TRIES = 3;
 /** The most of an answer's body read: the timer covers the body too, so a slow or endless body ends either way. */
 export const MAX_ANSWER_BYTES = 65_536;
-/** The longest Retry-After the test waits (a credential test is waited for), and the wait when it says nothing usable. */
-export const RETRY_AFTER_MAX_MS = 3000;
-export const RETRY_AFTER_DEFAULT_MS = 1000;
+/**
+ * How long a call waits in all for a replica that does not lead (503 not_leader): a takeover finishes within 10 seconds,
+ * so the waits stop at about 15. The waits are the protocol's own backoff, with the answer's Retry-After as the floor.
+ */
+export const RPA_CONTROL_LEADER_WAIT_MS = 15_000;
+/** What is said when the replicas were still changing over after that. */
+export const rpaControlReplicasChanging = (at: string) => `RPA Control at ${at}: its replicas are changing over (not_leader). Try again in a minute.`;
 
 export interface RpaControlCheckOptions {
   /** How long each request waits for its whole answer, body included. */
   timeoutMs?: number;
-  /** How many times the worker leg is asked while RPA Control answers 503 not_leader. */
-  tries?: number;
-  /** Waits between the tries (tests give their own clock). */
+  /** Waits while RPA Control answers 503 not_leader (tests give their own clock, with `now` and `random`). */
   sleep?: (ms: number) => Promise<void>;
+  /** The clock, in milliseconds, that the wait for a leader is counted on. */
+  now?: () => number;
+  /** A number in [0, 1): the jitter of each wait. */
+  random?: () => number;
   /** Resolves the host name once for both requests (tests count the calls). */
   resolve?: (host: string) => Promise<{ address: string; family: number }>;
 }
@@ -308,9 +318,25 @@ const codeOf = (body: string, protocol: ControlProtocol): string | undefined => 
 };
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** Retry-After in whole seconds, at most RETRY_AFTER_MAX_MS; RETRY_AFTER_DEFAULT_MS when it says nothing usable. */
-const retryAfterMs = (value: string | undefined) =>
-  value !== undefined && /^\d{1,4}$/.test(value) ? Math.min(Number(value) * 1000, RETRY_AFTER_MAX_MS) : RETRY_AFTER_DEFAULT_MS;
+/**
+ * One GET (`once`), asked again while RPA Control answers 503 with the code not_leader and only then (another 503, or a
+ * 4xx, is final). Each wait is the protocol's backoff with the answer's Retry-After as its floor; no wait begins that
+ * would end after RPA_CONTROL_LEADER_WAIT_MS since the first try, and the last answer is then returned (`leaderless`).
+ * A request that fails ends the call, as it did.
+ */
+async function getWhileNotLeader(once: () => Promise<Answer>, protocol: ControlProtocol, options: RpaControlCheckOptions): Promise<{ answer: Answer; code: string | undefined; leaderless: boolean }> {
+  const { sleep = realSleep, now = Date.now, random = Math.random } = options;
+  const started = now();
+  for (let attempt = 0; ; attempt++) {
+    const answer = await once();
+    const code = codeOf(answer.body, protocol);
+    if (!(answer.status === 503 && code === 'not_leader')) return { answer, code, leaderless: false };
+    const asked = answer.retryAfter === undefined ? null : protocol.retryAfterSeconds([answer.retryAfter]);
+    const wait = protocol.reconnectDelayMs({ action: 'retry', attempt, ...(asked === null ? {} : { retryAfterSeconds: asked }), random: random() });
+    if (now() - started + wait > RPA_CONTROL_LEADER_WAIT_MS) return { answer, code, leaderless: true };
+    await sleep(wait);
+  }
+}
 
 export interface RpaControlCheck { status: 'OK' | 'Error'; message: string }
 
@@ -324,7 +350,7 @@ export interface RpaControlCheck { status: 'OK' | 'Error'; message: string }
  * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown.
  */
 export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<RpaControlCheck> {
-  const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS, tries = RPA_CONTROL_TEST_TRIES, sleep = realSleep } = options;
+  const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS } = options;
   const lookup = pinnedLookup(options.resolve ?? ((host) => dnsLookup(host)));
   const at = endpoint.origin;
   const fail = (message: string): RpaControlCheck => ({ status: 'Error', message: message.split(endpoint.clientKey).join('[client key]') });
@@ -339,29 +365,25 @@ export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: Co
     return fail(`${code ? `RPA Control at ${at} is not ready (${code}).` : notRpaControl(at)} The client key was not sent.`);
   }
 
-  let answer: Answer | undefined;
-  let code: string | undefined;
-  for (let attempt = 1; attempt <= tries; attempt++) {
-    if (answer) await sleep(retryAfterMs(answer.retryAfter));
-    const headers = {
-      Authorization: `Bearer ${endpoint.clientKey}`,
-      Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
-    };
-    try {
-      answer = await get(endpoint, protocol.paths.connect, headers, timeoutMs, lookup);
-    } catch (error) {
-      return fail(unreachable(error, at));
-    }
-    code = codeOf(answer.body, protocol);
-    if (!(answer.status === 503 && code === 'not_leader')) break;
+  const headers = () => ({
+    Authorization: `Bearer ${endpoint.clientKey}`,
+    Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+  });
+  let waited;
+  try {
+    waited = await getWhileNotLeader(() => get(endpoint, protocol.paths.connect, headers(), timeoutMs, lookup), protocol, options);
+  } catch (error) {
+    return fail(unreachable(error, at));
   }
-  const status = (answer as Answer).status;
+  const { answer, code, leaderless } = waited;
+  if (leaderless) return fail(`${rpaControlReplicasChanging(at)} The client key was not checked.`);
+  const status = answer.status;
   if (status === 400 && code === 'invalid_message') return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.` };
   if (status === 429 && code === 'rate_limited') {
     return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.` };
   }
   if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
-  if ((status === 429 && code === 'too_many_connections') || (status === 503 && code === 'not_leader')) {
+  if (status === 429 && code === 'too_many_connections') {
     return fail(`RPA Control at ${at} is busy (${code}): test again in a minute. The client key was not checked.`);
   }
   if (code) return fail(`RPA Control at ${at} answered ${code} instead of checking the client key: test again, and if it stays, RPA Control's log says why.`);
@@ -425,23 +447,19 @@ function machinesOf(body: string): ControlMachine[] | undefined {
  * messages, and none holds the key.
  */
 export async function listRpaControlMachines(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<ControlMachineList> {
-  const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS, tries = RPA_CONTROL_TEST_TRIES, sleep = realSleep } = options;
+  const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS } = options;
   const lookup = pinnedLookup(options.resolve ?? ((host) => dnsLookup(host)));
   const at = endpoint.origin;
   const fail = (message: string): ControlMachineList => ({ ok: false, message: message.split(endpoint.clientKey).join('[client key]') });
-  let answer: Answer | undefined;
-  let code: string | undefined;
-  for (let attempt = 1; attempt <= tries; attempt++) {
-    if (answer) await sleep(retryAfterMs(answer.retryAfter));
-    try {
-      answer = await get(endpoint, protocol.paths.machines, { Authorization: `Bearer ${endpoint.clientKey}` }, timeoutMs, lookup, MAX_MACHINE_LIST_BYTES);
-    } catch (error) {
-      return fail(unreachable(error, at));
-    }
-    code = codeOf(answer.body, protocol);
-    if (!(answer.status === 503 && code === 'not_leader')) break;
+  let waited;
+  try {
+    waited = await getWhileNotLeader(() => get(endpoint, protocol.paths.machines, { Authorization: `Bearer ${endpoint.clientKey}` }, timeoutMs, lookup, MAX_MACHINE_LIST_BYTES), protocol, options);
+  } catch (error) {
+    return fail(unreachable(error, at));
   }
-  const { status, body } = answer as Answer;
+  const { code, leaderless } = waited;
+  if (leaderless) return fail(rpaControlReplicasChanging(at));
+  const { status, body } = waited.answer;
   if (status === 200) {
     const machines = machinesOf(body);
     return machines ? { ok: true, machines } : fail(notRpaControl(at));
@@ -449,7 +467,7 @@ export async function listRpaControlMachines(endpoint: RpaControlEndpoint, proto
   if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
   // The listener's own 404 for a path it does not serve ({ error: "not_found" }, not one of the protocol's codes).
   if (status === 404 && (attempt(() => JSON.parse(body) as { error?: unknown })?.error === 'not_found')) return fail(NO_MACHINE_LIST(at));
-  if ((status === 429 && (code === 'rate_limited' || code === 'too_many_connections')) || (status === 503 && code === 'not_leader')) {
+  if (status === 429 && (code === 'rate_limited' || code === 'too_many_connections')) {
     return fail(`RPA Control at ${at} is busy (${code}): ask again in a minute.`);
   }
   if (code) return fail(`RPA Control at ${at} answered ${code} instead of the machine list: ask again, and if it stays, RPA Control's log says why.`);

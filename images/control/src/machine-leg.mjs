@@ -312,7 +312,10 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
     get unauthenticated() {
       return unauthenticated;
     },
-    /** The stop: every leg is closed with not_leader's close (the machines connect again, to the replica that leads). */
+    /**
+     * The stop, or this replica stopped leading: every leg is closed with not_leader's close (the machines connect again,
+     * to the replica that leads). The leg goes on taking connections if the replica leads again.
+     */
     async close() {
       const open = [...conns];
       const closed = open.map((conn) => new Promise((resolve) => (conn.closed ? resolve() : conn.once('close', resolve))));

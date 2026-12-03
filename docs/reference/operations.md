@@ -205,7 +205,13 @@ Connection** **Direct**). Direct keeps working: move a workflow when its machine
      --machine "RPA Desktop Runner=win-01"
    ```
 
-3. Read the list, then run the same command with `--apply`.
+   Add `--control-ca-file ca.pem` when RPA Control's certificate comes from your own authority, and
+   `--url https://n8n.example.com` when n8n is not at `http://localhost:5678`. The API key needs the scopes `workflow:list`,
+   `workflow:read`, `workflow:update`, `workflow:activate` and `credential:list`, and for `--apply` also
+   `credential:read`, so n8n can test the credential.
+3. Read the list, then run the same command with `--apply`. After `npx n8n-nodes-rpa setup --control` a project can hold
+   several **RPA Control** credentials; a workflow in such a project ends in `NOT SWITCHED ... name one with
+   --control-credential`. Add `--control-credential "RPA Control"` (the credential's name in n8n) and run it again.
 
 It finds every **Run Steps** node that uses the runner directly. A credential holds an address and a token, not the name
 of an enrolled machine, so the machine's name is never worked out: you give it with `--machine`, and the command checks
@@ -219,7 +225,9 @@ must reach the RPA Control at `--control`, where the machine names were checked.
 all: when one of its nodes cannot be switched, none is, and the report says why. A dry run changes nothing. Nothing else in the workflow changes: not the other nodes, the
 connections, the settings or the **Wait for a Free Machine** the node had. **Import Steps** nodes, which only pass the
 runner credential on, are not touched. A published workflow is published again after the write, because n8n keeps the
-published version until another is published. Run it again at any time: a node that is switched is no longer a use.
+published version until another is published. Run it again at any time: a node that is switched is no longer a use. With `--apply` the exit code is 0 when
+every use was switched or none is left, and 2 when a use was not (`NOT ENROLLED`, `NOT SWITCHED`, no machine named), so
+a script can tell; a run that writes nothing does not say it switched.
 To go back, set **Desktop Connection** to **Direct** and pick the runner credential again.
 
 ## Sign Steps

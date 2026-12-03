@@ -573,7 +573,10 @@ function Get-RpaInstallPlan {
       }
     }
 
-    if ($Facts.UserIsDomain -and -not $Facts.UserExists) {
+    # A domain user as Windows and the RPA Supervisor take it: DOMAIN\name. It is never created or changed here.
+    $nameRefusal = Get-RpaUserNameRefusal $user ([bool]$Facts.UserIsDomain)
+    if ($nameRefusal) { $refusals.Add($nameRefusal) }
+    elseif ($Facts.UserIsDomain -and -not $Facts.UserExists) {
       $refusals.Add(('{0} does not exist. Create it in your directory first; the installer only creates local users.' -f $user))
     }
     # The runner treats its own user as an administrator when it is one, so the bot user must not be.
@@ -600,7 +603,12 @@ function Get-RpaInstallPlan {
         $refusals.Add(('The password given for {0} is not correct.' -f $user))
       }
     }
-    $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign {0} in unattended. Either set a new password for {0} and run this again with -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove it and put the new fingerprint into the n8n credential, docs/install/windows.md, section 10); or run Uninstall-Rpa.ps1 -RemoveData, remove {0} and install again, which makes new tokens and Connection Lines. To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
+    # A domain user's password is known to your directory and its owners: only the stored copy is gone.
+    if ($Facts.UserIsDomain) {
+      $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended, and Uninstall-Rpa.ps1 removed the password stored for it. To have the RPA Supervisor sign {0} in again, run this again with -Unattended -UserPassword (Read-Host ''Password of {0}'' -AsSecureString). To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
+    } else {
+      $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign {0} in unattended. Either set a new password for {0} and run this again with -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove it and put the new fingerprint into the n8n credential, docs/install/windows.md, section 10); or run Uninstall-Rpa.ps1 -RemoveData, remove {0} and install again, which makes new tokens and Connection Lines. To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
+    }
     # Without a mode, that install would end in another mode than the machine had: it stops and says why.
     if ($afterUnattended -and (Test-RpaNoModeGiven $Parameters)) { $refusals.Add($afterUnattendedRefusal) }
     # With -Unattended a user the installer creates gets a random password, which is stored for the RPA Supervisor.
@@ -623,12 +631,8 @@ function Get-RpaInstallPlan {
       if ($Facts.RemoteDesktopPort -and [int]$Facts.RemoteDesktopPort -ne 3389) {
         $refusals.Add(('-Unattended needs Remote Desktop on port 3389, where the RPA Supervisor connects, and this machine sets it to port {0} (PortNumber of RDP-Tcp).' -f $Facts.RemoteDesktopPort))
       }
-      # The RPA Supervisor signs in a local user of this machine only.
-      if ($Facts.UserIsDomain) {
-        $refusals.Add(('-Unattended needs a local user of this machine as the bot user; {0} is a domain user.' -f $user))
-      }
       # Windows would sign the bot user in by itself, and the supervisor refuses a session it did not create.
-      elseif ($upgrade -and $Facts.InstalledAutoSignInUser -and $Facts.InstalledAutoSignInForUser -and -not $convert) {
+      if ($upgrade -and $Facts.InstalledAutoSignInUser -and $Facts.InstalledAutoSignInForUser -and -not $convert) {
         $refusals.Add(('Automatic sign-in is set up for {0}, and with -Unattended nobody may be signed in by Windows itself. Run Uninstall-Rpa.ps1 first, which turns automatic sign-in off, then install with -Unattended.' -f $Facts.InstalledAutoSignInUser))
       }
       elseif ($convert -and -not $hasPassword -and $Facts.AutoSignInPassword -eq 'missing') {
@@ -638,6 +642,11 @@ function Get-RpaInstallPlan {
         $refusals.Add(('Windows does not accept the password stored for automatic sign-in of {0} any more, so -Unattended cannot keep it. Give the password of {0} with -UserPassword, or install for a new bot user with -User.' -f $user))
       }
       elseif ($afterUnattended -and -not $hasPassword) { $refusals.Add($afterUnattendedRefusal) }
+      # A domain user's password is your directory's: the supervisor signs in with it, and rpa set-password stores the
+      # next one after a change.
+      elseif ($Facts.UserIsDomain -and $Facts.UserExists -and -not $hasPassword -and -not $secretKept -and -not $convert) {
+        $refusals.Add(("-Unattended for the domain user {0} needs its password, which the RPA Supervisor signs {0} in with: -UserPassword (Read-Host 'Password of {0}' -AsSecureString). When your directory changes it, store the new one with rpa set-password." -f $user))
+      }
       elseif ($Facts.UserExists -and -not $hasPassword -and -not $secretKept -and -not $convert) {
         $refusals.Add(('-Unattended for the existing user {0} needs -UserPassword: the RPA Supervisor signs {0} in with it. A password the installer generated earlier is not known to anyone: set a new password for {0} and pass it, or remove {0} so the installer creates it again. A new password makes what the programs of {0} protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove it and put the new fingerprint into the n8n credential (docs/install/windows.md, section 10).' -f $user))
       }
@@ -790,13 +799,13 @@ function Get-RpaInstallPlan {
       if ($userChanged -and -not $Parameters.Force) { $questions.Add($text) } else { $warnings.Add($text) }
     }
     if ($autoSignIn -and $Facts.UserExists -and $Facts.UserPasswordExpires) {
-      $warnings.Add(("{0}'s password expires; automatic sign-in stops working when it does." -f $user))
+      $warnings.Add(("{0}'s password expires; automatic sign-in stops working when it does, until the new one is stored with rpa set-password." -f $user))
     }
     if ($convert -and -not $hasPassword -and $Facts.AutoSignInPasswordProblem) {
       $warnings.Add(('The password stored for automatic sign-in of {0} could not be checked: {1}' -f $user, $Facts.AutoSignInPasswordProblem))
     }
     if ($unattended -and $Facts.UserExists -and $Facts.UserPasswordExpires) {
-      $warnings.Add(("{0}'s password expires; when it does, the RPA Supervisor cannot sign {0} in until a new one is stored with Install-Rpa.ps1 -Unattended -UserPassword." -f $user))
+      $warnings.Add(("{0}'s password expires; when it does, the RPA Supervisor cannot sign {0} in until the new one is stored with rpa set-password." -f $user))
     }
     if ($Facts.UserExists -and $Facts.UserAdminUnknown) {
       $warnings.Add(('Could not check whether {0} is an administrator. The bot user must be a standard user.' -f $user))
@@ -1143,4 +1152,51 @@ function Get-RpaAccount {
     return @{ Name = $name; Domain = $ComputerName; IsDomain = $false; Qualified = ('{0}\{1}' -f $ComputerName, $name); Display = $name }
   }
   @{ Name = $name; Domain = $domain; IsDomain = $true; Qualified = ('{0}\{1}' -f $domain, $name); Display = ('{0}\{1}' -f $domain, $name) }
+}
+
+# Why -User cannot be the bot user as written, or nothing. A domain user (-IsDomain, Get-RpaAccount's IsDomain) is
+# DOMAIN\name with the domain's short (NetBIOS) name, at most 15 characters without a dot, and the user's logon name, at
+# most 20 characters: Windows signs it in by those, and the RPA Supervisor reads install.json's user by the same rule.
+# name@domain is not read as a domain user, and is refused for any user. A local user's name is Windows' to judge when
+# the installer creates it.
+function Get-RpaUserNameRefusal([string]$User, [bool]$IsDomain) {
+  $shape = '{0} is not a user the installer takes: give a domain user as DOMAIN\name, with the domain''s short name (at most 15 characters, without a dot) and the user''s logon name (at most 20 characters), such as CORP\rpa-bot.' -f $User
+  if ($User.Contains('@')) { return $shape }
+  if (-not $IsDomain) { return $null }
+  $parts = $User.Split('\')
+  $bad = '["/\\\[\]:;|=,+*?<>@\x00-\x1f]'
+  if ($parts.Count -ne 2) { return $shape }
+  $domain = $parts[0]
+  $name = $parts[1]
+  if ($domain.Length -lt 1 -or $domain.Length -gt 15 -or $domain.Contains('.') -or $domain -match $bad -or -not $domain.Trim(' ')) { return $shape }
+  if ($name.Length -lt 1 -or $name.Length -gt 20 -or $name -match $bad -or -not $name.Trim(' ', '.')) { return $shape }
+  $null
+}
+
+# What rpa set-password stores a new password of the bot user for, from install.json (-Install, as an object, or
+# nothing): Secrets, the names of the LSA secrets the install keeps that password in (the RPA Supervisor's for an
+# install with -Unattended, Windows' own for automatic sign-in), and User; or Refusal, when there is none. Nothing is
+# read from the machine.
+function Get-RpaPasswordTargets($Install, [string]$InstallFile) {
+  if (-not $Install) { return @{ Refusal = ('RPA is not installed here: {0} cannot be read. Nothing was changed.' -f $InstallFile) } }
+  $user = [string]$Install.user
+  $secrets = @()
+  if ([string]$Install.mode -eq 'unattended') { $secrets += $script:SupervisorSecret }
+  if ($Install.autoSignIn -eq $true) { $secrets += $script:AutoSignInSecret }
+  if (-not $user -or $secrets.Count -eq 0) {
+    return @{ Refusal = ('This install keeps no password of {0}: a person signs {0} in. rpa set-password is for an install with -Unattended (the RPA Supervisor signs the bot user in) or -AutoSignIn. Nothing was changed.' -f $user) }
+  }
+  @{ Refusal = $null; User = $user; Secrets = $secrets }
+}
+
+# What rpa set-password says about Windows' one check of a new password for -User, and whether it stores the password:
+# -Code is what the check returned (0, or 1385 when only this kind of logon is not allowed: the password is right),
+# -Reason Windows' words for any other code. A wrong password (1326) is said as such; it is tried once and never again,
+# so that the check adds one failed sign-in at most to the account's lockout count. No password goes in.
+function Get-RpaPasswordCheck([int]$Code, [string]$User, [string]$Reason) {
+  if ($Code -eq 0 -or $Code -eq 1385) { return @{ Accepted = $true; Text = ('Windows accepted the new password of {0} (checked once).' -f $User) } }
+  if ($Code -eq 1326) {
+    return @{ Accepted = $false; Text = ('Windows did not accept the password given for {0}: the user name or password is incorrect. It was tried once and is not stored; the password stored before stays. Check it and run rpa set-password again: each wrong try counts towards the lockout of {0}.' -f $User) }
+  }
+  @{ Accepted = $false; Text = ('Windows cannot sign {0} in with the password given: {1} It was tried once and is not stored; the password stored before stays.' -f $User, $Reason.Trim()) }
 }

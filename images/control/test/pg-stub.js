@@ -1,11 +1,13 @@
 // A stand-in Postgres server for the tests that need one to misbehave: it speaks just enough of the v3 protocol for
 // node-postgres (no TLS, cleartext password, simple and extended queries) and answers the queries RPA Control makes at
-// start, for health and for metrics. Modes:
+// start, for health, for metrics and for the lease (leader.mjs). Modes:
 //   ok      answer every query;
 //   hang    accept connections and log in, never answer a query (a database that stopped answering);
 //   silent  accept connections, never answer the start-up message;
 //   refuse  close every new connection at once.
-// kill() ends every open connection with FATAL 57P01, as a failover or an administrator would.
+// kill() ends every open connection with FATAL 57P01, as a failover or an administrator would. The lease is held by
+// another replica that keeps renewing it (leader: 'held', the default: the service follows and serves nothing but
+// /healthz and /metrics), or free (leader: 'free': the service takes it at start and leads).
 import net from 'node:net';
 import { loadMigrations } from '../src/db.mjs';
 
@@ -27,9 +29,11 @@ const i32 = (n) => {
   b.writeInt32BE(n);
   return b;
 };
-// Every column is text (type 25) but `version`, an int4 (type 23), as schema_migrations has it.
+// Every column is text (type 25) but `version`, an int4 (type 23), as schema_migrations has it, and `key`, a bytea
+// (type 17), as forward_key has it.
+const TYPES = { version: 23, key: 17 };
 const rowDesc = (cols) =>
-  msg('T', Buffer.concat([i16(cols.length), ...cols.map((c) => Buffer.concat([cstr(c), i32(0), i16(0), i32(c === 'version' ? 23 : 25), i16(-1), i32(-1), i16(0)]))]));
+  msg('T', Buffer.concat([i16(cols.length), ...cols.map((c) => Buffer.concat([cstr(c), i32(0), i16(0), i32(TYPES[c] ?? 25), i16(-1), i32(-1), i16(0)]))]));
 const dataRow = (vals) =>
   msg('D', Buffer.concat([i16(vals.length), ...vals.map((v) => (v === null ? i32(-1) : Buffer.concat([i32(Buffer.byteLength(String(v))), Buffer.from(String(v))])))]));
 const complete = (tag) => msg('C', cstr(tag));
@@ -39,10 +43,11 @@ const fatal = (code, text) => msg('E', Buffer.concat([cstr('SFATAL'), cstr(`C${c
 
 /**
  * Starts the stub on 127.0.0.1 and a free port.
+ * @param {{ mode?: string, leader?: 'held' | 'free' }} [options]
  * @returns {Promise<{ port: number, url(user?: string, password?: string): string, mode: string, queries: string[],
  *   kill(): void, close(): Promise<void>, connections: number }>}
  */
-export async function startPgStub({ mode = 'ok' } = {}) {
+export async function startPgStub({ mode = 'ok', leader = 'held' } = {}) {
   const files = await loadMigrations();
   const sockets = new Set();
   const stub = {
@@ -58,6 +63,15 @@ export async function startPgStub({ mode = 'ok' } = {}) {
     if (/^(BEGIN|COMMIT|ROLLBACK)/i.test(s)) return [complete(s.split(/\s/)[0].toUpperCase())];
     if (/^SET/i.test(s)) return [complete('SET')];
     if (s === 'SELECT 1') return table(['?column?'], [['1']]);
+    if (s.includes('FROM leader') && s.includes('wait_ms')) {
+      return table(['epoch', 'holder', 'wait_ms'], [leader === 'free' ? ['0', null, '0'] : ['1', 'another-host/replica', '10000']]);
+    }
+    if (s.includes('FROM leader') && s.includes('FOR UPDATE')) return table(['epoch', 'holder'], [['0', null]]);
+    if (s.includes('FROM leader') && s.includes('FOR KEY SHARE')) return table(['hold'], [['2000']]);
+    if (s.startsWith('UPDATE leader SET epoch')) return table(['epoch'], [['1']]);
+    if (s.startsWith('UPDATE leader')) return [complete('UPDATE 1')];
+    if (s.includes('INSERT INTO audit_outbox')) return table(['source_seq'], [['0']]);
+    if (s.includes('FROM forward_key')) return table(['key'], [[`\\x${'5a'.repeat(32)}`]]);
     if (s.includes('to_regclass')) return table(['t'], [['schema_migrations']]);
     if (s.startsWith('SELECT version, name, checksum')) return table(['version', 'name', 'checksum'], files.map((f) => [f.version, f.name, f.checksum]));
     if (s.includes('FROM machines')) return table(['status', 'n'], [['active', '3']]);

@@ -122,6 +122,14 @@ export const CHROMIUM_MISSING = 'Chromium not found. Run: npx playwright install
 export const tokenRefused = (url: string) =>
   `The browser server at ${url} refused the token. Check the Token in the RPA Browser credential.`;
 /**
+ * The browser service's gate refused the session for lack of a policy hash (its BROWSER_GATE_REQUIRE_POLICY is on): the
+ * n8n process runs without an instance policy. `url`: origin + pathname only.
+ */
+export const browserPolicyRequired = (url: string) =>
+  `The browser service at ${url} accepts only an n8n that runs under an instance policy (BROWSER_GATE_REQUIRE_POLICY), and this n8n process has none. Set RPA_POLICY_FILE on every n8n process that runs workflows (docs/reference/instance-policy.md).`;
+/** A policy hash that is not one: the node sends only its own, so this is a fault, refused before anything connects. */
+export const POLICY_HASH_INVALID = 'The instance policy hash must be 64 lowercase hexadecimal digits.';
+/**
  * The browser service's gate kept answering 503 busy/draining for the whole session wait. `url`: origin +
  * pathname only; `seconds`: how long the run waited.
  */

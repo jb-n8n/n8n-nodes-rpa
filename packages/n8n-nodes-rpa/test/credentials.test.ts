@@ -23,9 +23,9 @@ import { RpaStepVerifyApi } from '../credentials/RpaStepVerifyApi.credentials.js
 import { browserConfig, CREDENTIALS, desktopRunnerConfig, siteLoginConfig } from '../nodes/Playwright/config.js';
 import { browserTestResult, CREDENTIAL_TEST_WAIT_MS, rpaControlTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
 import {
-  loadControlProtocol, MAX_ANSWER_BYTES, RETRY_AFTER_DEFAULT_MS, RETRY_AFTER_MAX_MS, RPA_CONTROL_CA_PRIVATE_KEY, RPA_CONTROL_CA_REFUSED, RPA_CONTROL_CREDENTIAL,
+  loadControlProtocol, MAX_ANSWER_BYTES, RPA_CONTROL_CA_PRIVATE_KEY, RPA_CONTROL_CA_REFUSED, RPA_CONTROL_CREDENTIAL,
   RPA_CONTROL_KEY_ADDRESS_REFUSED, RPA_CONTROL_KEY_MISSING, RPA_CONTROL_KEY_UNBOUND, RPA_CONTROL_URL_MISSING, RPA_CONTROL_URL_REFUSED, rpaControlConfig,
-  rpaControlKeyElsewhere,
+  RPA_CONTROL_LEADER_WAIT_MS, rpaControlKeyElsewhere, rpaControlReplicasChanging,
 } from '../nodes/Playwright/control.js';
 import { STEP_VERIFY_CREDENTIAL, stepSigningConfig } from '../nodes/Playwright/step-credentials.js';
 
@@ -258,8 +258,9 @@ describe('credential types', () => {
   it('RPA Secret Variables: name and value pairs, the value a password-type field, and what the node does with them', () => {
     const c = new RpaSecretVariablesApi();
     expect({ name: c.name, displayName: c.displayName }).toEqual({ name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables' });
-    const [about, variables, typedInto, ...rest] = c.properties;
+    const [about, variables, typedInto, requirePolicy, ...rest] = c.properties;
     expect(rest).toEqual([]);
+    expect(requirePolicy.name).toBe('requireInstancePolicy');
     expect(about.type).toBe('notice');
     for (const text of ['{{var.name}}', 'Run Steps', 'masks', 'Only signed steps type one', 'at least 4 characters', 'Options → Variables']) expect(about.displayName, text).toContain(text);
     expect(variables).toMatchObject({ displayName: 'Variables', name: 'variables', type: 'fixedCollection', typeOptions: { multipleValues: true }, default: {} });
@@ -281,6 +282,7 @@ describe('credential types', () => {
       ['navHosts', 'Sites the Browser May Open'], ['subresourceHosts', 'Sites It May Load Files From'],
       ['frameHosts', 'Sites Allowed in Embedded Frames'], ['login', 'Pages Where the Password May Be Typed'], ['allowedSubmits', 'Forms It May Submit'],
       ['approversMayAllowRequests', 'Approvers May Allow Requests'], ['readPosts', 'Requests That Only Read'],
+      ['requireInstancePolicy', 'Require Instance Policy'],
     ]);
     const approvers = props.find((p) => p.name === 'approversMayAllowRequests');
     // Off by default: n8n stores no value left at its default and fills the default in on every run, so a Site Login
@@ -305,9 +307,33 @@ describe('credential types', () => {
       'an SAP user that can only display', 'not *', 'Forms It May Submit']) expect(reads?.description, text).toContain(text);
     expect(reads?.description).not.toMatch(/any text|Playwright/);
   });
+  it('Require Instance Policy: on RPA Site Login and RPA Secret Variables, a literal switch, off by default and for every credential saved before it', () => {
+    const texts = {
+      playwrightSiteLoginApi:
+        'Whether the RPA node may use this sign-in only on an n8n process that runs under a valid instance policy (RPA_POLICY_FILE or RPA_POLICY). On, a run on a process without one stops with policy_invalid before its user name, password or TOTP Secret is used. Off (the default, and every credential saved before this field): used as before.',
+      rpaSecretVariablesApi:
+        'Whether the RPA node may use these values only on an n8n process that runs under a valid instance policy (RPA_POLICY_FILE or RPA_POLICY). On, a run on a process without one stops with policy_invalid before any of them is used. Off (the default, and every credential saved before this field): used as before.',
+    };
+    for (const c of [new PlaywrightSiteLoginApi(), new RpaSecretVariablesApi()]) {
+      const props = c.properties;
+      const field = props.find((p) => p.name === 'requireInstancePolicy');
+      expect(field, c.name).toEqual({
+        displayName: 'Require Instance Policy', name: 'requireInstancePolicy', noDataExpression: true, type: 'boolean', default: false, description: texts[c.name as keyof typeof texts],
+      });
+      // The last field, so the form keeps its order for everything saved before.
+      expect(props[props.length - 1]).toBe(field);
+      // As n8n saves it (defaults dropped) and reads it on a run (defaults filled in): absent reads as off.
+      for (const [given, want] of [[undefined, false], [false, false], [true, true]] as const) {
+        const data = given === undefined ? {} : { requireInstancePolicy: given };
+        const saved = NodeHelpers.getNodeParameters(props, data, false, false, null, null) ?? {};
+        const read = NodeHelpers.getNodeParameters(props, saved, true, false, null, null) ?? {};
+        expect(read.requireInstancePolicy, `${c.name} ${String(given)}`).toBe(want);
+      }
+    }
+  });
   it('RPA Site Login: the fields that decide where steps may go and what they may post take no expression', () => {
     const props = new PlaywrightSiteLoginApi().properties;
-    const fixed = ['loginUrl', 'navHosts', 'subresourceHosts', 'frameHosts', 'login', 'allowedSubmits', 'approversMayAllowRequests', 'readPosts'];
+    const fixed = ['loginUrl', 'navHosts', 'subresourceHosts', 'frameHosts', 'login', 'allowedSubmits', 'approversMayAllowRequests', 'readPosts', 'requireInstancePolicy'];
     for (const name of fixed) expect(props.find((p) => p.name === name)?.noDataExpression, name).toBe(true);
     // The account's values may come from items (one Site Login, many accounts).
     for (const name of ['username', 'password', 'totpSecret']) expect(props.find((p) => p.name === name)?.noDataExpression, name).toBeUndefined();
@@ -764,7 +790,7 @@ describe('RPA Control credential', () => {
     const cases: [string, RegExp][] = [
       [newKey('rpa_ak_'), /is RPA Control's admin key, which never goes into n8n/],
       [newKey('rpa_et_'), /is an enrollment token, which enrolls a Windows machine/],
-      [`${key}x`, /is not a client key: one starts with rpa_ck_ and has 50 characters/],
+      [`${key}x`, /is not a client key: one starts with rpa_ck_ and has 50 characters, not counting the @ and the address after it/],
       [key.slice(0, -1), /is not a client key/],
       ['Bearer ' + key, /is not a client key/],
     ];
@@ -925,27 +951,34 @@ describe('RPA Control credential test', () => {
     }
   });
 
-  it('asks again while RPA Control answers 503 not_leader, after its Retry-After of at most 3 s (1 s when it gives none); then says it is busy', async () => {
+  it('asks again while RPA Control answers 503 not_leader, with the protocol\'s backoff and its Retry-After as the floor; after about 15 s it says the replicas are changing over', async () => {
     const protocol = await loadControlProtocol();
-    const notLeader = (retryAfter?: string): Reply => ({ status: 503, body: { error: 'not_leader', message: 'not leading' }, headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter } });
-    const waits: number[] = [];
-    const sleep = async (ms: number) => void waits.push(ms);
-    const retryAfter = ['5', 'x', undefined, '0'];
-    const control = await fakeControl({ connect: (n) => (n - 2 < retryAfter.length ? notLeader(retryAfter[n - 2]) : { status: 400, body: { error: 'invalid_message', message: 'machine or pool is missing' } }) });
+    const notLeader = (): Reply => ({ status: 503, body: { error: 'not_leader', message: 'not leading' }, headers: { 'retry-after': '1' } });
+    // A clock of the test: sleeping moves it, so nothing waits. random 0.5: the first wait is the floor of 1 s lengthened to 1250 ms, then the backoff's own.
+    const clock = () => {
+      let at = 0;
+      const waits: number[] = [];
+      return { waits, now: () => at, random: () => 0.5, sleep: async (ms: number) => void (waits.push(ms), (at += ms)) };
+    };
+    const twice = clock();
+    const control = await fakeControl({ connect: (n) => (n <= 3 ? notLeader() : { status: 400, body: { error: 'invalid_message', message: 'machine or pool is missing' } }) });
     try {
-      const r = await rpaControlTestResult({ url: control.url, clientKey: boundTo(newKey(), control.url) }, protocol, { ...quick, tries: 5, sleep });
+      const r = await rpaControlTestResult({ url: control.url, clientKey: boundTo(newKey(), control.url) }, protocol, { ...quick, ...twice });
       expect(r.status).toBe('OK');
-      expect(waits).toEqual([RETRY_AFTER_MAX_MS, RETRY_AFTER_DEFAULT_MS, RETRY_AFTER_DEFAULT_MS, 0]);
-      expect([RETRY_AFTER_MAX_MS, RETRY_AFTER_DEFAULT_MS]).toEqual([3000, 1000]);
-      expect(control.seen.map((s) => s.path)).toEqual(['/healthz', ...Array(5).fill('/v1/connect')]);
+      expect(twice.waits).toEqual([1250, 1000]);
+      expect(control.seen.map((s) => s.path)).toEqual(['/healthz', '/v1/connect', '/v1/connect', '/v1/connect']);
     } finally {
       await control.close();
     }
-    const stuck = await fakeControl({ connect: () => notLeader('0') });
+    const always = clock();
+    const stuck = await fakeControl({ connect: notLeader });
     try {
-      const r = await rpaControlTestResult({ url: stuck.url, clientKey: boundTo(newKey(), stuck.url) }, protocol, { ...quick, tries: 2 });
-      expect(r).toEqual({ status: 'Error', message: `RPA Control at ${stuck.url} is busy (not_leader): test again in a minute. The client key was not checked.` });
-      expect(stuck.seen).toHaveLength(3);
+      const r = await rpaControlTestResult({ url: stuck.url, clientKey: boundTo(newKey(), stuck.url) }, protocol, { ...quick, ...always });
+      expect(r).toEqual({ status: 'Error', message: `${rpaControlReplicasChanging(stuck.url)} The client key was not checked.` });
+      expect(rpaControlReplicasChanging('X')).toBe('RPA Control at X: its replicas are changing over (not_leader). Try again in a minute.');
+      expect(always.waits).toEqual([1250, 1000, 2000, 4000]);
+      expect(always.waits.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(RPA_CONTROL_LEADER_WAIT_MS);
+      expect(stuck.seen).toHaveLength(1 + 5);
     } finally {
       await stuck.close();
     }
@@ -955,6 +988,14 @@ describe('RPA Control credential test', () => {
       const r = await rpaControlTestResult({ url: proxy.url, clientKey: boundTo(newKey(), proxy.url) }, protocol, quick);
       expect(r).toEqual({ status: 'Error', message: otherService(proxy.url) });
       expect(proxy.seen).toHaveLength(2);
+      // Nor is a 503 with another code of RPA Control's own.
+      const busy = await fakeControl({ connect: () => ({ status: 503, body: { error: 'internal_error', message: 'x' } }) });
+      try {
+        await rpaControlTestResult({ url: busy.url, clientKey: boundTo(newKey(), busy.url) }, protocol, quick);
+        expect(busy.seen).toHaveLength(2);
+      } finally {
+        await busy.close();
+      }
     } finally {
       await proxy.close();
     }
