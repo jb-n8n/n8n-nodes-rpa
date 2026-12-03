@@ -18,6 +18,8 @@ export type Envelope<T> = { ok: true; command: string; data: T } | { ok: false; 
 export interface Outcome {
   env: Envelope<unknown>;
   text?: string;
+  /** A command whose exit codes differ from exitOf's (check layout: 1 for findings, 2 when it could not look). */
+  exit?: number;
 }
 
 /** The exit code of an envelope: 0 ok, 1 a usage error, 4 a run that failed (explain), 2 any other problem in the input. */

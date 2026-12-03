@@ -118,6 +118,13 @@ export const USAGE = [
   '                         project owns is reused.',
   '  --reuse-project-credentials  in a shared project, use the credentials and the workflow of these names found there',
   '                         without asking (anyone in the project could have made them).',
+  '  --profile enterprise   a new n8n laid out so that the people who edit bots cannot approve them: the projects "RPA',
+  '                         approvals" (the form and RPA Step Signing) and "RPA bots" (every other credential this run makes,',
+  "                         once, and the coding agent's workflow), made or reused by name; Require Instance Policy on a",
+  '                         secret it makes; the instance policy written to RPA_POLICY_FILE when nothing is there yet. It ends',
+  '                         with "Left for you": each step outside what n8n\'s API can do, with the value to set and where.',
+  '                         Needs the API key way (scopes project:list, project:create). Without n8n\'s projects it says so and',
+  '                         does the rest in your project. Not with --project-id.',
   '  --verbose              print every step: what was found, reused, made, published and tested.',
   `  --new-workflow         leave a "${WORKFLOW_NAME}" that differs from the template alone and make a fresh one, with the date in its name.`,
   '                         With --site-login: a second form for that Site Login (see --site-login).',
@@ -319,6 +326,38 @@ export const KEYS_USAGE = [
   're-signing it.',
 ].join('\n');
 
+export const CHECK_LAYOUT_USAGE = [
+  'Usage: npx n8n-nodes-rpa check layout [--url <n8n address>] [--fix-run-steps] [--json]',
+  '',
+  'Says whether this n8n is laid out so that the people who edit bots cannot approve them: each finding in one sentence,',
+  'with what is wrong, where (the workflow, node, credential, project or person, by name) and the one thing to do. It reads',
+  "through n8n's API and changes nothing. What n8n's API does not show is listed apart, under Could not check, with what to",
+  'look at by hand. It never prints a key, a secret or a credential\'s data: it reads none.',
+  '',
+  'Findings: a Run Steps node that still holds RPA Step Signing; an approval workflow and bot workflows in one project;',
+  'RPA Step Signing in or shared with a project of bots; a person in the approvals project who edits bots; the coding',
+  "agent's workflow where it reaches the signing key; an RPA Site Login or RPA Secret Variables with Require Instance",
+  'Policy off while an instance policy is in force (read here from RPA_POLICY_FILE or RPA_POLICY, as the node reads it);',
+  'and an n8n without projects.',
+  '',
+  '  --fix-run-steps        on every Run Steps node that holds RPA Step Signing: picks the RPA Step Verification of the',
+  "                         workflow's project and clears RPA Step Signing, and changes nothing else. It lists every",
+  '                         workflow and node first and asks once, at a terminal: type CHANGE. It refuses a workflow whose',
+  '                         signing key is not HMAC (0.2), whose project has no or several RPA Step Verification, or whose',
+  '                         RPA Step Verification has no Legacy HMAC Key. A published workflow gets a new version and is',
+  '                         published again, as Publish in n8n does.',
+  `  --url <address>        n8n's address (default ${DEFAULT_URL}). http:// only on this machine.`,
+  '  --json                 print one JSON object: data.findings (code, sentence and where), data.couldNotCheck, data.notes',
+  '                         and, with --fix-run-steps, data.fix.',
+  '',
+  'Exit codes: 0 no finding, 1 findings (or, with --fix-run-steps, a listed workflow that was not changed), 2 it could not',
+  'look (no API key, n8n refused it or would not list what it reads, a usage error).',
+  '',
+  'The n8n API key (owner or admin) goes in N8N_API_KEY; scopes workflow:list, workflow:read, credential:list, project:list,',
+  "user:list, and credential:read for n8n's own test of the Site Login and Secret Variables credentials; with --fix-run-steps",
+  'also workflow:update and workflow:activate. A key on the command line is refused.',
+].join('\n');
+
 /** The commands, in the order help lists them: the name, what it does in one line, and its usage text. */
 export const COMMANDS = [
   { name: 'setup', summary: 'sets up n8n for importing a bot (npx n8n-nodes-rpa setup --help for its options).', help: USAGE },
@@ -331,6 +370,7 @@ export const COMMANDS = [
   { name: 'control', summary: "RPA Control's admin commands: enrollment tokens (make, list, revoke), machines, client keys (create, list, rotate, revoke), the audit outbox.", help: CONTROL_USAGE },
   { name: 'machines migrate', summary: 'switches the nodes that use a direct RPA Desktop Runner to RPA Control, by machine name (--apply).', help: MACHINES_USAGE },
   { name: 'keys', summary: 'approval keys: make a key pair (rotate), trust, retire or revoke a key in the instance policy.', help: KEYS_USAGE },
+  { name: 'check layout', summary: 'says whether people who edit bots can approve them here; --fix-run-steps clears RPA Step Signing on Run Steps.', help: CHECK_LAYOUT_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
 
@@ -343,7 +383,8 @@ export const CLI_USAGE = [
   'With --json (every command but setup) it prints one JSON object: {"ok": true, "command": "<name>", "data": {...}}, or',
   '{"ok": false, "command": "<name>", "error": {"code", "message", "fix", "decidedBy": "agent" | "person"}}; a fix decided',
   'by a person is one to ask them for. Exit codes (every command except setup, which keeps its own as in 0.1.0): 0 ok,',
-  '1 usage, 2 problems in the input, 4 a failed run explained (explain).',
+  '1 usage, 2 problems in the input, 4 a failed run explained (explain). check layout has its own: 0 no finding, 1 findings,',
+  '2 it could not look.',
 ].join('\n');
 
 export interface Options {
@@ -384,6 +425,8 @@ export interface Options {
   apiKey: boolean;
   /** --no-api-key: n8n's command line only. */
   noApiKey: boolean;
+  /** --profile enterprise (profile.mts). */
+  profile?: 'enterprise';
 }
 
 export function readOptions(argv: string[]): Options | 'help' {
@@ -405,6 +448,7 @@ export function readOptions(argv: string[]): Options | 'help' {
         'site-login': { type: 'string' }, 'desktop-runner': { type: 'string' }, 'allow-private-network': { type: 'boolean' }, 'code-workflow': { type: 'string' },
         'new-workflow': { type: 'boolean' }, 'reuse-project-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
         'api-key': { type: 'boolean' }, 'no-api-key': { type: 'boolean' }, 'sample-site': { type: 'boolean' }, windows: { type: 'boolean' }, verbose: { type: 'boolean' },
+        profile: { type: 'string' },
       },
       strict: true,
       allowPositionals: true,
@@ -422,6 +466,11 @@ export function readOptions(argv: string[]): Options | 'help' {
     throw new Stop(`${positionals.length ? 'Unknown command.' : 'Say what to do: setup.'}${keyAfter}\n\n${USAGE}`, 2);
   }
   if (values['api-key'] && values['no-api-key']) throw new Stop('Give --api-key or --no-api-key, not both.', 2);
+  const profile = values.profile;
+  if (profile !== undefined && profile !== 'enterprise') throw new Stop('--profile takes one value: enterprise.', 2);
+  // The projects are made through n8n's API: its command line cannot make them.
+  if (profile && values['no-api-key']) throw new Stop("--profile enterprise makes n8n projects, which only n8n's API can do: leave out --no-api-key.", 2);
+  if (profile && values['project-id'] !== undefined) throw new Stop('Give --profile enterprise or --project-id, not both: the profile works in its own projects, "RPA approvals" and "RPA bots".', 2);
   const formLogin = values['form-login'] ?? 'n8n';
   if (formLogin !== 'n8n' && formLogin !== 'basic') throw new Stop("--form-login must be n8n (the default: n8n's own sign-in) or basic (a user name and password).", 2);
   if (values['new-form-password'] && formLogin !== 'basic') throw new Stop("--new-form-password applies only with --form-login basic: with n8n's sign-in the form has no password.", 2);
@@ -481,8 +530,9 @@ export function readOptions(argv: string[]): Options | 'help' {
     projectId: values['project-id'],
     newWorkflow: values['new-workflow'] === true,
     reuseProject: values['reuse-project-credentials'] === true,
-    apiKey: values['api-key'] === true,
+    apiKey: values['api-key'] === true || profile !== undefined,
     noApiKey: values['no-api-key'] === true,
+    ...(profile ? { profile } : {}),
   };
 }
 
@@ -509,4 +559,6 @@ export interface Inputs {
   formBase?: string;
   /** The way through n8n's command line: set when this run takes it. */
   cli?: { ownership: Ownership; folder: string };
+  /** --profile enterprise with n8n's projects: the project "RPA bots", where the credentials other than the signing key are. */
+  profileBots?: string;
 }
