@@ -32,14 +32,15 @@ vi.mock('../nodes/Playwright/engine.js', () => ({ loadEngine: async () => loaded
  * The process's direct route, replaced for the tests that run the node: every event is kept, and `answer` says whether
  * the receiver accepts it (`hang`: no answer ever). The direct route's own tests use DirectRoute itself.
  */
-const route = vi.hoisted(() => ({ events: [] as Record<string, unknown>[], answer: 'accept' as 'accept' | 'refuse' | 'hang' }));
+const route = vi.hoisted(() => ({ events: [] as Record<string, unknown>[], now: [] as boolean[], answer: 'accept' as 'accept' | 'refuse' | 'hang' }));
 vi.mock('../nodes/Playwright/audit/direct.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../nodes/Playwright/audit/direct.js')>();
   return {
     ...real,
     directRoute: () => ({
-      send: (_target: unknown, event: Record<string, unknown>) => {
+      send: (_target: unknown, event: Record<string, unknown>, opts?: { now?: boolean }) => {
         route.events.push(JSON.parse(JSON.stringify(event)) as Record<string, unknown>);
+        route.now.push(opts?.now === true);
         return route.answer === 'hang' ? new Promise<boolean>(() => undefined) : Promise.resolve(route.answer === 'accept');
       },
     }),
@@ -155,6 +156,31 @@ describe('audit: the direct route', () => {
     expect(new Set(stub.requests.map((r) => r.body.toString())).size).toBe(1);
     expect(sender.stats).toMatchObject({ delivered: 1, failures: 2, dropped: 0 });
     sender.close();
+  });
+
+  it('tries an event that is waited for at once, not after the backoff an earlier failure left', async () => {
+    const stub = await receiver((n) => (n === 0 ? 503 : 200));
+    // A backoff far longer than the 5 s an approval or a run waits.
+    const sender = new DirectRoute({ ca: stub.ca, minBackoffMs: 60_000, maxBackoffMs: 60_000 });
+    const target = auditTarget(stub.url, 'localhost', KEY);
+    const earlier = sender.send(target, event(1));
+    await vi.waitFor(() => expect(sender.stats.failures).toBe(1));
+    // The receiver answers again; a required event goes now, behind the earlier one, which goes with it.
+    const started = Date.now();
+    expect(await sender.send(target, event(2), { now: true })).toBe(true);
+    expect(Date.now() - started).toBeLessThan(REQUIRED_WAIT_MS);
+    expect(await earlier).toBe(true);
+    expect(lines(stub.requests[1].body).map((e) => e.executionId)).toEqual(['exec-1', 'exec-2']);
+    // With a request in flight, the attempt after it comes at once whatever it answers.
+    const slow = await receiver((n) => (n === 0 ? 'hang' : 200));
+    const inFlight = new DirectRoute({ ca: slow.ca, requestTimeoutMs: 300, minBackoffMs: 60_000, maxBackoffMs: 60_000 });
+    const first = inFlight.send(auditTarget(slow.url, 'localhost', KEY), event(3));
+    await vi.waitFor(() => expect(slow.requests).toHaveLength(1));
+    expect(await inFlight.send(auditTarget(slow.url, 'localhost', KEY), event(4), { now: true })).toBe(true);
+    expect(await first).toBe(true);
+    for (const res of slow.held) res.end();
+    sender.close();
+    inFlight.close();
   });
 
   it(`gives an event up after ${DIRECT_DELIVERY.retryMs / 1000} s of failures, and the next delivered event says how many were dropped`, async () => {
@@ -294,6 +320,7 @@ function engineFor(run: (input: TaskInput, call: number) => TaskResult | Promise
 beforeEach(() => {
   vi.unstubAllEnvs();
   route.events.length = 0;
+  route.now.length = 0;
   route.answer = 'accept';
   engineFor();
 });
@@ -374,6 +401,8 @@ describe('audit: Sign Steps', () => {
     // The receiver may still get the first event later: the second says it was not stored.
     expect(names()).toEqual(['bot.approve:ok', 'bot.approve:refused']);
     expect(route.events[1]).toMatchObject({ code: 'audit_not_accepted', about: route.events[0].id });
+    // The waited-for event is sent to be tried at once; the follow-up only queued.
+    expect(route.now).toEqual([true, false]);
     // Without continue-on-fail the execution stops with the same sentence.
     const error = await failure(signCtx({}, { continueOnFail: false }));
     expect(error?.message).toMatch(/did not accept the event of this approval within 5 seconds/);

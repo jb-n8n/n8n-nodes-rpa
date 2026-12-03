@@ -177,7 +177,8 @@ export async function emitAudit(
     const found = targetOf(policy);
     if (!found) return { accepted: true };
     const body = auditEvent(event, { ...where(ctx, policy), ...fields }, opts.secrets ? { secrets: opts.secrets } : {});
-    const sent = directRoute().send(found.target, body);
+    // A waited-for event is tried now, not after a backoff left by an earlier failure.
+    const sent = directRoute().send(found.target, body, opts.wait ? { now: true } : {});
     const id = body.id as string;
     if (!opts.wait) return { accepted: true, id, host: found.audit.host };
     let timer: NodeJS.Timeout | undefined;

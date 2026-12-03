@@ -242,13 +242,18 @@ does the same with the start of each run, which then does not start; the end of 
 it, since the run has happened. `"all"` is both. Without `required`, sending an event never fails or slows an action:
 an event that cannot be delivered is counted in `dropped`.
 
-**Delivery.** `POST` over HTTPS to the address (TLS 1.2 or later; the certificate must chain to a CA the n8n process
-trusts: the system's, or one in `NODE_EXTRA_CA_CERTS`), `Content-Type: application/x-ndjson`, one event per line, at
+**The receiver's certificate.** The node checks it as every HTTPS request of the n8n process is checked: it must chain
+to a CA the process trusts and name the address's host. A receiver whose certificate comes from a private CA is trusted
+through n8n's own `NODE_EXTRA_CA_CERTS` (the path of a PEM file with that CA, set on every n8n process before it
+starts), which the process usually needs already for other internal services. There is no setting that skips the check.
+
+**Delivery.** `POST` over HTTPS to the address (TLS 1.2 or later, the certificate checked as above),
+`Content-Type: application/x-ndjson`, one event per line, at
 most 100 events and 1 MiB per request, signed with `X-RPA-Signature` as above. No `Authorization` header is sent: the
 signature is what proves the sender, so a SIEM that wants a token of its own needs a collector in front of it. Any
 `2xx` answer within 5 s accepts the request; the answer's body is not read, and no redirect is followed. Anything else
 is a failed attempt, tried again after 1 s, then 2, 4, 8 and 16 s, until 60 s after the event was made; then the event
-is dropped. A `413` answer halves the batch and sends it again at once. At most 1,000 events wait; past that the oldest
+is dropped. An event that `required` waits for is tried at once, not after that wait (with the events before it). A `413` answer halves the batch and sends it again at once. At most 1,000 events wait; past that the oldest
 are dropped. Every drop is counted, and the count rides on the next event sent as `dropped`, so a gap in `seq` is
 explained.
 

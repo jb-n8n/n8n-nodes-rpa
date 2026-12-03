@@ -307,5 +307,8 @@ them, with the fields, the delivery and how to check the signature). Three keys,
   accept the action's event. An approval that is not accepted is not stored, and a run that is not accepted does not
   start; the message names the receiver's host and what to check. Without `required`, an event that cannot be delivered
   never fails an action: it is counted, and the receiver sees the count.
+- What `required` costs: `approvals` adds one request to the receiver per decision, waited for (up to 5 s). `runs` adds
+  two per Run Steps item, one before it starts and one after it ends, each waited for (up to 5 s), so a run of many
+  items takes that much longer, item by item.
 - Events wait in the memory of the n8n process that made them, so events still waiting when that process stops are lost,
   unless `required` covers that action.

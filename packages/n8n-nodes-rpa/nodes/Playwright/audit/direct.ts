@@ -155,6 +155,8 @@ export class DirectRoute {
   /** Drops not yet reported to the receiver: added to the next event that is sent. */
   private pendingDropped = 0;
   private attempts = 0;
+  /** An event that is waited for arrived while a request was in flight: the next attempt is at once. */
+  private urgent = false;
   private timer: NodeJS.Timeout | undefined;
   private inFlight: Promise<void> | undefined;
   /** The largest batch: halved on each 413 answer, for the life of the process. */
@@ -182,7 +184,7 @@ export class DirectRoute {
    * Queues one event for the target. Resolves true once the receiver accepted it, false when it was dropped (too old,
    * too many waiting, too large). Never rejects. The caller decides how long to wait for it (event.ts).
    */
-  send(target: AuditTarget, event: Record<string, unknown>): Promise<boolean> {
+  send(target: AuditTarget, event: Record<string, unknown>, opts: { now?: boolean } = {}): Promise<boolean> {
     return new Promise<boolean>((settle) => {
       const entry: Entry = { target, event, at: this.o.now(), settle };
       let size: number;
@@ -197,6 +199,7 @@ export class DirectRoute {
       }
       this.queue.push(entry);
       while (this.waiting > DIRECT_DELIVERY.maxWaiting && this.queue.length > 0) this.drop(this.queue.shift()!);
+      if (opts.now) this.hurry();
       this.schedule(0);
     });
   }
@@ -215,6 +218,20 @@ export class DirectRoute {
     clearTimeout(this.timer);
     this.timer = undefined;
     for (const e of this.queue.splice(0)) this.drop(e);
+  }
+
+  /**
+   * An event someone waits for (audit.required): the next attempt is now, not after a backoff. A pending backoff is
+   * cancelled; a request in flight is not doubled, but the attempt after it comes at once whatever it answers. One
+   * request at a time and the order of the events stay as they are.
+   */
+  private hurry(): void {
+    if (this.sending !== undefined) {
+      this.urgent = true;
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = undefined;
   }
 
   private drop(e: Entry): void {
@@ -264,6 +281,7 @@ export class DirectRoute {
       () => {
         this.sending = undefined;
         this.attempts = 0;
+        this.urgent = false;
         this.stats.delivered += batch.length;
         for (const e of batch) e.settle(true);
         this.schedule(0);
@@ -280,7 +298,9 @@ export class DirectRoute {
         }
         this.attempts++;
         this.stats.failures++;
-        this.schedule(Math.min(this.o.maxBackoffMs, this.o.minBackoffMs * 2 ** Math.min(this.attempts - 1, 20)));
+        const backoff = Math.min(this.o.maxBackoffMs, this.o.minBackoffMs * 2 ** Math.min(this.attempts - 1, 20));
+        this.schedule(this.urgent ? 0 : backoff);
+        this.urgent = false;
       },
     ).finally(() => {
       this.inFlight = undefined;
