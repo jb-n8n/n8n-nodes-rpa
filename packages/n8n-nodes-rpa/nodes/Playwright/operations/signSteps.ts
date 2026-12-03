@@ -570,7 +570,7 @@ export interface ResignedRow {
  * this node's RPA Step Verification and Site Login (checkOne), gets a key-pair approval (pw-steps/3) of the same steps,
  * name, version and approver, with migratedFrom, and the AI choices RESIGNED_AI (never this node's). The steps are the
  * row's own, parsed once and never rewritten: only the signature changes. Approved is the confirmation; who confirms
- * must be on the Approver Allowlist, as to approve, and is resignedBy, for the row to record.
+ * must be on the Approver Allowlist, as to approve, and is the output's resignedBy (not in the statement or the row).
  */
 async function resignOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<{ kind: 'resigned'; row: ResignedRow } | Extract<SignOutcome, { kind: 'error' }>> {
   const paired: IPairedItemData[] = [{ item: i }];

@@ -400,8 +400,9 @@ what it can approve. **Re-signing carries the trust of the 0.2 key over: whoever
 any of the listed approvals, with any approver's name.** Read the list, and approve again from the steps whatever you
 do not recognise instead of re-signing it (put it in Revoked Versions first, so that it stops running and is not
 listed). A re-signed approval allows AI Repair and never Pictures, whatever the node says: it grants nothing the 0.2
-one did not. The row keeps its approver and approval time, and records who re-signed it (`resignedBy`); the signed
-statement carries `migratedFrom: "pw-steps/2"`.
+one did not. Who confirmed a re-signing is shown on the last page and is not stored in the row. The signed statement
+carries `migratedFrom: "pw-steps/2"`, the original approver and the time of the re-signing; the row keeps the original
+approval time.
 
 **Key commands.** `npx n8n-nodes-rpa keys` works on files only; n8n's API never gives a key back, so each command
 says what is left to do by hand in n8n:
