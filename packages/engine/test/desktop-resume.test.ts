@@ -199,9 +199,40 @@ describe('a resumable channel resumes a drop, unseen by the run', () => {
     expect(control.resumable[0].resumes).toBe(1);
     expect(acts(runners[0])).toBe(3);
   });
+
+  const LB_PAGE = '<html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1></body></html>';
+  for (const answer of [{ status: 502, body: LB_PAGE }, { status: 503 }]) {
+    it(`a resume answered ${answer.status} by a load balancer${answer.body ? ' with its page' : ' without a body'} is tried again and accepted`, async () => {
+      const { control, runners } = await service(['win-01'], { resumable: true });
+      control.resumeForeign.push(answer);
+      onAct(runners[0], 2, () => control.dropWorker());
+      const { clock, delays } = manualClock(0.5);
+      ok(await run({ control: endpoint(control) }, { controlClock: clock }));
+      // Attempt 0: half of 500 ms, no Retry-After.
+      expect(delays).toEqual([250]);
+      expect(control.refusals).toEqual([{ status: answer.status, code: 'foreign' }]);
+      expect(control.requests).toHaveLength(3);
+      expect(control.resumable[0].resumes).toBe(1);
+      expect(acts(runners[0])).toBe(3);
+    });
+  }
 });
 
 describe('a resume that cannot happen ends the run as today', () => {
+  it('a resume answered 404 by a load balancer with its page stops after one attempt', async () => {
+    const { control, runners } = await service(['win-01'], { resumable: true });
+    control.resumeForeign.push({ status: 404, body: '<html><body><h1>404 Not Found</h1></body></html>' });
+    onAct(runners[0], 2, () => control.dropWorker());
+    const { clock, delays } = manualClock(0.5);
+    const r = failed(await run({ control: endpoint(control) }, { controlClock: clock }));
+    expect(r).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true, machine: 'win-01' });
+    expect(r.message).toContain(controlOutcomeUnknown('win-01'));
+    expect(control.requests).toHaveLength(2);
+    expect(delays).toEqual([]);
+    expect(control.resumable[0].resumes).toBe(0);
+    expect(acts(runners[0])).toBe(2);
+  });
+
   it('the window passes: the run ends with an unknown outcome, saying a write went out, and nothing is sent again', async () => {
     const { control, runners } = await service(['win-01'], { resumable: true });
     for (let i = 0; i < 100; i++) control.resumeRefusals.push('not_leader');

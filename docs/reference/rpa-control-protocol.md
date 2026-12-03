@@ -794,7 +794,8 @@ The worker resumes; the machine never starts a resume.
    with any of them, or with `resume` twice, is `400` `invalid_message`. A refusal with `not_leader`, `rate_limited`
    or `internal_error`, a standard close code or no answer at all make it try again after a random time between 0 and
    min(5 s, 0.5 s × 2^attempt) (full jitter, attempt counting from 0, `Retry-After` as the floor), until its window
-   ends; any other refusal ends the run as the window's end does.
+   ends; any other refusal ends the run as the window's end does. A refusal without a protocol error body (a load
+   balancer's page while a replica fails over) goes by its status: 5xx and 429 are tried again, any other stops.
 2. **RPA Control routes it by its own record.** It checks the request as it checks a connect (the key first, then its
    caps, the query and headers, the policy hash when required), then looks up its record of the channel: a channel it
    opened as resumable, for this client key, that has not ended. The record is kept in its database, written when the

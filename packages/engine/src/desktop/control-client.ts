@@ -421,8 +421,9 @@ export class ControlTransport implements RunnerTransport {
 
   /**
    * Connects again to resume a channel: resume=<channel> with the same client key, policy hash, run metadata and
-   * features, until `until()` (the window) passes. Retries not_leader, rate_limited, internal_error, a standard close
-   * code and no answer at all after resumeBackoffMs (Retry-After as its floor); any other refusal ends the attempts.
+   * features, until `until()` (the window) passes. Retries not_leader, rate_limited, internal_error, a 5xx or 429
+   * without a protocol error body, a standard close code and no answer at all after resumeBackoffMs (Retry-After as its
+   * floor); any other refusal ends the attempts.
    * Resolves with the socket after the `ready` that names the channel as resumable; throws what ended the attempts.
    */
   async #reconnect(channel: string, until: () => number, signal: AbortSignal): Promise<{ socket: TLSSocket; rest: Buffer }> {
@@ -788,13 +789,15 @@ interface Opened { socket: TLSSocket; rest: Buffer; ready: ControlWorkerMessage;
 
 /**
  * A resume attempt's refusal: not_leader, rate_limited and internal_error (by RPA Control's code, or the close code the
- * table knows for it) retry, and so do a standard close code and no answer at all; any other refusal stops. Without an
- * answer, the engine's own verdict stands (a certificate the credential does not trust stops).
+ * table knows for it) retry, and so do a standard close code and no answer at all; any other refusal stops. A status
+ * without a protocol error body (a load balancer's page while a replica fails over) goes by the status alone: 5xx and
+ * 429 retry, any other stops. Without an answer, the engine's own verdict stands (a certificate the credential does not
+ * trust stops).
  */
 function resumeAction(e: ControlConnectError): 'retry' | 'stop' {
   const { code, status, closeCode } = e.detail;
   if (code !== undefined) return RESUME_RETRY_CODES.includes(code) ? 'retry' : 'stop';
-  if (status !== undefined) return 'stop';
+  if (status !== undefined) return status >= 500 || status === 429 ? 'retry' : 'stop';
   if (closeCode !== undefined) return closeCode < 4000 ? 'retry' : 'stop';
   return e.action;
 }

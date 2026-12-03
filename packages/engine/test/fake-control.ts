@@ -113,6 +113,8 @@ export class FakeControl {
   readonly resumable: FakeResumeChannel[] = [];
   /** The next resume requests are refused with these codes, one each (over HTTP, as RPA Control refuses). */
   readonly resumeRefusals: string[] = [];
+  /** The next resume requests get these answers from something in front of RPA Control (a load balancer), one each. */
+  readonly resumeForeign: { status: number; body?: string }[] = [];
   /** The machine refuses the next `resume` frames with these codes, one each. */
   readonly machineRefusals: ('resume_refused' | 'resume_lost')[] = [];
   /** The next this many `resume` frames end their connection instead of an answer (a drop during the exchange). */
@@ -265,6 +267,14 @@ export class FakeControl {
       if (!this.opts.resumable) { this.refuse(socket, 'invalid_message', 'Resuming a channel is not accepted in this version.'); return; }
       const code = this.resumeRefusals.shift();
       if (code !== undefined) { this.refuse(socket, code as ControlErrorCode, 'Refused for the test.'); return; }
+      const foreign = this.resumeForeign.shift();
+      if (foreign) {
+        this.refusals.push({ status: foreign.status, code: 'foreign' });
+        const body = foreign.body ?? '';
+        const type = body ? 'Content-Type: text/html\r\n' : '';
+        socket.end(`HTTP/1.1 ${foreign.status} ${REASONS[foreign.status] ?? 'Error'}\r\n${type}Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+        return;
+      }
       // Routed by the fake's own record of the channel, for this client key (the only one), while it has not ended.
       const channel = this.resumable.find((c) => c.channel === t.resume && !c.ended);
       if (!channel) { this.refuse(socket, 'channel_unknown', 'No such channel.'); return; }
