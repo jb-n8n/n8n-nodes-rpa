@@ -408,7 +408,8 @@ $parameters = @{
 # the pool it enrolls in, or the proxy's account (Get-RpaFilePlaceProblem).
 foreach ($given in @($ControlCa, $ProxyCredentialFile, $EnrollmentTokenFile)) {
   if (-not $given) { continue }
-  $placeProblem = Get-RpaFilePlaceProblem $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($given)
+  try { $placeProblem = Get-RpaFilePlaceProblem $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($given) }
+  catch { $placeProblem = '{0} cannot be used: {1}' -f $given, $_.Exception.Message }
   if ($placeProblem) {
     Write-Host $placeProblem
     Write-Host 'Nothing was changed.'

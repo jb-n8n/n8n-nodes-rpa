@@ -6599,6 +6599,14 @@ public static class Program {
     (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir (Join-Path 'scripts' 'rpa.ps1'))) | Should -Match ([regex]::Escape('foreach ($given in @($ControlCa, $ProxyCredentialFile)) {'))
   }
 
+  # A path that cannot be resolved is refused with its reason, never passed on to be read.
+  It 'refuses a path it cannot resolve, and so does each script that checks one' {
+    Get-RpaFilePlaceProblem "ca`0.cer" | Should -BeExactly ("{0} cannot be used: it is not a path on this machine. Put the file in a folder on this machine that only administrators can change, and run this again." -f "ca`0.cer")
+    foreach ($script in 'Install-Rpa.ps1', 'Get-Rpa.ps1', (Join-Path 'scripts' 'rpa.ps1')) {
+      (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir $script)) | Should -Match ([regex]::Escape("catch { `$placeProblem = '{0} cannot be used: {1}' -f `$given, `$_.Exception.Message }"))
+    }
+  }
+
   It '<Files> hold the same <Block> block, word for word' -ForEach @(
     @{ Block = 'proxy settings'; Files = 'RpaInstall.Plan.ps1, Get-Rpa.ps1 and scripts\rpa.ps1'; Paths = @('RpaInstall.Plan.ps1', 'Get-Rpa.ps1', 'scripts\rpa.ps1'); Functions = @('Test-RpaProxyText', 'Test-RpaClearTextPac', 'Read-RpaProxyCredentialFile', 'Get-RpaFilePlaceProblem') }
     @{ Block = 'supervisor program'; Files = 'RpaInstall.Machine.ps1 and scripts\rpa.ps1'; Paths = @('RpaInstall.Machine.ps1', 'scripts\rpa.ps1'); Functions = @('ConvertTo-RpaArgument', 'Get-RpaRouteArguments', 'Get-RpaRouteLines', 'Invoke-RpaSupervisorProgram') }

@@ -121,12 +121,13 @@ function Read-RpaProxyCredentialFile([string]$Path) {
 # Administrators, SYSTEM, TrustedInstaller, a member of Administrators or this administrator; or the same holds for a
 # folder it is in, up to the drive, with the rights to delete, rename or re-permission what is in that folder (the
 # rule the runner applies to its policy file and to the folders of helper programs). Permissions that cannot be read
-# are a reason too. A file that is not there is for the reader to say. Run as SYSTEM (the MSI), a file an
-# administrator put in a folder of its own passes, and one in a folder every user may change does not.
+# are a reason too, and so is a path that is not one on this machine. A file that is not there is for the reader to
+# say. Run as SYSTEM (the MSI), a file an administrator put in a folder of its own passes, and one in a folder every
+# user may change does not.
 function Get-RpaFilePlaceProblem([string]$Path) {
-  try { $full = [IO.Path]::GetFullPath($Path) } catch { return $null }
-  if (-not [IO.File]::Exists($full)) { return $null }
   $refuse = '{0} cannot be used: {1}. Put the file in a folder on this machine that only administrators can change, and run this again.'
+  try { $full = [IO.Path]::GetFullPath($Path) } catch { return ($refuse -f $Path, 'it is not a path on this machine') }
+  if (-not [IO.File]::Exists($full)) { return $null }
   $fixed = $false
   try { $fixed = -not $full.StartsWith('\\') -and (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($full))).DriveType -eq [IO.DriveType]::Fixed } catch { }
   if (-not $fixed) { return ($refuse -f $Path, 'it is not on a local drive') }
