@@ -1,0 +1,829 @@
+{
+  "description": "Frames of the resumable data channel: each case is a binary WebSocket message as hex (op decode: the frame it reads as, or the code and field it is refused with; a valid one also encodes back to the same bytes) or a frame to write (op encode: refused with the code and field). \"pad\" appends count bytes of byte to the hex (or makes the payload of an encode case), and the value then names the payload by its size: textBytes or binaryBytes. \"textUnits\" is a text given as UTF-16 code units. Secrets are synthetic.",
+  "cases": [
+    {
+      "name": "data, text: a JSON-RPC request as the first frame",
+      "op": "decode",
+      "hex": "010100000001000000007b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2268656c6c6f227d",
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 1,
+          "ack": 0,
+          "text": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\"}"
+        }
+      }
+    },
+    {
+      "name": "data, binary",
+      "op": "decode",
+      "hex": "0100000000020000000100ff10",
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 2,
+          "ack": 1,
+          "binary": "00ff10"
+        }
+      }
+    },
+    {
+      "name": "data, empty text",
+      "op": "decode",
+      "hex": "01010000000300000000",
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 3,
+          "ack": 0,
+          "text": ""
+        }
+      }
+    },
+    {
+      "name": "data, empty binary",
+      "op": "decode",
+      "hex": "01000000000300000000",
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 3,
+          "ack": 0,
+          "binary": ""
+        }
+      }
+    },
+    {
+      "name": "data, the largest seq and ack",
+      "op": "decode",
+      "hex": "0101ffffffffffffffff78",
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 4294967295,
+          "ack": 4294967295,
+          "text": "x"
+        }
+      }
+    },
+    {
+      "name": "data, text keeps a byte order mark as it came",
+      "op": "decode",
+      "hex": "01010000000100000000efbbbf41",
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 1,
+          "ack": 0,
+          "text": "﻿A"
+        }
+      }
+    },
+    {
+      "name": "data, text with a character outside the BMP and one of three bytes",
+      "op": "decode",
+      "hex": "01010000000900000004f09f9880e282ac",
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 9,
+          "ack": 4,
+          "text": "😀€"
+        }
+      }
+    },
+    {
+      "name": "data, binary bytes that are not UTF-8 are kept",
+      "op": "decode",
+      "hex": "01000000000500000000c328eda080",
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 5,
+          "ack": 0,
+          "binary": "c328eda080"
+        }
+      }
+    },
+    {
+      "name": "ack, nothing received yet",
+      "op": "decode",
+      "hex": "0200000000",
+      "expect": {
+        "value": {
+          "kind": "ack",
+          "ack": 0
+        }
+      }
+    },
+    {
+      "name": "ack",
+      "op": "decode",
+      "hex": "0200000007",
+      "expect": {
+        "value": {
+          "kind": "ack",
+          "ack": 7
+        }
+      }
+    },
+    {
+      "name": "ack, the largest",
+      "op": "decode",
+      "hex": "02ffffffff",
+      "expect": {
+        "value": {
+          "kind": "ack",
+          "ack": 4294967295
+        }
+      }
+    },
+    {
+      "name": "resume, nothing received yet",
+      "op": "decode",
+      "hex": "03000000007270615f63685f4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d",
+      "expect": {
+        "value": {
+          "kind": "resume",
+          "lastReceived": 0,
+          "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+        }
+      }
+    },
+    {
+      "name": "resume",
+      "op": "decode",
+      "hex": "030000000c7270615f63685f45524552455245524552455245524552455245524552455245524552455245524552455245524552455245",
+      "expect": {
+        "value": {
+          "kind": "resume",
+          "lastReceived": 12,
+          "secret": "rpa_ch_ERERERERERERERERERERERERERERERERERERERERERE"
+        }
+      }
+    },
+    {
+      "name": "resumed",
+      "op": "decode",
+      "hex": "0400000003",
+      "expect": {
+        "value": {
+          "kind": "resumed",
+          "lastReceived": 3
+        }
+      }
+    },
+    {
+      "name": "resumed, the largest",
+      "op": "decode",
+      "hex": "04ffffffff",
+      "expect": {
+        "value": {
+          "kind": "resumed",
+          "lastReceived": 4294967295
+        }
+      }
+    },
+    {
+      "name": "noresume",
+      "op": "decode",
+      "hex": "05",
+      "expect": {
+        "value": {
+          "kind": "noresume"
+        }
+      }
+    },
+    {
+      "name": "end",
+      "op": "decode",
+      "hex": "06",
+      "expect": {
+        "value": {
+          "kind": "end"
+        }
+      }
+    },
+    {
+      "name": "refuse, resume_refused",
+      "op": "decode",
+      "hex": "07726573756d655f72656675736564",
+      "expect": {
+        "value": {
+          "kind": "refuse",
+          "code": "resume_refused"
+        }
+      }
+    },
+    {
+      "name": "refuse, a code this version does not know is kept as given",
+      "op": "decode",
+      "hex": "076c617465725f636f64655f32",
+      "expect": {
+        "value": {
+          "kind": "refuse",
+          "code": "later_code_2"
+        }
+      }
+    },
+    {
+      "name": "refuse, a code of one letter",
+      "op": "decode",
+      "hex": "0761",
+      "expect": {
+        "value": {
+          "kind": "refuse",
+          "code": "a"
+        }
+      }
+    },
+    {
+      "name": "refuse, a code of 64 characters",
+      "op": "decode",
+      "hex": "0761616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "expect": {
+        "value": {
+          "kind": "refuse",
+          "code": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "data at exactly the largest frame",
+      "op": "decode",
+      "hex": "01010000000100000000",
+      "pad": {
+        "byte": "41",
+        "count": 75497462
+      },
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 1,
+          "ack": 0,
+          "textBytes": 75497462
+        }
+      }
+    },
+    {
+      "name": "data one byte over the largest frame",
+      "op": "decode",
+      "hex": "01010000000100000000",
+      "pad": {
+        "byte": "41",
+        "count": 75497463
+      },
+      "expect": {
+        "error": {
+          "code": "too_large",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "binary data at exactly the largest frame",
+      "op": "decode",
+      "hex": "01000000000100000000",
+      "pad": {
+        "byte": "00",
+        "count": 75497462
+      },
+      "expect": {
+        "value": {
+          "kind": "data",
+          "seq": 1,
+          "ack": 0,
+          "binaryBytes": 75497462
+        }
+      }
+    },
+    {
+      "name": "an empty message",
+      "op": "decode",
+      "hex": "",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "kind"
+        }
+      }
+    },
+    {
+      "name": "kind 0",
+      "op": "decode",
+      "hex": "00",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "kind"
+        }
+      }
+    },
+    {
+      "name": "kind 8, which this version does not know",
+      "op": "decode",
+      "hex": "08",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "kind"
+        }
+      }
+    },
+    {
+      "name": "kind 255",
+      "op": "decode",
+      "hex": "ff00000001",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "kind"
+        }
+      }
+    },
+    {
+      "name": "data, header cut short",
+      "op": "decode",
+      "hex": "010100000001000000",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "data, only the kind",
+      "op": "decode",
+      "hex": "01",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "data, flags with an unknown bit",
+      "op": "decode",
+      "hex": "01020000000100000000",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "flags"
+        }
+      }
+    },
+    {
+      "name": "data, flags with the text bit and an unknown bit",
+      "op": "decode",
+      "hex": "01810000000100000000",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "flags"
+        }
+      }
+    },
+    {
+      "name": "data, seq 0",
+      "op": "decode",
+      "hex": "010100000000000000007b7d",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "seq"
+        }
+      }
+    },
+    {
+      "name": "data, flags checked before seq",
+      "op": "decode",
+      "hex": "01040000000000000000",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "flags"
+        }
+      }
+    },
+    {
+      "name": "data, text that is not UTF-8",
+      "op": "decode",
+      "hex": "01010000000100000000c328",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "data, text with an overlong encoding",
+      "op": "decode",
+      "hex": "01010000000100000000c080",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "data, text with an encoded surrogate",
+      "op": "decode",
+      "hex": "01010000000100000000eda080",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "data, text that ends inside a character",
+      "op": "decode",
+      "hex": "0101000000010000000041e282",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "data, text above U+10FFFF",
+      "op": "decode",
+      "hex": "01010000000100000000f4908080",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "ack, too short",
+      "op": "decode",
+      "hex": "02000000",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "ack, too long",
+      "op": "decode",
+      "hex": "020000000100",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "resume, the secret cut short",
+      "op": "decode",
+      "hex": "03000000007270615f63685f4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "resume, one byte after the secret",
+      "op": "decode",
+      "hex": "03000000007270615f63685f4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d00",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "resume, no secret",
+      "op": "decode",
+      "hex": "0300000000",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "resume, a client key in place of the channel secret",
+      "op": "decode",
+      "hex": "03000000007270615f636b5f4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "secret"
+        }
+      }
+    },
+    {
+      "name": "resume, a secret whose last character has bits set that base64url leaves unused",
+      "op": "decode",
+      "hex": "03000000007270615f63685f4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4e",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "secret"
+        }
+      }
+    },
+    {
+      "name": "resume, a secret with a byte outside ASCII",
+      "op": "decode",
+      "hex": "03000000007270615f63685f4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7a4d7aff",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "secret"
+        }
+      }
+    },
+    {
+      "name": "resumed, too short",
+      "op": "decode",
+      "hex": "04000001",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "resumed, too long",
+      "op": "decode",
+      "hex": "040000000100",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "noresume with a byte after it",
+      "op": "decode",
+      "hex": "0500",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "end with a byte after it",
+      "op": "decode",
+      "hex": "0601",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "length"
+        }
+      }
+    },
+    {
+      "name": "refuse without a code",
+      "op": "decode",
+      "hex": "07",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "code"
+        }
+      }
+    },
+    {
+      "name": "refuse, a code of 65 characters",
+      "op": "decode",
+      "hex": "076161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "code"
+        }
+      }
+    },
+    {
+      "name": "refuse, a code in capitals",
+      "op": "decode",
+      "hex": "07526573756d655f72656675736564",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "code"
+        }
+      }
+    },
+    {
+      "name": "refuse, a code that starts with a digit",
+      "op": "decode",
+      "hex": "0731726573756d65",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "code"
+        }
+      }
+    },
+    {
+      "name": "refuse, a code with a line feed after it",
+      "op": "decode",
+      "hex": "07726573756d655f6c6f73740a",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "code"
+        }
+      }
+    },
+    {
+      "name": "data, seq 0",
+      "op": "encode",
+      "frame": {
+        "kind": "data",
+        "seq": 0,
+        "ack": 0,
+        "text": "{}"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "seq"
+        }
+      }
+    },
+    {
+      "name": "data, seq over the largest",
+      "op": "encode",
+      "frame": {
+        "kind": "data",
+        "seq": 4294967296,
+        "ack": 0,
+        "text": "{}"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "seq"
+        }
+      }
+    },
+    {
+      "name": "data, ack negative",
+      "op": "encode",
+      "frame": {
+        "kind": "data",
+        "seq": 1,
+        "ack": -1,
+        "text": "{}"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "ack"
+        }
+      }
+    },
+    {
+      "name": "data, ack over the largest",
+      "op": "encode",
+      "frame": {
+        "kind": "data",
+        "seq": 1,
+        "ack": 4294967296,
+        "text": "{}"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "ack"
+        }
+      }
+    },
+    {
+      "name": "data, text with an unpaired surrogate",
+      "op": "encode",
+      "frame": {
+        "kind": "data",
+        "seq": 1,
+        "ack": 0,
+        "textUnits": [
+          123,
+          55296,
+          125
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "data, text one byte over the largest frame",
+      "op": "encode",
+      "frame": {
+        "kind": "data",
+        "seq": 1,
+        "ack": 0
+      },
+      "pad": {
+        "byte": "41",
+        "count": 75497463,
+        "text": true
+      },
+      "expect": {
+        "error": {
+          "code": "too_large",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "ack, negative",
+      "op": "encode",
+      "frame": {
+        "kind": "ack",
+        "ack": -1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "ack"
+        }
+      }
+    },
+    {
+      "name": "resume, a client key in place of the channel secret",
+      "op": "encode",
+      "frame": {
+        "kind": "resume",
+        "lastReceived": 0,
+        "secret": "rpa_ck_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "secret"
+        }
+      }
+    },
+    {
+      "name": "resume, lastReceived over the largest",
+      "op": "encode",
+      "frame": {
+        "kind": "resume",
+        "lastReceived": 4294967296,
+        "secret": "rpa_ch_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lastReceived"
+        }
+      }
+    },
+    {
+      "name": "resumed, lastReceived negative",
+      "op": "encode",
+      "frame": {
+        "kind": "resumed",
+        "lastReceived": -1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lastReceived"
+        }
+      }
+    },
+    {
+      "name": "refuse, a code in capitals",
+      "op": "encode",
+      "frame": {
+        "kind": "refuse",
+        "code": "NOPE"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "code"
+        }
+      }
+    }
+  ]
+}

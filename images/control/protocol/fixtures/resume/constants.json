@@ -1,0 +1,52 @@
+{
+  "description": "The resumable data channel of rpa-control/1 (docs/reference/rpa-control-protocol.md, Resumable data channel): its feature token, header and fields, the frame layout, the limits and the error codes. RPA Control (images/control/protocol/resumable.mjs), the engine (packages/engine/src/desktop/resumable.ts) and the RPA Supervisor (desktop/runner/src/Rpa.Supervisor.Core/Control/ResumableFrames.cs) each check themselves against this file. A change goes to the document, these fixtures and all three together.",
+  "feature": "resumable-channel",
+  "headers": {
+    "features": "X-RPA-Features"
+  },
+  "query": {
+    "resume": "resume"
+  },
+  "fields": {
+    "channelFeatures": "channelFeatures",
+    "channelSecret": "channelSecret"
+  },
+  "secretKind": "channelSecret",
+  "frameKinds": {
+    "data": 1,
+    "ack": 2,
+    "resume": 3,
+    "resumed": 4,
+    "noresume": 5,
+    "end": 6,
+    "refuse": 7
+  },
+  "frameBytes": {
+    "data": 10,
+    "ack": 5,
+    "resume": 55,
+    "resumed": 5,
+    "noresume": 1,
+    "end": 1
+  },
+  "dataFlags": {
+    "text": 1
+  },
+  "limits": {
+    "maxFrameBytes": 75497472,
+    "maxSeq": 4294967295,
+    "maxUnackedBytesPerChannel": 83886080,
+    "engineBudgetBytes": 268435456,
+    "ackAfterBytes": 1048576,
+    "ackDelayMs": 1000,
+    "defaultResumeWindowMs": 60000,
+    "maxResumeWindowMs": 600000,
+    "resumeBackoffInitialMs": 500,
+    "resumeBackoffMaxMs": 5000
+  },
+  "errors": {
+    "channel_unknown": { "http": 404, "close": 4440, "frame": false, "sender": "service", "worker": "stop" },
+    "resume_refused": { "http": null, "close": null, "frame": true, "sender": "machine", "worker": "stop" },
+    "resume_lost": { "http": null, "close": null, "frame": true, "sender": "machine", "worker": "stop" }
+  }
+}
