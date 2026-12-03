@@ -101,6 +101,11 @@ test('the list: each status counted up to 10,000, the oldest ready item\'s age i
 
 test('in review: why in words, the latest known reason; only an admin gets Resolve, and resolving is the admin\'s right', () => {
   assert.equal(CONSOLE_RIGHTS['items.resolve'], 'admin');
+  // Every right there is: one that no page uses is not kept, so none grants anything by accident.
+  assert.deepEqual(Object.keys(CONSOLE_RIGHTS).sort(), [
+    'client-keys.create', 'client-keys.revoke', 'client-keys.revoke-value', 'client-keys.rotate', 'items.resolve', 'machines.approve', 'machines.release',
+    'machines.revoke', 'queues.create', 'sessions.end', 'tokens.create', 'tokens.revoke', 'view',
+  ]);
   assert.deepEqual(REVIEW_REASONS, { submitted: 'Failed after a write may have gone out', lock_expired: 'Its lock ran out with no result' });
   const items = [
     { id: '7', reference: 'INV-7', attempt: 2, reason: 'submitted', since: '2026-12-03T10:00:00.000Z' },

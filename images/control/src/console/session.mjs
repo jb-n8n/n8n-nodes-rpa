@@ -34,10 +34,8 @@ export const SESSION_COOKIE = '__Host-rpa_console';
  */
 export const CONSOLE_RIGHTS = Object.freeze({
   view: 'viewer',
-  'items.retry': 'operator',
   // Resolving an item in review decides whether a write that may have gone out runs again: an admin's call.
   'items.resolve': 'admin',
-  'items.delete': 'operator',
   'machines.approve': 'operator',
   'machines.release': 'operator',
   'machines.revoke': 'admin',
