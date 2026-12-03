@@ -27,7 +27,9 @@ import { sleep } from '../steps/poll.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
 import type { DesktopScript, DownloadedFile, ErrorCode, PortalPolicy, RunState, Script, Step, StepLogEntry, StepOutput } from '../types.js';
 import { connectRunner, RUNNER_CONNECT_TIMEOUT_MS, type Lease, type RunnerClient, type RunnerEndpoint } from './client.js';
-import { CONTROL_OUTCOME_UNKNOWN, ControlConnectError, ControlTransport, type ControlClock, type ControlEndpoint } from './control-client.js';
+import {
+  CONTROL_FIRST_HELLO_MS, CONTROL_NOTHING_RAN, ControlConnectError, controlMachineNotReady, controlOutcomeUnknown, ControlTransport, type ControlClock, type ControlEndpoint,
+} from './control-client.js';
 import { CONTROL_LIMITS } from './control-protocol.js';
 import { peerText } from './peer-text.js';
 import {
@@ -139,9 +141,10 @@ export interface DesktopRepairSuccess {
 /**
  * Through RPA Control: the machine the run reached (its name from RPA Control's `ready`) and the channel (the id in RPA
  * Control's audit record of the run); on a refusal, RPA Control's error code (no_free_machine, machine_revoked, ...);
- * `outcomeUnknown` when, after the machine was ready, the connection ended without this end ending it or a call got no
- * answer: the steps may have run, in part or in full, so the run must not be repeated without a person checking. Each
- * is masked like the run's messages.
+ * `outcomeUnknown` when, after run.begin was sent to the machine, the connection ended without this end ending it or a
+ * call got no answer: the steps may have run, in part or in full, so the run must not be repeated without a person
+ * checking. Before run.begin nothing can have run, and the failure says so instead. Each is masked like the run's
+ * messages.
  */
 export interface DesktopControlFacts { machine?: string; channel?: string; controlError?: string; outcomeUnknown?: true }
 export type DesktopTaskResult = (LaneSuccess | DesktopRepairSuccess | TaskFailure) & DesktopControlFacts;
@@ -352,9 +355,11 @@ function declared(script: DesktopScript): { bot?: string; version?: number } {
  * runner_busy and another machine is asked for), app.launch, the steps on the desktop surface, and run.end on every
  * path once the run began. One budget and one cancel signal cover everything. Never throws. Messages, log notes and
  * read outputs are masked for secrets and typed variable values; file names are masked for secrets. Through RPA
- * Control the result names the machine and the channel; a connection that RPA Control closes after the machine was
- * ready, or a call it leaves unanswered, is never connected again, and the failure says the outcome is unknown and sets
- * `outcomeUnknown`. `internal` is for tests: the RPA Control transport's clock, timers and random source.
+ * Control the result names the machine and the channel; the first hello waits for the machine to sign its bot user in
+ * (CONTROL_FIRST_HELLO_MS); a connection that RPA Control closes after the machine was ready, or a call it leaves
+ * unanswered, is never connected again: once run.begin was sent the failure says the outcome is unknown, names the
+ * machine and sets `outcomeUnknown`, and before it the failure says nothing ran. `internal` is for tests: the RPA
+ * Control transport's clock, timers and random source.
  */
 export async function runDesktopTask(input: DesktopTaskInput, internal: { controlClock?: Partial<ControlClock> } = {}): Promise<DesktopTaskResult> {
   const via: DesktopControlFacts = {};
@@ -391,19 +396,22 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
   held.secrets = secrets;
   let surface: DesktopSurface | undefined;
   /**
-   * Through RPA Control, once connected: the connection ended and this end did not end it, or a call got no answer.
-   * Either way the machine may have done what it was asked.
+   * Through RPA Control, once connected: whether the connection ended without this end ending it, or a call got no
+   * answer ('ended'), and whether run.begin was sent on it before that ('unknown': the machine may have done what it
+   * was asked; before run.begin no step can have run).
    */
-  let outcomeUnknown = (): boolean => false;
+  let channelEnd = (): 'open' | 'ended' | 'unknown' => 'open';
   /**
    * A failure. `message` is masked for secrets here; a message that can carry runner text is masked for typed values
-   * first. Through RPA Control, an outcome made unknown after `ready` is said here and set in the result.
+   * first. Through RPA Control, an outcome made unknown after run.begin is said here (naming the machine) and set in
+   * the result; a connection that ended before it says that nothing ran.
    */
   const fail = (code: ErrorCode, message: string, extra: Partial<TaskFailure> = {}): TaskFailure => {
     const m = createMasker(secrets);
-    const unknown = outcomeUnknown();
-    if (unknown) via.outcomeUnknown = true;
-    return { ...laneFailure(t0, m, code, m.mask(`${message}${unknown ? ` (${CONTROL_OUTCOME_UNKNOWN})` : ''}`), extra), lane: 'script' };
+    const end = channelEnd();
+    if (end === 'unknown') via.outcomeUnknown = true;
+    const why = end === 'unknown' ? ` (${controlOutcomeUnknown(via.machine ?? '')})` : end === 'ended' ? ` (${CONTROL_NOTHING_RAN})` : '';
+    return { ...laneFailure(t0, m, code, m.mask(`${message}${why}`), extra), lane: 'script' };
   };
   if (!input.runner === !input.control) return fail('runner_unavailable', DESKTOP_ONE_CONNECTION, { configError: true });
   const gate = checkDesktopTrust(input.script, input.trust);
@@ -452,12 +460,30 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
     const config = !(err instanceof RunnerConnectError);
     return fail('runner_unavailable', (err as Error).message, { ...ids, ...(config ? { configError: true } : {}) });
   };
-  /** Records the machine RPA Control made ready; from now on a close from its side or a lost answer is "outcome unknown". */
+  /** run.begin was sent on the current connection (through RPA Control: from then on an end is "outcome unknown"). */
+  let beginSent = false;
+  /** Records the machine RPA Control made ready; from now on a close from its side or a lost answer ends the run. */
   const connected = (c: RunnerClient) => {
     if (!transport?.ready) return;
     via.machine = transport.ready.machine;
     via.channel = transport.ready.channel;
-    outcomeUnknown = () => c.endedByPeer !== undefined || c.unanswered;
+    beginSent = false;
+    channelEnd = () => (c.endedByPeer === undefined && !c.unanswered ? 'open' : beginSent ? 'unknown' : 'ended');
+  };
+  /**
+   * hello. Through RPA Control the first hello on a connection waits CONTROL_FIRST_HELLO_MS (never past the run's
+   * time): the machine signs its bot user in and starts the runner after `ready`. Directly, the runner is up once the
+   * connect is (the RPA Supervisor holds the TLS handshake while it signs in), so hello has the call's own wait.
+   */
+  const greet = async (c: RunnerClient) => {
+    if (!transport) return c.hello();
+    const waitMs = Math.max(1, Math.min(CONTROL_FIRST_HELLO_MS, deadline - Date.now()));
+    try {
+      return await c.hello(waitMs);
+    } catch (err) {
+      if (!c.unanswered || c.closed) throw err;
+      throw new RunnerDisconnectedError(controlMachineNotReady(via.machine ?? '', Math.ceil(waitMs / 1000)));
+    }
   };
   let client: RunnerClient;
   try {
@@ -493,7 +519,7 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
     const busyUntil = Date.now() + Math.min(Math.max(input.busyWaitMs ?? defaultBusyWaitMs(leaseMs), 0), deadline - Date.now());
     const id = randomUUID();
     for (;;) {
-      const hello = await client.hello();
+      const hello = await greet(client);
       // The protocol number comes from the runner (through RPA Control, from a machine): shown cut and cleaned.
       if (hello.protocol !== PROTOCOL_VERSION) return fail('runner_unavailable', `the desktop runner speaks protocol ${peerText(String(hello.protocol), 20)}; this node needs ${PROTOCOL_VERSION}`, ids);
       const session = hello.runner?.session;
@@ -501,6 +527,7 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
       try {
         // If this call times out after the runner began the run, runId stays unset and no run.end is sent: the runner's
         // lease (leaseMs) frees it. Through RPA Control a busy runner is not waited for on this connection.
+        beginSent = true;
         await beginRun(client, id, leaseMs, transport ? 0 : busyUntil);
         break;
       } catch (err) {

@@ -10,7 +10,8 @@ import type { GuardStoreDeps } from '../guard-store.js';
 import { lazyChatModel } from '../model.js';
 import { configErrorItem, dataItem, desktopRepairedStepsJson, failureItem, OUTPUT_NOT_BUILT } from '../output.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
-import { allowedControl, allowedDirectRunner } from '../policy-gate.js';
+import { allowedControl, allowedDirectRunner, executionPolicy } from '../policy-gate.js';
+import { policyHashOf } from '../policy.js';
 import { credentialId, errorMessage, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
 import { readDesktopConnection, stepsIdentity, trustInput, withVariableHint, type DesktopConnection, type RunStepsParams } from './runStepsParams.js';
@@ -23,15 +24,19 @@ export const DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL =
 /**
  * What the engine needs to reach a machine through RPA Control: the RPA Control credential as rpaControlConfig checks it
  * (the client key goes only to the address it belongs to, and the engine gets the bare key), the pool or machine and the
- * wait, and what the run declares about itself (the workflow and the execution). The instance policy must allow the
- * credential's address (services.control) before anything connects.
+ * wait, what the run declares about itself (the workflow and the execution), and the hash of the instance policy it
+ * runs under (X-RPA-Policy-Hash) when one is set. The instance policy must allow the credential's address
+ * (services.control) before anything connects. The run metadata's keyFingerprint stays out: it names the public key
+ * that signed the steps, and the steps a run verifies are signed with a shared key (pw-steps/2), which has none.
  */
 async function controlInput(ctx: NodeContext, i: number, connection: Extract<DesktopConnection, { kind: 'control' }>): Promise<ControlEndpoint> {
   const data = await ctx.getCredentials(RPA_CONTROL_CREDENTIAL, i);
   const endpoint = rpaControlConfig(data, await loadControlProtocol());
   await allowedControl(ctx, data, endpoint);
+  const policyHash = policyHashOf(await executionPolicy(ctx));
   return {
     url: endpoint.origin, clientKey: endpoint.clientKey, ...(endpoint.ca ? { ca: endpoint.ca } : {}), ...connection.target, waitMs: connection.waitMs,
+    ...(policyHash !== undefined ? { policyHash } : {}),
     run: { workflowId: ctx.getWorkflow?.().id ?? '', executionId: ctx.getExecutionId() },
   };
 }
@@ -73,7 +78,14 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   const paired: IPairedItemData[] = [{ item: i }];
   const raw = p.steps.kind === 'steps' ? p.steps.raw : undefined;
   const id = stepsIdentity(engine, p.steps, p.name);
-  const configError = (message: string): ItemOutcome => ({ kind: 'error', item: configErrorItem(message, id.name, paired), error: configNodeError(node, message, i) });
+  /** A configuration error; `facts`: through RPA Control, its refusal's code (and the machine), on the item and the error. */
+  const configError = (message: string, facts: IDataObject = {}): ItemOutcome => {
+    const item = configErrorItem(message, id.name, paired);
+    Object.assign(item.json.details as IDataObject, facts);
+    const error = configNodeError(node, message, i);
+    Object.assign(error.context, facts);
+    return { kind: 'error', item, error };
+  };
 
   let way: { runner: RunnerEndpoint } | { control: ControlEndpoint };
   let connection: DesktopConnection;
@@ -145,7 +157,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     });
   }
   if (!r.ok) {
-    if (r.configError) return configError(r.message);
+    if (r.configError) return configError(r.message, controlFacts(r));
     const hint = r.code === 'drift_detected' && p.aiRepair && !modelConnected ? ` (${NO_MODEL})` : '';
     const said = `${withVariableHint(r.message)}${hint}`;
     const message = failedRepair ? `${said}${/[.!?]$/.test(said) ? '' : '.'} ${REPAIR_NOT_AGAIN}` : said;
