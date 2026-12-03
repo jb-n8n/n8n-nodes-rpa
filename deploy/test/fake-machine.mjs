@@ -4,23 +4,29 @@
 // connected on the machine leg. Its runner answers what a desktop run of the test's steps asks: hello, run.begin,
 // run.heartbeat and run.end (the reference runner), app.launch, resolve, act and the window calls. A read answers with
 // the machine's own name, so a run's output names the machine whose runner it reached. A target whose automationId is
-// "slow" resolves only after most of the step's timeout, so a test can hold a machine busy.
+// "slow" resolves only after most of the step's timeout, so a test can hold a machine busy; one whose automationId
+// starts with "long-" takes a second to read, so a run of many such steps is long enough to fail RPA Control over in
+// the middle of it. The machine announces the resumable data channel and speaks its frames (as the RPA Supervisor's
+// connector does), so a run survives the loss of the RPA Control replica that relayed it.
 //
-// Settings (environment): RPA_E2E_CONTROL_URL (https://host:port of RPA Control, through its TLS front),
-// RPA_E2E_MACHINE_NAME, RPA_E2E_TOKEN_FILE (the enrollment token, never in the environment), RPA_E2E_CA_FILE (the PEM
-// certificate of the authority that made the front's certificate: the only one trusted). Logs one line per event of the
-// machine: never the token, a key or a signature. Node 22, no dependencies.
+// Settings (environment): RPA_E2E_CONTROL_URL (https://host:port of RPA Control), RPA_E2E_MACHINE_NAME,
+// RPA_E2E_TOKEN_FILE (the enrollment token, never in the environment), RPA_E2E_CA_FILE (the PEM certificate of the
+// authority that made RPA Control's certificate: the only one trusted). Logs one line per event of the machine, each
+// starting with the time: never the token, a key, a signature or a channel secret. Each step the runner runs is one
+// line "step <automationId> run <runId>", which the test counts: a step that ran twice shows twice. Node 22, no
+// dependencies.
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { FakeMachine, InProcessRunner } from '../../images/control/protocol/fake-machine.mjs';
 import { CONTROL_PATHS } from '../../images/control/protocol/limits.mjs';
+import { RESUME_FEATURE } from '../../images/control/protocol/resumable.mjs';
 
 const env = process.env;
 const url = env.RPA_E2E_CONTROL_URL ?? '';
 const name = env.RPA_E2E_MACHINE_NAME ?? '';
-const say = (line) => process.stdout.write(`[${name || 'machine'}] ${line}\n`);
+const say = (line) => process.stdout.write(`${new Date().toISOString()} [${name || 'machine'}] ${line}\n`);
 const stop = (line) => {
-  process.stderr.write(`[${name || 'machine'}] ${line}\n`);
+  process.stderr.write(`${new Date().toISOString()} [${name || 'machine'}] ${line}\n`);
   process.exit(1);
 };
 if (!/^https:\/\/[a-z0-9.-]+:[0-9]+$/.test(url)) stop('RPA_E2E_CONTROL_URL must be https://<host>:<port>');
@@ -37,6 +43,8 @@ const ca = read('RPA_E2E_CA_FILE');
 
 /** How long a "slow" target takes to resolve, at most. */
 const SLOW_MS = 25_000;
+/** How long a "long-" target takes to read. */
+const LONG_STEP_MS = 1_000;
 const NO_RUN = -32008;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Every method but hello and run.begin needs the run that holds the runner, as the real runner does. */
@@ -57,8 +65,11 @@ const runner = new InProcessRunner({
       if (automationId(p.target) === 'slow') await sleep(Math.min(SLOW_MS, Math.max(0, (p.timeoutMs ?? 0) - 5_000)));
       return { candidate: 0 };
     },
-    act: (p, r) => {
+    act: async (p, r) => {
       needRun(p, r);
+      const id = automationId(p.target);
+      say(`step ${typeof id === 'string' && /^[A-Za-z0-9-]{1,40}$/.test(id) ? id : '-'} run ${p.runId}`);
+      if (typeof id === 'string' && id.startsWith('long-')) await sleep(LONG_STEP_MS);
       return p.action === 'read' ? { text: name } : {};
     },
     isVisible: (p, r) => {
@@ -76,7 +87,7 @@ const runner = new InProcessRunner({
   },
 });
 
-const machine = new FakeMachine({ runner, tls: { ca }, maxStartDelayMs: 0 });
+const machine = new FakeMachine({ runner, tls: { ca }, maxStartDelayMs: 0, features: [RESUME_FEATURE], frames: true });
 
 /** POST /v1/enroll: its status and, for a refusal, the protocol's error code only. */
 function enrollOnce(body) {
@@ -136,6 +147,9 @@ machine.on('open', (channel) => say(`open ${channel}`));
 machine.on('channel', (channel) => say(`data channel ${channel} open`));
 machine.on('channelClosed', (channel) => say(`data channel ${channel} closed`));
 machine.on('channelError', (err) => say(`data channel failed: ${err.code ?? err.name}`));
+machine.on('held', (channel) => say(`data channel ${channel} dropped: held for a resume`));
+machine.on('resume', (channel) => say(`resume asked for ${channel}`));
+machine.on('resumed', (channel) => say(`data channel ${channel} resumed`));
 machine.on('close', (info) => say(`machine leg closed: ${info.code} ${info.reason || ''}${info.sentByMachine ? ' (by the machine)' : ''}`));
 machine.on('reconnecting', (r) => say(`connecting again (${r.action}) in ${r.delayMs} ms`));
 machine.on('parked', (p) => say(`parked: ${p.code}`));
