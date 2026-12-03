@@ -176,17 +176,21 @@ changes. An upgrade keeps the route of the enrollment; to change it, enroll the 
 
 ## 8. Signed packages and application control
 
-The MSI of this version is not signed, and neither are the scripts in it. Its custom action starts Windows PowerShell
-with `-ExecutionPolicy Bypass`, which a group policy that sets the execution policy (**Turn on Script Execution**)
-overrides: under such a policy the install fails. Exclude the machines from that policy for the install, or wait for a
-signed package.
+The package is not code-signed: the MSI has no Authenticode signature, and neither have the programs and scripts in
+it. Check each download as in [section 1](#1-the-install-command), by its build attestation and its SHA-256. Its custom
+action starts Windows PowerShell with `-ExecutionPolicy Bypass`, which a group policy that sets the execution policy
+(**Turn on Script Execution**) overrides: under such a policy the install fails. Exclude the machines from that policy
+for the install.
 
-When the package is signed, allow it by its publisher instead of by path or hash:
-- **AppLocker**: a publisher rule for **Windows Installer** files from the MSI (`Get-AppLockerFileInformation
-  rpa-windows-x64.msi | New-AppLockerPolicy -RuleType Publisher -User Everyone`), and the same for the programs and
-  scripts in `C:\Program Files\RPA Runner` (Executable and Script rules).
-- **WDAC (App Control for Business)**: a signer rule from the signed files: `New-CIPolicy -Level Publisher -Fallback
-  Hash -ScanPath "C:\Program Files\RPA Runner" -UserPEs -FilePath rpa.xml`, merged into your policy.
+With no publisher to allow, allow the package by file hash or by path:
+- **AppLocker**: hash rules for the MSI (`Get-AppLockerFileInformation rpa-windows-x64.msi | New-AppLockerPolicy
+  -RuleType Hash -User Everyone`, a **Windows Installer** rule), and for the programs and scripts in
+  `C:\Program Files\RPA Runner` (Executable and Script rules), or path rules for that folder, which only
+  administrators can change.
+- **WDAC (App Control for Business)**: hash rules from the installed files: `New-CIPolicy -Level Hash -ScanPath
+  "C:\Program Files\RPA Runner" -UserPEs -FilePath rpa.xml`, merged into your policy.
+
+Every release has new hashes: add the next release's rules before you push its MSI.
 
 ## 9. Uninstall
 
