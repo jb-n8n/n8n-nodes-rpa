@@ -16,7 +16,7 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\n1. Pick the SMTP credential on **Email repaired steps**, **Ask for approval**, **Ask for approval (desktop steps)**, **Email signed steps**, **Email not signed** and **Email refusal**.\n2. Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the Site Login Run steps uses). Only this workflow holds RPA Step Signing: Run steps holds **RPA Step Verification**.\n3. Type the approver's address in **Settings → approver**.\n4. Type the same address in **Sign steps → Approver Allowlist**.\n5. Publish this workflow.\n6. Only to re-sign 0.2 approvals: pick **RPA Step Signing** (Key Type Ed25519), **RPA Step Verification** (the 0.2 key in its Legacy HMAC Key) and the RPA Site Login of step 2 on **Check 0.2 approvals** and **Re-sign**, and type who may confirm in **Re-sign → Approver Allowlist**. Then open the form of **Re-sign 0.2 approvals**.",
+        "content": "### Set once (green)\n1. Pick the SMTP credential on **Email repaired steps**, **Ask for approval**, **Ask for approval (desktop steps)**, **Email signed steps**, **Email not signed** and **Email refusal**.\n2. Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the Site Login Run steps uses). Only this workflow holds RPA Step Signing: Run steps holds **RPA Step Verification**.\n3. Type the approver's address in **Settings → approver**.\n4. Type the same address in **Sign steps → Approver Allowlist**.\n5. Publish this workflow.\n6. Only to re-sign 0.2 approvals, or approvals made on another n8n with the same key pair (a restore to a new database): pick **RPA Step Signing** (Key Type Ed25519), **RPA Step Verification** (its public key, and for 0.2 approvals the 0.2 key in its Legacy HMAC Key) and the RPA Site Login of step 2 on **Check approvals** and **Re-sign**, and type who may confirm in **Re-sign → Approver Allowlist**. Then open the form of **Re-sign approvals**.",
         "height": 260,
         "width": 520,
         "color": 4
@@ -845,7 +845,7 @@
     },
     {
       "parameters": {
-        "content": "### Re-sign 0.2 approvals (grey: leave as is)\nBots approved with an HMAC key (RPA 0.2) run only while **RPA Step Verification** holds that key as its **Legacy HMAC Key**, and until the instance policy's `acceptHmacUntil`. Open the form of **Re-sign 0.2 approvals** (n8n sign-in): **Check 0.2 approvals** checks every active row as a run does, the next page lists the 0.2 rows that verify, and after one confirmation **Re-sign** signs each again with the key pair: the same steps, name, version and approver, marked as migrated from pw-steps/2, with AI Repair allowed and Pictures not. **Save re-signed** writes only the new signature: the steps stay as they are. The last page names who confirmed. Rows signed for another RPA Site Login, or with another key, are not listed.\n\nRe-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any approval listed, with any approver's name. Put one you do not recognise in **Revoked Versions** and have its steps approved again instead.\n\n**While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** Remove it once every 0.2 approval is re-signed. Until then, an earlier `acceptHmacUntil` or **Revoked Versions** limits it.",
+        "content": "### Re-sign approvals (grey: leave as is)\nBots approved with an HMAC key (RPA 0.2) run only while **RPA Step Verification** holds that key as its **Legacy HMAC Key**, and until the instance policy's `acceptHmacUntil`. Open the form of **Re-sign approvals** (n8n sign-in): **Check approvals** checks every active row as a run does, the next page lists the 0.2 rows that verify, and after one confirmation **Re-sign** signs each again with the key pair: the same steps, name, version and approver, marked as migrated from pw-steps/2, with AI Repair allowed and Pictures not. **Save re-signed** writes only the new signature: the steps stay as they are. The last page names who confirmed. Rows signed for another RPA Site Login, or with another key, are not listed.\n\nRe-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any approval listed, with any approver's name. Put one you do not recognise in **Revoked Versions** and have its steps approved again instead.\n\nAn approval names the n8n it was made on. After a restore to a new database, or rows brought over from an n8n with the same key pair, the page also lists the active rows made on another n8n with the same key pair as **RPA Step Signing** here that would run here but for that (an approval of another key pair is approved again, never re-signed): after the same confirmation each is bound to this n8n and this workflow's RPA Site Login, with the same steps, version, approver and AI choices, no later expiry, and the source approval in it. A bot with more than one active row is not listed.\n\n**While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** Remove it once every 0.2 approval is re-signed. Until then, an earlier `acceptHmacUntil` or **Revoked Versions** limits it.",
         "height": 300,
         "width": 720,
         "color": 7
@@ -860,8 +860,8 @@
       "parameters": {
         "authentication": "n8nUserAuth",
         "requireExecuteAccess": true,
-        "formTitle": "Re-sign 0.2 approvals",
-        "formDescription": "Bots approved with an HMAC key (RPA 0.2) are signed again with the key pair of RPA Step Signing: the same steps, version and approver. The next page lists the approvals that would be re-signed. Nothing changes until you confirm there.",
+        "formTitle": "Re-sign approvals",
+        "formDescription": "Bots approved with an HMAC key (RPA 0.2), or approved on another n8n with the same key pair, are signed again with the key pair of RPA Step Signing for this n8n: the same steps, version and approver. The next page lists the approvals that would be re-signed. Nothing changes until you confirm there.",
         "formFields": {
           "values": [
             {
@@ -874,7 +874,7 @@
         "options": {}
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003d1",
-      "name": "Re-sign 0.2 approvals",
+      "name": "Re-sign approvals",
       "type": "n8n-nodes-base.formTrigger",
       "typeVersion": 2.6,
       "position": [0, 860],
@@ -920,26 +920,26 @@
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003d3",
-      "name": "Check 0.2 approvals",
+      "name": "Check approvals",
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [880, 860],
       "onError": "continueRegularOutput",
-      "notes": "Check Only: signs nothing. Says whether each row verifies as a run checks it, with RPA Step Verification (its Legacy HMAC Key, Revoked Versions and acceptHmacUntil) and the RPA Site Login picked here. Pick the same as on Re-sign."
+      "notes": "Check Only: signs nothing. Says whether each row verifies as a run checks it, with RPA Step Verification (its public keys, Legacy HMAC Key, Revoked Versions and acceptHmacUntil) and the RPA Site Login picked here, and whether a key-pair row was made on another n8n with the key pair of the RPA Step Signing picked here. Pick the same as on Re-sign."
     },
     {
       "parameters": {
         "mode": "raw",
-        "jsonOutput": "={{ ((checks) => ({ rows: $('Active approvals').all() .map((r) => r.json) .filter((r, k) => /^[0-9a-f]{64}$/.test(String(r.signature ?? '')) && checks[k]?.json.approvedVersion?.signatureFits === true) }))($('Check 0.2 approvals').all()) }}",
+        "jsonOutput": "={{ ((all, checks) => ((listed) => ({ rows: listed.filter((r) => all.filter((x) => x.name === r.name).length === 1), doubles: [...new Set(listed.filter((r) => all.filter((x) => x.name === r.name).length > 1).map((r) => String(r.name)))] }))(all.filter((r, k) => (/^[0-9a-f]{64}$/.test(String(r.signature ?? '')) && checks[k]?.json.approvedVersion?.signatureFits === true) || (String(r.signature ?? '').startsWith('pw3.') && checks[k]?.json.approvedVersion?.otherInstance === true))))($('Active approvals').all().map((r) => r.json), $('Check approvals').all()) }}",
         "options": {}
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003d4",
-      "name": "0.2 approvals that verify",
+      "name": "Approvals to re-sign",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [1100, 860],
       "executeOnce": true,
-      "notes": "The active rows with an HMAC (0.2) signature that Check 0.2 approvals found to verify: rows. A key-pair row is never listed."
+      "notes": "The active rows with an HMAC (0.2) signature that Check approvals found to verify, and the key-pair rows it found made on another n8n: rows. A bot with more than one active row is left out: doubles."
     },
     {
       "parameters": {
@@ -977,7 +977,7 @@
         "operation": "completion",
         "respondWith": "text",
         "completionTitle": "Nothing to re-sign",
-        "completionMessage": "No active approval made with an HMAC key (0.2) verifies with the RPA Step Verification and RPA Site Login of this workflow. Rows signed for another RPA Site Login are re-signed on the copy of this workflow that has it. While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.",
+        "completionMessage": "={{ ((doubles, e) => 'No active approval made with an HMAC key (0.2) verifies with the RPA Step Verification and RPA Site Login of this workflow, and none made on another n8n with the same key pair as the RPA Step Signing of this workflow would run here but for that. Approvals of another key pair are approved again here, never re-signed. Rows signed for another RPA Site Login are re-signed on the copy of this workflow that has it.' + (doubles.length ? ' Not listed, as the steps table holds more than one active row of each: ' + doubles.map(e).join(', ') + '. Keep one active row of each, then open this page again.' : '') + ' While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.')($json.doubles ?? [], (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c])) }}",
         "limitWaitTime": true,
         "limitType": "afterTimeInterval",
         "resumeAmount": 1,
@@ -994,13 +994,13 @@
       "parameters": {
         "operation": "page",
         "defineForm": "json",
-        "jsonOutput": "={{ JSON.stringify(((rows, e) => [{ fieldType: 'html', html: '<p>' + rows.length + (rows.length === 1 ? ' approval' : ' approvals') + ' made with an HMAC key (0.2) verify with the RPA Step Verification and RPA Site Login of this workflow:</p><ul>' + rows.map((r) => '<li>' + e(r.name) + ', version ' + e(r.version) + ', approved by ' + e(r.approvedBy) + (String(r.approvedAt ?? '').trim() ? ' at ' + e(r.approvedAt) : '') + '</li>').join('') + '</ul><p><strong>Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any approval listed here, with any approver\\'s name.</strong> Read the list. If you do not recognise one, choose Change nothing, add it to Revoked Versions in RPA Step Verification (it stops running and is no longer listed here), have its steps approved again, and open this page again.</p>' + '<p>Re-signing gives each a key-pair approval of the same steps, version and approver, with AI Repair allowed and Pictures not: a 0.2 approval allowed no pictures, and only a fresh approval grants them. The steps are not changed. Rows signed for another RPA Site Login, or with another key, are not listed.</p>' + '<p><strong>While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.</strong> Until then, an earlier acceptHmacUntil in the instance policy, or Revoked Versions, limits it.</p>' }, { fieldLabel: 'Re-sign', fieldName: 'resign', fieldType: 'dropdown', fieldOptions: { values: [{ option: 'Re-sign these approvals' }, { option: 'Change nothing' }] }, requiredField: true }])($('0.2 approvals that verify').first().json.rows, (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]))).split('$').join('\\\\u0024') }}",
+        "jsonOutput": "={{ JSON.stringify(((found, e) => ((hmac, moved, li) => [{ fieldType: 'html', html: (hmac.length ? '<p>' + hmac.length + (hmac.length === 1 ? ' approval' : ' approvals') + ' made with an HMAC key (0.2) verify with the RPA Step Verification and RPA Site Login of this workflow:</p><ul>' + hmac.map(li).join('') + '</ul><p><strong>Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any approval listed here, with any approver\\'s name.</strong> Read the list. If you do not recognise one, choose Change nothing, add it to Revoked Versions in RPA Step Verification (it stops running and is no longer listed here), have its steps approved again, and open this page again.</p>' + '<p>Re-signing gives each a key-pair approval of the same steps, version and approver, with AI Repair allowed and Pictures not: a 0.2 approval allowed no pictures, and only a fresh approval grants them. The steps are not changed. Rows signed for another RPA Site Login, or with another key, are not listed.</p>' : '') + (moved.length ? '<p>' + moved.length + (moved.length === 1 ? ' approval was' : ' approvals were') + ' made on another n8n with the same key pair as the RPA Step Signing of this workflow (a restore to a new database, or rows brought over from an n8n with that key pair), so they do not run here as they are:</p><ul>' + moved.map(li).join('') + '</ul><p>Re-signing binds each to this n8n and to the RPA Site Login of this workflow: the same steps, version, approver and AI choices, and no later expiry. A row whose steps this Site Login does not allow is not re-signed, and the last page says why. If you do not recognise one, choose Change nothing, and add it to Revoked Versions in RPA Step Verification or delete its row.</p>' : '') + (found.doubles.length ? '<p>Not listed, as the steps table holds more than one active row of each: ' + found.doubles.map(e).join(', ') + '. Keep one active row of each, then open this page again.</p>' : '') + (hmac.length ? '<p><strong>While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.</strong> Until then, an earlier acceptHmacUntil in the instance policy, or Revoked Versions, limits it.</p>' : '') }, { fieldLabel: 'Re-sign', fieldName: 'resign', fieldType: 'dropdown', fieldOptions: { values: [{ option: 'Re-sign these approvals' }, { option: 'Change nothing' }] }, requiredField: true }])(found.rows.filter((r) => !String(r.signature ?? '').startsWith('pw3.')), found.rows.filter((r) => String(r.signature ?? '').startsWith('pw3.')), (r) => '<li>' + e(r.name) + ', version ' + e(r.version) + ', approved by ' + e(r.approvedBy) + (String(r.approvedAt ?? '').trim() ? ' at ' + e(r.approvedAt) : '') + '</li>'))($('Approvals to re-sign').first().json, (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]))).split('$').join('\\\\u0024') }}",
         "limitWaitTime": true,
         "limitType": "afterTimeInterval",
         "resumeAmount": 10,
         "resumeUnit": "minutes",
         "options": {
-          "formTitle": "Re-sign 0.2 approvals",
+          "formTitle": "Re-sign approvals",
           "formDescription": "Nothing changes until you choose Re-sign these approvals and submit. Answer within 10 minutes: after that, nothing changes.",
           "buttonLabel": "Submit"
         }
@@ -1010,7 +1010,7 @@
       "type": "n8n-nodes-base.form",
       "typeVersion": 2.5,
       "position": [1540, 860],
-      "notes": "Lists the approvals that verify, says what the Legacy HMAC Key still allows, and asks once. Who submits it is recorded as who re-signed (Re-sign → Approval Form Page)."
+      "notes": "Lists the approvals to re-sign in two groups (0.2, and made on another n8n), names the bots left out, says what the Legacy HMAC Key still allows, and asks once. Who submits it is recorded as who re-signed (Re-sign → Approval Form Page)."
     },
     {
       "parameters": {
@@ -1048,7 +1048,7 @@
         "operation": "completion",
         "respondWith": "text",
         "completionTitle": "Nothing re-signed",
-        "completionMessage": "No approval was changed. The 0.2 approvals keep running while RPA Step Verification holds the Legacy HMAC Key, until acceptHmacUntil.",
+        "completionMessage": "No approval was changed. The 0.2 approvals keep running while RPA Step Verification holds the Legacy HMAC Key, until acceptHmacUntil. Approvals made on another n8n do not run here until they are re-signed.",
         "limitWaitTime": true,
         "limitType": "afterTimeInterval",
         "resumeAmount": 1,
@@ -1064,7 +1064,7 @@
     {
       "parameters": {
         "mode": "raw",
-        "jsonOutput": "={{ { rows: $('0.2 approvals that verify').first().json.rows } }}",
+        "jsonOutput": "={{ { rows: $('Approvals to re-sign').first().json.rows } }}",
         "options": {}
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003da",
@@ -1103,7 +1103,7 @@
       "typeVersion": 2,
       "position": [2420, 860],
       "onError": "continueRegularOutput",
-      "notes": "Re-Sign a 0.2 Approval: checks each row again as a run does and signs it with the key pair (Key Type Ed25519), marked as migrated from pw-steps/2. A row that no longer verifies is refused (an error item) and keeps its 0.2 approval."
+      "notes": "Re-Sign an Approval: checks each row again as a run does and signs it with the key pair (Key Type Ed25519): a 0.2 row marked as migrated from pw-steps/2, a row made on another n8n bound to this one with that approval in it (rebound). A row that no longer fits is refused (an error item) and keeps its approval."
     },
     {
       "parameters": {
@@ -1120,7 +1120,7 @@
             {
               "keyName": "id",
               "condition": "eq",
-              "keyValue": "={{ $json.migratedFrom === 'pw-steps/2' ? $json.id : 0 }}"
+              "keyValue": "={{ $json.migratedFrom === 'pw-steps/2' || typeof $json.reboundFrom === 'string' ? $json.id : 0 }}"
             },
             {
               "keyName": "status",
@@ -1163,7 +1163,7 @@
         "operation": "completion",
         "respondWith": "text",
         "completionTitle": "Re-signed",
-        "completionMessage": "={{ ((out, e) => ((done, refused) => (done.length ? 'Re-signed ' + done.length + ': ' + done.map((r) => e(r.name) + ' version ' + e(r.version)).join(', ') + '. Confirmed by ' + e([...new Set(done.map((r) => r.resignedBy))].join(', ')) + '.' : 'Nothing was re-signed.') + (refused.length ? '\\nNot re-signed, still a 0.2 approval: ' + refused.map((r) => e(r.message)).join('; ') : '') + '\\nWhile the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that: remove it once every 0.2 approval is re-signed.')(out.filter((j) => j.migratedFrom === 'pw-steps/2'), out.filter((j) => j.error !== undefined)))($('Re-sign').all().map((i) => i.json), (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c])) }}",
+        "completionMessage": "={{ ((out, e) => ((done, refused, hmac) => (done.length ? 'Re-signed ' + done.length + ': ' + done.map((r) => e(r.name) + ' version ' + e(r.version) + (r.reboundFrom !== undefined ? ' (made on another n8n, now bound to this one)' : '')).join(', ') + '. Confirmed by ' + e([...new Set(done.map((r) => r.resignedBy))].join(', ')) + '.' : 'Nothing was re-signed.') + (refused.length ? '\\nNot re-signed, each keeps its approval as it was: ' + refused.map((r) => e(r.message)).join('; ') : '') + (hmac ? '\\nWhile the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that: remove it once every 0.2 approval is re-signed.' : ''))(out.filter((j) => j.migratedFrom === 'pw-steps/2' || j.reboundFrom !== undefined), out.filter((j) => j.error !== undefined), $('Approvals to re-sign').first().json.rows.some((r) => !String(r.signature ?? '').startsWith('pw3.'))))($('Re-sign').all().map((i) => i.json), (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c])) }}",
         "limitWaitTime": true,
         "limitType": "afterTimeInterval",
         "resumeAmount": 1,
@@ -1289,7 +1289,7 @@
         "operation": "completion",
         "respondWith": "text",
         "completionTitle": "Not saved",
-        "completionMessage": "={{ ((failed, e) => 'Not saved: ' + failed.length + (failed.length === 1 ? ' row keeps its' : ' rows keep their') + ' 0.2 approval. n8n said: ' + e([...new Set(failed.map((j) => String(j.error?.message ?? j.error ?? j.message ?? 'no reason given')))].join('; ')) + '.' + '\\nOpen this form again once that is fixed: only the rows still listed are re-signed.')($input.all().map((i) => i.json), (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c])) }}",
+        "completionMessage": "={{ ((failed, e) => 'Not saved: ' + failed.length + (failed.length === 1 ? ' row keeps its' : ' rows keep their') + ' approval as it was. n8n said: ' + e([...new Set(failed.map((j) => String(j.error?.message ?? j.error ?? j.message ?? 'no reason given')))].join('; ')) + '.' + '\\nOpen this form again once that is fixed: only the rows still listed are re-signed.')($input.all().map((i) => i.json), (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c])) }}",
         "limitWaitTime": true,
         "limitType": "afterTimeInterval",
         "resumeAmount": 1,
@@ -1302,11 +1302,11 @@
       "typeVersion": 2.5,
       "position": [2860, 1060],
       "executeOnce": true,
-      "notes": "Save re-signed failed: those rows keep their 0.2 approval. Gives n8n's reason."
+      "notes": "Save re-signed failed: those rows keep their approval as it was. Gives n8n's reason."
     }
   ],
   "connections": {
-    "Re-sign 0.2 approvals": {
+    "Re-sign approvals": {
       "main": [
         [
           {
@@ -1350,25 +1350,25 @@
       "main": [
         [
           {
-            "node": "Check 0.2 approvals",
+            "node": "Check approvals",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Check 0.2 approvals": {
+    "Check approvals": {
       "main": [
         [
           {
-            "node": "0.2 approvals that verify",
+            "node": "Approvals to re-sign",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "0.2 approvals that verify": {
+    "Approvals to re-sign": {
       "main": [
         [
           {

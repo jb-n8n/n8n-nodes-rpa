@@ -64,7 +64,7 @@ import {
   personalProject, projectCredentials, projectOf, record, type Ref, replaceData, sameName, setProject, shared, useFound,
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
-import { entryFailed, entryLine, setupEntry } from './entry.mjs';
+import { ENTRY_NODE, entryFailed, entryLine, setupEntry } from './entry.mjs';
 import { approvedStepsOn, approvedStepsValue, letCallersIn, setupApprovedSteps } from './approved-steps.mjs';
 import { setupAlerts } from './alerts.mjs';
 import { differenceLines, judge, syncShipped, SYNCED, type Verdict } from './sync.mjs';
@@ -1258,14 +1258,17 @@ async function run(inputs: Inputs): Promise<number> {
 
   // The agent entry, beside the first import form (a Site Login's own form leaves it alone): made or brought up to date.
   // A problem with it never undoes the form, which is ready: the run says so and ends well.
-  let entry: { id: string; name: string } | undefined;
+  let entry: { id: string; name: string; needsVerify?: boolean } | undefined;
   if (!siteForm) {
     try {
       const e = await setupEntry({
-        client, credentials: list.items, workflows: workflows.items, home: bots ?? home, projectId: bots ?? projectId, signing: signing.ref, verify: verifyRef, browser: browserRef, site: siteRef, form: workflow,
+        client, credentials: list.items, workflows: workflows.items, home: bots ?? home, projectId: bots ?? projectId,
+        // In "RPA bots" the entry never gets the signing key: without a verify credential, a person picks one there.
+        ...(bots ? {} : { signing: signing.ref }), verify: verifyRef, browser: browserRef, site: siteRef, form: workflow,
         allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}), approvedSteps: reader,
       });
       entry = e;
+      if (e.tookSigning) say(`Took RPA Step Signing "${clean(e.tookSigning.name, e.tookSigning.id)}" (id ${clean(e.tookSigning.id)}) off "${ENTRY_NODE.check}" of the agent entry "${clean(e.name, e.id)}" (id ${clean(e.id)}): a workflow in "${projects?.bots.name ?? ''}" holds no key that can approve.`);
       if (e.renamedFrom) say(`Renamed the agent entry "${clean(e.renamedFrom)}" (id ${clean(e.id)}) to "${clean(e.name)}", its name from this version on.`);
       // What a person set on the entry and the rebuild kept, where it is looser than the template: one line each.
       for (const line of e.kept) say(line);
@@ -1302,7 +1305,7 @@ async function run(inputs: Inputs): Promise<number> {
     const policyStep = await placePolicy(policy, madeKey?.fingerprint, process.env);
     // What the approval workflows use of the credentials in "RPA bots": shared with "RPA approvals" by the person.
     const share = projects ? [verifyRef, browserRef, control?.ref, runnerRef, siteRef].filter((r): r is Ref => r !== undefined) : [];
-    for (const line of leftForYou({ ...(projects ? { projects } : {}), share, ...(projects && entry ? { entry } : {}), policyStep })) say(line);
+    for (const line of leftForYou({ ...(projects ? { projects } : {}), share, ...(projects && entry ? { entry, entryNeedsVerify: entry.needsVerify === true } : {}), policyStep })) say(line);
   }
   return 0;
 }

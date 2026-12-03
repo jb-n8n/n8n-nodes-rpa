@@ -40,7 +40,7 @@ Anything that stops pods has to allow that long:
 | `hpa-cpu` | HorizontalPodAutoscaler on CPU; needs `resources.requests.cpu` |
 | `none` | a fixed `replicas` |
 
-Every mode runs at least two pods by default (`replicas: 2`, `autoscaling.min: 2`), so a pod that restarts, drains or crashes leaves the other one serving. `spreadAcrossNodes` (on by default) adds a soft topology spread over `kubernetes.io/hostname`, so the two pods prefer two nodes; a cluster with one node still runs both, and `topologySpreadConstraints` of your own replace it. Set `replicas` and `autoscaling.min` to 1 for a test install.
+Installed with this chart, every mode runs at least two pods by default (`replicas: 2`, `autoscaling.min: 2`), so a pod that restarts, drains or crashes leaves the other one serving. The `k8s-browser` Terraform module sets both from its `autoscaling.min`, which defaults to 1: through the module the default is one pod, and `autoscaling = { min = 2 }` gives two. `spreadAcrossNodes` (on by default) adds a soft topology spread over `kubernetes.io/hostname`, so the two pods prefer two nodes; a cluster with one node still runs both, and `topologySpreadConstraints` of your own replace it. Set `replicas` and `autoscaling.min` to 1 for a test install.
 
 KEDA's Prometheus trigger uses this query:
 
@@ -98,7 +98,8 @@ default, so a release without it upgrades in place). It adds:
   own pods, on the admin port only, for the admin hop of two replicas
 - a migration Job (a Helm hook, with the database owner's URL), a PodDisruptionBudget and an optional ServiceMonitor
 - with `control.audit.url`, delivery of its audit events to your SIEM over HTTPS, signed with the key of
-  `control.audit.hmacKeySecret`, and egress to `control.networkPolicy.audit.to` on the address's port
+  `control.audit.hmacKeySecret` (and, for a collector that wants a token, the `Authorization` value of
+  `control.audit.authorizationSecret`), and egress to `control.networkPolicy.audit.to` on the address's port
 
 Every secret comes from an existing Secret, mounted as a file; the chart never takes a secret as a value. The operator
 guide, with the secrets, the values, the TLS choices, audit delivery, the admin commands and upgrades:

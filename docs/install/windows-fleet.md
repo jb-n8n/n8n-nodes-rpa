@@ -44,7 +44,11 @@ sha256sum -c rpa-windows-x64.msi.sha256
 ```
 
 In PowerShell, compare `(Get-FileHash rpa-windows-x64.msi -Algorithm SHA256).Hash` with the hash in
-`rpa-windows-x64.msi.sha256`.
+`rpa-windows-x64.msi.sha256`. The package is not code-signed: the attestation and the SHA-256 are how you check the
+MSI, and `rpa-windows-x64.zip` with the same two commands (its own `.sha256`). Windows shows an unsigned MSI as from an
+unknown publisher: started by hand, User Account Control says **Publisher: Unknown**, and a copy a browser downloaded
+can get a SmartScreen warning first. Pushed with `msiexec /qn` as SYSTEM (Intune, Configuration Manager) it shows
+nothing, and neither tool needs a signed MSI.
 
 ```
 msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\Windows\Temp\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN=<token>
@@ -140,7 +144,7 @@ task that runs once at startup), so that each machine enrolls with a key of its 
 Push the MSI of the new version with the same command line. Windows Installer replaces the version installed (the MSI
 keeps the same upgrade code across versions), and the installer upgrades RPA in place: the enrollment, the machine
 key, the bot user and the data stay, and the token, `CONTROL_URL`, `MACHINENAME` and the route of section 7 are not
-used (the log says so). An older MSI than the one installed is refused.
+used (the log says so); `rpa set-route` changes the route. An older MSI than the one installed is refused.
 
 When an upgrade fails, `msiexec` ends with 1603 and Windows Installer puts the earlier version back, registered as
 before. The installer puts back what it changed: the enrollment, the machine key, the bot user, the data, the service
@@ -160,7 +164,8 @@ directly is refused: switch it with `rpa enroll` first ([section 5 of the Window
 The properties give what `-Proxy`, `-ProxyCredential` and `-ControlCa` give the installer by hand; the
 [proxy guide](windows-proxy.md) has the rules, what the machine says, and what to do when it is refused. The install
 checks the route before its first step, so a proxy or a CA that would fail refuses the install before anything
-changes. An upgrade keeps the route of the enrollment; to change it, enroll the machine again with `rpa enroll`.
+changes. An upgrade keeps the machine's route; to change it, run `rpa set-route` on the machine
+([Changing the route](windows-proxy.md#6-changing-the-route)), which needs no token.
 
 - **Proxy**: without `PROXY`, the machine takes its WinHTTP proxy (`netsh winhttp show proxy`), else goes directly.
   With `PROXYUSER` and `PROXYPASSWORD`, they go to the proxy as the proxy guide's table says, and the machine keeps
@@ -176,17 +181,21 @@ changes. An upgrade keeps the route of the enrollment; to change it, enroll the 
 
 ## 8. Signed packages and application control
 
-The MSI of this version is not signed, and neither are the scripts in it. Its custom action starts Windows PowerShell
-with `-ExecutionPolicy Bypass`, which a group policy that sets the execution policy (**Turn on Script Execution**)
-overrides: under such a policy the install fails. Exclude the machines from that policy for the install, or wait for a
-signed package.
+The package is not code-signed: the MSI has no Authenticode signature, and neither have the programs and scripts in
+it. Check each download as in [section 1](#1-the-install-command), by its build attestation and its SHA-256. Its custom
+action starts Windows PowerShell with `-ExecutionPolicy Bypass`, which a group policy that sets the execution policy
+(**Turn on Script Execution**) overrides: under such a policy the install fails. Exclude the machines from that policy
+for the install.
 
-When the package is signed, allow it by its publisher instead of by path or hash:
-- **AppLocker**: a publisher rule for **Windows Installer** files from the MSI (`Get-AppLockerFileInformation
-  rpa-windows-x64.msi | New-AppLockerPolicy -RuleType Publisher -User Everyone`), and the same for the programs and
-  scripts in `C:\Program Files\RPA Runner` (Executable and Script rules).
-- **WDAC (App Control for Business)**: a signer rule from the signed files: `New-CIPolicy -Level Publisher -Fallback
-  Hash -ScanPath "C:\Program Files\RPA Runner" -UserPEs -FilePath rpa.xml`, merged into your policy.
+With no publisher to allow, allow the package by file hash or by path:
+- **AppLocker**: hash rules for the MSI (`Get-AppLockerFileInformation rpa-windows-x64.msi | New-AppLockerPolicy
+  -RuleType Hash -User Everyone`, a **Windows Installer** rule), and for the programs and scripts in
+  `C:\Program Files\RPA Runner` (Executable and Script rules), or path rules for that folder, which only
+  administrators can change.
+- **WDAC (App Control for Business)**: hash rules from the installed files: `New-CIPolicy -Level Hash -ScanPath
+  "C:\Program Files\RPA Runner" -UserPEs -FilePath rpa.xml`, merged into your policy.
+
+Every release has new hashes: add the next release's rules before you push its MSI.
 
 ## 9. Uninstall
 
@@ -198,6 +207,16 @@ It removes the service, the scheduled tasks, the programs and the package. It ke
 `C:\ProgramData\RPA Runner` (with `connection.json`), the bot user, and the machine key in the Windows key store. The
 machine stops connecting to RPA Control. On RPA Control's side, `control revoke <name>` refuses it for good.
 
-To install it again under the same name, run `control release <name>` on RPA Control's side first, then push the
-install line with a new token: the new install makes a new machine key. To remove the data and the user too, follow
-[section 9 of the Windows guide](windows.md#9-upgrade-and-uninstall).
+To install it again under the same name, run `control release <name>` on RPA Control's side first, then push the install
+line with a new token: the new install makes a new machine key. The uninstall removed the bot user's stored password, so
+that line needs `BOTPASSWORD` (a domain user's line has it already): without it the install stops with 1603, its `RPA:`
+line names `BOTPASSWORD`, and it changes nothing. For a bot user the install made, nobody knows its password: on the
+machine, set a new one (`Set-LocalUser -Name rpa-runner -Password (Read-Host 'New password' -AsSecureString)`), remove
+`C:\ProgramData\RPA Runner\runner-certificate.pfx.bin` (the runner cannot read it after a new password, and makes a new
+one), and give that password as `BOTPASSWORD`.
+
+To remove the data too, download `rpa-windows-x64.zip` of the same version (check it as in section 1), unpack it on a
+local drive into a folder only administrators can change, and run in an administrator Windows PowerShell
+`powershell.exe -ExecutionPolicy Bypass -File <folder>\rpa-windows-x64\Uninstall-Rpa.ps1 -RemoveData`. It removes
+`C:\ProgramData\RPA Runner` with `connection.json`, and keeps the bot user and the machine key; remove a local bot user
+with `Remove-LocalUser <name>`.

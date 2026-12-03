@@ -181,7 +181,8 @@ describe('AI Repair of desktop steps through the node', () => {
       const { out } = await run(signedV1(), model, { options });
       const item = (out[1] as INodeExecutionData[])[0]!.json;
       expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens.');
-      expect(runner.requests.filter((q) => q.method === 'look')).toEqual([]);
+      // One look only: the failure evidence's, for the failed item if the repair had failed; the model got no picture.
+      expect(runner.requests.filter((q) => q.method === 'look')).toHaveLength(1);
       expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(false);
       await runner.close();
       runner = undefined;
@@ -192,8 +193,12 @@ describe('AI Repair of desktop steps through the node', () => {
     const giveUp: FakeTurn[] = [call('give_up', { reason: 'the Search button is gone and nothing like it is on the window' })];
     vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, ai: 'text' }));
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
-    const text = await run(signedV1(), fakeModel(giveUp), { options: { showModelScreenshots: true } });
-    expect(runner.requests.filter((q) => q.method === 'look')).toEqual([]);
+    const textModel = fakeModel(giveUp);
+    const text = await run(signedV1(), textModel, { options: { showModelScreenshots: true } });
+    // One look only: the failure evidence's, which goes to the failed item (desktop.evidence), never to the model.
+    expect(runner.requests.filter((q) => q.method === 'look')).toHaveLength(1);
+    expect(textModel.invocations.flat().some((m) => Array.isArray(m.content))).toBe(false);
+    expect(details(text.out[0]![0]!.json).evidence).toBe('picture');
     const said = String(text.out[0]![0]!.json.message);
     expect(said).toContain('(pictures were off, so the model had the text view only: the instance policy allows AI repair from the text view only (ai: "text")');
     expect(said).not.toContain('Show the Model Screenshots');

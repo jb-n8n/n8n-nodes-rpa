@@ -9,7 +9,7 @@ A row says **Works**, **Partly** (read the note) or **Does not work**. A step th
 change is **Does not work**: the run goes on with a wrong value. Where a runner defect is the cause, its issue is named,
 and the row changes when the issue is fixed.
 
-**Contents:** [Technologies](#technologies) · [How it is tested](#how-it-is-tested) ·
+**Contents:** [Technologies](#technologies) · [Not supported](#not-supported) · [How it is tested](#how-it-is-tested) ·
 [What a step checks](#what-a-step-checks) · [WPF](#wpf) ·
 [WebView2](#webview2) · [Rows and grids](#rows-and-grids) · [Dates](#dates) · [Keys](#keys) · [Measured with](#measured-with)
 
@@ -24,6 +24,28 @@ and the row changes when the issue is fixed.
 
 The `desktop` workflow runs for pull requests that change the desktop code or the engine files its `paths` list, and on
 pushes to `main`.
+
+## Not supported
+
+The runner finds and drives controls only through UI Automation, and no step reads the screen as a picture. So these
+do not work:
+
+- **Drag and drop.** There is no drag step, nor hover, right-click or scroll ([Steps](steps.md#desktop-steps), "Not
+  there yet").
+- **On-screen text recognition.** No step reads text from pixels. Text an app draws without telling UI Automation
+  (inside an image, or in a control drawn by hand) cannot be found or read.
+- **Remote displays** (Citrix, an app published over Remote Desktop). The machine shows a picture of the remote app,
+  with none of its controls in UI Automation. The runner must run on the machine where the app itself runs.
+- **Java Swing and AWT apps.** They show their controls through the Java Access Bridge, which the runner does not use;
+  through UI Automation only their window is there.
+- **SAP GUI for Windows.** The runner does not use SAP GUI Scripting, the interface SAP GUI for Windows offers for
+  automation, and it is not tested with SAP GUI.
+- **Attended bots in a person's session.** The runner drives the desktop of the bot user, an account of its own: the
+  installer refuses an administrator as the bot user, and with nobody signed in, runs are refused while someone is
+  signed in as the bot user ([Windows guide](../install/windows.md#4-signing-in)).
+- **Unattended sign-in on Windows 10 and 11**, and so RPA Control on them. They run bots with automatic sign-in
+  (`-AutoSignIn`), which keeps the bot user signed in and the desktop unlocked, or with a person who signs the bot user
+  in ([Windows guide](../install/windows.md#1-before-you-start)). Windows 10 and 11 themselves were not tested.
 
 ## How it is tested
 
@@ -165,4 +187,5 @@ Runtime 157.0.4341.60, on 2026-12-02. The numbers and the findings of each run a
 (`environment.json`, `scenario.txt`, `findings-*.md`), and in the run's summary.
 
 Not tested here: the recorder on WPF and WebView2 apps (verified on WinForms and Win32 only), other UI frameworks
-(Qt, Java, Electron), remote display (Citrix, RDP apps), and text recognition.
+(Qt, JavaFX, Electron), and a web page in Edge or Chrome driven as a desktop app (browser steps run in the browser RPA
+ships). What cannot work is under [Not supported](#not-supported).

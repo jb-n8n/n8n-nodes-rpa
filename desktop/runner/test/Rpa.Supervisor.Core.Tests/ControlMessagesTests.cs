@@ -35,9 +35,8 @@ public sealed class ControlMessagesTests
         "worker-message.json",
     ];
 
-    /// <summary>The work queues belong to the service and the workers (constants.json machineSide.without): the machine
-    /// side has no parser for these.</summary>
-    private static readonly string[] NotOnTheMachineSide = ["queue-claim-answer.json", "queue-claim.json", "queue-path.json"];
+    // The work queues belong to the service and the workers (constants.json machineSide.without): their fixtures are in
+    // fixtures/queue/, which the machine side does not read.
 
     public static TheoryData<string, int, string> Cases()
     {
@@ -54,7 +53,7 @@ public sealed class ControlMessagesTests
     public void Every_fixture_file_is_run_or_named_as_not_on_the_machine_side()
     {
         var present = Directory.GetFiles(FixtureDir, "*.json").Select(f => Path.GetFileName(f)).Where(f => f != "constants.json").Order(StringComparer.Ordinal);
-        Assert.Equal(Files.Concat(NotOnTheMachineSide).Order(StringComparer.Ordinal), present);
+        Assert.Equal(Files.Order(StringComparer.Ordinal), present);
         var without = Fixture("constants.json")["machineSide"]!["without"]!.AsArray().Select(n => n!.GetValue<string>()).ToList();
         Assert.Contains("queueNext", without);
         Assert.Contains("paths.queues", without);

@@ -24,8 +24,8 @@ locals {
 
   # The chart's control section. Null without control; control_values then adds nothing, so a release that runs only the
   # browser service keeps its values (a for expression, not a conditional: the two branches' types differ).
-  # Audit delivery adds control.audit and control.networkPolicy.audit only when control.audit is set, so a release
-  # without it keeps its values.
+  # Audit delivery adds control.audit and control.networkPolicy.audit only when control.audit is set, and the console
+  # control.console only when control.console is set, so a release without them keeps its values.
   control_chart = var.control == null ? null : merge({
     enabled = true
     image = {
@@ -107,10 +107,31 @@ locals {
         url           = var.control.audit.url
         hmacKeySecret = { name = var.control.audit.hmac_key.secret_name, key = var.control.audit.hmac_key.key }
       },
+      var.control.audit.authorization == null ? {} : {
+        authorizationSecret = { name = var.control.audit.authorization.secret_name, key = var.control.audit.authorization.key }
+      },
       var.control.audit.ca == null ? {} : {
         caConfigMap = { name = var.control.audit.ca.config_map_name, key = var.control.audit.ca.key }
       },
     )
+    }, var.control.console == null ? {} : {
+    # The chart's console values as they are; the chart checks them (issuer with the rest, the NetworkPolicy, peers).
+    console = {
+      issuer       = var.control.console.issuer
+      clientId     = var.control.console.client_id
+      clientSecret = { existingSecret = var.control.console.client_secret.secret_name, key = var.control.console.client_secret.key }
+      url          = var.control.console.url
+      rolesClaim   = var.control.console.roles_claim
+      roleMap      = var.control.console.role_map
+      caConfigMap  = { name = try(var.control.console.ca.config_map_name, ""), key = try(var.control.console.ca.key, "ca.crt") }
+      identityProviderTo = [
+        for p in var.control.console.identity_provider_to : merge(
+          p.cidr == null ? {} : { ipBlock = { cidr = p.cidr } },
+          p.pod_selector == null ? {} : { podSelector = { matchLabels = p.pod_selector } },
+          p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
+        )
+      ]
+    }
   })
   control_values = { for k, v in { control = local.control_chart } : k => (
     merge(v, var.control.resources == null ? {} : { resources = var.control.resources })

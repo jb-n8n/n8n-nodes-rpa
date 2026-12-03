@@ -18,16 +18,17 @@
 #    gate refuses new sessions (503 draining) and the held session still works; after the session closes the pod is gone
 #    within 15 s.
 # 7. RPA Control: builds images/control and loads it; makes a test CA with certificates for RPA Control's Service and an
-#    audit receiver, and the database password, the admin key and the audit HMAC key from random values, each a file
-#    (0600) that becomes a Secret, never printed; starts a Postgres and the HTTPS audit receiver
+#    audit receiver, and the database password, the admin key, the audit HMAC key and the collector's token from random
+#    values, each a file (0600) that becomes a Secret, never printed; starts a Postgres and the HTTPS audit receiver
 #    (deploy/test/audit-receiver.mjs, which checks every delivery's X-RPA-Signature as docs/reference/audit-events.md
-#    says) in the cluster.
+#    says, and its Authorization header) in the cluster.
 # 8. helm upgrade of the same release with control.enabled (an existing release upgrades in place): the migration Job,
-#    RPA Control ready, with control.audit set to the receiver (its CA from a ConfigMap, the key from a Secret).
+#    RPA Control ready, with control.audit set to the receiver (its CA from a ConfigMap, the key and the Authorization
+#    value from a Secret).
 # 9. An admin call in the pod makes an enrollment token; the repository's fake machine (deploy/test/fake-machine.mjs), in
 #    a pod, enrolls through the Service at its one address and connects: `control machines` lists it online. The
 #    receiver must have verified the machine.enroll and key.use events, `control audit` must come to a backlog of 0, and
-#    no pod log may hold the HMAC key.
+#    no pod log may hold the HMAC key or the collector's token.
 #
 # Env: KIND_NODE_IMAGE (default: the node image of kind v0.33.0, pinned by digest), RPA_BROWSER_IMAGE (skip the build).
 set -euo pipefail
@@ -352,18 +353,21 @@ leaf receiver "$RECEIVER_HOST"
   umask 077
   openssl rand -hex 32 | tr -d '\n' >"$WORK/db-password"
   openssl rand -hex 32 | tr -d '\n' >"$WORK/audit-hmac-key"
+  openssl rand -hex 32 | tr -d '\n' >"$WORK/audit-token"
+  printf 'Bearer %s' "$(cat "$WORK/audit-token")" >"$WORK/audit-authorization"
   printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$WORK/admin-key"
   printf 'postgres://rpa_control:%s@control-db:5432/rpa_control' "$(cat "$WORK/db-password")" >"$WORK/db-url"
 )
-for f in db-password audit-hmac-key admin-key db-url; do [ -s "$WORK/$f" ] || fail "no $f was made"; done
+for f in db-password audit-hmac-key audit-token audit-authorization admin-key db-url; do [ -s "$WORK/$f" ] || fail "no $f was made"; done
 # On Actions, the runner hides each value should anything print it after all.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
-  for f in db-password audit-hmac-key admin-key; do printf '::add-mask::%s\n' "$(cat "$WORK/$f")"; done
+  for f in db-password audit-hmac-key audit-token admin-key; do printf '::add-mask::%s\n' "$(cat "$WORK/$f")"; done
 fi
 k create secret generic control-db --from-file=password="$WORK/db-password" >/dev/null
 k create secret generic rpa-control-database --from-file=url="$WORK/db-url" >/dev/null
 k create secret generic rpa-control-admin --from-file=admin-key="$WORK/admin-key" >/dev/null
-k create secret generic rpa-control-audit --from-file=hmac-key="$WORK/audit-hmac-key" >/dev/null
+k create secret generic rpa-control-audit --from-file=hmac-key="$WORK/audit-hmac-key" \
+  --from-file=authorization="$WORK/audit-authorization" >/dev/null
 k create secret tls rpa-control-tls --cert="$CA/control.pem" --key="$CA/control.key" >/dev/null
 k create secret tls audit-receiver-tls --cert="$CA/receiver.pem" --key="$CA/receiver.key" >/dev/null
 k create configmap e2e-ca --from-file=ca.crt="$CA/ca.pem" >/dev/null
@@ -436,6 +440,7 @@ spec:
         - { name: RPA_E2E_RECEIVER_CERT_FILE, value: /run/tls/tls.crt }
         - { name: RPA_E2E_RECEIVER_KEY_FILE, value: /run/tls/tls.key }
         - { name: RPA_E2E_HMAC_KEY_FILE, value: /run/hmac/hmac-key }
+        - { name: RPA_E2E_AUTHORIZATION_FILE, value: /run/hmac/authorization }
       ports: [{ containerPort: 8443 }]
       readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 2 }
       securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
@@ -485,6 +490,8 @@ control:
   audit:
     url: "https://$RECEIVER_HOST:8443/rpa-audit"
     hmacKeySecret:
+      name: rpa-control-audit
+    authorizationSecret:
       name: rpa-control-audit
     caConfigMap:
       name: e2e-ca
@@ -587,7 +594,7 @@ within 90 verified machine.enroll || fail "the audit receiver verified no machin
 within 30 verified key.use || fail "the audit receiver verified no key.use event (the admin calls)"
 k logs pod/audit-receiver >"$WORK/audit-receiver.log"
 ! grep -q '^refused' "$WORK/audit-receiver.log" || fail "the audit receiver refused a delivery: $(grep '^refused' "$WORK/audit-receiver.log" | head -n 3)"
-say "PASS the receiver verified the signed machine.enroll and key.use events ($(since "$T") s; $(grep -c '^verified ' "$WORK/audit-receiver.log") events in all)"
+say "PASS the receiver verified the signed machine.enroll and key.use events, each with its Authorization value ($(since "$T") s; $(grep -c '^verified ' "$WORK/audit-receiver.log") events in all)"
 # Everything is delivered: an idle `control audit` shows no backlog (it leaves its own key.use out).
 drained() {
   admin audit >"$WORK/audit.json" 2>/dev/null || return 1
@@ -602,10 +609,11 @@ LAST_ERROR="$(node -e '
   const a = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
   process.stdout.write(a.lastError ? `${a.lastError} at ${a.lastErrorAt}` : "none");' "$WORK/audit.json")"
 say "PASS control audit shows the receiver's host, deliveries and a backlog of 0 (last delivery error: $LAST_ERROR)"
-# The HMAC key is in no log of any pod.
+# The HMAC key and the collector's token are in no log of any pod.
 for pod in $(k get pods -o name); do k logs "$pod" --all-containers 2>/dev/null; done >"$WORK/all-logs.txt"
 ! grep -qF -f "$WORK/audit-hmac-key" "$WORK/all-logs.txt" || fail "a pod log holds the audit HMAC key"
-say "PASS no pod log holds the audit HMAC key"
+! grep -qF -f "$WORK/audit-token" "$WORK/all-logs.txt" || fail "a pod log holds the collector's token"
+say "PASS no pod log holds the audit HMAC key or the collector's token"
 
 OK=1
 say "all checks passed"

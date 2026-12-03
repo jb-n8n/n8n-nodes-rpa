@@ -26,9 +26,11 @@ const RACE_CODES = new Set(['23505', '42P07', '42P06', '42710']);
 
 // Raised by 0003_names_ascii_case.sql when two machine or queue names differ only in ASCII case.
 const NAME_CLASH_SQLSTATE = 'RPA01';
+// Raised by 0009_machine_key_one_name.sql when one public key is held by two or more pending or active machines.
+const KEY_CLASH_SQLSTATE = 'RPA02';
 
 export class MigrationError extends Error {
-  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'|'name_clash'} code */
+  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'|'name_clash'|'key_clash'} code */
   constructor(code, message) {
     super(message);
     this.name = 'MigrationError';
@@ -216,6 +218,7 @@ export async function migrate(pool, options = {}) {
       } catch (err) {
         // A migration that found data it cannot accept raises its own SQLSTATE (class RP); the caller gets the message.
         if (err.code === NAME_CLASH_SQLSTATE) throw new MigrationError('name_clash', err.message);
+        if (err.code === KEY_CLASH_SQLSTATE) throw new MigrationError('key_clash', err.message);
         // Lock not available or a deadlock inside the migration itself: roll back (done) and try the whole
         // migration again. Waiting for the runner's own lock row is not retried here.
         if (!holdingLock || (err.code !== '55P03' && err.code !== '40P01')) throw err;

@@ -189,6 +189,10 @@ control:
               app.kubernetes.io/name: ingress-nginx
 ```
 
+`0.0.0.0/0` in `identityProviderTo` reaches public addresses only: the chart cuts the private, link-local and metadata
+ranges out of it. For an identity provider inside your network, give its own range. With Terraform, the `k8s-browser`
+module passes the same values as its `control.console` input.
+
 Then make an Ingress of your own for `rpa-admin.example.com` with the path `/console` (`pathType: Prefix`) to the
 Service `<release>-control-admin`, port `admin` (8081). `rolesClaim` and `roleMap` set the two optional settings.
 For a provider whose certificate a private CA issued (AD FS, PingFederate, a Keycloak in the cluster), put the CA

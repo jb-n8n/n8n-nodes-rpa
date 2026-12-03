@@ -1110,7 +1110,7 @@ describe('approve-by-email.json: what cannot be approved by email, a signature S
   });
 });
 
-describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
+describe('approve-by-email.json: Re-sign approvals', () => {
   const t = load('approve-by-email.json');
   const engine = fakeEngine(() => {
     throw new Error('Sign Steps never opens a browser');
@@ -1144,9 +1144,9 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
     { ...hmacRow(4, 'invoices', 5), steps: JSON.stringify(doc('invoices', 6)) },
   ];
   const params = (name: string, $: unknown) => Object.fromEntries(Object.entries(byName(t, name).parameters).map(([k, v]) => [k, typeof v === 'string' && v.startsWith('=') ? evaluate(v, { $ }) : v]));
-  const run = async (name: string, items: IDataObject[], $: (n: string) => unknown) => (await executeSignSteps(harness({
+  const run = async (name: string, items: IDataObject[], $: (n: string) => unknown, instanceId?: string) => (await executeSignSteps(harness({
     params: params(name, $), rawParameters: byName(t, name).parameters, items: items.map((json) => ({ json })), continueOnFail: true,
-    credentials: CREDENTIALS, credentialIds: IDS, credentialNames: { playwrightSiteLoginApi: 'ERP login' },
+    credentials: CREDENTIALS, credentialIds: IDS, credentialNames: { playwrightSiteLoginApi: 'ERP login' }, instanceId,
     evaluateExpression: (expression) => evaluate(expression, { $ }),
   }), engine, () => NOW))[0].map((i) => i.json);
   /** $('…') for the nodes that ran, each with its items. */
@@ -1157,12 +1157,12 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
   };
 
   it('is a form with n8n sign-in that makes the steps table, then reads every active row and checks each with Check Only', () => {
-    const form = byName(t, 'Re-sign 0.2 approvals');
+    const form = byName(t, 'Re-sign approvals');
     expect(form.type).toBe('n8n-nodes-base.formTrigger');
     expect(form.parameters).toMatchObject({ authentication: 'n8nUserAuth', requireExecuteAccess: true });
     expect(JSON.stringify(form.parameters.formFields)).toContain(LEGACY);
     // An address with values for its fields is refused first (n8n would fill the confirmation from it).
-    expect(targets(t, 'Re-sign 0.2 approvals')).toEqual([['Plain address?']]);
+    expect(targets(t, 'Re-sign approvals')).toEqual([['Plain address?']]);
     expect(targets(t, 'Plain address?')).toEqual([['Steps table'], ['Address with values']]);
     const plain = (byName(t, 'Plain address?').parameters as { conditions: { conditions: { leftValue: string }[] } }).conditions.conditions[0].leftValue;
     expect(evaluate(plain, { $json: { formQueryParameters: {} } })).toBe(true);
@@ -1170,7 +1170,7 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
     expect(byName(t, 'Steps table').parameters).toEqual(byName(t, 'Create steps table').parameters);
     expect(targets(t, 'Steps table')).toEqual([['Active approvals']]);
     expect(table(byName(t, 'Active approvals'))).toMatchObject({ operation: 'get', returnAll: true, filters: { conditions: [{ keyName: 'status', condition: 'eq', keyValue: 'active' }] } });
-    expect(byName(t, 'Check 0.2 approvals').parameters).toMatchObject({ operation: 'signSteps', checkOnly: true });
+    expect(byName(t, 'Check approvals').parameters).toMatchObject({ operation: 'signSteps', checkOnly: true });
     expect(targets(t, 'Any to re-sign?')).toEqual([['Confirm re-signing'], ['Nothing to re-sign']]);
     expect(targets(t, 'Confirmed?')).toEqual([['Rows to re-sign'], ['Nothing re-signed']]);
     expect(targets(t, 'Re-sign')).toEqual([['Save re-signed']]);
@@ -1182,21 +1182,23 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
   });
 
   it('lists only the active 0.2 rows that verify, re-signs them on one confirmation with migratedFrom, and writes only the signature: the steps stay byte-identical', async () => {
-    // A key-pair row is never listed, though it verifies.
-    const keyPairRow: IDataObject = { id: 5, ...(await run('Re-sign', [ROWS[0]], ran({ 'Confirm re-signing': [{ resign: 'Re-sign these approvals', user: signedIn(APPROVER) }] })))[0], steps: ROWS[0].steps, status: 'active' };
+    // A key-pair row made on this n8n is never listed, though it verifies.
+    const parcels = hmacRow(5, 'parcels', 1);
+    const keyPairRow: IDataObject = { ...parcels, signature: (await run('Re-sign', [parcels], ran({ 'Confirm re-signing': [{ resign: 'Re-sign these approvals', user: signedIn(APPROVER) }] })))[0].signature };
     expect(String(keyPairRow.signature)).toMatch(/^pw3\./);
     const active = [...ROWS, keyPairRow];
-    const checks = await run('Check 0.2 approvals', active, ran({}));
+    const checks = await run('Check approvals', active, ran({}));
     expect(checks.map((c) => (c.approvedVersion as IDataObject).signatureFits)).toEqual([true, false, false, false, true]);
-    const $list = ran({ 'Active approvals': active, 'Check 0.2 approvals': checks });
-    const { rows } = evaluate(String(byName(t, '0.2 approvals that verify').parameters.jsonOutput), { $: $list }) as { rows: IDataObject[] };
+    const $list = ran({ 'Active approvals': active, 'Check approvals': checks });
+    const { rows, doubles } = evaluate(String(byName(t, 'Approvals to re-sign').parameters.jsonOutput), { $: $list }) as { rows: IDataObject[]; doubles: string[] };
     expect(rows).toEqual([ROWS[0]]);
+    expect(doubles).toEqual([]);
     const any = byName(t, 'Any to re-sign?').parameters as { conditions: { conditions: { leftValue: string }[] } };
     expect(evaluate(any.conditions.conditions[0].leftValue, { $json: { rows } })).toBe(true);
     expect(evaluate(any.conditions.conditions[0].leftValue, { $json: { rows: [] } })).toBe(false);
 
     // The page: the rows, what re-signing changes, what the Legacy HMAC Key still allows, and one question.
-    const $page = ran({ '0.2 approvals that verify': [{ rows }] });
+    const $page = ran({ 'Approvals to re-sign': [{ rows, doubles }] });
     const fields = jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: $page });
     expect(fields.map((x) => x.fieldName ?? x.fieldType)).toEqual(['html', 'resign']);
     expect(fields[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER} at 2026-05-01T08:00:00.000Z</li>`);
@@ -1209,7 +1211,7 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
     expect(fields[0].html).toContain('with AI Repair allowed and Pictures not');
     expect(fields[0].html).not.toContain('resignedBy');
     // A row without an approval time lists none.
-    const noTime = jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ '0.2 approvals that verify': [{ rows: [{ ...ROWS[0], approvedAt: '' }] }] }) });
+    const noTime = jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ 'Approvals to re-sign': [{ rows: [{ ...ROWS[0], approvedAt: '' }], doubles: [] }] }) });
     expect(noTime[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER}</li>`);
     expect(fields[1]).toMatchObject({ fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'Re-sign these approvals' }, { option: 'Change nothing' }] } });
     const confirmed = byName(t, 'Confirmed?').parameters as { conditions: { conditions: { leftValue: string }[] } };
@@ -1218,7 +1220,7 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
     expect(evaluate(confirmed.conditions.conditions[0].leftValue, { $json: answer })).toBe(true);
 
     // One row each, re-signed by who confirmed.
-    const $sign = ran({ '0.2 approvals that verify': [{ rows }], 'Confirm re-signing': [answer] });
+    const $sign = ran({ 'Approvals to re-sign': [{ rows, doubles }], 'Confirm re-signing': [answer] });
     expect(evaluate(String(byName(t, 'Rows to re-sign').parameters.jsonOutput), { $: $sign })).toEqual({ rows });
     expect(byName(t, 'One row each').parameters).toEqual({ fieldToSplitOut: 'rows', options: {} });
     const out = await run('Re-sign', rows, $sign);
@@ -1240,15 +1242,62 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
 
     // The last page: what was re-signed, what was not, and what to do with the Legacy HMAC Key.
     const refused = await run('Re-sign', [ROWS[1]], $sign);
-    const message = evaluate(String(byName(t, 'Re-signed').parameters.completionMessage), { $: ran({ 'Re-sign': [...out, ...refused] }) }) as string;
+    const message = evaluate(String(byName(t, 'Re-signed').parameters.completionMessage), { $: ran({ 'Re-sign': [...out, ...refused], 'Approvals to re-sign': [{ rows, doubles }] }) }) as string;
     // Who confirmed, once: the output's resignedBy, which the row does not store.
     expect(message).toContain(`Re-signed 1: orders version 3. Confirmed by ${APPROVER}.`);
-    expect(message).toContain('Not re-signed, still a 0.2 approval: Sign Steps refused: ');
+    expect(message).toContain('Not re-signed, each keeps its approval as it was: Sign Steps refused: ');
     expect(message).toContain(`${LEGACY.slice(0, -1)}: remove it once every 0.2 approval is re-signed.`);
 
-    // A save that fails: n8n's reason, and those rows keep their 0.2 approval.
+    // A save that fails: n8n's reason, and those rows keep their approval as it was.
     const failedSave = [{ error: 'The data table "playwright_steps" was not found' }, { error: 'The data table "playwright_steps" was not found' }];
     const notSaved = evaluate(String(byName(t, 'Not saved').parameters.completionMessage), { $input: { all: () => failedSave.map((json) => ({ json })) } }) as string;
-    expect(notSaved).toBe('Not saved: 2 rows keep their 0.2 approval. n8n said: The data table &quot;playwright_steps&quot; was not found.\nOpen this form again once that is fixed: only the rows still listed are re-signed.');
+    expect(notSaved).toBe('Not saved: 2 rows keep their approval as it was. n8n said: The data table &quot;playwright_steps&quot; was not found.\nOpen this form again once that is fixed: only the rows still listed are re-signed.');
+  });
+
+  it('lists the approvals made on another n8n with a trusted key apart from the 0.2 ones, leaves out and names a bot with two active rows, and binds the moved one to this n8n', async () => {
+    const confirmed = { resign: 'Re-sign these approvals', user: signedIn(APPROVER) };
+    // payroll was approved on n8n-old (same key pair, same Site Login id): its row came here with a restore to a new database.
+    const old = hmacRow(6, 'payroll', 1);
+    const [made] = await run('Re-sign', [old], ran({ 'Confirm re-signing': [confirmed] }), 'n8n-old');
+    const moved: IDataObject = { ...old, signature: made.signature };
+    expect(String(moved.signature)).toMatch(/^pw3\./);
+    // labels has two active rows that each verify: neither is listed, and the page names it.
+    const labels = [hmacRow(7, 'labels', 1), hmacRow(8, 'labels', 2)];
+    const active = [ROWS[0], moved, ...labels];
+    const checks = await run('Check approvals', active, ran({}));
+    expect(checks.map((c) => [(c.approvedVersion as IDataObject).signatureFits, (c.approvedVersion as IDataObject).otherInstance])).toEqual([[true, undefined], [false, true], [true, undefined], [true, undefined]]);
+    const found = evaluate(String(byName(t, 'Approvals to re-sign').parameters.jsonOutput), { $: ran({ 'Active approvals': active, 'Check approvals': checks }) }) as { rows: IDataObject[]; doubles: string[] };
+    expect(found).toEqual({ rows: [ROWS[0], moved], doubles: ['labels'] });
+
+    // Two groups: the 0.2 approvals, then those made on another n8n, then the bots left out.
+    const html = String(jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ 'Approvals to re-sign': [found] }) })[0].html);
+    const at = (s: string) => html.indexOf(s);
+    expect(at('<li>orders, version 3')).toBeGreaterThan(-1);
+    const group = 'made on another n8n with the same key pair as the RPA Step Signing of this workflow';
+    expect(at(group)).toBeGreaterThan(at('<li>orders, version 3'));
+    expect(at('<li>payroll, version 1')).toBeGreaterThan(at(group));
+    expect(html).toContain('Re-signing binds each to this n8n and to the RPA Site Login of this workflow: the same steps, version, approver and AI choices, and no later expiry.');
+    expect(html).toContain('<p>Not listed, as the steps table holds more than one active row of each: labels. Keep one active row of each, then open this page again.</p>');
+    expect(html).not.toContain('<li>labels');
+    // With only moved rows, nothing about the Legacy HMAC Key or the 0.2 key's trust.
+    const movedOnly = String(jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ 'Approvals to re-sign': [{ rows: [moved], doubles: [] }] }) })[0].html);
+    expect(movedOnly).not.toContain('Legacy HMAC Key stays');
+    expect(movedOnly).not.toContain('0.2');
+
+    // Re-signed for this n8n (instance-1): reboundFrom names where it was made, and Save re-signed writes its signature.
+    const $sign = ran({ 'Approvals to re-sign': [{ rows: [moved], doubles: [] }], 'Confirm re-signing': [confirmed] });
+    const out = await run('Re-sign', [moved], $sign);
+    expect(out).toEqual([{ id: 6, name: 'payroll', version: 1, signature: expect.stringMatching(/^pw3\./), approvedBy: APPROVER, reboundFrom: 'n8n-old', resignedBy: APPROVER }]);
+    const save = table(byName(t, 'Save re-signed'));
+    expect(evaluate(String(save.filters?.conditions[0].keyValue), { $json: out[0] })).toBe(6);
+    const checked = verifySignedSteps(JSON.parse(String(moved.steps)), String(out[0].signature), { keys: [PUBLIC], trusted: 'any-candidate', siteLogin: 'site-a', instance: 'instance-1', now: NOW });
+    expect(checked.ok && checked.statement).toMatchObject({ name: 'payroll', version: 1, by: APPROVER, rebound: { instance: 'n8n-old' }, bind: { instance: 'instance-1' } });
+    const message = evaluate(String(byName(t, 'Re-signed').parameters.completionMessage), { $: ran({ 'Re-sign': out, 'Approvals to re-sign': [{ rows: [moved], doubles: [] }] }) }) as string;
+    expect(message).toBe(`Re-signed 1: payroll version 1 (made on another n8n, now bound to this one). Confirmed by ${APPROVER}.`);
+
+    // Nothing to list: the page says why, and names the bots left out.
+    const none = evaluate(String(byName(t, 'Nothing to re-sign').parameters.completionMessage), { $json: { rows: [], doubles: ['labels', '<b>'] } }) as string;
+    expect(none).toContain('Not listed, as the steps table holds more than one active row of each: labels, &lt;b&gt;.');
+    expect(none).toContain('none made on another n8n with the same key pair as the RPA Step Signing of this workflow would run here but for that. Approvals of another key pair are approved again here, never re-signed.');
   });
 });

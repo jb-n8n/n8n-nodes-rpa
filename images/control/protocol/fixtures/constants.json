@@ -11,6 +11,7 @@
     "data": "/v1/data/",
     "enroll": "/v1/enroll",
     "queues": "/v1/queues/",
+    "items": "/v1/items/",
     "machines": "/v1/machines"
   },
   "secretPrefixes": {
@@ -390,9 +391,10 @@
       ]
     },
     "queuePath": {
-      "pattern": "^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/next$",
+      "pattern": "^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(next|items)$",
       "accept": [
         "/v1/queues/invoices/next",
+        "/v1/queues/invoices/items",
         "/v1/queues/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/next"
       ],
       "refuse": [
@@ -405,7 +407,32 @@
         "/v1/queues/invoices/next ",
         "/v1/queues/invoices/next\n",
         "\n/v1/queues/invoices/next",
-        "/v1/queues/invoices/next\r\n"
+        "/v1/queues/invoices/next\r\n",
+        "/v1/queues/invoices/Items",
+        "/v1/queues/invoices/complete"
+      ]
+    },
+    "itemPath": {
+      "pattern": "^/v1/items/([A-Za-z0-9_-]{1,64})/(complete|extend|defer)$",
+      "accept": [
+        "/v1/items/9001/complete",
+        "/v1/items/9001/extend",
+        "/v1/items/9001/defer",
+        "/v1/items/iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii/complete"
+      ],
+      "refuse": [
+        "/v1/items//complete",
+        "/v1/items/iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii/complete",
+        "/v1/items/9.1/complete",
+        "/v1/items/9001/release",
+        "/v1/items/9001/Complete",
+        "/v1/items/9001",
+        "/v1/items/9001/complete/",
+        " /v1/items/9001/complete",
+        "/v1/items/9001/complete ",
+        "/v1/items/9001/complete\n",
+        "\n/v1/items/9001/complete",
+        "/v1/items/9001/complete\r\n"
       ]
     },
     "watcher": {
@@ -428,21 +455,27 @@
         "Kd8fQ2xLm0aB7cZp:node-7\r\n"
       ]
     },
-    "claimId": {
-      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    "queueEnumValue": {
+      "pattern": "^[a-z][a-z0-9_]{0,31}$",
       "accept": [
-        "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+        "in_progress",
+        "review",
+        "on_hold",
+        "a",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       ],
       "refuse": [
-        "6F1C2A9E-3B4D-4E5F-8A7B-9C0D1E2F3A4B",
-        "6f1c2a9e3b4d4e5f8a7b9c0d1e2f3a4b",
-        "{6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b}",
         "",
-        " 6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
-        "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b ",
-        "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b\n",
-        "\n6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
-        "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b\r\n"
+        "In_progress",
+        "_new",
+        "1new",
+        "on-hold",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        " new",
+        "new ",
+        "new\n",
+        "\nnew",
+        "new\r\n"
       ]
     },
     "queueItemId": {
@@ -756,10 +789,14 @@
     "in_progress",
     "done",
     "failed",
-    "review",
-    "abandoned"
+    "review"
   ],
   "failureKinds": [
+    "business",
+    "system"
+  ],
+  "queueOutcomes": [
+    "done",
     "business",
     "system"
   ],
@@ -768,13 +805,21 @@
     "maxWaitMs": 25000,
     "minLockSeconds": 30,
     "maxLockSeconds": 3600,
-    "maxLimit": 100
+    "maxLimit": 100,
+    "defaultLockSeconds": 900,
+    "maxWaitingClaims": 100
   },
   "queueLimits": {
     "maxPayloadBytes": 262144,
     "maxResultBytes": 262144,
     "maxErrorChars": 8192,
-    "maxClaimAnswerBytes": 16777216
+    "maxClaimAnswerBytes": 16777216,
+    "maxAddItems": 100,
+    "maxAddBytes": 16777216,
+    "maxReferenceChars": 256,
+    "maxPriority": 100,
+    "minDeferSeconds": 30,
+    "maxDeferSeconds": 2592000
   },
   "auditLimits": {
     "maxEventBytes": 65536
@@ -784,16 +829,19 @@
     "without": [
       "queueItemStatuses",
       "failureKinds",
+      "queueOutcomes",
       "queueNext",
       "queueLimits",
       "auditLimits",
       "formats.queuePath",
+      "formats.itemPath",
       "formats.watcher",
-      "formats.claimId",
+      "formats.queueEnumValue",
       "formats.queueItemId",
       "formats.lockToken",
       "formats.time",
       "paths.queues",
+      "paths.items",
       "paths.machines"
     ]
   }

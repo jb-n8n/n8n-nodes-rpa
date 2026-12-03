@@ -1,5 +1,5 @@
 {
-  "description": "POST /v1/queues/<queue>/next: the 200 answer. parseQueueClaimAnswer(text). Times are RFC 3339 in UTC with milliseconds from the service clock; a client acts on lockSeconds, never on its own clock.",
+  "description": "POST /v1/queues/<queue>/next: the 200 answer. parseQueueClaimAnswer(text). Each item with its id, its reference when it has one, its payload and its attempt (1 on its first claim); a claimed item with its lockToken, lockedUntil and lockSeconds, a peeked one with none of them. Times are RFC 3339 in UTC with milliseconds from the service clock; a client acts on lockSeconds, never on its own clock.",
   "cases": [
     {
       "name": "one claimed item",
@@ -31,8 +31,44 @@
               "attempt": 1,
               "lockToken": "llllllllllllllllllll",
               "lockedUntil": "2026-12-02T10:05:00.000Z",
-              "lockSeconds": 300,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "lockSeconds": 300
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "an item with its reference",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {
+              "invoice": "A-17",
+              "amount": 12.5
+            },
+            "attempt": 1,
+            "reference": "INV 2026/0017 – Müller",
+            "lockToken": "llllllllllllllllllll",
+            "lockedUntil": "2026-12-02T10:05:00.000Z",
+            "lockSeconds": 300
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "items": [
+            {
+              "id": "9001",
+              "payload": {
+                "invoice": "A-17",
+                "amount": 12.5
+              },
+              "attempt": 1,
+              "reference": "INV 2026/0017 – Müller",
+              "lockToken": "llllllllllllllllllll",
+              "lockedUntil": "2026-12-02T10:05:00.000Z",
+              "lockSeconds": 300
             }
           ]
         }
@@ -73,15 +109,14 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             }
           ]
         }
       }
     },
     {
-      "name": "an item without a deadline",
+      "name": "an item without a reference",
       "message": {
         "items": [
           {
@@ -147,8 +182,7 @@
               "attempt": 1,
               "lockToken": "llllllllllllllllllll",
               "lockedUntil": "2026-12-02T10:05:00.000Z",
-              "lockSeconds": 300,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "lockSeconds": 300
             }
           ]
         }
@@ -775,8 +809,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -784,8 +817,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -793,8 +825,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -802,8 +833,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -811,8 +841,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -820,8 +849,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -829,8 +857,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -838,8 +865,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -847,8 +873,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -856,8 +881,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -865,8 +889,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -874,8 +897,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -883,8 +905,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -892,8 +913,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -901,8 +921,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -910,8 +929,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -919,8 +937,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -928,8 +945,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -937,8 +953,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -946,8 +961,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -955,8 +969,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -964,8 +977,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -973,8 +985,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -982,8 +993,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -991,8 +1001,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1000,8 +1009,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1009,8 +1017,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1018,8 +1025,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1027,8 +1033,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1036,8 +1041,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1045,8 +1049,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1054,8 +1057,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1063,8 +1065,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1072,8 +1073,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1081,8 +1081,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1090,8 +1089,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1099,8 +1097,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1108,8 +1105,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1117,8 +1113,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1126,8 +1121,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1135,8 +1129,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1144,8 +1137,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1153,8 +1145,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1162,8 +1153,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1171,8 +1161,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1180,8 +1169,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1189,8 +1177,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1198,8 +1185,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1207,8 +1193,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             },
             {
               "id": "9001",
@@ -1216,8 +1201,7 @@
                 "invoice": "A-17",
                 "amount": 12.5
               },
-              "attempt": 1,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "attempt": 1
             }
           ]
         }
@@ -1797,8 +1781,7 @@
               "attempt": 1,
               "lockToken": "llllllllllllllllllll",
               "lockedUntil": "2026-12-02T10:05:00.000Z",
-              "lockSeconds": 300,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "lockSeconds": 300
             }
           ]
         }
@@ -1915,16 +1898,15 @@
             },
             "attempt": 1,
             "lockToken": "llllllllllllllllllll",
-            "lockedUntil": "2026-12-02T10:05:00.000Z",
-            "lockSeconds": 300,
-            "deadline": "2026-13-02T10:05:00.000Z"
+            "lockedUntil": "2026-13-02T10:05:00.000Z",
+            "lockSeconds": 300
           }
         ]
       },
       "expect": {
         "error": {
           "code": "invalid_message",
-          "field": "items.0.deadline"
+          "field": "items.0.lockedUntil"
         }
       }
     },
@@ -1940,16 +1922,15 @@
             },
             "attempt": 1,
             "lockToken": "llllllllllllllllllll",
-            "lockedUntil": "2026-12-02T10:05:00.000Z",
-            "lockSeconds": 300,
-            "deadline": "2026-02-31T00:00:00.000Z"
+            "lockedUntil": "2026-02-31T00:00:00.000Z",
+            "lockSeconds": 300
           }
         ]
       },
       "expect": {
         "error": {
           "code": "invalid_message",
-          "field": "items.0.deadline"
+          "field": "items.0.lockedUntil"
         }
       }
     },
@@ -1990,16 +1971,15 @@
             },
             "attempt": 1,
             "lockToken": "llllllllllllllllllll",
-            "lockedUntil": "2026-12-02T10:05:00.000Z",
-            "lockSeconds": 300,
-            "deadline": "2027-02-29T00:00:00.000Z"
+            "lockedUntil": "2027-02-29T00:00:00.000Z",
+            "lockSeconds": 300
           }
         ]
       },
       "expect": {
         "error": {
           "code": "invalid_message",
-          "field": "items.0.deadline"
+          "field": "items.0.lockedUntil"
         }
       }
     },
@@ -2033,8 +2013,7 @@
               "attempt": 1,
               "lockToken": "llllllllllllllllllll",
               "lockedUntil": "2026-12-02T10:05:00.000Z",
-              "lockSeconds": 300,
-              "deadline": "2028-02-29T00:00:00.000Z"
+              "lockSeconds": 300
             }
           ]
         }
@@ -2095,8 +2074,7 @@
               "attempt": 1,
               "lockToken": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
               "lockedUntil": "2026-12-02T10:05:00.000Z",
-              "lockSeconds": 300,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "lockSeconds": 300
             }
           ]
         }
@@ -2240,8 +2218,7 @@
               "attempt": 1,
               "lockToken": "llllllllllllllllllll",
               "lockedUntil": "2026-12-02T10:05:00.000Z",
-              "lockSeconds": 300,
-              "deadline": "2026-12-03T00:00:00.000Z"
+              "lockSeconds": 300
             }
           ]
         }
@@ -2880,7 +2857,7 @@
       }
     },
     {
-      "name": "claimed item: lockSeconds is checked before deadline",
+      "name": "a reference of 256 characters, counted in code points",
       "message": {
         "items": [
           {
@@ -2890,17 +2867,147 @@
               "amount": 12.5
             },
             "attempt": 1,
-            "lockToken": "llllllllllllllllllll",
-            "lockedUntil": "2026-12-02T10:05:00.000Z",
-            "lockSeconds": "x",
-            "deadline": 1
+            "reference": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "items": [
+            {
+              "id": "9001",
+              "payload": {
+                "invoice": "A-17",
+                "amount": 12.5
+              },
+              "attempt": 1,
+              "reference": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a reference of 257 characters",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {
+              "invoice": "A-17",
+              "amount": 12.5
+            },
+            "attempt": 1,
+            "reference": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
           }
         ]
       },
       "expect": {
         "error": {
           "code": "invalid_message",
-          "field": "items.0.lockSeconds"
+          "field": "items.0.reference"
+        }
+      }
+    },
+    {
+      "name": "an empty reference",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {
+              "invoice": "A-17",
+              "amount": 12.5
+            },
+            "attempt": 1,
+            "reference": ""
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.reference"
+        }
+      }
+    },
+    {
+      "name": "a reference with a line break",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {
+              "invoice": "A-17",
+              "amount": 12.5
+            },
+            "attempt": 1,
+            "reference": "A-17\nB"
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.reference"
+        }
+      }
+    },
+    {
+      "name": "a payload holding U+0000, which PostgreSQL cannot store",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {
+              "d": "a\u0000b"
+            },
+            "attempt": 1
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.payload"
+        }
+      }
+    },
+    {
+      "name": "claimed item: id is checked before reference",
+      "message": {
+        "items": [
+          {
+            "id": 1,
+            "reference": "",
+            "payload": {},
+            "attempt": 1
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.id"
+        }
+      }
+    },
+    {
+      "name": "claimed item: reference is checked before payload",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "reference": "",
+            "payload": 1,
+            "attempt": 1
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.reference"
         }
       }
     }

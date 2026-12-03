@@ -196,7 +196,7 @@ test('metrics carry no secret and no name of one: tokens, keys, hashes, machine 
       `INSERT INTO tokens (hash, pool, uses_left, expires_at, created_by) VALUES ($1, $2, 1, now() + interval '1 hour', $3) RETURNING id`,
       [sha(token), `pool-${marker}`, `admin-${marker}`],
     );
-    await pool.query(`INSERT INTO machines (name, pool, public_key, status, enrolled_by_token) VALUES ($1, $2, $3, 'active', $4), ($5, $2, $3, 'pending', NULL)`, [
+    await pool.query(`INSERT INTO machines (name, pool, public_key, status, enrolled_by_token) VALUES ($1, $2, $3, 'active', $4), ($5, $2, $3 || '-2', 'pending', NULL)`, [
       `machine-${marker}`,
       `pool-${marker}`,
       `key-${marker}`,

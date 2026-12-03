@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { checkDesktopTrust } from '../src/desktop/task.js';
-import { ACCEPT_HMAC_UNTIL, checkTrust, hasSignature, isEmptySteps, unsignedWrites, verifyApproval, type TrustInput } from '../src/lane/trust.js';
+import { ACCEPT_HMAC_UNTIL, approvalFromElsewhere, checkTrust, hasSignature, isEmptySteps, unsignedWrites, verifyApproval, type TrustInput } from '../src/lane/trust.js';
 import {
   approvalRefused, hmacDeprecated, hmacNoLongerAccepted, nameMismatch, PW3_WITHOUT_VERIFY, SIGNATURE_INVALID, SIGNATURE_WITHOUT_KEY, startSiteMismatch,
   UNSIGNED_REQUIRED, UNSIGNED_WRITES, versionMismatch, versionRevoked,
@@ -325,6 +325,57 @@ describe('key-pair approvals (pw-steps/3)', () => {
     const plain = verifySignedSteps(doc, signApproval(doc, signer, { approvedBy: APPROVER, at: NOW }).signature, { keys: [A.pem], trusted: 'any-candidate', siteLogin: '', instance: INSTANCE, now: NOW });
     expect(plain.ok && plain.statement).not.toHaveProperty('migratedFrom');
     expect(() => signApproval(doc, TEST_KEY, { approvedBy: APPROVER, at: NOW, migratedFrom: 'pw-steps/2' })).toThrow('Only a key pair re-signs an HMAC (pw-steps/2) approval.');
+  });
+});
+
+describe('an approval made on another n8n instance (approvalFromElsewhere)', () => {
+  const OTHER = 'instance-restored-from';
+  const doc = readOnly({ name: 'orders', version: 4 });
+  const there = pw3(doc, { instance: OTHER, siteLogin: 'cred-old' });
+  const here = (over: Partial<TrustInput> = {}, envelope = there) => pw3Trust(doc, { expect: { siteLoginId: 'cred-new' }, ...over }, envelope);
+
+  it('one that fits in every way but its instance: its statement and the fingerprint of the key that verified it', () => {
+    const found = approvalFromElsewhere(doc, here(), NOW);
+    expect(found).toMatchObject({ statement: { name: 'orders', version: 4, by: APPROVER, bind: { instance: OTHER, siteLogin: 'cred-old' } }, fingerprint: A.fp });
+    // It does not run here as it is.
+    expect(checkTrust(doc, here(), RUN)).toEqual(refused(approvalRefused('bind_mismatch')));
+    // With the trusted key listed by fingerprint too.
+    expect(approvalFromElsewhere(doc, here({ verify: { keys: [A.pem], trusted: [A.fp], instance: INSTANCE } }), NOW)).toBeDefined();
+  });
+  it('none for anything else: bound here already, only another Site Login on this instance, an untrusted or unknown key, changed steps, expired, revoked, HMAC', () => {
+    // Already for this instance: it runs as it is (or, with another Site Login here, it belongs to that Site Login).
+    expect(approvalFromElsewhere(doc, here({}, pw3(doc, { siteLogin: 'cred-new' })), NOW)).toBeUndefined();
+    expect(approvalFromElsewhere(doc, here({}, pw3(doc, { siteLogin: 'cred-old' })), NOW)).toBeUndefined();
+    // A key this instance does not trust, or does not hold.
+    expect(approvalFromElsewhere(doc, here({ verify: { keys: [A.pem, B.pem], trusted: [B.fp], instance: INSTANCE } }), NOW)).toBeUndefined();
+    expect(approvalFromElsewhere(doc, here({}, pw3(doc, { instance: OTHER }, B)), NOW)).toBeUndefined();
+    // One character of the steps changed.
+    const changed = readOnly({ name: 'orders', version: 4, startUrl: `${site.url}/public/tablE` });
+    expect(approvalFromElsewhere(changed, pw3Trust(changed, {}, there), NOW)).toBeUndefined();
+    // Expired, or below Revoked Versions.
+    expect(approvalFromElsewhere(doc, here(), new Date(NOW.getTime() + 31 * 86_400_000))).toBeUndefined();
+    expect(approvalFromElsewhere(doc, here({ revokedBelow: 5 }), NOW)).toBeUndefined();
+    expect(approvalFromElsewhere(doc, here({ revokedBelow: 4 }), NOW)).toBeDefined();
+    // An HMAC approval, or no verify credential.
+    expect(approvalFromElsewhere(doc, { ...here(), signature: sig(doc) }, NOW)).toBeUndefined();
+    expect(approvalFromElsewhere(doc, here({ verify: undefined }), NOW)).toBeUndefined();
+  });
+  it('signed here again with rebound: the source approval in the statement, its AI choices, and an expiry never later than the source\'s', () => {
+    const key = parseStepPrivateKey(A.privateKey.export({ format: 'pem', type: 'pkcs8' }), 'Private Key');
+    const source = approvalFromElsewhere(doc, here(), NOW)!;
+    const later = new Date(NOW.getTime() + 86_400_000);
+    const signer = { kid: 'approvals-2026', key, instance: INSTANCE, days: 3660, ai: source.statement.ai };
+    const { signature } = signApproval(doc, signer, { approvedBy: source.statement.by, siteLoginId: 'cred-new', at: later, rebound: source, notAfter: source.statement.exp });
+    const checked = verifySignedSteps(doc, signature, { keys: [A.pem], trusted: 'any-candidate', siteLogin: 'cred-new', instance: INSTANCE, now: later });
+    expect(checked.ok && checked.statement).toMatchObject({
+      by: APPROVER, at: seconds(later), exp: source.statement.exp, bind: { siteLogin: 'cred-new', instance: INSTANCE },
+      rebound: { kid: 'approvals-2026', fp: A.fp, by: APPROVER, at: seconds(NOW), start: source.statement.bind.start, siteLogin: 'cred-old', instance: OTHER },
+    });
+    expect(checkTrust(doc, pw3Trust(doc, { expect: { siteLoginId: 'cred-new' } }, signature), { ...RUN, now: later })).toEqual({ ok: true, signed: true });
+    // A shorter maxApprovalDays here wins over the source's expiry.
+    const short = signApproval(doc, { ...signer, days: 1 }, { approvedBy: APPROVER, siteLoginId: 'cred-new', at: later, rebound: source, notAfter: source.statement.exp });
+    const s2 = verifySignedSteps(doc, short.signature, { keys: [A.pem], trusted: 'any-candidate', siteLogin: 'cred-new', instance: INSTANCE, now: later });
+    expect(s2.ok && s2.statement.exp).toBe(seconds(later) + 86_400);
   });
 });
 

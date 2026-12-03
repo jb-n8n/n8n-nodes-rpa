@@ -21,8 +21,9 @@ migration Job).
   are, and a release that does not turn it on upgrades in place.
 - **A CNI that enforces NetworkPolicy.** The chart's policies are what keep everything but the machines away from the
   service listener and everything but your named pods away from the admin listener.
-- **A PostgreSQL 13 or later database for RPA Control alone**, reachable from the cluster, for example a managed one.
-  The chart does not run a database.
+- **A PostgreSQL database for RPA Control alone**, reachable from the cluster, for example a managed one. RPA Control
+  is tested on PostgreSQL 16 and 17; it uses nothing newer than PostgreSQL 13, so 13 to 15 should work but are not
+  tested. The chart does not run a database.
 - **A DNS name** for the one address, and a way in for the machines on TCP 443: a `LoadBalancer` Service (TLS in the
   pod) or your ingress controller (TLS at the ingress). See [4. The values](#4-the-values).
 - **A certificate for that name**, from a public certificate authority or your own. Every Windows machine and n8n must
@@ -143,8 +144,6 @@ every install sets:
 ```yaml
 control:
   enabled: true
-  image:
-    tag: "<version>"
   publicHosts:
     - rpa.example.com
   database:
@@ -162,7 +161,10 @@ control:
             cidr: 10.0.20.0/24
 ```
 
-`control.image.tag` is the release, the same as the browser's. `control.database.caConfigMap` is there only when the
+`control.image.tag` is not set: RPA Control takes the browser's `image.tag`, since both are released under one version,
+so a change of the browser's tag also upgrades RPA Control and runs its migration. Set `control.image.tag` (or
+`control.image.digest`) only to pin RPA Control on its own, or when the browser's image is given by digest alone.
+`control.database.caConfigMap` is there only when the
 URLs name the CA (section 2). `control.networkPolicy.database.to` is where the database is, the only place RPA Control
 may connect to besides DNS. The chart refuses to render without it, and refuses a range that covers a cloud metadata address. `control.replicas`
 is 1 by default; 2 keeps RPA Control up while a replica dies or is upgraded ([8. Two replicas](#8-two-replicas)).
@@ -196,19 +198,19 @@ control:
     type: LoadBalancer
     loadBalancerSourceRanges:
       - 192.0.2.0/24
-  networkPolicy:
-    service:
-      from:
-        - ipBlock:
-            cidr: 192.0.2.0/24
 ```
 
-- `control.service.loadBalancerSourceRanges` and `control.networkPolicy.service.from` are the machines' ranges as they
-  arrive at the pod. n8n's pods (`n8n.podSelector`) are admitted to the service listener without being listed.
+- `control.service.loadBalancerSourceRanges` are the machines' ranges. With `control.networkPolicy.service.from` empty,
+  as here, the chart admits the same ranges to the service listener: with TLS in the pod, a `LoadBalancer` Service and
+  `externalTrafficPolicy: Local` (the default) they are one rule. Set `control.networkPolicy.service.from` yourself
+  when the load balancer does not pass the machine's address on (one that proxies TCP, so the pod sees the load
+  balancer's own addresses) or when other ranges must reach the pod. n8n's pods (`n8n.podSelector`) are admitted to the
+  service listener without being listed.
 - Cloud load balancers take their options from `control.service.annotations`, for example a TCP (network) load balancer
   that keeps the client's address. A load balancer that ends TLS itself does not fit this mode: use the next one.
 - n8n connects to the one address too. If its connection leaves the cluster and comes back through the load balancer,
-  it arrives from the cluster's outbound address, not from n8n's pod: add that address to both lists, or make the name
+  it arrives from the cluster's outbound address, not from n8n's pod: add that address to
+  `loadBalancerSourceRanges` (and to `control.networkPolicy.service.from` if you set it), or make the name
   resolve to the Service inside the cluster (a CoreDNS rewrite of `rpa.example.com` to
   `rpa-browser-control.rpa.svc.cluster.local`). n8n then still checks the certificate against `rpa.example.com`.
 - RPA Control reads the certificate at start: after you renew the Secret, run
@@ -267,6 +269,9 @@ control:
     url: https://siem.example.com/rpa-audit
     hmacKeySecret:
       name: rpa-control-audit
+    authorizationSecret:               # only for a collector that wants a token
+      name: rpa-control-audit
+      key: authorization
   networkPolicy:
     audit:
       to:
@@ -278,6 +283,10 @@ control:
   checked. One that a private CA issued: put that CA's certificate in a ConfigMap
   (`kubectl -n rpa create configmap rpa-control-audit-ca --from-file=ca.crt=<the CA's certificate>.pem`) and set
   `control.audit.caConfigMap.name: rpa-control-audit-ca`.
+- A collector that wants a token takes the whole `Authorization` value (`Bearer <token>`, with the scheme it names)
+  from `control.audit.authorizationSecret`, a key of an existing Secret, mounted as a file like the HMAC key. It may be
+  another key of the audit Secret: put the value in a file and add `--from-file=authorization=<that file>` to the
+  command of section 3. The chart refuses it without `control.audit.url`.
 - `control.networkPolicy.audit.to` is where the collector is (with `networkPolicy.enabled`): the pod may connect there on
   the address's port (443 when it names none), and nowhere else besides DNS and the database. The chart refuses an
   address without `hmacKeySecret.name`, without `networkPolicy.audit.to` while the NetworkPolicy is on, and a range that
@@ -305,7 +314,8 @@ kubectl -n rpa logs deploy/rpa-browser-control
 Point the DNS name at the load balancer's address (`kubectl -n rpa get service rpa-browser-control`, or your ingress),
 then check it from a machine's network: `https://rpa.example.com/healthz` answers `{"status":"ok"}`.
 
-With Terraform, the `k8s-browser` module takes the same values, except the console's, as its `control` input
+With Terraform, the `k8s-browser` module takes the same values, the console's included (`control.console`), as its
+`control` input
 ([module README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-control)):
 
 ```hcl
@@ -318,17 +328,16 @@ module "rpa_browser" {
   n8n_pod_selector  = { "app.kubernetes.io/component" = "worker" }
 
   control = {
-    image           = { tag = "<version>" }
-    public_hosts    = ["rpa.example.com"]
-    tls_mode        = "pod"
-    tls_secret_name = "rpa-control-tls"
-    database_url    = { secret_name = "rpa-control-database" }
-    database_ca     = { config_map_name = "rpa-control-database-ca" }
-    migrate_url     = { secret_name = "rpa-control-database-owner" }
-    admin_key       = { secret_name = "rpa-control-admin", expires = "2027-01-31T18:00:00Z" }
-    service_type    = "LoadBalancer"
-    service_from    = [{ cidr = "192.0.2.0/24" }]
-    database_to     = [{ cidr = "10.0.20.0/24" }]
+    public_hosts                = ["rpa.example.com"]
+    tls_mode                    = "pod"
+    tls_secret_name             = "rpa-control-tls"
+    database_url                = { secret_name = "rpa-control-database" }
+    database_ca                 = { config_map_name = "rpa-control-database-ca" }
+    migrate_url                 = { secret_name = "rpa-control-database-owner" }
+    admin_key                   = { secret_name = "rpa-control-admin", expires = "2027-01-31T18:00:00Z" }
+    service_type                = "LoadBalancer"
+    load_balancer_source_ranges = ["192.0.2.0/24"]
+    database_to                 = [{ cidr = "10.0.20.0/24" }]
   }
 }
 ```
@@ -387,8 +396,8 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
 
 ## 7. Upgrade and roll back
 
-**Upgrade.** Set `control.image.tag` (and the browser's `image.tag`) to the new version and run the same
-`helm upgrade`. The migration Job runs first, with the new image. With one replica the old pod then stops before the
+**Upgrade.** Set the browser's `image.tag` to the new version (and `control.image.tag` too, if you pinned it) and run
+the same `helm upgrade`. The migration Job runs first, with the new image. With one replica the old pod then stops before the
 new one starts: the machines connect again on their own within a minute, and a run that goes through RPA Control at
 that moment fails as when a connection drops, so upgrade when no bot runs. With two replicas the pods are replaced one
 at a time and the other replica leads meanwhile ([8. Two replicas](#8-two-replicas)). With
@@ -480,8 +489,8 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **More than two replicas.** `control.replicas` takes 1 or 2. One replica serves at a time, so a third would add no
   capacity, only another replica answering `503`.
 - **No database in the chart.** Bring your own PostgreSQL; the chart only reaches it.
-- **The console through Terraform.** The `k8s-browser` module's `control` input and the `aws-ecs-control` module
-  have no console values: turn the console on with the chart.
+- **The console on ECS.** The `aws-ecs-control` module has no console values: turn the console on with the chart, or
+  with `control.console` of the `k8s-browser` module.
 
 ## Amazon ECS
 
@@ -498,8 +507,7 @@ load balancer on 443 ([module README](../../deploy/terraform/modules/aws-ecs-con
 module "rpa_control" {
   source = "../../modules/aws-ecs-control"
 
-  vpc_id       = "vpc-0123456789abcdef0"
-  subnet_ids   = ["subnet-0123456789abcdef1", "subnet-0123456789abcdef2"]
+  subnet_ids   = ["subnet-0123456789abcdef1", "subnet-0123456789abcdef2"] # the module takes the VPC from them
   cluster_arn  = "arn:aws:ecs:eu-west-1:111122223333:cluster/n8n"
   image        = "ghcr.io/jb-n8n/rpa-control:<version>"
   public_hosts = ["rpa.example.com"]
@@ -557,8 +565,9 @@ module "rpa_control" {
   `aws secretsmanager get-secret-value --secret-id <its ARN> --query SecretString --output text > admin-key` writes. Remove `admin_security_group_ids` again when you are done.
 - **Audit delivery.** Set `audit_url` (the collector's `https://` address), `audit_hmac_key_secret_arn` (a secret
   holding the key of [section 3](#3-the-secrets)) and `audit_cidrs` (where the collector is: the task's only egress to
-  it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued. Without
-  `audit_url` the events stay in RPA Control's database.
+  it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued, and
+  `audit_authorization_secret_arn` a secret with the whole `Authorization` value of a collector that wants a token,
+  written to a file like the HMAC key. Without `audit_url` the events stay in RPA Control's database.
 - **Upgrade.** Change `image` to the new version and apply. The task's `migrate` container runs the migrations with the
   owner role first; with one task the old task stops before the new one starts, as on Kubernetes. Roll back by one
   release with the previous `image` and `allow_newer_schema = true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`), and set it back
