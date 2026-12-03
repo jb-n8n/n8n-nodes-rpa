@@ -123,10 +123,23 @@ function Read-RpaYes([string]$Question, [scriptblock]$Read) {
 }
 
 # Adds -Text (Get-RpaInstallLog's) to install.log in the install folder, where only administrators can change
-# anything; nothing when that folder is not there (a first install that failed before it copied the programs).
+# anything; nothing when that folder is not there (a first install that failed before it copied the programs). The log
+# follows the rule of every log of the package (RotatingLogFile in the runner): when the text would take it past 50 MiB,
+# install.1.log becomes install.2.log, install.log becomes install.1.log, and a new one starts. A rotation that fails
+# leaves the files as they are, and the text is added all the same.
 function Add-RpaInstallLog([hashtable]$Layout, [string]$Text) {
   if (-not (Test-Path -LiteralPath $Layout.InstallDir -PathType Container)) { return }
-  [IO.File]::AppendAllText((Join-Path $Layout.InstallDir 'install.log'), $Text, (New-Object Text.UTF8Encoding $false))
+  $file = Join-Path $Layout.InstallDir 'install.log'
+  $encoding = New-Object Text.UTF8Encoding $false
+  $info = New-Object IO.FileInfo $file
+  if ($info.Exists -and $info.Length + $encoding.GetByteCount($Text) -gt 50MB) {
+    $stem = Join-Path $Layout.InstallDir 'install'
+    try {
+      if (Test-Path -LiteralPath "$stem.1.log") { Move-Item -Force -LiteralPath "$stem.1.log" -Destination "$stem.2.log" -ErrorAction Stop }
+      Move-Item -Force -LiteralPath $file -Destination "$stem.1.log" -ErrorAction Stop
+    } catch { }
+  }
+  [IO.File]::AppendAllText($file, $Text, $encoding)
 }
 
 # At a console the steps are one progress line, which the window replaces as they go on and removes at the end
