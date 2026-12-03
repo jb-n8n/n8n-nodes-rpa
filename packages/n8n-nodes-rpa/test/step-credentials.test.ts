@@ -218,9 +218,9 @@ describe('RPA Step Verification', () => {
   it('Revoked Versions: one "<bot name>: below <version>" per line; versions below it are revoked', () => {
     const v = stepVerifyConfig(withKey({ revokedVersions: 'orders-export: below 7\r\n\n  Monthly report: part 2 :  below 3\t\n' }), engine);
     expect([...v.revokedBelow]).toEqual([['orders-export', 7], ['Monthly report: part 2', 3]]);
-    expect([6, 7, 8].map((version) => isVersionRevoked(v, 'orders-export', version))).toEqual([true, false, false]);
-    expect(isVersionRevoked(v, 'Monthly report: part 2', 2)).toBe(true);
-    expect(isVersionRevoked(v, 'invoices', 1)).toBe(false);
+    expect([6, 7, 8].map((version) => isVersionRevoked(v, 'orders-export', version, engine))).toEqual([true, false, false]);
+    expect(isVersionRevoked(v, 'Monthly report: part 2', 2, engine)).toBe(true);
+    expect(isVersionRevoked(v, 'invoices', 1, engine)).toBe(false);
     const bad = (n: number) => `Line ${n} of Revoked Versions ${IN} must read <bot name>: below <version>, with a whole number from 1, for example orders-export: below 7.`;
     for (const [text, expected] of [
       ['orders-export below 7', bad(1)], ['orders-export: 7', bad(1)], ['ok: below 2\n: below 7', bad(2)], ['orders-export: below 0', bad(1)],
@@ -247,16 +247,32 @@ describe('RPA Step Verification', () => {
   it('a bot is revoked when its name differs from a listed one only by invisible characters, Unicode form or white space; letter case counts', () => {
     const v = stepVerifyConfig(withKey({ revokedVersions: 'orders-export: below 7\ncaf\u00e9 report: below 3' }), engine);
     for (const name of ['orders-export', 'orders-export ', ' orders-export', 'orders-export\u00a0', 'orders-export\u200b', '\u202eorders-export', '\ufefforders-export', 'orders\u200b-export']) {
-      expect(isVersionRevoked(v, name, 6), JSON.stringify(name)).toBe(true);
+      expect(isVersionRevoked(v, name, 6, engine), JSON.stringify(name)).toBe(true);
     }
-    for (const name of ['cafe\u0301 report', 'caf\u00e9  report', 'caf\u00e9\u00a0report', ' caf\u00e9 report\u200f']) expect(isVersionRevoked(v, name, 2), JSON.stringify(name)).toBe(true);
+    for (const name of ['cafe\u0301 report', 'caf\u00e9  report', 'caf\u00e9\u00a0report', ' caf\u00e9 report\u200f']) expect(isVersionRevoked(v, name, 2, engine), JSON.stringify(name)).toBe(true);
     // A different letter, or a look-alike one, is another bot: the credential test shows such a name escaped.
-    for (const name of ['Orders-Export', 'ORDERS-EXPORT', '\u043erders-export', 'orders-exp0rt']) expect(isVersionRevoked(v, name, 1), name).toBe(false);
-    expect(plainBotName('  cafe\u0301\u200b \u00a0 report\u202e ')).toBe('caf\u00e9 report');
+    for (const name of ['Orders-Export', 'ORDERS-EXPORT', '\u043erders-export', 'orders-exp0rt']) expect(isVersionRevoked(v, name, 1, engine), name).toBe(false);
+    expect(plainBotName('  cafe\u0301\u200b \u00a0 report\u202e ', engine)).toBe('caf\u00e9 report');
     // Two lines whose names have the same plain form name one bot.
     expect(message(() => stepVerifyConfig(withKey({ revokedVersions: 'caf\u00e9 report: below 3\ncafe\u0301 report: below 4' }), engine))).toBe(
       `Line 2 of Revoked Versions ${IN} names a bot that an earlier line names: give each bot one line.`,
     );
+  });
+
+  it('the invisible characters of names are the engine\'s fixed table of ignored code points, not the runtime\'s format characters', () => {
+    const invisible = (n: number) =>
+      `Line ${n} of Revoked Versions ${IN} has a bot name with an invisible character, or with white space other than one space between words: type the name with visible characters and single spaces.`;
+    // In the table: an unassigned code point of a default-ignorable block (U+2065), a Hangul filler (a letter, not a
+    // format character), a musical format character and a tag. Each is refused in a listed name and dropped when compared.
+    for (const c of ['\u2065', '\u3164', '\u{1d173}', '\u{e0001}']) {
+      expect(message(() => stepVerifyConfig(withKey({ revokedVersions: `orders${c}-export: below 7` }), engine)), JSON.stringify(c)).toBe(invisible(1));
+      expect(plainBotName(`orders${c}-export`, engine), JSON.stringify(c)).toBe('orders-export');
+    }
+    const v = stepVerifyConfig(withKey({ revokedVersions: 'orders-export: below 7' }), engine);
+    expect(isVersionRevoked(v, 'orders\u3164-export', 6, engine)).toBe(true);
+    // A format character outside the table shows (U+0600, ARABIC NUMBER SIGN): it is part of the name.
+    expect(plainBotName('orders\u0600-export', engine)).toBe('orders\u0600-export');
+    expect(isVersionRevoked(v, 'orders\u0600-export', 6, engine)).toBe(false);
   });
 
   it('a saved credential keeps every field through n8n-workflow\'s parameter functions for save and read', () => {

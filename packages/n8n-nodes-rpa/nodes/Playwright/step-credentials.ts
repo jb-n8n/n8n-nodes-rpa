@@ -20,7 +20,7 @@ import type { Engine } from './engine.js';
 export const STEP_VERIFY_CREDENTIAL = 'rpaStepVerifyApi';
 
 /** The engine functions the readers use. */
-export type StepKeyEngine = Pick<Engine, 'parseKeyId' | 'parseStepPrivateKey' | 'parseStepPublicKey' | 'StepKeyError' | 'MAX_CANDIDATE_KEYS'>;
+export type StepKeyEngine = Pick<Engine, 'parseKeyId' | 'parseStepPrivateKey' | 'parseStepPublicKey' | 'StepKeyError' | 'MAX_CANDIDATE_KEYS' | 'IGNORED_CODE_POINT_RANGES'>;
 
 const IN_SIGNING = 'in the RPA Step Signing credential';
 const IN_VERIFY = 'in the RPA Step Verification credential';
@@ -83,20 +83,36 @@ export function stepSigningConfig(data: CredentialData, engine: StepKeyEngine): 
 }
 
 const REVOKED_LINE = /^(.*?)[ \t]*:[ \t]*below[ \t]+([0-9]+)$/;
-/** A bot name as Revoked Versions takes it: visible characters, with single spaces (U+0020) between them only. */
-const LISTED_NAME = /^[^\s\p{Cc}\p{Cf}]+(?: [^\s\p{Cc}\p{Cf}]+)*$/u;
+/** A bot name as Revoked Versions takes it: characters other than white space and controls, with single spaces (U+0020) between them only. */
+const LISTED_NAME = /^[^\s\p{Cc}]+(?: [^\s\p{Cc}]+)*$/u;
+
+const invisibleSets = new WeakMap<StepKeyEngine['IGNORED_CODE_POINT_RANGES'], RegExp>();
+/**
+ * The invisible characters of names: the engine's fixed table of ignored code points (default-ignorable, and what UTS 46
+ * maps to nothing), each spelled out, so every Node version strips the same ones whatever its own Unicode data.
+ */
+function invisibleIn(engine: StepKeyEngine): RegExp {
+  const ranges = engine.IGNORED_CODE_POINT_RANGES;
+  let set = invisibleSets.get(ranges);
+  if (!set) {
+    const hex = (c: number) => `\\u{${c.toString(16)}}`;
+    set = new RegExp(`[${ranges.map(([a, b]) => (a === b ? hex(a) : `${hex(a)}-${hex(b)}`)).join('')}]`, 'gu');
+    invisibleSets.set(ranges, set);
+  }
+  return set;
+}
 
 /**
- * The plain form of a bot name, in which Revoked Versions compares names: NFC, format characters (zero-width, bidi
- * marks) removed, leading and trailing white space removed, every inner run of white space as one space. A bot whose
- * name differs from a listed one only by such characters is revoked by it. Letter case is kept: names are compared with
- * their case everywhere.
+ * The plain form of a bot name, in which Revoked Versions compares names: NFC, invisible characters (invisibleIn: zero
+ * width, bidi marks, fillers) removed, leading and trailing white space removed, every inner run of white space as one
+ * space. A bot whose name differs from a listed one only by such characters is revoked by it. Letter case is kept: names
+ * are compared with their case everywhere.
  */
-export const plainBotName = (name: string): string =>
-  name.normalize('NFC').replace(/\p{Cf}/gu, '').trim().replace(/\s+/g, ' ');
+export const plainBotName = (name: string, engine: StepKeyEngine): string =>
+  name.normalize('NFC').replace(invisibleIn(engine), '').trim().replace(/\s+/g, ' ');
 
 /** Revoked Versions: one `<bot name>: below <version>` per line, blank lines ignored, each bot once; keyed by plainBotName. */
-function revokedVersions(value: unknown): Map<string, number> {
+function revokedVersions(value: unknown, engine: StepKeyEngine): Map<string, number> {
   const label = `Revoked Versions ${IN_VERIFY}`;
   const out = new Map<string, number>();
   literal(value, label)
@@ -110,12 +126,12 @@ function revokedVersions(value: unknown): Map<string, number> {
       if (!m || !m[1] || !Number.isSafeInteger(below) || below < 1) {
         throw new ConfigError(`Line ${i + 1} of ${label} must read <bot name>: below <version>, with a whole number from 1, for example orders-export: below 7.`);
       }
-      if (!LISTED_NAME.test(m[1])) {
+      if (!LISTED_NAME.test(m[1]) || m[1].replace(invisibleIn(engine), '') !== m[1]) {
         throw new ConfigError(
           `Line ${i + 1} of ${label} has a bot name with an invisible character, or with white space other than one space between words: type the name with visible characters and single spaces.`,
         );
       }
-      const name = plainBotName(m[1]);
+      const name = plainBotName(m[1], engine);
       if (out.has(name)) throw new ConfigError(`Line ${i + 1} of ${label} names a bot that an earlier line names: give each bot one line.`);
       out.set(name, below);
     });
@@ -167,15 +183,15 @@ export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): S
   if (seen.length === 0 && !legacyHmacKey) {
     throw new ConfigError(`The RPA Step Verification credential holds no key: add the public key of your RPA Step Signing credential under Public Keys.`);
   }
-  return { instanceKeys, rebindKeys, revokedBelow: revokedVersions(data.revokedVersions), legacyHmacKey };
+  return { instanceKeys, rebindKeys, revokedBelow: revokedVersions(data.revokedVersions, engine), legacyHmacKey };
 }
 
 /** The public keys that verify runs on this instance, as verifySignedSteps and verifyStatement take them in `keys`. */
 export const instanceKeyPems = (v: StepVerify): string[] => v.instanceKeys.map((k) => k.pem);
 
 /** True when Revoked Versions refuses this version of this bot (version_revoked); names compare in plainBotName form. */
-export function isVersionRevoked(v: StepVerify, name: string, version: number): boolean {
-  const below = v.revokedBelow.get(plainBotName(name));
+export function isVersionRevoked(v: StepVerify, name: string, version: number, engine: StepKeyEngine): boolean {
+  const below = v.revokedBelow.get(plainBotName(name, engine));
   return below !== undefined && version < below;
 }
 

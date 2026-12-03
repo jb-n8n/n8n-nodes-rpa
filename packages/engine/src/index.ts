@@ -18,6 +18,8 @@ export {
   MAX_KEY_TEXT, parseKeyFingerprint, parseKeyId, parseStepPrivateKey, parseStepPublicKey, signStepStatement, StepKeyError, StepSigningKey,
   type StepKeyErrorCode, type StepPublicKey,
 } from './step-keys.js';
+// The fixed Unicode table of code points a host parser may drop: the one list of invisible characters for names too.
+export { IGNORED_CODE_POINT_RANGES } from './ignored-code-points.js';
 export * from './secrets/totp.js';
 export { createMasker, type Masker } from './secrets/mask.js';
 export * from './secrets/render.js';
