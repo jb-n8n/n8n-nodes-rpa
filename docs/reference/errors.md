@@ -167,7 +167,8 @@ words. No message holds the client key.
 | `This operation reads RPA Control: attach an RPA Control credential.` | The node has no RPA Control credential. | Pick one on the node. |
 | `refused the client key (unauthorized)` | RPA Control did not accept the client key: revoked, expired, or made by another RPA Control. | Make a new key with `control key create` and paste it into the credential. |
 | `has no machine list (not_found)` | The RPA Control is older than the node and has no machine list. | Update RPA Control to the version of the node. |
-| `is busy (rate_limited)` or `is busy (not_leader)` | RPA Control did not answer for now. | Run it again in a minute. |
+| `is busy (rate_limited)` or `is busy (too_many_connections)` | RPA Control did not answer for now. | Run it again in a minute. |
+| `its replicas are changing over (not_leader)` | RPA Control runs as two replicas and the one that answered does not lead. The node asked again for about 15 seconds, which is longer than a takeover takes, and the credential test, List Machines and `npx n8n-nodes-rpa machines migrate` do the same. | Try again in a minute. If it stays, RPA Control's log says why no replica leads. |
 | `did not answer as RPA Control` | Something else answers at that address, or a proxy in front of RPA Control rewrites the answer. | Check the RPA Control URL. |
 | `Could not reach RPA Control at` ... `is it running, and is the address right?` | Nothing answered at the address: RPA Control is down, or the port is closed or wrong. | Check that RPA Control runs and the RPA Control URL. |
 | `its host name did not resolve` | n8n's DNS does not know the host name in the RPA Control URL. | Check the name, and that n8n can resolve it. |
