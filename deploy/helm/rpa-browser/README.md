@@ -87,12 +87,15 @@ Every allowed CIDR that contains one of these ranges gets it as an `except`. A C
 The same chart also installs RPA Control, the service the Windows machines dial out to, with `control.enabled` (off by
 default, so a release without it upgrades in place). It adds:
 
-- a Deployment of the `rpa-control` image with one replica (`control.replicas` must be 1 until RPA Control has
-  leadership between replicas), non-root, with a read-only root filesystem and probes on `/healthz`
+- a Deployment of the `rpa-control` image with one replica, or two of which one leads (`control.replicas: 2`, behind
+  `networkPolicy.enabled`; more are refused, as one replica serves at a time): with two, a rolling update one pod at a
+  time, a soft anti-affinity over nodes, and readiness on `/healthz` on both pods; non-root, with a read-only root
+  filesystem and probes on `/healthz`
 - the Service `<release>-control` for the machines' HTTPS address (443 with TLS in the pod, `control.tls.mode: pod`; 80
   behind your ingress, `proxy`), an optional Ingress, and the Service `<release>-control-admin` for the admin listener
 - one NetworkPolicy per listener: the service listener from n8n and `control.networkPolicy.service.from`, the admin
-  listener from the named pods and namespaces of `control.networkPolicy.admin.from` only
+  listener from the named pods and namespaces of `control.networkPolicy.admin.from` only; and one between RPA Control's
+  own pods, on the admin port only, for the admin hop of two replicas
 - a migration Job (a Helm hook, with the database owner's URL), a PodDisruptionBudget and an optional ServiceMonitor
 - with `control.audit.url`, delivery of its audit events to your SIEM over HTTPS, signed with the key of
   `control.audit.hmacKeySecret`, and egress to `control.networkPolicy.audit.to` on the address's port

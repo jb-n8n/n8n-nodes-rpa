@@ -172,9 +172,15 @@ control:
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
-  # One replica. Two need leadership between the replicas (a lease in the database), which a later release adds; until
-  # then the chart refuses any other count. A rollout stops the old pod before the new one starts (Recreate), so two
-  # replicas never serve at once; the machines connect again within a minute.
+  # 1 or 2. With 2, one leads (a lease row in the database) and the other takes over when it stops or is lost: a
+  # replica can die, be drained or be upgraded while runs go on. The one that does not lead answers the service listener
+  # with 503 not_leader and the machines and n8n retry until they reach the leader. A rollout replaces one pod at a time,
+  # the pods prefer two nodes (soft), and the PodDisruptionBudget keeps one up. 2 needs networkPolicy.enabled: the
+  # replica that does not lead passes admin requests (the `control` commands, the console) on to the leader's admin
+  # listener, which the chart puts on the pod's address only behind its NetworkPolicy. More than 2 is refused: only one
+  # replica serves at a time, so a third adds no capacity. With 1 a rollout stops the old pod before the new one starts
+  # (Recreate), and the machines connect again within a minute. Operator guide: docs/install/rpa-control-kubernetes.md,
+  # Two replicas.
   replicas: 1
   # Required: the host names the machines dial (RPA_CONTROL_PUBLIC_HOSTS), lowercase, each with :port only when it is not
   # 443. The first one is the one address, https://<first>: the machines' -ControlUrl, the RPA Control credential's URL
@@ -326,7 +332,8 @@ control:
     labels: {}
   podDisruptionBudget:
     enabled: true
-    # One replica: a node drain may still move it (the machines reconnect).
+    # One pod at a time. With one replica a node drain may still move it (the machines reconnect); with two, one is
+    # always up. Keep it at 1 with two replicas.
     maxUnavailable: 1
   resources:
     requests:
@@ -341,6 +348,8 @@ control:
   podLabels: {}
   nodeSelector: {}
   tolerations: []
+  # Your own affinity replaces the chart's: with two replicas, a soft anti-affinity over kubernetes.io/hostname (the pods
+  # prefer two nodes; a cluster with one node still runs both).
   affinity: {}
   priorityClassName: ""
   serviceAccountName: ""
