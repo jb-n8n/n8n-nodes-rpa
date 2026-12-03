@@ -306,6 +306,22 @@ public sealed class LookTests : IDisposable
         Assert.Contains("DPI", Refusal(Look()));
     }
 
+    [Fact]
+    public void A_password_field_is_covered_without_its_value_or_document_text_being_read()
+    {
+        // A WinForms password box gives its password as its document text: look must not read it, even with texts to mask.
+        var w = App();
+        var pwd = w.Find("txtPassword");
+        pwd.Value = "pw-value-secret";
+        pwd.OtherTexts = ["pw-document-secret"];
+        pwd.ValueReads = pwd.OtherTextsReads = 0;
+        var r = Look(new { mask = new[] { "JDOE-4471" } });
+        var pic = Png(r);
+        Assert.Equal((0, 0, 0), pic.At(10 + 50, 40 + 10));
+        Assert.Equal((0, 0), (pwd.ValueReads, pwd.OtherTextsReads));
+        Assert.DoesNotContain("secret", r.ToJsonString());
+    }
+
     // Review fix 2: text beyond Name and Value, in the raw view.
 
     [Fact]

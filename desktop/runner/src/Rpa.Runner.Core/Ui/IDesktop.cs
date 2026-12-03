@@ -73,7 +73,8 @@ public sealed record SessionState(bool Interactive, bool Locked, bool InputDeskt
 /// Throws <see cref="RpcException"/> to refuse.</summary>
 public delegate void InputGuard(IUiNode receiver);
 
-/// <summary>One action for the driver to perform on a resolved element.</summary>
+/// <summary>One action for the driver to perform on a resolved element. <paramref name="Note"/> takes a fixed sentence
+/// for the runner's log line of the action (how a password fill was confirmed); never a value.</summary>
 public sealed record UiOperation(
     IUiNode Element,
     IUiNode Window,
@@ -81,7 +82,8 @@ public sealed record UiOperation(
     string? Text,
     KeyChord? Key,
     TimeSpan Timeout,
-    InputGuard Guard);
+    InputGuard Guard,
+    Action<string>? Note = null);
 
 /// <summary>The desktop: windows, focus, input and capture. Windows implements it over FlaUI (UIA3).</summary>
 public interface IDesktop

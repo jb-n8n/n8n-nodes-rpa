@@ -417,6 +417,147 @@ public sealed class ControlStateTests
         Assert.False(FillCheck.WaitShows(() => "", "03152026", Wait(), Us));
     }
 
+    // What the password fields of the sample apps showed through UI Automation on the hosted Windows runner (value, then
+    // document text): a web page in WebView2 draws U+2022 per character in both, and an empty one has U+FFFC as its
+    // document text; a WPF PasswordBox's value is always empty and its document text has U+25CF per character.
+    [Theory]
+    [InlineData("••••••••", "••••••••", 8)]
+    [InlineData("", "￼", 0)]
+    [InlineData("", "●●●", 3)]
+    [InlineData("", "", 0)]
+    [InlineData("••", null, 2)]
+    [InlineData("***", "", 3)]
+    public void A_password_field_s_length_is_counted_from_its_masks(string? value, string? text, int length) =>
+        Assert.Equal(length, FillCheck.MaskedLength(value, text));
+
+    [Theory]
+    [InlineData("", null)]               // An empty value alone tells nothing (WPF's is always empty).
+    [InlineData(null, null)]
+    [InlineData("Access denied", null)]  // A fixed text in place of the value.
+    [InlineData("", "demo1234")]         // A text that is not a mask is not counted.
+    [InlineData("", "aaaa")]
+    [InlineData("••*", null)]  // Two kinds of mask are not one mask.
+    public void A_password_field_that_shows_no_mask_has_no_length(string? value, string? text) =>
+        Assert.Null(FillCheck.MaskedLength(value, text));
+
+    private static PasswordCount Cleared(string typed, int? before = 0, int? empty = 0)
+    {
+        var count = new PasswordCount(typed);
+        count.Before(before);
+        count.Empty(empty);
+        return count;
+    }
+
+    [Fact]
+    public void A_password_fill_is_confirmed_by_a_count_that_was_0_while_empty_and_followed_the_typing()
+    {
+        // The masks arrive a moment after the keys, as on a web page.
+        var at = _clock.GetUtcNow() + TimeSpan.FromMilliseconds(600);
+        int? Late() => _clock.GetUtcNow() >= at ? 8 : 0;
+        Assert.Equal(PasswordFill.Confirmed, Cleared("demo1234").Wait(Late, Wait(), last: false));
+        // Counted in UTF-16 units or in characters as a person sees them.
+        Assert.Equal(PasswordFill.Confirmed, Cleared("a\U0001F600").Wait(() => 2, Wait(), last: false));
+        Assert.Equal(PasswordFill.Confirmed, Cleared("a\U0001F600").Wait(() => 3, Wait(), last: false));
+        Assert.Equal(PasswordFill.Confirmed, Cleared("").Wait(() => 0, Wait(), last: false));
+        // A field that shows no count cannot be confirmed, which is not a failure.
+        Assert.Equal(PasswordFill.NotConfirmable, Cleared("demo1234", null, null).Wait(() => null, Wait(), last: false));
+        Assert.Equal("the password field did not take the typed text", FillCheck.PasswordNotTaken);
+    }
+
+    [Fact]
+    public void Keys_a_late_clear_wiped_are_not_taken_and_the_direct_set_is_checked()
+    {
+        // The defect: the field was empty, the keys went out, a clear landed after them. The count stays 0.
+        var count = Cleared("demo1234");
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 0, Wait(), last: false));
+        // The text set directly shows: confirmed.
+        Assert.Equal(PasswordFill.Confirmed, count.Wait(() => 8, Wait(), last: true));
+        // Some keys lost: not yet, then the direct set.
+        count = Cleared("demo1234");
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 5, Wait(), last: false));
+        Assert.Equal(PasswordFill.Confirmed, count.Wait(() => 8, Wait(), last: true));
+        // A field that showed a count of its content (before the clear) and is still empty after the keys and the
+        // direct set did not take the text: the step fails.
+        count = Cleared("demo1234", before: 4);
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 0, Wait(), last: false));
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 0, Wait(), last: true));
+    }
+
+    [Fact]
+    public void A_control_that_draws_its_own_number_of_masks_is_never_failed_for_it()
+    {
+        // The same 8 masks empty and filled: its count is not trusted, at once (no wait).
+        var start = _clock.GetUtcNow();
+        Assert.Equal(PasswordFill.Untrusted, Cleared("abcde", before: 8, empty: 8).Wait(() => 8, Wait(), last: false));
+        Assert.Equal(start, _clock.GetUtcNow());
+        // No masks when empty, 8 once it holds anything: after the direct set its count still differs and is not 0,
+        // which cannot be told from a control's own number of masks.
+        var count = Cleared("abcde");
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 8, Wait(), last: false));
+        Assert.Equal(PasswordFill.Untrusted, count.Wait(() => 8, Wait(), last: true));
+        // No masks ever: the count never followed the typing.
+        count = Cleared("abcde");
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 0, Wait(), last: false));
+        Assert.Equal(PasswordFill.Untrusted, count.Wait(() => 0, Wait(), last: true));
+        // The notes and the failure name no length.
+        foreach (var said in new[] { FillCheck.PasswordConfirmedNote, FillCheck.PasswordNotConfirmableNote, FillCheck.PasswordUntrustedNote, FillCheck.PasswordNotTaken })
+            Assert.False(said.Any(char.IsDigit), said);
+    }
+
+    /// <summary>A field that applies a value set on it <paramref name="lagMs"/> after the call, as a web page does.</summary>
+    private sealed class LateField(FakeTimeProvider clock, string? text, int lagMs)
+    {
+        private DateTimeOffset? _clearAt;
+        public int Clears { get; private set; }
+        public string? Read() => text is null ? null : _clearAt is { } at && clock.GetUtcNow() >= at ? "" : text;
+        public void Clear()
+        {
+            Clears++;
+            _clearAt = clock.GetUtcNow() + TimeSpan.FromMilliseconds(lagMs);
+        }
+    }
+
+    [Fact]
+    public void The_keys_go_out_only_once_the_field_shows_the_clear()
+    {
+        // The clear lands 400 ms after the call: typing before then would be wiped by it.
+        var field = new LateField(_clock, "abcd", 400);
+        var start = _clock.GetUtcNow();
+        FillCheck.ClearBeforeTyping(field.Read, field.Clear, Wait());
+        Assert.Equal(1, field.Clears);
+        Assert.Equal("", field.Read());
+        Assert.True(_clock.GetUtcNow() - start >= TimeSpan.FromMilliseconds(400));
+    }
+
+    [Fact]
+    public void An_empty_field_is_not_cleared_and_an_unreadable_one_is_cleared_without_a_wait()
+    {
+        var empty = new LateField(_clock, "", 400);
+        FillCheck.ClearBeforeTyping(empty.Read, empty.Clear, Wait());
+        Assert.Equal(0, empty.Clears);
+        var unreadable = new LateField(_clock, null, 400);
+        var start = _clock.GetUtcNow();
+        FillCheck.ClearBeforeTyping(unreadable.Read, unreadable.Clear, Wait());
+        Assert.Equal(1, unreadable.Clears);
+        Assert.Equal(start, _clock.GetUtcNow());
+        // A field that never shows the clear (it keeps a placeholder) costs the show limit, and the typing goes on.
+        var stuck = new LateField(_clock, "(___) ___-____", int.MaxValue / 2);
+        start = _clock.GetUtcNow();
+        FillCheck.ClearBeforeTyping(stuck.Read, stuck.Clear, Wait());
+        Assert.Equal(1, stuck.Clears);
+        Assert.InRange(_clock.GetUtcNow() - start, FillCheck.ShowLimit, FillCheck.ShowLimit + TimeSpan.FromMilliseconds(200));
+    }
+
+    [Theory]
+    [InlineData("Edit", true)]
+    [InlineData("WindowsForms10.Edit.app.0.1f550a4_r3_ad1", true)]
+    [InlineData("RICHEDIT50W", true)]
+    [InlineData("PasswordBox", false)]
+    [InlineData("", false)]
+    [InlineData("Chrome_RenderWidgetHostHWND", false)]
+    public void Only_a_Win32_edit_is_asked_for_its_text_length(string className, bool edit) =>
+        Assert.Equal(edit, FillCheck.IsWin32Edit(className));
+
     private static ControlReading R(string type, string name = "", bool hasToggle = false, ToggleValue? toggle = null,
         IReadOnlyList<string>? selection = null, double? range = null, bool hasValue = false, string? value = null) =>
         new(type, name, hasToggle, toggle, selection, range, hasValue, value);

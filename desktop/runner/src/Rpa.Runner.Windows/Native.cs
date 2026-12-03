@@ -172,6 +172,17 @@ internal static partial class Native
         if (SendInput(2, inputs, Marshal.SizeOf<INPUT>()) != 2) throw new InvalidOperationException("SendInput was blocked");
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
+
+    private const uint WM_GETTEXTLENGTH = 0x000E;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    /// <summary>The length of a window's text (WM_GETTEXTLENGTH), which a password edit gives without its text; null
+    /// when the window does not answer within a second.</summary>
+    public static int? TextLength(IntPtr hwnd) =>
+        SendMessageTimeoutW(hwnd, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 1000, out var n) == IntPtr.Zero ? null : (int)n;
+
     [DllImport("user32.dll")]
     public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
 

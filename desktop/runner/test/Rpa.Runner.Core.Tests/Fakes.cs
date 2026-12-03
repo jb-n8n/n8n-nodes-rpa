@@ -42,13 +42,18 @@ public sealed class FakeNode : IUiNode
     public bool IsPassword { get; set; }
     public bool Expandable { get; set; }
     public int ProcessId { get; set; }
-    public string? Value { get; set; }
+    private string? _value;
+    public string? Value { get { ValueReads++; return _value; } set => _value = value; }
+    /// <summary>How often <see cref="Value"/> and <see cref="OtherTexts"/> were read (a password field's must not be).</summary>
+    public int ValueReads { get; set; }
+    public int OtherTextsReads { get; set; }
 
     /// <summary>The bounding rectangle; null: it cannot be read. When <see cref="Gone"/>, reading it throws.</summary>
     private PixelRect? _bounds;
     public PixelRect? Bounds { get => Gone ? throw new ElementGoneException("gone") : _bounds; set => _bounds = value; }
     /// <summary>Document text and accessible name or value; null: content that cannot be read.</summary>
-    public IReadOnlyList<string>? OtherTexts { get; set; } = [];
+    private IReadOnlyList<string>? _otherTexts = [];
+    public IReadOnlyList<string>? OtherTexts { get { OtherTextsReads++; return _otherTexts; } set => _otherTexts = value; }
 
     public IReadOnlyList<IUiNode> RawDescendants() => Unreadable ? throw new ElementGoneException("unreadable") : TargetResolver.WalkFind(this, Cond.Any);
     public FakeNode? Parent { get; private set; }
