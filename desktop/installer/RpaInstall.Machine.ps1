@@ -2165,7 +2165,20 @@ function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureStr
   $start.RedirectStandardInput = $true
   $start.RedirectStandardOutput = $true
   $start.RedirectStandardError = $true
-  $process = [Diagnostics.Process]::Start($start)
+  # Process.Start makes the writer of the program's input with the console's input encoding and flushes it at once,
+  # which writes that encoding's byte order mark (UTF-8 at a console set to code page 65001) before anything else: the
+  # token would then start with it. So the console's input encoding is one without a byte order mark while the program
+  # starts, and goes back afterwards.
+  $consoleEncoding = $null
+  try {
+    $current = [Console]::InputEncoding
+    if ($current.GetPreamble().Length -gt 0) {
+      [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+      $consoleEncoding = $current
+    }
+  } catch { }
+  try { $process = [Diagnostics.Process]::Start($start) }
+  finally { if ($consoleEncoding) { try { [Console]::InputEncoding = $consoleEncoding } catch { } } }
   $pointer = [IntPtr]::Zero
   $plain = $null
   try {
@@ -2173,8 +2186,8 @@ function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureStr
     $errors = $process.StandardError.ReadToEndAsync()
     $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Token)
     $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
-    # The line goes as UTF-8 bytes without a byte order mark, straight to the input stream: the writer of
-    # StandardInput uses the console's input encoding, which can put a byte order mark before the token.
+    # The line goes as UTF-8 bytes without a byte order mark, straight to the input stream, whatever the encoding of
+    # the writer of StandardInput is.
     # A program that ended before it read its input (wrong arguments) closed it: what it said tells why.
     $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($plain + "`n")
     try {
