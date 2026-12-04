@@ -31,9 +31,18 @@ directly when it says `DIRECT`. A PAC file that cannot be fetched or run, or tha
 stops the connection with the reason: the machine never goes another way than the file says. Only the scheme, host,
 port and path of the PAC file's URL are ever shown or logged, never its query.
 
-Where the PAC file's URL holds a key in its query, give it from a variable or a file (`-Proxy (Get-Content .\pac-url.txt)`)
-rather than typing it where the shell's history keeps it. The installer, `rpa enroll` and `rpa set-route` hand `-Proxy` to the
-service's program (`RpaSupervisor.exe`) on its input, never on a command line, which process auditing records.
+Where the PAC file's URL holds a key in its query, keep it off command lines, which process auditing records:
+
+- `Get-Rpa.ps1` and `Install-Rpa.ps1`, typed in PowerShell, hand `-Proxy` on in that PowerShell, without a new
+  process. Give the URL from a variable or a file (`-Proxy (Get-Content .\pac-url.txt)`) rather than typing it where
+  the shell's history keeps it. `powershell -File Get-Rpa.ps1 -Proxy ...` puts the URL on that command line, and so
+  does the MSI's `PROXY` property on `msiexec`'s ([fleet guide, section 4](windows-fleet.md#4-enrollment-tokens)).
+- `rpa enroll` and `rpa set-route` are started through `rpa.cmd`, so what follows `-Proxy` is on the command lines of
+  `cmd.exe` and `powershell.exe`. Put the URL in a file, on one line, and give it with `-ProxyFile <file>`. `-Proxy`
+  refuses a URL with a query. The file must be in a folder only administrators can change, as for `-ControlCa`.
+
+From there, each of them hands the proxy to the service's program (`RpaSupervisor.exe`) on its input, never on a
+command line.
 
 ## 2. The proxy's user name and password
 
@@ -116,6 +125,7 @@ install or `rpa enroll`, which changed nothing, by running it again with the set
 | `... asks for sign-in (HTTP 407), and no credential was sent to it: credentials are sent only to a proxy given by its address ...` | The proxy is named by a PAC file fetched over `http://`. Give `-Proxy` the proxy's address, or the PAC file's `https://` URL. |
 | `... asks for sign-in (HTTP 407), and did not take ... A user name and password go in Basic, in clear, only to a proxy given by its address ...` | The proxy asks for Basic, and comes from the WinHTTP settings or a PAC file. Give `-Proxy http://host:port` and its user name and password. |
 | `-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http ...` | As above: the proxy's address, or the PAC file's `https://` URL. |
+| `A PAC URL with a query can hold a key ...` | `rpa enroll` or `rpa set-route` refused a `-Proxy` with a query ([section 1](#1-which-way-the-machine-goes)): put the URL in a file, on one line, and give it with `-ProxyFile <file>`. |
 | `RPA Control's certificate was refused (...): it is not for <host>.` | RPA Control's certificate is for another name than the one in its address. Use a name the certificate is for in the address, or give RPA Control a certificate for that name. No proxy is in the way. |
 | `RPA Control's certificate was refused (...): only a certificate that chains to the CA pinned for this machine ...` | A proxy inspects TLS: put RPA Control's host on its bypass list. Or RPA Control's certificate comes from another CA: give `-ControlCa` and that CA. When the message also says `it is not for <host>`, both apply. |
 | `RPA Control's certificate was refused (...): the Windows trust store does not accept its chain.` | No CA is pinned, and Windows does not trust the CA of the certificate it got. A proxy inspects TLS: put RPA Control's host on its bypass list. Or RPA Control's certificate comes from your own CA: give `-ControlCa` and that CA. |
@@ -133,12 +143,12 @@ Each row's text is in [Errors](../reference/errors.md#the-machines-route-to-rpa-
 ## 6. Changing the route
 
 On an enrolled machine, `rpa set-route` changes the proxy, its user name and password, and the pinned CA, in an
-administrator PowerShell or from a deployment tool. It takes `-Proxy`, `-ProxyCredentialFile` or `-ProxyCredential`, and
-`-ControlCa` as `rpa enroll` does, with the same refusals, and no token: these settings are the machine's own, and RPA
-Control knows nothing of them. Its files follow the same rule as those of `rpa enroll`: the CA and the credential file
-must be on a local drive, in a folder only administrators can change, and one another user could change or replace is
-refused before it is read, with nothing changed. The proxy is what you give now: without `-Proxy` the machine goes by
-its WinHTTP settings or directly. A pinned CA must be given again or replaced, never left out: on a machine that pins
+administrator PowerShell or from a deployment tool. It takes `-Proxy` or `-ProxyFile`, `-ProxyCredentialFile` or
+`-ProxyCredential`, and `-ControlCa` as `rpa enroll` does, with the same refusals, and no token: these settings are the
+machine's own, and RPA Control knows nothing of them. Its files follow the same rule as those of `rpa enroll`: the CA,
+the proxy's file and the credential file must be on a local drive, in a folder only administrators can change, and one
+another user could change or replace is refused before it is read, with nothing changed. The proxy is what you give
+now: without `-Proxy` or `-ProxyFile` the machine goes by its WinHTTP settings or directly. A pinned CA must be given again or replaced, never left out: on a machine that pins
 one, give `-ControlCa` with the CA to pin (the same file keeps the pin, another file replaces it); without it,
 `rpa set-route` refuses before it reads anything, and nothing changes. It never stops pinning: for that, release the
 name (`control release <name>`) and enroll the machine again without `-ControlCa`. The command says each change. It

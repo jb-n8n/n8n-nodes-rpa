@@ -5860,6 +5860,9 @@ public static class Program {
     $script:Token = 'rpa_et_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM'
     # The proxy's password rpa enroll -ProxyCredentialFile reads (a made-up one), with the user name CORP\bot.
     $script:RpaProxyPassword = 'made-up-' + [guid]::NewGuid().ToString('N')
+    # A PAC file's URL with a made-up key in its query, which rpa enroll and rpa set-route take only from -ProxyFile.
+    $script:RpaPacKey = 'made-up-pac-key-' + [guid]::NewGuid().ToString('N')
+    $script:RpaPacUrl = 'https://wpad.example.com/proxy.pac?key=' + $script:RpaPacKey
     if ($env:OS -eq 'Windows_NT') {
       Add-Type -OutputType ConsoleApplication -OutputAssembly (Join-Path $runner 'RpaSupervisor.exe') -TypeDefinition (@'
 public static class Program {
@@ -5877,7 +5880,7 @@ public static class Program {
       }
       System.Console.WriteLine("no token on the input: " + line.Length + " characters," + (odd.Length == 0 ? " none outside A-Z a-z 0-9 - _" : odd.ToString()));
     }
-    if (System.Array.IndexOf(args, "--proxy") >= 0) System.Console.WriteLine(System.Console.In.ReadLine() == "http://proxy.example.com:3128" ? "proxy on the input" : "no proxy on the input");
+    if (System.Array.IndexOf(args, "--proxy") >= 0) System.Console.WriteLine(ProxyLine(System.Console.In.ReadLine()));
     if (System.Array.IndexOf(args, "--proxy-credential") >= 0) {
       System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYUSER" ? "proxy user on the input" : "no proxy user on the input");
       System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYPASSWORD" ? "proxy password on the input" : "no proxy password on the input");
@@ -5885,6 +5888,12 @@ public static class Program {
     foreach (string arg in args) if (arg.Contains("taken")) { System.Console.Error.WriteLine("The enrollment did not go through: RPA Control at taken.example.com:443 refused the enrollment as BOTPC-01: HTTP 409 name_taken."); return 1; }
     foreach (string arg in args) if (arg.Contains("refused")) return 1;
     return 0;
+  }
+  // Whether the proxy's line of the input is the address or the PAC URL these tests give (never the line itself).
+  static string ProxyLine(string line) {
+    if (line == "http://proxy.example.com:3128") return "proxy on the input";
+    if (line == "PACURL") return "PAC URL on the input";
+    return "no proxy on the input";
   }
   // set-route: no token; as the program, first refused without --ca when connection.json pins a CA, before the input
   // is read; then the route's lines, then, for a CA file with "refused" in its path, the program's words for RPA
@@ -5895,7 +5904,7 @@ public static class Program {
       System.Console.Error.WriteLine("This machine pins RPA Control's CA (made up): give -ControlCa. Nothing was changed.");
       return 2;
     }
-    if (System.Array.IndexOf(args, "--proxy") >= 0) System.Console.WriteLine(System.Console.In.ReadLine() == "http://proxy.example.com:3128" ? "proxy on the input" : "no proxy on the input");
+    if (System.Array.IndexOf(args, "--proxy") >= 0) System.Console.WriteLine(ProxyLine(System.Console.In.ReadLine()));
     if (System.Array.IndexOf(args, "--proxy-credential") >= 0) {
       System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYUSER" ? "proxy user on the input" : "no proxy user on the input");
       System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYPASSWORD" ? "proxy password on the input" : "no proxy password on the input");
@@ -5909,7 +5918,7 @@ public static class Program {
     return 0;
   }
 }
-'@).Replace('TOKEN', $script:Token).Replace('PROXYUSER', 'CORP\\bot').Replace('PROXYPASSWORD', $script:RpaProxyPassword)
+'@).Replace('TOKEN', $script:Token).Replace('PROXYUSER', 'CORP\\bot').Replace('PROXYPASSWORD', $script:RpaProxyPassword).Replace('PACURL', $script:RpaPacUrl)
     }
     # The install's record, which rpa enroll reads first and changes after an enrollment.
     $script:RpaInstallFile = Join-Path $install 'install.json'
@@ -5923,9 +5932,10 @@ public static class Program {
       '  rpa status                                                 the programs, the mode, the sessions and RPA Control'
       '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
       '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
-      '             [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
-      '  rpa set-route [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
-      '                                                             changes how this enrolled machine reaches RPA Control (no token)'
+      '             [{-Proxy <address or PAC URL> | -ProxyFile <file>} [-ProxyCredentialFile <file> | -ProxyCredential]]'
+      '             [-ControlCa <file>]'
+      '  rpa set-route [{-Proxy <address or PAC URL> | -ProxyFile <file>} [-ProxyCredentialFile <file> | -ProxyCredential]]'
+      '                [-ControlCa <file>]                          changes how this enrolled machine reaches RPA Control (no token)'
       '  rpa set-password                                           stores a new password of the bot user (read from the input)'
       '  rpa diag [<folder or .zip file>]                           writes one zip for support, without passwords, tokens or keys'
     )
@@ -5982,6 +5992,7 @@ public static class Program {
     @{ Why = 'diag with two folders'; Arguments = @('diag', 'a', 'b') }
     @{ Why = 'diag with -ShowTokens'; Arguments = @('diag', '-ShowTokens') }
     @{ Why = 'diag with -Proxy'; Arguments = @('diag', '-Proxy', 'http://proxy.example.com:3128') }
+    @{ Why = 'status with -ProxyFile'; Arguments = @('status', '-ProxyFile', 'pac-url.txt') }
   ) {
     $output = @(& $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript @Arguments)
     $output | Should -BeExactly $script:Usage
@@ -6489,6 +6500,9 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       @{ Why = 'the credentials given twice'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyCredential', '-ProxyCredentialFile', 'C:\proxy.txt'); Expected = "Give the proxy's credentials one way: -ProxyCredentialFile or -ProxyCredential. Nothing was changed." }
       @{ Why = 'credentials with a PAC file fetched over http'; Arguments = @('-Proxy', 'http://wpad.example.com/proxy.pac', '-ProxyCredential'); Expected = '-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http: credentials are sent only to a proxy given by its address (-Proxy http://host:port) or named by a PAC file fetched over https://, because a PAC file fetched over http:// can be changed on the way to name another proxy. Nothing was changed.' }
       @{ Why = 'a credential file that is not there'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyCredentialFile', 'C:\nowhere-rpa-test\missing.txt'); Expected = "The proxy's credentials could not be read from C:\nowhere-rpa-test\missing.txt: There is no such file. Nothing was changed." }
+      @{ Why = '-Proxy and -ProxyFile together'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyFile', 'C:\proxy-url.txt'); Expected = 'Give the proxy one way: -Proxy or -ProxyFile. Nothing was changed.' }
+      @{ Why = 'a PAC URL with a query in -Proxy'; Arguments = @('-Proxy', 'https://wpad.example.com/proxy.pac?key=made-up'); Expected = 'A PAC URL with a query can hold a key, and what follows -Proxy is on a command line that process auditing records. Put the URL in a file and give it with -ProxyFile <file>. Nothing was changed.' }
+      @{ Why = 'a proxy file that is not there'; Arguments = @('-ProxyFile', 'C:\nowhere-rpa-test\missing.txt'); Expected = 'The proxy could not be read from C:\nowhere-rpa-test\missing.txt: There is no such file. Nothing was changed.' }
     ) {
       $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' @Arguments)
       $LASTEXITCODE | Should -Be 1
@@ -6512,6 +6526,65 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:Token))
     }
 
+    # -ProxyFile: the proxy from the file's one line, so that a PAC URL's key is on no command line. The file is read as
+    # -ProxyCredentialFile is, from a folder only administrators can change, and what is in it is never shown.
+    It 'rpa <Command> -ProxyFile hands the proxy read from the file to RpaSupervisor.exe on its input only (<What>)' -ForEach @(
+      @{ Command = 'enroll'; What = 'an address, after a UTF-8 byte order mark, with a line end'; Pac = $false; Bom = $true; Said = 'proxy on the input' }
+      @{ Command = 'enroll'; What = 'a PAC URL with a key in its query'; Pac = $true; Bom = $false; Said = 'PAC URL on the input' }
+      @{ Command = 'set-route'; What = 'an address, after a UTF-8 byte order mark, with a line end'; Pac = $false; Bom = $true; Said = 'proxy on the input' }
+      @{ Command = 'set-route'; What = 'a PAC URL with a key in its query'; Pac = $true; Bom = $false; Said = 'PAC URL on the input' }
+    ) {
+      $file = Join-Path $script:RpaRoot 'proxy url.txt'
+      $text = $(if ($Pac) { $script:RpaPacUrl + "`n" } else { " http://proxy.example.com:3128 `r`n" })
+      [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $Bom))
+      if ($Command -eq 'enroll') {
+        $output = Invoke-RpaWithProgramData @('enroll', '-ControlUrl', 'https://rpa.example.com', '-ProxyFile', $file, '-KeepInbound') $script:Token
+        $output[0..3] | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--proxy]')
+        $output | Should -Contain 'token on the input'
+      } else {
+        $output = Invoke-RpaWithProgramData @('set-route', '-ProxyFile', $file) '' -Enrolled
+        $output[0..1] | Should -BeExactly @('[set-route]', '[--proxy]')
+        $output | Should -Contain 'route written'
+      }
+      $LASTEXITCODE | Should -Be 0
+      $output | Should -Contain $Said
+      ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:RpaPacKey))
+      @($output | Where-Object { $_ -like '`[*' }).Count | Should -Be $(if ($Command -eq 'enroll') { 4 } else { 2 })
+      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
+    }
+
+    It 'rpa <Command> refuses a proxy file that does not hold one proxy (<What>), never says what is in it, and changes nothing' -ForEach @(
+      @{ Command = 'enroll'; What = 'a password in it'; Text = 'http://bot:s3cr3tq@proxy.example.com:3128'; Expected = "The file does not hold one line with the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it, and nothing else." }
+      @{ Command = 'enroll'; What = 'two lines'; Text = "http://proxy.example.com:3128`r`ns3cr3tq`r`n"; Expected = "The file does not hold one line with the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it, and nothing else." }
+      @{ Command = 'enroll'; What = 'nothing'; Text = ''; Expected = "The file does not hold one line with the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it, and nothing else." }
+      @{ Command = 'enroll'; What = 'more than 8 KiB'; Text = ('s3cr3tq' * 1200); Expected = "The file is longer than a proxy's address or a PAC URL: put only that in it, on one line." }
+      @{ Command = 'set-route'; What = 'a password in it'; Text = 'http://bot:s3cr3tq@proxy.example.com:3128'; Expected = "The file does not hold one line with the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it, and nothing else." }
+      @{ Command = 'set-route'; What = 'a space in it'; Text = 'http://proxy.example.com:3128 s3cr3tq'; Expected = "The file does not hold one line with the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it, and nothing else." }
+    ) {
+      $file = Join-Path $script:RpaRoot 'proxy bad.txt'
+      [IO.File]::WriteAllText($file, $Text)
+      if ($Command -eq 'enroll') { $output = Invoke-RpaWithProgramData @('enroll', '-ControlUrl', 'https://rpa.example.com', '-ProxyFile', $file) $script:Token }
+      else { $output = Invoke-RpaWithProgramData @('set-route', '-ProxyFile', $file) '' -Enrolled }
+      $LASTEXITCODE | Should -Be 1
+      $output | Should -BeExactly @(('The proxy could not be read from {0}: {1} Nothing was changed.' -f $file, $Expected))
+      ($output -join "`n") | Should -Not -Match 's3cr3tq'
+      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
+    }
+
+    # The proxy's file picks the way to RPA Control: it is taken, as the CA and the credentials are, only from a folder
+    # only administrators can change (Get-RpaFilePlaceProblem, in Get-RpaRouteGiven).
+    It 'rpa set-route refuses a proxy file in a folder every user may change, before it reads it, and runs nothing' {
+      $open = Join-Path $script:RpaRoot 'proxy file open'
+      New-Item -ItemType Directory -Force -Path $open | Out-Null
+      & (Join-Path $env:SystemRoot 'System32\icacls.exe') $open /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+      $file = Join-Path $open 'pac-url.txt'
+      [IO.File]::WriteAllText($file, $script:RpaPacUrl)
+      $users = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value
+      $output = Invoke-RpaWithProgramData @('set-route', '-ProxyFile', $file) '' -Enrolled
+      $LASTEXITCODE | Should -Be 1
+      $output | Should -BeExactly @(('{0} cannot be used: {1} can change or replace {0}. Put the file in a folder on this machine that only administrators can change, and run this again. Nothing was changed.' -f $file, $users))
+    }
+
     It 'says, when RPA Control refuses the name of a machine that is enrolled already, to change the route with rpa set-route or release the name first' {
       $output = Invoke-RpaWithProgramData @('enroll', '-ControlUrl', 'https://taken.example.com', '-Name', 'BOTPC-01') $script:Token -Enrolled
       $LASTEXITCODE | Should -Be 1
@@ -6532,6 +6605,9 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       @{ Why = 'credentials without -Proxy'; Arguments = @('-ProxyCredential'); Expected = '-ProxyCredential and -ProxyCredentialFile go with -Proxy, the proxy they are for. Nothing was changed.' }
       @{ Why = 'credentials with a PAC file fetched over http'; Arguments = @('-Proxy', 'http://wpad.example.com/proxy.pac', '-ProxyCredential'); Expected = '-ProxyCredential and -ProxyCredentialFile do not go with a PAC file fetched over http: credentials are sent only to a proxy given by its address (-Proxy http://host:port) or named by a PAC file fetched over https://, because a PAC file fetched over http:// can be changed on the way to name another proxy. Nothing was changed.' }
       @{ Why = 'a credential file that is not there'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyCredentialFile', 'C:\nowhere-rpa-test\missing.txt'); Expected = "The proxy's credentials could not be read from C:\nowhere-rpa-test\missing.txt: There is no such file. Nothing was changed." }
+      @{ Why = '-Proxy and -ProxyFile together'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyFile', 'C:\proxy-url.txt'); Expected = 'Give the proxy one way: -Proxy or -ProxyFile. Nothing was changed.' }
+      @{ Why = 'a PAC URL with a query in -Proxy'; Arguments = @('-Proxy', 'https://wpad.example.com/proxy.pac?key=made-up'); Expected = 'A PAC URL with a query can hold a key, and what follows -Proxy is on a command line that process auditing records. Put the URL in a file and give it with -ProxyFile <file>. Nothing was changed.' }
+      @{ Why = 'a proxy file that is not there'; Arguments = @('-ProxyFile', 'C:\nowhere-rpa-test\missing.txt'); Expected = 'The proxy could not be read from C:\nowhere-rpa-test\missing.txt: There is no such file. Nothing was changed.' }
     ) {
       $output = Invoke-RpaWithProgramData (@('set-route') + $Arguments) '' -Enrolled
       $LASTEXITCODE | Should -Be 1
@@ -6541,6 +6617,7 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
     It 'rpa set-route on a machine that pins a CA, without -ControlCa, leaves the refusal to the program before any credential is read or asked for (<Why>), and restarts nothing' -ForEach @(
       @{ Why = '-ProxyCredential'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyCredential'); Expected = @('[set-route]', '[--proxy]') }
       @{ Why = 'a credential file that is not there'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyCredentialFile', 'C:\nowhere-rpa-test\missing.txt'); Expected = @('[set-route]', '[--proxy]') }
+      @{ Why = 'a proxy file that is not there'; Arguments = @('-ProxyFile', 'C:\nowhere-rpa-test\missing.txt'); Expected = @('[set-route]', '[--proxy]') }
       @{ Why = 'no proxy'; Arguments = @(); Expected = @('[set-route]') }
     ) {
       $output = Invoke-RpaWithProgramData (@('set-route') + $Arguments) '' -Pinned
@@ -6878,7 +6955,11 @@ public static class Program {
     $loop | Should -BeGreaterThan 0
     $loop | Should -BeLessThan $route.IndexOf('$result.CaFile = Get-RpaTypedPath $CaGiven')
     $loop | Should -BeLessThan $route.IndexOf('Read-RpaProxyCredentialFile')
-    ([regex]::Matches($rpa, 'Get-RpaRouteGiven \$Proxy \$ProxyCredentialFile')).Count | Should -Be 2
+    # The proxy's file (-ProxyFile) is checked the same way before it is read.
+    $proxyFile = $route.IndexOf('$placeProblem = Get-RpaFilePlaceProblem (Get-RpaTypedPath $ProxyFile)')
+    $proxyFile | Should -BeGreaterThan 0
+    $proxyFile | Should -BeLessThan $route.IndexOf('Read-RpaProxyFile')
+    ([regex]::Matches($rpa, 'Get-RpaRouteGiven \$Proxy \$ProxyCredentialFile \(\[bool\]\$ProxyCredential\) \$ControlCa \$ProxyFile')).Count | Should -Be 2
   }
 
   # rpa.cmd typed in PowerShell 7 starts Windows PowerShell through cmd.exe with PowerShell 7's module path, where the
