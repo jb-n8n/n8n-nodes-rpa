@@ -183,6 +183,24 @@ describe('AGENTS.md: its sections and rules', () => {
     expect(mcp).toMatch(/never create, change or delete the `playwright_steps` and `playwright_runs` Data Tables/i);
     expect(mcp).toMatch(/`try` for the bot, and `test_workflow` only for the wiring around it, with the RPA node pinned on purpose/);
   });
+
+  it('n8n may attach RPA Step Signing to a new Run Steps node by itself: the agent does not publish, the person removes it', () => {
+    const mcp = oneLine(section(AGENTS, 'Working through the n8n MCP'));
+    expect(mcp).toMatch(/names each one it filled \(`autoAssignedCredentials`\)/);
+    expect(mcp).toMatch(/when it holds `playwrightScriptSigningApi`, do not publish, and ask the person to remove RPA Step Signing from that node/);
+    // What the run does with it: approvalKeysFor never reads the signing credential for a key-pair approval.
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/runStepsParams.ts')).toContain('credential is never read for one, even when it is attached: a run never needs the private key.');
+    expect(mcp).toMatch(/A run never reads that credential for a key-pair approval/);
+  });
+
+  it('a trigger the agent adds does not stay open without a word: a form asks for a sign-in', () => {
+    const patterns = oneLine(section(AGENTS, 'Workflow patterns'));
+    expect(patterns).toMatch(/\*\*Authentication\*\* left at \*\*None\*\* runs the bot for anyone who can reach n8n's address/);
+    expect(patterns).toMatch(/`n8nUserAuth`/);
+    expect(patterns).toMatch(/Tell the person which one you set, or that the trigger is open and why/);
+    // The two values are the ones the setup command itself writes on the import form.
+    expect(read('packages/n8n-nodes-rpa/setup/template.mts')).toContain("FORM_AUTH = { n8n: 'n8nUserAuth', basic: 'basicAuth' }");
+  });
 });
 
 /** The entry as the package ships it: its actions are the outputs of its Action node. */

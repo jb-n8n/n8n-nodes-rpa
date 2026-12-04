@@ -305,6 +305,14 @@ The calls, in the order a bot needs them:
    `get_workflow_execution` narrowed to the RPA node; a bot that signs in with many accounts, only from its run log
    ([Reading a failure](#reading-a-failure)).
 
+n8n fills an empty credential slot of a node you create with a credential of that type, by itself, and the answer of
+`create_workflow_from_code` names each one it filled (`autoAssignedCredentials`). On a Run Steps node that can be
+**RPA Step Signing**, the key that approves steps. You cannot take a credential off a node, and a node you delete and
+add again gets it again. So read the Run Steps node's `credentials` in `get_workflow_details` every time: when it holds
+`playwrightScriptSigningApi`, do not publish, and ask the person to remove RPA Step Signing from that node (in n8n, on
+the node, or with `n8n-nodes-rpa check layout --fix`, which the person runs). A run never reads that credential for a
+key-pair approval: it comes off so that no Run Steps node holds a key that can approve steps.
+
 Use `try` for the bot, and `test_workflow` only for the wiring around it, with the RPA node pinned on purpose (an
 output shaped as in [Output](docs/reference/steps.md#output)). An RPA node that is not pinned runs the bot for real,
 sign-in included. Never create, change or delete the `playwright_steps` and `playwright_runs` Data Tables or their
@@ -673,3 +681,8 @@ the pool and the rule are the person's to give.
 
 Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
 id after `list_credentials`, never by type alone. Then create it in the project the setup command worked in.
+
+A trigger you add yourself decides who can start the bot. A Form Trigger or a Webhook with **Authentication** left at
+**None** runs the bot for anyone who can reach n8n's address. On a Form Trigger, set **Authentication** to n8n's own
+sign-in (`n8nUserAuth`) where the node offers it, else to Basic Auth (`basicAuth`) with a credential the person makes.
+Tell the person which one you set, or that the trigger is open and why.

@@ -31,6 +31,8 @@ graph LR
   WIN -- "dial out on 443, machine key" --> CTRL
   CTRL --> PG
   CTRL -- "signed audit events" --> SIEM
+  SIEM ~~~~ PAD[" "]
+  style PAD fill:none,stroke:none
 ```
 
 The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
@@ -74,6 +76,8 @@ graph LR
   ADMIN -- "console sign-in" --> IDP
   RC --> PG
   RC -- "signed audit events" --> SIEM
+  SIEM ~~~~ PAD[" "]
+  style PAD fill:none,stroke:none
 ```
 
 The service listener is the one
@@ -119,7 +123,7 @@ The RPA node does not ship a browser. Its **RPA Browser** credential points at a
 1 to 64), in front of Playwright's server and Chromium.
 
 ```mermaid
-graph LR
+graph TD
   subgraph N8N["n8n"]
     STEPS[("playwright_steps and playwright_runs")]
     RS["Run Steps"]
@@ -299,6 +303,8 @@ graph LR
   end
   NODE -- "wss, token, pinned certificate" --> SUP
   SUP -- "signs the bot user in, passes the bytes on" --> RUN
+  RUN ~~~~ PAD[" "]
+  style PAD fill:none,stroke:none
 ```
 
 - **Signed in**, a person or Windows' automatic sign-in keeps the bot user signed in, and n8n connects to the runner
