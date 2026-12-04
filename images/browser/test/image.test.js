@@ -77,7 +77,8 @@ test('compose, the chart and the ECS module give the browser 1 GiB of memory per
   const sessions = Number(/intEnv\('BROWSER_GATE_MAX_SESSIONS', (\d+),/.exec(read('images/browser/gate/gate.mjs'))?.[1]);
   assert.equal(sessions, 4);
   assert.equal(Number(/^ {4}mem_limit: (\d+)g$/m.exec(service)?.[1]), sessions, 'docker-compose.yml');
-  assert.doesNotMatch(service, /BROWSER_GATE_MAX_SESSIONS/);
+  // The service keeps the gate's default count (its comment names the variable; no environment entry sets it).
+  assert.doesNotMatch(service, /^\s+BROWSER_GATE_MAX_SESSIONS:/m);
   const values = read('deploy/helm/rpa-browser/values.yaml');
   assert.equal(Number(/^sessionsPerReplica: (\d+)$/m.exec(values)?.[1]), sessions, 'chart sessions');
   assert.match(values, new RegExp(`^resources:\\n(?: {2,}.*\\n)*? {2}limits:\\n {4}memory: ${sessions}Gi$`, 'm'), 'chart memory limit');
