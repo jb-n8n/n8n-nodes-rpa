@@ -21,7 +21,7 @@ import { acceptKey, encodeFrame, FrameReader, OPCODE } from '../src/desktop/ws.j
 import { RUNNER_ERROR_CODES as E, type RunnerNode, type RunnerTarget, type Segment } from '../src/desktop/protocol.js';
 import type { UiaCond, UiaRowCond, WindowSel } from '../src/types.js';
 import { hidesValue } from '../src/secrets/credential-field.js';
-import { gridText, noWriteControlRefusal } from './runner-text.js';
+import { gridText, namelessCommandRefusal, noWriteControlRefusal } from './runner-text.js';
 import { selfSignedCert } from './fake-runner-cert.js';
 
 export const RUNNER_TOKEN = 'tok-5d8e3a71';
@@ -762,8 +762,9 @@ export class FakeRunner {
   }
 
   /**
-   * RunnerService.CheckProbe's command rule while the policy lists no write control of the app (the fake takes a menu
-   * item with children, or a label ending in an ellipsis, as opening something). The runner's own words, in full.
+   * RunnerService.CheckProbe's command rules, while the policy lists no write control of the app and for a command whose
+   * name has no letter (the fake takes a menu item with children, or a label ending in an ellipsis, as opening
+   * something). The runner's own words, in full.
    */
   private checkProbeCommand(win: Win, e: El): void {
     const label = e.name.split('\t')[0]!.trimEnd();
@@ -772,6 +773,8 @@ export class FakeRunner {
     if (command && !this.policy.writeControls.some((w) => w.exe.toLowerCase() === win.exe.toLowerCase())) {
       throw new RpcError(E.policy_refused, noWriteControlRefusal(this.refusalExe === undefined ? win.exe : this.refusalExe));
     }
+    // A command whose name has no letter in any script (an icon-only button): no words to read.
+    if (command && !/\p{L}/u.test(label)) throw new RpcError(E.policy_refused, namelessCommandRefusal());
   }
 
   private runMenuOpen(run: Run): boolean {

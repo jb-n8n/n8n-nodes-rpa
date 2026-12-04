@@ -14,7 +14,15 @@ export function noWriteControlRefusal(exe: string | null): string {
   return `policy_refused: ${literal.replace('{exe ?? "this app"}', exe ?? 'this app')}`;
 }
 
-const GRID_READER = new URL('../../../desktop/runner/src/Rpa.Runner.Core/Ui/GridReader.cs', import.meta.url);
+/** The refusal CheckProbe throws for a command whose name has no letter (an icon-only button), as the runner sends it. */
+export function namelessCommandRefusal(): string {
+  const line = readFileSync(SOURCE, 'utf8').split('\n').find((l) => l.includes('its name has no letter'));
+  const literal = line && /PolicyRefused\("(.*)"\);\s*$/.exec(line)?.[1];
+  if (!literal) throw new Error('the runner no longer says "its name has no letter": update namelessCommandRefusal');
+  return `policy_refused: ${literal}`;
+}
+
+const GRID_READER =new URL('../../../desktop/runner/src/Rpa.Runner.Core/Ui/GridReader.cs', import.meta.url);
 
 /**
  * One of GridReader's sentences (TooManyRows, RowsItSays, TooManyColumns, TooMuchText, NoRows, Unnumbered …) with its

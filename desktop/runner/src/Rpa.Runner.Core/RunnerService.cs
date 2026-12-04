@@ -500,6 +500,10 @@ public sealed class RunnerService
             throw RpcErrors.PolicyRefused($"the target's name or automation id reads like it deletes, cancels, rejects or signs out {destructive}; probe mode never acts on it");
         if (WindowWriteHit(window) is { } inWindow)
             throw RpcErrors.PolicyRefused($"the window's title or text reads like a write {inWindow}, so probe mode clicks nothing in it");
+        // A command whose name (a menu's shortcut after a tab left out) has no letter in any script, such as an icon-only
+        // button, has no words to read. Its automation id is the developer's (toolStripButton7, 1001) and does not count.
+        if (command && !element.Name.Split('\t')[0].EnumerateRunes().Any(System.Text.Rune.IsLetter))
+            throw RpcErrors.PolicyRefused("the target runs a command and its name has no letter, so probe mode never acts on it; list it under writeControls if it writes, or give the repair an approved step that clicks it");
     }
 
     /// <summary>

@@ -894,7 +894,9 @@ the gated keys and the export folder. n8n cannot switch it off.
     submenu and whose label does not end in an ellipsis (...). Probe mode clicks no command in a dialog (a window with an owner, or a
     Win32 dialog such as a message box), because a dialog's buttons answer whatever it asks. Until the policy lists
     at least one write control of the app, it clicks no command anywhere. Once one is listed, it may click any command
-    the policy does not list, so a partial list is not enough: it must hold every control that changes data.
+    the policy does not list, so a partial list is not enough: it must hold every control that changes data. It never
+    clicks a command whose name has no letter, such as an icon-only button (a trash can, a send arrow), since there are no
+    words to read: list it under the policy's write controls if it writes, or approve a step that clicks it.
   A step that would type, choose, check or press another key on a new control is never run before approval, nor is a
   declared write step, a step the review page flags as a candidate write (a click on a control with a write word, or
   any key that is not plain navigation: Tab, arrows, Home, End, PageUp, PageDown, Escape), or anything after one. The exception is signing in, right after a step that types a
@@ -917,7 +919,7 @@ the gated keys and the export folder. n8n cannot switch it off.
   outside a dialog, in an app whose policy lists write controls.
   List all of an app's write controls in the runner's policy before you turn on AI repair, whatever their labels and
   including those the recording never clicked: a command outside a dialog that the policy does not list and whose name
-  has no write word is clicked once before approval. Listing only buttons such as Save, Post or Submit protects nothing
+  has a letter but no write word is clicked once before approval. Listing only buttons such as Save, Post or Submit protects nothing
   new (their words already stop probe mode) and removes the one rule that guarded the others, such as "Process" or
   "Close period".
 - In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
