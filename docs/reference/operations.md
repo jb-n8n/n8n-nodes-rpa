@@ -532,14 +532,17 @@ not used up.
 The item comes out as RPA Control answers it: `id`, `status`, `attempt`, and `failureKind` once it failed. A status or
 failure kind this version does not know is passed on as it is. A complete whose answer was lost is sent again, up to 3
 times in all: RPA Control applies it once. When none was answered, the item fails `outcome_unknown`: do not run its
-work again.
+work again. A complete answered with a server error (a 5xx, from RPA Control or from what is in front of it) is sent
+again for up to 15 seconds, and then fails with that error. When a complete sent again is answered `lock_lost`, the
+item fails `outcome_unknown` instead: the first send may have recorded the outcome, and the item may since have gone
+on to another attempt or another claimer. Do not run its work again: the item's state in RPA Control says which.
 
 ### Extend Queue Item Lock
 
 Keeps a claimed item locked for **Lock Time (Seconds)** from now (30 to 3,600, at most the queue's lock setting), for a
 bot that runs longer than its lock. It comes out with `id`, `status`, `attempt`, `lockedUntil` and `lockSeconds`. An
-extend whose answer was lost is sent again, up to 3 times in all. An item whose lock ran out cannot be extended: it
-fails `lock_lost`.
+extend whose answer was lost is sent again, up to 3 times in all, and one answered with a server error for up to 15
+seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 
 ### Defer Queue Item
 
