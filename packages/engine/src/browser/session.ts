@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, open, rm } from 'node:fs/promises';
 import { isIPv4, isIPv6 } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -683,9 +683,14 @@ async function setup(
     try {
       const path = join(dir, 'trace.zip');
       await context.tracing.stop({ path });
-      // Its size before it is read: a larger trace never enters memory.
-      if ((await stat(path)).size > MAX_TRACE_BYTES) traceTooLarge = true;
-      else savedTrace = await readFile(path);
+      // Its size before it is read, through the same open file: a larger trace never enters memory.
+      const file = await open(path, 'r');
+      try {
+        if ((await file.stat()).size > MAX_TRACE_BYTES) traceTooLarge = true;
+        else savedTrace = await file.readFile();
+      } finally {
+        await file.close();
+      }
     } catch {
       // The browser is gone; there is no trace to keep.
     } finally {

@@ -2,7 +2,7 @@
 // past it is refused before that text is unpacked, binary and dropped entries are never unpacked, and a trace under it
 // is scrubbed exactly as when every entry was unpacked. fflate's unzipSync is wrapped to record what its filter lets
 // through (the library unpacks exactly those entries), and node:fs/promises to make a trace file look large and to see
-// whether it is read.
+// whether it is read (the file handle it opens).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { strToU8, unzipSync, zipSync, type UnzipOptions, type Zippable } from 'fflate';
 import { startPortal } from 'n8n-rpa-sandbox/testing.js';
@@ -40,21 +40,30 @@ vi.mock('fflate', async (importOriginal) => {
   };
 });
 
+// The session opens its trace file once, checks its size on that handle, then reads it from the same handle.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const mod = await importOriginal<typeof import('node:fs/promises')>();
   const isTrace = (path: unknown) => /pw-trace-[^/\\]*[/\\]trace\.zip$/.test(String(path));
-  const stat = mod.stat as unknown as (path: unknown, ...rest: unknown[]) => Promise<{ size: number }>;
-  const readFile = mod.readFile as unknown as (path: unknown, ...rest: unknown[]) => Promise<unknown>;
+  type Handle = { stat: (...a: unknown[]) => Promise<{ size: number }>; readFile: (...a: unknown[]) => Promise<unknown> };
+  const open = mod.open as unknown as (path: unknown, ...rest: unknown[]) => Promise<Handle>;
   return {
     ...mod,
-    stat: async (path: unknown, ...rest: unknown[]) => {
-      const s = await stat(path, ...rest);
-      // MAX_TRACE_BYTES + 1 (a mock factory cannot use the import).
-      return largeFile.on && isTrace(path) ? Object.assign(s, { size: 32 * 1024 * 1024 + 1 }) : s;
-    },
-    readFile: (path: unknown, ...rest: unknown[]) => {
-      if (isTrace(path)) traceReads.push(String(path));
-      return readFile(path, ...rest);
+    open: async (path: unknown, ...rest: unknown[]) => {
+      const file = await open(path, ...rest);
+      if (!isTrace(path)) return file;
+      const stat = file.stat.bind(file);
+      const readFile = file.readFile.bind(file);
+      return Object.assign(file, {
+        stat: async (...a: unknown[]) => {
+          const s = await stat(...a);
+          // MAX_TRACE_BYTES + 1 (a mock factory cannot use the import).
+          return largeFile.on ? Object.assign(s, { size: 32 * 1024 * 1024 + 1 }) : s;
+        },
+        readFile: (...a: unknown[]) => {
+          traceReads.push(String(path));
+          return readFile(...a);
+        },
+      });
     },
   };
 });
