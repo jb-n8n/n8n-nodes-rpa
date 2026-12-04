@@ -91,7 +91,7 @@ describe('AI Repair of desktop steps through the node', () => {
     const item = repaired[0]!.json;
     expect(item).toMatchObject({ name: 'erp-1', baseVersion: 1, version: 2 });
     expect(item.evidenceLine).toBe(
-      'Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 13 ran; step 14 was found and not run (it looks like a write). The run reports that AI repair retargeted steps 9 and 13 and added steps 12 and 14, and that every other step is as in version 1. Check every step, and mark each step that saves, posts or submits as a write.',
+      'Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 13 ran; step 14 was found and not run (it looks like a write). The run reports that AI repair retargeted steps 9 and 13 and added steps 12 and 14. It does not report steps taken out: check every step, and mark each step that saves, posts or submits as a write.',
     );
     expect((item.evidence as IDataObject).proof).toEqual({ replayed: 13, stoppedAt: 14, stoppedBecause: 'looks like a write', changedSteps: [9, 13], addedSteps: [12, 14] });
     expect(item.reviewSteps as unknown[]).toHaveLength(18);

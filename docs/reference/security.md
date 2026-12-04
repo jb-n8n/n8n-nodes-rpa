@@ -295,11 +295,12 @@ with every browser write blocked, and on the desktop only in the runner's repair
 - **Desktop writes.** The review page asks "Which of these steps save, send or submit?". The ticked steps are signed as
   writes. A write mark only matters where the runner's policy lists the control or key (see [Desktop runs](#desktop-runs)).
 - **A desktop AI repair** comes to approval as a whole new version, as an import does: every step is listed, none is
-  marked a write, and the approver ticks the writes again. In the approval email each step says whether it is as
-  approved in the version the repair started from, retargeted by the repair or added by it, and whether the proof ran
-  it, both as the run reported them. "As approved" and the starting ticks come only from that version's row in
-  `playwright_steps` when it is the active row and Sign Steps' check says its signature fits; otherwise the email says
-  the steps could not be compared and no box starts ticked. Sign Steps signs only a version higher than its base (a
+  marked a write, and the approver ticks the writes again. In the approval email each step says what changed and
+  whether the proof ran it (as the run reported it). What changed comes only from the comparison with that version's
+  row in `playwright_steps` when it is the active row and Sign Steps' check says its signature fits: as approved,
+  changed or not in that version, and a warning when the run's own list differs; so do the starting ticks. Otherwise
+  the email says the steps could not be compared, labels the steps the run reports it retargeted or added, as the run
+  reported them, and no box starts ticked. Sign Steps signs only a version higher than its base (a
   number) with a well-formed proof, refuses a proof that claims to have run past the first step that is a write or looks
   like one, rebuilds the evidence line from the proof, and refuses an item that marks a write. The approval-by-email
   workflow sends a desktop AI repair for approval only as a higher version than the one in use.

@@ -863,12 +863,13 @@ const LOOKALIKE =
     );
 
 // Each step a comparison found removed, added or changed (the pairs of COMPARE_STEPS), as it was in the approved version
-// and as it is now, as lines of plain text (escaped where they are shown). was[r]: the approved version's own words for
-// its step r, which Check the approved version builds from the stored row whose signature fits (its stepTexts), never
-// from the item; now[s]: the words the email's step list uses for step s. At most 10 steps, each text on one line and at
-// most 400 characters; a last line says how many were not shown. When a text is missing (an item or a check without
-// them), one line says that the approved version's words cannot be shown. The approval-by-email workflow, both approval
-// emails and both review pages.
+// and as it is now, as lines of plain text (escaped where they are shown), in the order of the steps now (a removed step
+// at the place it had, before a step now at that place), so they read top to bottom beside the step list. was[r]: the
+// approved version's own words for its step r, which Check the approved version builds from the stored row whose
+// signature fits (its stepTexts), never from the item; now[s]: the words the email's step list uses for step s. At most
+// 10 steps, each text on one line and at most 400 characters; a last line says how many were not shown. When a text is
+// missing (an item or a check without them), one line says that the approved version's words cannot be shown. The
+// approval-by-email workflow, both approval emails and both review pages.
 const STEPS_BEFORE_AND_NOW =
   (pairs, was, now) => (
     (line, has) => (
@@ -876,7 +877,9 @@ const STEPS_BEFORE_AND_NOW =
         ? []
         : !pairs.every((p) => (p[0] === null || has(was, p[0])) && (p[1] === null || has(now, p[1])))
         ? ['The approved version\'s words for these steps cannot be shown here: read every step.']
-        : pairs.slice(0, 10).flatMap(
+        : pairs.slice().sort(
+          (x, y) => ((x[1] === null ? x[0] : x[1]) - (y[1] === null ? y[0] : y[1])) || ((x[1] === null ? 0 : 1) - (y[1] === null ? 0 : 1))
+        ).slice(0, 10).flatMap(
           (p) => (
             p[1] === null
               ? ['Step ' + (p[0] + 1) + ' (removed) was: ' + line(was[p[0]])]
@@ -1034,8 +1037,8 @@ const REPAIR_WAITING =
 // step that repaired step i is (the same step, its write mark aside; -1 for a step the repair changed or added), from
 // the longest common run of steps; `write[i]` is that approved step's own write mark; `texts` the approved steps' words
 // that Check the approved version built from that same row (its stepTexts: approvedCheck), for what a step was. Never
-// from the item: its own claims (evidence.proof) only label steps. The approval-by-email workflow, the desktop approval
-// email and form.
+// from the item: its own claims (evidence.proof) label steps only when there is no such version. The approval-by-email
+// workflow, the desktop approval email and form.
 const DESKTOP_REPAIR_BASE =
   (repaired) => (
     (approvedRow, approvedCheck) => {
@@ -1113,6 +1116,13 @@ const DESKTOP_REPAIR_BASE =
         $('Check the approved version').all().map((checked) => checked.json)
       ))
   );
+
+// The proof part of a desktop AI repair's evidence line (nodes/Playwright/format.ts desktopRepairEvidenceLine): what ran
+// in a fresh start of the app and where it stopped, without the run's own list of the steps AI repair retargeted and
+// added (from " The run reports that AI repair" on). For the desktop approval email when it says what changed from the
+// verified approved version (DESKTOP_REPAIR_BASE) instead: then no sentence of the run's report stands beside it.
+const PROOF_PART =
+  (line) => String(line ?? '').replace(/ The run reports that AI repair [\s\S]*$/, '');
 
 // A desktop Repaired steps item's proof (an AI repair's evidence.proof, the run's own report of it), or null for an
 // import's item. The approval-by-email workflow, the desktop approval email and form.

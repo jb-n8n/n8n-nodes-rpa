@@ -173,10 +173,14 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
       approvedBy: "={{ $('Get active steps').first().json.approvedBy }}",
       options: { name: BOT, expectedVersion: "={{ $('Get active steps').first().json.version }}" },
     });
-    // The run log, as the workflow the import form hands over writes it.
+    // The run log, as the workflow the import form hands over writes it. A bot that repairs itself says first, in a
+    // failure's message, which repaired version waits for approval (Waiting version first, below).
     const errorOutput = REPAIRS.includes(name) ? 2 : 1;
     expect(targets(w, 'Run steps', 0)).toContain('Log run');
-    expect(targets(w, 'Run steps', errorOutput)).toEqual(['Log failed run']);
+    if (REPAIRS.includes(name)) {
+      expect(targets(w, 'Run steps', errorOutput)).toEqual(['Waiting version first']);
+      expect(targets(w, 'Waiting version first')).toEqual(['Log failed run']);
+    } else expect(targets(w, 'Run steps', errorOutput)).toEqual(['Log failed run']);
     expect(targets(w, 'Log run')).toEqual(['Write run row']);
     expect(targets(w, 'Log failed run')).toEqual(['Write failed run row']);
     expect(targets(w, 'Write failed run row')).toEqual(['Stop and Error']);
@@ -391,6 +395,38 @@ describe('desktop-bot, bot-with-repair and desktop-bot-with-repair', () => {
       'With a Form Trigger in place of the schedule, answer at the end of each branch, never before the run: for stopped, say the work was NOT done, that repaired steps wait for approval by email, and to send it again once they are approved.']) {
       expect(sees, text).toContain(text);
     }
+  });
+
+  it.each(REPAIRS)('%s: a run that fails while a repaired version waits for approval says so first, in its message, its run log row and Stop and Error', (name) => {
+    const w = flowOf(name);
+    const first = byName(w, 'Waiting version first');
+    expect(first).toMatchObject({ type: 'n8n-nodes-base.set', parameters: { mode: 'raw' } });
+    expect(first.executeOnce).toBeUndefined();
+    const NOW = new Date('2026-12-04T10:00:00.000Z');
+    const failed = { message: 'Step 7 (Click Search): no element matched', details: { code: 'drift_detected', name: BOT, guidance: 'Correct that step.', lane: 'script', version: 1, hash: 'h1' } };
+    const pending = (rows: Record<string, unknown>[]) => ({
+      $json: failed, $now: NOW, DateTime: { fromISO: (v: unknown) => new Date(String(v)) },
+      $: (node: string) => { expect(node).toBe('Get pending'); return { all: () => rows.map((json) => ({ json })) }; },
+    });
+    const waits = [{ name: BOT, version: 2, hash: 'h2', status: 'pending', expiresAt: '2026-12-06T10:00:00.000Z' }];
+    const said = 'Version 2 of the steps waits for approval by email: this run met the same change and failed, and nothing is tried again until version 2 is approved. Step 7 (Click Search): no element matched';
+    const out = evaluate(String(first.parameters.jsonOutput), pending(waits)) as Record<string, unknown>;
+    expect(out).toEqual({ ...failed, message: said });
+    // The run log row and Stop and Error take that message: the waiting version comes before the guidance.
+    const columns = RUN_TABLE_COLUMNS.map((c) => ({ name: c.name }));
+    const row = evaluate(String(byName(w, 'Log failed run').parameters.jsonOutput), { $json: out, $execution: { id: '17' }, $: () => ({ first: () => ({ json: { columns } }) }) }) as Record<string, unknown>;
+    expect(row).toMatchObject({ code: 'drift_detected', message: said, guidance: 'Correct that step.' });
+    const stop = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $: () => ({ all: () => [{ json: row }] }) });
+    expect(stop).toBe(`The run failed: drift_detected on ${BOT}. ${said}. What to do: Correct that step.`);
+    // Another failure while a version waits: it says the version waits and that AI repair was off.
+    const busy = evaluate(String(first.parameters.jsonOutput), { ...pending(waits), $json: { ...failed, details: { ...failed.details, code: 'runner_unavailable' } } }) as Record<string, unknown>;
+    expect(busy.message).toBe('Version 2 of the steps waits for approval by email, so AI repair was off in this run. Step 7 (Click Search): no element matched');
+    // Nothing waits (none, expired, a row without a hash): the item as it is.
+    for (const rows of [[], [{ ...waits[0], expiresAt: '2026-12-01T10:00:00.000Z' }], [{ version: 2 }]]) {
+      expect(evaluate(String(first.parameters.jsonOutput), pending(rows))).toEqual(failed);
+    }
+    // Several waiting: the newest.
+    expect((evaluate(String(first.parameters.jsonOutput), pending([...waits, { ...waits[0], version: 3, hash: 'h3' }])) as Record<string, unknown>).message).toMatch(/^Version 3 of the steps waits for approval by email: /);
   });
 
   it('desktop-bot-with-repair says that under signing.required a desktop bot does not repair itself', () => {

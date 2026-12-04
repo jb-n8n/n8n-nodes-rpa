@@ -486,12 +486,28 @@
       "notes": "Fire and forget: the approval waits for a person; this run finishes now."
     },
     {
+      "id": "500bda8e-490b-4306-ad9d-523414f0c730",
+      "name": "Waiting version first",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1248,
+        384
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((w) => Object.assign({}, $json, { message: (w.length ? 'Version ' + Math.max(...w) + ' of the steps waits for approval by email' + ($json.details?.code === 'drift_detected' ? ': this run met the same change and failed, and nothing is tried again until version ' + Math.max(...w) + ' is approved. ' : ', so AI repair was off in this run. ') : '') + String($json.message ?? '') }))($('Get pending').all().filter((i) => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).map((i) => Number(i.json.version)).filter((v) => Number.isInteger(v))) }}",
+        "options": {}
+      },
+      "notes": "While a repaired version waits for approval, the failure's message says so first: the run log row and Stop and Error say it. Otherwise the item goes on as it is."
+    },
+    {
       "id": "5cbd7215-3eb5-4501-a128-2a932ce92922",
       "name": "Log failed run",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1248,
+        1472,
         384
       ],
       "parameters": {
@@ -507,7 +523,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1472,
+        1696,
         384
       ],
       "parameters": {
@@ -662,7 +678,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        1696,
+        1920,
         384
       ],
       "parameters": {
@@ -735,7 +751,7 @@
         ],
         [
           {
-            "node": "Log failed run",
+            "node": "Waiting version first",
             "type": "main",
             "index": 0
           }
@@ -769,6 +785,17 @@
         [
           {
             "node": "Write run row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Waiting version first": {
+      "main": [
+        [
+          {
+            "node": "Log failed run",
             "type": "main",
             "index": 0
           }

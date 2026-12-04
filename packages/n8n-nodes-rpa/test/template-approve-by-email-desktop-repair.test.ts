@@ -1,6 +1,7 @@
-// The approval-by-email workflow's desktop approval for an AI repair: the whole list with "as approved /
-// retargeted / added" and the proof status per step, the comparison and the write ticks only from an approved version
-// whose signature fits.
+// The approval-by-email workflow's desktop approval for an AI repair: the whole list with what changed and the proof
+// status per step, the comparison and the write ticks only from an approved version whose signature fits. With that
+// version, what changed comes from the comparison only ("as approved / changed from / not in version N"); without it,
+// from the run's own report ("retargeted / added by AI repair (as reported by the run)").
 import { describe, expect, it } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import type { IDataObject } from 'n8n-workflow';
@@ -22,11 +23,15 @@ const v1Row = (() => {
   return { name: 'erp-1', version: 1, status: 'active', steps: JSON.stringify(s.row.steps), signature: s.row.signature, approvedBy: 'owner@example.com', hash: s.row.hash };
 })();
 
-/** Version 2 as a repair proposes it: step 9 retargeted to Find, no write marks, the proof's numbers. */
-function repairItem(proof: IDataObject = { replayed: 15, stoppedAt: 16, stoppedBecause: 'declared write', changedSteps: [9], addedSteps: [] }): IDataObject {
+/** Version 2 as a repair proposes it: step 9 retargeted to Find (and what `edit` does after), no write marks, the proof's numbers. */
+function repairItem(
+  proof: IDataObject = { replayed: 15, stoppedAt: 16, stoppedBecause: 'declared write', changedSteps: [9], addedSteps: [] },
+  edit: (steps: typeof EXPECTED.steps) => typeof EXPECTED.steps = (x) => x,
+): IDataObject {
   const doc = structuredClone(EXPECTED);
   doc.version = 2;
   doc.steps[8] = { intent: 'Click Find', click: { uia: { window: { exe: 'erpdemo.exe', title: 'ERP Demo - Line items' }, path: [{ controlType: 'Button', automationId: 'btnFind', name: 'Find' }] } } };
+  doc.steps = edit(doc.steps);
   const steps = engine.parseDesktopScript(doc);
   const proposal = {
     name: 'erp-1', baseVersion: 1, version: 2, steps, hash: engine.scriptHash(steps), changes: engine.desktopProposal(steps).changes, safetyFlags: engine.desktopSafetyFlags(steps),
@@ -95,14 +100,17 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
   it('lists every step with its change mark and proof status, compares with the verified version 1 and starts its write ticked', () => {
     const item = repairItem();
     const message = render(String(ask.message), scope(item, true));
-    expect(message).toContain('Repaired by AI (as reported by the run): Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 15 ran; step 16 was found and not run (a write step).');
+    // The proof only: the run's own list of the steps it changed is not beside the comparison, here or in the details.
+    expect(message).toContain('Repaired by AI (as reported by the run): Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 15 ran; step 16 was found and not run (a write step).\n');
+    expect(message).toContain('\nEvidence: Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 15 ran; step 16 was found and not run (a write step).\n');
+    expect(message).not.toContain('The run reports that');
     expect(message).not.toContain('⚠ Version');
-    expect(message).not.toContain('⚠ The steps the repair reports');
+    expect(message).not.toContain('⚠ The run\'s own report');
     expect(message).toContain('erp-1: changed from the approved version 1: step 9: ');
     expect(message).toContain('(which steps are writes is not compared: you tick them again)');
     expect(message).toContain('Version 1 marked as writes, on steps the repair did not change: step 16. They start ticked.');
     expect(stepLine(message, 1)).toMatch(/\[as approved in version 1; ran in the proof\]$/);
-    expect(stepLine(message, 9)).toMatch(/\[retargeted by AI repair \(as reported by the run\); ran in the proof\]$/);
+    expect(stepLine(message, 9)).toMatch(/\[changed from version 1; ran in the proof\]$/);
     expect(stepLine(message, 16)).toMatch(/\[as approved in version 1; found in the proof, not run\]$/);
     expect(stepLine(message, 17)).toMatch(/\[as approved in version 1; not run in the proof\]$/);
     expect(message).toContain('tick the steps that save, send or submit (the ones your approved version marked start ticked on the steps the repair did not change: check them)');
@@ -112,6 +120,57 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     expect(boxes.defaultValue).toBe('Step 16: Click Save');
     expect(fields.find((f) => f.fieldType === 'text')!.defaultValue).toBeUndefined();
     expect(render(String((ask.options as IDataObject).responseFormDescription), scope(item, true))).toContain('the ones your approved version marked start ticked');
+  });
+
+  it('a repair that took a step out and put two in its place: the comparison alone says what changed, labels every step and runs in step order; the run\'s differing report is a warning', () => {
+    // As the repair folds a menu header: version 1's step 12 (Click File) is gone, Click Reports and Click Continue are
+    // new, step 13 is retargeted. The run reports steps 9 and 13 retargeted and 12 and 14 added, and no step taken out.
+    const MAIN = { exe: 'erpdemo.exe', title: 'ERP Demo - Line items' };
+    const item = repairItem(
+      { replayed: 13, stoppedAt: 14, stoppedBecause: 'looks like a write', changedSteps: [9, 13], addedSteps: [12, 14] },
+      (steps) => [
+        ...steps.slice(0, 11),
+        { intent: 'Click Reports', click: { uia: { window: MAIN, path: [{ controlType: 'MenuItem', name: 'Reports' }] } } },
+        { intent: 'Click Export line items...', click: { uia: { window: { exe: 'erpdemo.exe', title: 'Reports' }, path: [{ controlType: 'MenuItem', name: 'Export line items...' }] } } },
+        { intent: 'Click Continue', click: { uia: { window: { exe: 'ErpDemo.exe', title: 'Confirm export' }, path: [{ controlType: 'Button', automationId: 'btnConfirmExport', name: 'Continue' }] } } },
+        ...steps.slice(13),
+      ],
+    );
+    expect((item.steps as { steps: unknown[] }).steps).toHaveLength(18);
+    const message = render(String(ask.message), scope(item, true));
+    const proofOnly = 'Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 13 ran; step 14 was found and not run (it looks like a write).';
+    expect(message).toContain(`Repaired by AI (as reported by the run): ${proofOnly}\n`);
+    expect(message).toContain(`\nEvidence: ${proofOnly}\n`);
+    expect(message).not.toContain('The run reports that');
+    expect(message).not.toContain('every other step');
+    // The comparison: step 12 changed (File → Reports), steps 9 and 13 changed, step 14 added. The run called step 12
+    // added and named no step taken out, so its report does not match: the warning says so.
+    expect(message).toMatch(/\nerp-1: changed from the approved version 1: added: step 14; step 9: [^\n]*; step 12: [^\n]*; step 13: [^\n]*\. 18 steps now, 17 in the approved version\. \(which steps are writes is not compared: you tick them again\)\n/);
+    expect(message).toContain('\n⚠ The run\'s own report of the steps AI repair changed does not match this comparison with version 1, which is what changed: read every step it names.\n');
+    // Each step as it was and as it is now, in the order of the steps now.
+    const at = (s: string) => message.indexOf(s);
+    const order = ['\nStep 9 was: ', '\nStep 9 is now: ', '\nStep 12 was: Click File ', '\nStep 12 is now: Click Reports ', '\nStep 13 was: ', '\nStep 13 is now: ', '\nStep 14 (added) is now: Click Continue '];
+    for (const s of order) expect(at(s), s).toBeGreaterThan(0);
+    expect(order.map(at)).toEqual([...order.map(at)].sort((x, y) => x - y));
+    // Every label from the comparison; whether the proof ran the step stays the proof's.
+    for (const n of [1, 8, 10, 11]) expect(stepLine(message, n), String(n)).toMatch(/\[as approved in version 1; ran in the proof\]$/);
+    for (const n of [9, 12, 13]) expect(stepLine(message, n), String(n)).toMatch(/\[changed from version 1; ran in the proof\]$/);
+    expect(stepLine(message, 14)).toMatch(/\[not in version 1; found in the proof, not run\]$/);
+    for (const n of [15, 17, 18]) expect(stepLine(message, n), String(n)).toMatch(/\[as approved in version 1; not run in the proof\]$/);
+    expect(message).not.toContain('by AI repair (as reported by the run)');
+    expect(message).toContain('Version 1 marked as writes, on steps the repair did not change: step 17. They start ticked.');
+    // The review page: the same lines, in the same order.
+    const page = render(String((ask.options as IDataObject).responseFormDescription), scope(item, true));
+    const onPage = order.map((s) => page.indexOf(s.replace(/ $/, '')));
+    for (const k of onPage) expect(k).toBeGreaterThan(0);
+    expect(onPage).toEqual([...onPage].sort((x, y) => x - y));
+    // No verified version: the run's report, as its own, and the labels from it.
+    const none = render(String(ask.message), scope(item, false));
+    expect(none).toContain(`Repaired by AI (as reported by the run): ${proofOnly} The run reports that AI repair retargeted steps 9 and 13 and added steps 12 and 14. It does not report steps taken out: check every step, and mark each step that saves, posts or submits as a write.\n`);
+    expect(stepLine(none, 12)).toMatch(/\[added by AI repair \(as reported by the run\); ran in the proof\]$/);
+    expect(stepLine(none, 13)).toMatch(/\[retargeted by AI repair \(as reported by the run\); ran in the proof\]$/);
+    expect(none).not.toContain('⚠ The run\'s own report');
+    expect(none).not.toContain('was: ');
   });
 
   it('the email and the review page show the step the repair retargeted as it was in version 1 and as it is now, in the words of the details of every step', () => {
@@ -145,6 +204,9 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
       const message = render(String(ask.message), scope(item, fits));
       expect(message).toContain('erp-1: could not be compared with an approved version 1 whose signature fits: read every step, and tick its writes yourself.');
       expect(message).toContain('No step starts ticked.');
+      // The run's report, as its own, and claiming nothing about the steps it does not name.
+      expect(message).toContain('Repaired by AI (as reported by the run): Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 15 ran; step 16 was found and not run (a write step). The run reports that AI repair retargeted step 9 and added no step. It does not report steps taken out: check every step, and mark each step that saves, posts or submits as a write.\n');
+      expect(message).not.toContain('every other step');
       expect(stepLine(message, 9)).toMatch(/\[retargeted by AI repair \(as reported by the run\); ran in the proof\]$/);
       expect(stepLine(message, 16)).toMatch(/\[unchanged, as the repair reports it; found in the proof, not run\]$/);
       expect(message).toContain('(none is ticked for you)');
@@ -154,7 +216,7 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     }
     // An item that hides its change: step 9 differs from the verified version, whatever the proof claims.
     const hiding = repairItem({ replayed: 15, stoppedAt: 16, stoppedBecause: 'declared write', changedSteps: [], addedSteps: [] });
-    expect(stepLine(render(String(ask.message), scope(hiding, true)), 9)).toMatch(/\[⚠ not in the approved version; ran in the proof\]$/);
+    expect(stepLine(render(String(ask.message), scope(hiding, true)), 9)).toMatch(/\[changed from version 1; ran in the proof\]$/);
   });
 
   it('a repaired document nested deeper than 64 levels is not compared and starts nothing ticked; the engine refuses to sign it, naming the limit', () => {
@@ -178,7 +240,7 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
       expect(jsonFormFields(String(ask.jsonOutput), scope(item, true, inUse, status)).some((f) => f.fieldLabel !== 'AI Repair' && f.defaultValue !== undefined)).toBe(false);
     }
     const hiding = repairItem({ replayed: 15, stoppedAt: 16, stoppedBecause: 'declared write', changedSteps: [], addedSteps: [] });
-    expect(render(String(ask.message), scope(hiding, true))).toContain('⚠ The steps the repair reports it changed or added are not the steps that differ from version 1: read the steps marked below.');
+    expect(render(String(ask.message), scope(hiding, true))).toContain('⚠ The run\'s own report of the steps AI repair changed does not match this comparison with version 1, which is what changed: read every step it names.');
   });
 
   it('the approval-by-email workflow sends a desktop repair for approval only as a higher version than the one in use; otherwise it records a refusal and stops with why', () => {

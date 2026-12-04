@@ -228,15 +228,17 @@ The `desktop-bot-with-repair` workflow pattern has this wiring ready, and keeps 
 waits for you ([Workflow patterns](../../AGENTS.md#workflow-patterns)). When the repair stops before a step that
 saves, sends or submits (or a changed command it may not click before approval, below), the work of that run was not
 done: nothing comes out on **Data**, the pattern ends the run as failed with why, and the approval does not run the
-bot. Once you approve, the next run uses the new version.
+bot. Once you approve, the next run uses the new version. A run that fails while that version waits says first, in its
+message and its run log row, that the version waits for your approval.
 
 The next run that fails asks the model once. It looks at the app's window, as a list of its controls and as a
 screenshot on which password fields and the values the bot typed are covered black (turn **Options → Show the Model
 Screenshots** off to send none), points the failed steps at
 the controls they moved to, starts the app again and replays the steps to prove them, without running anything that
 looks like a save. The result is the next version of the steps, which waits for you: the approval email lists every
-step, says which ones the repair changed or added and which ones it proved, and you tick the steps that save, send or
-submit again. Ticks start from your approved version on the steps it did not change. Once you approve, the next run
+step, says which ones changed from your approved version, were added or were taken out, compared with that version
+itself (or, when it cannot be compared, which ones the repair reports it changed or added), and which ones it proved,
+and you tick the steps that save, send or submit again. Ticks start from your approved version on the steps it did not change. Once you approve, the next run
 uses the new version without the model. A repair that fails is not tried again until you approve a new version,
 change the Goal, or change **Options → AI Repair Reset Key**. Details: [Steps](../reference/steps.md#ai-repair).
 
