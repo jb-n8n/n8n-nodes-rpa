@@ -249,6 +249,11 @@ with every browser write blocked, and on the desktop only in the runner's repair
   (the approver not on its Approver Allowlist, a missing credential), or a higher version was approved meanwhile, the
   row is marked `failed`, not `rejected`, and the approver gets a mail saying it was not signed and why. The data feed
   does not repair that bot again while that row is newer than the version in use.
+  For a repair, the emails and the review page show each step the repair changed, added or removed as it was in the
+  approved version and as it is now. What it was comes only from the stored row of that version, worded by Sign Steps'
+  check and only when the row's signature fits, never from what the repair sends; when that is missing, they say so and
+  to read every step. Each email subject and review page title names the version with the first 8 characters of its
+  steps hash, so two step lists sent as one version number do not read alike.
 - **What each step says.** The review page builds each step's sentence from the step itself: what it does, where, and
   the value it types or chooses. A secret's or a variable's value is never shown. A variable is marked from what the step
   types or chooses, never from its description. A step's description comes from
@@ -894,7 +899,9 @@ the gated keys and the export folder. n8n cannot switch it off.
     submenu and whose label does not end in an ellipsis (...). Probe mode clicks no command in a dialog (a window with an owner, or a
     Win32 dialog such as a message box), because a dialog's buttons answer whatever it asks. Until the policy lists
     at least one write control of the app, it clicks no command anywhere. Once one is listed, it may click any command
-    the policy does not list, so a partial list is not enough: it must hold every control that changes data.
+    the policy does not list, so a partial list is not enough: it must hold every control that changes data. It never
+    clicks a command whose name has no letter, such as an icon-only button (a trash can, a send arrow), since there are no
+    words to read: list it under the policy's write controls if it writes, or approve a step that clicks it.
   A step that would type, choose, check or press another key on a new control is never run before approval, nor is a
   declared write step, a step the review page flags as a candidate write (a click on a control with a write word, or
   any key that is not plain navigation: Tab, arrows, Home, End, PageUp, PageDown, Escape), or anything after one. The exception is signing in, right after a step that types a
@@ -917,7 +924,7 @@ the gated keys and the export folder. n8n cannot switch it off.
   outside a dialog, in an app whose policy lists write controls.
   List all of an app's write controls in the runner's policy before you turn on AI repair, whatever their labels and
   including those the recording never clicked: a command outside a dialog that the policy does not list and whose name
-  has no write word is clicked once before approval. Listing only buttons such as Save, Post or Submit protects nothing
+  has a letter but no write word is clicked once before approval. Listing only buttons such as Save, Post or Submit protects nothing
   new (their words already stop probe mode) and removes the one rule that guarded the others, such as "Process" or
   "Close period".
 - In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
@@ -1008,7 +1015,10 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
   is told to keep and the mail to the approvers, which shows every signed version.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
-  detected.
+  detected. The browser agent reads these words in English and, from the word file the desktop reads
+  (`packages/engine/src/policy/language-words.json`), in German, French, Spanish and Japanese (`löschen`, `supprimer`,
+  `eliminar`, `削除`). It refuses a control whose name, text or address has one, and such an address ends the run. A few
+  of those words are English words too (`payer`, `suppression`, `remover`): on an English site a repair stops there.
 - **DNS lookups.** A remote browser may look up a host name a page mentions, so the name can reach a DNS server. With
   a remote browser a name whose answer changes can lead a navigation to an address on the browser's own network
   ([Names a remote browser looks up](#names-a-remote-browser-looks-up)).

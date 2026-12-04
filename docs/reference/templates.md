@@ -311,8 +311,9 @@ sent for approval: these steps of <name> are already approved as version N, and 
 changed.` and the row stays `active`. While they still wait for the approver, a second approval of them is refused the
 same way (`Not sent for approval: these steps of <name> already wait for the approver as version N. Wait for that
 answer. Nothing was signed.`). A rejected,
-expired or failed version may be proposed again. Then it writes a `pending` row that expires after
-`approvalTimeoutHours` (72), then:
+expired or failed version may be proposed again, with other steps too, so every email subject and review page title
+names the version with the first 8 characters of its steps hash, `version 3 (51d1d3ba)`. Then it writes a `pending` row
+that expires after `approvalTimeoutHours` (72), then:
 - **Browser steps**: a review email with the safety flags first, in red, then the steps the import left out, the steps
   as the review page words them (a description that says something else in grey, in red when it names another action or
   site), the evidence, the change list and the before and after screenshots. Then an approval email with the same steps
@@ -325,12 +326,18 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
   reads `(the AI describes it as: …)`, on the review page too; the red mark is the same whoever wrote it. **What
   changed**: for a repair, **The approved version** reads the approved row (active or superseded, signed) of the version
   it started from, and **Check the approved version** (Sign Steps with **Check Only**, with the same RPA Step Signing
-  and RPA Site Login as **Sign steps**) checks its signature as a run does. When it fits, the emails say what changed
-  from it in the import review page's words (removed, added, moved, and each changed step with its old and new number).
-  When no such row fits (none, or one edited in the table), they say the steps could not be compared with an approved
-  version, so every step must be read, and show the change list the repair reports about itself. The change list
-  compares the steps themselves, not their intents, so a step that clicks another element is listed even when its intent
-  reads the same. For an import, where every entry is a step added, the emails leave it out: it would repeat the steps.
+  and RPA Site Login as **Sign steps**) checks its signature as a run does. When it fits, the emails and the review page
+  say what changed from it in the import review page's words (removed, added, moved, and each changed step with its old
+  and new number). Under that, for each step the repair changed, added or removed, a line gives the step as it was in
+  the approved version and a line as it is now, in the step list's words (`Step 7 was: …`, `Step 7 is now: …`). What a
+  step was comes from **Check the approved version**, which words the steps of that row only when its signature fits,
+  never from the item; what it is now is the step list Sign steps builds again. At most 10 steps get these lines, and a
+  last line says how many more changed and to read every step; a step's words stop after 400 characters, with `…`. When
+  the approved version's words are missing, a line says so instead. When no such row fits (none, or one edited in the
+  table), they say the steps could not be compared with an approved version, so every step must be read, and show the
+  change list the repair reports about itself. The change list compares the steps themselves, not their intents, so a
+  step that clicks another element is listed even when its intent reads the same. For an import, where every entry is
+  a step added, the emails leave it out: it would repeat the steps.
   Sign Steps builds the steps and that list again and refuses to sign when they differ; it never reads the stored row
   the emails compare with. By email no optional group and no allowed request is signed. So steps that need a request
   allowed are not sent for approval: an import's test run stopped in them at a request they send (partly replayed), or
@@ -339,12 +346,15 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
   `rejected`; **Email refusal** tells the approver why, and the run stops with `Not sent for approval: … Approve it on
   the import form, where the requests it needs can be ticked. Nothing was signed.`
   The import form and RPA: Coding agent access do not send such steps: they say to approve them on the import form.
-- **Desktop steps**: one email, `Approve desktop steps version <version> for <name>?`, with the numbered steps and a
-  **Review and decide** button, to a form with **Decision**, **AI Repair**, **Pictures** and the candidate writes as tick boxes, none ticked to start.
+- **Desktop steps**: one email, `Approve desktop steps version <version> (<hash>) for <name>?`, with the numbered
+  steps and a **Review and decide** button, to a form with **Decision**, **AI Repair**, **Pictures** and the candidate
+  writes as tick boxes, none ticked to start.
   A desktop AI repair (version N+1 of N, with its proof) is reviewed whole, as an import is, and the email adds: the
   proof's evidence line, as the run reported it; what changed from version N, only when **The approved version** finds
   its row, that row is the active one (**The active version**) and **Check the approved version** says its signature
-  fits (otherwise that it could not be compared); and, on each step, whether it is as approved in version N,
+  fits (otherwise that it could not be compared), with the same lines for each step it changed, added or removed as it
+  was in version N and as it is now (the words of the details of every step, the same 10 steps and 400 characters at
+  most), on the review page too; and, on each step, whether it is as approved in version N,
   retargeted or added by the repair (as the run reported it), and whether the proof ran it, only found it, or did not
   reach it. "As approved" comes from that verified active row, never from the item, and a line warns when the steps
   the repair reports it changed are not the ones that differ. The steps the repair did not change start ticked as
@@ -634,7 +644,7 @@ made now has its columns in this order, the ones a person reads first.
 | Column | Type | Meaning |
 |---|---|---|
 | `name` | string | The step list's name |
-| `code` | string | Error code, empty on success |
+| `code` | string | Error code, empty on success and on a run whose desktop repair stopped before a step that writes (the `desktop-bot-with-repair` pattern: its `message` says the work was not done) |
 | `message` | string | What failed, as Run Steps' error item says it (masked as the node masks it), cut to 1,000 characters. Empty on success |
 | `guidance` | string | What to do about it: the same text as the node error's description. Empty on success |
 | `file` | string | The name of the file the run returned, empty when none |

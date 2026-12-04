@@ -1145,6 +1145,83 @@ public sealed class ServiceTests : IDisposable
         Assert.Single(_h.Desktop.Performed);
     }
 
+    // Issue 123: a command whose name has no letter (an icon-only toolbar button: a trash can, a send arrow) has no words
+    // to read, so once the policy lists one write control of the app, probe mode would click it before approval.
+
+    private const string NamelessCommandRefusal =
+        "policy_refused: the target runs a command and its name has no letter, so probe mode never acts on it; list it under writeControls if it writes, or give the repair an approved step that clicks it";
+
+    [Theory]
+    [InlineData("Button", "", "1001")]
+    [InlineData("Button", "\U0001F5D1", "1002")]
+    [InlineData("Button", " → ", "1003")]
+    [InlineData("Button", "+\tCtrl+N", "1004")]
+    [InlineData("SplitButton", "", "1005")]
+    [InlineData("Hyperlink", "42", "1006")]
+    [InlineData("MenuItem", "✕", "1007")]
+    public void Probe_mode_with_the_apps_write_controls_refuses_a_command_whose_name_has_no_letter(string type, string name, string id)
+    {
+        // The policy lists btnPost of the app, so neither the no-write-control rule nor any word holds the click back.
+        BeginWithPlainWindow(_h).Child(type, name, id);
+        var e = _h.Err("act", Probe(Id(id)), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(NamelessCommandRefusal, e["message"]!.GetValue<string>());
+        Assert.Empty(_h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void Probe_mode_does_not_take_an_automation_id_with_letters_for_a_name()
+    {
+        // A developer's id (toolStripButton7, button1) says nothing of what the button does; only its name is read here.
+        // An id with a write or destructive word (btnReject) is still refused by that word first.
+        BeginWithPlainWindow(_h).Child("Button", "", "toolStripButton7");
+        var e = _h.Err("act", Probe(Id("toolStripButton7")), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(NamelessCommandRefusal, e["message"]!.GetValue<string>());
+        Assert.Empty(_h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void A_nameless_command_listed_as_a_write_control_keeps_the_declared_write_control_refusal()
+    {
+        using var app = new Harness();
+        using var h = WithWriteControls(app, """{ "exe": "ErpDemo.exe", "automationId": "1001" }""");
+        BeginWithPlainWindow(h).Child("Button", "", "1001");
+        var e = h.Err("act", ProbeId("1001"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is a declared write control; probe mode never acts on it", e["message"]!.GetValue<string>());
+        Assert.Empty(h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void A_nameless_command_while_the_policy_lists_no_write_control_keeps_that_refusal()
+    {
+        // The engine reads that refusal's words (NO_WRITE_CONTROL_REFUSAL): it comes first.
+        using var app = new Harness();
+        using var h = WithWriteControls(app);
+        BeginWithPlainWindow(h).Child("Button", "", "1001");
+        var e = h.Err("act", ProbeId("1001"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(NoWriteControlsRefusal, e["message"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("Button", "検索", "btnKensaku", false)]
+    [InlineData("Button", "Поиск", "btnPoisk", false)]
+    [InlineData("Button", "\U0001F50D Find", "btnFind2", false)]
+    [InlineData("Button", "\U00020BB7", "btnKanji", false)]
+    [InlineData("Button", "...", "btnBrowse", false)]
+    [InlineData("Button", "", "btnMore", true)]
+    [InlineData("MenuItem", "", "mnuMore", true)]
+    [InlineData("TabItem", "", "1101", false)]
+    [InlineData("ListItem", "", "1102", false)]
+    [InlineData("TreeItem", "▶", "1103", false)]
+    public void Probe_mode_with_the_apps_write_controls_clicks_a_named_command_and_what_selects_or_opens_without_a_name(string type, string name, string id, bool expandable)
+    {
+        // A letter of any script names a command (a letter outside the Basic Multilingual Plane too). A control that
+        // selects (tab, list and tree item) or opens something (a drop-down, a submenu, a label ending in an ellipsis)
+        // runs no command, so its name is not read here.
+        BeginWithPlainWindow(_h).Child(type, name, id, n => n.Expandable = expandable);
+        _h.Ok("act", Probe(Id(id)));
+        Assert.Single(_h.Desktop.Performed);
+    }
+
     [Fact]
     public void A_re_resolved_element_gets_the_structural_probe_checks()
     {

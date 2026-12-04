@@ -6,6 +6,7 @@ import * as engine from 'n8n-rpa-engine';
 import type { IDataObject } from 'n8n-workflow';
 import { EXPECTED } from '../../engine/test/fixtures/erp-steps.js';
 import { repairStopReport } from '../../engine/src/desktop/repair/stop-report.js';
+import { approvedStepTexts } from '../nodes/Playwright/format.js';
 import { desktopRepairedStepsJson } from '../nodes/Playwright/output.js';
 import { byName, evaluate, jsonFormFields, load, render } from './template-harness.js';
 
@@ -34,12 +35,19 @@ function repairItem(proof: IDataObject = { replayed: 15, stoppedAt: 16, stoppedB
   return desktopRepairedStepsJson(engine, proposal as never, undefined, ['password']);
 }
 
+/**
+ * What Check the approved version (Sign Steps, Check Only) gives for version 1's row: whether its signature fits and,
+ * only when it does, the words of its steps (approvedStepTexts, as Check Only builds them; sign-steps.test.ts checks that).
+ */
+const checkOf = (fits: boolean) => ({
+  checkOnly: true, approvedVersion: { version: 1, desktop: true, signatureFits: fits, ...(fits ? { stepTexts: approvedStepTexts(engine, JSON.parse(v1Row.steps)) } : {}) },
+});
 const scope = (item: IDataObject, fits: boolean | 'none', inUse: number[] = [1], baseStatus = 'active') => ({
   $: (name: string) => {
     if (name === 'The active version') return { isExecuted: true, all: () => (inUse.length ? inUse.map((version) => ({ json: { ...v1Row, version, status: 'active' } })) : [{ json: {} }]) };
     if (name === 'Settings') return { item: { json: { approvalTimeoutHours: 72 } } };
     if (name === 'The approved version') return { isExecuted: true, all: () => (fits === 'none' ? [] : [{ json: { ...v1Row, status: baseStatus } }]) };
-    if (name === 'Check the approved version') return { isExecuted: true, all: () => (fits === 'none' ? [] : [{ json: { checkOnly: true, approvedVersion: { version: 1, desktop: true, signatureFits: fits } } }]) };
+    if (name === 'Check the approved version') return { isExecuted: true, all: () => (fits === 'none' ? [] : [{ json: checkOf(fits) }]) };
     return { item: { json: item } };
   },
 });
@@ -106,6 +114,31 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     expect(render(String((ask.options as IDataObject).responseFormDescription), scope(item, true))).toContain('the ones your approved version marked start ticked');
   });
 
+  it('the email and the review page show the step the repair retargeted as it was in version 1 and as it is now, in the words of the details of every step', () => {
+    const item = repairItem();
+    // Before: version 1's step 9 as Check the approved version words it from the stored row. Now: the item's change list
+    // (the details of every step), which Sign Steps builds again from the steps before it signs.
+    const was = engine.describeDesktopStep((JSON.parse(v1Row.steps) as { steps: never[] }).steps[8]);
+    const now = String((item.changes as { now: string }[])[8].now);
+    expect(was).toMatch(/^Click Search \(click "Button" id "btnSearch" name "Search" in window app "erpdemo\.exe" title "ERP Demo - Line items" or /);
+    expect(now).toMatch(/^Click Find \(click "Button" id "btnFind" name "Find" in window app "erpdemo\.exe"/);
+    const message = render(String(ask.message), scope(item, true));
+    expect(message).toContain(`(which steps are writes is not compared: you tick them again)\nStep 9 was: ${was}\nStep 9 is now: ${now}\nVersion 1 marked as writes`);
+    expect(message).toContain(`\nStep 9: ${now}\n`);
+    // The review page: the same lines, escaped as HTML, before what a tick does.
+    const html = (x: string) => x.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+    const page = render(String((ask.options as IDataObject).responseFormDescription), scope(item, true));
+    expect(page).toMatch(/^Steps version 2 for erp-1\.\nerp-1: changed from the approved version 1: step 9: /);
+    expect(page).toContain(` (which steps are writes is not compared: you tick them again)\nStep 9 was: ${html(was)}\nStep 9 is now: ${html(now)}\n Tick the steps that save, send or submit`);
+    // No version that fits: no "was" in either.
+    for (const fits of [false, 'none'] as const) {
+      for (const out of [render(String(ask.message), scope(item, fits)), render(String((ask.options as IDataObject).responseFormDescription), scope(item, fits))]) {
+        expect(out).not.toContain('was: ');
+        expect(out).not.toContain('changed from the approved version');
+      }
+    }
+  });
+
   it('a version whose signature does not fit (or none) is not compared, nothing starts ticked, and the item\'s own claims only label steps', () => {
     for (const fits of [false, 'none'] as const) {
       const item = repairItem();
@@ -122,6 +155,17 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     // An item that hides its change: step 9 differs from the verified version, whatever the proof claims.
     const hiding = repairItem({ replayed: 15, stoppedAt: 16, stoppedBecause: 'declared write', changedSteps: [], addedSteps: [] });
     expect(stepLine(render(String(ask.message), scope(hiding, true)), 9)).toMatch(/\[⚠ not in the approved version; ran in the proof\]$/);
+  });
+
+  it('a repaired document nested deeper than 64 levels is not compared and starts nothing ticked; the engine refuses to sign it, naming the limit', () => {
+    const item = repairItem();
+    let deep: unknown = 'x';
+    for (let k = 0; k < 3000; k++) deep = { n: deep };
+    const doc = item.steps as { steps: IDataObject[] };
+    doc.steps[0] = { ...doc.steps[0], deep } as IDataObject;
+    const fields = jsonFormFields(String(ask.jsonOutput), scope(item, true));
+    expect(fields.some((f) => f.fieldLabel !== 'AI Repair' && f.defaultValue !== undefined)).toBe(false);
+    expect(() => engine.parseDesktopScript(item.steps)).toThrow('A step document may nest objects and lists at most 64 levels deep.');
   });
 
   it('a base that is no longer the version in use: a warning, no comparison, no ticks; claims that differ from the comparison: a warning', () => {

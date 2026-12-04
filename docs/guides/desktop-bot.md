@@ -224,6 +224,11 @@ After an update of the app, a step may no longer find its control: the run fails
 To let the bot repair itself, follow the note on the RPA node: connect a chat model to its **Model** input, turn on
 **AI Repair** and write the **Goal** in plain words (for example "Export the line items of company 1000 for 2026 as a
 CSV file"), then send its **Repaired Steps** output to **RPA: Approve by email**. Repair stays off until you do.
+The `desktop-bot-with-repair` workflow pattern has this wiring ready, and keeps repair off while a repaired version
+waits for you ([Workflow patterns](../../AGENTS.md#workflow-patterns)). When the repair stops before a step that
+saves, sends or submits (or a changed command it may not click before approval, below), the work of that run was not
+done: nothing comes out on **Data**, the pattern ends the run as failed with why, and the approval does not run the
+bot. Once you approve, the next run uses the new version.
 
 The next run that fails asks the model once. It looks at the app's window, as a list of its controls and as a
 screenshot on which password fields and the values the bot typed are covered black (turn **Options → Show the Model

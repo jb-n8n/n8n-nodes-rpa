@@ -215,6 +215,7 @@ export const WORKFLOW_NEW_USAGE = [
   '                                                    Workflow, optional exports and each file written to disk',
   '                           desktop-bot              one Windows desktop bot on a schedule',
   '                           bot-with-repair          one browser bot that repairs itself with AI, for approval',
+  '                           desktop-bot-with-repair  one Windows desktop bot that repairs itself with AI, for approval',
   '                           queue-add-items          adds one RPA Control queue item per row of work, never twice for',
   '                                                    the same reference',
   '                           queue-work-items         one desktop bot that works the queue item by item and completes',

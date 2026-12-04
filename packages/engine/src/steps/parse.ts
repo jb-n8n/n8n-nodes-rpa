@@ -3,6 +3,7 @@ import {
   BROWSER_STEPS_NEED_BROWSER, browserLocatorOnDesktop, browserStepOnDesktop, DESKTOP_STEPS_NEED_RUNNER, desktopLocatorInBrowser, exportDirOnlyInFill,
   FIRST_STEP_GOTO, groupFirstStep, groupGuardsWrite, groupNotContiguous, groupVarSecret, reservedTemplate, secretFillValue, varInWriteLocator, varNotRendered, whenVarOnWrite, whenVarSecret,
 } from '../messages.js';
+import { fitsText, NAME_LIMIT, NO_CONTROLS, START_LIMIT, TEXT_LIMITS, TOO_DEEP, tooDeep } from '../document-limits.js';
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { secretFillVariables } from '../secrets/secret-fills.js';
 import { browserKeyProblem } from './browser-keys.js';
@@ -542,6 +543,8 @@ function checkStep(s: unknown, path: string, issues: string[], nested: boolean) 
  * `opts.defaultStartUrl`. Hashing and signatures always use the raw input, never this clone.
  */
 export function parseScript(input: unknown, opts: { defaultStartUrl?: string } = {}): Script {
+  // First, before anything walks the document.
+  if (tooDeep(input)) throw new ScriptShapeError([TOO_DEEP]);
   const issues: string[] = [];
   const doc: unknown = Array.isArray(input) ? { steps: input } : input;
   if (!isObj(doc)) throw new ScriptShapeError(['the steps must be an object']);
@@ -553,7 +556,8 @@ export function parseScript(input: unknown, opts: { defaultStartUrl?: string } =
   for (const k of Object.keys(doc)) if (!['surface', 'name', 'version', 'startUrl', 'interrupts', 'steps'].includes(k)) issues.push(`the steps have the unknown key "${k}"`);
   checkBrowserTemplates(doc.steps, issues);
   checkBrowserWriteLocators(doc.steps, issues);
-  if (doc.name !== undefined && !isStr(doc.name)) issues.push('name must be a non-empty string');
+  // The name and the start host as signing takes them (document-limits.ts), so a document that parses can be signed.
+  if (doc.name !== undefined && !fitsText(doc.name, 1, TEXT_LIMITS.name)) issues.push(NAME_LIMIT);
   if (doc.version !== undefined && !isInt(doc.version, 1, Number.MAX_SAFE_INTEGER)) issues.push('version must be a positive integer');
   let startUrl: string | undefined;
   if (doc.startUrl !== undefined) {
@@ -566,6 +570,7 @@ export function parseScript(input: unknown, opts: { defaultStartUrl?: string } =
     startUrl = absoluteHttpUrl(first?.goto) ?? absoluteHttpUrl(opts.defaultStartUrl);
     if (startUrl === undefined) issues.push(FIRST_STEP_GOTO);
   }
+  if (startUrl !== undefined && !fitsText(new URL(startUrl).host, 1, TEXT_LIMITS.start)) issues.push(START_LIMIT);
   if (doc.interrupts !== undefined) {
     if (!Array.isArray(doc.interrupts)) issues.push('interrupts must be an array');
     else doc.interrupts.forEach((it, i) => {
@@ -898,6 +903,7 @@ export function isDesktopDocument(raw: unknown): boolean {
  * template except {{$exportDir}} in a fill value. Like parseScript, hashing and signatures use the raw input.
  */
 export function parseDesktopScript(input: unknown): DesktopScript {
+  if (tooDeep(input)) throw new ScriptShapeError([TOO_DEEP]);
   const issues: string[] = [];
   if (!isObj(input)) throw new ScriptShapeError(['the steps must be an object']);
   const doc = input;
@@ -905,12 +911,13 @@ export function parseDesktopScript(input: unknown): DesktopScript {
   if (surface !== 'desktop') throw new ScriptShapeError([surface === undefined || surface === 'browser' ? BROWSER_STEPS_NEED_BROWSER : SURFACE_INVALID]);
   for (const k of Object.keys(doc)) if (!['surface', 'name', 'version', 'app', 'interrupts', 'steps'].includes(k)) issues.push(`the steps have the unknown key "${k}"`);
   if (Object.hasOwn(doc, 'startUrl')) issues.push('startUrl is a browser setting, not allowed in a desktop step set: set app instead');
-  if (doc.name !== undefined && !isStr(doc.name)) issues.push('name must be a non-empty string');
+  if (doc.name !== undefined && !fitsText(doc.name, 1, TEXT_LIMITS.name)) issues.push(NAME_LIMIT);
   if (doc.version !== undefined && !isInt(doc.version, 1, Number.MAX_SAFE_INTEGER)) issues.push('version must be a positive integer');
   if (!isObj(doc.app)) issues.push('app must be an object with exe');
   else {
     checkKeys(doc.app, ['exe', 'args'], 'app', issues);
-    if (!isText(doc.app.exe, 260) || doc.app.exe.includes('{{')) issues.push('app.exe must be a non-empty single-line file name or path of at most 260 characters, without templates');
+    // At most 260 and no control character: `desktop app <exe>`, what signing binds, then fits its start (START_LIMIT).
+    if (!fitsText(doc.app.exe, 1, 260) || doc.app.exe.includes('{{')) issues.push(`app.exe must be a file name or path of 1 to 260 characters ${NO_CONTROLS}, without templates`);
     const args = doc.app.args;
     if (args !== undefined && !(Array.isArray(args) && args.length <= 50 && args.every((a) => typeof a === 'string' && a.length <= 1000 && !a.includes('{{')))) {
       issues.push('app.args must be at most 50 strings of at most 1000 characters, without templates');

@@ -27,8 +27,10 @@ import {
 import {
   acceptKey, encodeFrame, FrameReader, MAX_FRAGMENTS, MAX_PINGS_WHILE_UNSENT, MAX_UNSENT_BYTES, OPCODE, PingAnswers, WS_CLOSE, WsProtocolError,
 } from '../src/desktop/ws.js';
+import { NAME_LIMIT } from '../src/document-limits.js';
 import { runnerTooOldFor } from '../src/messages.js';
 import { scriptHash, signScript } from '../src/sign.js';
+import { parseDesktopScript } from '../src/steps/parse.js';
 import type { DesktopLocator } from '../src/types.js';
 import { FakeControl, type FakeControlMachine } from './fake-control.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from './fake-runner.js';
@@ -313,10 +315,14 @@ describe('a desktop run through RPA Control', () => {
   });
 
   it('declares no bot name the protocol would refuse, and runs', async () => {
-    const { control } = await service(['win-01']);
-    const doc = { ...SIGN_IN, name: `erp${BELL}orders` };
-    expect((await run({ script: doc, trust: signed(doc), control: endpoint(control) })).ok).toBe(true);
-    expect(control.requests[0].run.bot).toBeUndefined();
+    // A name with a control character never gets here: the parser refuses it, as signing does.
+    expect(() => parseDesktopScript({ ...SIGN_IN, name: `erp${BELL}orders` })).toThrow(NAME_LIMIT);
+    for (const name of ['x'.repeat(CONTROL_LIMITS.maxBotNameChars + 1), `erp${RLO}orders`]) {
+      const { control } = await service(['win-01']);
+      const doc = { ...SIGN_IN, name };
+      expect((await run({ script: doc, trust: signed(doc), control: endpoint(control) })).ok).toBe(true);
+      expect(control.requests[0].run.bot).toBeUndefined();
+    }
   });
 
   it('gives no_free_machine (HTTP 409 when RPA Control knows at once) as busy, typed, and does not connect again', async () => {

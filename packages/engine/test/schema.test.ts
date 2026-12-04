@@ -214,6 +214,12 @@ describe('the step-document JSON Schema', () => {
       ['more than 200 steps', doc(...Array.from({ length: 201 }, () => step({ click: loc })))],
       ['a startUrl that is not http(s)', { startUrl: 'ftp://example.com/', steps: [step({ click: loc })] }],
       ['a version of 0', { ...doc(step({ click: loc })), version: 0 }],
+      // The name as signing takes it (document-limits.ts): 1 to 1,024 characters with no control characters.
+      ['a name over 1,024 characters', { ...doc(step({ click: loc })), name: 'n'.repeat(1025) }],
+      ['a name with a tab', { ...doc(step({ click: loc })), name: 'orders\texport' }],
+      ['a name with a line break', { ...doc(step({ click: loc })), name: 'orders\nexport' }],
+      ['a name with a C1 control', { ...doc(step({ click: loc })), name: 'orders\u0085export' }],
+      ['a name with DEL', { ...doc(step({ click: loc })), name: 'orders\u007f' }],
       ['two verbs in one step', doc(step({ click: loc, popup: { trigger: loc } }))],
       ['no verb', doc(step({}))],
       ['no intent', doc({ click: loc })],
@@ -399,6 +405,12 @@ describe('the step-document JSON Schema', () => {
       ['an optional group split by another step', doc({ intent: 'x', click: loc, runIf: 'g' }, { intent: 'y', click: loc }, { intent: 'z', click: loc, runIf: 'g' })],
       ['a group that holds a check before a write', doc({ intent: 'x', waitFor: { target: loc }, runIf: 'g' }, { intent: 'y', click: loc, allow: [{ method: 'POST', host: 'example.com', path: '/x' }] })],
       ['a condition on the new-password variable', doc({ intent: 'x', signIn: { username: loc, password: loc, submit: loc, changePassword: { detect: loc, current: loc, new: [loc], submit: loc, value: '{{var.pw}}' } } }, { intent: 'y', click: loc, when: { var: 'pw', equals: 'x' } })],
+      // 9. objects and lists nest at most 64 levels deep (here a chain of within: the document is level 1)
+      ['a locator 65 levels deep', doc({ intent: 'x', click: Array.from({ length: 61 }).reduce<Record<string, unknown>>((inner) => ({ css: 'a', within: inner }), { css: 'a' }) })],
+      // 4 and 5 again: the start host's 512 characters are counted on the host as a URL parser reads it, and a lone
+      // UTF-16 surrogate in a name is not a character JSON Schema can see
+      ['a start host over 512 characters', { startUrl: `https://${'a'.repeat(509)}.com/`, steps: [{ intent: 'x', click: loc }] }],
+      ['a name with a lone surrogate', { ...doc({ intent: 'x', click: loc }), name: 'orders\ud800' }],
     ];
     for (const [what, d] of gaps) {
       expect(parses(d), `parseScript accepts ${what}`).toBe(false);
