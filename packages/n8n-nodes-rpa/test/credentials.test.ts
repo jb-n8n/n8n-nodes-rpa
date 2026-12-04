@@ -298,6 +298,10 @@ describe('credential types', () => {
       expect(siteLoginConfig(read as never).policy.signedRequestsNeedForms, String(given)).toBe(want);
     }
     expect(props.find((p) => p.name === 'navHosts')?.description).toContain("Empty means the login page's site only");
+    // Frame-host to frame-host requests pass in every run but AI repair's session and proof (noWritePolicy): the field says so.
+    expect(props.find((p) => p.name === 'frameHosts')?.description).toBe(
+      'Hosts embedded frames (for example a CAPTCHA widget) may load, one per line. Never opened as pages. Frames on these sites may send requests to one another, writes included, at any time in a run except during AI repair and its proof: list only the sites a frame needs, such as a CAPTCHA or a sign-in widget.',
+    );
     expect(props.find((p) => p.name === 'login')?.description).toBe(
       "Every address of the sign-in, as host/path, one per line: each page the address bar shows (user name, password, code) and each address a sign-in form posts to, which the address bar does not show (the run's error names it). Empty means the login page.",
     );

@@ -65,9 +65,11 @@ resource "aws_ecs_task_definition" "migrate" {
   }
 
   # What the task needs to run is in place before it can (on apply, and for a targeted apply of this resource): its
-  # role's policy, and the network rules that let it reach the database, the platform and DNS.
+  # role's policy, with rds the role passwords' values (the task definition names only the secret), and the network
+  # rules that let it reach the database, the platform and DNS.
   depends_on = [
     aws_iam_role_policy.migrate_execution,
+    aws_secretsmanager_secret_version.role,
     aws_vpc_security_group_egress_rule.task_database,
     aws_vpc_security_group_egress_rule.task_platform,
     aws_vpc_security_group_egress_rule.task_platform_prefix_list,

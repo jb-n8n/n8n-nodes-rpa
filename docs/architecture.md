@@ -333,6 +333,7 @@ the Run Steps nodes to RPA Control ([Moving from a direct runner](reference/oper
 Only AI repair (in Run Steps and in Import Steps' test run) and a browser first run with empty steps call a model,
 through the model node you connect. A secret the run knows is masked before anything is sent. A desktop repair sends a
 screenshot only when **Show the Model Screenshots** is on and the approval allows **Pictures**, with black boxes over
-password fields, typed values and secrets. The instance policy's `ai` turns AI off (`"off"`), allows desktop repair
+password fields, typed values and secrets. Only a key-pair approval can allow **Pictures**: with an HMAC (0.2) approval
+no screenshot goes. The instance policy's `ai` turns AI off (`"off"`), allows desktop repair
 from the text view only (`"text"`), or allows it (`"on"`, the default); a run takes the strictest of the policy, the
 node and the approval. Every call, what it holds and where it goes: [What the node sends to an AI model](reference/ai-data.md).

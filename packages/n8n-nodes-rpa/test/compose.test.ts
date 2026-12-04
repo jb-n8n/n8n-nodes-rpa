@@ -240,6 +240,20 @@ describe('the compose stacks', () => {
     expect(control).toMatch(/create_host_path: false/);
   });
 
+  it('RPA Control\'s approval and proxy switches set in .env reach it: passed through empty when unset, and listed in .env.example', () => {
+    const control = service(read('docker-compose.yml'), 'control');
+    const example = read('.env.example');
+    for (const name of ['RPA_CONTROL_APPROVE_NEW_MACHINES', 'RPA_CONTROL_REQUIRE_POLICY', 'RPA_CONTROL_TRUSTED_PROXIES']) {
+      // Empty when .env does not set it, which RPA Control reads as unset (the default); the value of .env when it does.
+      const setting = new RegExp(`^ {6}${name}: (.+)$`, 'm').exec(control)?.[1] ?? '';
+      expect(setting, name).toBe(`\${${name}:-}`);
+      expect(substitute(setting, {})).toBe('');
+      expect(substitute(setting, { [name]: '1' })).toBe('1');
+      // Off in .env.example, as a commented line to uncomment.
+      expect(example, name).toMatch(new RegExp(`^# ${name}=\\S+$`, 'm'));
+    }
+  });
+
   it('the desktop profile serves the one address https://RPA_CONTROL_HOST[:RPA_CONTROL_PORT]: TLS on that port, published, in RPA_CONTROL_PUBLIC_HOSTS, and the same address for n8n on the control network', () => {
     const compose = read('docker-compose.yml');
     const control = service(compose, 'control');

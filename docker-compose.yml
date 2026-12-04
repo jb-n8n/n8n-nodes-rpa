@@ -172,6 +172,11 @@ services:
       RPA_CONTROL_AUDIT_HMAC_KEY_FILE: ${RPA_CONTROL_AUDIT_HMAC_KEY_FILE:-}
       RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: ${RPA_CONTROL_AUDIT_AUTHORIZATION_FILE:-}
       RPA_CONTROL_AUDIT_CA_FILE: ${RPA_CONTROL_AUDIT_CA_FILE:-}
+      # Off unless set in .env (.env.example): new machines wait as pending until approved; a worker without a policy
+      # hash is refused; the proxies whose X-Forwarded-For the per-address limits believe.
+      RPA_CONTROL_APPROVE_NEW_MACHINES: ${RPA_CONTROL_APPROVE_NEW_MACHINES:-}
+      RPA_CONTROL_REQUIRE_POLICY: ${RPA_CONTROL_REQUIRE_POLICY:-}
+      RPA_CONTROL_TRUSTED_PROXIES: ${RPA_CONTROL_TRUSTED_PROXIES:-}
     volumes:
       - type: bind
         source: ${RPA_CONTROL_SECRETS_DIR:-./control-secrets}

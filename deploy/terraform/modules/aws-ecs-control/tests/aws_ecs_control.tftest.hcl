@@ -608,6 +608,15 @@ run "an_rds_database_with_generated_role_passwords" {
     error_message = "The role passwords are written write-only, once."
   }
   assert {
+    # The README's first install runs terraform apply -target=...aws_ecs_task_definition.migrate: a target brings only
+    # what it depends on, and the migration task cannot start while its role's secret has no value.
+    condition = (
+      length(aws_secretsmanager_secret_version.role) == 2 &&
+      can(regex("(?s)resource \"aws_ecs_task_definition\" \"migrate\" \\{.*depends_on\\s*=\\s*\\[[^\\]]*\\baws_secretsmanager_secret_version\\.role\\b[^\\]]*\\].*resource \"terraform_data\" \"migrate\"", file("${path.module}/migrate.tf")))
+    )
+    error_message = "The migration task definition depends on the role passwords' secret versions, so a targeted apply of it writes them too."
+  }
+  assert {
     # The mock gives both role secrets the same ARN; the RDS-managed master secret is named rds!db-<id>.
     condition = !strcontains(aws_iam_role_policy.execution.policy, "rds!") && toset(jsondecode(aws_iam_role_policy.execution.policy).Statement[0].Resource) == toset([
       "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-role-AbCdEf", var.tls_certificate_secret_arn, var.tls_key_secret_arn,
