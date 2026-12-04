@@ -48,8 +48,9 @@ graph LR
   WIN -- "dial out on 443, machine key" --> CTRL
   CTRL --> PG
   CTRL -- "signed audit events" --> SIEM
-  SIEM ~~~~ PAD[" "]
+  SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
   style PAD fill:none,stroke:none
+  style PAD2 fill:none,stroke:none
 ```
 
 - **A person** approves every version of a bot, on the import form or by email, before it runs.
