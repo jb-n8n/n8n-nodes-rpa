@@ -498,8 +498,9 @@ async function makeKey(name, queues) {
 
 async function phaseFill() {
   const phase = 'fill';
+  // Two client keys, the producers shared between them in turn: the adds of one key take turns (one at a time).
   const k = [await makeKey('fill-1', ['fill']), await makeKey('fill-2', ['fill'])];
-  const producers = Array.from({ length: PRODUCERS }, (_, i) => client(k[i % 2], `p${i}`, 1));
+  const producers = Array.from({ length: PRODUCERS }, (_, i) => client(k[i % k.length], `p${i}`, 1));
   const stopSampling = sampler(lead);
   const t = Date.now();
   const add = await addItems(producers, 'fill', FILL, 'f');
@@ -525,7 +526,7 @@ async function phaseFill() {
   check(phase, dupRows === DUPLICATE_REFERENCES, `${dupRows} items for ${DUPLICATE_REFERENCES} references added by ${DUPLICATE_PRODUCERS} producers each`);
   check(phase, dupOk === DUPLICATE_REFERENCES, `${DUPLICATE_REFERENCES - dupOk} of the ${DUPLICATE_REFERENCES} contested references were not one added and nine skipped with its id`);
   result.phases.fill = {
-    items: FILL, producers: PRODUCERS, seconds: seconds(tookMs), itemsPerSecond: Math.round(FILL / (tookMs / 1000)), addsPerSecond: Math.round(add.times.length / (tookMs / 1000)),
+    items: FILL, producers: PRODUCERS, clientKeys: k.length, seconds: seconds(tookMs), itemsPerSecond: Math.round(FILL / (tookMs / 1000)), addsPerSecond: Math.round(add.times.length / (tookMs / 1000)),
     addMs: spread(add.times), contested: { references: DUPLICATE_REFERENCES, producersEach: DUPLICATE_PRODUCERS, endedAsOneItem: dupOk },
     ...sampled, answers: sortedObject(answers),
   };
@@ -1749,7 +1750,7 @@ function table() {
   const rows = [['Host; PostgreSQL', `${r.environment.cpus} CPUs, ${r.environment.memoryGiB} GiB${r.environment.commit ? `, commit ${r.environment.commit.slice(0, 8)}` : ''}; ${r.environment.postgres ?? 'unknown'}; RPA Control's database pool ${r.environment.databasePoolMax}`]];
   const add = (k, v) => rows.push([k, v]);
   if (p.fill) {
-    add(`Fill: ${fmt(p.fill.items)} items in adds of 100, ${p.fill.producers} producers`, `${p.fill.seconds} s: ${fmt(p.fill.itemsPerSecond)} items/s, ${fmt(p.fill.addsPerSecond)} adds/s; add ${ms(p.fill.addMs)}`);
+    add(`Fill: ${fmt(p.fill.items)} items in adds of 100, ${p.fill.producers} producers over ${p.fill.clientKeys ?? 2} client keys`, `${p.fill.seconds} s: ${fmt(p.fill.itemsPerSecond)} items/s, ${fmt(p.fill.addsPerSecond)} adds/s; add ${ms(p.fill.addMs)}`);
     add('Fill: one reference added by 10 producers at once', `${p.fill.contested?.endedAsOneItem} of ${p.fill.contested?.references} references ended as one item`);
   }
   if (p.drain) {

@@ -64,9 +64,10 @@ jobs:
           path: ${{ runner.temp }}/control-load
           if-no-files-found: warn
 
-  # The leader's memory against machines (RPA_LOAD_SWEEP, control-load.mjs): 1,000, 4,000 and 8,000 machines, runs in
-  # flight at each, every machine busy with runs waiting, and the service listener's connection cap (8192), first with
-  # the stack's 512 MiB limit and then with 1 GiB. On a runner of its own, in parallel with the job above.
+  # The leader's memory against machines (RPA_LOAD_SWEEP, control-load.mjs) in two passes: with a 512 MiB limit, every
+  # machine busy with runs waiting (300 and 1,000 machines), then 1,000, 2,000, 4,000 and 6,000 machines with runs in
+  # flight at each; with 1 GiB, 4,000 and 8,000 machines and the service listener's connection cap (8192). A count the
+  # leader does not hold is reported and ends its pass. On a runner of its own, in parallel with the job above.
   sweep:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -84,7 +85,8 @@ jobs:
       - name: RPA Control's memory against machines, up to its connection cap
         env:
           RPA_LOAD_OUT: ${{ runner.temp }}/control-load-sweep
-          RPA_LOAD_SWEEP: "1000,4000,8000"
+          RPA_LOAD_SWEEP: "1000,2000,4000,6000"
+          RPA_LOAD_SWEEP_SECOND: "4000,8000"
           RPA_LOAD_STEADY_S: "30"
           # The load process holds up to about 8,500 machines.
           NODE_OPTIONS: --max-old-space-size=8192
