@@ -828,6 +828,21 @@ describe('the security reference', () => {
     for (const text of ['`script_untrusted`', '**Step document**', '`active`', 'tick them again']) expect(key, text).toContain(text);
   });
 
+  it('names every key that reaches a Windows machine, with what the code limits it to', () => {
+    const s = section(doc.security, '## Desktop runs').replace(/\s+/g, ' ');
+    for (const text of ['**The RPA Desktop Runner credential**', "**The RPA Control credential's client key** (`rpa_ck_…`)", '**The machine key**', '**The enrollment token** (`rpa_et_…`)',
+      'a key with queues only reaches no machine', 'only posts the RPA node\'s audit events (`POST /v1/audit`)', 'not exportable and usable by SYSTEM only',
+      'It has 1 to 500 uses (1 by default) and lasts 1 to 168 hours (24 by default)', '`RPA_CONTROL_APPROVE_NEW_MACHINES=1`']) expect(s, text).toContain(text);
+    // The code behind each: an audit key is alone (migration 0010), a pool or queue key is refused on /v1/audit, the
+    // machines route gives a queues-only key no machine, the token's limits, and the machine key's export policy.
+    expect(read('images/control/migrations/0010_audit_keys.sql')).toContain('CHECK (NOT audit OR (cardinality(pools) = 0 AND cardinality(queues) = 0))');
+    expect(read('images/control/src/audit-intake.mjs')).toMatch(/if \(!key\.audit\) return ctx\.error\(403, 'forbidden'/);
+    expect(read('images/control/src/machines-route.mjs')).toContain('a key with queues alone gets an empty list');
+    expect(read('images/control/src/tokens.mjs')).toContain('TOKEN_DEFAULTS = Object.freeze({ uses: 1, hours: 24 })');
+    expect(read('images/control/protocol/limits.mjs')).toMatch(/enrollmentTokenMaxUses: 500,\s+enrollmentTokenMaxHours: 168,/);
+    expect(read('desktop/runner/src/Rpa.Supervisor/MachineKey.cs')).toContain('ExportPolicy = CngExportPolicies.None,');
+  });
+
   it('the onboarding runbook keeps its sign-in facts', () => {
     const runbook = read('docs/onboarding/sap-lookalike.md');
     for (const text of ['may also POST the username in the background when Next is clicked', '`GetCredentialType`', 'The dev compose file passes `IDP_KMSI`',
