@@ -29,6 +29,8 @@ declare module 'n8n-rpa-sandbox/testing.js' {
 }
 declare module 'n8n-rpa-sandbox/server.js' {
   export const server: import('node:http').Server;
+  /** The release the admin page's Shuffle gives for a seed (the same seed, the same release). */
+  export function shuffled(seed: number): Record<string, unknown>;
 }
 declare module 'n8n-rpa-gate' {
   export const MIN_TOKEN_LENGTH: number;
