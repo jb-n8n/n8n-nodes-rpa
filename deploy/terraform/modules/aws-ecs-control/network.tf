@@ -256,6 +256,11 @@ resource "aws_lb_target_group" "this" {
   # /healthz on the service listener: 200 while RPA Control runs and has its database, on both tasks: the one that does
   # not lead stays a healthy target (failing it would make ECS replace it, and the other could not take over). Over
   # HTTPS when the task serves TLS (the load balancer does not check the certificate).
+  # Unhealthy after six failed checks 10 s apart, one minute, as the chart's liveness probe: ECS replaces an unhealthy
+  # target, and /healthz also fails while the database is away. RPA Control recovers by itself within a second of its
+  # database's return, so a database failover shorter than a minute replaces no task; a replacement would add a task
+  # start and a new registration to the outage, for both tasks at once. The start grace period (60 s) and the
+  # deregistration delay (30 s) do not depend on it.
   health_check {
     protocol            = local.tls_in_task ? "HTTPS" : "HTTP"
     port                = "traffic-port"
@@ -264,7 +269,7 @@ resource "aws_lb_target_group" "this" {
     interval            = 10
     timeout             = 5
     healthy_threshold   = 2
-    unhealthy_threshold = 2
+    unhealthy_threshold = 6
   }
 }
 

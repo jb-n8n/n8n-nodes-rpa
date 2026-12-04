@@ -78,7 +78,9 @@ services:
     # Same values as x-hardened, spelled out because docs/reference/operator.md quotes this service line for line (readme.test.ts).
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    mem_limit: 2g
+    # 1 GiB per session for the gate's 4 at once (BROWSER_GATE_MAX_SESSIONS), the same rule as the chart and the ECS
+    # module. Past the limit the container is stopped and every session in it ends.
+    mem_limit: 4g
     pids_limit: 1024
     # The run-server listens on the container's loopback only, on a random 128-bit path generated at each container start;
     # the gate on :3000 forwards WebSocket upgrades that carry the token. Neither the path nor the run-server's output
