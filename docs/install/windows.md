@@ -60,16 +60,16 @@ Run the script only when `gh` says the verification succeeded: it runs as admini
 zip. Without the GitHub CLI (signed in) here, check it on another machine ([section 12](#12-download-and-check-by-hand)) and copy it.
 
 The first line keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
-the latest Windows release's not marked Pre-release, such as `0.3.0`, from the
-[Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag `desktop-v<version>`). `Get-Rpa.ps1` prints its
-own SHA-256 first. That value comes from the script itself, so it says nothing about a copy you did not check first with
-`gh attestation verify`. It then downloads `rpa-windows-x64.zip` and its `.sha256` from the release, compares the zip's
-SHA-256 with that file and with the one the script names, and checks the build attestation with the GitHub CLI when `gh`
-is installed and signed in (without it, one line says so and gives the command to check it elsewhere). It unpacks into
-`C:\Program Files\RPA package\<version>`, checks that only administrators can change that folder, and starts
-`Install-Rpa.ps1` with the parameters you gave. A failed hash or attestation check stops it before anything is unpacked;
-the check of the folder's access rules comes after the unpack, before the installer starts. `-RequireAttestation` makes
-the attestation check mandatory, and `-Zip <path>` takes a zip you downloaded already (with its `.sha256` beside it).
+the latest Windows release's not marked Pre-release, such as `0.3.0`, from the [Releases
+page](https://github.com/jb-n8n/n8n-nodes-rpa/releases). `Get-Rpa.ps1` prints its own SHA-256 first. That value comes
+from the script itself, so it says nothing about a copy you did not check first with `gh attestation verify`. It then
+downloads `rpa-windows-x64.zip` and its `.sha256` from the release, compares the zip's SHA-256 with that file and with
+the one the script names, and checks the build attestation with the GitHub CLI at `C:\Program Files\GitHub CLI\gh.exe`
+when it is installed and signed in (never a `gh` on PATH; without it, two lines say so and give the command to check it
+elsewhere). It unpacks into `C:\Program Files\RPA package\<version>`, checks that only administrators can change that
+folder, and starts `Install-Rpa.ps1` with your parameters. A failed hash or attestation check stops it before anything
+is unpacked; the folder's access rules are checked after the unpack, before the installer starts. `-RequireAttestation`
+makes that check mandatory, and `-Zip <path>` takes a zip you downloaded already (with its `.sha256` beside it).
 
 ### Through RPA Control
 
@@ -442,8 +442,8 @@ characters long, with no spaces: the runner and the browser refuse to start with
 ## 11. When something fails
 
 Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs: `C:\ProgramData\RPA Runner\logs` (`runner.log`,
-`runner.out.log`, `browser.err.log`, `start-runner.log`), `supervisor\supervisor.log` there and the install folder's
-`install.log`. Each rotates at 50 MiB, an output log at each start instead, keeping `.1.log` and `.2.log`.
+`runner.out.log`, `browser.err.log`, `start-runner.log`), `C:\ProgramData\RPA Runner\supervisor\supervisor.log` and
+the install folder's `install.log`. Each rotates at 50 MiB (an output log at each start), keeping `.1.log` and `.2.log`.
 
 | What you see | What it means | What to do |
 |---|---|---|
