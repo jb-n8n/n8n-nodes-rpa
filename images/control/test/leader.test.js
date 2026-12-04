@@ -65,6 +65,9 @@ function standIn(pool, state) {
   return { isLeader: () => state.leading, fenced: pool, subscribe: () => () => {}, start: async () => {}, release: async () => {}, close: () => {} };
 }
 
+/** The answer of a replica that does not lead: both causes, since the log of that replica says which one it is. */
+const NOT_LEADER = 'This replica of RPA Control does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.';
+
 test('a replica that does not lead answers every request but /healthz and /metrics with 503 not_leader and Retry-After: 1', async () => {
   const state = { leading: false };
   const pool = fakePool();
@@ -78,6 +81,7 @@ test('a replica that does not lead answers every request but /healthz and /metri
       assert.equal(r.status, 503, `${init?.method ?? 'GET'} ${path}`);
       assert.equal(r.headers.get('retry-after'), '1', path);
       assert.equal(JSON.parse(r.body).error, 'not_leader', path);
+      assert.equal(JSON.parse(r.body).message, NOT_LEADER, path);
       assert.equal(r.headers.get('cache-control'), 'no-store');
     };
     await refused(service, '/v1/enroll', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
@@ -90,6 +94,7 @@ test('a replica that does not lead answers every request but /healthz and /metri
       assert.equal(e.status, 503, path);
       assert.equal(e.headers['retry-after'], '1', path);
       assert.equal(JSON.parse(e.body).error, 'not_leader', path);
+      assert.equal(JSON.parse(e.body).message, NOT_LEADER, path);
     }
     for (const base of [service, admin]) assert.equal((await get(base, '/healthz')).status, 200);
     const metrics = await get(admin, '/metrics');

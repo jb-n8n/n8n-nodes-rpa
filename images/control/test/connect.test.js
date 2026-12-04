@@ -1164,6 +1164,7 @@ test('a resume whose replica stopped leading while it looked the record up is an
     };
     const r = await worker(KEY, `resume=${ready.channel}`);
     assert.deepEqual([r.status, r.error, r.headers['retry-after']], [503, 'not_leader', '1']);
+    assert.equal(JSON.parse(r.body).message, 'This replica of RPA Control does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.');
     assert.equal(channels.rows.has(ready.channel), true, 'the row stays for the replica that leads');
   }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } }, leading: () => state.leading });
 });

@@ -88,7 +88,7 @@ export const MESSAGES = Object.freeze({
   method_not_allowed: 'This path does not take this method.',
   too_large: 'The request head has too many fields.',
   internal_error: 'RPA Control could not answer this request.',
-  not_leader: 'This replica of RPA Control does not lead. Try again: the replica that leads answers.',
+  not_leader: 'This replica of RPA Control does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.',
 });
 
 /**
