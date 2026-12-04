@@ -5,11 +5,11 @@ first so we can agree on the approach.
 
 ## Build and test
 
-You need Node.js 22.12 or later, pnpm 10.32.1 (`corepack enable` picks up the pinned version on Node 22 and 24; Node 25
-and later ship without corepack, so use `npm install -g pnpm@10.32.1`), Docker with Compose for the stack, and a local
-Chromium for the engine tests (`npx playwright@1.63.0 install chromium`). Building the templates and the workflow
-patterns (`pnpm --filter n8n-nodes-rpa templates`) needs Node.js 22.18 or later: it reads the node's TypeScript
-directly. The node's tests run on Node.js 22.12 or later; only the tests of n8n's vm expression engine need Node.js 24
+You need Node.js 22.12 or later (22.20 or later for RPA Control), pnpm 10.32.1 (`corepack enable` picks up the pinned
+version on Node 22 and 24; Node 25 and later ship without corepack, so use `npm install -g pnpm@10.32.1`), Docker with
+Compose for the stack, and a local Chromium for the engine tests (`npx playwright@1.63.0 install chromium`). Building
+the templates and the workflow patterns (`pnpm --filter n8n-nodes-rpa templates`) needs Node.js 22.18 or later: it
+reads the node's TypeScript directly. The node's tests run on Node.js 22.12 or later; only the tests of n8n's vm expression engine need Node.js 24
 or later (its `isolated-vm` has no build for Node 22) and are skipped below it.
 
 ```bash
@@ -51,9 +51,10 @@ is synthetic.
 
 **Layout.** `packages/engine` (the engine, bundled into the node), `packages/n8n-nodes-rpa` (the node, its credentials
 and templates), `packages/eval` (the heal-rate eval and acceptance tests), `sandbox/portal` (the sample site),
-`images/browser` (the `rpa-browser` image: run-server, token gate, supervisor), `docker/` (the n8n image), `deploy/`
-(Helm chart, Terraform, the configure script), `desktop/` (the Windows runner, recorder, policy tool and installer) and
-`docs/` (guides, reference, install and deploy runbooks).
+`images/browser` (the `rpa-browser` image: run-server, token gate, supervisor), `images/control` (RPA Control),
+`docker/` (the n8n image), `deploy/` (Helm chart, Terraform, the configure script), `desktop/` (the Windows runner,
+recorder, policy tool and installer), `AGENTS.md` and `skills/` (the guide and skill for coding agents) and `docs/`
+(guides, reference, install and deploy runbooks).
 
 ## Changes
 
