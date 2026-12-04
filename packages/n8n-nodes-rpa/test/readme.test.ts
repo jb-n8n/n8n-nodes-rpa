@@ -363,6 +363,10 @@ describe('the fleet guide (the MSI)', () => {
     for (const h of ['## 2. Intune: a Win32 app', '## 3. Configuration Manager: an application', '## 4. Enrollment tokens', '## 5. Enroll at first boot, never image an enrolled machine',
       '## 6. Upgrade', '## 7. Network: the proxy and RPA Control\'s certificate', '## 8. Application control and checking the package', '## 9. Uninstall']) expect(doc.fleet, h).toContain(`\n${h}\n`);
     for (const text of ['Detection rule', 'Supersedence', 'AppLocker', 'WDAC', 'bypass list', 'CONTROL_CA']) expect(doc.fleet, text).toContain(text);
+    // What a security team asks before a rollout: no exclusion, what was measured, and what RPA does that a product may flag.
+    for (const text of ['RPA needs no exclusion from scanning', 'Microsoft Defender Antivirus', 'gave no detection', 'try your own\nbefore a rollout', 'L$RpaRunnerBotPassword', 'Remote Desktop connection from the machine to itself', '`-ExecutionPolicy Bypass`']) expect(doc.fleet, text).toContain(text);
+    expect(doc.windows).toContain('### Running with nobody signed in');
+    expect(doc.windows).toContain('LSA secret `L$RpaRunnerBotPassword`');
     expect(doc.windows).toContain('[the MSI](windows-fleet.md)');
   });
 });
