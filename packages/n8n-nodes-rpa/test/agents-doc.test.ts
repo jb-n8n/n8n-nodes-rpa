@@ -368,7 +368,7 @@ describe('AGENTS.md: the recipe after the entry', () => {
   });
 
   it('desktop repairs arrive by email like browser ones; the first version goes through the import form', () => {
-    expect(oneLine(section(AGENTS, 'Repairs'))).toMatch(/Desktop bots repair the same way and arrive by email too \(\[Desktop bots\]\(#desktop-bots\)/);
+    expect(oneLine(section(AGENTS, 'Repairs'))).toMatch(/Desktop bots repair the same way with the `desktop-bot-with-repair` pattern, and arrive by email too \(\[Desktop bots\]\(#desktop-bots\)/);
     const d = oneLine(section(AGENTS, 'Desktop bots'));
     expect(d).toMatch(/A desktop repair does arrive for approval by email, like a browser one: \*\*RPA: Approve by email\*\* mails the approver every step of the repaired version/);
     expect(d).toMatch(/the approver ticks the writes again\. The ticks start from the approved version only while that version is still the one in use and its signature checks; otherwise no step starts ticked/);
@@ -386,29 +386,69 @@ describe('AGENTS.md: the recipe after the entry', () => {
     expect(d).not.toMatch(/`try` and `approve` take browser steps only/);
   });
 
-  it('desktop repair is wired by hand from desktop-bot: no pattern does it, and nothing guards against a repair while one waits', () => {
+  it('desktop repair: desktop-bot-with-repair wires it with the Get pending guard, and under signing.required a desktop bot does not repair itself', () => {
     const d = oneLine(section(AGENTS, 'Desktop bots'));
     const pattern = (name: string) => read(`packages/n8n-nodes-rpa/template-src/patterns/${name}/workflow.js`);
     const outputs = read('packages/n8n-nodes-rpa/nodes/Playwright/description/io.ts');
     const display = read('packages/n8n-nodes-rpa/nodes/Playwright/description/runSteps.ts');
     // The names the text uses are the pattern's and the node's own.
-    expect(d).toMatch(/\*\*Wiring a desktop repair\.\*\* No pattern does it for you: `bot-with-repair` is for browser steps\. Start from `desktop-bot`, turn on \*\*AI Repair\*\* on \*\*Run steps\*\* with a chat model on its \*\*Model\*\* input and a \*\*Goal\*\*, and connect its \*\*Repaired Steps\*\* output to an Execute Workflow node that calls \*\*RPA: Approve by email\*\*, as \*\*Approve steps\*\* does in `bot-with-repair`/);
+    expect(d).toMatch(/\*\*Wiring a desktop repair\.\*\* Use the `desktop-bot-with-repair` pattern \(`bot-with-repair` is for browser steps\)\. It is `desktop-bot` with \*\*AI Repair\*\* on \*\*Run steps\*\*, a chat model on its \*\*Model\*\* input and a \*\*Goal\*\*\. Its \*\*Repaired Steps\*\* output goes to \*\*Approve steps\*\*, an Execute Workflow node that calls \*\*RPA: Approve by email\*\* without waiting/);
+    expect(d).toMatch(/\*\*Get pending\*\* turns AI Repair off while a repaired version waits for a decision, so a later run does not repair again and send another approval mail/);
     expect(display).toContain("displayName: 'AI Repair'");
     expect(display).toContain("displayName: 'Goal'");
     expect(outputs).toContain("displayName: 'Model'");
     expect(outputs).toContain("displayName: 'Repaired Steps'");
-    expect(pattern('bot-with-repair')).toMatch(/name: 'Approve steps'/);
-    expect(pattern('bot-with-repair')).toMatch(/type: 'n8n-nodes-base\.executeWorkflow'/);
-    expect(pattern('bot-with-repair')).toMatch(/name: 'Get pending'/);
-    expect(pattern('bot-with-repair')).toMatch(/aiRepair: expr\(`\{\{ \$\('Get pending'\)/);
+    for (const name of ['bot-with-repair', 'desktop-bot-with-repair']) {
+      expect(pattern(name), name).toMatch(/name: 'Approve steps'/);
+      expect(pattern(name), name).toMatch(/type: 'n8n-nodes-base\.executeWorkflow'/);
+      expect(pattern(name), name).toMatch(/name: 'Get pending'/);
+      expect(pattern(name), name).toMatch(/aiRepair: expr\(`\{\{ \$\('Get pending'\)/);
+      expect(pattern(name), name).toMatch(/lmChat/);
+    }
     expect(pattern('bot-with-repair')).not.toMatch(/runsOn: 'desktop'/);
+    expect(pattern('desktop-bot-with-repair')).toMatch(/runsOn: 'desktop'/);
     // desktop-bot ships with AI Repair off, no model, no Approve steps and no Get pending.
     expect(pattern('desktop-bot')).toMatch(/runsOn: 'desktop'/);
     expect(pattern('desktop-bot')).toMatch(/aiRepair: false/);
     expect(pattern('desktop-bot')).not.toMatch(/Approve steps|Get pending|lmChat/);
-    expect(d).toMatch(/`desktop-bot` ships with AI Repair off and nothing on Repaired Steps\. A hand-wired desktop bot also has no guard like `bot-with-repair`'s \*\*Get pending\*\*/);
-    // No guard in the node itself either: it never reads the waiting rows.
+    expect(d).toMatch(/`desktop-bot` ships with AI Repair off\./);
+    // The guard is the workflow's: the node itself never reads the waiting rows.
     expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/runDesktopSteps.ts')).not.toMatch(/pending/i);
+    // Where a desktop repair stops, and what a later change does: the engine's own rules.
+    expect(d).toMatch(/A desktop repair runs no step that is a declared write or looks like one: it stops before the first such step, and the approver approves the repaired steps as the next version\. A step after the stop that changed too shows on a later run: AI repair takes it when no write step ran before it in that run; after one, the run fails `drift_detected`/);
+    expect(read('packages/engine/src/desktop/task.ts')).toContain("res.state.submitted ? DESKTOP_REPAIR_AFTER_WRITE");
+    // Under signing.required: no desktop repair at all, as the instance policy reference and the node say.
+    expect(d).toMatch(/Under the instance policy's `signing\.required`, a desktop bot does not repair itself at all: AI repair does not start, and a change fails `drift_detected` with why \(\[Instance policy\]\(docs\/reference\/instance-policy\.md\)\), so wire no desktop repair there/);
+    expect(oneLine(read('docs/reference/instance-policy.md'))).toMatch(/\*\*Not started\*\*: AI repair of desktop steps/);
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/runDesktopSteps.ts')).toContain('signingRequiredFor(policyState) ? SIGNING_REQUIRED_DESKTOP_REPAIR');
+  });
+
+  it('the person who asked is told the outcome: the workflow branches on it, a stopped run says the work was not done and what becomes of it, and no answer comes before the outcome', () => {
+    const p = oneLine(section(AGENTS, 'Workflow patterns'));
+    // The rule for agents.
+    expect(p).toMatch(/\*\*A trigger's answer never says that the work is being done or is done before the bot's outcome is known\.\*\*/);
+    expect(p).toMatch(/On a Form Trigger, answer after the run, at the end of each branch and before its \*\*Stop and Error\*\* \(a node after it never runs\): an n8n Form node with \*\*Page Type\*\* \*\*Form Ending\*\* whose text gives that outcome\. \*\*Respond When\*\* \*\*Form Is Submitted\*\* answers before the run: its text may say only that the request was received\./);
+    expect(p).toMatch(/end each branch in a \*\*Respond to Webhook\*\* node that answers with the outcome/);
+    // The three outcomes, each ending in something a person sees.
+    expect(p).toMatch(/A run of the bot ends in one of three outcomes, and the workflow branches on it\. Each branch ends in something a person sees; `desktop-bot-with-repair` shows where/);
+    for (const outcome of ['**Done**: the item on the RPA node\'s **Data** output.', '**Stopped, waiting for an approval**:', '**Failed**: the error output.']) expect(p, outcome).toContain(outcome);
+    expect(p).toMatch(/Without that branch the run ends green, and nobody learns that the work was not done\./);
+    // What becomes of the work: the truth of the code, and the words of the answer.
+    expect(p).toMatch(/\*\*What becomes of work that was not done\.\*\* Nothing runs it again by itself\. The approval signs the repaired steps as the next version, and does not run the bot\./);
+    expect(p).toMatch(/So the answer for "stopped" says three things: that the work was NOT done, that repaired steps wait for a person's approval by email, and what happens to this piece of work\./);
+    expect(p).toContain("`Document 4711 was NOT posted. The app has changed, so the bot stopped before the step that posts, and nothing was written. Repaired steps wait for a person's approval by email. Once they are approved, send document 4711 again.`");
+    expect(p).toMatch(/When a piece of work must not depend on someone sending it again, such as one document number typed into a form, put it in a work queue/);
+    // The names it uses are the pattern's and the node's own.
+    const pattern = read('packages/n8n-nodes-rpa/template-src/patterns/desktop-bot-with-repair/workflow.js');
+    for (const name of ['Stopped before the end?', 'Not done, waits for approval', 'Get pending']) {
+      expect(pattern, name).toContain(`name: '${name}'`);
+      expect(p, name).toContain(`**${name}**`);
+    }
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/description/queues.ts')).toContain("name: 'Add Queue Items'");
+    // A stopped desktop repair gives no Data; RPA: Approve by email calls no workflow, so it runs no bot.
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/runDesktopSteps.ts')).toContain("if (!r.completed) return { kind: 'ok', repaired };");
+    const approve = JSON.parse(read('packages/n8n-nodes-rpa/templates/approve-by-email.json')) as { nodes: { type: string }[] };
+    expect(approve.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toEqual([]);
   });
 
   it('a step that saves a file: no expectFile is needed for a repair, and only a save that is a write or looks like one is not run', async () => {

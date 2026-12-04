@@ -634,7 +634,7 @@ made now has its columns in this order, the ones a person reads first.
 | Column | Type | Meaning |
 |---|---|---|
 | `name` | string | The step list's name |
-| `code` | string | Error code, empty on success |
+| `code` | string | Error code, empty on success and on a run whose desktop repair stopped before a step that writes (the `desktop-bot-with-repair` pattern: its `message` says the work was not done) |
 | `message` | string | What failed, as Run Steps' error item says it (masked as the node masks it), cut to 1,000 characters. Empty on success |
 | `guidance` | string | What to do about it: the same text as the node error's description. Empty on success |
 | `file` | string | The name of the file the run returned, empty when none |

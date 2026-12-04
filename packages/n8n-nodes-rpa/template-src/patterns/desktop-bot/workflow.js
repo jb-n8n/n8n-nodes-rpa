@@ -4,7 +4,8 @@
 //
 // Run steps runs the approved version of the desktop steps on the Windows machine of the RPA Desktop Runner: its steps,
 // Signature, Approved By and Expected Version come from the active row of playwright_steps, which only a person's
-// approval writes, as RPA: Approved steps returns it. Require Signed Steps stays on.
+// approval writes, as RPA: Approved steps returns it. Require Signed Steps stays on. AI Repair is off: for a desktop bot
+// that repairs itself with AI, use the desktop-bot-with-repair pattern instead.
 //
 // Fill in (workflow new lists these as data.fill): the time on On a schedule; the RPA Desktop Runner and RPA Step
 // Verification on Run steps, each bound by its id; RPA: Approved steps on Get active steps; one variable per {{var.name}} the steps use, in Options → Variables
@@ -157,7 +158,8 @@ const fillIn = sticky(`### Fill in
 - **Run steps → Options → Variables**: one per {{var.name}} the steps use. A secret goes in an RPA Secret Variables credential instead.
 - **Get active steps**: RPA: Approved steps, picked from the list.
 - Connect what uses the values the steps read to the Data output of **Run steps**.
-Never turn off Require Signed Steps: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 460, height: 300, position: [0, -380] });
+Never turn off Require Signed Steps: the bot runs only what a person approved.
+For a bot that repairs itself with AI, use the desktop-bot-with-repair pattern instead.`, [], { name: 'Fill in', color: 4, width: 460, height: 320, position: [0, -400] });
 
 export default workflow('rpa-pattern-desktop-bot', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
   .add(fillIn)

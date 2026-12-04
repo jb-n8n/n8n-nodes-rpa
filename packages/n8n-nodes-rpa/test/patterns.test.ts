@@ -12,6 +12,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { LOG_FAILED_ROW, LOG_RUN_ROW, STOP_MESSAGE } from '../nodes/Playwright/import/workflow.js';
 import { PAYLOAD_HINT, SUBMITTED_DEFAULT } from '../nodes/Playwright/description/queues.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
+import { repairStopFields } from '../nodes/Playwright/operations/runDesktopSteps.js';
+import { SIGNING_REQUIRED_DESKTOP_REPAIR } from '../nodes/Playwright/policy.js';
 import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { builderOf, patternJson, readPatterns } from '../scripts/build-patterns.mjs';
 import { EXIT } from '../setup/envelope.mjs';
@@ -39,7 +41,9 @@ const nodeTypesProvider = {
 } as unknown as NonNullable<Parameters<typeof validateWorkflow>[1]>['nodeTypesProvider'];
 
 /** The bots on a schedule, each with its run log. */
-const NAMES = ['bot-with-repair', 'desktop-bot', 'many-logins-code-export', 'one-bot-schedule'];
+const NAMES = ['bot-with-repair', 'desktop-bot', 'desktop-bot-with-repair', 'many-logins-code-export', 'one-bot-schedule'];
+/** The bots that repair themselves with AI: Run steps has Data, Repaired Steps and error. */
+const REPAIRS = ['bot-with-repair', 'desktop-bot-with-repair'];
 /** The work queue patterns: one adds the work, the other works it. */
 const QUEUE_NAMES = ['queue-add-items', 'queue-work-items'];
 const ALL = [...NAMES, ...QUEUE_NAMES].sort();
@@ -66,9 +70,11 @@ function strings(value: unknown, path = ''): [string, string][] {
   return [];
 }
 const options = (n: Node) => (n.parameters.options ?? {}) as Record<string, unknown>;
+/** Text with its line breaks and comment marks as single spaces: a sentence may wrap. */
+const oneLine = (text: string) => text.replace(/\n(\/\/)?/g, ' ').replace(/\s+/g, ' ');
 
 describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
-  it('are the six patterns, each with its code and the JSON its code builds (pnpm --filter n8n-nodes-rpa templates writes it)', () => {
+  it('are the seven patterns, each with its code and the JSON its code builds (pnpm --filter n8n-nodes-rpa templates writes it)', () => {
     expect(built.map((p) => p.name)).toEqual(ALL);
     expect(PATTERNS.map((p) => p.name).sort()).toEqual(ALL);
     for (const p of built) {
@@ -168,7 +174,7 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
       options: { name: BOT, expectedVersion: "={{ $('Get active steps').first().json.version }}" },
     });
     // The run log, as the workflow the import form hands over writes it.
-    const errorOutput = name === 'bot-with-repair' ? 2 : 1;
+    const errorOutput = REPAIRS.includes(name) ? 2 : 1;
     expect(targets(w, 'Run steps', 0)).toContain('Log run');
     expect(targets(w, 'Run steps', errorOutput)).toEqual(['Log failed run']);
     expect(targets(w, 'Log run')).toEqual(['Write run row']);
@@ -295,12 +301,14 @@ describe('many-logins-code-export', () => {
   });
 });
 
-describe('desktop-bot and bot-with-repair', () => {
+describe('desktop-bot, bot-with-repair and desktop-bot-with-repair', () => {
   it('desktop-bot runs on the RPA Desktop Runner, with no browser credential', () => {
     const run = byName(flowOf('desktop-bot'), 'Run steps');
     expect(run.parameters).toMatchObject({ runsOn: 'desktop', aiRepair: false });
     expect(built.find((p) => p.name === 'desktop-bot')!.code).toMatch(/rpaDesktopRunnerApi: newCredential\('RPA Desktop Runner'\)/);
     expect(built.find((p) => p.name === 'desktop-bot')!.code).not.toMatch(/playwrightBrowserApi|playwrightSiteLoginApi/);
+    // Its AI Repair is off: the sticky sends a bot that repairs itself to the pattern that wires it.
+    expect(String(byName(flowOf('desktop-bot'), 'Fill in').parameters.content)).toContain('For a bot that repairs itself with AI, use the desktop-bot-with-repair pattern instead.');
   });
 
   it('bot-with-repair: a chat model on Run steps, AI Repair off while a repaired version waits, repairs to RPA: Approve by email without waiting', () => {
@@ -312,6 +320,86 @@ describe('desktop-bot and bot-with-repair', () => {
     expect(byName(w, 'Approve steps').parameters).toMatchObject({ workflowId: { value: '', cachedResultName: 'RPA: Approve by email' }, options: { waitForSubWorkflow: false } });
     // n8n gives Run steps three outputs here: Data, Repaired Steps and error.
     expect(Object.keys(w.connections['Run steps'].main)).toHaveLength(3);
+  });
+
+  it('desktop-bot-with-repair: desktop steps on the RPA Desktop Runner, a chat model, the same Get pending guard as bot-with-repair, repairs to RPA: Approve by email without waiting', () => {
+    const w = flowOf('desktop-bot-with-repair');
+    const run = byName(w, 'Run steps');
+    expect(run.parameters).toMatchObject({ runsOn: 'desktop', goal: '' });
+    expect(run.parameters).not.toHaveProperty('desktopConnection');
+    // The guard: AI Repair is off while a repaired version waits, with the expression of bot-with-repair.
+    expect(run.parameters.aiRepair).toBe(byName(flowOf('bot-with-repair'), 'Run steps').parameters.aiRepair);
+    expect(byName(w, 'Get pending').parameters).toEqual(approvedStepsCall(undefined, BOT, 'pending'));
+    expect(byName(w, 'Get pending').executeOnce).toBe(true);
+    expect(targets(w, 'Create run log table')).toEqual(['Get pending']);
+    expect(targets(w, 'Get pending')).toEqual(['Get active steps']);
+    expect(targets(w, 'Get active steps')).toEqual(['Run steps']);
+    expect(targets(w, 'Chat model', 0, 'ai_languageModel')).toEqual(['Run steps']);
+    expect(byName(w, 'Chat model').type).toBe(byName(flowOf('bot-with-repair'), 'Chat model').type);
+    expect(targets(w, 'Run steps', 1)).toEqual(['Approve steps']);
+    expect(byName(w, 'Approve steps').parameters).toMatchObject({ workflowId: { value: '', cachedResultName: 'RPA: Approve by email' }, options: { waitForSubWorkflow: false } });
+    expect(Object.keys(w.connections['Run steps'].main)).toHaveLength(3);
+    const { code } = built.find((p) => p.name === 'desktop-bot-with-repair')!;
+    expect(code).toMatch(/rpaDesktopRunnerApi: newCredential\('RPA Desktop Runner'\)/);
+    expect(code).not.toMatch(/playwrightBrowserApi|playwrightSiteLoginApi|codeWorkflowId/);
+    // The fill list: the desktop runner, the Goal, the model and the approval workflow, and no browser credential.
+    const fill = PATTERNS.find((p) => p.name === 'desktop-bot-with-repair')!.fill;
+    expect(fill.map((f) => `${f.node} ${f.field}`)).toEqual([
+      'On a schedule rule', 'Get pending workflowId', 'Get active steps workflowId', 'Run steps credentials.rpaDesktopRunnerApi', 'Run steps credentials.rpaStepVerifyApi',
+      'Run steps options.variables', 'Run steps goal', 'Chat model credentials.anthropicApi', 'Approve steps workflowId',
+    ]);
+    expect(fill.find((f) => f.node === 'Approve steps')!.why).toContain('Desktop steps are signed without an RPA Site Login, so it signs them whichever Site Login its Sign steps holds.');
+  });
+
+  it('desktop-bot-with-repair: a repair that stopped before a step that writes is logged and ends the run as not done, with what becomes of the work', () => {
+    const w = flowOf('desktop-bot-with-repair');
+    // The node: a desktop repair says where it stopped only when it stopped, and then gives no Data (runDesktopSteps.ts).
+    expect(repairStopFields({ stopReason: null, stoppedAtStep: null, stopLine: '' })).toEqual({});
+    expect(repairStopFields({ stopReason: 'declared_write', stoppedAtStep: 9, stopLine: 'x' })).toEqual({ stopReason: 'declared_write', stoppedAtStep: 9, stopLine: 'x' });
+    // Approve steps passes the item on (n8n does not wait for the approval): Stopped before the end? reads its stopReason.
+    expect(targets(w, 'Approve steps')).toEqual(['Stopped before the end?']);
+    const stopped = byName(w, 'Stopped before the end?');
+    expect(stopped).toMatchObject({ type: 'n8n-nodes-base.if', typeVersion: 2.2 });
+    const condition = (stopped.parameters.conditions as { conditions: { leftValue: string; operator: { type: string; operation: string } }[] }).conditions[0];
+    expect(condition.operator).toMatchObject({ type: 'boolean', operation: 'true' });
+    expect(evaluate(condition.leftValue, { $json: { stopReason: 'declared_write', stoppedAtStep: 9 } })).toBe(true);
+    expect(evaluate(condition.leftValue, { $json: { version: 4 } })).toBe(false);
+    // True: the run log row, then the run ends as failed. False (the proof ran every step): Data has the values, and nothing more.
+    expect(targets(w, 'Stopped before the end?', 0)).toEqual(['Log stopped run']);
+    expect(targets(w, 'Stopped before the end?', 1)).toEqual([]);
+    expect(targets(w, 'Log stopped run')).toEqual(['Write stopped run row']);
+    expect(targets(w, 'Write stopped run row')).toEqual(['Not done, waits for approval']);
+    expect(byName(w, 'Write stopped run row')).toMatchObject({ onError: 'continueRegularOutput', parameters: { resource: 'row', operation: 'insert', dataTableId: { value: RUN_TABLE }, columns: { mappingMode: 'autoMapInputData' } } });
+    expect(byName(w, 'Not done, waits for approval').type).toBe('n8n-nodes-base.stopAndError');
+    // What the person reads: the work was NOT done, the repaired version waits for approval, and what becomes of this run.
+    const item = { name: 'erp-post', baseVersion: 3, version: 4, stopReason: 'declared_write', stoppedAtStep: 9, llmTokens: 2100 };
+    const ran: Record<string, Record<string, unknown>> = { 'Create run log table': { columns: RUN_TABLE_COLUMNS.map((c) => ({ name: c.name })) }, 'Get active steps': { name: 'erp-post', version: 3, hash: 'h3' }, 'Stopped before the end?': item };
+    const scope = { $json: item, $execution: { id: '91' }, $: (name: string) => ({ first: () => ({ json: ran[name] ?? {} }) }) };
+    const said = 'Not done: the app changed, and erp-post stopped before step 9, so the work of this run was not done. AI repair made version 4 of the steps, which waits for approval by email and does not run before. This run is not tried again: while version 4 waits, a run meets the same change and fails; once it is approved, the next run uses it, on the schedule or when someone runs the bot.';
+    expect(evaluate(String(byName(w, 'Not done, waits for approval').parameters.errorMessage), scope)).toBe(said);
+    const row = evaluate(String(byName(w, 'Log stopped run').parameters.jsonOutput), scope) as Record<string, unknown>;
+    expect(row).toEqual({
+      name: 'erp-post', code: '', message: said, guidance: 'Approve or reject version 4 from the approval email. Once it is approved, run the bot again if the work of this run cannot wait for the schedule.',
+      file: '', account: '', lane: 'agent', version: 3, hash: 'h3', confirmed: null, rowCount: null, durationMs: null, llmTokens: 2100, executionId: '91',
+    });
+    // Only the columns the table has, as every run log row.
+    const fewer = evaluate(String(byName(w, 'Log stopped run').parameters.jsonOutput), { ...scope, $: (name: string) => ({ first: () => ({ json: name === 'Create run log table' ? { columns: [{ name: 'name' }, { name: 'message' }] } : ran[name] ?? {} }) }) });
+    expect(fewer).toEqual({ name: 'erp-post', message: said });
+    // The sticky says the three outcomes and where a form's answer goes.
+    const sees = oneLine(String(byName(w, 'What a person sees').parameters.content));
+    for (const text of ['**Done** (Data)', '**Stopped, waiting for approval**', 'so the work of this run was not done', 'The approval does not run the bot; the next run after it uses the approved version.', '**Failed** (error)',
+      'With a Form Trigger in place of the schedule, answer at the end of each branch, never before the run: for stopped, say the work was NOT done, that repaired steps wait for approval by email, and to send it again once they are approved.']) {
+      expect(sees, text).toContain(text);
+    }
+  });
+
+  it('desktop-bot-with-repair says that under signing.required a desktop bot does not repair itself', () => {
+    const p = PATTERNS.find((x) => x.name === 'desktop-bot-with-repair')!;
+    // The node holds the repair back under signing.required, and the drift says why (runDesktopSteps.ts).
+    expect(SIGNING_REQUIRED_DESKTOP_REPAIR).toMatch(/^AI repair did not run because signing\.required is true on this n8n instance/);
+    expect(p.summary).toContain("Under the instance policy's signing.required a desktop bot does not repair itself: a change fails drift_detected.");
+    expect(oneLine(String(byName(flowOf(p.name), 'Fill in').parameters.content))).toContain("Under the instance policy's signing.required a desktop bot does not repair itself: a change fails drift_detected.");
+    expect(oneLine(p.code)).toContain("Under the instance policy's signing.required, a desktop bot does not repair itself");
   });
 });
 
