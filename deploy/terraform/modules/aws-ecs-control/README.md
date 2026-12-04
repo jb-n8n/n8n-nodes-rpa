@@ -49,7 +49,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT SELECT, INSERT, UPDATE
 \unset app_pw
 ```
 
-These are the statements of `images/control/migrations/0001_init.sql`, with the database RDS made handed to the owner role. Keep the parameter `log_statement` at `none` (RDS's default) while you run them: with `ddl`, `mod` or `all` the server would log the passwords. To rotate a role's password: change its `secret_string_wo_version` in the module (or rotate it in Secrets Manager), `ALTER ROLE ... PASSWORD` to match, then force a new deployment.
+These are the statements of `images/control/migrations/0001_init.sql`, with the database RDS made handed to the owner role. Keep the parameter `log_statement` at `none` (RDS's default) while you run them: with `ddl`, `mod` or `all` the server would log the passwords. To rotate a role's password: put a new value into its secret in Secrets Manager (or raise `secret_string_wo_version` in the module's `database.tf` from 1 to 2 and apply, which writes new passwords for both roles: it is a literal, not an input), `ALTER ROLE ... PASSWORD` to match, then force a new deployment.
 
 **First install with `rds`, in this order.** The roles can only be made once the database exists, and the migration needs them, so the first apply stops at the migration by design:
 

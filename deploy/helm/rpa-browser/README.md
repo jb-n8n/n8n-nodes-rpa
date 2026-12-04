@@ -14,8 +14,11 @@ helm install rpa-browser deploy/helm/rpa-browser -n rpa-browser \
   --set image.repository=ghcr.io/jb-n8n/rpa-browser --set image.tag=<version> \
   --set token.existingSecret=rpa-browser-token \
   --set n8n.podSelector.app\\.kubernetes\\.io/name=n8n \
+  --set n8n.namespaceSelector.kubernetes\\.io/metadata\\.name=n8n \
   --set 'egress.allowedCIDRs={0.0.0.0/0}' --set 'egress.exceptCIDRs={10.0.0.0/8}'
 ```
+
+`n8n.namespaceSelector` names n8n's namespace (here `n8n`); without it, only pods in the release namespace are admitted.
 
 Use the RPA Browser credential in Browser Server mode, with endpoint `ws://<release>.<namespace>.svc.cluster.local:3000/` and the token from the secret.
 
@@ -29,7 +32,7 @@ On SIGTERM the gate refuses new sessions and `/healthz` turns 503. The pod exits
 
 Anything that stops pods has to allow that long:
 
-- **Cluster autoscaler** caps a scale-down eviction at `--max-graceful-termination-sec`, which defaults to 600. That is below the default 630, so a session longer than about 570 s on a node being scaled down is cut off.
+- **Cluster autoscaler** caps a scale-down eviction at `--max-graceful-termination-sec`, which defaults to 600. That is below the default 630, so the pod is killed when the drain ends, without the 30 s the run-server needs to stop cleanly. With a `drainSeconds` above 600, a session still open 600 s after the scale-down starts is cut off.
   - Set the flag to at least `drainSeconds + 30`.
   - Or keep the cluster autoscaler away from browser nodes, for example with the pod annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` through `podAnnotations`.
 - **Node drains** go through the PodDisruptionBudget. Its default, `maxUnavailable: 1`, lets even a single pod be evicted, and the evicted pod still drains for its full grace period. Set `podDisruptionBudget.minAvailable` instead to keep pods serving; with it at or above the pod count, evictions wait.

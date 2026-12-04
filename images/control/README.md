@@ -76,7 +76,7 @@ on the runtime role: `ALTER ROLE rpa_control_app SET statement_timeout = '30s'` 
 Secrets are read from files only (`*_FILE`, for example a mounted Kubernetes or Docker secret). A secret in the
 environment is refused at start: any `RPA_CONTROL_` name ending in `_KEY`, `_TOKEN`, `_PASSWORD`, `_PASSWD`, `_SECRET`,
 `_CREDENTIAL` or `_CREDENTIALS` (use the `_FILE` form), a database URL with a password in it, and `PGPASSWORD`. A
-secret file must be a regular file (not a directory, pipe or device) of at most 8 KiB holding one line of UTF-8 text.
+secret file must be a regular file (not a directory, pipe or device) of at most 8 KiB, holding one line of UTF-8 text (the admin key file: one or two lines; the TLS key: PEM).
 
 An `RPA_CONTROL_` name that is not a setting is refused at start when it is close to one (the same after removing
 underscores, case and a plural ending, or at most two letters away: `RPA_CONTROL_REQUIRE_POLICIES`), and the message
@@ -298,7 +298,7 @@ answer.
 
 ### Admin API
 
-`/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
+`/v1/admin/*` on the admin listener only: `tokens` (GET: the newest 200 tokens, each with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
 connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
@@ -539,7 +539,8 @@ Production uses two roles:
   `schema_migrations` and its lock table: the runner removes write rights on those two from every role but the
   owner), so a compromised service cannot drop the triggers that protect the leader row and the audit outbox.
 
-A lab may use one role for both. The exact statements are at the top of `migrations/0001_init.sql`. There is no code
+A lab may use one role for both, as the compose stack does: the service then owns the tables, and the triggers stop
+mistakes, not a compromised service. The exact statements are at the top of `migrations/0001_init.sql`. There is no code
 to switch roles:
 
 - The **migration step** runs `migrate` with the owner role's connection string: a job or an init step, once per

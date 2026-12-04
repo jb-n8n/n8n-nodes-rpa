@@ -30,9 +30,10 @@ latest screenshot is sent.
 | **Import Steps' test run** | An imported browser step list no longer matches the page while the import runs it, with **AI Repair** on (the default in Import Steps) and a model connected. Desktop step lists are not run, so they call no model. **Try Only** never repairs. |
 | **Desktop repair** (Run Steps) | A step of signed desktop steps no longer finds its control, with **AI Repair** on and a model connected. None after a write step ran. |
 
-Nothing else calls a model: not the other operations (Screenshot, Get Page, PDF, Extract, Fill Form, Download, Sign
-Steps, List Machines), not the `n8n-nodes-rpa` command, not the browser service, RPA Control or the desktop runner.
-The UiPath importer calls no model itself; its browser step lists go through Import Steps' test run above.
+Nothing else calls a model: not the other operations (Screenshot, Get Page, Save as PDF, Extract Data, Fill and Submit
+Form, Download File, Sign Steps, List Machines), not the `n8n-nodes-rpa` command, not the browser service, RPA Control
+or the desktop runner. The UiPath importer calls no model itself; its browser step lists go through Import Steps' test
+run above.
 
 **The coding agent.** A coding agent reaches n8n through n8n's MCP server ([Security](security.md#agents-and-the-n8n-mcp)).
 The product calls no model for it: the agent entry's **Try steps** and **Import for approval** come with AI Repair
@@ -52,7 +53,7 @@ your agent, and so to your agent's own model provider.
 | Other steps | The descriptions of up to 12 steps after the failed one (80 characters each) | The descriptions of 3 steps before and up to 12 after (80 characters each) |
 | Run variables | Always: the names and values of Run Steps' **Variables**, each value cut to 64 characters; a secret one shows `[secret]` | Never |
 | Where it is | The page address as origin and path (no query, no fragment) and the page title. An address in a tool's error is cut the same way | The app's program file name, the window title, and the titles of the run's other windows. An address in an error is cut the same way |
-| Text view | The first 1,500 characters of the page's visible text, and up to 120 controls: role, name, visible text, type, link path, ticked and open states (80 characters each) | The window's UI Automation tree: up to 400 elements and 12,000 characters, each with control type, name, automation id, enabled |
+| Text view | The first 1,500 characters of the page's visible text, and up to 120 controls: role, name and visible text (80 characters each), type, link path (with its origin when it is another site; no query), and ticked and open states | The window's UI Automation tree: up to 400 elements and 12,000 characters, each with control type, name, automation id, enabled |
 | What fields hold | The value of text fields and drop-downs (80 characters). A password or credential-like field shows only `value=(hidden)`. No field values at all on a declared login page | The value of each element (80 characters). A password or credential-like field shows only `value=(hidden)` |
 | Values typed into fields | Seen as the field's value (row above), except secrets | Masked, when 4 characters or longer |
 | Values read from the page or app | The IDs of the rows the model extracted | The text of one element when the model asks to read it (1,500 characters) |
@@ -103,7 +104,7 @@ repair goes on with the text view.
 |---|---|---|
 | **AI Repair** and the **Model** input | The workflow's editor, on the node. Off by default in Run Steps, on in Import Steps | Off, or no model connected: no call. |
 | **Show the Model Screenshots** | The workflow's editor, Run Steps options, desktop steps only. Off by default | Off: no screenshot. |
-| **AI Repair** and **Pictures** of the approval | The approver, on the review page. Signed with the steps in a key-pair approval | No repair, or no screenshot, for that version. An HMAC (0.2) approval, and unsigned steps, carry no AI choice and limit nothing. A re-signed 0.2 approval allows AI Repair and never Pictures. |
+| **AI Repair** and **Pictures** of the approval | The approver, on the review page. Signed with the steps in a key-pair approval | No repair, or no screenshot, for that version. An HMAC (0.2) approval allows AI Repair and never Pictures, and so does the same approval re-signed with a key pair. Unsigned steps carry no AI choice and limit nothing. |
 | `ai` in the [instance policy](instance-policy.md#the-keys) | Whoever keeps the policy file | `"off"`, `"text"` or `"on"`; left out, `"on"`. |
 
 **The strictest wins.** A repair runs only when all three allow it, and a screenshot goes only when all three allow

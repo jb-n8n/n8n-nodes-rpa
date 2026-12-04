@@ -27,6 +27,11 @@ release is tested the night it is published. The job is `.github/workflows/n8n-c
 3. It runs the setup command inside n8n's container, with no API key.
 4. It imports every other workflow the package ships and runs the Hello world example: a screenshot of example.com
    and the sample site's table through the browser service.
+5. It runs the daily retention pass of **RPA: Operations** on rows it made and checks what it deletes.
+6. It checks that a bot in another project reads only the approvals **RPA: Approved steps** lets it read, before and
+   after `check layout --fix`.
+7. It checks the import form's step editor on two copies of the form, then runs `setup --control` against a stand-in
+   for RPA Control.
 
 Why 2.45: 0.2.0 was built and tried on n8n 2.45.3. The setup command uses n8n 2.45's command line, and the agent
 toolkit follows the tools of n8n 2.45's MCP server (AGENTS.md). The node's peer dependency says the same:
@@ -63,9 +68,9 @@ with `runner_unavailable`, and the RPA Desktop Runner credential's test fails wi
 
 | Node | Windows package | Runner protocol | Windows |
 | --- | --- | --- | --- |
-| 0.3.0 | `desktop-v0.3.0` | 1 | Windows Server 2019 or later |
-| 0.3.0 | `desktop-v0.2.0`, the minor version before | 1 | Windows Server 2019 or later |
-| 0.2.0 | `desktop-v0.2.0` | 1 | Windows Server 2019 or later; tested on Windows Server 2022 and 2025 |
+| 0.3.0 | `desktop-v0.3.0` | 1 | Windows Server 2019 or later; Windows 10 1809 or later and Windows 11 on the direct connection only |
+| 0.3.0 | `desktop-v0.2.0`, the minor version before | 1 | Windows Server 2019 or later; Windows 10 1809 or later and Windows 11 on the direct connection only |
+| 0.2.0 | `desktop-v0.2.0` | 1 | Windows Server 2019 or later, Windows 10 1809 or later and Windows 11; tested on Windows Server 2022 and 2025 |
 | 0.1.0 | none (no desktop bots) | | |
 
 **Upgrade order.** Upgrade the node in n8n first, and the browser image with it, as their Playwright versions must

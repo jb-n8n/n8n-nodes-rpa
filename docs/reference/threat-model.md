@@ -30,7 +30,7 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 | **Workflow editor** | Build and change workflows, use the credentials shared with them, run unsigned steps, edit Data Tables of their project | The settings that must be typed on the node ([Settings you must type](security.md#settings-you-must-type)); a step list runs as approved only with a valid approval, and unsigned steps are held to narrower limits ([Browser runs](security.md#browser-runs)); the instance policy and the runner's policy are out of their reach |
 | **Approver** | Approve or reject a step list on the import form or through an approval email | The **Approver Allowlist** on Sign Steps; Sign Steps signs only the steps the review page showed ([Signing and approval](security.md#signing-and-approval)) |
 | **n8n admin** | Everything n8n can: every credential, the RPA Step Signing key among them, and the instance policy file and the environment of n8n's processes | Nothing in the RPA node. Not defended against ([Out of scope](#out-of-scope)) |
-| **RPA Control admin** | With the admin key or the console's `admin` role: make enrollment tokens and client keys, approve, release and revoke machines, make work queues and decide the items in review | Each such change is an audit event in the same transaction ([Events](audit-events.md#events)); the admin key always expires |
+| **RPA Control admin** | With the admin key or the console's `admin` role: make enrollment tokens and client keys, approve, release and revoke machines (approving and releasing need only the console's `operator` role), and decide the items in review; with the admin key only, make work queues | Each such change other than making a queue is an audit event in the same transaction ([Events](audit-events.md#events)); making a queue writes no event of its own, and its only record is the `key.use` event that every use of the admin key writes before the action; the admin key always expires |
 | **A machine's local user** | Use the Windows machine | An ordinary user cannot read `connection.json` or the runner's token, or change the runner's policy. A local administrator can do all of it, and can use the machine key: not defended against |
 | **The bot user** | The Windows account the runner, and the apps it starts, run as | The runner starts only the apps its policy lists ([Desktop runs](security.md#desktop-runs)). Whatever Windows lets the bot user do, a run can |
 | **Someone on the network** | See and send traffic between the parts | TLS on every connection of a machine or of n8n to RPA Control, except to `localhost` (the admin listener is plain HTTP, on the loopback by default); the runner's and the browser's tokens and certificate fingerprints; `-AllowFrom` on a direct runner |
@@ -135,7 +135,8 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 - **Not defended:** the database's owner role or a superuser can remove that trigger
   ([Delivery](audit-events.md#delivery)); the RPA node's events wait only in the memory of the n8n process until the
   receiver, or RPA Control, has taken them ([Events of the RPA node](audit-events.md#events-of-the-rpa-node)); an event
-  posted with an audit key is stored as the node sent it.
+  posted with an audit key is stored as the node sent it, apart from the source and client key RPA Control sets and its
+  redaction; RPA Control does not check what it says.
 
 ### n8n and the chat model provider
 
@@ -200,7 +201,8 @@ earlier review and the risks it left are in [Earlier review](#earlier-review).
   them; retries; a compromised RPA Control; a proxy that inspects TLS where no CA is pinned; a run that waits holding
   a worker slot; the break-glass admin key; an audit receiver down for more than seven days.
 - [Desktop runs](security.md#desktop-runs): ordinary app data reaches the chat model's provider; text drawn without UI
-  Automation cannot be checked; an unlisted command may be clicked once before approval in probe mode.
+  Automation cannot be checked; an unlisted command may be clicked twice before approval in probe mode (in the repair
+  and again in its proof).
 - [Who can reach the ports](../install/windows.md#who-can-reach-the-ports): the browser's token on a Windows machine
   acts as the bot user; a connection to the runner's port signs the bot user in before the token is checked.
 - [Errors](rpa-control-protocol.md#errors): RPA Control's answers to machines are authenticated by TLS only.
@@ -252,7 +254,7 @@ timing-safe compare, Expected Version, Sign Steps' rechecks) held.
 | N-M1 | Medium | WebRTC TURN over TCP reached any host and port. | Covered by the same init script. |
 | A1 | Medium | Prompt injection could steer the AI repair agent into GET side effects: a link with `?action=cancel`, a GET form to `/admin/purge`, `formaction`. The denylist only saw names and the href path. | The click check runs the denylist on the full decoded address and on form targets, with a wider word list matched as whole words. In agent and proof sessions, a navigation to a destructive address ends the run. Lenient percent-decoding, login-page queries checked, over-long targets refused. |
 | A2 | Medium | The review message compared step intent text only, so a step that kept its intent but targeted another element showed as unchanged, and new pop-up handlers were not shown. | Changes come from the canonical steps. Every candidate a locator may match is listed, names JSON-quoted, and new handlers are flagged. Sign Steps refuses an item whose change list or flags do not match its steps. |
-| A3 | Medium | With a Site Login, any credential-listed form could be posted at any moment of a run, not only by a declared `submit` step. | A run may post only the forms its steps declare, each only while its own step runs and at most 3 times. |
+| A3 | Medium | With a Site Login, any credential-listed form could be posted at any moment of a run, not only by a declared `submit` step. | A run may post a credential-listed form only when its steps declare it, each only while its own step runs and at most 3 times. POSTs to the sign-in pages and writes between sites under **Sites Allowed in Embedded Frames** are outside this rule ([Browser runs](security.md#browser-runs)). |
 | C1 | Medium | Login Breaker Reset Key accepted expressions and was read per item, so `{{$json.id}}` reset the breaker on every item (5 items gave 5 login attempts). | The key is literal-only and read once per execution; a breaker tripped in an execution stays open for the rest of it. |
 | C2 | Low to Medium | The masker missed form, path and double percent-encoding, partial HTML escaping (Chromium never escapes `'`), entity variants, `\x` escapes, full-width forms and unaligned base64. | All added; checks that refuse a secret decode first. |
 | C3 | Low | The typed TOTP code was kept in traces. | The current and neighbouring codes are added to the run's masker before typing, matched as whole numbers even after an escaped non-digit. |

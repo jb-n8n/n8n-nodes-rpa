@@ -81,7 +81,7 @@ from; `^` and `$` mark the very start and end of the value, so no line break can
 
 | Name | Format |
 |---|---|
-| machine id | 1 to 64 of `A-Z a-z 0-9 _ -`. RPA Control makes it at enrollment from at least 128 random bits (16 random bytes in base64url are 22 characters, as in the example under [Signatures](#signatures)). |
+| machine id | 1 to 64 of `A-Z a-z 0-9 _ -`. RPA Control makes it at enrollment from 16 random bytes, written as a UUID (36 characters). The format also takes other ids, such as the 22 characters of the example under [Signatures](#signatures). |
 | name (machine, pool, queue) | 1 to 63 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. |
 | nonce | 32 random bytes as 64 lowercase hex digits. |
 | channel id | 16 random bytes as 32 lowercase hex digits. |
@@ -503,7 +503,7 @@ feature refuses it with `400` `invalid_message`.
 | Header | Value |
 |---|---|
 | `Authorization` | `Bearer rpa_ck_…`: the client key, `Bearer` as written here, exactly one space. |
-| `X-RPA-Policy-Hash` | Optional: SHA-256 of the RPA policy the worker's n8n instance runs with (the policy file its administrator set for every workflow). With `RPA_CONTROL_REQUIRE_POLICY=1` (a setting of RPA Control, off by default) a request without it is refused with `policy_invalid`; RPA Control checks only that it is present. |
+| `X-RPA-Policy-Hash` | Optional: SHA-256 of the RPA policy the worker's n8n instance runs with (the policy file its administrator set for every workflow). With `RPA_CONTROL_REQUIRE_POLICY=1` (a setting of RPA Control, off by default) a request without it is refused with `policy_invalid`. A value that is sent must be 64 lowercase hex digits, or the request is refused with `400` `invalid_message`; RPA Control does not check it against any policy. |
 | `X-RPA-Run` | The run metadata: a JSON object, UTF-8, in base64url without padding, at most 4,096 characters. |
 
 **Run metadata.** RPA Control writes it into the audit record of every channel, whatever the workflow's RPA node is
@@ -634,8 +634,10 @@ The answer is `200`:
 - **Client address.** The per-address limit counts the connection's own address, or, when the connection comes from
   one of the **trusted proxies** (a setting of RPA Control: the addresses of the load balancers in front of it), the
   client address that proxy reports. IPv6 addresses count by their
-  /64. At most **64** connections from one address and **4,096** from all addresses together (a setting) may be open
-  without having authenticated; the next gets `429` `too_many_connections` with `Retry-After: 1`.
+  /64. At most **64** machine-leg connections from one address and **4,096** from all addresses together
+  (`maxUnauthenticatedTotal`, fixed) may be open without having authenticated; the next gets `429`
+  `too_many_connections` with `Retry-After: 1`. Other requests have no per-address limit; the service listener as a
+  whole holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections (8,192 by default).
 - **Caps per client key.** A client key has caps on the connects waiting at once, the data channels open at once and
   the work queue claims waiting at once (100, peeks not counted); over a cap, `429` `rate_limited` with `Retry-After`.
 - **No caching.** RPA Control answers every request of this protocol with `Cache-Control: no-store`, refusals
@@ -1199,8 +1201,8 @@ this section's tables with `constants.json`.
 | A machine sends a one-shot request (a data channel open, an enrollment), and a worker its connect, again after 503 not_leader (plus the random part below) | 250 ms | `notLeaderRetryMs` |
 | Data channels a machine tries in any minute | 10 | `maxChannelAttemptsPerMinute` |
 | Channel ids a machine remembers having acted on, at least | 1,024 | `rememberedChannelIds` |
-| Unauthenticated connections from one address; the IPv6 prefix that counts as one address | 64; 64 bits | `maxUnauthenticatedPerAddress`, `ipv6PrefixBits` |
-| Unauthenticated connections in all (default of a setting) | 4,096 | `maxUnauthenticatedTotal` |
+| Unauthenticated machine-leg connections from one address; the IPv6 prefix that counts as one address | 64; 64 bits | `maxUnauthenticatedPerAddress`, `ipv6PrefixBits` |
+| Unauthenticated machine-leg connections in all | 4,096 | `maxUnauthenticatedTotal` |
 | Any message before authentication | 4,096 bytes | `maxPreAuthMessageBytes` |
 | Control message | 1 MiB | `maxControlMessageBytes` |
 | Message on a data channel | 72 MiB | `maxDataMessageBytes` |

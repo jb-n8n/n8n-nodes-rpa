@@ -235,10 +235,10 @@ describe('the audit events page', () => {
     expect(text).toContain('are lost if RPA Control stops before the database is back');
     // Every event written on its own (emit, not in a change's transaction) is named there.
     const own = new Set<string>();
-    for (const file of ['server.mjs', 'worker-leg.mjs', 'console/console.mjs', 'audit.mjs']) {
+    for (const file of ['server.mjs', 'worker-leg.mjs', 'console/console.mjs', 'audit.mjs', 'queues.mjs']) {
       for (const m of read(`images/control/src/${file}`).matchAll(/\bemit\('([a-z.-]+)'/g)) own.add(m[1]);
     }
-    expect([...own].sort()).toEqual(['bot.run', 'console.refused', 'console.sign-in-refused', 'key.use', 'machine.connect', 'machine.disconnect', 'machine.duplicate']);
+    expect([...own].sort()).toEqual(['bot.run', 'console.refused', 'console.sign-in-refused', 'key.use', 'machine.connect', 'machine.disconnect', 'machine.duplicate', 'queue.peek']);
     const sentence = text.slice(text.indexOf('The others ('), text.indexOf('written with the change'));
     for (const event of own) expect(sentence, event).toContain(`\`${event}\``);
   });

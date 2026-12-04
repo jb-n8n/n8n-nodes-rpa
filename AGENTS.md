@@ -241,8 +241,9 @@ event when the policy names a receiver, and the others work offline. With `--jso
 one JSON object:
 `{"ok": true, "command": "<name>", "data": {...}}`, or `{"ok": false, "command": "<name>", "error": {"code",
 "message", "fix", "decidedBy": "agent" | "person"}}`. Ask the person for a fix that `decidedBy` says is theirs. Exit
-codes, for every command except `setup` (which keeps its own exit codes, as in 0.1.0): 0 ok, 1 usage, 2 problems in
-the input, 4 a failed run explained (`explain`). A file a command cannot read is `FILE_NOT_READ`, and one too large
+codes, for every command except `setup` (which keeps its own exit codes, as in 0.1.0) and `check layout` (1 when
+findings are left, 2 when it could not look or was called wrong): 0 ok, 1 usage, 2 problems in the input, 4 a failed
+run explained (`explain`). A file a command cannot read is `FILE_NOT_READ`, and one too large
 `FILE_TOO_LARGE`, in every command.
 
 ## Checking steps: steps check
@@ -435,7 +436,8 @@ send another.
 
 Returns as `data`: `sent` (whether it went to the approver), `version`, `approver`, and `message`, built from n8n's
 own facts: pass it to the person as it is. When it was not sent, `needsForm` is true and `reason` says why: approval
-by email is not set up, **Send for approval** is turned off, the test run stopped at or blocked a request the steps
+by email is not set up, **Send for approval** is turned off, the steps are desktop steps, which are approved on the
+import form, the test run stopped at or blocked a request the steps
 send, which only the import form lets the approver allow (by email no allowed request and no optional group is signed),
 or the steps were imported with another RPA Site Login than the one RPA: Approve by email signs for (a copy of the entry
 for another site; then `fix` says what the person does and `decidedBy` is `person`). Then hand the steps to the
@@ -451,8 +453,8 @@ error code in capitals (for example `POLICY_VIOLATION`), with the fix and `decid
 
 Takes `{ "action": "status", "name": "<bot>" }`. Returns as `data`: `state` (`waiting`: an approval is open; `active`:
 a version is approved; `none`), `version` (the active one), `signatureFits` (whether its signature fits the entry's
-RPA Step Verification and Site Login, checked with Sign Steps' **Check Only**; `null` while the entry has no key to
-check with), and `waitingVersion` (the version that
+RPA Step Verification and Site Login, checked with Sign Steps' **Check Only**; also `false` while the entry has no
+key to check with), and `waitingVersion` (the version that
 waits). An `active` bot whose signature does not fit was changed after approval, or approved with another Site Login:
 ask the person.
 
@@ -686,8 +688,9 @@ hour from the start of the run (one item is one transaction of under an hour; an
 goes to review), **Run steps** runs the approved desktop steps through RPA Control with the item's payload in its
 variables, and every item reaches **Complete Queue Item**: Done, a Business Failure when the person's rule on **Refused
 by a business rule?** says so, or a System Failure for every failure after the claim. A System Failure runs the item
-again only when the run says nothing was written; if the bot's steps write before they can fail, the person turns on
-**A Write May Have Gone Out** on **Complete system failure**, which sends the item to review instead. The queue's name,
+again only when the run says nothing was written: **A Write May Have Gone Out** on **Complete system failure** is on by
+default for every other failure, which sends the item to review. Set it to true for steps that write without Run Steps
+knowing it. The queue's name,
 the pool and the rule are the person's to give.
 
 Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its

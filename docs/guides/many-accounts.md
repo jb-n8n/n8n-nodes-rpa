@@ -94,8 +94,9 @@ The sample site of [Your first browser bot](browser-bot.md) has three accounts: 
    ```
 
 4. Click **Execute workflow**. The Data output of **sandbox-rows-accounts** has two items, `account` `summit-ops` and
-   `lakeside-ops`, each with the notices it read. Its error output has harbor-ops: `login_failed`, with `details.guidance`,
-   which says what to do. **Log failed run** writes its row, and the execution ends as failed at **Stop and Error**.
+   `lakeside-ops`, each with the notices it read. Its error output has harbor-ops: `login_failed`, with
+   `details.guidance`, which says what to do. **Log failed run** and **Write failed run row** log the failure, and the
+   execution ends as failed at **Stop and Error**.
 5. Execute it again: harbor-ops fails `locked_out` and tries no login, the other two run. Change its password to
    `harbor-password` in **Get accounts** and execute again: all three run.
 
@@ -263,8 +264,9 @@ site asks. The item then says `passwordChanged: true` (in `details` on the error
 2. On its true branch, update that account's row: match `username` to `{{ $('Get accounts').item.json.username }}`,
    set the password to `{{ $('Get accounts').item.json.newPassword }}` and empty `newPassword`.
 
-Until the row is updated, later items of that account in that execution fail `locked_out`, and the others run. Keep the
-old password until a run has signed in with the new one.
+Later items of that account in that execution fail `locked_out`, whether or not its row was updated yet, and the others
+run; the next execution signs in with the new password from the row. Keep the old password until a run has signed in
+with the new one.
 
 ## What it means for secrets
 

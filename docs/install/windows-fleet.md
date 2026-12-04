@@ -66,7 +66,7 @@ The properties:
 | `CONTROL_URL` | RPA Control's `https://` address. Needed for a first install. |
 | `ENROLLMENT_TOKEN` | The enrollment token (`rpa_et_…`, section 4). Needed for a first install. Hidden: no MSI log shows it. |
 | `MACHINENAME` | The name the machine enrolls under. Default: the computer's name. |
-| `BOTUSER` | The bot user. Default `rpa-runner`, which the install creates. A domain user, `DOMAIN\name` with the domain's short name, must exist in your directory: the install never creates or changes one ([windows-domain.md](windows-domain.md)). An upgrade keeps the user of the install. |
+| `BOTUSER` | The bot user. Default `rpa-runner`, which the install creates. A domain user, `DOMAIN\name` with the domain's short name, must exist in your directory: the install never creates or changes one ([windows-domain.md](windows-domain.md)). Without `BOTUSER`, an upgrade keeps the user of the install; an upgrade that names another `BOTUSER` moves the install to that user and replaces the tokens. |
 | `BOTPASSWORD` | The password of an existing `BOTUSER`, local or domain; needed for a domain user. Hidden. Leave it out for a user the install creates. When your directory changes a domain user's password, store the new one with `rpa set-password`. |
 | `SIGNINMODE` | `unattended`, the default. A machine that dials out runs unattended, so `autosignin` and `signedin` are refused. |
 | `WITHBROWSER` | `0`, the default. A machine that dials out has no browser, so `1` is refused. |

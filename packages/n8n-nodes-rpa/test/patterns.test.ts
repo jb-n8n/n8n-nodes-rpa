@@ -534,7 +534,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect([...reached].sort()).toEqual(w.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort());
   });
 
-  it('queue-work-items: a system failure runs again only when the run says nothing was written; a bot that writes before it can fail is told to send it to review', () => {
+  it('queue-work-items: a system failure runs again only when the run says nothing was written; every other one goes to review by default', () => {
     const w = flowOf('queue-work-items');
     const system = byName(w, 'Complete system failure') as Node & { notesInFlow?: boolean };
     // The node's own defaults, written out: the error of the item that comes in, and A Write May Have Gone Out on
@@ -546,10 +546,11 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(submitted({ error: 'lock_lost: the lock ran out.', details: { code: 'lock_lost' } })).toBe(true);
     expect(submitted({})).toBe(true);
     expect(system.notesInFlow).toBe(true);
-    expect(system.notes).toBe('Nothing written: the item runs again. If your steps write before they can fail, turn on A Write May Have Gone Out: the item goes to review instead of a second run.');
+    expect(system.notes).toBe('Nothing written: the item runs again. Any other failure goes to review (A Write May Have Gone Out is on by default). If your steps can write without Run Steps knowing it, set it to true.');
     const sticky = String(byName(w, 'Every item reaches Complete').parameters.content);
     expect(sticky).toContain('**Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.');
-    expect(sticky).toMatch(/If your steps write \(save, send, submit\) before they can fail, turn on \*\*A Write May Have Gone Out\*\*: the item then goes to review, where a person decides, instead of a second run that could write twice\./);
+    expect(sticky).toContain('A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice.');
+    expect(sticky).toContain('If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.');
     expect(sticky).toContain('**If Extend lock fails**, the item goes to review although nothing ran');
     expect(sticky).toContain('**If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.');
     expect(PATTERNS.find((p) => p.name === 'queue-work-items')!.fill.find((f) => f.node === 'Complete system failure')).toMatchObject({ field: 'submitted', decidedBy: 'person' });

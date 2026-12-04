@@ -34,8 +34,8 @@ many accounts needs only one Site Login: see [One bot, many accounts](many-accou
 
 Then, for each bot:
 
-1. Upload the file. **Source** works it out from the file name, or choose it. Give the steps a **Name**: they are
-   saved and run under that name.
+1. Upload the file. **Source (optional)** works it out from the file, or choose it. Type a name in **Name for the
+   steps**: they are saved and run under that name.
 2. The next page, **The file it downloads**, comes for every upload but an RPA recording or a step document (a step
    document's download steps carry their own checks). For a bot that downloads a file in a browser, give the file
    name pattern and the required columns: the replay checks that the bot gets that file. Leave both empty when the
@@ -43,10 +43,11 @@ Then, for each bot:
    the step that returns it).
 3. The import runs browser steps once and replays them in a fresh browser with every write blocked. Desktop steps are
    not replayed.
-4. **Review and approve** shows each step list: what it opens, whether it signs in, and the numbered steps. When the
-   import left a step out, a **Left out by the import** block lists it. Choose **Approve and sign** or **Reject**. The
-   n8n user who submits this page is the approver: they must be on **Sign steps → Approver Allowlist**, or nothing is
-   signed. The row records their n8n user's email address.
+4. The review page, titled with the step list's name and version (`Review <n> step lists` for several), shows each
+   step list: what it opens, whether it signs in, and the numbered steps. When the import left a step out, a **Left
+   out by the import** block lists it. Choose **Approve and sign** or **Reject**. The n8n user who submits this page
+   is the approver: they must be on **Sign steps → Approver Allowlist**, or nothing is signed. The row records their
+   n8n user's email address.
 5. The last page says what was signed, and counts the values removed as secrets and the steps not translated. It
    downloads the workflow that runs the bot. When nothing was signed (rejected, the approver is not on the list, or no
    step list passed the replay), it offers no workflow file and does not say one downloads. For a UiPath project, notes in that workflow show what was not
@@ -164,8 +165,8 @@ workflow and add each one, with a value to try, in **Import steps → Options �
 stops with `missing input "name"` and says where the value goes. A secret one is not replayed, as above.
 
 Steps that read rows need an `idPattern` on each `extract` and `extractTable` step ([ID Pattern](../reference/steps.md#id-pattern)).
-The import checks the rows it reads with it, and the workflow file's **Run steps** gets the same **ID Pattern**. The
-form asks for nothing more. Without one, the last page says:
+The import checks the rows it reads with it, and the workflow file's **Run steps** gets the same **Options → ID
+Pattern (Regex)**. The form asks for nothing more. Without one, the last page says:
 `These steps read rows, but a step that reads them has no idPattern, so the replay cannot check the rows: the draft is returned for review but cannot be signed. Give each extract and extractTable step an idPattern, the shape of the ID every row has, such as INV-\d{4}.`
 
 ## Change an approved bot, or sign it again

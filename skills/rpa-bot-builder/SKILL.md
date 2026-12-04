@@ -40,8 +40,9 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
 - Never run the setup command: the person runs it. Never change RPA: Coding agent access, nor a copy of it once made:
   their settings (Sign-Ins Per Hour, Allow Private Network, the entry's Site Login) are the person's.
 - For a bot on another site, copy the entry with `n8n-nodes-rpa workflow copy-entry` (from what get_workflow_details
-  returned), never by hand: it changes only its name, the path of Agent request and that site's RPA Site Login bound by
-  id; every other credential keeps the entry's id. Create it with create_workflow_from_code in the same project, check
+  returned), never by hand: it changes only its name, the path of Agent request and that site's RPA Site Login (bound
+  by id, and named in Set by setup), and fills each empty credential slot with the entry's own; every other credential
+  keeps the entry's id. Create it with create_workflow_from_code in the same project, check
   it has every node the command listed and each node exactly the credentials it listed (data.credentials, by type and
   id), keep it available in MCP and its Check Only on, then publish it (the guide:
   Another site). RPA: Approve by email signs for one Site Login: while it is another one, the copy's `approve` answers

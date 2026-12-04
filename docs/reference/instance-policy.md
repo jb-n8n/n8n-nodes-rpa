@@ -113,11 +113,11 @@ runs looser on an older node.
 | `services.browser` | A list of services (see below). At most 64. | The RPA Browser credentials the node may use. With the list, a credential whose address is not listed is refused, and so is **Local Browser** (a browser inside n8n's own container). The credential's Endpoint URL may then hold no query (`?`) or fragment (`#`), since a browser server can read options there, such as a proxy to send the bot's traffic through. An empty list allows no browser. |
 | `services.control` | A list of services. At most 64. | The RPA Control addresses the node may connect to. An empty list allows none. |
 | `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
-| `desktop.evidence` | `"on"` or `"off"` | `"off"`: a failed desktop run carries no [failure evidence](errors.md#failure-evidence-of-a-desktop-run) (the masked picture of the app and its control list), whatever a node says, and the runner is not asked for any. `"on"`: a failed item carries it. Left out, `"on"`. Evidence stays in n8n's own binary data store with the execution until n8n prunes it, and anyone who can open the workflow's executions can read it, and so can any node fed from the RPA node's error output. Set `"off"` when those people may not see what the apps show ([what is not masked](security.md#desktop-runs)). |
+| `desktop.evidence` | `"on"` or `"off"` | `"off"`: a failed desktop run carries no [failure evidence](errors.md#failure-evidence-of-a-desktop-run) (the masked picture of the app and its control list), whatever a node says, and the runner is not asked for any. `"on"`: a failed item that n8n keeps (On Error set to Continue) carries it, at most 10 items per node run. Left out, `"on"`. Evidence stays in n8n's own binary data store with the execution until n8n prunes it, and anyone who can open the workflow's executions can read it, and so can any node fed from the RPA node's error output. Set `"off"` when those people may not see what the apps show ([what is not masked](security.md#desktop-runs)). |
 | `audit.url` | An `https://` address with a host, and maybe a port and a path; no user name, password, `?` query or `#`. With `audit.clientKeyFile`, RPA Control's address alone, without a path. | Where the node sends its [audit events](#audit-events): the receiver, or RPA Control. Required with `audit`. |
 | `audit.hmacKeyFile` | The absolute path of a file. | The key that signs each delivery to the receiver (`X-RPA-Signature`): at least 32 characters, such as the output of `openssl rand -hex 32`. With `audit`, give this or `audit.clientKeyFile`, not both. |
 | `audit.clientKeyFile` | The absolute path of a file. | An audit key (`rpa_ck_…@<host>`, as `control key create --audit` printed it): the node posts its events to RPA Control at `audit.url`, which stores them and delivers them with its own. The address after the `@` must be `audit.url`'s, and with `services.control` set, `audit.url` must be one it lists. With `audit`, give this or `audit.hmacKeyFile`, not both. |
-| `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s: `approvals` Sign Steps' approvals, rejections and re-signings; `runs` Run Steps' runs and the items of Screenshot, Get Page, PDF, Extract, Fill Form and Download; `all` both. Left out, nothing waits. |
+| `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s: `approvals` Sign Steps' approvals, rejections and re-signings; `runs` Run Steps' runs and the items of Screenshot, Get Page, Save as PDF, Extract Data, Fill and Submit Form and Download File; `all` both. Left out, nothing waits. |
 | `ai` | `"off"`, `"text"` or `"on"` | What the node may send to a chat model, for every bot on this instance, whatever a node or an approval says. `"off"`: no AI repair, for browser and desktop steps and in Import Steps (steps still run; a drift says the policy turned repair off, and a first run with empty steps, which is all AI, is refused). `"text"`: AI repair from the text view only, never a screenshot. `"on"`: the node's settings and the approval decide. Left out, `"on"`. A run takes the strictest of this key, the node's **AI Repair** and **Show the Model Screenshots**, and the approval's **AI Repair** and **Pictures**. What each value changes in what is sent: [What the node sends to an AI model](ai-data.md). |
 
 ### What `signing.required` still runs
@@ -125,12 +125,12 @@ runs looser on an older node.
 These run without an approval under `signing.required`. In every one of them a websocket is closed as soon as the page
 opens it.
 
-- **Screenshot, Get Page, PDF, Extract and Download.** They type nothing and use no RPA Site Login. A request other
-  than GET, HEAD or OPTIONS is not sent: when it would load a new page in the main window the item ends, otherwise it
-  is logged as a blocked request (`blockedRequests`) and the item goes on. A link on an allowed site is fetched with
-  GET whatever its address says, one that sounds destructive (such as `/delete`) included. Their output is data: what
-  they read (a picture, a page, a PDF, rows, a file) and a copy of the steps they ran, which Run Steps runs only once
-  they are approved.
+- **Screenshot, Get Page, Save as PDF, Extract Data and Download File.** They type nothing and use no RPA Site Login.
+  A request other than GET, HEAD or OPTIONS is not sent: when it would load a new page in the main window the item
+  ends, otherwise it is logged as a blocked request (`blockedRequests`) and the item goes on. A link on an allowed
+  site is fetched with GET whatever its address says, one that sounds destructive (such as `/delete`) included. Their
+  output is data: what they read (a picture, a page, a PDF, rows, a file) and a copy of the steps they ran, which Run
+  Steps runs only once they are approved.
 - **Import Steps' trial and replay** (with or without **Try Only**), and **a browser's first run and AI repair**. They
   run under the no-write policy. A request other than GET, HEAD or OPTIONS is not sent, except a sign-in POST to a page
   the RPA Site Login declares and a request listed in its **Requests That Only Read**. In a first run or an AI repair
@@ -295,7 +295,7 @@ What it covers: every way the node reads these two credentials goes through this
 steps, with desktop steps (where only RPA Secret Variables applies) and with AI Repair, Import Steps and its try, and
 Sign Steps, which reads the Site Login's sites. Sign Steps' **Check Only** never reads the Site Login, so it still
 answers. The credential's own **Test** button and the test n8n runs on save check only the form of its fields and send
-nothing anywhere; they do not look at the switch.
+nothing anywhere; they report whether the switch is on (`Require Instance Policy: on.`) but do not enforce it.
 
 What it does not do: n8n hands a node a credential as a whole, decrypted, so the node receives the data and looks at
 the switch first; it then drops the data, and no value of it is used, typed, masked into a log or sent anywhere. Nor
@@ -359,10 +359,10 @@ fields, the delivery and how to check the signature). Three keys, and nothing el
   start; the message names the receiver's host and what to check
   ([the table](audit-events.md#events-of-the-rpa-node)). Without `required`, an event that cannot be delivered never
   fails an action: it is counted, and the receiver sees the count.
-- What `required` costs: `approvals` adds one request to the receiver per decision, waited for (up to 5 s). `runs` adds
-  two per Run Steps item, one before it starts and one after it ends, and one per item of Screenshot, Get Page, PDF,
-  Extract, Fill Form or Download before it starts, each waited for (up to 5 s), so a run of many items takes that much
-  longer, item by item.
+- What `required` costs: `approvals` adds one request to the receiver per decision, waited for (up to 5 s). `runs`
+  adds two per Run Steps item, one before it starts and one after it ends, and one per item of Screenshot, Get Page,
+  Save as PDF, Extract Data, Fill and Submit Form or Download File before it starts, each waited for (up to 5 s), so a
+  run of many items takes that much longer, item by item.
 - Events wait in the memory of the n8n process that made them, so events still waiting when that process stops are lost,
   unless `required` covers that action.
 
@@ -388,5 +388,5 @@ in its database until its own audit delivery has delivered them ([Through RPA Co
 - `url` is RPA Control's address alone (`https://host` or `https://host:port`). With `services.control` set, it must be
   one of those addresses (with `https://` or `wss://`), or the policy is not valid; a certificate fingerprint listed
   for it there must be in the chain RPA Control shows.
-- `required` waits up to 5 s for RPA Control to store the event. Revoking the audit key, or letting more than 100,000
-  of its events wait for delivery in RPA Control, stops what `required` covers.
+- `required` waits up to 5 s for RPA Control to store the event. Revoking the audit key, or letting 100,000 of its
+  events wait for delivery in RPA Control, stops what `required` covers.

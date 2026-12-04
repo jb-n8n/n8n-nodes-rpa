@@ -296,7 +296,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Complete system failure',
         field: 'submitted',
-        why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again. If the steps write (save, send, submit) before they can fail, set it to true: the item then goes to review, where a person decides, instead of a second run that could write twice. The person decides.',
+        why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. The person decides.',
         decidedBy: 'person',
       },
     ],
