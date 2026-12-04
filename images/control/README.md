@@ -279,8 +279,9 @@ key or address. `src/machines-route.mjs`; the protocol document has the answer.
 audit events, is refused 403 `forbidden` by name) ([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
 replica that leads. A waiting claim holds no database connection: it waits in memory and is tried again when an item
 of its queue may be ready. At most two adds are read and worked at once, so that a few adds of up to 16 MiB cannot
-use up the replica's memory: the others wait for their turn in the order they came, with their body not yet read
-and no database connection, and an add that waits past the 30 s request limit ends as any slow request does. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
+use up the replica's memory. The turns are shared fairly between client keys: one key holds at most one of them. The
+others wait for their turn in the order they came, with their body not yet read and no database connection, and an
+add that waits past the 30 s request limit ends as any slow request does. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
 `queue.item.review`, an alert), deferred items whose time came to `new`, and deletes `done` and `failed` items older
 than the queue's retention (30 days). Each of the three takes batches of 500, each in its own transaction, and another
 while a batch comes back full, up to 20 batches or 2 seconds a round, so up to 10,000 items of each every 5 seconds
