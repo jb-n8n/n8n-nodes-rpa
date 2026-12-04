@@ -289,11 +289,14 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   list whole (at most 5,000 rows) and acts on the one row whose cell holds exactly `equals`: no row fails `not_found`,
   several fail `incomplete` with their count and act on none, and a password or credential-like column fails
   `policy_violation` before any row is read. `equals` may be a `{{var.name}}`, whose value is in no message and no
-  log. AI repair never changes a row step
+  log. The review page, the step editor and the approval emails name the grid, the column, the value or variable and
+  the cell of such a step; a secret variable's value, and a value in a credential-like column, read "a secret value".
+  AI repair never changes a row step
   ([Rows and grids](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/desktop-support.md#rows-and-grids)).
 - **Both need the Windows package 0.3.0.** On an older runner a step set with a `readTable` step or a row target fails
   `runner_unavailable` before the run starts, so no step of it runs: "these steps hold a readTable step, which needs the
-  Windows package 0.3.0 or later on the runner's machine" (or "a row target"). The 0.3 runner refuses a condition key it
+  Windows package 0.3.0 or later on the runner's machine" (or "a row target"); through RPA Control the message names
+  the machine RPA Control gave the run. The 0.3 runner refuses a condition key it
   does not know as `invalid params` (`target.path[i] has the unknown key "…"`), where a 0.2 runner ignored it.
 - **One Session for All Items** on Run Steps, for desktop steps: every input item runs in one session on one machine,
   with one sign-in and one start of the app, then the steps once per item with that item's **Options → Variables**.

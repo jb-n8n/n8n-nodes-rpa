@@ -101,6 +101,10 @@ holds no step, no typed value and no file name. It starts again at 200 KB.
 - **No table reads.** A click in a grid or list is recorded as a click on that cell or row; nothing reads the whole
   table. To return every row, add a [`readTable`](../reference/steps.md) step on the table in the step editor or the
   step document.
+- **A click in a grid is recorded by its row's place.** The review page marks it "found by its row", so on a later run
+  it acts on whatever row is there. To act on the row that holds a given value instead, change the step into a row
+  target, the grid's conditions followed by `{ "row": { "column", "equals", "cell" } }`, as the worked example in
+  [Desktop steps](../reference/steps.md#desktop-steps) shows.
 - **A file saved through a Save dialog** comes back to n8n, whether you typed its name or kept the name the dialog
   offers. The step saves it into the run's own export folder. When the name box holds a path or nothing, the
   file stays where the app saves it, and the bar says so.
