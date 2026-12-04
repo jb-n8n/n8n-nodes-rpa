@@ -127,7 +127,7 @@ test('machines, approve, release, revoke: the admin API paths, by name', async (
     ? { status: 200, body: { machines: [{ machineId: 'm', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', online: true, busy: false, lastSeen: null }] } }
     : { status: 200, body: { machineId: 'm', name: 'PC-01', pool: 'finance', status: 'revoked' } });
   const list = await cli(['machines'], { answer });
-  assert.match(list.out, /^PC-01  finance  active  online  never seen$/m);
+  assert.equal(list.out, 'NAME  POOL  STATUS  CONNECTION  LAST SEEN\nPC-01  finance  active  online  never seen\n', 'a header line names the columns');
   const paths = [];
   for (const action of ['approve', 'release', 'revoke']) {
     const r = await cli([action, 'PC-01'], { answer });

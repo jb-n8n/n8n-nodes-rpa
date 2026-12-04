@@ -32,6 +32,30 @@ function enrollBody({ token, name, key, audience = AUDIENCE, currentKey }) {
   return body;
 }
 
+/**
+ * RPA Control listening on a service address that is also its public host name, so the audience a machine signs for is
+ * the one configured. The port has to be known before the listener exists: it is found free, given up and listened on,
+ * and another test process can take it in between (EADDRINUSE), so the next free one is tried.
+ */
+async function controlOnItsOwnAddress(pool) {
+  for (let attempt = 1; ; attempt++) {
+    const port = await new Promise((resolve) => {
+      const probe = createServer().listen(0, '127.0.0.1', () => {
+        const { port: free } = probe.address();
+        probe.close(() => resolve(free));
+      });
+    });
+    const control = createControl({ config: testConfig({ RPA_CONTROL_PUBLIC_HOSTS: `127.0.0.1:${port}` }), pool, log: memoryLog().log });
+    try {
+      await control.listen({ service: { host: '127.0.0.1', port }, admin: LOOPBACK.admin });
+      return control;
+    } catch (err) {
+      await control.close(0);
+      if (err?.code !== 'EADDRINUSE' || attempt === 5) throw err;
+    }
+  }
+}
+
 async function post(base, body) {
   const res = await fetch(`${base}/v1/enroll`, {
     method: 'POST',
@@ -426,16 +450,9 @@ test('one key is enrolled under one name: another name with that key, or a move 
 });
 
 test('a machine whose key was revoked under another name is refused on the machine leg with machine_revoked', { skip: dbSkip }, async () => {
-  const port = await new Promise((resolve) => {
-    const probe = createServer().listen(0, '127.0.0.1', () => {
-      const { port: free } = probe.address();
-      probe.close(() => resolve(free));
-    });
-  });
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
-    const control = createControl({ config: testConfig({ RPA_CONTROL_PUBLIC_HOSTS: `127.0.0.1:${port}` }), pool, log: memoryLog().log });
-    await control.listen({ service: { host: '127.0.0.1', port }, admin: LOOPBACK.admin });
+    const control = await controlOnItsOwnAddress(pool);
     const base = control.address('service');
     const rows = 'INSERT INTO machines (id, name, pool, public_key, status) VALUES ($1, $2, $3, $4, $5)';
     try {
@@ -494,16 +511,9 @@ test('every enrollment, a repeat and a move included, is an audit event with the
 
 test('a machine enrolled here signs in on the machine leg with the id it was given, and is welcomed by it', { skip: dbSkip }, async () => {
   // The public host name is this listener's own address, so the audience the machine signs for is the one configured.
-  const port = await new Promise((resolve) => {
-    const probe = createServer().listen(0, '127.0.0.1', () => {
-      const { port: free } = probe.address();
-      probe.close(() => resolve(free));
-    });
-  });
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
-    const control = createControl({ config: testConfig({ RPA_CONTROL_PUBLIC_HOSTS: `127.0.0.1:${port}` }), pool, log: memoryLog().log });
-    await control.listen({ service: { host: '127.0.0.1', port }, admin: LOOPBACK.admin });
+    const control = await controlOnItsOwnAddress(pool);
     const machine = new FakeMachine();
     try {
       const base = control.address('service');

@@ -177,9 +177,10 @@ async function call(base, method, path, body) {
 
 /** A control on a fresh, migrated database with the admin key on. */
 async function withLive(fn) {
-  const port = await freePort();
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
+    // Found free only now, just before it is listened on: another test process could take it during the migration.
+    const port = await freePort();
     const mem = memoryLog();
     const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, '/run/secrets/admin-key': ADMIN_KEY };
     const config = loadConfig(
