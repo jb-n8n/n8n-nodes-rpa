@@ -34,11 +34,11 @@ function setup() {
     return w;
   };
   /** The machine's reservation ends at `at` (a channel that ended, or an open that came to nothing). */
-  const release = (name, at, { skip = true } = {}) => {
+  const release = (name, at, { untilHeartbeat = true } = {}) => {
     const entry = registry.get(id(name));
     entry.channel = undefined;
     entry.channelEndedAt = at;
-    if (skip) entry.skip = true;
+    if (untilHeartbeat) entry.skip = true;
   };
   const close = () => {
     pools.close();
@@ -176,7 +176,7 @@ test('every event that can free a machine for a waiter wakes the right waiter', 
   const later = waiter('later', { pool: 'q' });
   pools.enqueue(later);
   assert.equal(opened.length, 5, 'b is reserved');
-  release('b', 3, { skip: false });
+  release('b', 3, { untilHeartbeat: false });
   pools.requeueFirst(arrives);
   assert.equal(opened.length, 6);
   assert.deepEqual(opened.at(-1), ['arrives', 'b'], 'the head of the line first');
@@ -189,7 +189,7 @@ test('every event that can free a machine for a waiter wakes the right waiter', 
   pools.enqueue(waiter('behind', { pool: 'q' }));
   assert.equal(opened.length, 7, 'b is reserved');
   later.left = true;
-  release('b', 5, { skip: false });
+  release('b', 5, { untilHeartbeat: false });
   pools.offer(registry.get(id('b')));
   assert.deepEqual(opened.at(-1), ['behind', 'b']);
 
