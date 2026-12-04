@@ -67,6 +67,10 @@ The files are read by two users in the containers (RPA Control's and the databas
 chmod 644 control-secrets/database_password control-secrets/tls_cert.pem control-secrets/tls_key.pem
 ```
 
+Every user of this host can then read these files, the certificate's private key among them, and the ones the later
+steps add to the folder (the admin key, the audit key). Run this stack on a host that only its administrators sign in
+to.
+
 Add the name to `.env`. The two lines after it are optional:
 
 ```

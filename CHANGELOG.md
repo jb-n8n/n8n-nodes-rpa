@@ -494,6 +494,11 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   The operator page is now the
   [n8n operator reference](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md), with the setup command's options, and the earlier security
   review is part of the [threat model](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/threat-model.md#earlier-review). No page moved.
+- **The guide for coding agents covers two things an agent meets when it builds a bot's workflow through the n8n MCP.**
+  n8n may attach RPA Step Signing to a new Run Steps node by itself: the agent reads the node back, does not publish,
+  and asks a person to remove it (a run never reads that credential for a key-pair approval). And a form or webhook the
+  agent adds asks for a sign-in, or the agent says that it is open. The RPA Control install page says who can read the
+  secret files of the compose stack: every user of its host.
 - **The workflows that ship with the package have names that say what they do, and no numbers.** Required workflows keep
   `RPA:`, examples start with `RPA example:`. Their files in `templates/` are renamed to match.
 
