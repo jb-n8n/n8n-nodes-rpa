@@ -40,7 +40,9 @@ export const RUNS_ON_NAMES: Record<RunsOn, string> = { browserAndDesktop: 'Brows
 export const RUNS_ON_OPERATIONS: readonly string[] = ['runSteps', 'importSteps'];
 /** The credential types each narrower choice hides. The credentials' displayOptions in Playwright.node.ts say the same (test/runs-on.test.ts). */
 export const HIDDEN_BY_RUNS_ON: Record<Exclude<RunsOn, 'browserAndDesktop'>, readonly string[]> = {
-  browser: [CREDENTIALS.desktopRunner],
+  // RPA Control by its type name (control.ts RPA_CONTROL_CREDENTIAL; config.ts cannot import it): A browser hides its slot
+  // on Run Steps and the one Import Steps only passes on.
+  browser: [CREDENTIALS.desktopRunner, 'rpaControlApi'],
   desktop: [CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.redis],
 };
 

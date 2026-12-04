@@ -6,7 +6,7 @@ import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { clean } from './n8n-api.mjs';
 import { Stop } from './io.mjs';
-import { BROWSER, type Options, RUNNER, SIGNING, VERIFY, WORKFLOW_NAME } from './options.mjs';
+import { BROWSER, CONTROL, type Options, RUNNER, SIGNING, VERIFY, WORKFLOW_NAME } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
 import { TEMPLATE_010 } from './template-010.mjs';
 
@@ -159,8 +159,10 @@ export function templateNodes(approver: string, formLogin: Options['formLogin'],
  * verify credential and the desktop runner in its two "only passed on to the workflow file" slots: it never reads them,
  * it copies their id and name into the workflow file the form hands over, so that file needs nothing picked and its Run
  * steps holds no key that can approve. The Site Login (--site-login) goes on Import steps and Sign steps, which both use it.
+ * RPA Control (--control) goes in Import steps' "only passed on" slot too, with its pool (--control-pool) in Options →
+ * Pool Name for the Workflow File: the workflow file's desktop Run steps then go Through RPA Control to that pool.
  */
-export function wire(nodes: Record<string, any>[], refs: { form?: Ref; signing: Ref; verify?: Ref; browser?: Ref; runner?: Ref; siteLogin?: Ref }) {
+export function wire(nodes: Record<string, any>[], refs: { form?: Ref; signing: Ref; verify?: Ref; browser?: Ref; runner?: Ref; siteLogin?: Ref; control?: Ref }, controlPool?: string) {
   const site = refs.siteLogin ? { [CREDENTIALS.siteLogin]: refs.siteLogin } : {};
   const verify = refs.verify ? { [VERIFY.type]: refs.verify } : {};
   return nodes.map((node) => {
@@ -170,10 +172,20 @@ export function wire(nodes: Record<string, any>[], refs: { form?: Ref; signing: 
     if (n.name === NODE.importSteps) {
       n.credentials = {
         ...(refs.browser ? { [BROWSER.type]: refs.browser } : {}), ...site, ...verify, ...(refs.runner ? { [RUNNER.type]: refs.runner } : {}),
+        ...(refs.control ? { [CONTROL.type]: refs.control } : {}),
       };
+      if (refs.control && controlPool) n.parameters = { ...n.parameters, options: { ...n.parameters?.options, [HAND_OVER_POOL]: controlPool } };
     }
     return n;
   });
+}
+
+/** Import steps' Options → Pool Name for the Workflow File: the pool the workflow file's desktop Run steps go to. */
+export const HAND_OVER_POOL = 'handOverPool';
+/** The pool Import steps hands over, or undefined. */
+export function handOverPoolOn(workflow: any): string | undefined {
+  const raw = nodeOfTemplate(workflow, NODE.importSteps)?.parameters?.options?.[HAND_OVER_POOL];
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
 }
 
 /** Import steps' Options → One-Time Code Workflow as the picker saves a workflow chosen from its list. */
@@ -270,7 +282,7 @@ export interface Changes { added: string[]; removed: string[]; changed: string[]
  * The workflow's nodes as this version's template has them, keeping what the person set: the Approver Allowlist, the
  * form's sign-in (Authentication, Require Execute Permission), its address (Form Path, and every form node's webhook id,
  * its address without one) and title, every credential picked on a node, Allow Private Network, the One-Time Code
- * Workflow and its timeout on Import steps, the values of the template's Settings node and the workflow picked on
+ * Workflow and its timeout and the Pool Name for the Workflow File on Import steps, the values of the template's Settings node and the workflow picked on
  * Approve steps (both set for approval by email), whether Approve steps is on (with a workflow picked), and whether
  * Notify approvers is on, with its sender. The step editor's address (editorAddress) is kept too, or made.
  */
@@ -300,7 +312,7 @@ export function updatedNodes(workflow: any, template: { nodes: Record<string, an
     if (n.name === NODE.importSteps && op.options?.allowPrivateNetwork !== undefined) p.options = { ...p.options, allowPrivateNetwork: op.options.allowPrivateNetwork };
     // The One-Time Code Workflow picked on Import steps, its timeout, and the Approved Steps Workflow stay as they were.
     if (n.name === NODE.importSteps) {
-      for (const key of ['codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId']) if (op.options?.[key] !== undefined) p.options = { ...p.options, [key]: structuredClone(op.options[key]) };
+      for (const key of ['codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId', HAND_OVER_POOL]) if (op.options?.[key] !== undefined) p.options = { ...p.options, [key]: structuredClone(op.options[key]) };
     }
     // An RPA Redis picked on Import steps stays in use: from node version 2 its slot shows only with this switch on.
     if (n.name === NODE.importSteps && n.typeVersion >= 2 && n.credentials?.playwrightRedisApi && (o.typeVersion < 2 || op.shareAcrossWorkers === true)) p.shareAcrossWorkers = true;

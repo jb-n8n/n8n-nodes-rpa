@@ -8,7 +8,7 @@ import { importSource, type Draft, type FlowNode, type ImportOptions, type UiPat
 import { runnerAppNotAllowed, runnerNoTcpAnswer } from '../../engine/src/messages.js';
 import { bound } from '../../engine/test/timing.js';
 import { zip } from '../../engine/test/zip-fixtures.js';
-import { buildWorkflow, fromRow, jsName, LOG_FAILED_ROW, LOGGED_MESSAGE_CHARS, LOG_RUN_ROW, MAX_WORKFLOW_NODES, STOP_MESSAGE, workflowFile, type WorkflowJson, type WorkflowNode } from '../nodes/Playwright/import/workflow.js';
+import { buildWorkflow, fromRow, jsName, LOG_FAILED_ROW, LOGGED_MESSAGE_CHARS, LOG_RUN_ROW, MAX_WORKFLOW_NODES, STOP_MESSAGE, workflowFile, type PassedOn, type WorkflowJson, type WorkflowNode } from '../nodes/Playwright/import/workflow.js';
 import { RPA_NODE_TYPE } from '../nodes/Playwright/node-type.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
@@ -165,7 +165,7 @@ function lint(w: WorkflowJson): void {
     expect(data.length, n.name).toBeLessThanOrEqual(2);
     expect(error, n.name).toEqual(['Log failed run']);
     // A desktop Run steps gets the same how-to, for the app instead of the site (repair stays off as generated).
-    expect(n.notes, n.name).toContain(n.credentials?.rpaDesktopRunnerApi ? REPAIR_NOTE.replace('when the site changes', 'when the app changes') : REPAIR_NOTE);
+    expect(n.notes, n.name).toContain(n.parameters.runsOn === 'desktop' ? REPAIR_NOTE.replace('when the site changes', 'when the app changes') : REPAIR_NOTE);
   }
   // The run log is there exactly when a Run steps is.
   for (const name of LOG_NODES) expect(w.nodes.some((x) => x.name === name), name).toBe(runs.length > 0);
@@ -1080,6 +1080,72 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
     expect(byName(odd, 'm-1').credentials).toBeUndefined();
     expect(byName(odd, 'm-1').notes).toContain('Pick RPA Browser, RPA Site Login and RPA Step Verification here.');
     expect(content(byName(odd, 'Set once'))).toContain('No secret is in this file. Pick these on the nodes:\n- **RPA Browser**, **RPA Site Login** and **RPA Step Verification**: **m-1**');
+  });
+
+  it('with RPA Control passed on, each desktop Run steps goes Through RPA Control to the pool and holds no RPA Desktop Runner; without a pool, Pool Name is left to fill in', () => {
+    const control = { id: 'c1', name: 'RPA Control' };
+    const runner = { id: 'r1', name: 'RPA Desktop Runner' };
+    const verify = { id: 'k1', name: 'RPA Step Verification' };
+    const desktop = {
+      name: 'm-2', writeCandidates: [], variables: [], secretVariables: [],
+      script: { surface: 'desktop' as const, name: 'm-2', version: 1, app: { exe: 'App.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ name: 'x' }] } } }] },
+    };
+    const flow = flowOf([
+      { kind: 'browser', sequence: 1, displayName: 'Log in' }, { kind: 'desktop', sequence: 2, displayName: 'Desk' },
+      { kind: 'queue', operation: 'getNext', activity: 'GetQueueItem', displayName: 'Get Transaction Item', queue: 'Invoices' },
+    ]);
+    const build = (credentials: PassedOn, controlPool?: string) => buildWorkflow(flow, [draft('m-1')], { name: 'm', desktopDrafts: [desktop], credentials, controlPool, approvedStepsWorkflow: 'wf-approved' });
+
+    // Both handed over: RPA Control wins, and the Desktop Runner is in no node of the file.
+    const w = build({ verify, desktopRunner: runner, control }, 'erp');
+    lint(w);
+    const run = byName(w, 'm-2');
+    expect(run.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', requireSignedSteps: true, aiRepair: false });
+    expect(run.credentials).toEqual({ rpaControlApi: control, rpaStepVerifyApi: verify });
+    expect(JSON.stringify(w)).not.toContain('rpaDesktopRunnerApi');
+    expect(run.notes).toContain('Runs the signed desktop steps m-2 on a free Windows machine of the pool erp, Through RPA Control. RPA Control and RPA Step Verification are picked for you: check them. The import form passes on an RPA Desktop Runner too: to reach that one machine directly instead, set Desktop Connection to Direct and pick it.');
+    // The approval is checked as before: signed steps only, read from RPA: Approved steps (lint checks the row).
+    // A browser Run steps is not touched; the work queue node gets the same RPA Control.
+    expect(byName(w, 'm-1').parameters).not.toHaveProperty('desktopConnection');
+    expect(byName(w, 'm-1').credentials).toEqual({ rpaStepVerifyApi: verify });
+    expect(byName(w, 'Get Transaction Item').credentials).toEqual({ rpaControlApi: control });
+    const set = content(byName(w, 'Set once'));
+    expect(set).toContain('- Already set on the RPA nodes: **RPA Step Verification** and **RPA Control**');
+    expect(set).not.toMatch(/Pool Name|its client key naming the queue|RPA Desktop Runner/);
+    // n8n keeps every parameter: each is one Run Steps shows Through RPA Control on a pool.
+    const playwright = new Playwright();
+    const nodeTypes = { getByName: () => playwright, getByNameAndVersion: () => playwright, getKnownTypes: () => ({}) } as unknown as INodeTypes;
+    const loaded = new Workflow({ nodes: structuredClone([run]) as unknown as INode[], connections: {}, active: false, nodeTypes });
+    expect(loaded.getNode('m-2')!.parameters).toMatchObject(run.parameters as object);
+
+    // No pool, or one RPA Control would not take: still Through RPA Control, with Pool Name empty to fill in (the run
+    // refuses an empty one before it reaches anything); never a guess.
+    for (const pool of [undefined, '', 'erp pool', '={{ $json.pool }}', '-erp']) {
+      const e = build({ verify, control }, pool);
+      lint(e);
+      const r = byName(e, 'm-2');
+      expect(r.parameters, String(pool)).toMatchObject({ desktopConnection: 'control', controlTarget: 'pool', pool: '' });
+      expect(r.credentials).toEqual({ rpaControlApi: control, rpaStepVerifyApi: verify });
+      expect(r.notes).toContain('Runs the signed desktop steps m-2 on a free Windows machine of a pool, Through RPA Control. RPA Control and RPA Step Verification are picked for you: check them. Type the pool in Pool Name, as RPA Control names it (List Machines shows each machine\'s pool).');
+      // No runner passed on: the file names no RPA Desktop Runner at all (not by id, not by name as a Direct one does).
+      expect(JSON.stringify(e)).not.toContain('rpaDesktopRunnerApi');
+      expect(JSON.stringify(e)).not.toContain('RPA Desktop Runner');
+      const eset = content(byName(e, 'Set once'));
+      expect(eset).toContain('No secret is in this file. Pick or fill in these on the nodes:');
+      expect(eset).toContain('- **Pool Name**, the pool of Windows machines as RPA Control names it: **m-2**');
+    }
+
+    // Without RPA Control (or with one that is not a well-formed reference): Direct, as before; a pool alone changes nothing.
+    for (const passed of [{ verify, desktopRunner: runner }, { verify, desktopRunner: runner, control: { id: '', name: 'RPA Control' } }]) {
+      const direct = build(passed, 'erp');
+      lint(direct);
+      expect(byName(direct, 'm-2').parameters).not.toHaveProperty('desktopConnection');
+      expect(byName(direct, 'm-2').parameters).not.toHaveProperty('pool');
+      expect(byName(direct, 'm-2').credentials).toEqual({ rpaDesktopRunnerApi: runner, rpaStepVerifyApi: verify });
+      expect(byName(direct, 'm-2').notes).toContain('Runs the signed desktop steps m-2 on the desktop runner.');
+      expect(byName(direct, 'Get Transaction Item').credentials).toBeUndefined();
+      expect(content(byName(direct, 'Set once'))).toContain('- **RPA Control**, its client key naming the queue: **Get Transaction Item**');
+    }
   });
 
   it('every run writes the run log, and a failed run still ends as failed: Create run log table → … → Run steps → Log run, error → Log failed run → Stop and Error', () => {

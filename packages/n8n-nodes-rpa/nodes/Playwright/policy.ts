@@ -34,6 +34,12 @@ export const POLICY_FILE_ENV = 'RPA_POLICY_FILE';
 export const POLICY_ENV = 'RPA_POLICY';
 /** The error code of a policy that is set but cannot be used. */
 export const POLICY_INVALID = 'policy_invalid';
+/**
+ * The switch's field on RPA Site Login and RPA Secret Variables: "Require Instance Policy". Stored in credentials: never
+ * rename it. Here, not in policy-gate.ts: the credential tests read it, and the setup command loads them from the
+ * installed node outside n8n, where n8n-workflow (which policy-gate.ts needs) does not resolve.
+ */
+export const REQUIRE_POLICY_FIELD = 'requireInstancePolicy';
 /** The only policy format version. */
 export const POLICY_VERSION = 1;
 /** The largest policy, in bytes: room for 1,024 trusted keys written as PEM. */
