@@ -153,10 +153,11 @@ public static class ControlHttp
     }
 
     /// <summary>What TLS says to an operator when RPA Control's certificate was refused, from what the check found
-    /// (errors, never the text of an exception), for each cause that applies, and what to do about each: it is not for
-    /// host; it does not chain to the pinned CA (ca), or without one the Windows trust store does not accept its chain.
-    /// The pinned CA and a proxy that inspects TLS are named only when the chain is a cause.</summary>
-    internal static string CertificateRefusal(PinnedCa? ca, string host, SslPolicyErrors errors, Exception e)
+    /// (errors, never the text of an exception; found says it in .NET's names), for each cause that applies, and what to
+    /// do about each: it is not for host; it does not chain to the pinned CA (ca), or without one the Windows trust store
+    /// does not accept its chain. The pinned CA and a proxy that inspects TLS are named only when the chain is a cause.
+    /// </summary>
+    internal static string CertificateRefusal(PinnedCa? ca, string host, SslPolicyErrors errors, string found)
     {
         var name = errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch);
         var chain = ChainRefused(errors);
@@ -165,7 +166,7 @@ public static class ControlHttp
         if (chain) causes.Add(ca is null
             ? "the Windows trust store does not accept its chain"
             : $"only a certificate that chains to the CA pinned for this machine (SHA-256 {ca.Fingerprints}) is accepted");
-        var text = new StringBuilder($"RPA Control's certificate was refused ({ControlConnector.Explain(e)}): {string.Join(", and ", causes)}.");
+        var text = new StringBuilder($"RPA Control's certificate was refused ({found}): {string.Join(", and ", causes)}.");
         if (name) text.Append($" Use a name it is for in RPA Control's address, or give RPA Control a certificate for {host}.");
         if (chain)
         {
@@ -187,23 +188,33 @@ public static class ControlHttp
     /// </summary>
     private sealed class CertificateCheck
     {
-        private readonly ConcurrentDictionary<string, SslPolicyErrors> _refused = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Refusal> _refused = new(StringComparer.OrdinalIgnoreCase);
 
         public bool Check(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
         {
             var key = sender is SslStream { TargetHostName: { Length: > 0 } host } ? Key(host) : "";
-            if (errors == SslPolicyErrors.None) _refused.TryRemove(key, out _);
-            else _refused[key] = errors;
-            return errors == SslPolicyErrors.None;
+            if (errors == SslPolicyErrors.None)
+            {
+                _refused.TryRemove(key, out _);
+                return true;
+            }
+            // In .NET's names: the errors, and what the chain's check found (UntrustedRoot, NotTimeValid, ...).
+            var statuses = (chain?.ChainStatus ?? Array.Empty<X509ChainStatus>()).Select(s => s.Status).Where(s => s != X509ChainStatusFlags.NoError)
+                .Select(s => s.ToString()).Distinct().ToArray();
+            _refused[key] = new Refusal(errors, statuses.Length > 0 ? $"{errors}: {string.Join(", ", statuses)}" : errors.ToString());
+            return false;
         }
 
         /// <summary>What was wrong with the certificate of url's host the check refused last, or null when it refused
         /// none since it last accepted one (TLS then failed before any certificate was checked).</summary>
-        public SslPolicyErrors? Refused(Uri url) =>
-            _refused.TryGetValue(Key(url.IdnHost), out var errors) || _refused.TryGetValue("", out errors) ? errors : null;
+        public Refusal? Refused(Uri url) =>
+            _refused.TryGetValue(Key(url.IdnHost), out var refusal) || _refused.TryGetValue("", out refusal) ? refusal : null;
 
         private static string Key(string host) => host.Trim('[', ']').TrimEnd('.');
     }
+
+    // What the check found wrong with a certificate it refused: the errors, and the same in words for the message.
+    private sealed record Refusal(SslPolicyErrors Errors, string Found);
 
     // The proxy SocketsHttpHandler asks for each request: the route RouteHandler decided for the request's host just
     // before. A request it decided nothing for (none can come any other way) goes to a host that does not exist, so it
@@ -267,9 +278,9 @@ public static class ControlHttp
             // nothing for is the pinned CA's, as before, when one is pinned (TLS refuses any other chain), and goes on as
             // it is without one.
             if (Find<AuthenticationException>(e) is not null
-                && (certificates.Refused(url) ?? (ca is not null ? (SslPolicyErrors?)SslPolicyErrors.RemoteCertificateChainErrors : null)) is { } errors)
-                return new ControlRouteException(ca is not null && ChainRefused(errors) ? ControlRouteProblem.PinnedCa : ControlRouteProblem.Certificate,
-                    CertificateRefusal(ca, url.Host, errors, e), e);
+                && (certificates.Refused(url) ?? (ca is not null ? new Refusal(SslPolicyErrors.RemoteCertificateChainErrors, ControlConnector.Explain(e)) : null)) is { } refusal)
+                return new ControlRouteException(ca is not null && ChainRefused(refusal.Errors) ? ControlRouteProblem.PinnedCa : ControlRouteProblem.Certificate,
+                    CertificateRefusal(ca, url.Host, refusal.Errors, refusal.Found), e);
             if (route.Proxy is not { } proxy) return null;
             var where = route switch
             {

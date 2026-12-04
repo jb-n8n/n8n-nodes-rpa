@@ -483,8 +483,7 @@ public sealed class ProxySettingsTests : IDisposable
         var e = await RefusedAsync(direct, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), localhost);
 
         Assert.Equal(ControlRouteProblem.Certificate, e.Problem);
-        Assert.StartsWith("RPA Control's certificate was refused (", e.Message);
-        Assert.EndsWith("): it is not for localhost. Use a name it is for in RPA Control's address, or give RPA Control a certificate for localhost.", e.Message);
+        Assert.Equal("RPA Control's certificate was refused (RemoteCertificateNameMismatch): it is not for localhost. Use a name it is for in RPA Control's address, or give RPA Control a certificate for localhost.", e.Message);
         Assert.DoesNotContain("pinned", e.Message);
         Assert.DoesNotContain("bypass list", e.Message);
         Assert.Equal(0, server.Requests);
@@ -503,6 +502,7 @@ public sealed class ProxySettingsTests : IDisposable
         var e = await RefusedAsync(direct, pinned, localhost);
 
         Assert.Equal(ControlRouteProblem.PinnedCa, e.Problem);
+        Assert.StartsWith("RPA Control's certificate was refused (RemoteCertificateNameMismatch, RemoteCertificateChainErrors: ", e.Message);
         Assert.Contains($"): it is not for localhost, and only a certificate that chains to the CA pinned for this machine (SHA-256 {pinned.Fingerprints}) is accepted. Use a name it is for in RPA Control's address, or give RPA Control a certificate for localhost. A proxy that inspects TLS shows this machine a certificate of its own: put RPA Control's host on that proxy's bypass list.", e.Message);
     }
 
@@ -517,6 +517,9 @@ public sealed class ProxySettingsTests : IDisposable
         var e = await RefusedAsync(direct, null, server.Url);
 
         Assert.Equal(ControlRouteProblem.Certificate, e.Problem);
+        // What the check found, in .NET's names, not the text of the exception TLS threw for the refusal.
+        Assert.StartsWith("RPA Control's certificate was refused (RemoteCertificateChainErrors: ", e.Message);
+        Assert.DoesNotContain("ValidationCallback", e.Message);
         Assert.EndsWith("): the Windows trust store does not accept its chain. A proxy that inspects TLS shows this machine a certificate of its own: put RPA Control's host on that proxy's bypass list. If RPA Control's certificate comes from your own CA, give that CA's certificate with -ControlCa (on a machine that is enrolled, with rpa set-route).", e.Message);
         Assert.DoesNotContain("it is not for", e.Message);
         Assert.DoesNotContain("pinned", e.Message);
