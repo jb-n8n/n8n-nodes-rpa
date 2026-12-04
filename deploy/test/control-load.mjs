@@ -200,14 +200,17 @@ async function leader() {
   return found;
 }
 
-/** The replica that leads now, by its log, waiting up to ms; or, when none or both lead then, which do as text. */
+/**
+ * The replica that leads now, waiting up to ms; or, when none or both lead then, which do as text. By each replica's
+ * /metrics (rpa_control_leader 1; one that does not answer does not lead), not its log: a replica killed while it led
+ * has no last line that says it stopped.
+ */
 async function findLeader(ms) {
   const deadline = Date.now() + ms;
   for (;;) {
     const leading = [];
     for (const i of REPLICAS) {
-      const last = (await logOf(i)).filter((l) => l.msg === 'leading' || l.msg === 'stopped leading').at(-1);
-      if (last?.msg === 'leading') leading.push(i);
+      if ((await metric(i, 'rpa_control_leader').catch(() => null)) === 1) leading.push(i);
     }
     if (leading.length === 1) return leading[0];
     if (Date.now() > deadline) return leading.join(', ') || 'none';
