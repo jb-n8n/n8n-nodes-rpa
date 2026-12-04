@@ -16,7 +16,8 @@ an accounts list, and these three fields added:
   `llmTokens` (chat model tokens the run used), `llmCalls` (chat model calls it made), `submitted` (`true` once a
   submit was sent), `nothingWritten` (Run Steps: `true` only when the node knows nothing was written, a refusal before
   the run or a run that failed before any write left; absent when it does not know, as after a run that may have
-  written), `log` (the steps that finished), `traceRef` (the binary field that holds the scrubbed trace) and
+  written), `log` (the steps that finished), `traceRef` (the binary field that holds the scrubbed trace), `traceNote` (why there
+  is no trace: one larger than 32 MiB is not kept) and
   `guidance`: what to do, the error's description in n8n without its leading code, which n8n does not show for an item
   on the error output. It is empty when the message itself says what to do (a secret not allowed where it would be
   typed, an app the runner may not start). When they apply, `passwordChanged`, `repairOff`, and `policyHash` (with a
