@@ -225,6 +225,12 @@ describe('every source ends in a workflow that runs', () => {
     }
   });
 
+  it('Playwright for Python, Java or C# with Source on automatic: the refusal that names the languages, at once', async () => {
+    const { item } = await importFile(fixture('playwright-python.py.txt'), 'test_login.py');
+    expect(JSON.stringify(item.json)).toContain(real.IMPORT_UNSUPPORTED_TARGET);
+    expect(item.json.error).not.toBe(SOURCE_NOT_DETECTED);
+  });
+
   it('a file Import Steps cannot place: a configuration error that says what to do, and nothing is imported', async () => {
     const { item } = await importFile('just some notes', 'notes.txt');
     expect(item.json.error).toBe(SOURCE_NOT_DETECTED);

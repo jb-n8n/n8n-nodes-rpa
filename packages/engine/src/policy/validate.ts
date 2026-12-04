@@ -1,6 +1,6 @@
 import type { PortalPolicy, PortalSecrets, Script, Step } from '../types.js';
 import { verbOf } from '../steps/parse.js';
-import { secretInLocation, SIGNIN_NEEDS_SITE_LOGIN, varInWriteLocator, whenVarOnWrite, WINDOW_STEP_NOT_CLICK } from '../messages.js';
+import { gotoOffList, secretInLocation, SIGNIN_NEEDS_SITE_LOGIN, varInWriteLocator, whenVarOnWrite, WINDOW_STEP_NOT_CLICK } from '../messages.js';
 import { createMasker } from '../secrets/mask.js';
 import { replaceTemplates, templateSpans } from '../secrets/template-spans.js';
 import { canonicalize } from '../sign.js';
@@ -260,7 +260,7 @@ export function validateScript(script: Script, ctx: PolicyContext): PolicyResult
     if ('goto' in s) {
       const u = resolveGoto(s.goto, script.startUrl);
       if (!u) { violations.push(`${where}: goto must be a literal http(s) URL or path; templates are allowed only in the query or fragment`); continue; }
-      if (!policy.navHosts.includes(u.host)) violations.push(`${where}: goto host ${u.host} is not in the allowed hosts`);
+      if (!policy.navHosts.includes(u.host)) violations.push(gotoOffList(where, u.host, policy.navHosts));
       else if (ctx.mode === 'proposal' && !observed.has(pageKey(u)) && !prev?.gotos.has(pageKey(u))) {
         violations.push(`${where}: goto to an unobserved URL ${pageKey(u)}`);
       }

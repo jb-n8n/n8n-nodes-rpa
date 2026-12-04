@@ -584,7 +584,8 @@ describe('Sign Steps: flags and digest edge cases', () => {
       credentials: { ...SIGNING, playwrightSiteLoginApi: SITE_LOGIN }, credentialIds: { playwrightSiteLoginApi: 'site-a' },
     })).json;
     expect(e.message).toMatch(/^Sign Steps refused: /);
-    expect(e.message).toContain('goto host archive.example.org is not in the allowed hosts');
+    expect(e.message).toContain('step "Open the archive" opens archive.example.org, which is not allowed. This run only visits ');
+    expect(e.message).toContain('Also Allow These Sites (with a Site Login: its Sites the Browser May Open)');
   });
   it('an item whose change list alone was edited is refused', async () => {
     expect(only(await sign(repairedItem(STEPS, { changeList: 'No step changes' }))).json.message).toBe(SHOWN);
@@ -778,6 +779,15 @@ describe('file proposals', () => {
     expect(evidenceLine(p, engine)).toBe(
       LINE.replace(', 12 rows', '') + '; read-only requests the Site Login allowed: POST h/x',
     );
+  });
+  it('one row is "1 row", and Sign Steps still signs an item made before 0.3.0 that says "1 rows"', async () => {
+    const item = fileItem(FILE_STEPS, { ...FILE_EVIDENCE, file: { ...FILE, rows: 1 } });
+    expect(item.evidenceLine).toBe(LINE.replace(', 12 rows', ', 1 row'));
+    expect(only(await sign({ ...item, evidenceLine: LINE.replace(', 12 rows', ', 1 rows') })).json.status).toBe('active');
+    expect(only(await sign({ ...item, evidenceLine: LINE.replace(', 12 rows', ', 2 rows') })).json.message)
+      .toBe('Sign Steps refused: the evidence, change list or safety line changed after it was reviewed');
+    expect(evidenceLine(proposalFor(STEPS, [], { count: 1, total: null, diff: { missing: [], extra: [] } }), engine)).toBe('Proven in a fresh browser: 1 row (the page states no total)');
+    expect(evidenceLine(proposalFor(STEPS, [], { count: 2, total: null, diff: { missing: [], extra: [] } }), engine)).toBe('Proven in a fresh browser: 2 rows (the page states no total)');
   });
   it('Sign Steps refuses file evidence that does not match the steps', async () => {
     const noDownload = only(await sign(craftedItem(STEPS, [], FILE_EVIDENCE))).json;

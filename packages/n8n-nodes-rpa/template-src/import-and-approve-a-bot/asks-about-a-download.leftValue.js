@@ -3,12 +3,14 @@
 // Parameter: conditions.conditions[0].leftValue
 //
 // True when the upload gets the optional question about the file the bot downloads: not for an RPA recording (by
-// source, file name or content) and not for a step document (desktop steps, or a list of steps with intents).
+// source, file name or content), not for a step document (desktop steps, or a list of steps with intents), and not for
+// Playwright code in Python, Java or C# (.py, .java, .cs), which the import refuses at once.
 
 ={{
   (
     (s, f, d) => s !== 'RPA recording'
       && !/\.rpa-recording\.json$/i.test(f)
+      && !/\.(?:py|java|cs)$/i.test(f)
       && !(
         d !== null
           && typeof d === 'object'

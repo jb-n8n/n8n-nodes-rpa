@@ -56,7 +56,8 @@ import {
   browserCredentialData, clean, type Client, createClient, isLoopback, MIN_BROWSER_TOKEN_LENGTH, parseBrowserUrl, parseN8nUrl,
 } from './n8n-api.mjs';
 import {
-  checkSameN8n, CliError, cliClient, type Clock, createCli, fileClock, findN8n, n8nFolderOf, removeSecretDirs, systemClock, type Ownership, waitForTakeUp,
+  checkSameN8n, CliError, cliClient, type Clock, createCli, fileClock, findN8n, N8N_STILL_STARTING, n8nFolderOf, removeSecretDirs, type StartWait, systemClock, type Ownership,
+  waitForTakeUp, whileStarting,
 } from './n8n-cli.mjs';
 import {
   BROWSER, checkApprover, CONTROL, FORM, type Inputs, type Options, readOptions, RUNNER, SAMPLE_SITE, SIGNING, USAGE, VERIFY, WHERE_KEYS, WHERE_LINE, WORKFLOW_NAME,
@@ -95,13 +96,16 @@ const CLI_HOW = "Run this as n8n's user where n8n runs, with n8n's settings (wit
  * Which way this run takes: n8n's own command line when no API key was given or asked for, the n8n command is here, and
  * it provably works on the database of the n8n that runs here (checkSameN8n); else the API key way, with the reason.
  */
-function chooseWay(options: Options, env: NodeJS.ProcessEnv): { command: string; database: string } | { why: string; chosen: boolean } {
+async function chooseWay(options: Options, env: NodeJS.ProcessEnv, wait: StartWait): Promise<{ command: string; database: string } | { why: string; chosen: boolean }> {
   if (options.apiKey) return { why: options.profile ? '--profile enterprise needs it' : '--api-key was given', chosen: true };
   if ((env.N8N_API_KEY ?? '').trim()) return { why: 'N8N_API_KEY is set', chosen: true };
   const command = findN8n(env);
   if (!command) return { why: 'the command n8n is not here', chosen: false };
   // Tests give a made-up /proc: one cannot be made on another system. Whoever sets it can only fool their own run.
-  const same = checkSameN8n(env, process.cwd(), env.N8N_RPA_SETUP_TEST_PROC || '/proc');
+  // In n8n's container while n8n starts (a restart), it waits a little; it never sends anyone to make an API key for that.
+  const same = await whileStarting(() => checkSameN8n(env, process.cwd(), env.N8N_RPA_SETUP_TEST_PROC || '/proc'), wait, say);
+  // What it saw last goes with it: when n8n has started and this stays, that is the cause to look at.
+  if (same.starting) throw new Stop(`${N8N_STILL_STARTING} What this command saw last: ${same.ok ? 'n8n' : same.why}.`, 2);
   if (!same.ok) return { why: same.why, chosen: false };
   return { command, database: same.database };
 }
@@ -118,18 +122,24 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
   if (options.projectId !== undefined && !PROJECT_ID.test(options.projectId)) throw new Stop('--project-id must be an n8n project id (letters, digits, _ and -).', 2);
 
   let browser: Inputs['browser'];
+  let browserWithoutToken: string | undefined;
   if (options.browserUrl !== undefined) {
     const url = parseBrowserUrl(options.browserUrl, '--browser-url');
     if (url.problem !== undefined) throw new Stop(url.problem, 2);
     const token = env.RPA_BROWSER_TOKEN ?? '';
-    if (!token) throw new Stop('--browser-url needs the browser service token in RPA_BROWSER_TOKEN (read -rs RPA_BROWSER_TOKEN && export RPA_BROWSER_TOKEN).', 2);
-    if (token.length < MIN_BROWSER_TOKEN_LENGTH) throw new Stop(`RPA_BROWSER_TOKEN is shorter than ${MIN_BROWSER_TOKEN_LENGTH} characters: the browser service refuses such a token.`, 2);
-    browser = { href: url.href, token };
+    // No token: the project's RPA Browser is used as it is, when it has one (findAll stops when it has none).
+    if (!token) browserWithoutToken = url.href;
+    else if (token.length < MIN_BROWSER_TOKEN_LENGTH) throw new Stop(`RPA_BROWSER_TOKEN is shorter than ${MIN_BROWSER_TOKEN_LENGTH} characters: the browser service refuses such a token.`, 2);
+    else browser = { href: url.href, token };
   }
   // --control: RPA Control's address and the client key from its file, checked as the node checks them.
   const control = await readControl(options);
 
-  const way = chooseWay(options, env);
+  // The clock the run waits by for the running n8n (whileStarting, waitForTakeUp). Tests give a made-up one in a file,
+  // so that no test sleeps: whoever sets it can only shorten their own run's wait.
+  const clock = env.N8N_RPA_SETUP_TEST_CLOCK ? fileClock(env.N8N_RPA_SETUP_TEST_CLOCK) : systemClock;
+  const startWait: StartWait = { clock, since: clock.now(), said: false };
+  const way = await chooseWay(options, env, startWait);
   if ('command' in way) {
     say("Setting up n8n for RPA through n8n's own command line: no API key is needed.");
     detail(`  Why this way: no API key was given, the command n8n is here, and it works on the database of the n8n that runs here (${way.database}).`);
@@ -141,9 +151,6 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
   const cliWay = 'command' in way ? way : undefined;
   let cli: { client: Client; ownership: Ownership; lastPublish(): number | undefined; clock: Clock } | undefined;
   if (cliWay) {
-    // The clock the run waits by for the running n8n (waitForTakeUp). Tests give a made-up one in a file, so that no
-    // test sleeps: whoever sets it can only shorten their own run's wait.
-    const clock = env.N8N_RPA_SETUP_TEST_CLOCK ? fileClock(env.N8N_RPA_SETUP_TEST_CLOCK) : systemClock;
     const commandLine = createCli({ command: cliWay.command, env, redact, clean });
     // Who owns what, from n8n's own tables, before anything is asked or decided: the project this run works in, and
     // which credentials and workflows that project owns (not merely has shared into it).
@@ -193,14 +200,14 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
   }
   if (cliWay && cli) {
     return {
-      options, origin: n8n.origin, plaintext: false, client: cli.client, line, browser, control, userId: cli.ownership.owner.id,
+      options, origin: n8n.origin, plaintext: false, client: cli.client, line, browser, browserWithoutToken, control, userId: cli.ownership.owner.id,
       formBase: formBase(env, new URL(n8n.origin).hostname),
-      cli: { ownership: cli.ownership, folder: n8nFolderOf(env, process.cwd()), lastPublish: cli.lastPublish, clock: cli.clock },
+      cli: { ownership: cli.ownership, folder: n8nFolderOf(env, process.cwd()), lastPublish: cli.lastPublish, clock: cli.clock, startWait },
     };
   }
   const claims = keyClaims(apiKey);
   return {
-    options, origin: n8n.origin, plaintext: n8n.plaintext, client: createClient({ base: n8n.base, apiKey, redact }), ...claims, line, browser, control,
+    options, origin: n8n.origin, plaintext: n8n.plaintext, client: createClient({ base: n8n.base, apiKey, redact }), ...claims, line, browser, browserWithoutToken, control,
     formBase: formBase(env, new URL(n8n.origin).hostname),
   };
 }
@@ -377,9 +384,14 @@ async function waitForForm(url: string, basic: boolean, seconds: number): Promis
  * type or fields on import, so this does.
  */
 async function checkCli(inputs: Inputs, types: { type: string; fields: string[] }[]) {
-  const health = await fetch(`${inputs.origin}/healthz`, { redirect: 'manual', signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+  const { folder, startWait } = inputs.cli as NonNullable<Inputs['cli']>;
+  // n8n runs here and has its database open (checkSameN8n), so no answer yet is most likely n8n still starting: waited
+  // for a little. No answer after that wait: the address is the likelier cause, said as before.
+  const { health } = await whileStarting(async (): Promise<{ health?: Response; starting?: boolean }> => {
+    const answer = await fetch(`${inputs.origin}/healthz`, { redirect: 'manual', signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+    return answer ? { health: answer } : { starting: true };
+  }, startWait, say);
   if (health?.status !== 200) throw new Stop(`n8n does not answer at ${inputs.origin} (${health ? `HTTP ${health.status}` : 'no answer'}), where this command checks the form. Check the address (--url). Nothing was changed.`);
-  const folder = (inputs.cli as NonNullable<Inputs['cli']>).folder;
   const manifest = join(folder, 'nodes', 'node_modules', 'n8n-nodes-rpa', 'package.json');
   let pkg: any;
   try {
@@ -627,7 +639,8 @@ function closingLines(inputs: Inputs, closing: Closing) {
     if (approvers) say(`  Approvers:  ${approvers}. Only the n8n users on "${NODE.signSteps}" → Approver Allowlist may approve: add others there in n8n.`);
   }
   const privateOn = nodeOf(workflow, NODE.importSteps)?.parameters?.options?.allowPrivateNetwork === true;
-  if (options.allowPrivateNetwork && privateOn) say('  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.');
+  // Said whenever the form has it on, whichever way in and whether this run set it or found it set.
+  if (privateOn) say('  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.');
   if (codeOn) say(`  One-time codes: from the workflow "${clean(codeOn.name)}" (id ${clean(codeOn.id)}), for imports and in the workflow the form hands over.`);
   // A key pair made now: its private key stays in RPA Step Signing and is never printed; the public key checks approvals.
   // One line in the usual case, so the closing stays short.
@@ -828,7 +841,7 @@ async function run(inputs: Inputs): Promise<number> {
         found.set(spec.name, await byType(list.items, BROWSER, sideOf(BROWSER), {
           preferId: browserOnForm(),
           noPick: (all) => {
-            if (inputs.browser) return `Your project has several RPA Browser credentials, ${all}, and this command does not pick one by guess. Run this at a terminal to pick one, or delete the ones you do not use in n8n. Nothing was changed.`;
+            if (inputs.browser || inputs.browserWithoutToken) return `Your project has several RPA Browser credentials, ${all}, and this command does not pick one by guess. Run this at a terminal to pick one, or delete the ones you do not use in n8n. Nothing was changed.`;
             say(`not picked: your project has several RPA Browser credentials, ${all}, and without a terminal this run picks none. Pick one on "${NODE.importSteps}" in n8n.`);
             return undefined;
           },
@@ -854,6 +867,10 @@ async function run(inputs: Inputs): Promise<number> {
     // The sample site's Site Login is made when the project has none of its name; any other is only picked.
     if (SITE && !options.sampleSite && !found.get(SITE.name)?.mine) throw new Stop(noSiteLogin(SITE.name, list.items, sideOf(SITE)), 2);
     if (DESKTOP && !found.get(DESKTOP.name)?.mine) throw new Stop(noDesktopRunner(DESKTOP.name, list.items, sideOf(DESKTOP)), 2);
+    // --browser-url without a token makes no RPA Browser: it needs the project's own, or the token to make one.
+    if (inputs.browserWithoutToken !== undefined && !found.get(BROWSER.name)?.mine) {
+      throw new Stop(`--browser-url needs the browser service token in RPA_BROWSER_TOKEN (read -rs RPA_BROWSER_TOKEN && export RPA_BROWSER_TOKEN): your project has no RPA Browser credential to use instead, and this run makes one only with the token. Nothing was changed.`, 2);
+    }
     if (!inputs.line && !DESKTOP) {
       runners = projectCredentials(list.items, RUNNER.type, sideOf(RUNNER));
       if (runners.length === 1) onlyRunner = { mine: runners[0], others: [] };
@@ -1132,6 +1149,9 @@ async function run(inputs: Inputs): Promise<number> {
     if (!browser.created) await offerBrowser(inputs, browser.ref, inputs.browser, createIn(BROWSER));
   } else if (of(BROWSER).mine) {
     browserRef = { id: String(of(BROWSER).mine.id), name: String(of(BROWSER).mine.name ?? BROWSER.name) };
+    if (inputs.browserWithoutToken !== undefined) {
+      say(`--browser-url was given without RPA_BROWSER_TOKEN: your project's RPA Browser ${nameAndId(browserRef)} is used as it is. To point it at ${inputs.browserWithoutToken}, change its Endpoint URL and Token in n8n, or set RPA_BROWSER_TOKEN and run this again.`);
+    }
   }
   // --control: the RPA Control credential, made or kept, and tested.
   const control = inputs.control ? await setupControl(inputs, of(CONTROL), createIn(CONTROL)) : undefined;

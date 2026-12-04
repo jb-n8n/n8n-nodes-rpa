@@ -171,6 +171,9 @@ export const privateNotNamed = (host: string) =>
   `Blocked: ${host} resolves to a private network address, and this run opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
 export const offListSite = (host: string, navHosts: string[]) =>
   `Blocked: the page tried to open ${host}, which is not allowed. This run only visits ${navHosts.join(', ')}. Add it under Options → Also Allow These Sites if this is expected.`;
+/** A goto step to a host the run may not open (policy/validate.ts): offListSite's words, for a step rather than the page. */
+export const gotoOffList = (where: string, host: string, navHosts: string[]) =>
+  `${where} opens ${host}, which is not allowed. This run only visits ${navHosts.join(', ')}. Add it under Options → Also Allow These Sites (with a Site Login: its Sites the Browser May Open) if this is expected.`;
 /** A fatal violation with no more specific message (writes, sockets, sign-in refusals): the v1 text. */
 export const BLOCKED_REQUEST = 'a blocked request was attempted during the run';
 /**
@@ -334,7 +337,8 @@ export const elementTooTall = (h: number): string => `limit: the element is ${h}
 export const PASSWORD_FILL_REFUSED = 'Fill and Submit Form cannot fill password fields. For sites behind a login, use Run Steps with a Site Login.';
 export const PASSWORD_FILL_REFUSED_STEPS = 'fill cannot type into a password field: passwords are typed only by signIn with a Site Login';
 export const PRESS_PASSWORD_REFUSED = 'press cannot send a key to a password field: passwords are typed only by signIn with a Site Login';
-export const formPostsElsewhere = (host: string, hosts: string[]): string => `the form posts to ${host}, which is not allowed. This run only submits to ${hosts.join(', ')}.`;
+export const formPostsElsewhere = (host: string, hosts: string[]): string =>
+  `the form posts to ${host}, which is not allowed. This run only submits to ${hosts.join(', ')}. Add it under Options → Also Allow These Sites if the form is meant to post there.`;
 export const WINDOW_STEP_NOT_CLICK = 'the write window must be on a click step';
 /** A {{var.x}} in a locator of a step that writes or types secrets: a run variable must never steer a write. */
 export const varInWriteLocator = (at: string): string => `${at}: {{var.*}} is not allowed in a locator of a step that writes or signs in; use a fixed locator`;

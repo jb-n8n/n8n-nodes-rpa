@@ -6,7 +6,7 @@ import { auditNotAccepted, emitAudit, requiresAudit, workflowActor } from '../au
 import type { Engine } from '../engine.js';
 import { configNodeError, errorJson } from '../errors.js';
 import {
-  allowLine, approvedStepTexts, changeList, DESKTOP_EVIDENCE_LINES, groupLine, desktopRepairProof, evidenceLine, fullSafetyFlags, hasDownloadStep, importAddedSteps, isDesktopProposal, isFileDocument, leftOutList,
+  allowLine, approvedStepTexts, changeList, DESKTOP_EVIDENCE_LINES, groupLine, desktopRepairProof, evidenceLine, evidenceLineBefore030, fullSafetyFlags, hasDownloadStep, importAddedSteps, isDesktopProposal, isFileDocument, leftOutList,
   modelSteps, NOT_REPLAYED_EVIDENCE_LINE, POSITION_MARKS, reviewChanges, reviewSteps, safetyLine, type ReviewStep,
 } from '../format.js';
 import { configErrorItem } from '../output.js';
@@ -183,7 +183,8 @@ function shownTextChanged(engine: Engine, p: Proposal | DesktopProposal, shown: 
     } catch {
       expected = undefined;
     }
-    if (expected !== undefined && value !== expected) return true;
+    // An item made before 0.3.0 wrote "1 rows": the same line otherwise.
+    if (expected !== undefined && value !== expected && !(name === 'evidenceLine' && value === evidenceLineBefore030(expected))) return true;
   }
   return false;
 }

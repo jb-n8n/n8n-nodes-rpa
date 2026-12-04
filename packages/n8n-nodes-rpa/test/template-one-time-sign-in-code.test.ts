@@ -407,6 +407,12 @@ describe('one-time-sign-in-code.json: what a person reads', () => {
     // n8n's Import from File drops a workflow's own settings (n8n 2.45, seen live): the note asks for the one that matters.
     expect(set).toContain('set **Save successful production executions** to **Do not save**');
     expect(set.indexOf('Publish this workflow')).toBeLessThan(set.indexOf('One-Time Code Workflow'));
+    // n8n checks every node before it publishes, also Get app steps when the source is email or typed (seen live:
+    // "Missing or invalid required parameters: workflowId"): the reader is picked in the first step, for every source.
+    const first = set.split('\n')[1];
+    expect(first).toMatch(/^1\. /);
+    expect(first).toContain('Whatever the source, pick the workflow **RPA: Approved steps** on **Get app steps** (the setup command makes it): n8n checks every node before it publishes');
+    expect(set.split('\n').find((l) => l.includes('App:'))).not.toContain('Get app steps');
   });
 
   it('promises nothing', () => {

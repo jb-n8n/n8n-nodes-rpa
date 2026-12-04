@@ -879,9 +879,10 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
     expect(sticky(t3, 'Set once').content).toContain('Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the Site Login Run steps uses). Only this workflow holds RPA Step Signing: Run steps holds **RPA Step Verification**.');
   });
 
-  it('a verified row: the review email lists every step, labels the model\'s descriptions as the AI\'s, and says what changed as the review page does', async () => {
+  it('a verified row: the review email lists every step, labels the model\'s descriptions as the AI\'s and a kept one as the approved version\'s, and says what changed as the review page does', async () => {
     const out = render(html, await scope(item, [await approvedRow()]));
-    expect(out).toContain('<ol><li>Open a.​example <i style="color:#7e8186">(the author calls it: Open the portal)</i></li>'
+    // Step 1 was kept from version 1, whose author no record names: never "the author", who may have been the AI.
+    expect(out).toContain('<ol><li>Open a.​example <i style="color:#7e8186">(as approved in version 1: Open the portal)</i></li>'
       + '<li>Click Remind me later <i style="color:#7e8186">(the AI describes it as: Dismiss Remind me later)</i></li>'
       + '<li>Click Resources <i style="color:#7e8186">(the AI describes it as: Open Resources)</i></li>'
       + '<li>Read the notices</li></ol>');
@@ -893,7 +894,7 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
   it('a verified row: the approval email, the same list and the same words', async () => {
     const out = render(message, await scope(item, [await approvedRow()]));
     expect(out).toContain('\nThe steps (what each one does, built from the step):\n'
-      + '1. Open a.​example (the author calls it: Open the portal)\n'
+      + '1. Open a.​example (as approved in version 1: Open the portal)\n'
       + '2. Click Remind me later (the AI describes it as: Dismiss Remind me later)\n'
       + '3. Click Resources (the AI describes it as: Open Resources)\n'
       + '4. Read the notices\nEvidence (as reported by the run): Proven in a fresh browser: 7 of 7 rows\n');

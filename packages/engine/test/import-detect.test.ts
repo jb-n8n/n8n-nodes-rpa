@@ -12,6 +12,8 @@ describe('detectImportSource: the import source from the file name, else from wh
     expect(detectImportSource('Main.xaml', '<Activity/>')).toBe('uipath');
     expect(detectImportSource('export.spec.ts', fixture('playwright-sap-export.ts.txt'))).toBe('playwright');
     for (const name of ['a.js', 'a.mjs', 'a.cjs', 'a.ts']) expect(detectImportSource(name, ''), name).toBe('playwright');
+    // Playwright for Python, Java or C#: the Playwright importer, which refuses it at once with its own message.
+    for (const name of ['test_login.py', 'Login.java', 'Login.CS']) expect(detectImportSource(name, ''), name).toBe('playwright');
   });
 
   it('JSON by its shape: an RPA recording, a Chrome Recorder export, a step document (browser or desktop)', () => {

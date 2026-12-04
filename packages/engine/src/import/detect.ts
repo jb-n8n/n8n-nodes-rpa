@@ -1,6 +1,7 @@
 // Which import source a file holds, for Import Steps → Source → Work It Out From the File. The file name decides first
-// (an RPA recording's .rpa-recording.json, a UiPath .zip or .xaml, Playwright .js or .ts); otherwise a ZIP's first bytes,
-// and JSON by its shape. The file is only read as data: nothing in it is evaluated. Undefined when it cannot tell.
+// (an RPA recording's .rpa-recording.json, a UiPath .zip or .xaml, Playwright .js or .ts; Playwright for Python, Java or
+// C#, .py, .java or .cs, also goes to the Playwright importer, which refuses it with IMPORT_UNSUPPORTED_TARGET); otherwise
+// a ZIP's first bytes, and JSON by its shape. The file is only read as data: nothing in it is evaluated. Undefined when it cannot tell.
 import { isObject, MAX_IMPORT_JSON_BYTES, readJson, type Json } from './read.js';
 import { RECORDING_FORMAT } from './recording.js';
 import type { ImportSource } from './types.js';
@@ -23,7 +24,7 @@ export function detectImportSource(fileName: string | undefined, data: Buffer | 
   const name = (fileName ?? '').toLowerCase();
   if (name.endsWith('.rpa-recording.json')) return 'recording';
   if (name.endsWith('.zip') || name.endsWith('.xaml')) return 'uipath';
-  if (/\.(?:[cm]?js|ts)$/.test(name)) return 'playwright';
+  if (/\.(?:[cm]?js|ts|py|java|cs)$/.test(name)) return 'playwright';
   const bytes = typeof data === 'string' ? undefined : data;
   if (bytes && bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) return 'uipath';
   // At most what the importers read is parsed to look at its shape: they refuse larger JSON anyway.

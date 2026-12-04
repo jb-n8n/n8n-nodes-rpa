@@ -278,7 +278,8 @@ Create these credentials:
    approved steps without the model. Every scheduled run takes this path.
 4. Change the site: open http://localhost:8080/admin (user `admin`, password `change-me`) and click **Shuffle (random
    release)**. Execute the feed again. The run repairs itself and sends version 2 for approval. The review email lists
-   every step of version 2 (a description the model wrote reads "the AI describes it as") and what changed from
+   every step of version 2 (a description the model wrote reads "the AI describes it as", one the repair kept "as
+   approved in version 1") and what changed from
    version 1, in the words of the import's review page. After you approve it, the next run uses it. A run while
    version 2 waits fails, and its message names version 2 and says to approve it from the approval email.
    A repair that does not find the data stops: when it goes in circles, or at its limits (**Max Agent Actions**, **Max

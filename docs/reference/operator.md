@@ -65,7 +65,8 @@ to keep: n8n's own backup protects it ([Backup and restore](backup-and-restore.m
 **Browser bots.** `--browser-url <ws-url>`, with the browser service's token in `RPA_BROWSER_TOKEN`, makes **RPA
 Browser** and picks it on **Import steps** ([Where the browser runs](#where-the-browser-runs)). An RPA Browser your
 project has keeps its address and token (with an API key, at a terminal, it asks whether to replace those two, and
-tests the new ones first). `--sample-site` makes the compose stack's sample Site Login. For your own site,
+tests the new ones first). Without `RPA_BROWSER_TOKEN`, the project's RPA Browser is used as it is; a project
+with none stops with what is missing. `--sample-site` makes the compose stack's sample Site Login. For your own site,
 make its **RPA Site Login** in n8n first and add `--site-login "<its name>"`, with `--new-workflow` for a form of its
 own beside the first. `--allow-private-network` turns on **Allow Private Network** on **Import steps**.
 

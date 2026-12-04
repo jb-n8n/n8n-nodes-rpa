@@ -300,6 +300,9 @@ describe('what can be adopted', () => {
     expect(filesEvidenceText({ files: [{ step: 3, fileName: 'a.csv', mimeType: 'text/csv', bytes: 12, columns: null, rows: 2 }, { step: 7, fileName: 'b.xlsx', mimeType: 'application/zip', bytes: 900, columns: null, rows: null }], screenshots: [5] }))
       .toBe('Proven in a fresh browser: step 3 downloaded "a.csv" (text/csv, 12 bytes, 2 rows), step 5 took a screenshot and step 7 downloaded "b.xlsx" (application/zip, 900 bytes); every file passed the checks its step declares');
     expect(filesEvidenceText({ files: [], screenshots: [4] })).toBe('Proven in a fresh browser: step 4 took a screenshot');
+    // One row is "1 row".
+    expect(filesEvidenceText({ files: [{ step: 2, fileName: 'one.csv', mimeType: 'text/csv', bytes: 23, columns: null, rows: 1 }], screenshots: [] }))
+      .toBe('Proven in a fresh browser: step 2 downloaded "one.csv" (text/csv, 23 bytes, 1 row); every file passed the checks its step declares');
   });
 
   it('a rows draft with an ID Pattern and an extract step is adopted; its proof judges rows', async () => {
