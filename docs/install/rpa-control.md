@@ -185,7 +185,9 @@ In an administrator Windows PowerShell on the machine:
 
 Before its first step, the installer connects to RPA Control by that name, with that rule for its certificate. When
 the name does not lead there, or the certificate is not for that name or not from that authority, it says
-`RPA Control could not be reached at https://rpa.example.com (<the reason>)` and `Nothing was changed.` Correct that,
+`RPA Control could not be reached at https://rpa.example.com (<the reason>)`, then what to check (for a certificate,
+the reason names the cause: `it is not for rpa.example.com`, or that only a certificate from the pinned authority is
+accepted), and `Nothing was changed.` Correct that,
 save `token.txt` again if it is gone, and run the same line with the `Install-Rpa.ps1` that `Get-Rpa.ps1` started
 (`Starting <folder>\Install-Rpa.ps1 ...`) in place of `.\Get-Rpa.ps1`: the package is unpacked already, so
 `Get-Rpa.ps1` would stop with `exists already. To install from it, run ...`.
