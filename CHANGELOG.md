@@ -144,7 +144,9 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   once), **Complete Queue Item** (**Done**, **Business Failure** or **System Failure**), **Extend Queue Item Lock**,
   **Defer Queue Item** (the attempt is given back) and **List Review Items**. **Lock Time (Seconds)** is 30 to 3,600,
   900 by default. An add or a defer whose answer was lost, and a complete or an extend after 3 tries, fail
-  `outcome_unknown`; an item RPA Control no longer holds for the workflow fails `lock_lost`
+  `outcome_unknown`; a complete or an extend answered with a server error, as during a database restart, is sent again
+  for up to 15 seconds; an item RPA Control no longer holds for the workflow fails `lock_lost`, and a complete sent
+  again that is answered so fails `outcome_unknown`, because its first send may have recorded the outcome
   ([Work queues](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operations.md#work-queues)).
 - **The RPA Queue Trigger**, a new trigger node: it starts the workflow once for each item of a queue, with **Items at
   Once** (1 to 100, 1 by default) at the same time, and waits for items by asking RPA Control, each request waiting up
