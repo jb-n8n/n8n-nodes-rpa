@@ -17,10 +17,15 @@ The steps are a JSON document. You record them, import them from another tool, o
   "name": "line-items",
   "startUrl": "https://erp.example.com/login",
   "steps": [
-    { "intent": "Sign in", "signIn": { "username": { "label": "User ID" }, "password": { "label": "Password" }, "submit": { "role": "button", "name": "Sign in" } } },
-    { "intent": "Open the line item report", "click": { "role": "button", "name": "Line Item Report" } },
-    { "intent": "Choose company code 1000", "select": { "field": { "label": "Company Code" }, "value": "1000" } },
-    { "intent": "Download the report", "download": { "trigger": { "role": "button", "name": "Export" }, "mime": ["text/csv"] } }
+    { "intent": "Sign in", "signIn": {
+        "username": { "label": "User ID" },
+        "password": { "label": "Password" },
+        "submit": { "role": "button", "name": "Sign in" } } },
+    { "intent": "Open the report", "click": { "role": "button", "name": "Line Item Report" } },
+    { "intent": "Choose company code 1000",
+      "select": { "field": { "label": "Company Code" }, "value": "1000" } },
+    { "intent": "Download the report",
+      "download": { "trigger": { "role": "button", "name": "Export" }, "mime": ["text/csv"] } }
   ]
 }
 ```

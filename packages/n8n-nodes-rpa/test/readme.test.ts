@@ -79,12 +79,12 @@ const SETUP_IN_STACK = 'RPA_BROWSER_TOKEN="$(sed -n \'s/^BROWSER_TOKEN=//p\' .en
 const TOKEN_REFUSED = 'The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.';
 
 describe('the README', () => {
-  it('is the way in: what it is and an example first, then its sections in order, at most 280 lines', () => {
+  it('is the way in: what it is and an example first, then its sections in order, at most 285 lines', () => {
     expect(doc.readme.match(/^## .+$/gm)).toEqual([
       'What you can do', 'Quick start', 'How it works', 'Requirements', 'Install', 'Ways in', 'Where the browser runs', 'Documentation', 'Limitations',
       'Security', 'Contributing',
     ].map((h) => `## ${h}`));
-    expect(doc.readme.split('\n').length).toBeLessThanOrEqual(280);
+    expect(doc.readme.split('\n').length).toBeLessThanOrEqual(285);
     // Before the first section: what it is, in words an outside reader knows, and one steps document as an example.
     const top = doc.readme.slice(0, doc.readme.indexOf('\n## '));
     expect(top).toContain('robotic process automation');
