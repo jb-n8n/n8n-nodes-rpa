@@ -34,6 +34,28 @@
 //   failover  Two replicas behind the balancer; a drain of 30,000 items; the leader killed (docker kill) in the middle.
 //             Invariants as for pg, plus: the other replica leads under the next epoch, never two at once.
 //
+// The limits (not part of the weekly run: RPA_QLOAD_PHASES names them, on a fresh stack):
+//   knee      The drain rate of one leader as the claimers grow (RPA_QLOAD_KNEE_STEPS, 50 a client key), each step
+//             RPA_QLOAD_KNEE_STEP_S long on a queue kept full: items/s, claim and complete times as the clients and as
+//             RPA Control's log saw them, and what was busy (CPU of RPA Control, PostgreSQL, the balancer, the host and
+//             this process; RPA Control's database connections by state and wait). Then claims waiting on an empty
+//             queue (10, 100, 400 of them) while one item is added every 500 ms: the claim tries and transactions each
+//             item costs. Invariants: none handed out twice, every complete taken, done in the database equals done
+//             as the clients saw it, none left in progress.
+//   payload   Adds, claims and completes of payloads and results of 1 KiB, 64 KiB and the most the database stores
+//             (262,143 bytes as compact JSON): rates, times, the leader's memory and the database's size. Claims of 50
+//             of the largest at once, more and more of them together, and the leader's peak memory (stops at three
+//             quarters of its limit). An item and a result of exactly 262,144 bytes (the documented maximum) taken,
+//             and of one byte more refused 413 too_large. Invariants: as drain, for each size.
+//   multi     20 queues at once: 19 filled and drained together (a producer and 5 claimers each), and one quiet queue
+//             that gets an item every 500 ms and has one claim waiting. Invariants: as drain for each queue, and every
+//             item of the quiet queue handed out within 10 s of its add (a busy queue never starves a quiet one).
+//   defer     Under a drain of another queue: 30,000 items added with Defer Until (10,000 spread over a minute, 20,000
+//             at one time), 1,000 items deferred by their claimer (POST /defer, 31 s ahead), and 2,000 items whose
+//             30 s lock is extended every 10 s for 100 s, beside 200 that are never extended. Invariants: no item
+//             handed out before its time, a deferred item's attempt given back, every extend taken, no extended item
+//             ever in review, every item that was not extended in review once its lock ran out.
+//
 // Prints one table (Markdown) and writes it and a JSON file into RPA_QLOAD_OUT. Neither holds a payload, a key or a
 // lock token. Exits 1 when an invariant broke, 2 when the measurement could not be made. Latencies and rates are
 // reported, never judged; each phase has a deadline, so a hang fails it.
@@ -42,8 +64,10 @@
 // (the address that host name stands for here), RPA_QLOAD_CA_FILE, RPA_QLOAD_PROJECT (the compose project),
 // RPA_QLOAD_COMPOSE (a script that runs docker compose with the stack's files), RPA_QLOAD_OUT, RPA_QLOAD_POSTGRES (the
 // database's version, for the report). Sizes: RPA_QLOAD_FILL (200000), RPA_QLOAD_DEEP (1000000), RPA_QLOAD_DEAD
-// (20000), RPA_QLOAD_FAILURE_ITEMS (30000), RPA_QLOAD_RETENTION_S (60). Node 22 or later, no dependency.
+// (20000), RPA_QLOAD_FAILURE_ITEMS (30000), RPA_QLOAD_RETENTION_S (60), RPA_QLOAD_KNEE_STEPS (50,100,200,400),
+// RPA_QLOAD_KNEE_STEP_S (40). RPA_QLOAD_PHASES: the weekly phases when unset. Node 22 or later, no dependency.
 import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import dns from 'node:dns';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Agent, request } from 'node:https';
@@ -81,8 +105,13 @@ const DEEP = number('RPA_QLOAD_DEEP', 1_000_000, 10_000, 10_000_000);
 const DEAD = number('RPA_QLOAD_DEAD', 20_000, 1_000, 1_000_000);
 const FAILURE_ITEMS = number('RPA_QLOAD_FAILURE_ITEMS', 30_000, 3_000, 1_000_000);
 const RETENTION_S = number('RPA_QLOAD_RETENTION_S', 60, 10, 3_600);
-const ALL_PHASES = ['fill', 'drain', 'poll', 'dead', 'pg', 'retention', 'deep', 'failover'];
-const PHASES = (env.RPA_QLOAD_PHASES || ALL_PHASES.join(',')).split(',').map((p) => p.trim());
+const KNEE_STEP_S = number('RPA_QLOAD_KNEE_STEP_S', 40, 10, 600);
+const KNEE_STEPS = (env.RPA_QLOAD_KNEE_STEPS || '50,100,200,400').split(',').map((s) => Number(s.trim()));
+if (!KNEE_STEPS.every((n) => Number.isInteger(n) && n >= 1 && n <= 1_000)) stop('RPA_QLOAD_KNEE_STEPS must be whole numbers from 1 to 1000, comma separated');
+/** The weekly run's phases (the default); the limits are named in RPA_QLOAD_PHASES. */
+const WEEKLY_PHASES = ['fill', 'drain', 'poll', 'dead', 'pg', 'retention', 'deep', 'failover'];
+const ALL_PHASES = [...WEEKLY_PHASES, 'knee', 'payload', 'multi', 'defer'];
+const PHASES = (env.RPA_QLOAD_PHASES || WEEKLY_PHASES.join(',')).split(',').map((p) => p.trim());
 for (const p of PHASES) if (!ALL_PHASES.includes(p)) stop(`RPA_QLOAD_PHASES: unknown phase ${p} (phases: ${ALL_PHASES.join(', ')})`);
 
 // The sizes of the phases that are not settings.
@@ -99,6 +128,52 @@ const FAILURE_CLAIMERS = 20;
 const FAILURE_LOCK_S = 60;
 const DEEP_SAMPLE = 2_000;
 const DEEP_READY = 10_000;
+// The limits phases.
+const POOL_MAX = 10;
+/** Knee: claimers per client key (a key holds at most 100 claims at once); new items kept in the queue at each step. */
+const KNEE_PER_KEY = 50;
+const KNEE_READY = 120_000;
+const KNEE_WARM_S = 5;
+/** Knee, claims waiting on an empty queue: how many, and one item added every KNEE_IDLE_GAP_MS, KNEE_IDLE_ITEMS of them. */
+const KNEE_IDLE_WAITERS = [10, 100, 400];
+const KNEE_IDLE_ITEMS = 40;
+const KNEE_IDLE_GAP_MS = 500;
+/** PostgreSQL's backends report their counts when idle, at most 10 s later: waited before a count is read. */
+const STATS_FLUSH_MS = 11_000;
+/** Payload: the sizes (bytes of compact JSON text), items of each; the most the database stores is one byte under the documented maximum. */
+const PAYLOAD_SIZES = [
+  { name: '1k', bytes: 1_024, items: 5_000 },
+  { name: '64k', bytes: 65_536, items: 2_000 },
+  { name: '256k', bytes: QUEUE_LIMITS.maxPayloadBytes - 1, items: 1_000 },
+];
+const PAYLOAD_CLAIMERS = 10;
+/** Payload: claims of QUEUE_NEXT.maxItems of the largest items at once, this many together, up to the limit's share below. */
+const BURST_LEVELS = [1, 2, 4, 8, 16];
+const BURST_STOP_SHARE = 0.75;
+/** Multi: queues (the last is the quiet one), items of each busy queue, its claimers; the quiet queue's add gap and bound. */
+const MULTI_QUEUES = 20;
+const MULTI_ITEMS = 4_000;
+const MULTI_CLAIMERS = 5;
+const MULTI_KEYS = 4;
+const QUIET_GAP_MS = 500;
+const QUIET_IDLE_ITEMS = 10;
+const QUIET_BOUND_MS = 10_000;
+/** Defer: the background drain, the deferred adds (spread over DEFER_SPREAD_MS, and a burst at one time), the deferring claimers. */
+const DEFER_LOAD_ITEMS = 60_000;
+const DEFER_LOAD_CLAIMERS = 20;
+const DEFER_SPREAD = 10_000;
+const DEFER_SPREAD_MS = 60_000;
+const DEFER_BURST = 20_000;
+const DEFER_LEAD_MS = 40_000;
+const DEFER_CLAIMERS = 20;
+const DEFER_ROUTE_ITEMS = 1_000;
+const DEFER_ROUTE_AHEAD_MS = QUEUE_LIMITS.minDeferSeconds * 1000 + 1_000;
+/** Extend: items extended every EXTEND_EVERY_MS for EXTEND_FOR_MS (each lock QUEUE_NEXT.minLockSeconds), and items left alone. */
+const EXTEND_ITEMS = 2_000;
+const EXTEND_ABANDONED = 200;
+const EXTEND_EVERY_MS = 10_000;
+const EXTEND_FOR_MS = 100_000;
+const EXTEND_AT_ONCE = 10;
 
 // RPA Control's host name stands for the balancer's published port on this computer, as an /etc/hosts line would: TLS
 // checks the certificate against that name.
@@ -281,6 +356,8 @@ async function send(c, path, body, route, { timeoutMs = 40_000, giveUpMs = 240_0
 const claimPath = (q) => `/v1/queues/${q}/next`;
 const addPath = (q) => `/v1/queues/${q}/items`;
 const completePath = (id) => `/v1/items/${id}/complete`;
+const extendPath = (id) => `/v1/items/${id}/extend`;
+const deferPath = (id) => `/v1/items/${id}/defer`;
 
 /** Runs fn over 0..n-1, atOnce at a time. */
 async function each(n, atOnce, fn) {
@@ -290,19 +367,22 @@ async function each(n, atOnce, fn) {
   }));
 }
 
-/** Adds count items (references prefix-0 ... ) in adds of 100 from the producers at once; the add times. */
-async function addItems(producers, queue, count, prefix) {
+/**
+ * Adds count items (references prefix-0 ... ) in adds of perAdd (100) from the producers at once; the add times. item(n)
+ * gives an item's other fields (a payload in place of { n }, a deferUntil).
+ */
+async function addItems(producers, queue, count, prefix, { perAdd = QUEUE_LIMITS.maxAddItems, item = () => ({}) } = {}) {
   const times = [];
-  const batches = Math.ceil(count / QUEUE_LIMITS.maxAddItems);
+  const batches = Math.ceil(count / perAdd);
   let added = 0;
   let skipped = 0;
   let next = 0;
   await Promise.all(producers.map(async (p) => {
     while (next < batches) {
       const b = next++;
-      const from = b * QUEUE_LIMITS.maxAddItems;
+      const from = b * perAdd;
       const items = [];
-      for (let n = from; n < Math.min(count, from + QUEUE_LIMITS.maxAddItems); n++) items.push({ reference: `${prefix}-${n}`, payload: { n } });
+      for (let n = from; n < Math.min(count, from + perAdd); n++) items.push({ reference: `${prefix}-${n}`, payload: { n }, ...item(n) });
       const r = await send(p, addPath(queue), { items }, 'add');
       if (r.status !== 200) throw new Error(`an add to ${queue} was answered ${answerLabel(r)}`);
       times.push(r.ms);
@@ -321,7 +401,7 @@ const result = {
     memoryGiB: Math.round(totalmem() / 2 ** 30), node: process.version, postgres: env.RPA_QLOAD_POSTGRES ?? null,
     databasePoolMax: 10, sweep: SWEEP,
   },
-  settings: { phases: PHASES, fill: FILL, deep: DEEP, dead: DEAD, failureItems: FAILURE_ITEMS, retentionSeconds: RETENTION_S },
+  settings: { phases: PHASES, fill: FILL, deep: DEEP, dead: DEAD, failureItems: FAILURE_ITEMS, retentionSeconds: RETENTION_S, kneeSteps: KNEE_STEPS, kneeStepSeconds: KNEE_STEP_S },
   phases: {},
 };
 const failures = [];
@@ -356,8 +436,9 @@ function sampler(lead) {
 /**
  * Claimers that claim and complete (outcome done), recording every hand-out in `handed`. Each stops when until({ done,
  * empty }) says so (done: items completed by all; empty: this claimer's empty answers in a row), or at the deadline.
+ * result: sent with every complete.
  */
-async function drain({ phase, clients, queue, lockSeconds, max = 10, waitMs = 2_000, deadlineMs, until, handed, onDone }) {
+async function drain({ phase, clients, queue, lockSeconds, max = 10, waitMs = 2_000, deadlineMs, until, handed, onDone, result: itemResult }) {
   const claimMs = [];
   const completeMs = [];
   const done = new Set();
@@ -387,7 +468,7 @@ async function drain({ phase, clients, queue, lockSeconds, max = 10, waitMs = 2_
       empty = 0;
       for (const it of items) {
         handed.set(it.id, (handed.get(it.id) ?? 0) + 1);
-        const cr = await send(c, completePath(it.id), { lockToken: it.lockToken, outcome: 'done' }, 'complete');
+        const cr = await send(c, completePath(it.id), { lockToken: it.lockToken, outcome: 'done', ...(itemResult ? { result: itemResult } : {}) }, 'complete');
         if (cr.status === 200) {
           completeMs.push(cr.ms);
           done.add(it.id);
@@ -475,7 +556,7 @@ async function phaseDrain() {
   check(phase, once === expected, `${once} items done at attempt 1, not ${expected}`);
   result.phases.drain = {
     items: expected, claimers: DRAIN_CLAIMERS, clientKeys: DRAIN_KEYS, claimMax: 10, seconds: seconds(tookMs), itemsPerSecond: Math.round(expected / (tookMs / 1000)),
-    claimMs: spread(d.claimMs), completeMs: spread(d.completeMs), ...sampled, answers: sortedObject(answers),
+    claimMs: spread(d.claimMs), completeMs: spread(d.completeMs), ...sampled, disk: await disk(), answers: sortedObject(answers),
   };
 }
 
@@ -828,6 +909,789 @@ async function phaseFailover() {
   say(`failover: ${fmt(r.done)} done, ${fmt(r.inReviewAfterTheLock)} in review after their lock`);
 }
 
+// ---- the limits: what was busy
+
+const LB = `${project}-control-lb-1`;
+
+async function createQueues(names) {
+  for (const q of names) await admin(lead, 'queue', 'create', q);
+}
+
+/** CPU time a container used since it started, in microseconds (cpu.stat of its cgroup), or null. */
+async function cpuUsec(container) {
+  try {
+    const m = /^usage_usec (\d+)$/m.exec(await docker('exec', container, 'cat', '/sys/fs/cgroup/cpu.stat'));
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The host's CPU time in clock ticks, idle and all (/proc/stat), or null where there is none. */
+function hostTicks() {
+  try {
+    const n = readFileSync('/proc/stat', 'utf8').split('\n')[0].trim().split(/\s+/).slice(1).map(Number);
+    return { idle: n[3] + (n[4] ?? 0), total: n.reduce((a, b) => a + b, 0) };
+  } catch {
+    return null;
+  }
+}
+
+/** RPA Control's resident memory now and its peak since it started (VmRSS and VmHWM of its process), in MiB. */
+async function memoryOf(i) {
+  try {
+    const text = await docker('exec', replica(i), 'cat', '/proc/1/status');
+    const mib = (name) => {
+      const m = new RegExp(`^${name}:\\s+(\\d+) kB$`, 'm').exec(text);
+      return m ? Math.round(Number(m[1]) / 102.4) / 10 : null;
+    };
+    return { rss: mib('VmRSS'), peak: mib('VmHWM') };
+  } catch {
+    return { rss: null, peak: null };
+  }
+}
+
+/** A container's memory limit in MiB (memory.max of its cgroup), or null when it has none. */
+async function memoryLimitMiB(container) {
+  try {
+    const text = (await docker('exec', container, 'cat', '/sys/fs/cgroup/memory.max')).trim();
+    return /^\d+$/.test(text) ? Math.round(Number(text) / 2 ** 20) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** RPA Control's containers that died, were killed for memory or started since `since` (docker events), as lines. */
+async function controlEvents(since) {
+  try {
+    const text = await docker('events', '--since', since, '--until', new Date().toISOString(), '--filter', 'type=container',
+      '--filter', `label=com.docker.compose.project=${project}`, '--filter', 'label=com.docker.compose.service=control',
+      '--filter', 'event=die', '--filter', 'event=oom', '--filter', 'event=start', '--format', '{{.Actor.Attributes.name}} {{.Action}} {{.Actor.Attributes.exitCode}}');
+    return text.split('\n').map((l) => l.trim()).filter(Boolean);
+  } catch (e) {
+    return [`docker events failed: ${e.message.slice(0, 120)}`];
+  }
+}
+
+/**
+ * What was busy while a load ran, from now until the returned stop(): the CPU of RPA Control's leader, PostgreSQL and
+ * the balancer (cores: CPU time over wall time, from their cgroups), of this process, and the host's busy share of all
+ * its CPUs; every second, RPA Control's database connections in a query or a transaction (pg_stat_activity, any state
+ * but idle) with what each waited on, and the leader's memory.
+ */
+function busy(i) {
+  const t0 = performance.now();
+  const host0 = hostTicks();
+  const self0 = process.cpuUsage();
+  const containers = () => Promise.all([cpuUsec(replica(i)), cpuUsec(DB), cpuUsec(LB)]);
+  const first = containers();
+  const inUse = [];
+  const waits = new Map();
+  const rss = [];
+  let on = true;
+  const running = (async () => {
+    while (on) {
+      const t = performance.now();
+      const [rows, m] = await Promise.all([
+        sql("SELECT state, coalesce(wait_event_type, '-') || ':' || coalesce(wait_event, '-'), count(*) FROM pg_stat_activity WHERE datname = 'rpa_control' AND usename = 'rpa_control' AND pid <> pg_backend_pid() GROUP BY 1, 2").catch(() => null),
+        memoryOf(i),
+      ]);
+      if (rows !== null) {
+        let n = 0;
+        for (const [state, wait, count] of rows.split('\n').filter(Boolean).map((l) => l.split('|'))) {
+          if (state === 'idle') continue;
+          n += Number(count);
+          tally(waits, `${state} ${wait}`, Number(count));
+        }
+        inUse.push(n);
+      }
+      if (m.rss !== null) rss.push(m.rss);
+      await sleep(Math.max(0, 1_000 - (performance.now() - t)));
+    }
+  })();
+  return async () => {
+    on = false;
+    await running;
+    const wallUs = (performance.now() - t0) * 1000;
+    const a = await first;
+    const b = await containers();
+    const host1 = hostTicks();
+    const self = process.cpuUsage(self0);
+    const cores = (k) => (a[k] === null || b[k] === null ? null : Math.round(((b[k] - a[k]) / wallUs) * 100) / 100);
+    return {
+      cpuCores: {
+        control: cores(0), postgres: cores(1), balancer: cores(2), generator: Math.round(((self.user + self.system) / wallUs) * 100) / 100,
+        hostBusyShare: host0 && host1 && host1.total > host0.total ? Math.round((1 - (host1.idle - host0.idle) / (host1.total - host0.total)) * 100) / 100 : null,
+      },
+      dbInUse: inUse.length ? {
+        mean: Math.round((inUse.reduce((x, y) => x + y, 0) / inUse.length) * 10) / 10, max: Math.max(...inUse),
+        atPoolMaxShare: Math.round((inUse.filter((n) => n >= POOL_MAX).length / inUse.length) * 100) / 100, samples: inUse.length,
+      } : null,
+      dbWaits: sortedObject(waits),
+      leaderRssPeakMiB: rss.length ? Math.max(...rss) : null,
+    };
+  };
+}
+
+/** How long RPA Control took to answer each kind of queue request between two times, by its own log (field ms). */
+const KINDS = [[/\/next$/, 'claim'], [/\/items$/, 'add'], [/\/complete$/, 'complete'], [/\/extend$/, 'extend'], [/\/defer$/, 'defer']];
+async function serverMs(i, since, until) {
+  let text;
+  try {
+    const r = await execFileP('docker', ['logs', '--since', since, '--until', until, replica(i)], { maxBuffer: 1 << 30 });
+    text = r.stdout + r.stderr;
+  } catch {
+    return null;
+  }
+  const by = new Map();
+  for (const line of text.split('\n')) {
+    if (!line.includes('"msg":"request"')) continue;
+    let j;
+    try {
+      j = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const kind = KINDS.find(([re]) => re.test(String(j.path)))?.[1];
+    if (!kind || typeof j.ms !== 'number') continue;
+    if (!by.has(kind)) by.set(kind, []);
+    by.get(kind).push(j.ms);
+  }
+  return Object.fromEntries([...by].map(([k, v]) => [k, spread(v)]));
+}
+
+/** Claim tries (index scans of the claim index: one per try) and transactions of RPA Control's database, as last reported. */
+const claimTries = () => sqlNumber("SELECT idx_scan FROM pg_stat_user_indexes WHERE indexrelname = 'items_claim_idx'");
+const transactions = () => sqlNumber("SELECT xact_commit + xact_rollback FROM pg_stat_database WHERE datname = 'rpa_control'");
+
+/** A JSON object of exactly `bytes` bytes as compact JSON text, {"d":"..."}, its text random (it does not compress). */
+function blob(bytes) {
+  const n = bytes - 8;
+  const value = { d: randomBytes(Math.ceil((n * 3) / 4) + 3).toString('base64').slice(0, n) };
+  if (Buffer.byteLength(JSON.stringify(value)) !== bytes) throw new Error(`a payload of ${bytes} bytes came out as ${Buffer.byteLength(JSON.stringify(value))}`);
+  return value;
+}
+
+/** What the database holds on disk for a table (indexes and TOAST included), its rows, and the bytes a row. */
+async function diskOf(table) {
+  try {
+    const [bytes, rows] = (await sql(`SELECT pg_total_relation_size('${table}'), (SELECT count(*) FROM ${table})`)).split('|').map(Number);
+    return { bytes, rows, bytesPerRow: rows ? Math.round(bytes / rows) : null };
+  } catch (e) {
+    return { error: e.message.slice(0, 120) };
+  }
+}
+const disk = async () => ({ items: await diskOf('items'), auditOutbox: await diskOf('audit_outbox') });
+
+const done1 = (queue) => sqlNumber(`SELECT count(*) FROM items WHERE queue = '${queue}' AND status = 'done' AND attempts = 1 AND outcome = 'done'`);
+const handedTwice = (handed) => [...handed.values()].filter((n) => n > 1).length;
+
+/** The invariants of a drain of `expected` items of one queue (as phaseDrain's), as problems; none when they held. */
+async function drainProblems(queue, d, handed, expected) {
+  const problems = [];
+  const counts = await statusCounts(queue);
+  const once = await done1(queue);
+  const twice = handedTwice(handed);
+  if (twice) problems.push(`${twice} items handed out more than once`);
+  if (handed.size !== expected) problems.push(`${handed.size} distinct items handed out, not ${expected}`);
+  if (d.done.size !== expected) problems.push(`${d.done.size} items completed, not ${expected}`);
+  if (d.lost.length) problems.push(`${d.lost.length} completes answered lock_lost`);
+  if (d.unexpected.size) problems.push(`unexpected answers ${JSON.stringify(sortedObject(d.unexpected))}`);
+  if (counts.done !== expected || Object.keys(counts).length !== 1) problems.push(`the queue holds ${JSON.stringify(counts)}, not ${expected} done`);
+  if (once !== expected) problems.push(`${once} items done at attempt 1, not ${expected}`);
+  return problems;
+}
+
+// ---- the limits: the phases
+
+async function phaseKnee() {
+  const phase = 'knee';
+  await createQueues(['knee', 'knee-idle']);
+  const keyCount = Math.ceil(Math.max(...KNEE_STEPS, ...KNEE_IDLE_WAITERS) / KNEE_PER_KEY);
+  const ks = [];
+  for (let i = 0; i < keyCount; i++) ks.push(await makeKey(`knee-${i + 1}`, ['knee', 'knee-idle']));
+  const producers = Array.from({ length: PRODUCERS }, (_, i) => client(ks[i % keyCount], `knee-producer-${i}`, 1));
+  const handed = new Map();
+  let added = 0;
+  let completed = 0;
+  const steps = [];
+  for (const [s, n] of KNEE_STEPS.entries()) {
+    const ready = (await statusCounts('knee')).new ?? 0;
+    if (ready < KNEE_READY) {
+      const a = await addItems(producers, 'knee', KNEE_READY - ready, `k${s}`);
+      added += a.added;
+      check(phase, a.added === KNEE_READY - ready && a.skipped === 0, `a top-up answered ${a.added} added and ${a.skipped} skipped, not ${KNEE_READY - ready} and 0`);
+    }
+    answers = new Map();
+    const stepLoop = monitorEventLoopDelay({ resolution: 20 });
+    stepLoop.enable();
+    const clients = Array.from({ length: n }, (_, i) => client(ks[i % keyCount], `knee-${s}-${i}`, 1));
+    const doneAt = [];
+    const from = Date.now() + KNEE_WARM_S * 1000;
+    const to = from + KNEE_STEP_S * 1000;
+    // What was busy over the step after its warm-up, and RPA Control's own times for the same span.
+    const watching = (async () => {
+      await sleep(Math.max(0, from - Date.now()));
+      const since = new Date().toISOString();
+      const stopBusy = busy(lead);
+      await sleep(Math.max(0, to - Date.now()));
+      return { since, until: new Date().toISOString(), ...(await stopBusy()) };
+    })();
+    const d = await drain({
+      phase, clients, queue: 'knee', lockSeconds: 300, deadlineMs: (KNEE_WARM_S + KNEE_STEP_S) * 1000 + 180_000, handed,
+      until: () => Date.now() >= to, onDone: () => doneAt.push(Date.now()),
+    });
+    const { since, until, ...was } = await watching;
+    stepLoop.disable();
+    for (const c of clients) c.agent.destroy();
+    completed += d.done.size;
+    const inWindow = doneAt.filter((t) => t >= from && t < to).length;
+    check(phase, d.lost.length === 0, `${n} claimers: ${d.lost.length} completes were answered lock_lost`);
+    check(phase, d.unexpected.size === 0, `${n} claimers: unexpected answers ${JSON.stringify(sortedObject(d.unexpected))}`);
+    const step = {
+      claimers: n, clientKeys: Math.min(n, keyCount), seconds: KNEE_STEP_S, itemsPerSecond: Math.round(inWindow / KNEE_STEP_S),
+      claimMs: spread(d.claimMs), completeMs: spread(d.completeMs), serverMs: await serverMs(lead, since, until), ...was,
+      generatorLoopDelayMs: { p99: Math.round(stepLoop.percentile(99) / 1e6), max: Math.round(stepLoop.max / 1e6) }, answers: sortedObject(answers),
+    };
+    steps.push(step);
+    say(`knee: ${n} claimers, ${fmt(step.itemsPerSecond)} items/s; CPU cores: RPA Control ${was.cpuCores.control}, PostgreSQL ${was.cpuCores.postgres}, this process ${was.cpuCores.generator}; host busy ${was.cpuCores.hostBusyShare}; database connections in use ${was.dbInUse?.mean}`);
+  }
+  const counts = await statusCounts('knee');
+  const once = await done1('knee');
+  const twice = handedTwice(handed);
+  check(phase, twice === 0, `${twice} items were handed out more than once`);
+  check(phase, handed.size === completed, `${handed.size} items handed out, ${completed} completed`);
+  check(phase, (counts.done ?? 0) === completed && once === completed, `the database holds ${counts.done ?? 0} done (${once} at attempt 1), the clients completed ${completed}`);
+  check(phase, (counts.in_progress ?? 0) === 0, `${counts.in_progress} items left in progress`);
+  check(phase, (counts.done ?? 0) + (counts.new ?? 0) === added, `the queue holds ${JSON.stringify(counts)}, not ${added} items done or new`);
+  const waiting = [];
+  for (const [r, w] of KNEE_IDLE_WAITERS.entries()) waiting.push(await kneeWaiting(phase, ks, w, r));
+  result.phases.knee = { itemsAdded: added, itemsCompleted: completed, steps, waitingClaims: waiting };
+}
+
+/**
+ * w claims waiting on an empty queue (max 1, the longest wait), and one item added every KNEE_IDLE_GAP_MS: the claim
+ * tries and transactions each item handed out cost the database, and the time from its add to its claim.
+ */
+async function kneeWaiting(phase, ks, w, round) {
+  const queue = 'knee-idle';
+  answers = new Map();
+  const waiters = Array.from({ length: w }, (_, i) => client(ks[i % ks.length], `knee-idle-${round}-${i}`, 1));
+  const producer = client(ks[0], `knee-idle-producer-${round}`, 1);
+  const sentAt = new Map();
+  const handed = new Map();
+  const latency = [];
+  let on = true;
+  const running = waiters.map(async (c) => {
+    while (on) {
+      const r = await post(c, claimPath(queue), { max: 1, waitMs: QUEUE_NEXT.maxWaitMs, lockSeconds: 300, watcher: c.watcher, limit: 1 }, 40_000);
+      if (on) tally(answers, `claim ${answerLabel(r)}`);
+      if (r.status === 200) {
+        for (const it of r.json.items) {
+          handed.set(it.id, (handed.get(it.id) ?? 0) + 1);
+          if (sentAt.has(it.reference)) latency.push(Date.now() - sentAt.get(it.reference));
+          await send(c, completePath(it.id), { lockToken: it.lockToken, outcome: 'done' }, 'complete');
+        }
+      } else if (on) await sleep(500);
+    }
+  });
+  await sleep(3_000 + STATS_FLUSH_MS);
+  const [tries0, xacts0] = [await claimTries(), await transactions()];
+  const stopBusy = busy(lead);
+  const t0 = Date.now();
+  for (let k = 0; k < KNEE_IDLE_ITEMS; k++) {
+    const t = Date.now();
+    const reference = `ki-${round}-${k}`;
+    sentAt.set(reference, Date.now());
+    const r = await send(producer, addPath(queue), { items: [{ reference, payload: { k } }] }, 'add');
+    if (r.status !== 200) throw new Error(`an add to ${queue} was answered ${answerLabel(r)}`);
+    await sleep(Math.max(0, KNEE_IDLE_GAP_MS - (Date.now() - t)));
+  }
+  const deadline = Date.now() + 60_000;
+  while (handed.size < KNEE_IDLE_ITEMS && Date.now() < deadline) await sleep(200);
+  const seconds_ = (Date.now() - t0) / 1000;
+  const was = await stopBusy();
+  on = false;
+  for (const c of [...waiters, producer]) c.agent.destroy();
+  await Promise.all(running);
+  await sleep(STATS_FLUSH_MS);
+  const [tries1, xacts1] = [await claimTries(), await transactions()];
+  check(phase, handed.size === KNEE_IDLE_ITEMS, `${w} waiting claims: ${handed.size} of ${KNEE_IDLE_ITEMS} items handed out within 60 s`);
+  check(phase, handedTwice(handed) === 0, `${w} waiting claims: ${handedTwice(handed)} items handed out more than once`);
+  const out = {
+    waitingClaims: w, items: KNEE_IDLE_ITEMS, everyMs: KNEE_IDLE_GAP_MS, seconds: Math.round(seconds_ * 10) / 10,
+    claimTriesPerItem: Math.round((tries1 - tries0) / KNEE_IDLE_ITEMS), transactionsPerItem: Math.round((xacts1 - xacts0) / KNEE_IDLE_ITEMS),
+    addToClaimMs: spread(latency), ...was, answers: sortedObject(answers),
+  };
+  say(`knee: ${w} claims waiting, ${out.claimTriesPerItem} claim tries and ${out.transactionsPerItem} transactions per item; add to claim p99 ${out.addToClaimMs?.p99} ms`);
+  return out;
+}
+
+async function phasePayload() {
+  const phase = 'payload';
+  const queues = [...PAYLOAD_SIZES.map((s) => `payload-${s.name}`), 'payload-burst', 'payload-edge'];
+  await createQueues(queues);
+  const ks = [await makeKey('payload-1', queues), await makeKey('payload-2', queues)];
+  const producers = Array.from({ length: 4 }, (_, i) => client(ks[i % 2], `payload-producer-${i}`, 1));
+  // The stack's limit as a hard one, as in Kubernetes: no swap beside it (Docker otherwise leaves as much swap as memory).
+  const limitMiB = await memoryLimitMiB(replica(lead));
+  let memoryLimit = `${limitMiB} MiB, swap not limited`;
+  if (limitMiB !== null) {
+    try {
+      await docker('update', '--memory', `${limitMiB}m`, '--memory-swap', `${limitMiB}m`, replica(lead));
+      memoryLimit = `${limitMiB} MiB, no swap`;
+    } catch (e) {
+      memoryLimit += ` (${e.message.slice(0, 100)})`;
+    }
+  }
+  const dbSize = async () => ({
+    itemsMiB: Math.round((await sqlNumber("SELECT pg_total_relation_size('items')")) / 2 ** 20),
+    databaseMiB: Math.round((await sqlNumber("SELECT pg_database_size('rpa_control')")) / 2 ** 20),
+  });
+  const phaseStart = new Date().toISOString();
+  const sizes = [];
+  for (const size of PAYLOAD_SIZES) {
+    answers = new Map();
+    const queue = `payload-${size.name}`;
+    const payload = blob(size.bytes);
+    // An add is at most QUEUE_LIMITS.maxAddBytes: fewer of the large items in one.
+    const perAdd = Math.min(QUEUE_LIMITS.maxAddItems, Math.floor((QUEUE_LIMITS.maxAddBytes - 65_536) / (size.bytes + 128)));
+    const mib = (size.items * size.bytes) / 2 ** 20;
+    const db0 = await dbSize();
+    const busyAdd = busy(lead);
+    let t = Date.now();
+    const add = await addItems(producers, queue, size.items, `pl-${size.name}`, { perAdd, item: () => ({ payload }) });
+    const addS = (Date.now() - t) / 1000;
+    const addWas = await busyAdd();
+    const db1 = await dbSize();
+    check(phase, add.added === size.items && add.skipped === 0, `${size.name}: the adds answered ${add.added} added and ${add.skipped} skipped, not ${size.items} and 0`);
+    const clients = Array.from({ length: PAYLOAD_CLAIMERS }, (_, i) => client(ks[i % 2], `payload-${size.name}-${i}`, 1));
+    const handed = new Map();
+    const busyDrain = busy(lead);
+    t = Date.now();
+    const d = await drain({ phase, clients, queue, lockSeconds: 300, deadlineMs: 900_000, handed, result: payload, until: ({ done }) => done >= size.items });
+    const drainS = (Date.now() - t) / 1000;
+    const drainWas = await busyDrain();
+    for (const c of clients) c.agent.destroy();
+    const db2 = await dbSize();
+    for (const p of await drainProblems(queue, d, handed, size.items)) fail(phase, `${size.name}: ${p}`);
+    sizes.push({
+      name: size.name, bytes: size.bytes, items: size.items, itemsPerAdd: perAdd,
+      add: { seconds: Math.round(addS * 10) / 10, itemsPerSecond: Math.round(size.items / addS), mibPerSecond: Math.round((mib / addS) * 10) / 10, addMs: spread(add.times), ...addWas },
+      drain: {
+        claimers: PAYLOAD_CLAIMERS, claimMax: 10, seconds: Math.round(drainS * 10) / 10, itemsPerSecond: Math.round(size.items / drainS),
+        mibPerSecondEachWay: Math.round((mib / drainS) * 10) / 10, claimMs: spread(d.claimMs), completeMs: spread(d.completeMs), ...drainWas,
+      },
+      databaseMiB: { before: db0, afterAdds: db1, afterCompletes: db2 },
+      databaseKiBPerItem: { payload: Math.round(((db1.itemsMiB - db0.itemsMiB) * 1024) / size.items), result: Math.round(((db2.itemsMiB - db1.itemsMiB) * 1024) / size.items) },
+      answers: sortedObject(answers),
+    });
+    say(`payload ${size.name}: add ${fmt(Math.round(size.items / addS))} items/s, claim and complete ${fmt(Math.round(size.items / drainS))} items/s; leader peak ${drainWas.leaderRssPeakMiB} MiB`);
+  }
+
+  // Claims of QUEUE_NEXT.maxItems of the largest items at once, more and more of them together: the leader's peak memory.
+  answers = new Map();
+  const largest = PAYLOAD_SIZES.at(-1).bytes;
+  const largeBlob = blob(largest);
+  const burstItems = BURST_LEVELS.reduce((a, b) => a + b, 0) * QUEUE_NEXT.maxItems;
+  await addItems(producers, 'payload-burst', burstItems, 'pb', { perAdd: QUEUE_NEXT.maxItems, item: () => ({ payload: largeBlob }) });
+  const burst = [];
+  const burstHanded = new Map();
+  let burstDone = 0;
+  let stoppedBy = null;
+  for (const [l, c] of BURST_LEVELS.entries()) {
+    const before = await memoryOf(lead);
+    if (before.peak !== null && limitMiB !== null && before.peak >= BURST_STOP_SHARE * limitMiB) {
+      stoppedBy = `the leader's peak memory ${before.peak} MiB reached ${BURST_STOP_SHARE * 100} % of its ${limitMiB} MiB limit`;
+      break;
+    }
+    const claimers = Array.from({ length: c }, (_, i) => client(ks[i % 2], `payload-burst-${l}-${i}`, 1));
+    const since = new Date().toISOString();
+    let sampling = true;
+    const rss = [];
+    const sampler = (async () => {
+      while (sampling) {
+        const m = await memoryOf(lead);
+        if (m.rss !== null) rss.push(m.rss);
+      }
+    })();
+    const got = await Promise.all(claimers.map((cl) => send(cl, claimPath('payload-burst'), { max: QUEUE_NEXT.maxItems, waitMs: 0, lockSeconds: 300, watcher: cl.watcher, limit: QUEUE_NEXT.maxLimit }, 'claim')));
+    sampling = false;
+    await sampler;
+    const after = await memoryOf(lead);
+    const events = await controlEvents(since);
+    for (const [i, r] of got.entries()) {
+      for (const it of r.json?.items ?? []) {
+        burstHanded.set(it.id, (burstHanded.get(it.id) ?? 0) + 1);
+        const cr = await send(claimers[i], completePath(it.id), { lockToken: it.lockToken, outcome: 'done' }, 'complete');
+        if (cr.status === 200) burstDone++;
+      }
+    }
+    for (const cl of claimers) cl.agent.destroy();
+    burst.push({
+      claimsAtOnce: c, answerMiBAtOnce: Math.round((c * QUEUE_NEXT.maxItems * largest) / 2 ** 20), items: got.reduce((n, r) => n + (r.json?.items?.length ?? 0), 0),
+      answered: sortedObject(got.reduce((m, r) => tally(m, answerLabel(r)), new Map())), claimMs: spread(got.map((r) => r.ms)),
+      leaderMiB: { rssBefore: before.rss, rssPeakSampled: rss.length ? Math.max(...rss) : null, rssSamples: rss.length, peakBefore: before.peak, peakAfter: after.peak },
+      controlEvents: events,
+    });
+    say(`payload burst: ${c} claims of ${QUEUE_NEXT.maxItems} items of ${fmt(largest)} bytes at once; leader peak ${after.peak} MiB (before ${before.peak} MiB)`);
+    if (events.some((e) => / (die|oom) /.test(`${e} `))) {
+      stoppedBy = `RPA Control stopped: ${events.join('; ')}`;
+      break;
+    }
+  }
+  const burstCounts = await statusCounts('payload-burst');
+  check(phase, handedTwice(burstHanded) === 0, `burst: ${handedTwice(burstHanded)} items handed out more than once`);
+  check(phase, (burstCounts.done ?? 0) === burstDone, `burst: the database holds ${burstCounts.done ?? 0} done, the clients completed ${burstDone}`);
+
+  // The documented maximum (QUEUE_LIMITS.maxPayloadBytes of compact JSON text) is taken; one byte more is refused 413.
+  answers = new Map();
+  const p = producers[0];
+  const max = QUEUE_LIMITS.maxPayloadBytes;
+  const atMax = await send(p, addPath('payload-edge'), { items: [{ reference: 'at-max', payload: blob(max) }] }, 'add');
+  const pastMax = await send(p, addPath('payload-edge'), { items: [{ reference: 'past-max', payload: blob(max + 1) }] }, 'add');
+  const pastRows = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'payload-edge' AND reference = 'past-max'");
+  const said = (r) => `${answerLabel(r)}${r.json?.message ? ` (${r.json.message})` : ''}`;
+  check(phase, atMax.status === 200 && atMax.json?.added?.length === 1, `an item whose payload is ${fmt(max)} bytes of compact JSON, the documented maximum, was answered ${said(atMax)}`);
+  check(phase, pastMax.status === 413 && pastMax.json?.error === 'too_large' && /items\.0\.payload/.test(pastMax.json?.message ?? ''), `an item whose payload is ${fmt(max + 1)} bytes was answered ${said(pastMax)}, not 413 too_large at items.0.payload`);
+  check(phase, pastRows === 0, `the item over the maximum is in the queue (${pastRows})`);
+  await send(p, addPath('payload-edge'), { items: [{ reference: 'result-edge', payload: { n: 1 } }] }, 'add');
+  const edgeClaim = await send(p, claimPath('payload-edge'), { max: 10, waitMs: 0, lockSeconds: 300, watcher: 'payload-edge', limit: 10 }, 'claim');
+  const edgeItems = edgeClaim.json?.items ?? [];
+  const target = edgeItems.find((it) => it.reference === 'result-edge');
+  let resultPast = null;
+  let resultAt = null;
+  if (!target) fail(phase, `the claim for the result's maximum was answered ${answerLabel(edgeClaim)} without the item`);
+  else {
+    resultPast = await send(p, completePath(target.id), { lockToken: target.lockToken, outcome: 'done', result: blob(max + 1) }, 'complete');
+    resultAt = await send(p, completePath(target.id), { lockToken: target.lockToken, outcome: 'done', result: blob(max) }, 'complete');
+    check(phase, resultPast.status === 413 && resultPast.json?.error === 'too_large' && /result/.test(resultPast.json?.message ?? ''), `a complete whose result is ${fmt(max + 1)} bytes was answered ${said(resultPast)}, not 413 too_large at result`);
+    check(phase, resultAt.status === 200, `a complete whose result is ${fmt(max)} bytes of compact JSON, the documented maximum, was answered ${said(resultAt)}`);
+  }
+  for (const it of edgeItems) {
+    if (it === target && resultAt?.status === 200) continue;
+    await send(p, completePath(it.id), { lockToken: it.lockToken, outcome: 'done' }, 'complete');
+  }
+  for (const c of producers) c.agent.destroy();
+  result.phases.payload = {
+    leaderMemoryLimitMiB: limitMiB, memoryLimit, sizes,
+    burst: { itemBytes: largest, itemsPerClaim: QUEUE_NEXT.maxItems, levels: burst, stoppedBy },
+    documentedMaximum: { bytes: max, payloadAtMax: said(atMax), payloadPastMax: said(pastMax), resultPastMax: resultPast ? said(resultPast) : null, resultAtMax: resultAt ? said(resultAt) : null },
+    controlEvents: await controlEvents(phaseStart), answers: sortedObject(answers),
+  };
+}
+
+async function phaseMulti() {
+  const phase = 'multi';
+  const queues = Array.from({ length: MULTI_QUEUES }, (_, i) => `multi-${String(i + 1).padStart(2, '0')}`);
+  const quiet = queues.at(-1);
+  const busyQueues = queues.slice(0, -1);
+  await createQueues(queues);
+  const ks = [];
+  for (let i = 0; i < MULTI_KEYS; i++) ks.push(await makeKey(`multi-${i + 1}`, queues));
+  // The quiet queue: one claim waiting at all times, as a published queue trigger keeps one; an item every QUIET_GAP_MS.
+  const quietClaimer = client(ks[0], 'multi-quiet', 1);
+  const quietProducer = client(ks[1], 'multi-quiet-producer', 1);
+  const sentAt = new Map();
+  const whileBusy = new Map();
+  const quietGot = new Map();
+  const quietHanded = new Map();
+  let quietOn = true;
+  let busyNow = false;
+  const quietClaiming = (async () => {
+    while (quietOn) {
+      const r = await post(quietClaimer, claimPath(quiet), { max: 1, waitMs: QUEUE_NEXT.maxWaitMs, lockSeconds: 300, watcher: quietClaimer.watcher, limit: 1 }, 40_000);
+      if (r.status !== 200) {
+        if (quietOn) {
+          tally(answers, `claim ${answerLabel(r)}`);
+          await sleep(250);
+        }
+        continue;
+      }
+      for (const it of r.json.items) {
+        quietHanded.set(it.id, (quietHanded.get(it.id) ?? 0) + 1);
+        quietGot.set(it.reference, Date.now() - sentAt.get(it.reference));
+        await send(quietClaimer, completePath(it.id), { lockToken: it.lockToken, outcome: 'done' }, 'complete');
+      }
+    }
+  })();
+  let quietN = 0;
+  const addQuiet = async () => {
+    const t = Date.now();
+    const reference = `q-${quietN++}`;
+    sentAt.set(reference, t);
+    whileBusy.set(reference, busyNow);
+    const r = await send(quietProducer, addPath(quiet), { items: [{ reference, payload: { n: quietN } }] }, 'add');
+    if (r.status !== 200) throw new Error(`an add to ${quiet} was answered ${answerLabel(r)}`);
+    await sleep(Math.max(0, QUIET_GAP_MS - (Date.now() - t)));
+  };
+  for (let i = 0; i < QUIET_IDLE_ITEMS; i++) await addQuiet();
+  // The busy queues: each filled by its producer while its claimers drain it, all at once; the quiet one keeps getting items.
+  busyNow = true;
+  const stopBusy = busy(lead);
+  const t0 = Date.now();
+  let busyRunning = true;
+  const quietAdding = (async () => {
+    while (busyRunning) await addQuiet();
+  })();
+  const per = await Promise.all(busyQueues.map(async (queue, q) => {
+    const producer = client(ks[q % MULTI_KEYS], `${queue}-producer`, 1);
+    const clients = Array.from({ length: MULTI_CLAIMERS }, (_, i) => client(ks[(q + i) % MULTI_KEYS], `${queue}-${i}`, 1));
+    const handed = new Map();
+    let lastDone = t0;
+    const [add, d] = await Promise.all([
+      addItems([producer], queue, MULTI_ITEMS, queue),
+      drain({ phase, clients, queue, lockSeconds: 300, deadlineMs: 900_000, handed, until: ({ done }) => done >= MULTI_ITEMS, onDone: () => { lastDone = Date.now(); } }),
+    ]);
+    for (const c of [producer, ...clients]) c.agent.destroy();
+    return { queue, add, d, handed, seconds: (lastDone - t0) / 1000 };
+  }));
+  busyRunning = false;
+  await quietAdding;
+  const was = await stopBusy();
+  const busyS = Math.max(...per.map((r) => r.seconds));
+  const deadline = Date.now() + 60_000;
+  while (quietGot.size < sentAt.size && Date.now() < deadline) await sleep(200);
+  quietOn = false;
+  quietClaimer.agent.destroy();
+  quietProducer.agent.destroy();
+  await quietClaiming;
+  for (const r of per) {
+    if (r.add.added !== MULTI_ITEMS) fail(phase, `${r.queue}: ${r.add.added} items added, not ${MULTI_ITEMS}`);
+    for (const p of await drainProblems(r.queue, r.d, r.handed, MULTI_ITEMS)) fail(phase, `${r.queue}: ${p}`);
+  }
+  const quietDone = await done1(quiet);
+  const late = [...quietGot.values()].filter((ms) => ms > QUIET_BOUND_MS).length;
+  check(phase, quietGot.size === sentAt.size, `the quiet queue: ${quietGot.size} of ${sentAt.size} items handed out`);
+  check(phase, handedTwice(quietHanded) === 0, `the quiet queue: ${handedTwice(quietHanded)} items handed out more than once`);
+  check(phase, quietDone === sentAt.size, `the quiet queue: ${quietDone} done at attempt 1, not ${sentAt.size}`);
+  check(phase, late === 0, `the quiet queue: ${late} items handed out more than ${QUIET_BOUND_MS / 1000} s after their add (starved by the busy queues)`);
+  const rates = per.map((r) => MULTI_ITEMS / r.seconds);
+  const quietMs = (b) => spread([...quietGot].filter(([ref]) => whileBusy.get(ref) === b).map(([, ms]) => ms));
+  result.phases.multi = {
+    queues: MULTI_QUEUES, busyQueues: busyQueues.length, itemsEach: MULTI_ITEMS, claimersEach: MULTI_CLAIMERS, clientKeys: MULTI_KEYS,
+    seconds: Math.round(busyS * 10) / 10, itemsPerSecondAll: Math.round((busyQueues.length * MULTI_ITEMS) / busyS),
+    itemsPerSecondPerQueue: { min: Math.round(Math.min(...rates)), max: Math.round(Math.max(...rates)) },
+    claimMs: spread(per.flatMap((r) => r.d.claimMs)), completeMs: spread(per.flatMap((r) => r.d.completeMs)), ...was,
+    quiet: { items: sentAt.size, everyMs: QUIET_GAP_MS, addSentToClaimMs: { idle: quietMs(false), busy: quietMs(true) }, overBoundMs: QUIET_BOUND_MS, over: late },
+    answers: sortedObject(answers),
+  };
+  say(`multi: ${fmt(result.phases.multi.itemsPerSecondAll)} items/s over ${busyQueues.length} queues; quiet queue add to claim p99 ${result.phases.multi.quiet.addSentToClaimMs.busy?.p99} ms while busy`);
+}
+
+async function phaseDefer() {
+  const phase = 'defer';
+  const queues = ['defer', 'defer-route', 'defer-load', 'extend'];
+  await createQueues(queues);
+  const ks = [await makeKey('defer-1', queues), await makeKey('defer-2', queues)];
+  const producers = Array.from({ length: 4 }, (_, i) => client(ks[i % 2], `defer-producer-${i}`, 1));
+  await addItems(producers, 'defer-load', DEFER_LOAD_ITEMS, 'dl');
+  await addItems(producers, 'defer-route', DEFER_ROUTE_ITEMS, 'dr');
+  await addItems(producers, 'extend', EXTEND_ITEMS + EXTEND_ABANDONED, 'ex');
+  const phaseStart = new Date().toISOString();
+
+  // The load beside it all: a drain of defer-load until the phase ends.
+  const loadClients = Array.from({ length: DEFER_LOAD_CLAIMERS }, (_, i) => client(ks[i % 2], `defer-load-${i}`, 1));
+  const loadHanded = new Map();
+  let phaseOn = true;
+  const stopBusy = busy(lead);
+  const tLoad = Date.now();
+  const loadDrain = drain({ phase, clients: loadClients, queue: 'defer-load', lockSeconds: 300, deadlineMs: 900_000, handed: loadHanded, until: () => !phaseOn });
+
+  // Deferred items whose time came and are still deferred: how many at most, and how late the oldest (the sweeper's lag).
+  let sampling = true;
+  const overdue = { items: 0, seconds: 0 };
+  const overdueSampling = (async () => {
+    while (sampling) {
+      const row = await sql("SELECT count(*), coalesce(extract(epoch FROM max(now() - defer_until)), 0) FROM items WHERE queue IN ('defer', 'defer-route') AND status = 'deferred' AND defer_until <= now()").catch(() => null);
+      if (row) {
+        const [n, s] = row.split('|').map(Number);
+        overdue.items = Math.max(overdue.items, n);
+        overdue.seconds = Math.max(overdue.seconds, Math.round(s * 10) / 10);
+      }
+      await sleep(500);
+    }
+  })();
+
+  // 1. Items added with Defer Until: DEFER_SPREAD spread over DEFER_SPREAD_MS, DEFER_BURST all at one time.
+  const t0 = Date.now() + DEFER_LEAD_MS;
+  const spreadAt = (n) => t0 + Math.floor((n * DEFER_SPREAD_MS) / DEFER_SPREAD);
+  const burstAt = t0 + Math.floor(DEFER_SPREAD_MS / 3);
+  const dueOf = new Map();
+  await addItems(producers, 'defer', DEFER_SPREAD, 'ds', { item: (n) => (dueOf.set(`ds-${n}`, spreadAt(n)), { deferUntil: new Date(spreadAt(n)).toISOString() }) });
+  await addItems(producers, 'defer', DEFER_BURST, 'db', { item: (n) => (dueOf.set(`db-${n}`, burstAt), { deferUntil: new Date(burstAt).toISOString() }) });
+  const addedBeforeDue = Date.now() < t0;
+  const deferTotal = DEFER_SPREAD + DEFER_BURST;
+  if (addedBeforeDue) {
+    const counts = await statusCounts('defer');
+    check(phase, counts.deferred === deferTotal && Object.keys(counts).length === 1, `the items added with Defer Until are held as ${JSON.stringify(counts)}, not ${deferTotal} deferred`);
+  }
+  const deferGot = new Map();
+  const deferHanded = new Map();
+  const early = [];
+  const deferDeadline = t0 + DEFER_SPREAD_MS + 240_000;
+  const deferClients = Array.from({ length: DEFER_CLAIMERS }, (_, i) => client(ks[i % 2], `defer-${i}`, 1));
+  const deferClaiming = Promise.all(deferClients.map(async (c) => {
+    while (deferGot.size < deferTotal && Date.now() < deferDeadline) {
+      const r = await send(c, claimPath('defer'), { max: 10, waitMs: 5_000, lockSeconds: 300, watcher: c.watcher, limit: 10 }, 'claim');
+      if (r.status !== 200) {
+        await sleep(1_000);
+        continue;
+      }
+      const at = Date.now();
+      for (const it of r.json.items) {
+        deferHanded.set(it.id, (deferHanded.get(it.id) ?? 0) + 1);
+        const due = dueOf.get(it.reference);
+        if (at < due) early.push(it.reference);
+        deferGot.set(it.reference, { lateMs: at - due, burst: it.reference.startsWith('db-') });
+        await send(c, completePath(it.id), { lockToken: it.lockToken, outcome: 'done' }, 'complete');
+      }
+    }
+  }));
+
+  // 2. Items deferred by their claimer (POST /defer, DEFER_ROUTE_AHEAD_MS ahead), claimed again and completed.
+  const routeUntil = new Map();
+  const routeSecond = new Map();
+  const routeEarly = [];
+  const routeBad = [];
+  const routeDeadline = Date.now() + DEFER_ROUTE_AHEAD_MS + 300_000;
+  const routeClients = Array.from({ length: 5 }, (_, i) => client(ks[i % 2], `defer-route-${i}`, 1));
+  const routing = Promise.all(routeClients.map(async (c) => {
+    while (routeSecond.size < DEFER_ROUTE_ITEMS && Date.now() < routeDeadline) {
+      const r = await send(c, claimPath('defer-route'), { max: 10, waitMs: 5_000, lockSeconds: 300, watcher: c.watcher, limit: 10 }, 'claim');
+      if (r.status !== 200) {
+        await sleep(1_000);
+        continue;
+      }
+      const at = Date.now();
+      for (const it of r.json.items) {
+        if (routeSecond.has(it.id)) routeBad.push('an item was handed out a third time');
+        else if (routeUntil.has(it.id)) {
+          if (at < routeUntil.get(it.id)) routeEarly.push(it.id);
+          routeSecond.set(it.id, { lateMs: at - routeUntil.get(it.id), attempt: it.attempt });
+          const cr = await send(c, completePath(it.id), { lockToken: it.lockToken, outcome: 'done' }, 'complete');
+          if (cr.status !== 200) routeBad.push(`complete ${answerLabel(cr)}`);
+        } else {
+          if (it.attempt !== 1) routeBad.push(`a first claim was attempt ${it.attempt}`);
+          const until = Date.now() + DEFER_ROUTE_AHEAD_MS;
+          routeUntil.set(it.id, until);
+          const dr = await send(c, deferPath(it.id), { lockToken: it.lockToken, until: new Date(until).toISOString() }, 'defer');
+          if (dr.status !== 200 || dr.json?.status !== 'deferred') routeBad.push(`defer ${answerLabel(dr)}`);
+        }
+      }
+    }
+  }));
+
+  // 3. Locks extended under load: all claimed with the shortest lock; EXTEND_ITEMS extended every EXTEND_EVERY_MS for
+  // EXTEND_FOR_MS and then completed, EXTEND_ABANDONED never touched again.
+  const holders = Array.from({ length: Math.ceil((EXTEND_ITEMS + EXTEND_ABANDONED) / QUEUE_NEXT.maxLimit) }, (_, i) => client(ks[i % 2], `extend-${i}`, EXTEND_AT_ONCE));
+  const held = [];
+  for (const c of holders) {
+    for (let n = 0; n < QUEUE_NEXT.maxLimit / QUEUE_NEXT.maxItems; n++) {
+      const r = await send(c, claimPath('extend'), { max: QUEUE_NEXT.maxItems, waitMs: 0, lockSeconds: QUEUE_NEXT.minLockSeconds, watcher: c.watcher, limit: QUEUE_NEXT.maxLimit }, 'claim');
+      for (const it of r.json?.items ?? []) held.push({ c, id: it.id, lockToken: it.lockToken, lockedUntil: Date.parse(it.lockedUntil), firstLockedUntil: Date.parse(it.lockedUntil), extends: 0, late: false });
+    }
+  }
+  check(phase, held.length === EXTEND_ITEMS + EXTEND_ABANDONED, `the extend claimers got ${held.length} items, not ${EXTEND_ITEMS + EXTEND_ABANDONED}`);
+  const extended = held.slice(0, EXTEND_ITEMS);
+  const abandoned = new Map(held.slice(EXTEND_ITEMS).map((h) => [h.id, h]));
+  const extendMs = [];
+  const lostBeforeRunOut = [];
+  const extendBad = [];
+  const extendEnd = Date.now() + EXTEND_FOR_MS;
+  const byHolder = new Map();
+  for (const h of extended) byHolder.set(h.c, [...(byHolder.get(h.c) ?? []), h]);
+  // Each holder extends its items EXTEND_AT_ONCE at a time, every EXTEND_EVERY_MS. An extend sent after the lock it
+  // extends ran out (this client was late) marks the item late: its lock_lost and its review are this test's, not a fault.
+  const extending = Promise.all([...byHolder].map(async ([c, items]) => {
+    while (Date.now() < extendEnd) {
+      const round = Date.now();
+      await each(items.length, EXTEND_AT_ONCE, async (k) => {
+        const h = items[k];
+        const sent = Date.now();
+        if (sent >= h.lockedUntil) h.late = true;
+        const r = await send(c, extendPath(h.id), { lockToken: h.lockToken, lockSeconds: QUEUE_NEXT.minLockSeconds }, 'extend');
+        if (r.status === 200) {
+          extendMs.push(r.ms);
+          h.lockedUntil = Date.parse(r.json.lockedUntil);
+          h.extends++;
+        } else if (r.status === 409 && !h.late) lostBeforeRunOut.push(h.lockedUntil - sent);
+        else if (r.status !== 409) extendBad.push(`extend ${answerLabel(r)}`);
+      });
+      await sleep(Math.max(0, EXTEND_EVERY_MS - (Date.now() - round)));
+    }
+    await each(items.length, EXTEND_AT_ONCE, async (k) => {
+      const h = items[k];
+      const r = await send(c, completePath(h.id), { lockToken: h.lockToken, outcome: 'done' }, 'complete');
+      if (r.status !== 200 && !h.late) extendBad.push(`complete ${answerLabel(r)}`);
+    });
+  }));
+
+  await Promise.all([deferClaiming, routing, extending]);
+  // The items left alone: in review once their lock ran out and the sweeper came.
+  const lastLock = Math.max(...[...abandoned.values()].map((h) => h.firstLockedUntil), 0);
+  const reviewBy = lastLock + SWEEP.intervalMs * 6 + 30_000;
+  while (((await statusCounts('extend')).review ?? 0) < EXTEND_ABANDONED && Date.now() < reviewBy) await sleep(1_000);
+  phaseOn = false;
+  const load = await loadDrain;
+  const loadS = (Date.now() - tLoad) / 1000;
+  sampling = false;
+  await overdueSampling;
+  const was = await stopBusy();
+  for (const c of [...producers, ...loadClients, ...deferClients, ...routeClients, ...holders]) c.agent.destroy();
+
+  // Invariants.
+  check(phase, early.length === 0, `${early.length} items added with Defer Until were handed out before their time (for example ${early.slice(0, 3).join(', ')})`);
+  check(phase, deferGot.size === deferTotal, `${deferGot.size} of ${deferTotal} items added with Defer Until were handed out`);
+  check(phase, handedTwice(deferHanded) === 0, `${handedTwice(deferHanded)} items added with Defer Until were handed out more than once`);
+  const deferDone = await done1('defer');
+  check(phase, deferDone === deferTotal, `${deferDone} items added with Defer Until are done at attempt 1, not ${deferTotal}`);
+  check(phase, routeEarly.length === 0, `${routeEarly.length} items deferred by their claimer were handed out again before their time`);
+  check(phase, routeSecond.size === DEFER_ROUTE_ITEMS, `${routeSecond.size} of ${DEFER_ROUTE_ITEMS} items deferred by their claimer were handed out again`);
+  const routeAttempt = [...routeSecond.values()].filter((s) => s.attempt !== 1).length;
+  check(phase, routeAttempt === 0, `${routeAttempt} items deferred by their claimer came back as attempt 2 or more (a defer gives the attempt back)`);
+  check(phase, routeBad.length === 0, `items deferred by their claimer: ${[...new Set(routeBad)].slice(0, 5).join('; ')} (${routeBad.length})`);
+  const routeDone = await done1('defer-route');
+  check(phase, routeDone === DEFER_ROUTE_ITEMS, `${routeDone} items deferred by their claimer are done at attempt 1, not ${DEFER_ROUTE_ITEMS}`);
+  check(phase, lostBeforeRunOut.length === 0, `${lostBeforeRunOut.length} extends were answered lock_lost while the lock had not run out (by up to ${Math.round(Math.max(0, ...lostBeforeRunOut))} ms)`);
+  check(phase, extendBad.length === 0, `extended items: ${[...new Set(extendBad)].slice(0, 5).join('; ')} (${extendBad.length})`);
+  const late = extended.filter((h) => h.late);
+  const statusOf = new Map((await sql("SELECT id, status FROM items WHERE queue = 'extend'")).split('\n').filter(Boolean).map((l) => l.split('|')));
+  const notDone = extended.filter((h) => !h.late && statusOf.get(h.id) !== 'done');
+  const sweptExtended = notDone.filter((h) => statusOf.get(h.id) === 'review').length;
+  const abandonedNotInReview = [...abandoned.keys()].filter((id) => statusOf.get(id) !== 'review').length;
+  check(phase, sweptExtended === 0, `${sweptExtended} items whose lock was extended in time went to review`);
+  check(phase, notDone.length === 0, `${notDone.length} items whose lock was extended in time did not end done (${JSON.stringify(sortedObject(notDone.reduce((m, h) => tally(m, statusOf.get(h.id) ?? 'gone'), new Map())))})`);
+  check(phase, abandonedNotInReview === 0, `${abandonedNotInReview} of the ${EXTEND_ABANDONED} items left alone are not in review after their lock ran out`);
+  const reviewRows = (await sql("SELECT id, round(extract(epoch FROM updated_at) * 1000) FROM items WHERE queue = 'extend' AND status = 'review'")).split('\n').filter(Boolean).map((l) => l.split('|'));
+  const reviewEvents = await sqlNumber("SELECT count(*) FROM audit_outbox WHERE event->>'event' = 'queue.item.review' AND event->>'queue' = 'extend'");
+  const lateCompletes = await sqlNumber("SELECT count(*) FROM audit_outbox WHERE event->>'event' = 'queue.item.resolve' AND event->>'queue' = 'extend'");
+  check(phase, reviewEvents >= EXTEND_ABANDONED && reviewEvents <= EXTEND_ABANDONED + late.length, `${reviewEvents} queue.item.review events for the extend queue, not ${EXTEND_ABANDONED} (one for each item left alone${late.length ? `, and up to ${late.length} for the items this test extended late` : ''})`);
+  check(phase, lateCompletes <= late.length, `${lateCompletes} completes of extended items came after their lock ran out, though this test extended only ${late.length} late`);
+  for (const p of (await drainProblems('defer-load', load, loadHanded, load.done.size)).filter((x) => !/holds|distinct/.test(x))) fail(phase, `defer-load: ${p}`);
+  const loadCounts = await statusCounts('defer-load');
+  check(phase, (loadCounts.in_progress ?? 0) === 0 && (loadCounts.done ?? 0) === load.done.size, `defer-load holds ${JSON.stringify(loadCounts)}, the clients completed ${load.done.size}`);
+
+  const lates = (burst) => spread([...deferGot.values()].filter((g) => g.burst === burst).map((g) => g.lateMs));
+  const reviewLate = reviewRows.filter(([id]) => abandoned.has(id)).map(([id, at]) => Number(at) - abandoned.get(id).firstLockedUntil);
+  result.phases.defer = {
+    deferUntil: {
+      items: deferTotal, spread: DEFER_SPREAD, spreadOverSeconds: DEFER_SPREAD_MS / 1000, burst: DEFER_BURST, addedBeforeFirstDue: addedBeforeDue,
+      handedOutLateMs: { spread: lates(false), burst: lates(true) }, early: early.length,
+    },
+    deferredByClaimer: { items: DEFER_ROUTE_ITEMS, aheadSeconds: DEFER_ROUTE_AHEAD_MS / 1000, handedOutLateMs: spread([...routeSecond.values()].map((s) => s.lateMs)), early: routeEarly.length, attemptNotGivenBack: routeAttempt },
+    sweeperOverdueAtMost: overdue,
+    extend: {
+      items: EXTEND_ITEMS, abandoned: EXTEND_ABANDONED, lockSeconds: QUEUE_NEXT.minLockSeconds, everySeconds: EXTEND_EVERY_MS / 1000, forSeconds: EXTEND_FOR_MS / 1000,
+      extends: extendMs.length, extendMs: spread(extendMs), lostBeforeRunOut: lostBeforeRunOut.length, extendedLateByThisTest: late.length,
+      abandonedInReviewMsAfterLock: spread(reviewLate), sweptExtended,
+    },
+    loadBeside: { queue: 'defer-load', claimers: DEFER_LOAD_CLAIMERS, done: load.done.size, itemsPerSecond: Math.round(load.done.size / loadS), claimMs: spread(load.claimMs), completeMs: spread(load.completeMs) },
+    ...was, controlEvents: await controlEvents(phaseStart), answers: sortedObject(answers),
+  };
+  say(`defer: Defer Until handed out late by p99 ${result.phases.defer.deferUntil.handedOutLateMs.spread?.p99} ms (spread), ${result.phases.defer.deferUntil.handedOutLateMs.burst?.p99} ms (burst); ${extendMs.length} extends; ${reviewRows.length} in review`);
+}
+
 /** Error lines of each replica's log over the whole run, by message. */
 async function logErrors() {
   const errors = new Map();
@@ -851,13 +1715,17 @@ async function logErrors() {
   return sortedObject(errors);
 }
 
-const PHASE_RUN = { fill: phaseFill, drain: phaseDrain, poll: phasePoll, dead: phaseDead, pg: phasePg, retention: phaseRetention, deep: phaseDeep, failover: phaseFailover };
+const PHASE_RUN = {
+  fill: phaseFill, drain: phaseDrain, poll: phasePoll, dead: phaseDead, pg: phasePg, retention: phaseRetention, deep: phaseDeep, failover: phaseFailover,
+  knee: phaseKnee, payload: phasePayload, multi: phaseMulti, defer: phaseDefer,
+};
 
 async function measure() {
   lead = await leader([1]);
   await admin(lead, 'queue', 'create', 'fill');
   for (const q of ['poll', 'dead', 'live', 'pg', 'retention', 'deep', 'failover']) await admin(lead, 'queue', 'create', q);
   result.environment.leaderIdleRssMiB = await rssMiB(lead);
+  result.environment.leaderMemoryLimitMiB = await memoryLimitMiB(replica(lead));
   for (const p of PHASES) {
     answers = new Map();
     const t = Date.now();
@@ -870,6 +1738,7 @@ async function measure() {
     }
     result.phases[p] = { ...(result.phases[p] ?? {}), phaseSeconds: seconds(Date.now() - t) };
   }
+  result.disk = await disk();
   result.logErrors = await logErrors();
   result.client = { loadProcessLoopDelayMs: { p99: Math.round(loop.percentile(99) / 1e6), max: Math.round(loop.max / 1e6) } };
 }
@@ -913,6 +1782,51 @@ function table() {
     add(`Deep backlog: claim with ${fmt(d.ready?.waiting)} waiting`, `${ms(d.ready?.claimMs?.all)}; /metrics ${d.ready?.metricsReadMs} ms`);
     add(`Deep backlog: claim with ${fmt(d.deep?.waiting)} waiting`, `${ms(d.deep?.claimMs?.all)}; /metrics ${d.deep?.metricsReadMs} ms (written in ${d.insertDeepSeconds} s)`);
     add(`Deep backlog: claim with ${fmt(d.doneNotSwept?.done)} done not yet swept, ${fmt(d.doneNotSwept?.waiting)} waiting`, `first 100 ${ms(d.doneNotSwept?.claimMs?.first100)}; all ${ms(d.doneNotSwept?.claimMs?.all)}; /metrics ${d.doneNotSwept?.metricsReadMs} ms; dead row versions ${fmt(d.deadRowVersionsAfter)} after the update, ${fmt(d.deadRowVersionsAtTheEnd)} at the end`);
+  }
+  const short = (s) => (s ? `p50 ${s.p50} ms, p99 ${s.p99} ms` : '-');
+  const pct = (x) => (x === null || x === undefined ? '-' : `${Math.round(x * 100)} %`);
+  const cpu = (w) => (w?.cpuCores ? `CPU cores: RPA Control ${w.cpuCores.control}, PostgreSQL ${w.cpuCores.postgres}, balancer ${w.cpuCores.balancer}, load process ${w.cpuCores.generator}; host ${pct(w.cpuCores.hostBusyShare)} busy` : '-');
+  const pool = (w) => (w?.dbInUse ? `database connections in a query or transaction: mean ${w.dbInUse.mean}, max ${w.dbInUse.max}, all ${POOL_MAX} in ${pct(w.dbInUse.atPoolMaxShare)} of samples; waits: ${Object.entries(w.dbWaits ?? {}).slice(0, 3).map(([k, v]) => `${k} ${fmt(v)}`).join(', ') || 'none'}` : '-');
+  if (p.knee) {
+    for (const s of p.knee.steps ?? []) {
+      add(`Knee: ${s.claimers} claimers over ${s.clientKeys} keys, ${s.seconds} s`, `${fmt(s.itemsPerSecond)} items/s; claim ${short(s.claimMs)}; complete ${short(s.completeMs)}; RPA Control's own time: claim ${short(s.serverMs?.claim)}, complete ${short(s.serverMs?.complete)}`);
+      add(`Knee: ${s.claimers} claimers, what was busy`, `${cpu(s)}; ${pool(s)}; leader ${s.leaderRssPeakMiB} MiB at most; load process event loop p99 ${s.generatorLoopDelayMs?.p99} ms`);
+    }
+    for (const w of p.knee.waitingClaims ?? []) {
+      add(`Claims waiting on an empty queue: ${w.waitingClaims}, one item added every ${w.everyMs} ms`, `${fmt(w.claimTriesPerItem)} claim tries and ${fmt(w.transactionsPerItem)} transactions per item; add to claim ${short(w.addToClaimMs)}; ${cpu(w)}`);
+    }
+  }
+  if (p.payload) {
+    for (const s of p.payload.sizes ?? []) {
+      add(`Payload ${fmt(s.bytes)} bytes: ${fmt(s.items)} items added, ${s.itemsPerAdd} an add`, `${fmt(s.add.itemsPerSecond)} items/s, ${s.add.mibPerSecond} MiB/s; add ${short(s.add.addMs)}; leader ${s.add.leaderRssPeakMiB} MiB at most`);
+      add(`Payload ${fmt(s.bytes)} bytes: claimed and completed with a result as large, ${s.drain.claimers} claimers`, `${fmt(s.drain.itemsPerSecond)} items/s, ${s.drain.mibPerSecondEachWay} MiB/s each way; claim ${short(s.drain.claimMs)}; complete ${short(s.drain.completeMs)}; leader ${s.drain.leaderRssPeakMiB} MiB at most; ${cpu(s.drain)}`);
+      add(`Payload ${fmt(s.bytes)} bytes: database`, `items table ${fmt(s.databaseMiB.before.itemsMiB)} MiB before, ${fmt(s.databaseMiB.afterAdds.itemsMiB)} after the adds, ${fmt(s.databaseMiB.afterCompletes.itemsMiB)} after the completes (${fmt(s.databaseKiBPerItem.payload)} KiB an item for its payload, ${fmt(s.databaseKiBPerItem.result)} KiB for its result)`);
+    }
+    const b = p.payload.burst;
+    if (b) {
+      add(`Claims of ${b.itemsPerClaim} items of ${fmt(b.itemBytes)} bytes at once (leader limit ${p.payload.memoryLimit})`, `${(b.levels ?? []).map((l) => `${l.claimsAtOnce} at once (${l.answerMiBAtOnce} MiB of answers): peak ${l.leaderMiB.peakAfter} MiB, claim max ${l.claimMs?.max} ms${l.controlEvents?.length ? `, ${l.controlEvents.join(', ')}` : ''}`).join('; ')}${b.stoppedBy ? `; stopped: ${b.stoppedBy}` : ''}`);
+    }
+    const m = p.payload.documentedMaximum;
+    if (m) add(`Payload and result of ${fmt(m.bytes)} bytes (the documented maximum); of one byte more`, `payload ${m.payloadAtMax}; result ${m.resultAtMax}; one more: payload ${m.payloadPastMax}, result ${m.resultPastMax}`);
+  }
+  if (p.multi?.quiet) {
+    const m = p.multi;
+    add(`${m.queues} queues at once: ${m.busyQueues} filled and drained (${fmt(m.itemsEach)} items, ${m.claimersEach} claimers each)`, `${m.seconds} s: ${fmt(m.itemsPerSecondAll)} items/s in all, ${fmt(m.itemsPerSecondPerQueue?.min)} to ${fmt(m.itemsPerSecondPerQueue?.max)} per queue; claim ${short(m.claimMs)}; complete ${short(m.completeMs)}; ${cpu(m)}`);
+    add('The quiet queue: from an add to its claim, idle; while the others drained', `${ms(m.quiet?.addSentToClaimMs?.idle)}; ${ms(m.quiet?.addSentToClaimMs?.busy)}; over ${m.quiet?.overBoundMs / 1000} s: ${m.quiet?.over}`);
+  }
+  if (p.defer?.deferUntil) {
+    const d = p.defer;
+    add(`Defer Until: ${fmt(d.deferUntil?.spread)} items over ${d.deferUntil?.spreadOverSeconds} s, ${fmt(d.deferUntil?.burst)} at one time, beside a drain`, `handed out after their time by ${ms(d.deferUntil?.handedOutLateMs?.spread)} (spread); ${ms(d.deferUntil?.handedOutLateMs?.burst)} (at one time); before their time: ${d.deferUntil?.early}; due and not yet released at most ${fmt(d.sweeperOverdueAtMost?.items)} items, the oldest ${d.sweeperOverdueAtMost?.seconds} s`);
+    add(`Deferred by the claimer (${d.deferredByClaimer?.aheadSeconds} s ahead), ${fmt(d.deferredByClaimer?.items)} items`, `handed out again after their time by ${ms(d.deferredByClaimer?.handedOutLateMs)}; before: ${d.deferredByClaimer?.early}; attempt not given back: ${d.deferredByClaimer?.attemptNotGivenBack}`);
+    const e = d.extend ?? {};
+    add(`Locks of ${e.lockSeconds} s extended every ${e.everySeconds} s for ${e.forSeconds} s: ${fmt(e.items)} items; ${fmt(e.abandoned)} left alone`, `${fmt(e.extends)} extends, ${short(e.extendMs)}; lost before the lock ran out: ${e.lostBeforeRunOut}; extended late by this test: ${e.extendedLateByThisTest}; extended items in review: ${e.sweptExtended}; the ones left alone in review ${ms(e.abandonedInReviewMsAfterLock)} after their lock ran out`);
+    add('Defer and extend: the drain beside, what was busy', `${fmt(d.loadBeside?.itemsPerSecond)} items/s; claim ${short(d.loadBeside?.claimMs)}; ${cpu(d)}; ${pool(d)}`);
+  }
+  for (const name of ['payload', 'defer']) {
+    if (p[name]?.controlEvents?.length) add(`RPA Control's container during ${name}`, p[name].controlEvents.join('; '));
+  }
+  for (const [label, d] of [['after the drain', p.drain?.disk], ['at the end', r.disk]]) {
+    if (d?.items) add(`On disk ${label} (indexes and TOAST included)`, `items: ${fmt(d.items.rows)} rows, ${fmt(d.items.bytes)} bytes, ${fmt(d.items.bytesPerRow)} a row; audit_outbox: ${fmt(d.auditOutbox?.rows)} events, ${fmt(d.auditOutbox?.bytes)} bytes, ${fmt(d.auditOutbox?.bytesPerRow)} an event`);
   }
   add('Errors in RPA Control\'s log', Object.entries(r.logErrors ?? {}).map(([k, v]) => `${fmt(v)} × ${k}`).join('; ') || 'none');
   add('Load generator event loop delay', `p99 ${r.client?.loadProcessLoopDelayMs.p99} ms, max ${r.client?.loadProcessLoopDelayMs.max} ms`);
