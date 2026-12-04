@@ -16,7 +16,7 @@ import { isLoginPage } from '../steps/handlers/auth.js';
 import { binaryName } from '../steps/handlers/files.js';
 import { isVisibleNow } from '../steps/locator.js';
 import { newRunState, type StepContext } from '../steps/run.js';
-import { stopTrace, wantTrace } from '../trace/trace.js';
+import { keptTrace, stopTrace, wantTrace, type KeptTrace } from '../trace/trace.js';
 import { maskSessionSegments, shownMessage } from '../steps/urls.js';
 import { countingModel } from '../agent/model.js';
 import type { ErrorCode, RunState, Script, StepFailure, Violation } from '../types.js';
@@ -64,10 +64,10 @@ export interface Handoff {
   download?: DownloadTemplate;
   t0: number;
 }
-/** The healing session once it was released before prove: its trace (when tracing was on) is kept for the result. */
+/** The healing session once it was released before prove: its trace (when tracing was on), or why none, is kept for the result. */
 interface Released {
   done: boolean;
-  trace?: Buffer;
+  kept?: KeptTrace;
 }
 interface Attempt {
   loop: AgentLoopResult;
@@ -83,11 +83,11 @@ export async function finishLane(input: TaskInput, runtime: LaneRuntime, result:
   const unconfirmed = out.ok && out.lane === 'agent' && !out.confirmed;
   const keep = wantTrace(input.saveTrace, out.ok && !unconfirmed);
   // A trace already on the result (prove's, after a blocked request in prove) wins over the healing trace.
-  if (released?.done) return keep && !out.trace && released.trace ? { ...out, trace: released.trace } : out;
+  if (released?.done) return keep && !out.trace && released.kept ? { ...out, ...released.kept } : out;
   try {
     if (keep) {
-      const trace = await stopTrace(runtime.session, { masker: runtime.masker, policy: input.policy }).catch(() => undefined);
-      if (trace) out = { ...out, trace };
+      const kept = await keptTrace(stopTrace(runtime.session, { masker: runtime.masker, policy: input.policy }));
+      if (kept) out = { ...out, ...kept };
     }
   } finally {
     await runtime.dispose();
@@ -115,7 +115,7 @@ export async function agentLane(input: TaskInput, original: RepairInput, h: Hand
     if (released.done) return;
     released.done = true;
     try {
-      if (traceOn(input.saveTrace)) released.trace = await stopTrace(session, { masker, policy: input.policy }).catch(() => undefined);
+      if (traceOn(input.saveTrace)) released.kept = await keptTrace(stopTrace(session, { masker, policy: input.policy }));
     } finally {
       await h.runtime.dispose();
     }

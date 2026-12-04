@@ -59,7 +59,9 @@ A run can do only what this table says. A POST you list in **Requests That Only 
   is a write's); values of any type under JSON keys that hold token, secret, session, csrf, apikey, api-key, api_key or
   password; and the values of URL parameters such as `token`, `code`, `sid` and `;jsessionid=`, also when the URL is
   escaped in a script. What stays: the values you type into forms, the pages and the answers to reads apart from the
-  values above, and any secret under another name. Set **Debug Trace** to Never for sensitive forms.
+  values above, and any secret under another name. Set **Debug Trace** to Never for sensitive forms. A trace larger
+  than 32 MiB, as a file or as the text it keeps once unpacked, is not kept, and the failure says so in
+  `details.traceNote`. Binary entries and the bodies removed above are never unpacked.
 - Limits: 10,000 rows, screenshots 16,384 px tall and 50 MB, downloads 50 MB by default and 200 MB at most, 250 MB of
   files per item, 600 seconds per run. A limit that is hit fails `incomplete` and names the limit. More input items
   than **Max Items** (100 by default) fail the execution before anything runs (with **On Error** set to continue, each

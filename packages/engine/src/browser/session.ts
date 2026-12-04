@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { isIPv4, isIPv6 } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +25,7 @@ import { openPinnedTunnel, pinnedFingerprint } from './pinned-tunnel.js';
 import { startRedirectGuard, type HopVerdict, type RedirectGuard } from './redirects.js';
 import { allowedRequestsRule, createWindow, FILL_AND_SUBMIT, foundOnOwnPage, submitTargetRule, type RequestFrame, type WriteWindow } from './window.js';
 import type { AllowedSubmit } from '../policy/submits.js';
+import { MAX_TRACE_BYTES, TraceTooLargeError } from '../trace/trace.js';
 
 export type { RequestFrame, WriteWindow } from './window.js';
 export type { AllowedSubmit } from '../policy/submits.js';
@@ -276,7 +277,10 @@ export interface Session {
    * while open or when all ended.
    */
   readonly closeUnfinished: readonly string[];
-  /** The raw Playwright trace zip when tracing was on: stops tracing if the session is open, else returns what close() saved. */
+  /**
+   * The raw Playwright trace zip when tracing was on: stops tracing if the session is open, else returns what close()
+   * saved. Throws TraceTooLargeError when the trace file was larger than MAX_TRACE_BYTES (it was not read).
+   */
   takeTrace(): Promise<Buffer | undefined>;
   /** Resolves when the pending checks (redirect hops, server addresses) are done, or after 2 s. */
   idle(): Promise<void>;
@@ -670,6 +674,8 @@ async function setup(
   let closeReason: CloseReason | null = null;
   let tracing = false;
   let savedTrace: Buffer | undefined;
+  /** The trace file was larger than MAX_TRACE_BYTES: it was not read, and takeTrace says so. */
+  let traceTooLarge = false;
   const saveTrace = async () => {
     if (!tracing) return;
     tracing = false;
@@ -677,7 +683,9 @@ async function setup(
     try {
       const path = join(dir, 'trace.zip');
       await context.tracing.stop({ path });
-      savedTrace = await readFile(path);
+      // Its size before it is read: a larger trace never enters memory.
+      if ((await stat(path)).size > MAX_TRACE_BYTES) traceTooLarge = true;
+      else savedTrace = await readFile(path);
     } catch {
       // The browser is gone; there is no trace to keep.
     } finally {
@@ -1080,6 +1088,7 @@ async function setup(
     async takeTrace() {
       if (closing) await closing;
       else await saveTrace();
+      if (traceTooLarge) throw new TraceTooLargeError();
       return savedTrace;
     },
     async idle() {
