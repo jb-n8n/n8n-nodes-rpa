@@ -2145,7 +2145,7 @@ function Register-RpaSupervisor([hashtable]$Run) {
   if (-not [Diagnostics.EventLog]::SourceExists($script:SupervisorService)) { New-EventLog -LogName Application -Source $script:SupervisorService }
   # Quoted, because the path holds spaces: unquoted, Windows would try C:\Program.exe first.
   $exe = Get-RpaSupervisorPath $layout.InstallDir
-  $description = 'Signs the RPA bot user in through a Remote Desktop connection from this machine to itself when n8n connects, and out again afterwards.'
+  $description = 'Signs the RPA bot user in through a Remote Desktop connection from this machine to itself when a run arrives, and out again afterwards.'
   New-Service -Name $script:SupervisorService -BinaryPathName $exe -DisplayName $script:SupervisorService -Description $description -StartupType Automatic -DependsOn 'TermService' | Out-Null
   Invoke-RpaNative sc.exe @('failure', $script:SupervisorService, 'reset=', '86400', 'actions=', 'restart/60000/restart/60000/restart/60000')
   Start-Service -Name $script:SupervisorService

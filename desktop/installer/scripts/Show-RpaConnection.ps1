@@ -323,7 +323,9 @@ if ($install.mode -eq 'unattended' -and -not $Short) {
   $supervisorDir = Join-Path $dataDir 'supervisor'
   $stateFile = Join-Path $supervisorDir 'supervisor-state.json'
   $user = [string]$install.user
-  Write-Output ('Mode: unattended. The RPA Supervisor signs {0} in when n8n connects, and out {1} s after the last connection.' -f $user, $install.idleSeconds)
+  # A machine that dials out to RPA Control is never connected to by n8n: RPA Control sends it each run.
+  if ($install.connection -eq 'outbound') { Write-Output ('Mode: unattended. The RPA Supervisor signs {0} in for each run RPA Control sends, and out {1} s after the run.' -f $user, $install.idleSeconds) }
+  else { Write-Output ('Mode: unattended. The RPA Supervisor signs {0} in when n8n connects, and out {1} s after the last connection.' -f $user, $install.idleSeconds) }
 
   $service = $null
   try { $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='RPA Supervisor'" -ErrorAction Stop } catch { }
