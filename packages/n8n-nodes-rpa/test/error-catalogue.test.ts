@@ -6,9 +6,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { blockedActionAddress, type ErrorCode } from 'n8n-rpa-engine';
 import { CONTROL_OUTCOME_UNKNOWN, controlOutcomeUnknown } from '../../engine/src/desktop/control-client.js';
+import { CONTROL_MACHINE_GAVE, runnerTooOldFor } from '../../engine/src/messages.js';
 import {
   CAUSES, CHECKED_NOT_RUN, CODE_REFUSED_GUIDANCE, CONFIG_GUIDANCE, DECIDED_BY, decidedByFor, decisionFor, ERRORS_DOCS, errorCatalogue, GUIDANCE, guidanceFor,
-  LOCK_LOST_GUIDANCE, LOGIN_PAGE_GUIDANCE, MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE, OUTCOME_UNKNOWN_WORDS, VALUE_NOT_TAKEN_GUIDANCE,
+  CONTROL_MACHINE_GAVE_WORDS, CONTROL_MACHINE_TOO_OLD_GUIDANCE, LOCK_LOST_GUIDANCE, LOGIN_PAGE_GUIDANCE, MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE, OUTCOME_UNKNOWN_WORDS, VALUE_NOT_TAKEN_GUIDANCE,
   writeMarkGuidance, type DecidedBy,
 } from '../nodes/Playwright/errors.js';
 import { ACTION_ADDRESS_GUIDANCE, PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
@@ -133,6 +134,7 @@ describe('the error catalogue', () => {
       ['runner_unavailable', 'RPA Control says the machine "win-01" was revoked (machine_revoked): an administrator must enroll it again, or choose another machine or pool.', MACHINE_REVOKED_GUIDANCE, 'person'],
       ['runner_unavailable', 'RPA Control refused the connection (lock_lost, HTTP 409).', LOCK_LOST_GUIDANCE, 'person'],
       ['runner_unavailable', `Step 3 (Sign in): the desktop runner did not answer act within 13 s (${controlOutcomeUnknown('win-01')})`, OUTCOME_UNKNOWN_GUIDANCE, 'person'],
+      ['runner_unavailable', runnerTooOldFor("a row target (a grid row named by a column's value)", '0.3.0', 'win-01'), CONTROL_MACHINE_TOO_OLD_GUIDANCE, 'person'],
     ];
     for (const [code, message, fix, who] of rows) {
       expect(guidanceFor(code, message), message).toBe(fix);
@@ -141,6 +143,13 @@ describe('the error catalogue', () => {
     }
     // The node's copy of the engine's words for an unknown outcome.
     expect(CONTROL_OUTCOME_UNKNOWN).toContain(OUTCOME_UNKNOWN_WORDS);
+    // A machine RPA Control gave the run, too old for the steps: the message names it, and neither the message nor the
+    // guidance names the RPA Desktop Runner credential (that run did not use one). Directly, the code's own fix.
+    expect(CONTROL_MACHINE_GAVE_WORDS).toBe(CONTROL_MACHINE_GAVE);
+    const tooOld = runnerTooOldFor('a readTable step', '0.3.0', 'win-01');
+    expect(tooOld).toBe('these steps hold a readTable step, which needs the Windows package 0.3.0 or later on machine "win-01" (the machine RPA Control gave this run): upgrade the Windows package on machine "win-01" to this node\'s version, or choose another machine or pool');
+    for (const text of [tooOld, guidanceFor('runner_unavailable', tooOld)]) expect(text).not.toMatch(/Desktop Runner credential|rpa status/);
+    expect(guidanceFor('runner_unavailable', runnerTooOldFor('a readTable step', '0.3.0'))).toBe(GUIDANCE.runner_unavailable);
     // It never tells anyone to run the steps again as if nothing had happened.
     expect(OUTCOME_UNKNOWN_GUIDANCE).not.toMatch(/try again|retry|safe/i);
     // A busy desktop runner reached directly, and a runner n8n could not use, keep the code's own fix.

@@ -422,7 +422,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
           ...desktopRepairedStepsJson(engine, withLeftOut(engine.desktopProposal(d.script)), line, d.secretVariables),
           // Shown on the review page only; neither the digest nor the signature covers them.
           reviewSteps: reviewSteps(d.script.steps, {
-            desktop: true, secretVariables: d.secretVariables, ...(hasStart ? { startValues } : {}),
+            desktop: true, secretVariables: d.secretVariables, rowWords: engine.rowTargetWords, ...(hasStart ? { startValues } : {}),
             ...(source === 'recording' ? { added: importAddedSteps(d.script.steps) } : {}),
           }) as unknown as IDataObject[],
           writeCandidates: desktopWriteCandidates(engine, d),

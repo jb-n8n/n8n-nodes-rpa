@@ -9,6 +9,7 @@
 // every one); and it opens no steps unless it runs in an origin of its own (n8n's sandbox), where n8n's session is out
 // of its reach.
 import { MAX_IMPORT_JSON_BYTES } from '../../engine/src/import/read.js';
+import { rowTargetWords } from '../../engine/src/desktop/rows.js';
 import { checkDocument, type DocumentCheck, type Problem } from '../../engine/src/steps/check.js';
 import { shownUrl } from '../../engine/src/steps/urls.js';
 import { reviewSteps } from '../nodes/Playwright/format.js';
@@ -94,7 +95,7 @@ export const problemLine = (p: Problem) => `${p.level === 'error' ? 'Error' : 'W
 /** A step in plain words, as the review page says it: its sentence, the author's description when it differs, its marks. */
 export function stepWords(step: unknown, desktop: boolean, startUrl?: string): { said: string; describedAs?: string; marks: string[] } {
   try {
-    const [r] = desktop ? reviewSteps([step], { desktop: true }) : reviewSteps([step], { desktop: false, shownUrl, ...(startUrl ? { startUrl } : {}) });
+    const [r] = desktop ? reviewSteps([step], { desktop: true, rowWords: rowTargetWords }) : reviewSteps([step], { desktop: false, shownUrl, ...(startUrl ? { startUrl } : {}) });
     return { said: r.text, ...(r.describedAs !== undefined ? { describedAs: r.describedAs } : {}), marks: r.marks };
   } catch {
     return { said: isObj(step) && typeof step.intent === 'string' ? step.intent : 'A step this page cannot put in words: read its JSON.', marks: [] };

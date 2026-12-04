@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { changeList, reviewSteps } from '../nodes/Playwright/format.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import * as engineModule from 'n8n-rpa-engine';
-import { shownUrl } from 'n8n-rpa-engine';
+import { rowTargetWords, shownUrl } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
 import { type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import { adoptDraft as realAdoptDraft, buildProposal, createMasker, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, notReplayedProposal, parseScript, partlyReplayedProposal, verifyScript, proposalDigest, validateScript, type AdoptInput, type AdoptResult, type Script } from 'n8n-rpa-engine';
@@ -784,11 +784,11 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // A variable written with spaces gets its mark too (the page's own regex used to miss it).
     expect(reviewSteps([{ intent: 'Type the note', fill: { field: { label: 'Note' }, value: '{{ var.note }}' } }], { desktop: false, shownUrl }))
       .toEqual([{ text: 'Type into Note: a variable', describedAs: 'Type the note', quiet: true, marks: ['variable note'] }]);
-    expect(reviewSteps([{ intent: 'Pick', select: { field: { uia: { path: [{ controlType: 'ComboBox', name: 'Plant' }] } }, option: '{{ var.plant }}' } }], { desktop: true }))
+    expect(reviewSteps([{ intent: 'Pick', select: { field: { uia: { path: [{ controlType: 'ComboBox', name: 'Plant' }] } }, option: '{{ var.plant }}' } }], { desktop: true, rowWords: rowTargetWords }))
       .toEqual([{ text: 'Choose an item in Plant', marks: ['variable plant'] }]);
     // A desktop read names its control by the name a person sees, never by its automation id, and says the output once.
     const read = (cond: Record<string, string>) => ({ intent: `Read ${cond.name ?? cond.automationId} as out_result_count`, read: { target: { uia: { window: { exe: 'erpdemo.exe' }, path: [{ automationId: 'gridResults' }, cond] } }, as: 'out_result_count' } });
-    expect(reviewSteps([read({ controlType: 'Text', automationId: 'lblResultCount' }), read({ controlType: 'Text', automationId: 'lblCount', name: ' Result count ' })], { desktop: true })).toEqual([
+    expect(reviewSteps([read({ controlType: 'Text', automationId: 'lblResultCount' }), read({ controlType: 'Text', automationId: 'lblCount', name: ' Result count ' })], { desktop: true, rowWords: rowTargetWords })).toEqual([
       { text: 'Read a value from the app', marks: ['gives its text to n8n as out_result_count'] },
       { text: 'Read Result count', marks: ['gives its text to n8n as out_result_count'] },
     ]);
@@ -802,7 +802,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { intent: 'Pick the plant', select: { field: bare, option: '1000' } },
       { intent: 'Uncheck the box', check: { field: bare, checked: true } },
       { intent: '', check: { field: bare, checked: false } },
-    ], { desktop: true }).map(line)).toEqual([
+    ], { desktop: true, rowWords: rowTargetWords }).map(line)).toEqual([
       'Type "2026-01-20" into a field without a name (described differently as: Type into the date field)',
       'Type "a" into a field without a name (described differently as: Read the total (a value such as a))',
       'Type into a field without a name (described differently as: Type the date)',
@@ -817,7 +817,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { intent: 'Read the total', click: post },
       { intent: 'Open the row', doubleClick: post },
       { intent: 'Look at the list', click: { uia: { path: [{ controlType: 'Pane' }] } } },
-    ], { desktop: true }).map(line)).toEqual([
+    ], { desktop: true, rowWords: rowTargetWords }).map(line)).toEqual([
       'Click Post',
       'Click Post (described differently as: Read the total)',
       'Double-click Post (described differently as: Open the row)',
@@ -864,7 +864,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     }
     // Desktop steps alike.
     const field = { uia: { path: [{ name: 'Total' }] } };
-    expect(reviewSteps([{ intent: 'Read the total', click: field }, { intent: 'Press the button', click: field }], { desktop: true })).toEqual([
+    expect(reviewSteps([{ intent: 'Read the total', click: field }, { intent: 'Press the button', click: field }], { desktop: true, rowWords: rowTargetWords })).toEqual([
       { text: 'Click Total', describedAs: 'Read the total', marks: [] }, { text: 'Click Total', describedAs: 'Press the button', quiet: true, marks: [] },
     ]);
   });
@@ -899,7 +899,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     }
     // Desktop steps alike: the control's name and the value are the step's own fields.
     const save = (intent: string) => ({ intent, click: { uia: { path: [{ name: 'Save' }] } } });
-    expect(reviewSteps([save('Click "Save" to keep it'), save('Click "Save all"'), save('Post it for 2026-09-30')], { desktop: true }).map((r) => r.quiet === true)).toEqual([true, false, false]);
+    expect(reviewSteps([save('Click "Save" to keep it'), save('Click "Save all"'), save('Post it for 2026-09-30')], { desktop: true, rowWords: rowTargetWords }).map((r) => r.quiet === true)).toEqual([true, false, false]);
   });
 
   it('a browser step\'s sentence comes from the step itself; the description stands beside it only when it says something else', () => {
@@ -1158,11 +1158,11 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const choose = (option: string) => ({ intent: 'Choose {{var.company_code}} in Company code', select: { field: { uia: { path: [{ name: 'Company code' }] } }, option } });
     const doc = { surface: 'desktop', name: 'erp', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [choose('{{var.company_code}}')] };
     // Approved with the variable: the description says what the step does.
-    expect(reviewSteps(doc.steps, { desktop: true })).toEqual([{ text: 'Choose an item in Company code', marks: ['variable company_code'] }]);
+    expect(reviewSteps(doc.steps, { desktop: true, rowWords: rowTargetWords })).toEqual([{ text: 'Choose an item in Company code', marks: ['variable company_code'] }]);
     // The value changed to a fixed 2000 on the change page, the description left as it was: no variable mark, and the
     // description shows beside the sentence as saying something else.
     const fixed = { ...doc, steps: [choose('2000')] };
-    expect(reviewSteps(fixed.steps, { desktop: true })).toEqual([{ text: 'Choose "2000" in Company code', describedAs: 'Choose {{var.company_code}} in Company code', quiet: true, marks: [] }]);
+    expect(reviewSteps(fixed.steps, { desktop: true, rowWords: rowTargetWords })).toEqual([{ text: 'Choose "2000" in Company code', describedAs: 'Choose {{var.company_code}} in Company code', quiet: true, marks: [] }]);
     // A browser step alike.
     expect(reviewSteps([{ intent: 'Type {{var.code}} into Code', fill: { field: { label: 'Code' }, value: '2000' } }], { desktop: false, shownUrl: (u: string) => u })[0].marks).toEqual([]);
     const { ran } = changePath('erp', [{ id: 1, name: 'erp', version: 1, steps: JSON.stringify(doc), status: 'active' }]);

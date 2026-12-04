@@ -1295,6 +1295,39 @@ describe('Import Steps: a step document', () => {
     expect((await sign(engine, { ...item, reviewSteps: shown.map((r, i) => (i === 0 ? { ...r, marks: [BY_POSITION] } : r)) as unknown as IDataObject[] }, '6')).error).toBe(NOT_THE_STEPS);
   });
 
+  it('a row target on the review page names the grid, the column, the value or variable and the cell; Sign Steps builds the same list', async () => {
+    const GRID = { controlType: 'DataGrid', automationId: 'gridResults' };
+    const row = (column: string, equals: string, cell?: string) => ({ uia: { path: [GRID, { row: { column, equals, ...(cell ? { cell } : {}) } }] } });
+    const doc = {
+      surface: 'desktop', app: { exe: 'ErpDemo.exe' },
+      steps: [
+        { intent: 'Open the document', doubleClick: row('Document', '{{var.document}}') },
+        { intent: 'Pick the first document', click: row('Document', '1000-0007') },
+        { intent: 'Type the note', fill: { field: row('Document', '{{var.document}}', 'Note'), value: 'Checked' } },
+        { intent: 'Tick it', check: { field: row('Document', '{{var.document}}', 'Done'), checked: true } },
+        { intent: 'Read its status', read: { target: row('Document', '{{var.document}}', 'Status'), as: 'status' } },
+        { intent: 'Click Post', click: uia('btnPost', 'Button') },
+      ],
+    };
+    const engine = importEngine(() => { throw new Error('a desktop step set is never adopted in a browser'); });
+    const [data, repaired] = await run(engine, { params: docParams(doc, { stepsName: 'erp' }), items: textItem, credentials: {} });
+    expect(data[0].json.error).toBeUndefined();
+    const item = repaired[0].json;
+    const shown = item.reviewSteps as { text: string; marks: string[] }[];
+    const where = 'the row of "gridResults" where "Document" is';
+    expect(shown.map((r) => [r.text, r.marks])).toEqual([
+      [`Double-click ${where} the variable document`, ['variable document']],
+      [`Click ${where} "1000-0007"`, []],
+      [`Type "Checked" into the "Note" cell of ${where} the variable document`, ['variable document']],
+      [`Check the "Done" cell of ${where} the variable document`, ['variable document']],
+      [`Read the "Status" cell of ${where} the variable document`, ['variable document', 'gives its text to n8n as status']],
+      ['Click btnPost', []],
+    ]);
+    expect(JSON.stringify(shown)).not.toContain('without a name');
+    // Sign Steps builds the list again from the steps and finds the same sentences.
+    expect(await sign(engine, item, '6')).toMatchObject({ status: 'active' });
+  });
+
   it("a document without a start address takes the Site Login's when Start URL is empty, as Run Steps does", async () => {
     const engine = importEngine((input) => proved(input));
     const doc = { steps: [

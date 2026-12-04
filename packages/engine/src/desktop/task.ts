@@ -677,7 +677,7 @@ async function runDesktop(
       runId = id;
       lease = shared.lease;
       surface = shared.surface;
-      if (needs !== undefined && runnerVersionBelow(shared.runnerVersion, RUNNER_0_3)) return fail('runner_unavailable', runnerTooOldFor(needs, RUNNER_0_3), ids);
+      if (needs !== undefined && runnerVersionBelow(shared.runnerVersion, RUNNER_0_3)) return fail('runner_unavailable', runnerTooOldFor(needs, RUNNER_0_3, transport ? via.machine : undefined), ids);
     } else {
       const busyUntil = Date.now() + Math.min(Math.max(input.busyWaitMs ?? defaultBusyWaitMs(leaseMs), 0), deadline - Date.now());
       for (;;) {
@@ -688,7 +688,7 @@ async function runDesktop(
         if (refused) return fail('runner_unavailable', refused, ids);
         // Steps a 0.2 runner does not do: refused here, before run.begin, so no step runs (not at the step, after others).
         runnerVersion = hello.runner?.version;
-        if (needs !== undefined && runnerVersionBelow(runnerVersion, RUNNER_0_3)) return fail('runner_unavailable', runnerTooOldFor(needs, RUNNER_0_3), ids);
+        if (needs !== undefined && runnerVersionBelow(runnerVersion, RUNNER_0_3)) return fail('runner_unavailable', runnerTooOldFor(needs, RUNNER_0_3, transport ? via.machine : undefined), ids);
         const session = hello.runner?.session;
         if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
         try {

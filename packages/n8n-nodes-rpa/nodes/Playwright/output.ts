@@ -208,7 +208,7 @@ export function desktopRepairedStepsJson(engine: Engine, proposal: DesktopPropos
     ...leftOutFields(p),
     ...(secretVariables.length ? { secretVariables: [...secretVariables] } : {}),
     // A repair's steps as the approval email lists them (an import adds its own, with its start values).
-    ...(proof ? { reviewSteps: reviewSteps(p.steps.steps, { desktop: true, secretVariables }) as unknown as IDataObject[] } : {}),
+    ...(proof ? { reviewSteps: reviewSteps(p.steps.steps, { desktop: true, secretVariables, rowWords: engine.rowTargetWords }) as unknown as IDataObject[] } : {}),
     attachmentNames: '',
   };
 }

@@ -4,7 +4,7 @@
 // stands out. These tests fail when a sample's step would show brackets on the review page.
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { shownUrl } from 'n8n-rpa-engine';
+import { rowTargetWords, shownUrl } from 'n8n-rpa-engine';
 import { reviewSteps } from '../nodes/Playwright/format.js';
 
 const DIR = new URL('../../../docs/samples/', import.meta.url);
@@ -15,7 +15,7 @@ type Shown = { text: string; describedAs?: string; each?: Shown[] };
 
 const docOf = (file: string) => JSON.parse(readFileSync(new URL(file, DIR), 'utf8')) as { surface?: string; steps: Step[] };
 const stepsOf = (file: string) => docOf(file).steps;
-const shown = (steps: Step[], desktop = false) => reviewSteps(steps, { desktop, shownUrl }) as Shown[];
+const shown = (steps: Step[], desktop = false) => (desktop ? reviewSteps(steps, { desktop, rowWords: rowTargetWords }) : reviewSteps(steps, { desktop, shownUrl })) as Shown[];
 
 /** Each step's description beside the sentence the review page shows for it, paginate bodies included. */
 function pairs(steps: Step[], seen: Shown[], at = ''): { at: string; intent: string | undefined; text: string; describedAs: string | undefined }[] {
