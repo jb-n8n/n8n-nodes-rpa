@@ -168,5 +168,5 @@
     "Answer": { "main": [[{ "node": "Rows", "type": "main", "index": 0 }]] }
   },
   "pinData": {},
-  "settings": { "executionOrder": "v1", "availableInMCP": false, "callerPolicy": "workflowsFromSameOwner" }
+  "settings": { "executionOrder": "v1", "saveDataSuccessExecution": "none", "availableInMCP": false, "callerPolicy": "workflowsFromSameOwner" }
 }

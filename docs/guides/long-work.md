@@ -117,11 +117,28 @@ admins. Put the name of an n8n credential in it instead.
 ### Work each item
 
 The **RPA Queue Trigger** starts the workflow once for each item. **Items at Once** says how many items of the queue
-this workflow works at the same time, often the number of machines its bot may use. Map the payload into **Run
+this workflow works at the same time ([How many items at once](#how-many-items-at-once)). Map the payload into **Run
 Steps** with expressions, for example in **Options → Variables**.
 
 A test run in the editor claims nothing: it shows the next item without a lock token, and Complete Queue Item refuses
 it. Publish the workflow to claim items.
+
+### How many items at once
+
+Set **Items at Once** to at most the smallest of these:
+
+- the machines of the pool the bot runs on, for desktop steps;
+- the browser sessions of the browser service, for browser steps;
+- the Site Login accounts the items use, since a second run of one account at the same time fails `busy`;
+- the executions n8n runs at the same time for this workflow: n8n's concurrency limit (in queue mode, its workers
+  times their concurrency), less what its other workflows use.
+
+Above one of the first three, a run that finds nothing free is refused, and nothing runs for its item. Desktop steps
+wait up to **Wait for a Free Machine** first, browser steps up to 60 seconds for a session. A `busy` refusal is
+deferred by the `queue-work-items` pattern ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity));
+a browser session that stays taken fails the item `browser_unavailable`, a System Failure with nothing written, and
+counts an attempt. Above the fourth, an item waits in n8n's own queue before its execution starts. Its lock runs from
+the claim, so an item that waits there past its **Lock Time** goes to `review`, although nothing ran.
 
 ### Complete every item
 
@@ -135,6 +152,7 @@ System Failure.
 | **Business Failure** | A rule of the business refuses the item, for example a check after Run Steps. | The item is `failed`. It is final and never tried again. |
 | **System Failure**, nothing written | Something broke, and the bot says nothing was written. | The item goes back to the queue while it has attempts left, 3 in this version. Then it is `failed`. |
 | **System Failure**, a write may have gone out | Something broke, and a write may have left. | The item goes to `review`, where a person decides. It is never tried again by itself. |
+| **Defer Queue Item**, refused for lack of capacity | Run Steps was refused before it ran, because every machine of the pool, the desktop runner or the Site Login account was in use (`busy`), and nothing was written. | The item is `deferred` until **Defer Until**, then `new`. Its attempt is given back, so this never makes it `failed`. |
 
 **What "nothing written" means.** A Run Steps error item has `details.nothingWritten: true` only when the node knows
 that nothing was written: the item was refused before its run, or the run failed before any write left and its
@@ -150,6 +168,26 @@ A complete whose answer was lost is sent again, up to 3 times in all, and RPA Co
 with a server error is sent again for up to 15 seconds. When none was answered, or a complete sent again is answered
 `lock_lost` (the first may have been recorded, and the item gone on since), the item fails `outcome_unknown`: do not
 run its work again from this execution ([Errors](../reference/errors.md#work-queues)).
+
+### A run refused for lack of capacity
+
+When nothing can take a run, **Run Steps** refuses it before it starts: its error item has `details.code` `busy` and
+`details.nothingWritten: true`. Through RPA Control that is a pool with no free machine within **Wait for a Free
+Machine** (`details.controlError` `no_free_machine`); with a Site Login, another run of the same account. Sent to
+Complete Queue Item as a System Failure, it counts an attempt, so three such refusals make an item `failed` whose work
+never ran. The `queue-work-items` pattern sends it
+to **Defer Queue Item** instead, a minute ahead, which gives the attempt back. RPA Control takes a **Defer Until**
+30 seconds ahead of its own clock at the least, so a minute leaves room for a clock that differs. Do the same in a
+workflow of your own, and send every other error to Complete Queue Item.
+
+`browser_unavailable` is not deferred: the same code says that the RPA Browser credential is wrong or that the
+browser service is down, which waiting does not fix.
+
+When capacity does not come back, as with a pool whose machines are all offline, nothing fails the item. It stays
+`deferred` or `new`, and is tried again each time it is claimed. The console's **Queues** page counts it among the
+queue's ready or deferred items and shows how long the oldest ready item has waited; RPA Control's metric
+`rpa_control_queue_items` counts it by status too. Counts of `new` and `deferred` items that do not go down while no
+item becomes `done` mean the pool has nothing free: `control machines` shows its machines.
 
 ### Long items: extend and defer
 
