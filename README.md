@@ -38,13 +38,14 @@ nodes do the rest of the work: Excel, email, HTTP calls, loops and decisions.
 
 - **Browser bots.** Sign in to a website (with a one-time code too), click, type, read tables and download files.
 - **Windows desktop bots.** Your Windows Server machines dial out to **RPA Control**, a service you run, and n8n asks
-  it for a free machine from a pool. No machine opens an inbound port, and nobody needs to be signed in to it.
+  it for a free machine from a pool (a named group of machines). No machine opens an inbound port, and nobody needs to
+  be signed in to it.
 - **Work queues.** Add items to a queue in RPA Control, and the **RPA Queue Trigger** starts a workflow for each one.
   An item that failed after it may have saved or sent something waits for a person instead of running again.
 - **Approval before a run.** A person approves each version of a bot's steps, and the node checks the approval first.
   That check is on by default, and an [instance policy](docs/reference/instance-policy.md) can require it for every workflow.
-- **Repair with a check.** The repaired steps run again from a fresh start with every step that saves or sends held
-  back, and a person approves the result as the next version.
+- **Repair with a check.** When a page or a window changed, a chat model repairs the steps; they run again from a
+  fresh start with every step that saves or sends held back, and a person approves the result as the next version.
 - **Bring the bots you have.** Import a UiPath project, a Chrome Recorder export, Playwright code or a recording made
   with the RPA Recorder ([Move a bot](docs/guides/move-a-bot.md)).
 
