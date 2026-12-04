@@ -1,10 +1,11 @@
 // The document (docs/reference/rpa-control-protocol.md) against constants.json: its error table (HTTP status, close
 // code, sender, the machine's and the worker's action), its limits table and its table of the closes a machine sends
 // itself name the same codes, values and keys, so the page cannot drift from the contract the three implementations
-// test. node:test, no dependencies.
+// test; and the enrollment body limit, RPA Control's own, which is not in constants.json. node:test, no dependencies.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { ENROLL_LIMITS } from '../protocol/limits.mjs';
 
 const doc = readFileSync(new URL('../../../docs/reference/rpa-control-protocol.md', import.meta.url), 'utf8');
 const k = JSON.parse(readFileSync(new URL('../protocol/fixtures/constants.json', import.meta.url), 'utf8'));
@@ -84,6 +85,13 @@ test('every limit of constants.json has its value in the limits table, and every
     });
   }
   assert.deepEqual([...checked.keys()].sort(), Object.keys(k.limits).sort(), 'every limit is held to its value');
+});
+
+test('the limits section gives the enrollment body limit of limits.mjs, which constants.json does not hold', () => {
+  const m = /RPA Control reads at most ([0-9,]+) KiB of an enrollment request's body/.exec(section('Limits'));
+  assert.ok(m, 'the sentence is in the limits section');
+  assert.equal(Number(m[1].replaceAll(',', '')) * 1024, ENROLL_LIMITS.maxBodyBytes);
+  assert.ok(!Object.hasOwn(k.limits, 'maxEnrollBodyBytes') && !Object.hasOwn(k, 'enrollLimits'), 'no peer copy holds it');
 });
 
 test('the table of the closes a machine sends itself has every one of constants.json, with its code', () => {

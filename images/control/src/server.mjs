@@ -27,12 +27,17 @@
 // given up (the other replica takes over at its next try); the listeners take no new connections and requests in progress
 // get graceMs, then the HTTP connections left are closed; the onClose functions run, last registered first, each for
 // at most closeStepMs (they close the upgraded sockets, which are not the servers' any more); the connections still
-// open get remainingMs, then are destroyed; last, the database pool is closed (DATABASE_TIMEOUTS.closeMs at most).
+// open get remainingMs, then are destroyed; last, the database pools are closed (DATABASE_TIMEOUTS.closeMs at most).
+//
+// Database connections: the work pool (RPA_CONTROL_DATABASE_POOL_MAX), the lease's one connection (leader.mjs) and
+// /healthz's one (health.mjs), so a replica opens at most the pool's size plus two. The health check has a connection
+// of its own so that a pool busy with the service's work cannot fail it: an orchestrator would take a healthy replica
+// out of service at the moment it is busiest.
 //
 // Later parts plug in through what createControl returns: service.route / service.upgrade and admin.route for their
 // paths (http.mjs keeps each listener to its own paths), metrics.provide for their live numbers, onClose for what
 // must be closed on shutdown (their upgraded sockets, which the stop does not close before the onClose functions ran),
-// pool for the database, config, log.
+// pool for the database, healthPool for the health check's connection, config, log.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
@@ -171,11 +176,14 @@ const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONT
 
 /**
  * The listeners and their routes, without starting them.
- * @param {{ config: ReturnType<typeof loadConfig>, pool: any, log: ReturnType<typeof createLogger>,
+ * @param {{ config: ReturnType<typeof loadConfig>, pool: any, healthPool?: any, log: ReturnType<typeof createLogger>,
  *   health?: { timeoutMs?: number, cacheMs?: number }, metrics?: { timeoutMs?: number, cacheMs?: number },
  *   limits?: Partial<import('./http.mjs').DEFAULT_LIMITS>, closeTimeoutMs?: number, remainingMs?: number, closePool?: boolean }} options
+ *   healthPool: the pool of /healthz's own connection (start() makes one of a single connection; without one the
+ *   health check uses pool, as the tests of single parts run it);
  *   closeTimeoutMs: how long close() waits for each onClose function; remainingMs: how long it then waits for the
- *   connections still open; closePool: close() ends the pool last (start() owns its pool; tests pass their own);
+ *   connections still open; closePool: close() ends the pool and the health check's pool last (start() owns them;
+ *   tests pass their own);
  *   deliverAudit: listen() starts the delivery of the audit outbox when an audit address is set (tests drive it);
  *   leader: this replica's leadership (leader.mjs createLeader, which start passes; started by its owner). Without one
  *   the control is a replica on its own that always leads (soleReplica), as the tests of single parts run it;
@@ -185,6 +193,7 @@ const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONT
 export function createControl({
   config,
   pool,
+  healthPool = pool,
   log,
   health: healthOptions = {},
   metrics: metricsOptions = {},
@@ -206,7 +215,7 @@ export function createControl({
   const forwarding = createAdminForwarding({ pool, writes, log, leader, maxBodyBytes: MAX_ADMIN_BODY_BYTES, ...forward });
   const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding });
   forwarding.attach(admin);
-  const health = createHealth({ pool, ...healthOptions });
+  const health = createHealth({ pool: healthPool, ...healthOptions });
   const metrics = createMetrics({ pool, ...metricsOptions });
   metrics.provide({ leader: () => leader.isLeader() });
 
@@ -317,12 +326,13 @@ export function createControl({
     await Promise.all([service.drain(graceMs), admin.drain(graceMs)]);
     for (const fn of [...closers].reverse()) await step(fn, closeTimeoutMs);
     await Promise.all([service.closeRemaining(remainingMs), admin.closeRemaining(remainingMs)]);
-    if (closePool) await step(() => pool.end(), closeTimeoutMs);
+    if (closePool) await step(() => Promise.all([pool.end(), healthPool === pool ? undefined : healthPool.end()]), closeTimeoutMs);
   }
 
   return {
     config,
     pool,
+    healthPool,
     log,
     health,
     metrics,
@@ -364,7 +374,7 @@ export function createControl({
      * The stop, in the order the header of this file gives: /healthz fails; no new connections, requests in progress
      * finish within graceMs, then the HTTP connections left are closed; the onClose functions, last registered first,
      * each for at most closeTimeoutMs (a failure or a timeout is logged and the next one runs); the connections still
-     * open get remainingMs, then are destroyed; the pool, when closePool. Calling it again returns the same promise.
+     * open get remainingMs, then are destroyed; the pools, when closePool. Calling it again returns the same promise.
      */
     close(graceMs = STOP_LIMITS.graceMs) {
       closing ??= doClose(graceMs);
@@ -383,6 +393,9 @@ export function createControl({
  */
 export async function start(config, { log = createLogger(), listen, startTimeoutMs = DATABASE_TIMEOUTS.startMs, timeouts } = {}) {
   const pool = createPool(config.database, { log, timeouts });
+  // /healthz's own connection: the same URL, TLS and time limits as the pool's, one connection that the service's work
+  // never takes, so a pool with every connection busy does not fail the health check.
+  const healthPool = createPool({ connectionString: config.database.connectionString, poolMax: 1 }, { log, timeouts });
   let leasePool;
   try {
     const schema = await within(
@@ -398,7 +411,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
     // Where the other replica reaches this one's admin listener, written with the lease once the listeners listen.
     let adminAddress = null;
     const leader = createLeader({ pool, leasePool, log, adminAddress: () => adminAddress });
-    const control = createControl({ config, pool, log, closePool: true, leader, queues: { sweepMs: SWEEP.intervalMs } });
+    const control = createControl({ config, pool, healthPool, log, closePool: true, leader, queues: { sweepMs: SWEEP.intervalMs } });
     // The first of the closers to run (the last registered): the lease was given up at the start of the stop.
     control.onClose(() => leasePool.end());
     await control.listen(listen);
@@ -420,6 +433,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
     return control;
   } catch (err) {
     pool.end(); // bounded, and not awaited: the caller logs and exits now
+    healthPool.end();
     leasePool?.end();
     throw err;
   }

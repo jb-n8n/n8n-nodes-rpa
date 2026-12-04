@@ -1,8 +1,10 @@
 // Work queues (src/queues.mjs) against a fresh, migrated database, through the service and admin listeners: adding,
 // claiming (with the long poll, the watcher's limit and the cap per key), complete (and its repeat), extend, defer,
-// peek, the sweeper, the review routes of the admin API, and what is never recorded.
+// peek, the sweeper, the review routes of the admin API, and what is never recorded. Without a database: the refusal
+// of an audit key, and the adds' turns (a stand-in database that answers inserts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { connect } from 'node:net';
 import { QUEUE_NEXT } from '../protocol/limits.mjs';
 import { parseQueueAddAnswer, parseQueueClaimAnswer, parseQueueItemAnswer } from '../protocol/messages.mjs';
 import { ADMIN_KEY_ACTOR } from '../src/admin.mjs';
@@ -10,7 +12,8 @@ import { createClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { issueSecret } from '../src/secrets.mjs';
-import { createQueues, QUEUE_MESSAGES, reviewReason } from '../src/queues.mjs';
+import { ADD_TURNS, createQueues, createTurns, QUEUE_MESSAGES, reviewReason } from '../src/queues.mjs';
+import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
@@ -550,6 +553,234 @@ test('an audit key is refused 403 by name on every queue route, before its path 
   } finally {
     await queues.close();
   }
+});
+
+/**
+ * The add route on a service listener of its own, over a stand-in database: the key and the queue are found, and each
+ * add's transaction takes a connection from `writes` (counted: open now, most open at once) and inserts its items.
+ * hold(): from then on a transaction waits after it took its connection, until the function hold() returns is called
+ * (an add being worked).
+ * limits: the listener's (a test of the request time limit passes short ones).
+ */
+async function withAddRoute(fn, limits = {}) {
+  // Three client keys: A, B and C.
+  const keys = Object.fromEntries(['A', 'B', 'C'].map((name) => [name, issueSecret('clientKey').secret]));
+  const idOf = new Map(Object.entries(keys).map(([name, secret]) => [secret, `key-${name}`]));
+  const db = { open: 0, most: 0, connects: 0, inserted: 0, held: undefined };
+  let nextId = 1;
+  const client = {
+    query: async (text) => {
+      if (/^INSERT INTO items/.test(text)) {
+        db.inserted++;
+        return { rows: [{ id: nextId++ }] };
+      }
+      return { rows: [] };
+    },
+    release: () => {
+      db.open--;
+    },
+  };
+  const writes = {
+    query: () => assert.fail('an add writes in a transaction'),
+    connect: async () => {
+      db.open++;
+      db.connects++;
+      db.most = Math.max(db.most, db.open);
+      if (db.held) await db.held.promise;
+      return client;
+    },
+  };
+  const pool = { query: async () => ({ rows: [{ name: 'invoices', max_attempts: 3, visibility_s: 3600 }] }) };
+  const { log } = memoryLog();
+  const queues = createQueues({
+    pool, writes, log, audit: { emit: () => {} }, sweepMs: 0, lookupClientKey: async (k) => ({ id: idOf.get(k), queues: ['invoices'] }),
+  });
+  const service = createListener('service', { log, proxies: proxyList([]), limits });
+  service.route('POST', { prefix: '/v1/queues/' }, queues.queueRoute);
+  await new Promise((resolve) => service.server.listen(0, '127.0.0.1', resolve));
+  const { port } = service.server.address();
+  const body = (n = 1) => JSON.stringify({ items: Array.from({ length: n }, (_, i) => ({ reference: `r-${nextRef++}-${i}`, payload: { n: i } })) });
+  let nextRef = 1;
+  /** An add by hand, with client key `key` (A, B or C): the head and the first `sent` bytes of the body now, the rest with finish(). */
+  const sendAdd = (text, { sent = text.length, key = 'A' } = {}) => {
+    const socket = connect(port, '127.0.0.1');
+    let data = '';
+    socket.setEncoding('latin1');
+    socket.on('data', (d) => (data += d));
+    socket.on('error', () => {});
+    const closed = new Promise((resolve) => socket.on('close', resolve));
+    socket.write(
+      `POST /v1/queues/invoices/items HTTP/1.1\r\nHost: rpa.example.com\r\nAuthorization: Bearer ${keys[key]}\r\nContent-Type: application/json\r\n` +
+      `Content-Length: ${Buffer.byteLength(text)}\r\nConnection: close\r\n\r\n${text.slice(0, sent)}`,
+    );
+    let settled = false;
+    const answer = closed.then(() => {
+      settled = true;
+      return { status: Number(/^HTTP\/1\.1 ([0-9]{3}) /.exec(data)?.[1]), data };
+    });
+    return {
+      finish: () => socket.write(text.slice(sent)),
+      leave: () => socket.destroy(),
+      answer,
+      get settled() {
+        return settled;
+      },
+    };
+  };
+  const hold = () => {
+    let release;
+    db.held = { promise: new Promise((resolve) => (release = resolve)) };
+    return () => {
+      db.held = undefined;
+      release();
+    };
+  };
+  try {
+    await fn({ queues, db, body, sendAdd, hold });
+  } finally {
+    await new Promise((resolve) => {
+      service.server.close(resolve);
+      service.server.closeAllConnections();
+    });
+    await queues.close();
+  }
+}
+
+const waitUntil = async (check, what, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`timed out waiting until ${what}`);
+    await sleep(20);
+  }
+};
+
+test('adds take turns: with every turn held by an add being read, the next waits unread, then completes when one ends', { timeout: 20_000 }, async () => {
+  await withAddRoute(async ({ queues, db, body, sendAdd }) => {
+    assert.equal(ADD_TURNS, 2);
+    // Two adds whose bodies arrive slowly, of keys A and B: each holds a turn while it is read.
+    const slow = ['A', 'B'].map((key) => sendAdd(body(3), { sent: 10, key }));
+    await waitUntil(() => queues.adds.busy === ADD_TURNS, 'every turn is held');
+    // An add of key C sends all of its body; it waits for a turn before any of it is read.
+    const next = sendAdd(body(1), { key: 'C' });
+    await waitUntil(() => queues.adds.waiting === 1, 'the next add waits');
+    await sleep(200);
+    assert.equal(next.settled, false, 'not answered while every turn is held');
+    assert.equal(queues.adds.waiting, 1);
+    assert.equal(db.connects, 0, 'no add has a database connection yet: the held ones are still being read, the next one waits');
+    // One held add ends: its turn goes to the waiting one, which completes.
+    slow[0].finish();
+    assert.equal((await slow[0].answer).status, 200);
+    const done = await next.answer;
+    assert.equal(done.status, 200, done.data);
+    assert.match(done.data, /"added":\[\{"index":0,"id":"[0-9]+"\}\]/);
+    assert.equal(queues.adds.waiting, 0);
+    slow[1].finish();
+    assert.equal((await slow[1].answer).status, 200);
+    assert.deepEqual(queues.adds, { busy: 0, waiting: 0 }, 'every turn came back');
+    assert.equal(db.inserted, 3 + 1 + 3);
+    assert.ok(db.most <= ADD_TURNS, `at most ${ADD_TURNS} adds had a database connection at once (${db.most})`);
+  });
+});
+
+test('adds take turns fairly between client keys: one key holding its share does not hold back another key', { timeout: 20_000 }, async () => {
+  await withAddRoute(async ({ queues, body, sendAdd }) => {
+    // Key A holds its share (one of the two turns) with an add being read slowly.
+    const slowA = sendAdd(body(1), { sent: 5, key: 'A' });
+    await waitUntil(() => queues.adds.busy === 1, 'key A holds a turn');
+    // A's next add waits behind its own, though a turn is free.
+    const nextA = sendAdd(body(1), { key: 'A' });
+    await waitUntil(() => queues.adds.waiting === 1, 'A\'s next add waits');
+    // An add of key B is read at once and completes, past A's waiting add.
+    const b = sendAdd(body(1), { key: 'B' });
+    assert.equal((await b.answer).status, 200);
+    assert.equal(nextA.settled, false, 'A\'s next add still waits for A\'s first');
+    assert.deepEqual(queues.adds, { busy: 1, waiting: 1 });
+    // A third add of A that goes away while it waits frees nothing it did not hold.
+    const leaving = sendAdd(body(1), { key: 'A' });
+    await waitUntil(() => queues.adds.waiting === 2, 'two adds of A wait');
+    leaving.leave();
+    await waitUntil(() => queues.adds.waiting === 1, 'the add that went away left the line');
+    assert.equal(queues.adds.busy, 1, 'A\'s first add still holds its turn');
+    await sleep(100);
+    assert.equal(nextA.settled, false, 'and A\'s next add still waits for it');
+    // A's first ends: A's next gets its turn.
+    slowA.finish();
+    assert.equal((await slowA.answer).status, 200);
+    assert.equal((await nextA.answer).status, 200);
+    assert.deepEqual(queues.adds, { busy: 0, waiting: 0 });
+  });
+});
+
+test('adds take turns: a waiting add whose caller goes away leaves the line and takes no turn', { timeout: 20_000 }, async () => {
+  await withAddRoute(async ({ queues, body, sendAdd }) => {
+    const slow = ['A', 'B'].map((key) => sendAdd(body(1), { sent: 5, key }));
+    await waitUntil(() => queues.adds.busy === ADD_TURNS, 'every turn is held');
+    const gone = sendAdd(body(1), { key: 'C' });
+    const stays = sendAdd(body(1), { key: 'C' });
+    await waitUntil(() => queues.adds.waiting === 2, 'two adds wait');
+    gone.leave();
+    await waitUntil(() => queues.adds.waiting === 1, 'the add whose caller went away left the line');
+    assert.equal(queues.adds.busy, ADD_TURNS, 'it freed no turn');
+    for (const s of slow) s.finish();
+    for (const s of slow) assert.equal((await s.answer).status, 200);
+    assert.equal((await stays.answer).status, 200, 'the add behind it got its turn');
+    assert.deepEqual(queues.adds, { busy: 0, waiting: 0 }, 'the add that left took no turn');
+    assert.equal((await sendAdd(body(1), { key: 'C' }).answer).status, 200, 'and a new add is worked at once');
+  });
+});
+
+test('adds take turns: a waiting add past the request time limit is ended by the listener and leaves the line', { timeout: 20_000 }, async () => {
+  const limits = { headersTimeout: 300, requestTimeout: 600, connectionsCheckingInterval: 50 };
+  await withAddRoute(async ({ queues, body, sendAdd, hold }) => {
+    // The turns are held by adds being worked (their bodies are read, their transactions wait), which the request time
+    // limit no longer covers.
+    const letGo = hold();
+    const working = ['A', 'B'].map((key) => sendAdd(body(1), { key }));
+    await waitUntil(() => queues.adds.busy === ADD_TURNS, 'every turn is held');
+    // A waiting add whose body has not all arrived: past the limit the listener ends it, as any slow request.
+    const late = sendAdd(body(1), { sent: 5, key: 'C' });
+    await waitUntil(() => queues.adds.waiting === 1, 'the add waits');
+    const ended = await late.answer;
+    assert.match(ended.data, /^HTTP\/1\.1 408 /, 'the listener\'s answer to a request not received in time');
+    await waitUntil(() => queues.adds.waiting === 0, 'the ended add left the line');
+    letGo();
+    for (const w of working) assert.equal((await w.answer).status, 200);
+    assert.deepEqual(queues.adds, { busy: 0, waiting: 0 });
+  }, limits);
+});
+
+test('adds take turns: small adds of two keys are worked side by side, and many at once are all answered', { timeout: 20_000 }, async () => {
+  await withAddRoute(async ({ queues, db, body, sendAdd }) => {
+    // Two small adds of two keys at once are worked at the same time: each takes its connection while the other holds
+    // its own, so neither waited for the other.
+    let arrived = 0;
+    let all;
+    const together = new Promise((resolve) => (all = resolve));
+    db.held = {
+      get promise() {
+        arrived++;
+        if (arrived === ADD_TURNS) all();
+        return together;
+      },
+    };
+    const pair = ['A', 'B'].map((key) => sendAdd(body(1), { key }));
+    const met = await Promise.race([together.then(() => true), new Promise((r) => setTimeout(() => r(false), 3000))]);
+    assert.equal(met, true, `the ${ADD_TURNS} small adds were worked at the same time`);
+    assert.equal(queues.adds.waiting, 0, 'neither waited for a turn');
+    db.held = undefined;
+    for (const p of pair) assert.equal((await p.answer).status, 200);
+    // Five times the turns at once, from three keys: every one is answered, never more than ADD_TURNS worked at once.
+    const many = Array.from({ length: 5 * ADD_TURNS }, (_, i) => sendAdd(body(2), { key: 'ABC'[i % 3] }));
+    for (const m of many) assert.equal((await m.answer).status, 200);
+    assert.ok(db.most <= ADD_TURNS, `at most ${ADD_TURNS} at once (${db.most})`);
+    assert.deepEqual(queues.adds, { busy: 0, waiting: 0 });
+  });
+});
+
+test('createTurns: a key holds at most half of the turns (rounded up), and never all of them when there are more', () => {
+  const share = (count) => createTurns(count).perKey;
+  assert.deepEqual([1, 2, 3, 4, 5, 8].map(share), [1, 1, 2, 2, 3, 4]);
+  assert.equal(createTurns(ADD_TURNS).perKey, 1);
 });
 
 test('reviewReason: submitted when the claimer reported a system failure, else lock_expired', () => {

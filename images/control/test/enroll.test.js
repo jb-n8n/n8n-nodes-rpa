@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:net';
 import { FakeMachine } from '../protocol/fake-machine.mjs';
-import { CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { matchesFormat, publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
+import { CONTROL_LIMITS, ENROLL_LIMITS } from '../protocol/limits.mjs';
+import { matchesFormat, parseEnrollRequest, publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
 import { migrate } from '../src/db.mjs';
 import { audiences, newMachineUuid } from '../src/enroll.mjs';
 import { createToken, endToken, tokenRequest } from '../src/tokens.mjs';
@@ -153,7 +153,7 @@ test('enrollment refuses a body that is not an enrollment request before it asks
       assert.equal(r.headers.get('cache-control'), 'no-store');
     }
     // A declared body over the limit is refused before it is read.
-    const big = await raw(base, `POST /v1/enroll HTTP/1.1\r\nHost: rpa.example.com\r\nContent-Type: application/json\r\nContent-Length: ${CONTROL_LIMITS.maxControlMessageBytes + 1}\r\n\r\n{`);
+    const big = await raw(base, `POST /v1/enroll HTTP/1.1\r\nHost: rpa.example.com\r\nContent-Type: application/json\r\nContent-Length: ${ENROLL_LIMITS.maxBodyBytes + 1}\r\n\r\n{`);
     assert.match(big.data, /^HTTP\/1\.1 413 /);
     assert.match(big.data, /\r\nCache-Control: no-store\r\n/i);
     assert.match(big.data, /"error":"too_large"/);
@@ -165,6 +165,58 @@ test('enrollment refuses a body that is not an enrollment request before it asks
   } finally {
     await control.close(0);
   }
+});
+
+test('enrollment reads a body of up to 16 KiB; one byte more is refused 413, declared or streamed, before more is read', async () => {
+  const control = createControl({ config: testConfig(), pool: noDatabase(), log: memoryLog().log });
+  await control.listen(LOOPBACK);
+  try {
+    const base = control.address('service');
+    const limit = ENROLL_LIMITS.maxBodyBytes;
+    assert.equal(limit, 16_384);
+    const head = 'POST /v1/enroll HTTP/1.1\r\nHost: rpa.example.com\r\nContent-Type: application/json\r\n';
+    // At the limit: read and parsed. Its name is one the format refuses, so the answer shows it was parsed, and the
+    // database is never asked.
+    const body = JSON.stringify({ ...enrollBody({ token: issueSecret('enrollmentToken').secret, name: 'pc-01', key: machineKey() }), name: 'bad name' });
+    const atLimit = body + ' '.repeat(limit - Buffer.byteLength(body));
+    assert.equal(Buffer.byteLength(atLimit), limit);
+    const read = await post(base, atLimit);
+    assert.equal(read.status, 400);
+    assert.equal(read.json.error, 'invalid_message');
+    assert.equal(read.json.message, 'The enrollment request is not valid: the field name is missing or not valid.');
+    // One byte over, declared: refused on the Content-Length, with one byte of the body sent and none read.
+    const declared = await raw(base, `${head}Content-Length: ${limit + 1}\r\n\r\n{`);
+    assert.match(declared.data, /^HTTP\/1\.1 413 /);
+    assert.match(declared.data, /"error":"too_large"/);
+    assert.equal(declared.closedBy, 'server');
+    // One byte over, streamed with no declared length: the limit's worth, then one more byte, and no end of the body.
+    // The byte past the limit is refused at once, without waiting for the rest.
+    const chunk = (text) => `${Buffer.byteLength(text).toString(16)}\r\n${text}\r\n`;
+    const streamed = await raw(base, [[0, `${head}Transfer-Encoding: chunked\r\n\r\n${chunk(' '.repeat(limit))}`], [100, chunk('{')]]);
+    assert.match(streamed.data, /^HTTP\/1\.1 413 /);
+    assert.match(streamed.data, /"error":"too_large"/);
+    assert.equal(streamed.closedBy, 'server');
+    assert.ok(streamed.ms < 3000, `refused after ${streamed.ms} ms, not at the end of a body that never ends`);
+  } finally {
+    await control.close(0);
+  }
+});
+
+test('the largest enrollment request a client can build is 476 bytes: the 16 KiB read is more than 30 times that', () => {
+  // The longest name the format allows (63 characters), a token, a public key, the proof and the optional
+  // currentKeyProof (the RPA Supervisor never sends one: its requests are 369 bytes at most), in compact JSON with the
+  // fields in the Supervisor's order (ControlMessages.EnrollBody writes it so, and escapes none of these characters).
+  const name = `A${'b'.repeat(62)}`;
+  assert.ok(matchesFormat('name', name) && !matchesFormat('name', `${name}b`), 'the longest name');
+  const largest = JSON.stringify(enrollBody({ token: issueSecret('enrollmentToken').secret, name, key: machineKey(), currentKey: machineKey() }));
+  assert.equal(parseEnrollRequest(largest).name, name, 'a request RPA Control accepts');
+  const bytes = Buffer.byteLength(largest);
+  assert.equal(bytes, 476);
+  const { currentKeyProof, ...supervisors } = JSON.parse(largest);
+  assert.ok(currentKeyProof);
+  assert.equal(Buffer.byteLength(JSON.stringify(supervisors)), 369);
+  // The margin: room for whitespace and for fields a later version adds.
+  assert.ok(ENROLL_LIMITS.maxBodyBytes > 30 * bytes, `${ENROLL_LIMITS.maxBodyBytes} bytes is ${(ENROLL_LIMITS.maxBodyBytes / bytes).toFixed(1)} times ${bytes}`);
 });
 
 // ---- with a database

@@ -34,7 +34,9 @@ step first, see below) and opens two listeners:
 
 Each listener serves only its own paths: an admin path is `404` on the service listener and the reverse. `GET /healthz`
 is on both: `200 {"status":"ok"}` while the process runs and has a database connection, `503 {"status":"unavailable"}`
-with `Retry-After: 5` otherwise (and while it shuts down). It is true on every replica, leader or not. Every answer of
+with `Retry-After: 5` otherwise (and while it shuts down). It is true on every replica, leader or not. The check has a
+database connection of its own, which the service's work never takes, so a replica whose pool is busy is still
+healthy. Every answer of
 both listeners carries `Cache-Control: no-store`, so no cache in between serves one client's answer to another.
 
 **On Kubernetes**, point the liveness and readiness probes at `/healthz` on the service listener (port 8080 by
@@ -53,14 +55,15 @@ the service at start with one log line and exit code 1.
 up ([Two replicas](#two-replicas)); the listeners stop
 taking connections and requests in progress get 5 seconds, then the HTTP connections left are closed; the long-lived
 connections (WebSockets) are closed by their parts, each part within 5 seconds; whatever is still open after 1 more
-second is cut; the database pool is closed (5 seconds at most); it exits 0. A second signal during the stop exits at
+second is cut; the database connections are closed (5 seconds at most); it exits 0. A second signal during the stop exits at
 once with code 1, and a stop that has not finished after 20 seconds exits with code 1. A stop signal that arrives
 while the service starts stops it as soon as it has started. `SIGUSR1` does nothing.
 
 **Request limits.** Each listener closes a connection whose request head has not arrived within 10 s, whose request has
 not arrived within 30 s, or that stays idle between requests for 5 s (checked every second). A request head is at most
-16 KiB and 100 header fields (more: `431`). A refusal before the body is read (`404`, `405`, `413`, `431`) closes the
-connection. The service listener holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections; past that, a new
+16 KiB and 100 header fields (more: `431`). The body of an enrollment (`POST /v1/enroll`, the one request made before
+the caller has any identity) is read up to 16 KiB (more: `413` `too_large`). A refusal before the body is read (`404`,
+`405`, `413`, `431`) closes the connection. The service listener holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections; past that, a new
 connection is closed at once. Limits per client address are part of the machine leg.
 
 **Database time limits.** Connecting (or waiting for a free pooled connection): 5 s. One query: 15 s, after which the
@@ -94,7 +97,7 @@ line of `control machines`, which says whether new machines wait for approval.
 | `RPA_CONTROL_DATABASE_URL_FILE` | A file holding the `postgres://` URL of the runtime role, password included. | one of these two is required |
 | `RPA_CONTROL_DATABASE_URL` | The `postgres://` URL without a password (refused with one). | |
 | `RPA_CONTROL_DATABASE_PASSWORD_FILE` | A file holding the password, for a URL that has none. | none |
-| `RPA_CONTROL_DATABASE_POOL_MAX` | Database connections at most, 1 to 100. | `10` |
+| `RPA_CONTROL_DATABASE_POOL_MAX` | Database connections of the pool the service's work uses, at most, 1 to 100. A replica opens two more: one for the lease ([Two replicas](#two-replicas)) and one for `/healthz`. | `10` |
 | `RPA_CONTROL_ALLOW_NEWER_SCHEMA` | `1`: start on a database migrated by the next release (a rollback by one release; see Migrations). | `0` |
 | `RPA_CONTROL_SERVICE_LISTEN` | `[host:]port` of the service listener (an IPv6 host in brackets). | `8080`, every address |
 | `RPA_CONTROL_TLS_CERT_FILE` | A file holding the service listener's certificate chain in PEM, the server's own certificate first (64 KiB at most). With `RPA_CONTROL_TLS_KEY_FILE` the service listener serves HTTPS and WSS itself. | none: plain HTTP |
@@ -279,7 +282,10 @@ key or address. `src/machines-route.mjs`; the protocol document has the answer.
 `/extend` and `/defer` on the service listener, with a client key that names the queue (an audit key, which only posts
 audit events, is refused 403 `forbidden` by name) ([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
 replica that leads. A waiting claim holds no database connection: it waits in memory and is tried again when an item
-of its queue may be ready. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
+of its queue may be ready. At most two adds are read and worked at once, so that a few adds of up to 16 MiB cannot
+use up the replica's memory. The turns are shared fairly between client keys: one key holds at most one of them. The
+others wait for their turn in the order they came, with their body not yet read and no database connection, and an
+add that waits past the 30 s request limit ends as any slow request does. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
 `queue.item.review`, an alert), deferred items whose time came to `new`, and deletes `done` and `failed` items older
 than the queue's retention (30 days). Each of the three takes batches of 500, each in its own transaction, and another
 while a batch comes back full, up to 20 batches or 2 seconds a round, so up to 10,000 items of each every 5 seconds
