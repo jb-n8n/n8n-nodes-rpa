@@ -196,10 +196,12 @@ describe('the browser bot guide', () => {
     ]) expect(doc.browserBot, text).toContain(text);
   });
 
-  it('runs the setup command with no API key; the API key way is one section of the desktop guide', () => {
+  it('runs the setup command with no API key; the API key way is one section of the operator reference', () => {
     expect(doc.browserBot).not.toContain('Settings → n8n API');
     expect(doc.browserBot).not.toContain('n8n API key (not shown)');
-    expect(section(doc.desktopBot, '### No shell on n8n\'s machine: with an API key')).toContain('**Settings → n8n API → Create API key**');
+    // Under "## The setup command", which the guides and the deploy runbooks link (#no-shell-on-n8ns-machine-with-an-api-key).
+    expect(section(doc.operator, '## The setup command')).toContain('### No shell on n8n\'s machine: with an API key');
+    expect(section(doc.operator, '### No shell on n8n\'s machine: with an API key')).toContain('**Settings → n8n API → Create API key**');
     expect(read('README.md')).not.toContain('It asks for an n8n API key');
   });
 
@@ -922,6 +924,19 @@ describe('the operator guide', () => {
     for (const text of ['N8N_GRACEFUL_SHUTDOWN_TIMEOUT', 'Sites It May Load Files From', 'Sites Allowed in Embedded Frames', '`playwright_steps`', 'earlier approved version',
       'copy of **RPA: Approve by email**']) expect(flat('## Other settings'), text).toContain(text);
     expect(section(doc.operator, '## Install the node')).toContain('docker/n8n.Dockerfile');
+  });
+
+  it('explains the setup command once: its three ways, with the lines the command prints', () => {
+    const s = section(doc.operator, '## The setup command').replace(/\s+/g, ' ');
+    const control = read('packages/n8n-nodes-rpa/setup/control.mts');
+    for (const said of ['RPA Control is connected (credential ', ': it was kept as it is, so ', ' and the key in --control-key-file were not used. To use them, change its RPA Control URL and Client Key in n8n.']) {
+      expect(control, said).toContain(said);
+      expect(s, said).toContain(said.trim());
+    }
+    for (const text of ['`setup --control <url> --control-key-file <file>`', '`--control-ca-file <file>`', 'The Windows machine is connected.', '`RPA Desktop Runner (<address>)`',
+      '`--browser-url <ws-url>`', 'RPA_BROWSER_TOKEN', 'runs on the direct connection', '(templates.md#rpa-import-and-approve-a-bot)']) expect(s, text).toContain(text);
+    // The setup command takes each flag named there.
+    expect(readOptions(['setup', '--control', 'https://rpa.example.com', '--control-key-file', 'key.txt', '--control-ca-file', 'ca.pem', '--windows'])).toMatchObject({ windows: true, controlCaFile: 'ca.pem' });
   });
 });
 
