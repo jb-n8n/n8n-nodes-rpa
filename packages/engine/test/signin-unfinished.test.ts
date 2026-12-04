@@ -79,7 +79,8 @@ describe('a sign-in that is still waiting for another kind of code', () => {
     portal.setState({ mfa: 'email' });
     const model = fakeModel([]);
     const r = await runTask({
-      ...signedLaneInput(sample(), { policy: policy(), secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000 }),
+      // Signed as an approval stores it: the sample file has no version of its own.
+      ...signedLaneInput({ ...sample(), version: 1 }, { policy: policy(), secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000 }),
       repair: { model, goal: 'Export the line items' },
     });
     expect(r).toMatchObject({ ok: false, code: 'auth_blocked', lane: 'script', failure: { index: 0, intent: 'Sign in with an authentication code' } });
