@@ -161,7 +161,7 @@ const completeSystemFailure = node({
     },
     credentials: { rpaControlApi: newCredential('RPA Control') },
     notesInFlow: true,
-    notes: 'Nothing written: the item runs again. If your steps write before they can fail, turn on A Write May Have Gone Out: the item goes to review instead of a second run.',
+    notes: 'Nothing written: the item runs again. Any other failure goes to review (A Write May Have Gone Out is on by default). If your steps can write without Run Steps knowing it, set it to true.',
   },
 });
 
@@ -188,7 +188,7 @@ Never turn off Require Signed Steps: the bot runs only what a person approved.`,
 
 const howItWorks = sticky(`### Every item reaches Complete
 - **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.
-- **Complete system failure** gets every failure after the claim. By default a run that says nothing was written sends the item back to run again. If your steps write (save, send, submit) before they can fail, turn on **A Write May Have Gone Out**: the item then goes to review, where a person decides, instead of a second run that could write twice.
+- **Complete system failure** gets every failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.
 - **Complete business failure** is final: the item is never tried again.
 - **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
 - **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 440, position: [640, -480] });

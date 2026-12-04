@@ -276,11 +276,11 @@ Create these credentials:
    Table as version 1.
 3. Execute the data feed again. The output shows `lane: "script"`, `version: 1` and `llmCalls: 0`: the bot ran the
    approved steps without the model. Every scheduled run takes this path.
-4. Change the site: open http://localhost:8080/admin (user `admin`, password `change-me`) and click **Shuffle**. Execute
-   the feed again. The run repairs itself and sends version 2 for approval. The review email lists every step of
-   version 2 (a description the model wrote reads "the AI describes it as") and what changed from version 1, in the
-   words of the import's review page. After you approve it, the next run uses it. A run while version 2 waits fails,
-   and its message names version 2 and says to approve it from the approval email.
+4. Change the site: open http://localhost:8080/admin (user `admin`, password `change-me`) and click **Shuffle (random
+   release)**. Execute the feed again. The run repairs itself and sends version 2 for approval. The review email lists
+   every step of version 2 (a description the model wrote reads "the AI describes it as") and what changed from
+   version 1, in the words of the import's review page. After you approve it, the next run uses it. A run while
+   version 2 waits fails, and its message names version 2 and says to approve it from the approval email.
    A repair that does not find the data stops: when it goes in circles, or at its limits (**Max Agent Actions**, **Max
    LLM Tokens**). Its message says how many chat model calls and tokens it used
    ([A repair that stops](../reference/errors.md#a-repair-that-stops)). The next runs then do not call the model for
@@ -293,7 +293,7 @@ changes.
 
 ## Next
 
-- Your own site in the data feed: copy it, then change `name` in **Settings**, the Site Login, the **Goal** and the
-  **ID Pattern** on **Run steps** ([Templates](../reference/templates.md#rpa-example-scheduled-bot-with-self-repair)).
+- Your own site in the data feed: copy it, then change `name` in **Settings**, the Site Login, the **Goal** and
+  **Options → ID Pattern (Regex)** on **Run steps** ([Templates](../reference/templates.md#rpa-example-scheduled-bot-with-self-repair)).
 - What each operation and step does: [Operations](../reference/operations.md), [Steps](../reference/steps.md).
 - When a run fails: [Errors](../reference/errors.md).

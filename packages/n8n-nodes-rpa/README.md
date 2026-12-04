@@ -94,7 +94,9 @@ Run Steps reaches a Windows machine **Direct** by default. To run through RPA Co
 - **Wait for a Free Machine (Seconds)**: 300 by default, at most 3,600. A run lasts at most 10 minutes, the wait
   included.
 
-The workflow the import form gives you is set to Direct: change these fields on its Run Steps node.
+The workflow the import form gives you runs its desktop steps Direct, unless you ran the setup command with
+`--control`: then its desktop Run Steps nodes are already set to Through RPA Control and A Pool, with the pool from
+`--control-pool` (or Pool Name left for you to fill in).
 
 ## Links
 

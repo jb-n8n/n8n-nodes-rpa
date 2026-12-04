@@ -50,10 +50,11 @@ The node's version is not part of what is signed. The node's **Settings** tab na
 | **Debug Trace** | On Failure | Attach a scrubbed browser trace as binary `trace`: On Failure, Always or Never. |
 | **Max Items** | 100 | More input items than this fail before any run starts. |
 
-- **Output**: `{ url, title, status, ...operation fields, steps, blockedRequests }`. `status` is the page's HTTP status.
+- **Output**: `{ url, title, status, ...operation fields, steps, blockedRequests }`. Extract Data differs, see
+  [Extract Data](#extract-data). `status` is the page's HTTP status.
   A 401, 403 or 429 succeeds and reports its `status`. A 404 or 410 fails `not_found`, a server error `site_down`.
   `steps` is the step list the operation ran, ready to paste into Run Steps. `blockedRequests` lists writes that were
-  blocked.
+  blocked, and is there only when one was.
 - **Binary files**: Screenshot and Save as PDF put their file in the field named by **Options → Put Output in Field**,
   and name the file after it: `screenshot.png`, `pdf.pdf`. The field cannot be `trace`:
   `Put Output in Field must not be "trace": the debug trace uses that field.`
@@ -78,11 +79,16 @@ a headless browser: with a browser that shows a window, it fails `incomplete` wi
 **Shape**: Table or List of Items.
 - **Table**: a **Table** locator that matches exactly one table. Headers come from `thead th`, else the first row.
 - **List of Items**: an **Item** locator that matches every item, and **Fields** (name, locator, **Attribute**: Text,
-  `href`, `src`, `title`, `alt` or `aria-label`). Without Fields, each row is the item's text in `text`.
+  Link (Href), Source (Src), Title, Alt Text or ARIA Label). Without Fields, each row is the item's text in `text`.
 
 Options: **Output** (One Item per Row, or All Rows in One Item), **Next Page** and **Max Pages** (10), **ID Pattern
 (Regex)** ([ID Pattern](steps.md#id-pattern)), **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means
 No Results (Regex)**. Zero rows is `incomplete`, unless Text That Means No Results matches the page.
+
+Output: with One Item per Row (the default), each row's fields and `_meta: { url, title, status, rowCount, confirmed,
+row }`; the first row's `_meta` also has `steps` and `blockedRequests`, and zero rows give one item with
+`_meta.rowCount: 0`. With All Rows in One Item: `{ url, title, status, rows, rowCount, confirmed, steps,
+blockedRequests }`.
 
 **Stated Total Pattern** is the only count check, and it runs only when you set it: a regular expression whose first
 group is the total the page states. When it matches and the row count differs, the run fails `incomplete`. `confirmed`
@@ -149,8 +155,10 @@ to check them against says `false` and succeeds. A count that does not match fai
 
 ### Runs On
 
-Run Steps and Import Steps have **Runs On**. It only chooses which credential slots the node shows, and on Run Steps
-**A Windows desktop app** also hides **Start URL**, which a desktop run never reads. The steps
+Run Steps and Import Steps have **Runs On**. It only chooses which credential slots and fields the node shows: on Run
+Steps, **A Windows desktop app** also hides **Start URL**, **Expected File (First Version)** and **Share Login Breaker
+Across Workers**, which a desktop run never reads, and **A browser** hides the desktop fields (**Desktop Connection**,
+**One Session for All Items**, **Show the Model Screenshots**). The steps
 themselves decide where they run: desktop steps run on the desktop runner and browser steps in a browser, whatever it
 says. Type it. An expression shows every slot.
 
@@ -311,8 +319,8 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
 
 **Fields**
 - **Runs On**: as in Run Steps ([Runs On](#runs-on)). **A Windows desktop app** hides RPA Browser, RPA Site Login and
-  RPA Redis, **A browser** hides RPA Desktop Runner. A hidden slot is not passed on to the workflow file. The import
-  form's **Import steps** has **Browser and desktop apps**, so that it passes on both kinds.
+  RPA Redis, **A browser** hides RPA Desktop Runner and RPA Control. A hidden slot is not passed on to the workflow
+  file. The import form's **Import steps** has **Browser and desktop apps**, so that it passes on both kinds.
 - **Share Login Breaker Across Workers (RPA Redis)**: as in Run Steps, version 2 only.
 - **Source**: **Work It Out From the File** (by the file name: `.rpa-recording.json`, `.zip` or `.xaml`, `.js` or
   `.ts`, else by the JSON's shape), **Chrome Recorder (JSON)**, **Playwright Code (JavaScript or TypeScript)**,
@@ -326,8 +334,9 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
   steps. The Expected File's checks go onto the click that exports. Without an ID Pattern, a step document that reads
   rows is checked with the `idPattern` its steps state ([ID Pattern](steps.md#id-pattern)).
 - **Options**: **Variables**, **One-Time Code Workflow**, **Code Timeout (Seconds)** (120) and **Login Breaker Reset Key**, as in
-  Run Steps, and the quick operations' options. **Approved Steps Workflow**: **RPA: Approved steps**, which the workflow
-  file's **Get active steps** calls for the approved steps ([Templates](templates.md#rpa-approved-steps)); the setup
+  Run Steps, and the quick operations' **Timeout (Seconds)**, **Max Seconds**, **Viewport**, **Also Allow These
+  Sites**, **Allow Private Network**, **Debug Trace** and **Max Items**. **Approved Steps Workflow**: **RPA: Approved
+  steps**, which the workflow file's **Get active steps** calls for the approved steps ([Templates](templates.md#rpa-approved-steps)); the setup
   command sets it, and left empty it is picked on that node. **Try Only** and **Sign-Ins Per Hour**: for coding agents
   ([AGENTS.md](../../AGENTS.md)). **Version**: the version the steps get (1 for a new bot). **Approved Before Hand-Over**: on
   when the workflow approves the steps before it hands the workflow file over, as the import form does; the file's notes
@@ -356,7 +365,8 @@ form post ended the run, the steps go to approval partly replayed, with the line
 `Partly replayed: steps 1 to 6 ran in the import's test run, which stopped at step 7. …`; a run that ends for another
 reason fails the import, and its message lists what was blocked; a run that passed says so on its evidence line. Browser steps run once and are then replayed in a fresh browser, so allow about
 twice **Max Seconds** per step list. On a site with an authenticator code, the import needs the Site Login's
-**TOTP Secret** or **Options → One-Time Code Workflow**. One input item imports at most 10 step lists.
+**TOTP Secret** or **Options → One-Time Code Workflow**. One input item replays at most 10 browser step lists; each
+one after the tenth is not tried: `not tried: an import replays at most 10 step lists`.
 
 **Step documents.** Steps you wrote, as Run Steps takes them (at most 5 MiB), read as data: nothing in them is
 evaluated. A document that does not parse is refused with the parser's message, for example
@@ -399,10 +409,11 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   For Each, Excel, HTTP, email and delays as n8n nodes, with notes on what was not translated). Its browser **Run
   steps** keep the import's **Max Seconds**, **Also Allow These Sites** and **One-Time Code Workflow**. They have
   **Allow Private Network** on only when the import had it on, typed as a plain value, and their note says so.
-  Every run writes the run log: **Create run log table** makes `playwright_runs` when it is missing, **Log run** writes
-  one row per successful run, and the error output goes to **Log failed run** (the row has the error code) and then
-  **Stop and Error**, so a failed run shows as failed. One **Log run** and one **Log failed run** serve every
-  **Run steps**. To be told of a failure, choose an Error Workflow in the workflow's settings.
+  Every run writes the run log: **Create run log table** makes `playwright_runs` when it is missing, **Log run**
+  shapes and **Write run row** writes one row per successful run, and the error output goes to **Log failed run** and
+  **Write failed run row** (the row has the error code) and then **Stop and Error**, so a failed run shows as failed.
+  One **Log run** and one **Log failed run** serve every **Run steps**. To be told of a failure, choose an Error
+  Workflow in the workflow's settings.
   Each **Run steps** has the import's RPA credentials picked, by name and id, never a value: a browser one gets the
   RPA Browser, the RPA Site Login and the RPA Step Verification, a desktop one the RPA Desktop Runner and the RPA
   Step Verification. RPA Step Signing is never passed on: a workflow that runs steps holds no key that approves. Each also has **Runs On** set to its kind, so a desktop one shows four slots. The last two come from the slots marked "only passed on to the workflow file", which the import never
@@ -411,8 +422,9 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   for the Workflow File** (left empty to fill in when that is empty), and no RPA Desktop Runner, even when that slot is
   set too; each work queue node gets the same RPA Control. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
   takes the only credential of that type with the same name, and otherwise asks for one on the node.
-- **Error output** (output 2): a configuration problem, nothing imported, or every step list failed. A failed step
-  list's trace and screenshot are binary `trace` and `screenshot`.
+- **Error output** (output 2): a configuration problem, nothing imported, or every step list failed.
+  The first failed step list's trace and screenshot are binary `trace` and `screenshot`; each other failed list's
+  trace is `trace-<n>`, named in its draft's `traceRef`.
 
 Import messages, word for word:
 - `The recording signs in: attach an RPA Site Login so the import can sign in without the typed password.`
@@ -452,7 +464,8 @@ than the node ([Errors](errors.md#list-machines)).
 RPA Control keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item under
 a lock that runs out ([protocol](rpa-control-protocol.md#work-queues)). One workflow adds items; another gets one
 execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The six
-operations and the trigger use the **RPA Control** credential only, and no browser: **Options** do not apply. Its
+operations and the trigger use the **RPA Control** credential only, and no browser: the node's browser **Options** do
+not apply (Add Queue Items has its own **Options**: **Priority** and **Defer Until**). Its
 client key must name each queue it uses (`control key create --queues invoices,payroll`); a queue the key does not name
 and a queue that does not exist both fail `forbidden`. When an [instance policy](instance-policy.md#the-keys) has
 `services.control`, that list must hold the URL, as for List Machines.

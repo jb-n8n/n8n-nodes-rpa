@@ -702,15 +702,17 @@ at version 2. In this order:
       **Legacy HMAC Key**.
    3. Run `npx n8n-nodes-rpa check layout --fix`, so that no Run Steps node holds RPA Step Signing and every bot that
       calls RPA: Approved steps may call it, and act on what else it finds.
-   4. When the instance policy lists trusted keys, add the new one: `npx n8n-nodes-rpa keys trust <fingerprint>`.
+   4. When the instance policy lists trusted keys, add the new one:
+      `npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file>` (or with `RPA_POLICY_FILE` set as
+      n8n has it).
    5. Set up **RPA: Approve by email**.
    6. Re-sign the 0.2 approvals on its **Re-sign approvals** page, after reading the list.
    7. Empty the Legacy HMAC Key. Bots approved only in the 0.2 format then stop until they are approved again.
 5. **Bots handed over by the 0.2.0 import form read `playwright_steps` themselves.** In one project, where the setup
    command puts everything, that keeps working. Hand a bot over again from the import form (or pick **RPA: Approved
    steps** on a copy of the new workflow's **Get active steps**) before you move it to another project.
-6. **Desktop bots**: steps that reported a success they did not have now fail, a `read` of a check box returns `on` or
-   `off`, more controls count as writes, and desktop AI repair sends no screenshot unless you turn on **Show the Model
+6. **Desktop bots**: steps that reported a success they did not have now fail, a `read` of a check box returns `on`, `off`
+   or `indeterminate`, more controls count as writes, and desktop AI repair sends no screenshot unless you turn on **Show the Model
    Screenshots** (see [Changed](#changed)). Run the desktop bots once after the upgrade, and import or repair again a
    desktop import or repair that was waiting for approval. A browser bot with AI Repair on a German, French, Spanish
    or Japanese site may now stop at a control it clicked before, because its name reads as destructive: approve a step

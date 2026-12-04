@@ -43,7 +43,7 @@ would, and then checks that these are the same for every item:
   Version** and **Allow Unsigned Writes**
 - **Desktop Connection**, the machine or pool, and **Wait for a Free Machine (Seconds)**
 - the RPA Desktop Runner or RPA Control credential
-- **Max Seconds** and **Timeout**
+- **Options → Max Seconds** and **Options → Timeout (Seconds)**
 - the secret variables
 
 If one differs, nothing runs, and the message names the first item that differs and what differs. An item's data
@@ -178,8 +178,9 @@ token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
 A person finds it in the mail **RPA: Operations** sends once for each item that goes to review, with **List Review
 Items** ([List Review Items](../reference/operations.md#list-review-items)), or on the console's **Queues** page, where
 a queue's **In review** count opens its items in review ([The pages](../install/rpa-control-console.md#the-pages)).
-None of them shows the payload, the result or the error text: only the admin API's item route reads them, with the
-admin key (`GET /v1/admin/items/<id>`).
+None of them shows the payload, the result or the error text. With the admin key, the admin API's item route reads all
+three (`GET /v1/admin/items/<id>`), and its list of a queue's items shows the error text
+(`GET /v1/admin/queues/<queue>/items?status=review`).
 
 An RPA Control administrator then checks in the app or system whether the write went through, and decides: **done**
 when the work was done, **failed** when it must not be done, or **new** to run it again, so a write that went out may
