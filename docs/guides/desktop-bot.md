@@ -1,29 +1,85 @@
 # Your first Windows desktop bot
 
-This guide installs RPA on a Windows machine, sets n8n up for it with one command, records a bot in a Windows app,
-approves it, and runs it from n8n with nobody signed in to Windows. It uses **ERP Demo**, a small sample app that comes
-with the package. Plan for about 30 minutes.
+**For:** someone building a bot. **What:** a first bot in a Windows app, from the install to a run with nobody signed in.
 
-## What you need
+n8n reaches the Windows machines in one of two ways:
 
-- **n8n** with the RPA node, version 0.3.0 or later. The quickest way is the compose stack in this repository (skip
-  this if you have it from the browser guide): in the repository folder,
-  `test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env`,
-  then `docker compose up --build -d`. `test -f .env ||` keeps a `.env` you have: new keys would leave a running n8n
-  unable to start with the credentials it saved. Open http://localhost:5678 and create the owner account. When n8n
-  offers its own Assistant, choose **Set up later in Settings**.
-- **A Windows Server 2019 or later machine** (a virtual machine is fine) with an administrator account. n8n must reach
-  it on TCP port 8765 (the runner). Note n8n's IP address as the Windows machine sees it.
+- **Through RPA Control**, the way this guide walks and the way for anything past a trial. The machines dial out to
+  RPA Control, n8n asks it for a free machine of a pool, and no port is opened on any machine.
+- **The direct connection**, for one machine on n8n's network: n8n connects to the machine on TCP port 8765. A first
+  look takes about a third of the commands. From the second machine on, RPA Control takes less work: a new machine
+  needs one token and no change in n8n. See
+  [One machine on n8n's network: the direct connection](#one-machine-on-n8ns-network-the-direct-connection).
+
+The guide records a bot in **ERP Demo**, a small sample app that comes with the package, approves it on n8n's import
+form, and runs it from n8n with nobody signed in to Windows.
+
+## 1. Before you start
+
+- **RPA Control and n8n**, in the compose stack of this repository: steps 1 to 5 of
+  [Desktop bots through RPA Control](../install/rpa-control.md) start them, turn the admin key on and make an
+  enrollment token for the pool `erp`. Keep the token for step 3. That page also says what RPA Control needs: a DNS
+  name, a certificate the machines and n8n trust, and TCP port 443 open to the machines. The stack's n8n has the RPA
+  node installed. Open http://localhost:5678 and create the owner account. When n8n offers its own Assistant, choose
+  **Set up later in Settings**.
+- **A Windows Server 2019 or later machine** (a virtual machine is fine) with an administrator account. It must reach
+  RPA Control's address; nothing has to reach it. Windows 10 and 11 have no unattended mode, so no RPA Control: use the
+  direct connection there.
 - The app your bot drives, installed for all users under `C:\Program Files`. ERP Demo already is.
 
-Two words first. The **bot user** is the Windows account the bots work as (`rpa-runner`). A **Connection Line** is one
-line of text with all n8n needs to reach the Windows machine: its address, a token and its certificate's fingerprint.
+Two words first. The **bot user** is the Windows account the bots work as (`rpa-runner`). A **pool** is a named group
+of machines in RPA Control, here `erp`: a run takes any free machine of its pool.
 
-## 1. Install RPA on Windows
+## 2. Set up n8n with one command
+
+One command makes the **import form**, where you upload a bot, read its steps and approve them, and the **RPA Control**
+credential, with which the RPA node reaches the machines. It reads RPA Control's client key from a file, so the key is
+never shown. In the repository folder, the first line makes a client key for the pool `erp` straight into a file in
+n8n's container, the second copies your own certificate authority's certificate there, the third runs the command, and
+the last removes the key file:
+
+```sh
+docker compose exec -T control /opt/rpa-control/entrypoint.sh control key create --pools erp | tail -n 1 | docker compose exec -T n8n sh -c 'umask 077 && cat > /tmp/rpa-control.key'
+docker compose exec -T n8n sh -c 'cat > /tmp/rpa-ca.pem' < ~/rpa-trial-ca/ca.pem
+docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --control https://rpa.example.com --control-key-file /tmp/rpa-control.key --control-ca-file /tmp/rpa-ca.pem
+docker compose exec n8n rm /tmp/rpa-control.key
+```
+
+Put RPA Control's one address in place of `https://rpa.example.com`. With a certificate from a public authority, leave
+out the second line and `--control-ca-file /tmp/rpa-ca.pem`. These are the lines of
+[step 7](../install/rpa-control.md#7-the-rpa-control-credential-in-n8n) of the RPA Control page.
+
+The command works through n8n's own command line, so it needs no API key. It makes a key pair (its private key in
+**RPA Step Signing**, its public key in **RPA Step Verification**), the RPA Control credential and the workflow
+**RPA: Import and approve a bot**, and publishes it. **Signing** marks steps as approved: the bot runs only steps whose
+signature the public key verifies. The n8n owner is the approver. Then it tests RPA Control from n8n's machine with the
+RPA node's own test, and says:
+
+```text
+RPA Control is connected (credential "RPA Control" (id …)). The test said: …
+```
+
+When the test fails, the line starts `RPA Control is not connected yet`, followed by the reason and what to do. An RPA
+Control credential your project has already is kept as it is, and the command says so
+(`Your project has the RPA Control credential "<name>" (id <id>): it was kept as it is, ...`). n8n's command line cannot
+test it, so the closing line starts `Whether RPA Control is connected is not known`: open the credential in n8n, which
+tests it as it opens.
+
+The last lines say what to do next and give the form's address. It ends in `/form/rpa-import`, or in a long id when
+another form in your n8n has that address already (the command says so). Open it once, in your browser, and sign in to
+n8n. The first time, n8n asks whether the form may use your n8n login: choose **Allow access**. Someone who may not run
+the form's workflow sees n8n's own page `Authorization unavailable` instead. To set the form up by hand, import
+`packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json`
+([Templates](../reference/templates.md#set-it-up-by-hand)). Running the command again, its other options, an n8n
+installed another way, and the way with an API key: [The setup command](../reference/operator.md#the-setup-command).
+
+## 3. Install the Windows machine and record the bot
 
 On the Windows machine, open **Windows PowerShell** as administrator (Start, type `Windows PowerShell`, right-click it,
-**Run as administrator**). Download the installer script and check it with the [GitHub CLI](https://cli.github.com/),
-with the release's version in place of `<version>`:
+**Run as administrator**). With your own certificate authority, or a name with no DNS record, do items 1 and 2 of
+[step 8 of the RPA Control page](../install/rpa-control.md#8-install-the-windows-machine) first: trust the
+certificate, and check that the machine reaches RPA Control. Then download the installer script and check it with the
+[GitHub CLI](https://cli.github.com/), with the release's version in place of `<version>`:
 
 ```powershell
 Set-Location $env:USERPROFILE\Downloads
@@ -32,129 +88,32 @@ Invoke-WebRequest -UseBasicParsing https://github.com/jb-n8n/n8n-nodes-rpa/relea
 gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref refs/tags/desktop-v<version>
 ```
 
-When `gh` says the verification succeeded, run it, with your n8n's address after `-AllowFrom` (no GitHub CLI on
-this machine: [check it elsewhere](../install/windows.md#12-download-and-check-by-hand)):
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass -Force
-.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
-```
-
 An administrator PowerShell starts in `C:\Windows\system32`: the first line downloads into your Downloads folder
 instead. `<version>` is the version of the latest Windows release not marked Pre-release on the
 [Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (its tag is `desktop-v<version>`), such as
-`0.3.0`. `-AllowFrom` takes an IP address, or a range such as `10.0.0.0/24`, not a host name.
+`0.3.0`. No GitHub CLI on this machine: [check it elsewhere](../install/windows.md#12-download-and-check-by-hand).
 
-The installer lists what it will change and asks you to type `YES`. On Windows Server it sets up the **unattended**
-mode: a Windows service signs the bot user in when n8n connects and signs it out afterwards, so nobody needs to stay
-signed in. It ends with `RPA is installed.`, what is installed, `Next:`, and a question:
-`Show the Connection Line now, to paste into the setup command? (y/N)`.
+When `gh` says the verification succeeded, save the enrollment token of step 1 as the one line of a file beside the
+script (`notepad token.txt`), then install, and remove the file:
 
-Type `y`. It prints the Connection Line with its token: keep the window open for step 2. The line starts
-`rpa-runner://`. Its address is the name or address you gave the installer (it asks for one when n8n is outside this
-machine's private network), else the one this machine has towards the n8n address you gave `-AllowFrom`, and the line
-below it says which. If you answered no, or n8n reaches the machine by another name or address (a NAT, a tunnel), print
-it in the same PowerShell: `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens`, with `-Address <that name or address>` if needed.
-
-## 2. Set up n8n with one command
-
-One command makes the **import form**, where you upload a bot, read its steps and approve them, and connects the
-Windows machine. With the compose stack, run it inside the n8n container, in the repository folder. Nothing to
-install, and no API key: it works through n8n's own command line.
-
-```bash
-docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --windows
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+.\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt
+Remove-Item .\token.txt
 ```
 
-For an n8n you installed another way, with the node installed from **Settings → Community nodes**, run it where n8n
-runs, as the user n8n runs as, for example
-`docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --windows`.
-Its first lines say which way it took and why. Before it changes anything it checks that n8n's command line works on
-the database of the n8n that runs there. As another user, or with another `HOME`, it would not, and it stops and says
-so.
+The installer lists what it will change and asks you to type `YES`. It sets up the **unattended** mode: a Windows
+service signs the bot user in when RPA Control sends a run and signs it out afterwards, so nobody needs to stay signed
+in. Its last step enrolls the machine under the computer's name and prints
+`This machine is enrolled with RPA Control as <name> in pool erp (machine id <id>).` On RPA Control's host,
+`docker compose exec control /opt/rpa-control/entrypoint.sh control machines` lists it online
+([step 9](../install/rpa-control.md#9-see-it-online)). The install's options, and what to do when the enrollment is
+refused: [Windows guide](../install/windows.md#through-rpa-control).
 
-It asks for the Windows machine's line: paste the `rpa-runner://` line at `Paste the Connection Line, which starts
-with rpa-runner:// (not shown), or press Enter to skip:`. The terminal shows nothing while you paste. Close the
-PowerShell window on Windows afterwards: the line holds a token.
+Now record the bot on that machine:
 
-The command creates the **RPA Desktop Runner** credential with the line, a key pair (its private key in **RPA Step
-Signing**, its public key in **RPA Step Verification**), and the workflow **RPA: Import and approve a bot**, with the
-runner and RPA Step Verification on its node **Import steps** and RPA Step Signing on **Sign steps** only, and
-publishes it, with **RPA: Approved steps**, which the workflow the form hands over calls for the approved steps. **Signing** marks steps as approved: the bot runs only steps whose signature the public key verifies. The n8n owner is the approver (`--approver` names another).
-Then it tests the Windows machine with the RPA node's own test, the one n8n runs when you open the credential: it
-connects from n8n's machine and checks the certificate's fingerprint before it sends the token. It prints:
-
-```text
-Setting up n8n for RPA through n8n's own command line: no API key is needed.
-Made "RPA Step Signing", "RPA Step Verification", "RPA Desktop Runner" and the form "RPA: Import and approve a bot".
-
-The import form is ready.
-  Sign-in:    your n8n login. The first time, n8n asks whether the form may use it: choose Allow access.
-  Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
-  Signing key: a key pair made by this run, Key ID approvals-<date>, fingerprint …. Its private key is in "RPA Step Signing" (id …), on "Sign steps" only; n8n never shows it. Its public key is in "RPA Step Verification" (id …), which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing). If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust … --policy-file <the policy file>
-The Windows machine is connected. The test said: Connected to the desktop runner (its Windows session is ready for a run).
-  Agent entry: "RPA: Coding agent access" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
-Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.
-  Address:    http://localhost:5678/form/rpa-import
-```
-
-The address ends in `/form/rpa-import`, or in a long id when another form in your n8n has that address already (the
-command says so). When the machine does not answer, or the line is wrong, the last lines say
-`The Windows machine is not connected yet.`, the reason and what to do, and the command asks once for a corrected line,
-such as one printed again with `-Address`. `--verbose` prints every step the command takes.
-
-**A second Windows machine.** Run the command again with `--windows` and paste that machine's line. As your project has
-an RPA Desktop Runner already, it asks `Is the line for <address>:8765 another Windows machine (a), or a new line for
-"RPA Desktop Runner" (s)? Enter changes nothing:`. `a` makes a credential of its own, named
-`RPA Desktop Runner (<address>)` (with its port when it is not 8765), and tests it: pick it on the RPA node of each bot that runs there. The first
-machine's credential is not touched, so its bots stay on it. `s` is for the same machine at a new address or with new
-tokens: the new line is tested first, and replaces the old one only when the test reaches the machine.
-
-If you made an RPA Desktop Runner credential in n8n already, leave out `--windows`: the command picks it when your
-project has only that one, and puts it on **Import steps** of a form that has none (it never replaces one that is set). It does the same with your project's only **RPA Browser**. With several, add `--desktop-runner "<its name>"`. It never reads a credential's
-values. It uses your project's **RPA Step Signing** credential whatever its name (n8n names one made by hand
-`RPA Step Signing account`), and names it in the `Signing key:` line. With several, it asks which at a terminal, or
-takes `--signing-key "<its name>"`: bots signed with one key do not run with another. The same goes for **RPA Browser**.
-A signing key it finds is kept as it is, also an HMAC key (0.2): the line says so, and `--replace-signing-key` makes a
-key pair in its place. It overwrites an HMAC key, which nothing shows again: have that key at hand first, as
-[From 0.2 to key-pair approvals](../reference/security.md#from-02-to-key-pair-approvals) says. There is no copy of
-the private key to keep: it is only in RPA Step Signing, the setup command never prints it, and the file
-`keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database with
-`N8N_ENCRYPTION_KEY` kept apart from it: without that backup, a lost n8n means a new key pair and every bot approved
-again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
-Run the command again at any time: it reuses only what your own project owns, and asks first about what it finds in
-another project. A form it made, or RPA 0.1.0 made, that differs from this version's template, for example after an
-upgrade, is listed by what differs, with the question `Update this form to this version? (y/N)`. `--form-login basic` serves approvers with
-no n8n account. To set the form up by hand, import `packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json`
-([Templates](../reference/templates.md#set-it-up-by-hand)).
-
-Open the form's address once, in your browser, and sign in to n8n. The first time, n8n asks whether the form may use
-your n8n login: choose **Allow access**. Someone who may not run the form's workflow sees n8n's own page
-`Authorization unavailable` instead.
-
-### No shell on n8n's machine: with an API key
-
-Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-nodes-rpa@<version> setup --url <n8n address>`
-(Node.js 22.12 or later) anywhere, with the version of the RPA node in your n8n (**Settings → Community nodes**) in place
-of `<version>`: without one, npx runs whatever version npm has as the latest. It uses n8n's public API and asks for an
-API key. `--api-key` takes this way also
-where the other would work, and `--no-api-key` refuses it. Away from n8n's machine, such as on a Mac, it always takes
-this way.
-
-1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set
-   **Expiration** to **7 days**, the shortest in its list. The stricter way: under **Scopes**, choose **Custom** and
-   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list`, `user:read`, `dataTable:list`, `dataTableRow:read` (the last two only check a 0.2 signing key against the stored approvals when `--replace-signing-key` replaces it).
-2. Run the command and paste the key when it asks `n8n API key (not shown):`.
-3. Revoke the key when the command is done: **Settings → n8n API**, the key's **⋯**, **Revoke**. Its last lines say so.
-
-This way, n8n tests the RPA Desktop Runner, and the last lines say whether the Windows machine is connected, as above.
-A new line for a credential you have is tested first, in a credential of its own that the command deletes again: it
-replaces the old line only when n8n's test reaches the machine.
-
-## 3. Record the bot
-
-1. On the Windows machine, sign in to **your own administrator session** (not as the bot user). Open **RPA Recorder**
-   from the Start menu. A narrow bar opens at the top right of the screen and says `Ready`.
+1. Sign in to **your own administrator session** (not as the bot user). Open **RPA Recorder** from the Start menu. A
+   narrow bar opens at the top right of the screen and says `Ready`.
 2. Choose **Start an app…**, then **Browse…** and pick `C:\Program Files\RPA Runner\erp-demo\v1\ErpDemo.exe`. Choose
    **Start recording**. The bar says `Recording ErpDemo.exe`.
 3. Do the work once, as the bot should do it: sign in as `clerk` with the password `demo1234`, choose `1000` in
@@ -169,8 +128,8 @@ replaces the old line only when n8n's test reaches the machine.
    and the policy tool shows what it will allow and asks: type `y` and Enter. The **policy** is the list of apps the
    bot may start, kept on this machine.
 8. Next to **2. Import the recording in n8n**, choose **Show the file**, copy the `.rpa-recording.json` file to the
-   computer you use n8n from, and open the form there (step 4). With the compose stack as step 1 of the browser guide
-   starts it, this is the way: n8n answers on its own computer only, and its sign-in works only at `localhost`.
+   computer you use n8n from, and open the form there (step 4). With the compose stack this is the way: n8n answers on
+   its own computer only, and its sign-in works only at `localhost`.
 
 [Record a bot](record-a-bot.md) explains every stage of the bar.
 
@@ -182,7 +141,9 @@ the one step 2 printed. Sign in to n8n in the browser that opens, and choose **A
 may offer to save the password. Click **Bot file**, paste the path in the window that opens, and Enter.
 
 With the compose stack, set two lines in `.env` on n8n's computer, with that computer's IP address on the network the
-Windows machine is on, then run `docker compose up -d` and the command of step 2 again (it prints the new address):
+Windows machine is on, then run `docker compose up -d` (`docker compose --profile desktop up -d` with RPA Control), and
+`docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`, which prints
+the new address:
 
 ```bash
 RPA_N8N_PUBLIC_URL=http://<n8n's IP address>:<RPA_N8N_PORT, default 5678>/
@@ -192,12 +153,12 @@ RPA_N8N_BIND_ADDRESS=<n8n's IP address>
 `RPA_N8N_PUBLIC_URL` becomes n8n's address for its forms, approval links and sign-in (`N8N_WEBHOOK_URL` and
 `N8N_EDITOR_BASE_URL`), and `RPA_N8N_BIND_ADDRESS` publishes n8n on that address instead of `127.0.0.1`. On n8n's
 computer too, `http://localhost:<RPA_N8N_PORT, default 5678>` then no longer answers: open n8n at the
-`RPA_N8N_PUBLIC_URL` address there as well. For an n8n
-installed another way, set `N8N_WEBHOOK_URL` and `N8N_EDITOR_BASE_URL` to the address the Windows machine reaches it
-at. Caution: n8n is then open to everyone who reaches that address, its sign-in page included, and over `http://`
-your n8n password crosses the network unencrypted. Do it only on a network you trust, let only the Windows machine
-reach the port (a firewall), and for more than a test put an HTTPS proxy in front of n8n and give its `https://`
-address. Without these settings, nothing changes: n8n stays on `127.0.0.1`.
+`RPA_N8N_PUBLIC_URL` address there as well. For an n8n installed another way, set `N8N_WEBHOOK_URL` and
+`N8N_EDITOR_BASE_URL` to the address the Windows machine reaches it at. Caution: n8n is then open to everyone who
+reaches that address, its sign-in page included, and over `http://` your n8n password crosses the network
+unencrypted. Do it only on a network you trust, let only the Windows machine reach the port (a firewall), and for more
+than a test put an HTTPS proxy in front of n8n and give its `https://` address. Without these settings, nothing
+changes: n8n stays on `127.0.0.1`.
 
 ## 4. Import and approve
 
@@ -221,22 +182,34 @@ address. Without these settings, nothing changes: n8n stays on `127.0.0.1`.
 
 1. In n8n, create a workflow, **⋯ → Import → From File**, and pick `erp-line-items.workflow.json`, in the
    **Downloads** folder of the computer you approved on.
-2. The RPA node is named after your bot (here **erp-line-items**), as is the workflow. Its **RPA Desktop Runner** and **RPA Step
-   Verification** credentials are already picked: the setup command put them on the import form, and the form passes them
-   on. Its **Runs On** is **A Windows desktop app**, so the node shows only the four slots a desktop bot uses, and no
-   **Start URL**. **RPA Step Signing** stays empty. **Signature** and **Approved By**, which the import sets, are on the node's **Settings** tab.
-3. The third slot is yours: the password. On that node, create an **RPA Secret Variables** credential and copy into it
+2. The RPA node is named after your bot (here **erp-line-items**), as is the workflow. The import form hands over a
+   workflow set to the direct connection, so set four fields on that node by hand:
+   - **Desktop Connection**: **Through RPA Control**. The **RPA Desktop Runner** slot goes, and an **RPA Control**
+     slot shows.
+   - **RPA Control**: the credential step 2 made, named **RPA Control**.
+   - **Machine or Pool**: **A Pool**, which it shows to start with.
+   - **Pool Name**: `erp`.
+
+   **Wait for a Free Machine (Seconds)** is how long a run waits when every machine of the pool is busy: 300 by
+   default, at most 3,600. A run lasts at most 10 minutes, the wait included.
+3. Its **RPA Step Verification** credential is already picked: the setup command put it on the import form, and the
+   form passes it on. Its **Runs On** is **A Windows desktop app**, so the node shows only the four slots a desktop bot
+   uses, and no **Start URL**. **RPA Step Signing** stays empty. **Signature** and **Approved By**, which the import
+   sets, are on the node's **Settings** tab.
+4. The last slot is yours: the password. On that node, create an **RPA Secret Variables** credential and copy into it
    the three values the last page and the gold note give: one variable named `password`, with the value `demo1234`,
    and `ErpDemo.exe` in its **May Be Typed Into**, which keeps the password to this app. **Options → Variables** already holds
    the company code you ticked, starting with the value you recorded. The credential is named
    `RPA Secret Variables account` unless you rename it. A later bot's workflow file names that credential, and n8n
    selects it by itself when exactly one has that name: add the later bot's variables to it.
-4. Run the workflow (the **Execute** button at the bottom of the canvas). On the Windows machine nobody needs to be
-   signed in: the service signs the bot user in, ERP Demo opens, works and closes, and the bot user is signed out
-   again. The output holds the values you read with F9 under `values`, and the exported file in the **Binary** tab.
+5. Run the workflow (the **Execute** button at the bottom of the canvas). RPA Control gives the run a free machine of
+   the pool `erp`. Nobody needs to be signed in there: the service signs the bot user in, ERP Demo opens, works and
+   closes, and the bot user is signed out again. The output holds the values you read with F9 under `values`, the
+   exported file in the **Binary** tab, and `machine`, the machine that ran it.
 
-The first run after a quiet time waits while Windows signs the bot user in, about 5 to 20 seconds. If it fails with
-`runner_unavailable`, run it again, then see the [Windows guide](../install/windows.md#11-when-something-fails).
+The first run after a quiet time waits while Windows signs the bot user in, about 5 to 20 seconds. When a run fails,
+its message says why: [Through RPA Control](../reference/errors.md#through-rpa-control) lists the errors, and on the
+machine `rpa status` and its logs say more ([Windows guide](../install/windows.md#11-when-something-fails)).
 
 Each run writes one row to the `playwright_runs` Data Table (**Log run**). A failed run writes its error code there
 (**Log failed run**) and then stops at **Stop and Error**, so it shows as failed under **Executions**. To run the bot
@@ -277,36 +250,98 @@ and one output item per input item, in order.
 
 - The steps run once per item from where the previous item left the app, so write them to end where they start:
   for example, open a record from the main window, change it, save it and close it again.
-- Only **Options → Variables** may differ between items. The steps and their approval, **Desktop Connection**, the
-  machine or pool, the credentials, **Max Seconds**, **Timeout** and the secret variables must be the same for every
-  item, or nothing runs and the node says which item differs. An item's data never sends the session to another
-  machine or another app.
+- Only **Options → Variables** may differ between items, or nothing runs and the node says which item differs. An
+  item's data never sends the session to another machine or another app.
 - The session stops at the first failed item: after a failure nobody knows what the app shows (a dialog, a
-  half-filled form, a save that went through), so no later item runs blind. That item fails as one run would, with
-  `submitted` when a write went out. The items before it keep their results, and every item after it fails with
-  `not_started` (`submitted` is false: none of its steps ran), so you can run those again.
+  half-filled form, a save that went through), so no later item runs blind. The items before it keep their results,
+  and every item after it fails with `not_started` (`submitted` is false: none of its steps ran), so you can run
+  those again.
 - One time limit covers the whole session: **Options → Max Seconds** (plus the wait for a free machine through RPA
-  Control), at most 10 minutes in all. An item starts only while the time left is at least what the slowest item so
-  far took; the rest fail with `not_started`. For more items than fit, split them over several executions, or put
-  them in queue items that each execution takes a share of.
-- Not with **AI Repair** (a repair starts the app afresh in a run of its own) and not with steps that return a file
-  (`expectFile`): the items share one export folder, so an item could get an earlier item's file. Both are refused
-  before anything connects.
-- Through RPA Control the session is one connection, one machine and one channel. A dropped connection that resumes
-  goes on unseen and sends no step twice. One that cannot resume ends the session: the item under way says its
-  outcome is unknown and names the machine, and the items after it are `not_started`.
+  Control), at most 10 minutes in all.
+- Not with **AI Repair** and not with steps that return a file (`expectFile`): both are refused before anything
+  connects.
 
-How to run the rest after a failure, and when a work queue fits better: [Many items and long work](long-work.md).
+What must be the same for every item, what a dropped connection does, how to run the rest after a failure, and when a
+work queue fits better: [Many items and long work](long-work.md).
 
-## Through RPA Control
+## One machine on n8n's network: the direct connection
 
-This guide connects n8n to one machine directly. For a pool of machines, or machines n8n cannot reach (behind a NAT,
-in another network), the machines dial out to RPA Control instead, and nothing has to reach them:
-[Desktop bots through RPA Control](../install/rpa-control.md). A bot made here runs there too: on its **Run steps**,
-set **Desktop Connection** to **Through RPA Control**, the pool in **Pool Name**, and pick the RPA Control credential.
+Here n8n connects to one Windows machine on TCP port 8765, with a **Connection Line**: one line of text with all n8n
+needs to reach the machine, its address, a token and its certificate's fingerprint. Choose it for:
+
+- a first look on one machine: it takes about a third of the commands of RPA Control;
+- Windows 10 or 11, which RPA Control does not take;
+- the browser on the Windows machine (`-WithBrowser`): a machine that dials out to RPA Control has no browser;
+- the authenticator-code workflow of [One bot, many accounts](many-accounts.md#when-the-site-sends-a-one-time-code),
+  which was not tried through RPA Control.
+
+Each further machine then needs a port rule, its own credential in n8n and its bots set to that credential by hand,
+and a runner does one run at a time. For more machines, use RPA Control.
+
+1. **n8n.** Start the compose stack without RPA Control, as
+   [step 1 of the browser bot guide](browser-bot.md#1-start-n8n-and-the-browser) does, and create the owner account at
+   http://localhost:5678. n8n must reach the Windows machine on TCP port 8765: note n8n's IP address as the Windows
+   machine sees it.
+2. **The Windows machine.** Download and check `Get-Rpa.ps1` as in [step 3](#3-install-the-windows-machine-and-record-the-bot),
+   then install it with your n8n's address after `-AllowFrom`:
+
+   ```powershell
+   Set-ExecutionPolicy -Scope Process Bypass -Force
+   .\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
+   ```
+
+   `-AllowFrom` takes an IP address, or a range such as `10.0.0.0/24`, not a host name. On Windows 10 or 11, add
+   `-AutoSignIn` ([Signing in](../install/windows.md#4-signing-in)). On Windows Server the install is unattended, and
+   ends with `RPA is installed.`, what is installed, `Next:`, and the question
+   `Show the Connection Line now, to paste into the setup command? (y/N)`. Type `y`: it prints the Connection Line,
+   which starts `rpa-runner://`, and a line that says which address it holds. Keep the window open. If you answered
+   no, or n8n reaches the machine by another name or address (a NAT, a tunnel), print it in the same PowerShell:
+   `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens`, with `-Address <that name or address>` if needed
+   ([Connect n8n](../install/windows.md#6-connect-n8n) says which address it takes).
+3. **The setup command, with the line.** In the repository folder:
+
+   ```bash
+   docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --windows
+   ```
+
+   It asks `Paste the Connection Line, which starts with rpa-runner:// (not shown), or press Enter to skip:`. Paste the
+   line: the terminal shows nothing. Then close the PowerShell window on Windows, as the line holds a token. The command
+   makes what step 2 lists, with an **RPA Desktop Runner** credential in place of RPA Control, which it puts on
+   **Import steps** of the form. It tests the machine from n8n's machine, and checks the certificate's fingerprint
+   before it sends the token. Among its last lines:
+
+   ```text
+   The Windows machine is connected. The test said: Connected to the desktop runner (its Windows session is ready for a run).
+   ```
+
+   When the machine does not answer, or the line is wrong, they say `The Windows machine is not connected yet.`, the
+   reason and what to do, and the command asks once for a corrected line, such as one printed again with `-Address`.
+4. **The bot.** Record it, import it and approve it as in steps 3 and 4. Then run it as in step 5, without the four
+   field changes: the workflow the form hands over has **Desktop Connection** **Direct**, and its **RPA Desktop
+   Runner** is already picked. If a run fails with `runner_unavailable`, run it again, then see the
+   [Windows guide](../install/windows.md#11-when-something-fails).
+
+**A second Windows machine.** Run the command again with `--windows` and paste that machine's line. As your project
+has an RPA Desktop Runner already, it asks `Is the line for <address>:8765 another Windows machine (a), or a new line
+for "RPA Desktop Runner" (s)? Enter changes nothing:`. `a` makes a credential of its own, named
+`RPA Desktop Runner (<address>)` (with its port when it is not 8765), and tests it: pick it on the RPA node of each
+bot that runs there. The first machine's credential is not touched, so its bots stay on it. `s` is for the same machine
+at a new address or with new tokens: the new line is tested first, and replaces the old one only when the test reaches
+the machine. Credentials made by hand, and the other options: [The setup command](../reference/operator.md#the-setup-command).
+
+## Moving from the direct connection to RPA Control
+
+A machine installed directly with `-Unattended` (the default on Windows Server) can dial out instead: on it,
+`& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl https://rpa.example.com` asks for an enrollment token and
+removes the inbound firewall rules ([the rpa command](../install/windows.md#5-the-rpa-command)). Then
+`npx n8n-nodes-rpa machines migrate` switches the workflows that reach it directly to RPA Control, by the machine's
+name: [Moving from a direct runner](../reference/operations.md#moving-from-a-direct-runner).
 
 ## Next
 
+- More machines in the pool: one token each (`control token --pool erp`, or one with `--uses` for several), and the
+  install of step 3, or the [MSI](../install/windows-fleet.md) for many. Nothing changes in n8n. A run may go to any
+  machine of the pool, so install and allow the app on each of them.
 - Your own app: install it for all users, record it the same way, and allow it with **Allow this app…**, which also
   protects the buttons you clicked that save, send or post and have an id of their own, such as Post. The standard
   buttons of Windows dialogs (the Save of a Save As dialog, OK, Yes) are not protected. To protect other buttons or keys, an administrator lists them in the
