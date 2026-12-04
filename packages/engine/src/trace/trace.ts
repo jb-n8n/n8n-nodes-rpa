@@ -1,4 +1,4 @@
-import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync, type UnzipFileInfo, type Zippable } from 'fflate';
 import type { Session } from '../browser/session.js';
 import type { Masker } from '../secrets/mask.js';
 import { matchingReadPost } from '../policy/read-posts.js';
@@ -6,6 +6,23 @@ import { isLoginPage, sensitiveParam } from '../steps/urls.js';
 import type { PortalPolicy } from '../types.js';
 
 export type SaveTrace = 'onFailure' | 'always' | 'never';
+
+/**
+ * The most a run's trace may be, as a file and as the text kept from it once unpacked: 32 MiB. The trace is read,
+ * unpacked, scrubbed and packed again in memory, on the process that runs every other execution, so it is held to the
+ * same order as the 20 MiB of row text a run may hold. A larger trace is not kept (TRACE_TOO_LARGE).
+ */
+export const MAX_TRACE_BYTES = 32 * 1024 * 1024;
+/** What a run says, beside its result, when its trace was larger than MAX_TRACE_BYTES. */
+export const TRACE_TOO_LARGE = 'The trace was larger than 32 MiB, so it was not kept.';
+
+/** A trace larger than MAX_TRACE_BYTES, as a file or once unpacked: it is not kept. */
+export class TraceTooLargeError extends Error {
+  constructor() {
+    super(TRACE_TOO_LARGE);
+    this.name = 'TraceTooLargeError';
+  }
+}
 
 /** Whether a run that ended with `ok` keeps its trace under this mode (default 'onFailure'). */
 export function wantTrace(mode: SaveTrace | undefined, ok: boolean): boolean {
@@ -222,23 +239,46 @@ function scrubEventLine(line: string, policy: PortalPolicy, tryDownloads: TryDro
   return JSON.stringify(scrubValue(event));
 }
 
+/** Playwright's event files: the network log and the action log. */
+const isEvents = (name: string) => name.endsWith('.network') || name.endsWith('.trace');
+
+/**
+ * The entries of a trace zip that `keep` accepts, unpacked; no other entry is (unzipSync's filter). Throws
+ * TraceTooLargeError, before it unpacks any of them, when together they would come to more than `room` bytes unpacked.
+ */
+function unzipKept(zip: Uint8Array, entries: readonly UnzipFileInfo[], keep: (name: string) => boolean, room: number): Record<string, Uint8Array> {
+  let size = 0;
+  // A stored entry is copied as it is (its size); a deflated one is unpacked into its original size, never more.
+  for (const e of entries) if (keep(e.name)) size += e.compression === 0 ? e.size : e.originalSize;
+  if (size > room) throw new TraceTooLargeError();
+  return unzipSync(zip, { filter: (entry) => keep(entry.name) });
+}
+
 /**
  * Removes credentials, cookies, auth headers (custom ones too), login bodies, the request bodies of all writes and the
  * response bodies of all writes but read-only POSTs (dropsAnswer), values under token, secret and session keys in JSON,
  * the values of sensitive URL parameters (query, fragment, ;jsessionid=) and binary entries from a Playwright trace zip,
  * and masks the rest. `asTry` (a try's trace, import/try.ts): also the response bodies a try delivers none of
  * (tryDropsResponse): downloads, keeping only their type and size. A download is one the headers or type mark, or one
- * whose address a Playwright download event in the same trace names, whatever its type.
+ * whose address a Playwright download event in the same trace names, whatever its type. A trace larger than
+ * MAX_TRACE_BYTES, as a file or as the text it keeps once unpacked, throws TraceTooLargeError: only its directory and,
+ * when they fit, its event files are read first, and no binary or dropped entry is ever unpacked.
  */
 export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; policy: PortalPolicy; asTry?: boolean }): Buffer {
   const asTry = opts.asTry === true;
-  const files = unzipSync(new Uint8Array(raw));
-  const isEvents = (name: string) => name.endsWith('.network') || name.endsWith('.trace');
+  if (raw.length > MAX_TRACE_BYTES) throw new TraceTooLargeError();
+  const zip = new Uint8Array(raw);
+  // The zip's directory first: no entry is unpacked yet. An entry stored in a way unzipSync cannot read fails the whole
+  // trace, as unpacking every entry did.
+  const entries: UnzipFileInfo[] = [];
+  unzipSync(zip, { filter: (entry) => { entries.push(entry); return false; } });
+  for (const e of entries) if (e.compression !== 0 && e.compression !== 8) throw new Error(`the trace has an entry it cannot unpack (compression ${e.compression})`);
+  const events = unzipKept(zip, entries, isEvents, MAX_TRACE_BYTES);
   // One pass over the events: the network snapshots, and in a try the addresses Playwright saw downloaded (a download
   // event may come after the snapshot of its request, or in another file).
   const snaps: NetworkSnapshot[] = [];
   const downloads = new Set<string>();
-  for (const [name, bytes] of Object.entries(files)) {
+  for (const [name, bytes] of Object.entries(events)) {
     if (!isEvents(name)) continue;
     for (const line of strFromU8(bytes).split('\n')) {
       const event = parse(line);
@@ -261,6 +301,16 @@ export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; pol
       if (ref?._sha1) drop.add(`resources/${ref._sha1}`);
     }
   }
+  // The other entries the scrub keeps: binary ones and dropped ones are never unpacked.
+  const kept = (name: string) => !isEvents(name) && !drop.has(name) && !BINARY_NAME.test(name);
+  const eventBytes = Object.values(events).reduce((n, bytes) => n + bytes.length, 0);
+  const rest = unzipKept(zip, entries, kept, MAX_TRACE_BYTES - eventBytes);
+  // In the zip's order, as unpacking every entry gave them.
+  const files: Record<string, Uint8Array> = {};
+  for (const { name } of entries) {
+    const from = isEvents(name) ? events : rest;
+    if (Object.hasOwn(from, name)) files[name] = from[name];
+  }
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const out: Zippable = {};
   for (const [name, bytes] of Object.entries(files)) {
@@ -273,8 +323,27 @@ export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; pol
   return Buffer.from(zipSync(out));
 }
 
-/** Stops (or collects the saved) trace of a session and returns it scrubbed; undefined when tracing was off or the browser is gone. */
+/**
+ * Stops (or collects the saved) trace of a session and returns it scrubbed; undefined when tracing was off or the browser
+ * is gone. Throws TraceTooLargeError for a trace larger than MAX_TRACE_BYTES.
+ */
 export async function stopTrace(session: Session, opts: { masker: Masker; policy: PortalPolicy }): Promise<Buffer | undefined> {
   const raw = await session.takeTrace();
   return raw ? scrubTrace(raw, opts) : undefined;
+}
+
+/** What a run's result gets for its trace: the scrubbed trace, or why it was not kept. */
+export type KeptTrace = { trace: Buffer } | { traceNote: string };
+
+/**
+ * The fields a stopTrace call leaves on a run's result: `trace`, or `traceNote` (TRACE_TOO_LARGE) for a trace larger
+ * than MAX_TRACE_BYTES; nothing when tracing was off, the browser is gone or the trace could not be read.
+ */
+export async function keptTrace(stopped: Promise<Buffer | undefined>): Promise<KeptTrace | undefined> {
+  try {
+    const trace = await stopped;
+    return trace ? { trace } : undefined;
+  } catch (err) {
+    return err instanceof TraceTooLargeError ? { traceNote: TRACE_TOO_LARGE } : undefined;
+  }
 }

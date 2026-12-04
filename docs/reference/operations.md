@@ -47,7 +47,7 @@ The node's version is not part of what is signed. The node's **Settings** tab na
 | **Viewport** | 1280 x 800 | Width 320 to 3840, height 240 to 2160. |
 | **Also Allow These Sites** | empty | Other hosts the page may open or load files from, separated by commas. No wildcards. |
 | **Allow Private Network** | off | Allow addresses on your own network for the allowed sites. Set it directly: an expression is refused. |
-| **Debug Trace** | On Failure | Attach a scrubbed browser trace as binary `trace`: On Failure, Always or Never. |
+| **Debug Trace** | On Failure | Attach a scrubbed browser trace as binary `trace`: On Failure, Always or Never. A trace larger than 32 MiB is not kept: a failure's `details.traceNote` says so. |
 | **Max Items** | 100 | More input items than this fail before any run starts. |
 
 - **Output**: `{ url, title, status, ...operation fields, steps, blockedRequests }`. Extract Data differs, see

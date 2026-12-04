@@ -1318,6 +1318,19 @@ describe('outputs', () => {
     expect(data[0].binary?.screenshot?.mimeType).toBe('image/png');
     expect(data[0].binary?.trace?.mimeType).toBe('application/zip');
   });
+  it('a failure whose trace was too large to keep says so beside traceRef, and its error and message are unchanged', async () => {
+    const note = 'The trace was larger than 32 MiB, so it was not kept.';
+    const engine = fakeEngine(() => taskFail('drift_detected', 'step 2 (Open Service): element not found', { screenshot: Buffer.from('png'), traceNote: note }));
+    const [data] = await executeRunSteps(ctx({ continueOnFail: true }), engine);
+    expect(data[0].json).toMatchObject({ error: 'drift_detected: step 2 (Open Service): element not found', message: 'step 2 (Open Service): element not found' });
+    expect(details(data[0])).toMatchObject({ code: 'drift_detected', traceRef: null, traceNote: note });
+    expect(data[0].binary?.trace).toBeUndefined();
+    expect(data[0].binary?.screenshot?.mimeType).toBe('image/png');
+    // A failure with its trace has no note.
+    const [kept] = await executeRunSteps(ctx({ continueOnFail: true }), fakeEngine(() => taskFail('drift_detected', 'step 2 (Open Service): element not found', { trace: Buffer.from('zip') })));
+    expect(details(kept[0])).toMatchObject({ traceRef: 'trace' });
+    expect(details(kept[0])).not.toHaveProperty('traceNote');
+  });
   it('an agent-lane failure carries its duration and the chat model tokens it used (run log columns)', async () => {
     const engine = fakeEngine(() => taskFail('incomplete', 'the proof did not pass', { lane: 'agent', llmCalls: 4, tokens: 4321, durationMs: 15_000 }));
     const [data] = await executeRunSteps(ctx({ model: STUB_MODEL, params: repairParams(), continueOnFail: true }), engine);
