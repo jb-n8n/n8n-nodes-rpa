@@ -567,6 +567,39 @@ credential instead ([Desktop bots through RPA Control](../install/rpa-control.md
 }
 ```
 
+- **From a recorded click to a row target.** The recorder records a click in a grid as a click on that cell, found by
+  the cell's name, which holds the row's place (`Document Row 2`), and with no path element for the grid when that
+  name is unique in the window. The review page shows it as `Click Document Row 2`, marked *found by its row: at each
+  run it acts on whatever is in that row*:
+
+```jsonc
+{
+  "surface": "desktop",
+  "name": "line-item-recorded",
+  "app": { "exe": "ErpDemo.exe" },
+  "steps": [
+    { "intent": "Click Document Row 2", "click": { "uia": { "window": { "exe": "erpdemo.exe", "title": "ERP Demo - Line items" }, "path": [{ "controlType": "DataItem", "name": "Document Row 2" }] } } }
+  ]
+}
+```
+
+  To act on the row that holds a given document instead, replace the path. First give the conditions that find the
+  grid (in ERP Demo, `{ "automationId": "gridResults" }`; a UI Automation inspector shows the grid's `AutomationId`),
+  then the `row` element: the column to match, the value or variable it must hold, and the cell to act on. The review
+  page then shows `Click the "Document" cell of the row of "gridResults" where "Document" is the variable document`,
+  marked *variable document*, and the run needs `document` in **Options → Variables**:
+
+```jsonc
+{
+  "surface": "desktop",
+  "name": "line-item-by-document",
+  "app": { "exe": "ErpDemo.exe" },
+  "steps": [
+    { "intent": "Select the line item", "click": { "uia": { "window": { "exe": "erpdemo.exe", "title": "ERP Demo - Line items" }, "path": [{ "automationId": "gridResults" }, { "row": { "column": "Document", "equals": "{{var.document}}", "cell": "Document" } }] } } }
+  ]
+}
+```
+
 - A locator that matches more than one visible element for 3 seconds fails `drift_detected`, and the message says what
   to add (the window, a parent with an `automationId`, or a `name`). A locator that matches nothing waits the step's
   whole timeout. A disabled control cannot take a click or a fill: target an enabled element inside it, or use keys.

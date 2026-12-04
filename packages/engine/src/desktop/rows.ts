@@ -1,7 +1,8 @@
 // Row targets (a grid row named by one column's value) and what a step set needs of its runner. A leaf module over the
 // step types, so the parser's rules, the run's gate and AI repair agree on which step names a row.
+import { hidesValue } from '../secrets/credential-field.js';
 import type { Masker } from '../secrets/mask.js';
-import type { DesktopLocator, DesktopScript, DesktopStep, UiaRowCond } from '../types.js';
+import type { DesktopLocator, DesktopScript, DesktopStep, UiaCond, UiaRowCond } from '../types.js';
 
 /** The locator a step acts on (its verb's own), or undefined: waitFor, expectFile, a clipboard read, a key without a target. */
 export function actLocator(step: DesktopStep): DesktopLocator | undefined {
@@ -56,13 +57,68 @@ export function needsRunner03(script: DesktopScript): string | undefined {
   return undefined;
 }
 
+/** A row condition's column or cell as words: its header text quoted, or `column 2` for an index (from 0). */
+const columnWords = (c: string | number): string => (typeof c === 'number' ? `column ${c}` : JSON.stringify(c));
+
 /**
- * A row condition as a reviewer and a message name it, from the signed steps: `row where "Invoice" is {{var.invoice}}`,
- * then `, its "Amount" cell`. A `{{var.name}}` stays the template: the value a run renders is never shown.
+ * Whether a row condition's value must not be shown: its column's header reads like a password or credential field (the
+ * snapshot's rule, hidesValue), as a table read leaves such a column's cells out.
+ */
+const hiddenColumn = (row: UiaRowCond): boolean => typeof row.column === 'string' && hidesValue([row.column]);
+
+/** The words for a value nobody may read: a secret variable's, or one in a credential-like column. */
+export const SECRET_ROW_VALUE = 'a secret value';
+
+/**
+ * A row condition as a reviewer and a message name it, from the signed steps: `row where "Invoice" is "{{var.invoice}}"`,
+ * then `, its "Amount" cell`. A `{{var.name}}` stays the template: the value a run renders is never shown. A value in a
+ * credential-like column (a column headed PIN, Password, Token…) is "a secret value".
  */
 export function describeRowCond(row: UiaRowCond): string {
-  const col = (c: string | number) => (typeof c === 'number' ? `column ${c}` : JSON.stringify(c));
-  return `row where ${col(row.column)} is ${JSON.stringify(row.equals)}${row.cell !== undefined ? `, its ${col(row.cell)} cell` : ''}`;
+  const value = hiddenColumn(row) ? SECRET_ROW_VALUE : JSON.stringify(row.equals);
+  return `row where ${columnWords(row.column)} is ${value}${row.cell !== undefined ? `, its ${columnWords(row.cell)} cell` : ''}`;
+}
+
+const VAR = /\{\{\s*var\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+const ONE_VAR = /^\{\{\s*var\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/;
+/** A name or a literal in a sentence: JSON-quoted on one line, at most 80 characters with an ellipsis. */
+function shown(v: string): string {
+  const chars = Array.from(v);
+  return JSON.stringify(chars.slice(0, 80).join('')).replace(/[\u2028\u2029]/g, ' ') + (chars.length > 80 ? '…' : '');
+}
+
+/** The value a row condition compares, as a person reads it: a literal quoted, `the variable x`, or "a secret value". */
+function rowValueWords(row: UiaRowCond, secretVariables: readonly string[]): string {
+  if (hiddenColumn(row)) return SECRET_ROW_VALUE;
+  const vars = [...new Set([...row.equals.matchAll(VAR)].map((m) => m[1]!))];
+  if (vars.some((v) => secretVariables.includes(v))) return SECRET_ROW_VALUE;
+  const one = ONE_VAR.exec(row.equals);
+  if (one) return `the variable ${one[1]}`;
+  if (vars.length) return `a value made with the variable${vars.length > 1 ? 's' : ''} ${vars.join(', ')}`;
+  return shown(row.equals);
+}
+
+/** A condition's own name as a person reads it: its name, else its automation id, quoted; undefined when it has neither. */
+const condName = (c: UiaCond | undefined): string | undefined => (c?.name ?? c?.automationId) !== undefined ? shown((c!.name ?? c!.automationId)!) : undefined;
+
+/**
+ * A row target as the sentence a person approves names it, from the step itself: the grid (its name or id), the row's
+ * condition (the column and the value: a literal, `the variable x`, or "a secret value" for a secret variable's or a
+ * credential-like column's), and the cell or the control in the row the step acts on:
+ * `the "Status" cell of the row of "gridResults" where "Document" is the variable document`. Undefined for a locator
+ * without a row condition. `secretVariables`: the variables whose values are secret.
+ */
+export function rowTargetWords(loc: DesktopLocator, secretVariables: readonly string[] = []): string | undefined {
+  const path = loc.uia.path;
+  const at = path.findIndex((c) => c.row !== undefined);
+  if (at < 0) return undefined;
+  const row = path[at]!.row!;
+  const grid = condName(path[at - 1]);
+  let words = `the row${grid ? ` of ${grid}` : ''} where ${columnWords(row.column)} is ${rowValueWords(row, secretVariables)}`;
+  if (row.cell !== undefined) words = `the ${columnWords(row.cell)} cell of ${words}`;
+  const after = path.slice(at + 1);
+  if (after.length) words = `${condName(after[after.length - 1]) ?? 'a control'} in ${words}`;
+  return words;
 }
 
 /**

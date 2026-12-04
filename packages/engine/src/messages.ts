@@ -475,12 +475,17 @@ export const runnerTooOld = (shown: string | undefined, oldest: string) =>
   `the desktop runner on that machine reports ${shown === undefined ? 'no version' : `version ${shown}`}; this node needs the Windows package ${oldest} or later: upgrade the Windows package on that machine to this node's version`;
 /** clipboard.read answered "method not found": the runner predates clipboard reads. */
 export const RUNNER_TOO_OLD_FOR_CLIPBOARD = 'the desktop runner is older than clipboard reads (clipboard.read): update the runner to read the clipboard';
+/** The words of runnerTooOldFor through RPA Control that the node's guidance looks for (guidance.ts keeps a copy). */
+export const CONTROL_MACHINE_GAVE = 'the machine RPA Control gave this run';
 /**
  * The steps use something the runner on that machine does not do (needsRunner03: a readTable step, a row target): the
  * run is refused before run.begin, so no step runs. `kind` names it, `needed` is the first Windows package that does it.
+ * `machine`: through RPA Control, the machine it made ready (named as RPA Control's other messages name it); directly,
+ * undefined (the runner's machine is the one in the RPA Desktop Runner credential).
  */
-export const runnerTooOldFor = (kind: string, needed: string) =>
-  `these steps hold ${kind}, which needs the Windows package ${needed} or later on the runner's machine: upgrade the Windows package on that machine to this node's version`;
+export const runnerTooOldFor = (kind: string, needed: string, machine?: string) => machine === undefined
+  ? `these steps hold ${kind}, which needs the Windows package ${needed} or later on the runner's machine: upgrade the Windows package on that machine to this node's version`
+  : `these steps hold ${kind}, which needs the Windows package ${needed} or later on machine "${machine}" (${CONTROL_MACHINE_GAVE}): upgrade the Windows package on machine "${machine}" to this node's version, or choose another machine or pool`;
 /** app.launch answered not_found: the allowed app is not installed where the runner's policy says. */
 export const runnerAppMissing = (exe: string) =>
   `the desktop runner could not start ${exe}: it is not installed at the path the runner's policy names (allowedApps[].path). Install it there or correct the policy`;

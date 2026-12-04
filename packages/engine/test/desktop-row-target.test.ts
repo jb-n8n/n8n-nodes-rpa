@@ -6,9 +6,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { RowHiddenRefusedError, RowNotFoundError, RowsNotUniqueError, runnerError, RUNNER_ROW } from '../src/desktop/protocol.js';
 import { compileFix, PatchError, ROW_TARGET_NOT_REPAIRED, unrepairable } from '../src/desktop/repair/patch.js';
-import { needsRunner03 } from '../src/desktop/rows.js';
+import { needsRunner03, rowTargetWords } from '../src/desktop/rows.js';
 import { checkDesktopTrust, runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
-import { describeDesktopStep } from '../src/proposal/desktop.js';
+import { describeDesktopStep, desktopStepChanges } from '../src/proposal/desktop.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { signScript, verifyScript } from '../src/sign.js';
 import { parseDesktopScript, ScriptShapeError } from '../src/steps/parse.js';
@@ -99,6 +99,23 @@ describe('row targets: the step format', () => {
     expect(describeDesktopStep(parseDesktopScript(doc([AMOUNT])).steps[0]))
       .toBe('Read its amount (read "DataGrid" id "gridResults" > row where "Order" is "{{var.order}}", its "Amount" cell as "amount")');
     expect(describeDesktopStep(parseDesktopScript(doc([{ intent: 'Pick', click: row(2, 'Open') }])).steps[0])).toBe('Pick (click "DataGrid" id "gridResults" > row where column 2 is "Open")');
+    // The approval email's change list (desktopStepChanges): a literal in a credential-like column is never shown.
+    const changes = desktopStepChanges(parseDesktopScript(doc([{ intent: 'Pick', click: row('Status', 'Open', 'Amount') }, { intent: 'By PIN', click: row('PIN', '4821') }])));
+    expect(changes.map((c) => c.now)).toEqual([
+      'Pick (click "DataGrid" id "gridResults" > row where "Status" is "Open", its "Amount" cell)',
+      'By PIN (click "DataGrid" id "gridResults" > row where "PIN" is a secret value)',
+    ]);
+  });
+
+  it('the sentence a person approves names the grid, the column, the value or variable and the cell (rowTargetWords)', () => {
+    expect(rowTargetWords(row('Document', '{{var.document}}'))).toBe('the row of "gridResults" where "Document" is the variable document');
+    expect(rowTargetWords(row('Document', '1000-0007', 'Status'))).toBe('the "Status" cell of the row of "gridResults" where "Document" is "1000-0007"');
+    expect(rowTargetWords(row(0, 'INV-{{var.n}}', 3))).toBe('the column 3 cell of the row of "gridResults" where column 0 is a value made with the variable n');
+    expect(rowTargetWords(row('Order', '{{var.order}}', undefined, { controlType: 'CheckBox', automationId: 'chkDone' }))).toBe('"chkDone" in the row of "gridResults" where "Order" is the variable order');
+    // A secret variable's value and a credential-like column's are "a secret value".
+    expect(rowTargetWords(row('Customer', '{{var.pin}}'), ['pin'])).toBe('the row of "gridResults" where "Customer" is a secret value');
+    expect(rowTargetWords(row('PIN', '4821'))).toBe('the row of "gridResults" where "PIN" is a secret value');
+    expect(rowTargetWords(uia('txtUser'))).toBeUndefined();
   });
 
   it('is refused with a sentence, never ignored, in fallbacks, when, expect, waitFor, select, key and readTable', () => {
@@ -217,7 +234,9 @@ describe('row targets on the fake runner', () => {
     for (const equals of ['ACME', 'nobody']) {
       const r = failed(await run(doc([...SIGN_IN, ...SEARCH, { intent: 'Find by PIN', click: row('PIN', equals), optional: true }])));
       expect(r.code).toBe('policy_violation');
-      expect(r.message).toBe(`Step 6 (Find by PIN): ${gridText('HiddenColumn', '"PIN"')} (row where "PIN" is ${JSON.stringify(equals)})`);
+      // The value of a credential-like column is never shown, a literal one neither.
+      expect(r.message).toBe(`Step 6 (Find by PIN): ${gridText('HiddenColumn', '"PIN"')} (row where "PIN" is a secret value)`);
+      expect(r.message).not.toContain(equals);
     }
     const cell = failed(await run(doc([...SIGN_IN, ...SEARCH, { intent: 'Read the PIN', read: { target: row('Order', 'ORD-1001', 'PIN'), as: 'pin' } }])));
     expect(cell.code).toBe('policy_violation');

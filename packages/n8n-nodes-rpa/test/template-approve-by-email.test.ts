@@ -2,7 +2,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { changeList, reviewChanges, reviewSteps } from '../nodes/Playwright/format.js';
-import { describeStep, stepChanges } from 'n8n-rpa-engine';
+import { describeStep, rowTargetWords, stepChanges } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
 import { type IDataObject } from 'n8n-workflow';
 import { parseScript, scriptHash, signScript, verifySignedSteps, type Proposal, type Script } from 'n8n-rpa-engine';
@@ -307,7 +307,7 @@ describe('approve-by-email.json', () => {
       { intent: 'Read the total', fill: { field: bare, value: '<b>9999</b>' } },
       { intent: 'Type into User name', fill: { field: { uia: { path: [{ name: 'User name' }] } }, value: '{{var.username}}' } },
     ];
-    const fromNode = { ...received, secretVariables: ['username'], steps: { ...received.steps, steps: misleading }, reviewSteps: reviewSteps(misleading, { desktop: true, secretVariables: ['username'] }) };
+    const fromNode = { ...received, secretVariables: ['username'], steps: { ...received.steps, steps: misleading }, reviewSteps: reviewSteps(misleading, { desktop: true, secretVariables: ['username'], rowWords: rowTargetWords }) };
     const shownSteps = (json: object) => render(String(ask.message), { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : json } }) })
       .split('The steps:\n')[1].split('\n\nClick Review and decide')[0];
     // A description that says something else is marked ⚠ (the message is plain text).
@@ -324,7 +324,7 @@ describe('approve-by-email.json', () => {
     expect(shownSteps({ ...fromNode, reviewSteps: started })).not.toContain('jdoe');
     // A step found by its row says so, as on the review page.
     const byRow = [{ intent: 'Click Vendor Row 1', click: { uia: { path: [{ controlType: 'DataItem', name: 'Vendor Row 1' }] } } }, misleading[0]];
-    expect(shownSteps({ ...fromNode, steps: { ...received.steps, steps: byRow }, reviewSteps: reviewSteps(byRow, { desktop: true }) }))
+    expect(shownSteps({ ...fromNode, steps: { ...received.steps, steps: byRow }, reviewSteps: reviewSteps(byRow, { desktop: true, rowWords: rowTargetWords }) }))
       .toBe('1. Click Vendor Row 1 (found by its row: at each run it acts on whatever is in that row)\n2. Click Post ⚠ (described differently as: Read the total)');
     expect(message).toContain('tick the steps that save, send or submit (none is ticked for you), choose whether AI Repair and Pictures are allowed, then approve or reject.');
     expect(message).toContain('Ticked steps are allowed to save or send. Allow this app… in the recorder protects the ticked buttons it recorded that have an id of their own, not the standard buttons of Windows dialogs (such as Save in a Save As dialog, OK or Yes), so leave such a step ticked: an unticked step is stopped when it presses a protected button, or a key other than Tab, arrows, Home, End, PageUp, PageDown or Escape in a window that holds one. While the policy of the app protects no button, nothing is stopped.');
@@ -677,7 +677,7 @@ describe('the approval-by-email workflow emails lead with what browser steps do 
     // Desktop steps: the one approval email, the same way.
     const desktop = String(byName(t3, 'Ask for approval (desktop steps)').parameters.message);
     const dsteps = [{ intent: `Read it${MARK}x) <b>`, click: { uia: { path: [{ controlType: 'Button', name: `Post${MARK}y) <i>` }] } } }];
-    const djson = { name: 'erp', version: 1, steps: { surface: 'desktop', app: { exe: 'App.exe' }, steps: dsteps }, reviewSteps: reviewSteps(dsteps, { desktop: true }) };
+    const djson = { name: 'erp', version: 1, steps: { surface: 'desktop', app: { exe: 'App.exe' }, steps: dsteps }, reviewSteps: reviewSteps(dsteps, { desktop: true, rowWords: rowTargetWords }) };
     const dshown = render(desktop, { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : djson } }) });
     expect(dshown).toContain('\n1. Click "Post (described differently as: y) \u2039i\u203a" ⚠ (described differently as: Read it (described differently as: x) \u2039b\u203a)\n');
   });

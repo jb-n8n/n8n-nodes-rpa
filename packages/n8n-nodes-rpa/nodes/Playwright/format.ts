@@ -1,4 +1,4 @@
-import type { DesktopProposal, DesktopStep, DownloadTemplate, FoundRequest, PortalPolicy, Proposal, Script, Step } from 'n8n-rpa-engine';
+import type { DesktopLocator, DesktopProposal, DesktopStep, DownloadTemplate, FoundRequest, PortalPolicy, Proposal, Script, Step } from 'n8n-rpa-engine';
 import type { Engine } from './engine.js';
 
 /**
@@ -296,12 +296,19 @@ function targetName(t: unknown): string {
 }
 
 /**
+ * The engine's rowTargetWords: a row target (a grid row named by a column's value) as a person reads it, from the grid
+ * to the cell, or undefined for a locator without a row condition. Passed in, because this module runs no engine code
+ * of its own (the node loads the engine; the step editor page bundles it).
+ */
+export type RowWords = (loc: DesktopLocator, secretVariables: readonly string[]) => string | undefined;
+
+/**
  * A desktop step's sentence, as the recorder's bar words it. For every step that acts on the app (type, choose, check,
  * press, click) the action, the control and the value come from the step itself, never from its intent: the page is
  * what a person approves, and the intent is the author's own description (a step document's or a UiPath project's
  * author may be someone else). A variable's value is never shown.
  */
-function desktopSentence(s: Json): Sentence {
+function desktopSentence(s: Json, rowWords: RowWords, secretVariables: readonly string[]): Sentence {
   const fill = s.fill === undefined ? undefined : asJson(s.fill);
   const select = s.select === undefined ? undefined : asJson(s.select);
   const key = s.key === undefined ? undefined : asJson(s.key);
@@ -321,6 +328,17 @@ function desktopSentence(s: Json): Sentence {
   // left as it was) says something else than the step: shown beside the sentence.
   const used = stepVariables(s);
   const stale = variablesIn(described).some((v) => !used.includes(v)) ? described : undefined;
+  // A row target: the grid, the row's condition (its column and value, a variable by its name, a secret value never)
+  // and the cell, from the step itself; a person approves which row the step acts on.
+  const row = (t: unknown): string | undefined => (Array.isArray(asJson(asJson(t).uia).path) ? rowWords(t as DesktopLocator, secretVariables) : undefined);
+  const inRow = row(fill?.field ?? check?.field ?? s.click ?? s.doubleClick ?? asJson(s.read).target);
+  if (inRow) {
+    if (fill) return sentence(holdsVariable(fill.value) ? `Type into ${inRow}` : `Type "${String(fill.value)}" into ${inRow}`, stale);
+    if (check) return sentence(`${check.checked === false ? 'Uncheck' : 'Check'} ${inRow}`, stale);
+    if (s.read !== undefined) return sentence(`Read ${inRow}`);
+    const text = `${s.click !== undefined ? 'Click' : 'Double-click'} ${inRow}`;
+    return sentence(text, described && comparable(described) !== comparable(text) ? described : undefined);
+  }
   if (!named && (fill || select || check)) {
     const text = fill ? `${holdsVariable(fill.value) ? 'Type' : `Type "${String(fill.value)}"`} into a field without a name`
       : select ? `${holdsVariable(select.option) ? 'Choose an item' : `Choose "${String(select.option)}"`} in a field without a name`
@@ -657,7 +675,11 @@ function positionMark(s: Json, desktop: boolean): string | undefined {
  */
 export function reviewSteps(
   steps: readonly unknown[],
-  o: { desktop: true; secretVariables?: readonly string[]; startValues?: Readonly<Record<string, string>>; added?: readonly number[]; startUrl?: undefined }
+  o: {
+      desktop: true; secretVariables?: readonly string[]; startValues?: Readonly<Record<string, string>>; added?: readonly number[]; startUrl?: undefined;
+      /** The engine's rowTargetWords, for the sentence of a row target's step. */
+      rowWords: RowWords;
+    }
     | {
       desktop: false; shownUrl: (url: string) => string; secretVariables?: undefined; startValues?: undefined; added?: undefined;
       /** The steps' start address: a description may name its host (describedQuietly). */
@@ -682,7 +704,7 @@ export function reviewSteps(
       // Last, so that an item made before this mark existed differs only by its absence (signSteps sameReviewStep).
       ...((m) => (m ? [m] : []))(positionMark(asJson(own), o.desktop)),
     ];
-    const said = o.desktop ? desktopSentence(s) : browserSentence(s, o.shownUrl);
+    const said = o.desktop ? desktopSentence(s, o.rowWords, o.secretVariables ?? []) : browserSentence(s, o.shownUrl);
     return {
       ...said, ...(said.describedAs !== undefined && describedQuietly(s, said.describedAs, o.startUrl) ? { quiet: true as const } : {}),
       ...(said.describedAs !== undefined && !o.desktop && o.byAi?.has(at) ? { byAi: true as const } : {}), marks,

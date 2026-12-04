@@ -23,6 +23,7 @@ interface Api {
   check: (doc: unknown) => unknown;
   fromFragment: (hash: string) => { text: string } | { error: string } | undefined;
   parseDocument: (text: string) => { doc: unknown } | { error: string };
+  stepWords: (step: unknown, desktop: boolean, startUrl?: string) => { said: string; describedAs?: string; marks: string[] };
 }
 
 let page = '';
@@ -86,6 +87,17 @@ describe('the step editor page', () => {
     expect(plain(api.parseDocument(text))).toEqual({ doc: JSON.parse(text) });
     expect(api.parseDocument('{ "steps": [')).toEqual({ error: expect.stringMatching(/^The steps are not valid JSON/) });
     expect(api.parseDocument(`"${'x'.repeat(5 * 1024 * 1024)}"`)).toEqual({ error: expect.stringMatching(/^The steps are larger than 5 MiB/) });
+  });
+
+  it('words a row target as the review page does: the grid, the column, the value or variable, and the cell', () => {
+    const GRID = { controlType: 'DataGrid', automationId: 'gridResults' };
+    const row = (column: string, equals: string, cell?: string) => ({ uia: { path: [GRID, { row: { column, equals, ...(cell ? { cell } : {}) } }] } });
+    const where = 'the row of "gridResults" where "Document" is';
+    expect(plain(api.stepWords({ intent: 'Open the document', doubleClick: row('Document', '{{var.document}}') }, true)))
+      .toEqual({ said: `Double-click ${where} the variable document`, describedAs: 'Open the document', marks: ['variable document'] });
+    expect(api.stepWords({ intent: 'Pick it', click: row('Document', '1000-0007') }, true).said).toBe(`Click ${where} "1000-0007"`);
+    expect(api.stepWords({ intent: 'Read its status', read: { target: row('Document', '{{var.document}}', 'Status'), as: 'status' } }, true))
+      .toEqual({ said: `Read the "Status" cell of ${where} the variable document`, marks: ['variable document', 'gives its text to n8n as status'] });
   });
 });
 

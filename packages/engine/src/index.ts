@@ -87,6 +87,7 @@ export {
   type Lease, type RunnerAddress, type RunnerEndpoint,
 } from './desktop/client.js';
 export * from './desktop/protocol.js';
+export { describeRowCond, rowTargetWords, SECRET_ROW_VALUE } from './desktop/rows.js';
 // RPA Control (rpa-control/1): only what a worker needs (the worker leg's request and answer, the codes, a worker's
 // limits, and the work queue requests and answers). The other parsers and the service's limits stay in the module for
 // the contract tests.
