@@ -242,7 +242,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const code = String(byName(t, COMPARED).parameters.jsonOutput);
     const scope = { $: nodesRan({ ...ran, 'Change or sign again': [[{ json: { changedSteps: text } }]] }) };
     const real = new Expression('UTC').resolveSimpleParameterValue(code as never, scope as never) as unknown as { compared: string; changed: boolean; unchanged: boolean; steps: string };
-    expect(real).toEqual({ steps: text, changed: true, unchanged: false, compared: `feed: ${TOO_DEEP}` });
+    expect(real).toEqual({ steps: text, changed: true, unchanged: false, compared: `feed: ${TOO_DEEP}`, pairs: [] });
     expect(compared(ran, text)).toEqual(real);
     // The engine refuses the same document with the same sentence, so Sign Steps signs nothing.
     expect(() => parseScript(JSON.parse(text))).toThrow(TOO_DEEP);
