@@ -75,7 +75,7 @@ import { offerBrowser, removeBrowserTrial } from './browser.mjs';
 import { closingControl, readControl, setupControl } from './control.mjs';
 import { leftForYou, NO_PROJECTS, placePolicy, profilePolicy, profileProjects } from './profile.mjs';
 import {
-  type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010,
+  type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, HAND_OVER_POOL, handOverPoolOn, isForm010,
   formSettings, isOwnForm, loadTemplate, NODE, OLD_WORKFLOW_NAME, renamedForm,
   siteFormName, siteFormNames, siteFormTitle, startsAsForm, siteSlug, structuralDifference, templateChanges, templateNodes, updatedNodes, wire, wire010, WORKFLOW_NAMES,
 } from './template.mjs';
@@ -529,6 +529,8 @@ interface Closing {
   runnerRef?: Ref;
   runnerTest?: RunnerTest;
   runners: any[];
+  /** The project's own RPA Control credentials (id and name, as n8n lists them: never a value of one). */
+  controls: any[];
   browserRef?: Ref;
   /** A second Windows machine got a credential of its own in this run. */
   newMachine?: boolean;
@@ -538,6 +540,30 @@ interface Closing {
   entry?: { id: string; name: string };
   /** --control: the RPA Control credential and its test. */
   control?: { ref: Ref; test: RunnerTest };
+}
+
+/**
+ * What the workflow the form hands over does with a desktop bot, said for RPA Control. When Import steps passes RPA
+ * Control on: Through RPA Control with that credential, on its pool or with Pool Name left to fill in (a pool is never
+ * guessed: --control-pool names it), and never on the RPA Desktop Runner the form may pass on too. When it passes none on
+ * but the project has RPA Control and no RPA Desktop Runner: that its desktop bots have no machine, and how to pass it on.
+ * Only ids and names, as n8n lists them: never a value of a credential.
+ */
+function controlLines(form: any, runner: any, controls: any[], runners: any[], withControl: boolean): string[] {
+  const handed = form?.nodes?.find((n: any) => n?.name === NODE.importSteps)?.credentials?.[CONTROL.type];
+  if (handed?.id === undefined || handed?.id === null) {
+    // With --control the run passed it on when the slot was empty, or said to pick it (the slot holds another one).
+    if (withControl || runners.length || !controls.length) return [];
+    const pick = `"${NODE.importSteps}" in n8n as RPA Control (only passed on to the workflow file) and type its pool in Options → Pool Name for the Workflow File`;
+    return controls.length === 1
+      ? [`Your project has the RPA Control credential ${nameAndId(controls[0])}, but the form does not pass it on, so the desktop bots of the workflow it gives you have no machine to run on. To pass it on, pick it on ${pick}, or run this again with --control, --control-key-file and --control-pool "<the pool your client key was made for>".`]
+      : [`Your project has ${controls.length} RPA Control credentials, ${listed(controls.map(nameAndId))}, and the form passes none on, so the desktop bots of the workflow it gives you have no machine to run on. To pass one on, pick it on ${pick}.`];
+  }
+  const pool = handOverPoolOn(form);
+  const notRunner = runner?.id !== undefined && runner?.id !== null ? `, not on the RPA Desktop Runner ${nameAndId(runner)}` : '';
+  return pool
+    ? [`The workflow the form gives you runs desktop bots Through RPA Control with ${nameAndId(handed)}${notRunner}, on a free machine of the pool "${clean(pool)}".`]
+    : [`The workflow the form gives you runs desktop bots Through RPA Control with ${nameAndId(handed)}${notRunner}, with Pool Name left to fill in: the form has no pool. To set it, type it in Options → Pool Name for the Workflow File on "${NODE.importSteps}" in n8n, or run this again with --control-pool "<the pool your client key was made for>" beside --control and --control-key-file.`];
 }
 
 /** Names for one sentence: "a", "a and b", "a, b and c". */
@@ -558,7 +584,7 @@ function madeLine(): string {
  */
 function closingLines(inputs: Inputs, closing: Closing) {
   const { options } = inputs;
-  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver, codeOn, entry, control } = closing;
+  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, controls, browserRef, newMachine, approver, codeOn, entry, control } = closing;
   // How the form signs people in: as asked, or as a form RPA 0.1.0 made kept it.
   const basic = formAuthentication(workflow) === FORM_AUTH.basic;
   say(madeLine());
@@ -599,8 +625,14 @@ function closingLines(inputs: Inputs, closing: Closing) {
   // What the workflow the form hands over carries for a desktop bot: the runner on Import steps, by id and name.
   const handed = workflow.nodes?.find((n: any) => n.name === NODE.importSteps)?.credentials?.[RUNNER.type];
   const handsOther = handed?.id !== undefined && handed?.id !== null && runnerRef !== undefined && String(handed.id) !== runnerRef.id;
+  // RPA Control on Import steps: the workflow runs desktop bots Through RPA Control, whatever runner the form passes on
+  // (said below, after RPA Control's own lines: controlLines), so no line here sends the reader to a runner.
+  const controlOnImport = workflow.nodes?.find((n: any) => n.name === NODE.importSteps)?.credentials?.[CONTROL.type]?.id;
+  const handsControl = controlOnImport !== undefined && controlOnImport !== null;
   if (newMachine && runnerRef) {
     say(`${nameAndId(runnerRef)} is the new Windows machine's: pick it on the RPA node of each bot that runs there. The bots of your other machine stay on it.`);
+  } else if (handsControl) {
+    // controlLines below.
   } else if (handsOther && runnerRef) {
     say(`The workflow the form gives you uses the RPA Desktop Runner ${nameAndId(handed)}, not ${nameAndId(runnerRef)}, which this run ${runnerTest && runnerTest.result !== 'untested' ? 'tested' : 'picked'}: to hand that one over, pick it on "${NODE.importSteps}" in n8n.`);
   } else if (handed?.id !== undefined && handed?.id !== null) {
@@ -610,9 +642,9 @@ function closingLines(inputs: Inputs, closing: Closing) {
   } else if (runners.length > 1 && !runnerRef) {
     // Several, none named: the slot stays empty, never a guess, and no question.
     say(`Your project has ${runners.length} RPA Desktop Runners, so none is set on "${NODE.importSteps}": run this again with --desktop-runner "<its name>" to set one.`);
-  } else if (!runners.length && !browserRef && !options.sampleSite && options.browserUrl === undefined && !inputs.control) {
-    // Not said on a browser setup (a browser bot's workflow has no runner slot), nor with --control (the machines connect
-    // to RPA Control).
+  } else if (!runners.length && !controls.length && !browserRef && !options.sampleSite && options.browserUrl === undefined && !inputs.control) {
+    // Not said on a browser setup (a browser bot's workflow has no runner slot), nor with --control or an RPA Control
+    // credential in the project (the machines connect to RPA Control: controlLines).
     say('No Windows machine is connected. To connect one, run this again with --windows.');
   }
   // Whether the Windows machine is connected: the form is ready either way, and the exit code stays 0.
@@ -620,6 +652,7 @@ function closingLines(inputs: Inputs, closing: Closing) {
     for (const line of closingRunner(runnerTest, runnerRef, handsOther && !newMachine)) say(line);
   }
   if (control) for (const line of closingControl(control.test, control.ref)) say(line);
+  for (const line of controlLines(workflow, handed, controls, runners, Boolean(inputs.control))) say(line);
   if (entry) say(entryLine(entry));
   if (!inputs.cli) say(keyAdvice(inputs.keyExpires));
   // Last, where a reader looks: what to do, then the address alone.
@@ -740,6 +773,8 @@ async function run(inputs: Inputs): Promise<number> {
   const MACHINE = inputs.line && !DESKTOP ? { name: machineName(inputs.line), type: RUNNER.type } : undefined;
   const specs = [...(basic ? [FORM] : []), SIGNING, VERIFY, ...(DESKTOP ? [DESKTOP] : inputs.line ? [RUNNER] : []), ...(MACHINE ? [MACHINE] : []), BROWSER, ...(SITE ? [SITE] : []), ...(inputs.control ? [CONTROL] : [])];
   let runners: any[] = [];
+  // The project's own RPA Control credentials, for the closing lines only (controlLines): never another project's.
+  let controls: any[] = [];
   let found = new Map<string, { mine?: any; others: any[] }>();
   // The project's only RPA Desktop Runner, when it has exactly one and no other is named: found beside `found`.
   let onlyRunner: { mine?: any; others: any[] } | undefined;
@@ -794,6 +829,7 @@ async function run(inputs: Inputs): Promise<number> {
       }
     }
     onlyRunner = undefined;
+    controls = projectCredentials(list.items, CONTROL.type, sideOf(CONTROL));
     // The sample site's Site Login is made when the project has none of its name; any other is only picked.
     if (SITE && !options.sampleSite && !found.get(SITE.name)?.mine) throw new Stop(noSiteLogin(SITE.name, list.items, sideOf(SITE)), 2);
     if (DESKTOP && !found.get(DESKTOP.name)?.mine) throw new Stop(noDesktopRunner(DESKTOP.name, list.items, sideOf(DESKTOP)), 2);
@@ -1119,8 +1155,9 @@ async function run(inputs: Inputs): Promise<number> {
   }
   // An existing form gets what this run picked or made where its slot is empty, by the same rules as the signing key
   // (the project's own, never a guess): the RPA Desktop Runner and the RPA Browser on Import steps, the Site Login
-  // (--site-login, --sample-site) on Import steps and Sign steps, and Options → Allow Private Network on Import steps
-  // (--allow-private-network, --sample-site). The workflow it hands over then needs none picked. A slot that is set,
+  // (--site-login, --sample-site) on Import steps and Sign steps, Options → Allow Private Network on Import steps
+  // (--allow-private-network, --sample-site), and RPA Control (--control) on Import steps with its pool (--control-pool)
+  // in Options → Pool Name for the Workflow File. The workflow it hands over then needs none picked. A slot that is set,
   // or a switch turned off by hand, is never replaced: what stays to do is said below. The One-Time Code Workflow
   // (--code-workflow) is the one exception: the flag names that workflow, so it is set, or replaces another one, and
   // the run says which.
@@ -1153,6 +1190,16 @@ async function run(inputs: Inputs): Promise<number> {
       put(NODE.importSteps, BROWSER.type, browserRef);
       set.push(`${nameAndId(browserRef)} on "${NODE.importSteps}"`);
     }
+    // RPA Control, this project's own (setupControl), in the slot Import steps only passes on: the workflow it hands over
+    // runs desktop bots Through RPA Control. Its pool only beside it, and only where Pool Name for the Workflow File is empty.
+    const controlTo = imp && control && !imp.credentials?.[CONTROL.type] ? control.ref : undefined;
+    if (controlTo) {
+      put(NODE.importSteps, CONTROL.type, controlTo);
+      set.push(`${nameAndId(controlTo)} on "${NODE.importSteps}"`);
+    }
+    const controlOn = controlTo ?? (control && String(imp?.credentials?.[CONTROL.type]?.id) === control.ref.id ? control.ref : undefined);
+    const poolTo = imp && controlOn && options.controlPool && handOverPoolOn(w) === undefined ? options.controlPool : undefined;
+    if (poolTo) set.push(`the pool "${poolTo}" in Options → Pool Name for the Workflow File on "${NODE.importSteps}"`);
     // The Site Login goes on both nodes or on the empty one, never beside another Site Login on the other node.
     const siteOf = (n: any) => n?.credentials?.[CREDENTIALS.siteLogin]?.id;
     const other = (n: any) => siteOf(n) !== undefined && siteOf(n) !== null && String(siteOf(n)) !== siteRef?.id;
@@ -1177,6 +1224,7 @@ async function run(inputs: Inputs): Promise<number> {
         if (turnOn && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, allowPrivateNetwork: true } } };
         if (codeTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, codeWorkflowId: codeWorkflowValue(codeTo) } } };
         if (readerTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, approvedStepsWorkflowId: approvedStepsValue(readerTo) } } };
+        if (poolTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, [HAND_OVER_POOL]: poolTo } } };
         return out;
       });
       const r = await putWorkflow(client, w, (!updated && renameTo) || w.name, withSlots, w.connections);
@@ -1214,7 +1262,8 @@ async function run(inputs: Inputs): Promise<number> {
     // The runner by name and id: the one picked may have any name, and Import steps may hold another one.
     const toPick = [inputs.browser && !onImport[BROWSER.type] && browserRef ? nameAndId(browserRef) : '', verifyRef && !onImport[VERIFY.type] ? nameAndId(verifyRef) : '',
       // A second machine's credential is picked on each bot that runs there, not on the form (the first one's stays).
-      runnerRef && !newMachine && String(onImport[RUNNER.type]?.id) !== runnerRef.id ? nameAndId(runnerRef) : ''].filter(Boolean);
+      runnerRef && !newMachine && String(onImport[RUNNER.type]?.id) !== runnerRef.id ? nameAndId(runnerRef) : '',
+      control && String(onImport[CONTROL.type]?.id) !== control.ref.id ? nameAndId(control.ref) : ''].filter(Boolean);
     if (toPick.length) say(`Its credentials were left as they are: pick ${toPick.join(', ')} on "${NODE.importSteps}" in n8n, so the workflow file the form hands over carries them.`);
     // What this run did not set on a form it reuses (a slot or switch set otherwise by hand): said, for the person to do.
     const onSign = nodeOf(workflow, NODE.signSteps)?.credentials ?? {};
@@ -1224,6 +1273,9 @@ async function run(inputs: Inputs): Promise<number> {
       options.allowPrivateNetwork && nodeOf(workflow, NODE.importSteps)?.parameters?.options?.allowPrivateNetwork !== true
         ? `turn on Options → Allow Private Network on "${NODE.importSteps}"` : '',
       code && codeWorkflowOn(workflow) !== code.ref.id ? `choose "${clean(code.ref.name)}" in Options → One-Time Code Workflow on "${NODE.importSteps}"` : '',
+      // A pool set there by hand stays: the one this run was given is said, never written over it.
+      options.controlPool && handOverPoolOn(workflow) !== undefined && handOverPoolOn(workflow) !== options.controlPool
+        ? `type "${options.controlPool}" in Options → Pool Name for the Workflow File on "${NODE.importSteps}" (it says "${clean(handOverPoolOn(workflow) as string)}")` : '',
     ].filter(Boolean);
     if (wouldSet.length) say(`The form ${updated ? 'kept what it had' : 'was left as it is'}, without what you asked for: in n8n, ${wouldSet.join(', and ')}, then publish it again.`);
     // Another workflow picked there by hand is kept: the workflow the form hands over calls that one.
@@ -1233,7 +1285,7 @@ async function run(inputs: Inputs): Promise<number> {
     if (workflow.settings?.availableInMCP !== false) say(`The n8n MCP may see the form ${nameAndId(workflow)}: in n8n, open its Settings and turn off Available in MCP, so that an agent connected through the MCP cannot change or run it.`);
   } else {
     const withReader = (nodes as Record<string, any>[]).map((n) => (n.name === NODE.importSteps ? { ...n, parameters: { ...n.parameters, options: { ...n.parameters.options, approvedStepsWorkflowId: approvedStepsValue(reader) } } } : n));
-    const wired = wire(withReader, { form: formRef, signing: signing.ref, verify: verifyRef, browser: browserRef, runner: runnerRef, siteLogin: siteRef });
+    const wired = wire(withReader, { form: formRef, signing: signing.ref, verify: verifyRef, browser: browserRef, runner: runnerRef, siteLogin: siteRef, control: control?.ref }, options.controlPool);
     if (made) {
       const r = await putWorkflow(client, made, workflowName, wired, made.connections);
       if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set the credentials on the workflow "${workflowName}" (id ${clean(made.id)}) (${client.reason(r)}). It is not published.`);
@@ -1340,7 +1392,7 @@ async function run(inputs: Inputs): Promise<number> {
   const keptLogin = formRef && formRef.name !== FORM.name ? formRef : undefined;
   const codeOn = code && codeWorkflowOn(workflow) === code.ref.id ? code.ref : undefined;
   closingLines(inputs, {
-    workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef,
+    workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, controls, browserRef,
     newMachine, approver: !reused || made010 ? approver : undefined, codeOn, ...(entry ? { entry } : {}), ...(control ? { control } : {}),
   });
   // --profile enterprise: the instance policy, then every step outside n8n's API in one list (profile.mts).

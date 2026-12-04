@@ -3702,6 +3702,9 @@ describe('--control: the RPA Control credential from a key file, stored with its
       ['no key file', setup(fake.url, '--control', 'https://rpa.example.com'), /--control needs --control-key-file: the file that holds the client key RPA Control made for this n8n\./, []],
       ['key file alone', setup(fake.url, '--control-key-file', keyFile(key)), /--control-key-file applies only with --control, RPA Control's address\./, []],
       ['CA file alone', setup(fake.url, '--control-ca-file', keyFile('x')), /--control-ca-file applies only with --control, RPA Control's address\./, []],
+      ['pool alone', setup(fake.url, '--control-pool', 'erp'), /--control-pool applies only with --control, RPA Control's address\./, []],
+      ['a pool RPA Control would not take', withControl(fake.url, keyFile(key), '--control-pool', 'erp pool'), /--control-pool must be a pool's name as RPA Control names it, such as erp: 1 to 63 of A-Z a-z 0-9 \. _ -, starting with a letter or digit\./, [key]],
+      ['a pool as an expression', withControl(fake.url, keyFile(key), '--control-pool', '={{ 1 }}'), /--control-pool must be a pool's name as RPA Control names it/, [key]],
       ['key as the key file', setup(fake.url, '--control', 'https://rpa.example.com', '--control-key-file', key), keyInFlag, [key]],
       ['key in the address', setup(fake.url, '--control', `https://rpa.example.com/?key=${key}`, '--control-key-file', keyFile(key)), keyInFlag, [key]],
       ['key in a repeated flag', setup(fake.url, '--control', key, '--control', 'https://rpa.example.com', '--control-key-file', keyFile(key)), keyInFlag, [key]],
@@ -3724,6 +3727,95 @@ describe('--control: the RPA Control credential from a key file, stored with its
       expectNoSecrets(r.out, secrets);
     }
     expect(fake.state.requests).toEqual([]);
+  });
+
+  it("hands RPA Control on: a new form's Import steps gets this project's RPA Control (never another project's) in the slot it only passes on, and --control-pool in Options → Pool Name for the Workflow File; the closing lines say what the handed-over workflow does", async () => {
+    const ELSEWHERE: Cred = { id: 'c-else', name: 'RPA Control', type: 'rpaControlApi', data: { url: 'https://rpa.example.com', clientKey: 'another-project' }, projectId: 'P-other' };
+    const fake = await n8n({ credentials: [ELSEWHERE] });
+    const key = newKey();
+    const r = await run(withControl(fake.url, keyFile(key), '--control-pool', 'erp'), ENV);
+    expect(r.code, r.out).toBe(0);
+    const mine = controlOf(fake).find((c) => c.projectId === HOME)!;
+    expect(mine.id).not.toBe('c-else');
+    const [wf] = formsOf(fake);
+    const imp = wf.nodes.find((n: any) => n.name === 'Import steps');
+    expect(imp.credentials.rpaControlApi).toEqual({ id: mine.id, name: 'RPA Control' });
+    expect(imp.parameters.options.handOverPool).toBe('erp');
+    // Only Import steps holds it, and only to pass it on.
+    for (const n of wf.nodes.filter((x: any) => x.name !== 'Import steps')) expect(n.credentials ?? {}, n.name).not.toHaveProperty('rpaControlApi');
+    expect(fake.state.requests.filter((x) => x.path.startsWith('/api/v1/credentials/c-else'))).toEqual([]);
+    expect(r.stdout).toContain(`The workflow the form gives you runs desktop bots Through RPA Control with "RPA Control" (id ${mine.id}), on a free machine of the pool "erp".\n`);
+    expect(r.out).not.toContain('No Windows machine is connected');
+    expectNoSecrets(r.out, [key]);
+  });
+
+  it('an existing form: RPA Control and its pool are set where empty and never replaced; without a pool the closing lines say Pool Name is left to fill in, and give the flag', async () => {
+    const fake = await n8n();
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const [wf] = formsOf(fake);
+    const imp = () => formsOf(fake)[0].nodes.find((n: any) => n.name === 'Import steps');
+    const r = await run(withControl(fake.url, keyFile(newKey())), ENV);
+    expect(r.code, r.out).toBe(0);
+    const [control] = controlOf(fake);
+    expect(imp().credentials.rpaControlApi).toEqual({ id: control.id, name: 'RPA Control' });
+    expect(imp().parameters.options).not.toHaveProperty('handOverPool');
+    expect(lines(r.stdout)).toContain(`Set on the form "RPA: Import and approve a bot" (id ${wf.id}), where it was empty: "RPA Control" (id ${control.id}) on "Import steps".`);
+    const noPool = `The workflow the form gives you runs desktop bots Through RPA Control with "RPA Control" (id ${control.id}), with Pool Name left to fill in: the form has no pool. To set it, type it in Options → Pool Name for the Workflow File on "Import steps" in n8n, or run this again with --control-pool "<the pool your client key was made for>" beside --control and --control-key-file.\n`;
+    expect(r.stdout).toContain(noPool);
+    // Run again without --control (for the form's address): the same line, and never the direct connection's.
+    const bare = await run(plain(fake.url), ENV);
+    expect(bare.code, bare.out).toBe(0);
+    expect(bare.stdout).toContain(noPool);
+    expect(bare.out).not.toContain('No Windows machine is connected');
+
+    const pooled = await run(withControl(fake.url, keyFile(newKey()), '--control-pool', 'erp'), ENV);
+    expect(pooled.code, pooled.out).toBe(0);
+    expect(imp().credentials.rpaControlApi).toEqual({ id: control.id, name: 'RPA Control' });
+    expect(imp().parameters.options.handOverPool).toBe('erp');
+    expect(lines(pooled.stdout)).toContain(`Set on the form "RPA: Import and approve a bot" (id ${wf.id}), where it was empty: the pool "erp" in Options → Pool Name for the Workflow File on "Import steps".`);
+    const onPool = `The workflow the form gives you runs desktop bots Through RPA Control with "RPA Control" (id ${control.id}), on a free machine of the pool "erp".\n`;
+    expect(pooled.stdout).toContain(onPool);
+    const bareAgain = await run(plain(fake.url), ENV);
+    expect(bareAgain.stdout).toContain(onPool);
+    expect(bareAgain.out).not.toContain('No Windows machine is connected');
+
+    // Set now: another pool is said, never written over it.
+    const before = JSON.stringify(formsOf(fake));
+    const other = await run(withControl(fake.url, keyFile(newKey()), '--control-pool', 'finance'), ENV);
+    expect(other.code, other.out).toBe(0);
+    expect(JSON.stringify(formsOf(fake))).toBe(before);
+    expect(other.stdout).toContain('The form was left as it is, without what you asked for: in n8n, type "finance" in Options → Pool Name for the Workflow File on "Import steps" (it says "erp"), then publish it again.');
+    expect(other.stdout).not.toContain('where it was empty');
+  });
+
+  it('a project with RPA Control and no RPA Desktop Runner, set up without --control: the closing lines say the form does not pass it on and how to, never "No Windows machine is connected"; another project\'s RPA Control does not count', async () => {
+    const MINE: Cred = { id: 'c-ctl', name: 'RPA Control', type: 'rpaControlApi', data: { url: 'https://rpa.example.com', clientKey: 'mine' }, projectId: HOME };
+    const SECOND: Cred = { ...MINE, id: 'c-ctl-2', name: 'RPA Control (finance)' };
+    const ELSEWHERE: Cred = { ...MINE, id: 'c-else', projectId: 'P-other' };
+    const one = await n8n({ credentials: [MINE, ELSEWHERE] });
+    const r = await run(plain(one.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    // Nothing is put on the form without --control: only said.
+    expect(formsOf(one)[0].nodes.find((n: any) => n.name === 'Import steps').credentials ?? {}).not.toHaveProperty('rpaControlApi');
+    expect(lines(r.stdout)).toContain('Your project has the RPA Control credential "RPA Control" (id c-ctl), but the form does not pass it on, so the desktop bots of the workflow it gives you have no machine to run on. To pass it on, pick it on "Import steps" in n8n as RPA Control (only passed on to the workflow file) and type its pool in Options → Pool Name for the Workflow File, or run this again with --control, --control-key-file and --control-pool "<the pool your client key was made for>".');
+    expect(r.out).not.toContain('No Windows machine is connected');
+    expect(r.out).not.toContain('c-else');
+    // Only listed (ids and names): no credential is read one by one.
+    expect(one.state.requests.filter((x) => /^\/api\/v1\/credentials\/c-/.test(x.path))).toEqual([]);
+
+    const several = await n8n({ credentials: [MINE, SECOND] });
+    const s = await run(plain(several.url), ENV);
+    expect(s.code, s.out).toBe(0);
+    expect(lines(s.stdout)).toContain('Your project has 2 RPA Control credentials, "RPA Control" (id c-ctl) and "RPA Control (finance)" (id c-ctl-2), and the form passes none on, so the desktop bots of the workflow it gives you have no machine to run on. To pass one on, pick it on "Import steps" in n8n as RPA Control (only passed on to the workflow file) and type its pool in Options → Pool Name for the Workflow File.');
+    expect(s.out).not.toContain('No Windows machine is connected');
+
+    // Another project's RPA Control alone: this project has neither, so the direct connection's line, as before.
+    const other = await n8n({ credentials: [ELSEWHERE] });
+    const o = await run(plain(other.url), ENV);
+    expect(o.code, o.out).toBe(0);
+    expect(o.out).toContain('No Windows machine is connected. To connect one, run this again with --windows.');
+    expect(o.out).not.toContain('c-else');
+    expect(o.out).not.toContain('RPA Control credential');
   });
 
   it("through n8n's command line: made with a key file that already holds its address, then tested here with the installed node's own test; one it keeps is not tested", async () => {
