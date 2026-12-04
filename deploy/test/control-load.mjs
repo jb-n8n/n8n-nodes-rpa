@@ -33,7 +33,9 @@
 // listener (RPA_CONTROL_SERVICE_MAX_CONNECTIONS, 8192 by default, which the stack keeps): as many more machines as the
 // cap leaves room for and CAP_EXTRA past it, what the leader holds, its health check on the service listener and on the
 // admin listener, how the new machines were refused, and whether a run could open; then those machines leave again.
-// The leader's death (its container stopped or started again) ends the sweep and is reported with docker's events.
+// The leader's death (its container stopped or started again) ends the sweep and is reported with docker's events. A
+// leader that stops leading and lives on is reported with what both replicas logged about it, and the sweep goes on
+// with the replica that leads next.
 // Last, a straight line through the leader's memory against machines: the memory a machine costs, and how many fit the
 // container's memory limit. Fails only when a run's step ran twice.
 //
@@ -192,7 +194,14 @@ async function logOf(i) {
 
 /** The replica that leads now, by its log: the last of its leadership lines is `leading`. Waits up to 60 s. */
 async function leader() {
-  const deadline = Date.now() + 60_000;
+  const found = await findLeader(60_000);
+  if (typeof found !== 'number') stop(`no single replica leads after 60 s (leading: ${found})`);
+  return found;
+}
+
+/** The replica that leads now, by its log, waiting up to ms; or, when none or both lead then, which do as text. */
+async function findLeader(ms) {
+  const deadline = Date.now() + ms;
   for (;;) {
     const leading = [];
     for (const i of REPLICAS) {
@@ -200,7 +209,7 @@ async function leader() {
       if (last?.msg === 'leading') leading.push(i);
     }
     if (leading.length === 1) return leading[0];
-    if (Date.now() > deadline) stop(`no single replica leads after 60 s (leading: ${leading.join(', ') || 'none'})`);
+    if (Date.now() > deadline) return leading.join(', ') || 'none';
     await sleep(1_000);
   }
 }
@@ -664,7 +673,7 @@ function keyAt(lead, k) {
   // One after another, so callers at once never make the same key twice.
   const next = keyChain.then(async () => {
     while (keysMade.length <= k) {
-      const made = await admin(lead, 'key', 'create', '--pools', POOL, '--name', `load-${keysMade.length + 1}`);
+      const made = await adminWhileLeading(lead, 'key', 'create', '--pools', POOL, '--name', `load-${keysMade.length + 1}`);
       const key = String(made.clientKey).split('@')[0];
       mask(key);
       keysMade.push(key);
@@ -673,6 +682,26 @@ function keyAt(lead, k) {
   });
   keyChain = next.catch(() => {});
   return next;
+}
+
+/**
+ * The admin command line as admin() runs it, sent again (up to 90 s, on either replica) while no replica leads, as the
+ * command's own answer asks; how often it was sent again is counted.
+ */
+const adminRetries = { sent: 0, longestMs: 0 };
+async function adminWhileLeading(lead, ...args) {
+  const t = Date.now();
+  for (let n = 0; ; n++) {
+    try {
+      const answer = await admin(n % 2 === 0 ? lead : 3 - lead, ...args);
+      adminRetries.longestMs = Math.max(adminRetries.longestMs, Date.now() - t);
+      return answer;
+    } catch (e) {
+      if (!/No replica of RPA Control leads/.test(String(e.stderr ?? e.message)) || Date.now() - t > 90_000) throw e;
+      adminRetries.sent++;
+      await sleep(2_000);
+    }
+  }
 }
 
 /** The leader's CPU (cores) and memory over ms, and the runs waiting it counts in the middle. */
@@ -726,12 +755,21 @@ async function dispatchAt(lead, machinesBusy, waitingRuns) {
   const idle = await cpuWindow(lead, DISPATCH_WINDOW_MS);
   const busyKeys = Math.ceil(machinesBusy / RUNS_PER_KEY);
   const held = Array.from({ length: machinesBusy }, () => ({}));
-  const holding = held.map(async (r, w) => oneRun(await keyAt(lead, Math.floor(w / RUNS_PER_KEY)), 1, HOLD_MS, r));
+  // A run whose client key could not be made ends with that as its outcome, so no promise here is left rejected.
+  const run = async (r, k, ...rest) => {
+    try {
+      return await oneRun(await keyAt(lead, k), ...rest);
+    } catch (e) {
+      r.outcome = `no client key: ${String(e.message).split('\n').at(-2) ?? e.message}`.slice(0, 160);
+      return r;
+    }
+  };
+  const holding = held.map((r, w) => run(r, Math.floor(w / RUNS_PER_KEY), 1, HOLD_MS, r));
   const openBy = Date.now() + 120_000;
   while (held.some((r) => r.outcome === undefined && !r.begun) && Date.now() < openBy) await sleep(250);
   const begun = held.filter((r) => r.begun).length;
   const waiting = Array.from({ length: waitingRuns }, () => ({}));
-  const waits = waiting.map(async (r, w) => oneRun(await keyAt(lead, busyKeys + Math.floor(w / RUNS_PER_KEY)), 1, 10, r, { waitMs: 300_000, timeoutMs: 360_000 }));
+  const waits = waiting.map((r, w) => run(r, busyKeys + Math.floor(w / RUNS_PER_KEY), 1, 10, r, { waitMs: 300_000, timeoutMs: 360_000 }));
   await sleep(5_000);
   const saturated = await cpuWindow(lead, DISPATCH_WINDOW_MS);
   await Promise.allSettled([...holding, ...waits]);
@@ -759,7 +797,7 @@ async function sweep() {
   const swapNotes = [await limitMemory(512)];
   await sleep(3_000);
   const since0 = new Date().toISOString();
-  const state0 = await stateOf(lead);
+  let state0 = await stateOf(lead);
   const idle0 = await memoryOf(lead);
   const most = Math.max(SWEEP.at(-1), SERVICE_MAX_CONNECTIONS + CAP_EXTRA) + CONTROL_LIMITS.enrollmentTokenMaxUses;
   const tokens = [];
@@ -788,16 +826,18 @@ async function sweep() {
     }
     return { fresh, enrollSeconds, starting };
   };
+  /** Whether the leader died (its container stopped or started again) or stopped leading (its /metrics says 0). */
   const died = async (startedAt) => {
     const s = await stateOf(lead).catch(() => null);
-    return !s || !s.running || s.startedAt !== startedAt;
+    if (!s || !s.running || s.startedAt !== startedAt) return true;
+    return (await metric(lead, 'rpa_control_leader').catch(() => null)) === 0;
   };
   /** Waits until target machines are connected (300 s at most), then SETTLE_MS; false when the leader died. */
   const settle = async (target, startedAt) => {
     const deadline = Date.now() + 300_000;
     while (connectedNow() < target && Date.now() < deadline) {
       if (await died(startedAt)) return false;
-      await sleep(1_000);
+      await sleep(2_000);
     }
     await sleep(SETTLE_MS);
     return !(await died(startedAt));
@@ -805,7 +845,15 @@ async function sweep() {
   const idleAt = async () => ({
     memory: await memoryOf(lead), countedByLeader: await metric(lead, 'rpa_control_machines_connected').catch(() => null), serviceConnections: await serviceConnections(lead),
   });
-  const stopped = async (since) => ({ events: await controlEvents(since), logLines: await crashLines(lead) });
+  /** What happened when the leader stopped: docker's events, its last fatal lines, both logs; and who leads next. */
+  const stopped = async (since, startedAt) => {
+    const report = { events: await controlEvents(since), logLines: await crashLines(lead), log: await logSummary(Date.parse(since)) };
+    const s = await stateOf(lead).catch(() => null);
+    report.containerLivedOn = Boolean(s?.running && s.startedAt === startedAt);
+    report.nextLeader = await findLeader(60_000);
+    return report;
+  };
+  let leaderChanges = 0;
 
   result.sweep = { cap: SERVICE_MAX_CONNECTIONS, idle: idle0, steps: [], dispatch: [], memoryLimits: swapNotes };
   const targets = [...new Set([...SWEEP, ...DISPATCH.map(([m]) => m)])].sort((a, b) => a - b);
@@ -835,15 +883,21 @@ async function sweep() {
         alive = !(await died(state0.startedAt));
       }
     }
-    if (!alive) step.leaderStopped = await stopped(since0);
+    if (!alive) step.leaderStopped = await stopped(since0, state0.startedAt);
     result.sweep.steps.push(step);
-    say(`sweep: ${target} machines, ${step.connected} connected; leader ${step.idle?.memory?.rss} MiB idle${step.runs ? `, ${step.runs.leaderRssPeakMiB} MiB with ${M} runs` : ''}${alive ? '' : '; THE LEADER STOPPED'}`);
+    say(`sweep: ${target} machines, ${step.connected} connected; leader ${step.idle?.memory?.rss} MiB idle${step.runs ? `, ${step.runs.leaderRssPeakMiB} MiB with ${M} runs` : ''}${alive ? '' : `; THE LEADER STOPPED (${step.leaderStopped.log.leadership.slice(-3).join(' / ')}); next: ${step.leaderStopped.nextLeader}`}`);
+    // The sweep goes on with the replica that leads next, twice at most.
+    if (!alive && typeof step.leaderStopped.nextLeader === 'number' && ++leaderChanges <= 2) {
+      lead = step.leaderStopped.nextLeader;
+      state0 = await stateOf(lead);
+      alive = true;
+    }
     if (!alive) break;
   }
   if (alive) {
     result.sweep.capTest = await capTest(lead, grow);
     alive = !(await died(state0.startedAt));
-    if (!alive) result.sweep.capTest.leaderStopped = await stopped(since0);
+    if (!alive) result.sweep.capTest.leaderStopped = await stopped(since0, state0.startedAt);
   }
   result.sweep.audit = await diskOf('audit_outbox');
   result.sweep.limit512 = fit(result.sweep, idle0, typeof idle0.limit === 'number' ? idle0.limit : 512);
@@ -857,7 +911,9 @@ async function sweep() {
   swapNotes.push(await limitMemory(SECOND_LIMIT_MIB));
   for (const i of REPLICAS) await docker('restart', '-t', '10', replica(i));
   await sleep(15_000);
-  lead = await leader();
+  const found = await findLeader(60_000);
+  if (typeof found !== 'number') throw new Error(`no single replica leads after both started again (leading: ${found})`);
+  lead = found;
   await sleep(10_000);
   const since1 = new Date().toISOString();
   const state1 = await stateOf(lead);
@@ -880,15 +936,43 @@ async function sweep() {
     second.capTest = await capTest(lead, grow, comeBack.length);
     alive = !(await died(state1.startedAt));
   }
-  if (!alive) second.leaderStopped = await stopped(since1);
+  if (!alive) second.leaderStopped = await stopped(since1, state1.startedAt);
   result.sweep.second = second;
   say(`sweep at ${SECOND_LIMIT_MIB} MiB: ${second.step.connected} connected; leader ${second.step.idle?.memory?.rss} MiB idle, ${second.step.runs?.leaderRssPeakMiB} MiB with runs${alive ? '' : '; THE LEADER STOPPED'}`);
   result.sweep.audit = await diskOf('audit_outbox');
+}
 
+/** The end of a sweep, also when it failed: both logs since it began, steps run twice, the load process's own delay. */
+async function sweepEnd() {
+  if (result.sweep) result.sweep.log = await logSummary(sweepStartMs).catch((e) => ({ error: e.message.slice(0, 120) }));
+  if (result.sweep) result.sweep.adminRetries = adminRetries;
   const twice = [...stepsRun].filter(([, counts]) => [...counts.values()].some((n) => n > 1)).map(([runId]) => runId);
   if (twice.length > 0) failures.push(`${twice.length} run(s) had a step run more than once: ${twice.slice(0, 5).join(', ')}`);
   result.client = { machineLegRefusals: sortedObject(legRefusals), loadProcessLoopDelayMs: { p99: Math.round(loop.percentile(99) / 1e6), max: Math.round(loop.max / 1e6) } };
-  result.failures = failures;
+}
+const sweepStartMs = Date.now();
+
+/**
+ * What both replicas logged since a time (ms): each change of leadership as a line, lease renewals that failed and
+ * every warning and error by count (refusals of a connection or request are left out: the table counts them apart).
+ */
+async function logSummary(sinceMs) {
+  const leadership = [];
+  const leaseFailures = new Map();
+  const errors = new Map();
+  const warnings = new Map();
+  for (const i of REPLICAS) {
+    for (const l of await logOf(i).catch(() => [])) {
+      if (!(l.at >= sinceMs)) continue;
+      if (l.msg === 'leading' || l.msg === 'stopped leading') leadership.push(`${l.time.slice(11, 23)} replica ${i} ${l.msg} (${l.reason ?? ''}${l.epoch !== undefined ? `, epoch ${l.epoch}` : ''})`);
+      else if (l.msg === 'could not reach the leader row') tally(leaseFailures, `replica ${i}${l.leading ? ' (leading)' : ''}: ${l.error?.code ?? l.error?.message ?? 'error'}`);
+      if (l.msg === 'upgrade refused' || l.msg === 'request') continue;
+      if (l.level === 'error') tally(errors, `replica ${i}: ${l.msg}${l.error?.code ? ` (${l.error.code})` : ''}`);
+      else if (l.level === 'warn') tally(warnings, `replica ${i}: ${l.msg}${l.error?.code ? ` (${l.error.code})` : ''}`);
+    }
+  }
+  leadership.sort();
+  return { leadership, leaseRenewalFailures: sortedObject(leaseFailures), errors: sortedObject(errors), warnings: sortedObject(warnings) };
 }
 
 /**
@@ -998,7 +1082,7 @@ function sweepTable() {
     rows.push([`${fmtN(s.machines)} machines: leader memory, idle`, mem(s.idle?.memory)]);
     if (s.runs) rows.push([`${fmtN(s.machines)} machines: ${s.runs.workers} runs at once for ${STEADY_S} s`, `${s.runs.runs} runs (${Object.entries(s.runs.outcomes).map(([k, v]) => `${v} ${k}`).join(', ')}); open p50 ${s.runs.openMs.p50} ms, p99 ${s.runs.openMs.p99} ms; leader RSS ${s.runs.leaderRssPeakMiB} MiB at most; ${s.runs.serviceConnectionsPeak} connections at most`]);
     if (s.churn) rows.push([`${fmtN(s.machines)} machines: after ${fmtN(s.churn.runs)} short runs (${s.churn.runsPerMachine} a machine)`, `${mem(s.afterChurn?.memory)}; outcomes ${Object.entries(s.churn.outcomes).map(([k, v]) => `${v} ${k}`).join(', ')}`]);
-    if (s.leaderStopped) rows.push([`${fmtN(s.machines)} machines: THE LEADER STOPPED`, `${s.leaderStopped.events.join('; ')}${s.leaderStopped.logLines.length ? `; ${s.leaderStopped.logLines.join(' / ')}` : ''}`]);
+    if (s.leaderStopped) rows.push([`${fmtN(s.machines)} machines: THE LEADER STOPPED`, stoppedText(s.leaderStopped)]);
   }
   for (const d of sw.dispatch ?? []) {
     rows.push([`Dispatch: ${fmtN(d.machines)} machines all busy, ${d.runsWaiting} runs waiting`, `leader CPU ${d.saturated.cpuCores} cores (${d.idle.cpuCores} with the machines idle and none waiting); runs waiting counted ${d.saturated.runsWaiting}; RSS ${d.saturated.memory?.rss} MiB; ${d.busyRunsBegun} busy runs began; waiting runs: ${Object.entries(d.waitingOutcomes).map(([k, v]) => `${v} ${k}`).join(', ')}`]);
@@ -1011,7 +1095,7 @@ function sweepTable() {
     }
     rows.push([`${label}: ${c.added} machines more (room ${c.room} under the cap of ${fmtN(SERVICE_MAX_CONNECTIONS)})`, `${c.addedConnected} connected; ${c.serviceConnections} connections on the leader's service port, ${fmtN(c.machinesConnected)} machines connected (leader counts ${c.countedByLeader}); ${mem(c.memory)}`]);
     rows.push([`${label}: at the cap`, `health on the service listener ${c.healthServiceListener}, on the admin listener ${c.healthAdminListener}; the new machines were refused: ${Object.entries(c.refusalsOfTheNewOnes).map(([k, v]) => `${v} × ${k}`).join('; ') || 'never'}; machines connected before that lost their connection: ${c.connectedBeforeThatLostTheirConnection}; a run: ${c.aRun}; after the new ones left: ${c.afterTheyLeft?.serviceConnections} connections, service health ${c.afterTheyLeft?.healthServiceListener}`]);
-    if (c.leaderStopped) rows.push([`${label}: THE LEADER STOPPED`, c.leaderStopped.events.join('; ')]);
+    if (c.leaderStopped) rows.push([`${label}: THE LEADER STOPPED`, stoppedText(c.leaderStopped)]);
   };
   cap(sw.capTest, `${sw.idle?.limit} MiB limit`);
   const line = (f, label) => {
@@ -1022,14 +1106,32 @@ function sweepTable() {
   rows.push(['Memory limits set', (sw.memoryLimits ?? []).join('; ')]);
   const s2 = sw.second;
   if (s2) {
-    rows.push([`${s2.limitMiB} MiB limit: ${fmtN(s2.step?.machines)} machines again (both replicas started again)`, `${fmtN(s2.step?.connected)} connected in ${s2.step?.connectSeconds} s; idle ${mem(s2.step?.idle?.memory)}; with ${M} runs RSS ${s2.step?.runs?.leaderRssPeakMiB} MiB at most${s2.leaderStopped ? `; THE LEADER STOPPED: ${s2.leaderStopped.events.join('; ')}` : ''}`]);
+    rows.push([`${s2.limitMiB} MiB limit: ${fmtN(s2.step?.machines)} machines again (both replicas started again)`, `${fmtN(s2.step?.connected)} connected in ${s2.step?.connectSeconds} s; idle ${mem(s2.step?.idle?.memory)}; with ${M} runs RSS ${s2.step?.runs?.leaderRssPeakMiB} MiB at most${s2.leaderStopped ? `; THE LEADER STOPPED: ${stoppedText(s2.leaderStopped)}` : ''}`]);
     cap(s2.capTest, `${s2.limitMiB} MiB limit`);
   }
   if (sw.audit) rows.push(['Audit events stored (audit_outbox, indexes included)', `${fmtN(sw.audit.rows)} events, ${fmtN(sw.audit.bytes)} bytes, ${fmtN(sw.audit.bytesPerRow)} bytes an event`]);
+  const counts = (o) => Object.entries(o ?? {}).map(([k, v]) => `${v} × ${k}`).join('; ') || 'none';
+  if (sw.log) {
+    rows.push(['Leadership (both replicas, whole sweep)', sw.log.leadership?.join('; ') || (sw.log.error ? `not read: ${sw.log.error}` : 'none logged')]);
+    rows.push(['Lease renewals that failed; errors logged', `${counts(sw.log.leaseRenewalFailures)}; ${counts(sw.log.errors)}`]);
+    rows.push(['Warnings logged', counts(sw.log.warnings)]);
+  }
+  if (sw.adminRetries?.sent) rows.push(['Admin commands sent again while no replica led', `${sw.adminRetries.sent} times; the longest took ${seconds(sw.adminRetries.longestMs)} s`]);
   rows.push(['Machine legs refused (whole test)', Object.entries(r.client?.machineLegRefusals ?? {}).map(([k, v]) => `${v} × ${k}`).join('; ') || 'none']);
   rows.push(['Load generator event loop delay', `p99 ${r.client?.loadProcessLoopDelayMs?.p99} ms, max ${r.client?.loadProcessLoopDelayMs?.max} ms`]);
   rows.push(['Correctness', failures.length ? `FAILED: ${failures.join('; ')}` : 'no step ran twice']);
   return ['| Measure | Result |', '|---|---|', ...rows.map(([k, v]) => `| ${k} | ${String(v).replaceAll('|', '/')} |`)].join('\n');
+}
+/** A stop of the leader as text: docker's events, whether its container lived on, the leadership lines, who led next. */
+function stoppedText(st) {
+  return [
+    st.events?.length ? `docker: ${st.events.join(', ')}` : 'docker: no death, kill or start',
+    st.containerLivedOn === undefined ? null : st.containerLivedOn ? 'its container lived on' : 'its container stopped or started again',
+    st.logLines?.length ? st.logLines.join(' / ') : null,
+    st.log?.leadership?.length ? `leadership: ${st.log.leadership.slice(-4).join(', ')}` : null,
+    st.log?.leaseRenewalFailures && Object.keys(st.log.leaseRenewalFailures).length ? `lease renewals that failed: ${Object.entries(st.log.leaseRenewalFailures).map(([k, v]) => `${v} × ${k}`).join(', ')}` : null,
+    st.nextLeader === undefined ? null : `replica leading next: ${st.nextLeader}`,
+  ].filter(Boolean).join('; ');
 }
 const fmtN = (n) => (n === null || n === undefined ? '-' : Number(n).toLocaleString('en-US'));
 
@@ -1065,9 +1167,12 @@ function table() {
 let status = 0;
 try {
   await (SWEEP.length ? sweep() : measure());
+  if (SWEEP.length) await sweepEnd();
+  result.failures = failures;
   status = failures.length ? 1 : 0;
 } catch (e) {
   process.stderr.write(`control-load: the measurement failed: ${e.stack ?? e}\n`);
+  if (SWEEP.length) await sweepEnd().catch(() => {});
   result.failures = [...failures, `the measurement failed: ${e.message}`];
   status = 2;
 } finally {
