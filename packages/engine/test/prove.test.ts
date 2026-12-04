@@ -116,6 +116,23 @@ describe('proveScript', () => {
     const lenient = await prove(script, state);
     expect(lenient.ok).toBe(true);
   });
+  it('judges the agent\'s steps by position: an approved step with the same intent may still match by its fallback', async () => {
+    // The sidebar release (Shuffle seed 38329 has it) has no navigation landmark, so the approved "Open Service" matches
+    // only by its fallback, as on every run of the approved steps. The agent's own "Open Service" matches by its primary.
+    portal.setState({ nav: 'sidebar' });
+    const state = await healingState();
+    const script = baselineScript(portal.url, 2);
+    script.steps.splice(4, 0, { intent: 'Open Service', click: { role: 'link', name: 'Service', exact: true } });
+    const r = await prove(script, { ...state, checkFallbacksFrom: 4 });
+    expect(r.reasons).toEqual([]);
+    expect(r.ok).toBe(true);
+    // The agent's step is still judged: with the approved step's locator it matches only by the fallback, and fails.
+    const own = baselineScript(portal.url, 2);
+    own.steps.splice(4, 0, { intent: 'Open Service', click: { role: 'link', name: 'Service', exact: true, within: { role: 'navigation' }, fallbacks: [{ css: '#nav-service' }] } });
+    const strict = await prove(own, { ...state, checkFallbacksFrom: 4 });
+    expect(strict.ok).toBe(false);
+    expect(strict.reasons).toEqual(['step "Open Service" matched only by fallback 1 during prove']);
+  });
   it('fails on a blocked request and masks every reason', async () => {
     const state = await healingState();
     const script = baselineScript(portal.url, 2);
