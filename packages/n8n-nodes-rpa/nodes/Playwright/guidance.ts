@@ -258,8 +258,6 @@ export const CAUSES: readonly Cause[] = [
   { code: 'locked_out', when: "a run changed this Site Login's password earlier in this execution", is: says('was changed earlier in this execution'), guidance: fixed(PASSWORD_CHANGED_GUIDANCE), decidedBy: 'person' },
   { code: 'locked_out', when: 'a login failure before the upgrade from 0.1.0 stopped every account of the Site Login', is: says('before the upgrade stopped every account'), guidance: fixed(LOCKED_BEFORE_UPGRADE_GUIDANCE), decidedBy: 'person' },
   { code: 'incomplete', when: 'self-repair went in circles or used its actions or tokens', is: (m) => repairStopped('incomplete', m), guidance: fixed(REPAIR_STOPPED_GUIDANCE), decidedBy: 'agent', docs: 'a-repair-that-stops' },
-  // incomplete because a repair's proof did not pass: its own cause goes here, with the engine's words and its sentence,
-  // beside the repair that stops (the code's guidance names no cause of its own for it).
   { code: 'incomplete', when: 'a download was of a type its step does not accept', is: (m) => DOWNLOAD_TYPE_WORDS.test(m), guidance: fixed(DOWNLOAD_TYPE_GUIDANCE), decidedBy: 'person' },
   { code: 'policy_violation', when: 'the step document does not follow the steps format', is: says(INVALID_STEPS_WORDS), guidance: fixed(INVALID_STEPS_GUIDANCE), decidedBy: 'agent' },
   { code: 'drift_detected', when: 'a repair of these steps already failed, so AI Repair did not run', is: says(REPAIR_HELD_WORDS), guidance: fixed(REPAIR_HELD_GUIDANCE), decidedBy: 'agent', docs: 'a-failed-repair-does-not-try-again' },

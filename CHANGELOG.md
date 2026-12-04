@@ -642,6 +642,17 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   code than the step types, such as a code by email for steps that type an authenticator app's code, the sign-in step
   now stops `auth_blocked` and says what the site asks for and what the Site Login has. Before, the step reported
   success after 5 s, the run failed `drift_detected` at a later step, and AI Repair could start.
+- **Messages that say what to do.** The guidance for `not_found` and `incomplete` no longer restates the error, and a
+  refused download type, an invalid step document, a step that opens a site that is not allowed and a form that posts
+  to one each name the option to change. `lock_lost` names the queue operation that got it. A repair's approval email
+  says `as approved in version N` for a step the repair kept and `the AI describes it as` for one the model wrote (it
+  said "the author calls it" for both). An evidence line says "1 row". With **Source** on automatic, Playwright code in
+  Python, Java or C# is refused at once with what to record instead.
+- **The setup command waits for an n8n that is still starting** in its container, up to 60 s, instead of sending a
+  person to make an API key. `--browser-url` without `RPA_BROWSER_TOKEN` uses the project's RPA Browser as it is and
+  says so, or stops when there is none; an option it cannot use is answered in one line. The one-time-code workflow's
+  notes say to pick **RPA: Approved steps** on **Get app steps** whatever the source, because n8n checks every node
+  before it publishes.
 - **A second click on an open menu keeps it open (desktop).** A click on a menu that opens a submenu, or on a split
   button, opened it when it was closed and closed it again when it was open, so steps that click the same menu twice,
   as an AI repair may write them, failed on their next run; and a menu that did not open still counted as a success.
