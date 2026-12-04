@@ -8,33 +8,38 @@
 #   rpa policy apply <file>                                    runner\RpaPolicy.exe apply <file>: it shows the change
 #                                                              and asks before it applies it
 #   rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] runner\RpaSupervisor.exe enroll: enrolls this machine
-#              [-Proxy <address or PAC URL>                    with RPA Control and switches it to dial out; the
-#              [-ProxyCredentialFile <file> | -ProxyCredential]] enrollment token is read from the input (piped, or
-#              [-ControlCa <file>]                             typed hidden), never from the command line. Only an
-#                                                              install with -Unattended whose service RPA Supervisor
+#              [{-Proxy <address or PAC URL> |                 with RPA Control and switches it to dial out; the
+#                -ProxyFile <file>}                            enrollment token is read from the input (piped, or
+#              [-ProxyCredentialFile <file> | -ProxyCredential]] typed hidden), never from the command line. Only an
+#              [-ControlCa <file>]                             install with -Unattended whose service RPA Supervisor
 #                                                              is registered is switched. Without -KeepInbound it
 #                                                              removes the inbound firewall rules, and the RPA
 #                                                              Supervisor then listens on 127.0.0.1 only. -Proxy: the
 #                                                              proxy it reaches RPA Control through (else the
-#                                                              machine's WinHTTP proxy, else directly), with the
-#                                                              proxy's user name and password from a file (two
-#                                                              lines) or asked for (-ProxyCredential), never on the
-#                                                              command line. -ControlCa: the root CA RPA Control's
-#                                                              certificate must chain to (else the Windows trust
-#                                                              store). See docs/install/windows-proxy.md. On a
+#                                                              machine's WinHTTP proxy, else directly). What follows
+#                                                              -Proxy is on the command lines of the cmd.exe and
+#                                                              powershell.exe rpa.cmd starts, which process auditing
+#                                                              records: a value with a query (a PAC URL's query can
+#                                                              hold a key) is refused there, and goes in a file given
+#                                                              with -ProxyFile, whose one line is read as -Proxy is.
+#                                                              The proxy's user name and password come from a file
+#                                                              (two lines) or are asked for (-ProxyCredential), never
+#                                                              on the command line. -ControlCa: the root CA RPA
+#                                                              Control's certificate must chain to (else the Windows
+#                                                              trust store). See docs/install/windows-proxy.md. On a
 #                                                              machine enrolled already, RPA Control refuses its name
 #                                                              (another key): to change the route use rpa set-route.
-#   rpa set-route [-Proxy <address or PAC URL>                 runner\RpaSupervisor.exe set-route: changes how this
-#              [-ProxyCredentialFile <file> | -ProxyCredential]] enrolled machine reaches RPA Control, without an
-#              [-ControlCa <file>]                             enrollment or token: the proxy is the one given now
-#                                                              (none without -Proxy); a machine that pins a CA must
-#                                                              be given -ControlCa again (the same file keeps the
-#                                                              pin, another replaces it), as set-route never stops
-#                                                              pinning. RPA Control
-#                                                              must answer by the new route first, else nothing is
-#                                                              changed; then connection.json gets the new route and
-#                                                              the RPA Supervisor is restarted. The same parameters
-#                                                              and refusals as rpa enroll's, the secrets the same way.
+#   rpa set-route [{-Proxy <address or PAC URL> |              runner\RpaSupervisor.exe set-route: changes how this
+#                -ProxyFile <file>}                            enrolled machine reaches RPA Control, without an
+#              [-ProxyCredentialFile <file> | -ProxyCredential]] enrollment or token: the proxy is the one given now
+#              [-ControlCa <file>]                             (none without -Proxy or -ProxyFile); a machine that
+#                                                              pins a CA must be given -ControlCa again (the same file
+#                                                              keeps the pin, another replaces it), as set-route never
+#                                                              stops pinning. RPA Control must answer by the new route
+#                                                              first, else nothing is changed; then connection.json
+#                                                              gets the new route and the RPA Supervisor is restarted.
+#                                                              The same parameters and refusals as rpa enroll's, the
+#                                                              secrets the same way.
 #   rpa set-password                                           Stores a new password of the bot user (after your
 #                                                              directory or vault changed it) where the install keeps
 #                                                              it: for the RPA Supervisor (-Unattended) or for
@@ -71,6 +76,7 @@ param(
   [string]$Name,
   [switch]$KeepInbound,
   [string]$Proxy,
+  [string]$ProxyFile,
   [string]$ProxyCredentialFile,
   [switch]$ProxyCredential,
   [string]$ControlCa
@@ -640,14 +646,43 @@ function Get-RpaDiagFacts([string]$InstallDir, [string]$DataDir, [bool]$Enrolled
   $lines
 }
 
-# The route parameters rpa enroll and rpa set-route take (-Proxy, -ProxyCredentialFile or -ProxyCredential,
-# -ControlCa), checked before a token or a credential is read: Refusal (what is wrong, with "Nothing was changed.", or
-# nothing), ProxyText, CaFile (the full path of -ControlCa) and Credential (read from -ProxyCredentialFile;
-# -ProxyCredential asks for it afterwards). The proxy goes to the program on its input, never on its command line.
-function Get-RpaRouteGiven([string]$ProxyGiven, [string]$CredentialFile, [bool]$AskCredential, [string]$CaGiven) {
+# The proxy in a file (-ProxyFile): its one line, an address or a PAC URL as -Proxy takes it (Test-RpaProxyText), as
+# text without the white space around it. A file that is missing, longer than 8 KiB, or without exactly that line is
+# refused, and no message holds what is in it: a PAC URL's query can hold a key. The text goes through no command and
+# no pipeline (PowerShell's module logging records both).
+function Read-RpaProxyFile([string]$Path) {
+  $file = New-Object IO.FileInfo $Path
+  if (-not $file.Exists) { throw 'There is no such file.' }
+  if ($file.Length -gt 8192) { throw "The file is longer than a proxy's address or a PAC URL: put only that in it, on one line." }
+  $lines = [IO.File]::ReadAllText($file.FullName).TrimEnd("`r", "`n").Split([string[]]@("`r`n", "`n"), [StringSplitOptions]::None)
+  if ($lines.Count -ne 1 -or -not (Test-RpaProxyText $lines[0])) { throw "The file does not hold one line with the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it, and nothing else." }
+  $text = $lines[0].Trim()
+  $lines = $null
+  $text
+}
+
+# The route parameters rpa enroll and rpa set-route take (-Proxy or -ProxyFile, -ProxyCredentialFile or
+# -ProxyCredential, -ControlCa), checked before a token or a credential is read: Refusal (what is wrong, with "Nothing
+# was changed.", or nothing), ProxyText (-Proxy, or read from -ProxyFile), CaFile (the full path of -ControlCa) and
+# Credential (read from -ProxyCredentialFile; -ProxyCredential asks for it afterwards). The proxy goes to the program on
+# its input, never on its command line. But what follows -Proxy is on the command lines of the cmd.exe and
+# powershell.exe that rpa.cmd starts, which process auditing (event 4688), Sysmon and EDR agents record: so a value with
+# a query, where a PAC URL can hold a key, is refused there, and comes from -ProxyFile.
+function Get-RpaRouteGiven([string]$ProxyGiven, [string]$CredentialFile, [bool]$AskCredential, [string]$CaGiven, [string]$ProxyFile) {
   $result = @{ Refusal = $null; ProxyText = $ProxyGiven.Trim(); CaFile = $null; Credential = $null }
   $credentialGiven = [bool]($AskCredential -or $CredentialFile)
   $refusal = $null
+  if ($result.ProxyText -and $ProxyFile) { $refusal = 'Give the proxy one way: -Proxy or -ProxyFile.' }
+  elseif ($result.ProxyText.Contains('?')) { $refusal = 'A PAC URL with a query can hold a key, and what follows -Proxy is on a command line that process auditing records. Put the URL in a file and give it with -ProxyFile <file>.' }
+  if ($refusal) { $result.Refusal = '{0} Nothing was changed.' -f $refusal; return $result }
+  # The proxy from its file, which only an administrator may have put where it is (Get-RpaFilePlaceProblem), like the
+  # files below: it picks the way to RPA Control. A path that cannot be resolved is refused, never read.
+  if ($ProxyFile) {
+    try { $placeProblem = Get-RpaFilePlaceProblem (Get-RpaTypedPath $ProxyFile) } catch { $placeProblem = '{0} cannot be used: {1}' -f $ProxyFile, $_.Exception.Message }
+    if ($placeProblem) { $result.Refusal = '{0} Nothing was changed.' -f $placeProblem; return $result }
+    try { $result.ProxyText = Read-RpaProxyFile (Get-RpaTypedPath $ProxyFile) }
+    catch { $result.Refusal = 'The proxy could not be read from {0}: {1} Nothing was changed.' -f $ProxyFile, $_.Exception.Message; return $result }
+  }
   if ($result.ProxyText -and -not (Test-RpaProxyText $result.ProxyText)) { $refusal = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential." }
   elseif ($credentialGiven -and -not $result.ProxyText) { $refusal = '-ProxyCredential and -ProxyCredentialFile go with -Proxy, the proxy they are for.' }
   elseif ($AskCredential -and $CredentialFile) { $refusal = "Give the proxy's credentials one way: -ProxyCredentialFile or -ProxyCredential." }
@@ -675,7 +710,7 @@ $show = Join-Path $PSScriptRoot 'Show-RpaConnection.ps1'
 $given = @{}
 if ($ShowTokens) { $given.ShowTokens = $true }
 if ($Address) { $given.Address = $Address }
-$enrollGiven = [bool]($ControlUrl -or $Name -or $KeepInbound -or $Proxy -or $ProxyCredentialFile -or $ProxyCredential -or $ControlCa)
+$enrollGiven = [bool]($ControlUrl -or $Name -or $KeepInbound -or $Proxy -or $ProxyFile -or $ProxyCredentialFile -or $ProxyCredential -or $ControlCa)
 
 if ($Command -eq 'connection' -and -not $Action -and -not $File -and -not $enrollGiven) {
   & $show @given
@@ -714,7 +749,7 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
   }
 
   # The route to RPA Control, checked before the token is read: the same refusals as the installer's.
-  $routeGiven = Get-RpaRouteGiven $Proxy $ProxyCredentialFile ([bool]$ProxyCredential) $ControlCa
+  $routeGiven = Get-RpaRouteGiven $Proxy $ProxyCredentialFile ([bool]$ProxyCredential) $ControlCa $ProxyFile
   if ($routeGiven.Refusal) {
     Write-Output $routeGiven.Refusal
     exit 1
@@ -816,12 +851,12 @@ if ($Command -eq 'set-route' -and -not $Action -and -not $File -and $given.Count
   $pinned = $false
   try { $pinned = [bool](([IO.File]::ReadAllText($connectionFile) | ConvertFrom-Json).ca) } catch { }
   if ($pinned -and -not $ControlCa) {
-    $routeGiven = @{ ProxyText = $(if ($Proxy) { 'given' } else { '' }); CaFile = $null }
+    $routeGiven = @{ ProxyText = $(if ($Proxy -or $ProxyFile) { 'given' } else { '' }); CaFile = $null }
     $credential = $null
     $lines = @()
   } else {
     # The new route, checked before a credential is asked for: the same refusals as rpa enroll's.
-    $routeGiven = Get-RpaRouteGiven $Proxy $ProxyCredentialFile ([bool]$ProxyCredential) $ControlCa
+    $routeGiven = Get-RpaRouteGiven $Proxy $ProxyCredentialFile ([bool]$ProxyCredential) $ControlCa $ProxyFile
     if ($routeGiven.Refusal) {
       Write-Output $routeGiven.Refusal
       exit 1
@@ -1053,9 +1088,10 @@ Write-Output '  rpa connection [-ShowTokens] [-Address <name or address>]   the 
 Write-Output '  rpa status                                                 the programs, the mode, the sessions and RPA Control'
 Write-Output '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
 Write-Output '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
-Write-Output '             [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
-Write-Output '  rpa set-route [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
-Write-Output '                                                             changes how this enrolled machine reaches RPA Control (no token)'
+Write-Output '             [{-Proxy <address or PAC URL> | -ProxyFile <file>} [-ProxyCredentialFile <file> | -ProxyCredential]]'
+Write-Output '             [-ControlCa <file>]'
+Write-Output '  rpa set-route [{-Proxy <address or PAC URL> | -ProxyFile <file>} [-ProxyCredentialFile <file> | -ProxyCredential]]'
+Write-Output '                [-ControlCa <file>]                          changes how this enrolled machine reaches RPA Control (no token)'
 Write-Output '  rpa set-password                                           stores a new password of the bot user (read from the input)'
 Write-Output '  rpa diag [<folder or .zip file>]                           writes one zip for support, without passwords, tokens or keys'
 exit 1

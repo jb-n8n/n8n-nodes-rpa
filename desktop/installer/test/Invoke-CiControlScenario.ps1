@@ -29,7 +29,9 @@
 #      refused (the machine pins a CA, nothing changed); rpa set-route with a wrong proxy
 #      password is refused by its check (nothing written, the supervisor not restarted, still online); then the
 #      proxy's password changes, rpa set-route gives the new one, and the same machine (name and machine id) is online
-#      again through the proxy, without a token.
+#      again through the proxy, without a token. Then rpa set-route -ProxyFile with a PAC file's URL that holds a
+#      made-up key in its query, at a port where nothing listens: refused by its check, nothing changed, and the key in
+#      no output, log or connection.json (and, as a planted value, in no PowerShell log and no command line).
 #   6. The scenario as an n8n worker against that install: the worker leg with the client key, RPA Control's ready, then
 #      every step goes worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
 #
@@ -318,6 +320,27 @@ $line | & dotnet $Scenario --describe-input
   Assert (-not $leaked) "neither what rpa set-route says, connection.json nor the supervisor's log holds the new proxy password"
   $connectionText = $after
   Remove-Item -LiteralPath "$Work\proxy-credential-wrong", "$Work\proxy-credential-new"
+
+  # A PAC file's URL with a key in its query, given in a file (-ProxyFile) as the proxy guide says, so that it is on no
+  # command line: a planted value, which the check of PowerShell's logs afterwards looks for in the event logs, the
+  # transcripts and the command line of every process started since. Nothing listens at its port, so RPA Control is not
+  # reached by that route: nothing is written and the RPA Supervisor is not restarted.
+  $pacKey = 'rpa-ci-pac-key-' + [guid]::NewGuid().ToString('N')
+  Add-Planted 'the key in a PAC file''s URL in rpa set-route -ProxyFile' $pacKey
+  Write-SecretFile "$Work\proxy-pac-url" "http://127.0.0.1:9/proxy.pac?key=$pacKey`r`n"
+  $supervisorProcess = (Get-CimInstance Win32_Service -Filter "Name = 'RPA Supervisor'").ProcessId
+  $global:LASTEXITCODE = 0
+  $said = @(& $rpaCmd set-route -ProxyFile "$Work\proxy-pac-url" -ControlCa "$Work\ca.cer" 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  Remove-Item -LiteralPath "$Work\proxy-pac-url"
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 1 -and @($said | Where-Object { $_ -like "RPA Control at $public could not be reached by the route given: *" }).Count -eq 1 -and $said -contains 'Nothing was changed: this machine keeps the route it had, and the RPA Supervisor was not restarted.') "rpa set-route -ProxyFile with a PAC file that cannot be fetched is refused by its check (exit code $code)"
+  Assert ([IO.File]::ReadAllText((Join-Path $data 'connection.json')) -eq $connectionText) 'connection.json is as it was'
+  Assert ($supervisorProcess -and $supervisorProcess -eq (Get-CimInstance Win32_Service -Filter "Name = 'RPA Supervisor'").ProcessId) 'the RPA Supervisor was not restarted'
+  $supervisorLog = [string](Get-Content -Raw -LiteralPath (Join-Path $data 'supervisor\supervisor.log'))
+  $installLog = [IO.File]::ReadAllText((Join-Path $Install 'install.log'))
+  $leaked = ($said -join "`n").Contains($pacKey) -or $supervisorLog.Contains($pacKey) -or $installLog.Contains($pacKey) -or $connectionText.Contains($pacKey)
+  Assert (-not $leaked) "neither what rpa set-route says, the supervisor's log, install.log nor connection.json holds the PAC file's key"
 
   # The new install's policy allows no app yet: the two demo apps, as for the install before. Then no session of the
   # new bot user is left from the install's first sign-in, so the run's session is the supervisor's own.

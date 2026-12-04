@@ -249,10 +249,13 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   `control release <name>`), a failed upgrade puts the earlier version back, and an older MSI is refused
   ([Installing RPA on many Windows machines](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md)).
 - **An outbound proxy**: `-Proxy <address or PAC URL>` on the installers, `rpa enroll` and `rpa set-route` (`PROXY` on
-  the MSI), else the machine's WinHTTP proxy, else directly. The proxy's user name and password come from a file
-  (`-ProxyCredentialFile`) or a prompt (`-ProxyCredential`), never inside `-Proxy`, and the machine keeps them
-  encrypted for itself. Without them, a proxy that asks gets the machine's account; a proxy named by a PAC file fetched
-  over `http://` gets nothing. `rpa status` and the RPA Supervisor's log show the route
+  the MSI), else the machine's WinHTTP proxy, else directly. `rpa enroll` and `rpa set-route` also take the proxy from
+  a file (`-ProxyFile <file>`, in a folder only administrators can change) and refuse a `-Proxy` URL with a query: a
+  PAC URL's query can hold a key, and what follows `-Proxy` there is on a command line that process auditing records.
+  The proxy's user name and password come from a file (`-ProxyCredentialFile`) or a prompt (`-ProxyCredential`), never
+  inside `-Proxy`, and the machine keeps them encrypted for itself. Without them, a proxy that asks gets the machine's
+  account; a proxy named by a PAC file fetched over `http://` gets nothing. `rpa status` and the RPA Supervisor's log
+  show the route
   ([Windows machines behind a proxy](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-proxy.md)).
 - **A pinned CA**: with `-ControlCa <file>` (`CONTROL_CA`, a full path), a root CA in PEM or DER, the machine accepts
   only an RPA Control certificate that chains to that CA, so a proxy that inspects TLS is refused. Without it, the
@@ -603,6 +606,12 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 
 ### Fixed
 
+- **A second click on an open menu keeps it open (desktop).** A click on a menu that opens a submenu, or on a split
+  button, opened it when it was closed and closed it again when it was open, so steps that click the same menu twice,
+  as an AI repair may write them, failed on their next run; and a menu that did not open still counted as a success.
+  An open menu is now left open, and one that does not show itself open within 2 seconds fails the attempt with
+  `the menu did not open`: the step tries again inside its timeout and then fails. The repair's `expand` follows the
+  same rule.
 - **The setup command run again names the approvers.** Its `Approvers:` line showed no address on a run after the
   first; it now shows the addresses on **Sign steps** → Approver Allowlist, and leaves the line out when there are none.
 - **The docs say what the code does.** Every page was checked against the code, statement by statement, and about a

@@ -329,6 +329,96 @@ public sealed class ControlStateTests
         Assert.Equal(0, list.Expands + list.Collapses);
     }
 
+    /// <summary>A menu that shows itself open a while after it was asked to (an app still busy with the step before), or
+    /// never.</summary>
+    private sealed class SlowMenu(FakeTimeProvider clock) : IOpenControl
+    {
+        private DateTimeOffset? _opensAt;
+
+        public OpenState Now { get; set; } = OpenState.Closed;
+        public TimeSpan Delay { get; set; } = TimeSpan.FromMilliseconds(300);
+        public bool ExpandIgnored { get; set; }
+        public bool Unreadable { get; set; }
+        public int Expands { get; private set; }
+
+        public OpenState? State
+        {
+            get
+            {
+                if (_opensAt is { } at && at <= clock.GetUtcNow())
+                {
+                    Now = OpenState.Open;
+                    _opensAt = null;
+                }
+                return Unreadable ? null : Now;
+            }
+        }
+
+        public void Expand()
+        {
+            Expands++;
+            if (!ExpandIgnored) _opensAt = clock.GetUtcNow() + Delay;
+        }
+    }
+
+    [Fact]
+    public void A_click_on_a_closed_menu_opens_it_and_succeeds_once_it_shows_open()
+    {
+        var menu = new SlowMenu(_clock);
+        Assert.True(Opening.Open(menu, Wait(), Opening.MenuDidNotOpen));
+        Assert.Equal(OpenState.Open, menu.State);
+        Assert.Equal(1, menu.Expands);
+    }
+
+    [Fact]
+    public void A_second_click_on_an_open_menu_leaves_it_open()
+    {
+        // A repaired version clicked Reports twice, then waited for its item: the second click closed the menu.
+        var menu = new SlowMenu(_clock);
+        Assert.True(Opening.Open(menu, Wait(), Opening.MenuDidNotOpen));
+        Assert.True(Opening.Open(menu, Wait(), Opening.MenuDidNotOpen));
+        Assert.Equal(OpenState.Open, menu.State);
+        Assert.Equal(1, menu.Expands);
+
+        var open = new SlowMenu(_clock) { Now = OpenState.Open };
+        Assert.True(Opening.Open(open, Wait(), Opening.MenuDidNotOpen));
+        Assert.Equal(0, open.Expands);
+    }
+
+    [Fact]
+    public void A_menu_that_does_not_open_fails_the_step_instead_of_succeeding()
+    {
+        // The click used to return as soon as it asked, and the step succeeded with the menu closed.
+        var menu = new SlowMenu(_clock) { ExpandIgnored = true };
+        var e = Assert.Throws<RetryableActionException>(() => Opening.Open(menu, Wait(), Opening.MenuDidNotOpen));
+        Assert.Equal("the menu did not open", e.Message);
+        Assert.Equal(OpenState.Closed, menu.State);
+
+        var tree = new SlowMenu(_clock) { ExpandIgnored = true };
+        e = Assert.Throws<RetryableActionException>(() => Opening.Open(tree, Wait(), Opening.DidNotOpen));
+        Assert.Equal("the element did not open", e.Message);
+    }
+
+    [Fact]
+    public void A_menu_that_opens_late_is_found_open_by_the_next_attempt_and_not_asked_again()
+    {
+        var menu = new SlowMenu(_clock) { Delay = Opening.OpenLimit + TimeSpan.FromMilliseconds(500) };
+        Assert.Throws<RetryableActionException>(() => Opening.Open(menu, Wait(), Opening.MenuDidNotOpen));
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(Opening.Open(menu, Wait(), Opening.MenuDidNotOpen));
+        Assert.Equal(1, menu.Expands);
+    }
+
+    [Fact]
+    public void A_leaf_or_a_state_that_cannot_be_read_is_left_to_the_caller()
+    {
+        var leaf = new SlowMenu(_clock) { Now = OpenState.Leaf };
+        Assert.False(Opening.Open(leaf, Wait(), Opening.MenuDidNotOpen));
+        var unreadable = new SlowMenu(_clock) { Unreadable = true };
+        Assert.False(Opening.Open(unreadable, Wait(), Opening.MenuDidNotOpen));
+        Assert.Equal(0, leaf.Expands + unreadable.Expands);
+    }
+
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
     private static readonly CultureInfo Gb = CultureInfo.GetCultureInfo("en-GB");
 

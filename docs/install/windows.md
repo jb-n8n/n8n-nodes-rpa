@@ -60,16 +60,16 @@ Run the script only when `gh` says the verification succeeded: it runs as admini
 zip. Without the GitHub CLI (signed in) here, check it on another machine ([section 12](#12-download-and-check-by-hand)) and copy it.
 
 The first line keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
-the latest Windows release's not marked Pre-release, such as `0.3.0`, from the
-[Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag `desktop-v<version>`). `Get-Rpa.ps1` prints its
-own SHA-256 first. That value comes from the script itself, so it says nothing about a copy you did not check first with
-`gh attestation verify`. It then downloads `rpa-windows-x64.zip` and its `.sha256` from the release, compares the zip's
-SHA-256 with that file and with the one the script names, and checks the build attestation with the GitHub CLI when `gh`
-is installed and signed in (without it, one line says so and gives the command to check it elsewhere). It unpacks into
-`C:\Program Files\RPA package\<version>`, checks that only administrators can change that folder, and starts
-`Install-Rpa.ps1` with the parameters you gave. A failed hash or attestation check stops it before anything is unpacked;
-the check of the folder's access rules comes after the unpack, before the installer starts. `-RequireAttestation` makes
-the attestation check mandatory, and `-Zip <path>` takes a zip you downloaded already (with its `.sha256` beside it).
+the latest Windows release's not marked Pre-release, such as `0.3.0`, from the [Releases
+page](https://github.com/jb-n8n/n8n-nodes-rpa/releases). `Get-Rpa.ps1` prints its own SHA-256 first. That value comes
+from the script itself, so it says nothing about a copy you did not check first with `gh attestation verify`. It then
+downloads `rpa-windows-x64.zip` and its `.sha256` from the release, compares the zip's SHA-256 with that file and with
+the one the script names, and checks the build attestation with the GitHub CLI at `C:\Program Files\GitHub CLI\gh.exe`
+when it is installed and signed in (never a `gh` on PATH; without it, two lines say so and give the command to check it
+elsewhere). It unpacks into `C:\Program Files\RPA package\<version>`, checks that only administrators can change that
+folder, and starts `Install-Rpa.ps1` with your parameters. A failed hash or attestation check stops it before anything
+is unpacked; the folder's access rules are checked after the unpack, before the installer starts. `-RequireAttestation`
+makes the attestation check mandatory, and `-Zip <path>` takes a zip you have downloaded (with its `.sha256` beside it).
 
 ### Through RPA Control
 
@@ -262,7 +262,7 @@ the RPA Desktop Runner credential (new fingerprint, same token).
 |---|---|
 | `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens` | Prints the Connection Lines for n8n, with the tokens. Without `-ShowTokens` the tokens are hidden. Add `-Address <name or address>` for another address than the one section 6 describes. |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" status` | Whether the runner (and the browser) listen, the mode, the bot user's sessions, and in unattended mode the supervisor and its last failure; through RPA Control also its address and the machine id, the route (`The connection to RPA Control goes …`), the rule for its certificate (`RPA Control's certificate …`) and `Post-quantum key exchange (Windows TLS): on (x25519_mlkem768 first)` or `off, or this Windows build does not have it`. No secrets. |
-| `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <https address>` | Asks for an enrollment token without showing it, and switches an install with `-Unattended` to dial out to RPA Control (it refuses any other install before it asks). It removes the inbound firewall rules, and the RPA Supervisor then listens on 127.0.0.1 only (`-KeepInbound` keeps both). On an enrolled machine, `set-route` with the same `-Proxy`, `-ProxyCredentialFile` and `-ControlCa` changes its route instead, without a token: [Changing the route](windows-proxy.md#6-changing-the-route). |
+| `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <https address>` | Asks for an enrollment token without showing it, and switches an install with `-Unattended` to dial out to RPA Control (it refuses any other install before it asks). It removes the inbound firewall rules, and the RPA Supervisor then listens on 127.0.0.1 only (`-KeepInbound` keeps both). On an enrolled machine, `set-route` with the same `-Proxy` (or `-ProxyFile`), `-ProxyCredentialFile` and `-ControlCa` changes its route instead, without a token: [Changing the route](windows-proxy.md#6-changing-the-route). |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" set-password` | Asks for a new password of the bot user without showing it (or reads it from the input), has Windows check it once, and stores it for the RPA Supervisor or automatic sign-in. A wrong one is not stored or tried again. [New passwords](windows-domain.md#4-a-new-password). |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" policy apply <file>` | Applies a policy change file. The tool copies the file into `policy-changes\`, shows what it changes, and asks `Apply these changes? [y/N]`. |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" diag [<folder or .zip file>]` | Writes one zip for support into the current folder (or the folder or `.zip` file given, never in RPA's own folders) and changes nothing else. It holds the logs (current and rotated); `install.json`, `connection.json`, `policy.json` and the supervisor's state with only named fields that hold no secret (no proxy password, no app arguments, no proxy path or query); the service and tasks; the package, Windows and WebView2 versions; the sessions (who is signed in on the console); the WinHTTP proxy; and the last enrollment or connection error. Log text goes through RPA Control's redaction (`rpa_..._` secrets, `Bearer` and `Basic` values, a URL's password and query), and this machine's tokens are taken out wherever they are. No passwords, tokens or keys. |
@@ -442,8 +442,8 @@ characters long, with no spaces: the runner and the browser refuse to start with
 ## 11. When something fails
 
 Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs: `C:\ProgramData\RPA Runner\logs` (`runner.log`,
-`runner.out.log`, `browser.err.log`, `start-runner.log`), `supervisor\supervisor.log` there and the install folder's
-`install.log`. Each rotates at 50 MiB, an output log at each start instead, keeping `.1.log` and `.2.log`.
+`runner.out.log`, `browser.err.log`, `start-runner.log`), `C:\ProgramData\RPA Runner\supervisor\supervisor.log` and
+the install folder's `install.log`. Each rotates at 50 MiB (an output log at each start), keeping `.1.log` and `.2.log`.
 
 | What you see | What it means | What to do |
 |---|---|---|

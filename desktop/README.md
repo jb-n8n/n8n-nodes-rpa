@@ -50,8 +50,8 @@ $env:RPA_RUNNER_POLICY_FILE = 'C:\ProgramData\RPA Runner\policy.json'
 
 The token is never accepted on the command line, and launched apps never inherit any `RPA_RUNNER_*` variable. The
 start line also goes to `<data dir>\logs\runner.log`, which rotates at 50 MiB and keeps `runner.1.log` and
-`runner.2.log` (the rule of every log of the Windows package, `RotatingLogFile.cs`); what goes to stdout stops at 50 MiB
-in one run.
+`runner.2.log` (`RotatingLogFile.cs`). The start scripts' output logs rotate at each start instead, with the same
+`.1` and `.2` names; what goes to stdout stops at 50 MiB in one run.
 
 On first start the runner generates a self-signed certificate in the data directory (default
 `%ProgramData%\RPA Runner\`, private key protected with DPAPI for the runner's Windows user) and prints its SHA-256
@@ -79,8 +79,7 @@ the ERP Demo. The keys:
   could reach the write control without targeting it.
 - `gatedKeys`: key chords that need `write: true` (in any spelling: `ctrl+s` is `Ctrl+S`). List the app's save and
   post shortcuts here.
-- `maxFileBytes`: the largest file `file.retrieve` returns (default 20 MiB, at most 36 MiB so the answer fits a 50 MiB
-  message).
+- `maxFileBytes`: the largest file `file.retrieve` returns (default 20 MiB, at most 36 MiB).
 - `helperProcesses`: processes an allowed app starts to host its UI, such as the WebView2 runtime that draws a web view
   app's window content:
   `[{ "exe": "msedgewebview2.exe", "pathPattern": "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\*\\msedgewebview2.exe" }]`.

@@ -680,8 +680,8 @@ const DESKTOP_BASE_KEYS = new Set(['intent', 'optional', 'when', 'expect', 'chec
 const BROWSER_LOCATOR_KEYS = ['role', 'label', 'text', 'testId', 'css', 'name', 'exact', 'within', 'frame'];
 /**
  * The largest file an expectFile step may ask for: the desktop runner's ceiling (its policy's maxFileBytes may be at
- * most 36 MiB, so that one answer stays under the 50 MiB frame limit). The runner's policy maxFileBytes (20 MiB by
- * default) is the effective limit; a larger file is refused by the runner (policy_refused).
+ * most 36 MiB, so that one answer, 48 MiB as base64, stays well under the 72 MiB message limit). The runner's policy
+ * maxFileBytes (20 MiB by default) is the effective limit; a larger file is refused by the runner (policy_refused).
  */
 export const MAX_EXPECTED_FILE_BYTES = 36 * 1024 * 1024;
 
