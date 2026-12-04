@@ -43,6 +43,10 @@ services:
     networks:
       control:
         aliases: !reset []
+    environment:
+      # The service listener's connection cap: unset (empty, the product's default) unless deploy/test/control-load.sh
+      # starts the stack with RPA_LOAD_SERVICE_MAX_CONNECTIONS.
+      RPA_CONTROL_SERVICE_MAX_CONNECTIONS: ${RPA_LOAD_SERVICE_MAX_CONNECTIONS:-}
 
   control-lb:
     profiles: [desktop]

@@ -10,7 +10,10 @@
 # Settings (environment): RPA_LOAD_MACHINES (N, default 1000), RPA_LOAD_RUNS (M, default 100), RPA_LOAD_STEADY_S,
 # RPA_LOAD_STEPS, RPA_LOAD_STEP_MS (control-load.mjs); RPA_LOAD_PROJECT, the compose project (default
 # rpa-control-load); RPA_LOAD_CONTROL_PORT, the balancer's port on 127.0.0.1 (default 41890); RPA_LOAD_OUT, where the
-# table and the JSON go (default a temporary folder); RPA_LOAD_KEEP=1 leaves the stack running. Secrets are files of a
+# table and the JSON go (default a temporary folder); RPA_LOAD_KEEP=1 leaves the stack running;
+# RPA_LOAD_SERVICE_MAX_CONNECTIONS, the replicas' RPA_CONTROL_SERVICE_MAX_CONNECTIONS (unset: the product's default), which
+# control-load.mjs also reads to know the machines' share; RPA_LOAD_SWEEP, RPA_LOAD_DISPATCH, RPA_LOAD_CAP_TEST
+# (control-load.mjs). Secrets are files of a
 # temporary folder, never printed; on GitHub Actions each is masked before it is used.
 set -euo pipefail
 
@@ -19,6 +22,10 @@ control_port="${RPA_LOAD_CONTROL_PORT:-41890}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 here="$root/deploy/test"
 rpa_control_host="rpa-control.load.test"
+
+case "${RPA_LOAD_SERVICE_MAX_CONNECTIONS:-8192}" in
+  ''|*[!0-9]*) echo "control-load: RPA_LOAD_SERVICE_MAX_CONNECTIONS must be a whole number" >&2; exit 2 ;;
+esac
 
 for tool in docker node openssl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "control-load: $tool not found" >&2; exit 2; }
