@@ -209,9 +209,9 @@ database cannot be read they are left out and `rpa_control_database_up` is `0`.
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started; each one is also logged as `machine did not open its data channel` with the machine id |
 | `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
 | `rpa_control_queue_items{queue,status}` | Work queue items by queue and status (`new`, `deferred`, `in_progress`, `review`) |
-| `rpa_control_audit_outbox_pending` | Audit events not yet delivered |
+| `rpa_control_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set: nothing is delivered then) |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery (kept) |
-| `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event not yet delivered |
+| `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries (requests) of this replica that failed since it started |
 

@@ -318,6 +318,8 @@ test('audit outbox: delivery and retention indexes are partial on the outcome co
     const def = (n) => r.rows.find((x) => x.indexname === n)?.indexdef ?? '';
     assert.match(def('audit_outbox_pending_idx'), /WHERE \(\(delivered_at IS NULL\) AND \(abandoned_at IS NULL\)\)/);
     assert.match(def('audit_outbox_finished_idx'), /WHERE \(\(delivered_at IS NOT NULL\) OR \(abandoned_at IS NOT NULL\)\)/);
+    // The abandoned events have an index of their own, so counting them reads no other row (0012).
+    assert.match(def('audit_outbox_abandoned_idx'), /\(abandoned_at\) WHERE \(abandoned_at IS NOT NULL\)$/);
   });
 });
 
