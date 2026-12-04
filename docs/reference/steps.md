@@ -292,6 +292,19 @@ Breaker Reset Key**. Steps with `"source": "workflow"`
 and no One-Time Code Workflow are a configuration error. The code is in that workflow's own output: in its settings,
 turn off saving successful executions.
 
+**When the site asks for another kind of code.** Without `via`, the sign-in waits up to 5 seconds after the password
+for its code field. When the site moves instead to another page listed under **Pages Where the Password May Be Typed**,
+and that page does not show the code field, the step waits up to its timeout and then stops `auth_blocked`: the site
+asks there for another kind of code or second factor, such as a code by email for steps that type an authenticator
+app's code. The message names the page, the code field the step waited for, and what the Site Login has
+(`the sign-in did not finish: the site asks for another kind of code or second factor on its sign-in page …`). No code
+was typed, so the login breaker stays closed, and AI Repair does not start. Change the sign-in step for what the site
+asks now. On three pages the sign-in step ends without a code and the run goes on: a page that a step right after the
+sign-in answers (a `when` step such as a "Stay signed in?" answer, or a check of the `detect` step that follows, which
+then reports it), a page at the address of the password page (a single-page app may show the signed-in page there), and
+a page that is not listed. With `via`, a code field that does not show within the step timeout is a changed site
+(`drift_detected`).
+
 **When a site forces a new password.** `signIn.changePassword` sets a new password in the same step. When `detect`
 shows after the sign-in and its code, the step types the Site Login password into `current` (leave it out for a form
 that asks only for the new one), the run variable named in `value` into each `new` field, and clicks `submit`.

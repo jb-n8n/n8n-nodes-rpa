@@ -207,6 +207,23 @@ export const CODE_WORKFLOW_SAME_CODE = 'the one-time code workflow returned the 
 /** A signIn with totp.via: the code field did not show within the step timeout after the password or the last via click (drift). */
 export const signInCodeFieldMissing = (seconds: number, clicked: number, total: number) =>
   `signIn: the one-time code field did not appear within ${seconds} s after the password was submitted (${clicked} of ${total} totp.via clicked)`;
+/** Where the code of a signIn with totp comes from, as signInUnfinished names it, and whether the Site Login has a TOTP Secret. */
+export type SignInCodeSource = 'totp secret' | 'no totp secret' | 'workflow' | 'workflow, no totp secret';
+const SIGN_IN_CODE_SOURCE: Record<SignInCodeSource, string> = {
+  'totp secret': "This step types an authenticator app's code, made from the Site Login's TOTP Secret.",
+  'no totp secret': "This step types an authenticator app's code, and the Site Login has no TOTP Secret to make it.",
+  workflow: 'This step types the code from the One-Time Code Workflow.',
+  'workflow, no totp secret': 'This step types the code from the One-Time Code Workflow, and the Site Login has no TOTP Secret.',
+};
+/**
+ * signIn with totp and no totp.via: after the password the site moved to another of its declared sign-in pages, and the
+ * step's code field did not show there within the step timeout (`detected:mfa_other: …`, auth_blocked). Nothing was typed
+ * after the password, so the login breaker stays closed. `page` is the address as a refusal shows it, `title` the page's
+ * title ('' for none), `field` the code field as the node names a locator.
+ */
+export const signInUnfinished = (page: string, title: string, field: string, seconds: number, source: SignInCodeSource) =>
+  `the sign-in did not finish: the site asks for another kind of code or second factor on its sign-in page ${page}${title ? ` (titled "${title}")` : ''}, `
+  + `and the code field of this step (${field}) did not show there within ${seconds} s. ${SIGN_IN_CODE_SOURCE[source]}`;
 /** signIn.changePassword with via: the change form's first new-password field did not show within the step timeout (drift). */
 export const changePasswordFormMissing = (seconds: number, clicked: number, total: number) =>
   `signIn: the change-password form did not appear within ${seconds} s after the site asked for a new password (${clicked} of ${total} changePassword.via clicked)`;
