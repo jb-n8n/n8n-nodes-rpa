@@ -119,6 +119,11 @@ describe('the step schema agrees with the parsers', () => {
     const invalid: [string, unknown][] = [
       ['no app', { surface: 'desktop', steps: [{ intent: 'x', click: uia('A') }] }],
       ['a template in app.exe', { ...desktop(), app: { exe: '{{var.exe}}' } }],
+      ['a tab in app.exe', { ...desktop(), app: { exe: 'Erp\tDemo.exe' } }],
+      ['a C1 control in app.exe', { ...desktop(), app: { exe: 'Erp\u0085Demo.exe' } }],
+      ['an app.exe over 260 characters', { ...desktop(), app: { exe: `${'e'.repeat(257)}.exe` } }],
+      ['a name with a tab', { ...desktop(), name: 'erp\torders' }],
+      ['a name over 1,024 characters', { ...desktop(), name: 'n'.repeat(1025) }],
       ['a startUrl', { ...desktop(), startUrl: START }],
       ['interrupts', { ...desktop(), interrupts: [{}] }],
       ['a browser locator', desktop({ intent: 'x', click: { role: 'button' } })],

@@ -202,14 +202,14 @@ interface Compiled {
   after: string[];
 }
 
-function compile(kind: Kind, lists: Record<Language, LanguageWords>, file: string): Compiled {
+function compile(kind: Kind, lists: Record<Language, LanguageWords>, file: string, languages: readonly Language[] = LANGUAGES): Compiled {
   const shown = new Map<string, string>();
   const latinWords = new Set<string>();
   const latinWhole = new Map<string, string>();
   const kana: string[] = [];
   const kanaWhole = new Map<string, string>();
   const after: string[] = [];
-  for (const l of LANGUAGES) {
+  for (const l of languages) {
     const e = lists[l];
     const latin = e.match === 'word';
     const where = (k: string) => `${file}: languages.${l}.${k}`;
@@ -242,6 +242,8 @@ export function checkWordFile(raw: unknown, file = FILE): void {
 }
 
 const { lists: LISTS, limits: LIMITS, tables: TABLES } = build(data, FILE);
+/** The destructive words of the languages other than English, for the browser agent (BEYOND_ENGLISH). */
+const BEYOND_ENGLISH_TABLE = compile('destructive', LISTS, FILE, ['de', 'fr', 'es', 'ja']);
 
 /** The length limits the file sets, for tests and tools. */
 export function wordLimits(): WordLimits {
@@ -257,7 +259,11 @@ function find(text: string | undefined, kind: Kind, running: boolean): string | 
   // Fail closed, on the raw text before anything reads it: too long to be a label, a character nobody can read safely.
   if (text.length > (running ? LIMITS.maxWindowTextLength : LIMITS.maxNameLength)) return TOO_LONG;
   if (NOT_READABLE.test(text)) return UNREADABLE_CHARACTER;
-  const c = TABLES[kind];
+  return match(text, TABLES[kind], running);
+}
+
+/** The entry of `c` that `text` has, read as the file's `about` describes, or undefined. */
+function match(text: string, c: Compiled, running: boolean): string | undefined {
   const views = latinViews(text);
   if (c.latin) for (const v of views) { const m = c.latin.exec(v); if (m) return c.shown.get(m[1]!); }
   for (const v of views) for (const b of wholeCandidates(v, bareLatin)) { const w = c.latinWhole.get(b); if (w) return w; }
@@ -283,6 +289,16 @@ export function findWriteWord(text: string | undefined, running = false): string
 /** The destructive word a control's text has, or undefined. */
 export function findDestructiveWord(text: string | undefined): string | undefined {
   return find(text, 'destructive', false);
+}
+
+/**
+ * The German, French, Spanish or Japanese destructive word a text has (Löschen, Supprimer, Eliminar, 削除), read with
+ * the same matching rules, or undefined. The browser agent's isDestructive (policy/destructive.ts) adds it to its English
+ * DENYLIST. Without the desktop's fail-closed rules: a long text or an unknown code point is read like any other, as the
+ * DENYLIST reads it, because the browser reads page texts and addresses, not only controls' names.
+ */
+export function findDestructiveWordBeyondEnglish(text: string): string | undefined {
+  return text ? match(text, BEYOND_ENGLISH_TABLE, false) : undefined;
 }
 
 /** `("buchen" in "Beleg buchen")`: what a refusal shows, the text cut to a safe length and without control characters. A text that was too long is not quoted. */

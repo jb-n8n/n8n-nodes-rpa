@@ -30,8 +30,10 @@ A step document is `{ name?, version?, startUrl?, steps: [...] }`, or a bare arr
 Every step has an `intent` (plain words, shown in logs and errors) and one verb. Optional fields on every step:
 `optional`, `when` (see [Conditions](#conditions)), `expect: { url?, heading?, visible? }`, `checkpoint`, and
 `timeoutMs` (100 to 300000 milliseconds for a browser step). A top-level `interrupts` list (`{ target, click }`)
-dismisses pop-ups whenever they appear. Two more keys are chosen by the approver on the review page and signed with the
-steps: `runIf` ([Optional groups](#optional-groups)) and `allow` ([Allowed requests](#allowed-requests)).
+dismisses pop-ups whenever they appear. The `click` control is looked for inside the element `target` finds (or is
+that element, when `target` and `click` are the same). Only when that element holds none is the first match on the page
+clicked, with a warning in the log of the step during which it happened. Two more keys are chosen by the approver on
+the review page and signed with the steps: `runIf` ([Optional groups](#optional-groups)) and `allow` ([Allowed requests](#allowed-requests)).
 
 ## Browser steps
 
@@ -636,12 +638,14 @@ key, because Run Steps refuses keys it does not know. In VS Code, `json.schemas`
 "json.schemas": [{ "fileMatch": ["*.steps.json"], "url": "./packages/engine/schema/steps.schema.json" }]
 ```
 
-The schema checks what Run Steps checks, except eight rules it cannot express: that a regular expression compiles,
+The schema checks what Run Steps checks, except nine rules it cannot express: that a regular expression compiles,
 that `detect.require` names one of the checks, that a document without `startUrl` begins with an absolute `goto`, that
-`startUrl` parses as a URL (and the schema is stricter than Run Steps in one case: it refuses `http:host` without the
-two slashes), lengths counted in UTF-16 units, that no value uses a `{{$...}}` template, that no `when` tests a
-variable that a secret `fill` types or that `signIn.changePassword` sets, and the rules of optional groups across steps
-(one group per variable, steps that follow one another, no check before a later write). For a desktop step set, two
+`startUrl` parses as a URL whose host has at most 512 characters (and the schema is stricter than Run Steps in one case:
+it refuses `http:host` without the two slashes), lengths counted in UTF-16 units and a lone UTF-16 surrogate in `name`,
+that no value uses a `{{$...}}` template, that no `when` tests a
+variable that a secret `fill` types or that `signIn.changePassword` sets, the rules of optional groups across steps
+(one group per variable, steps that follow one another, no check before a later write), and that objects and lists
+nest at most 64 levels deep. For a desktop step set, two
 more: that no two `read` or `readTable` steps share an `as`, and that a step with `write: true` holds no `{{var.name}}` in its
 locators. And three of a row target: that its row condition comes after a condition that finds the grid, that a path
 holds one, and that a `read` of a row names a `cell` and has no condition after the row. `npx n8n-nodes-rpa steps check <file>` runs every check offline, as Import steps reads the document.
