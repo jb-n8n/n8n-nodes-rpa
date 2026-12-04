@@ -140,7 +140,7 @@ site changes. Guide: [Your first browser bot](docs/guides/browser-bot.md).
 4. Record the work with the **RPA Recorder**, allow the app with one button, and choose **Show the file**.
 5. Upload the recording on the form, review the steps and approve them.
 6. Import the workflow the form gives you. On its Run Steps node, set **Desktop Connection** to **Through RPA Control**,
-   pick the RPA Control credential, set **Machine or Pool** to **A Pool** and type the **Pool Name**. Run it.
+   pick the RPA Control credential, set **Machine or Pool** to **A Pool** and type the **Pool Name**. Add the password and run it.
 
 Guides: [Your first Windows desktop bot](docs/guides/desktop-bot.md), [Record a bot](docs/guides/record-a-bot.md). One
 machine on n8n's network, or Windows 10 and 11:
