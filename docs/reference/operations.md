@@ -156,9 +156,9 @@ says. Type it. An expression shows every slot.
 
 | Runs On | Run Steps shows | Import Steps shows |
 |---|---|---|
-| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the three slots only passed on: RPA Step Verification, RPA Desktop Runner, RPA Control |
+| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (Desktop Connection **Direct**) or RPA Control (**Through RPA Control**), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the three slots only passed on: RPA Step Verification, RPA Desktop Runner, RPA Control |
 | **A browser** (default in version 2) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Verification (only passed on) |
-| **A Windows desktop app** | RPA Step Verification, RPA Step Signing, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Step Verification, RPA Desktop Runner and RPA Control (only passed on) |
+| **A Windows desktop app** | RPA Step Verification, RPA Step Signing, RPA Desktop Runner (Desktop Connection **Direct**) or RPA Control (**Through RPA Control**), RPA Secret Variables | RPA Step Verification, RPA Desktop Runner and RPA Control (only passed on) |
 
 In version 2, RPA Redis shows only with **Share Login Breaker Across Workers (RPA Redis)** on, so a new Run Steps
 node shows five slots: RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing and RPA Secret Variables.
