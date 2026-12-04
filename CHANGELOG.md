@@ -603,6 +603,8 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   at most 512, with no control characters, and objects and lists nested at most 64 levels deep. Before, such a
   document parsed and ran, and only the key-pair approval refused it; now the step check, the import form and Run Steps
   refuse it with the same sentence, and a document nested thousands of levels deep is refused before anything walks it.
+- **The approval forms say "for example 7, 9".** The field **Any other step that saves, sends or submits** on the
+  approval and import forms showed the grey example `7, 9`, which read like a value that was filled in.
 
 ### Fixed
 

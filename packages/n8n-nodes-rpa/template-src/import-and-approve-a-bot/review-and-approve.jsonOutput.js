@@ -240,7 +240,7 @@
                             ),
                           fieldName: 'moreWrites_' + k,
                           fieldType: 'text',
-                          placeholder: '7, 9'
+                          placeholder: 'for example 7, 9'
                         },
                         (
                           (was, now) => ((n) => (n ? { defaultValue: n } : {}))(

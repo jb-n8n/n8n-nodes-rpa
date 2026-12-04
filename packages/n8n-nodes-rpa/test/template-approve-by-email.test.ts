@@ -348,7 +348,7 @@ describe('approve-by-email.json', () => {
       { fieldLabel: 'Decision', fieldType: 'dropdown', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] }, requiredField: true },
       // A second person decides unprompted: no defaultValue, so nothing is ticked.
       { fieldLabel: 'Steps that save, send or submit', fieldType: 'checkbox', fieldOptions: { values: [{ option: 'Step 2: Click Save; then $& close' }, { option: 'Step 7: Press Enter' }] } },
-      { fieldLabel: 'Any other step that saves, sends or submits (its number)', fieldType: 'text', placeholder: '7, 9' },
+      { fieldLabel: 'Any other step that saves, sends or submits (its number)', fieldType: 'text', placeholder: 'for example 7, 9' },
       ...AI_FIELDS,
     ]);
     // No candidate: no tick boxes.

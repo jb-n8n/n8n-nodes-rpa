@@ -517,7 +517,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const noDrafts = reviewFields({ $: nodesRan({ ...ran, 'Import steps': [[{ json: { ...data[0].json, drafts: [] } }], repaired] }) });
     expect(noDrafts).toEqual(fields);
     expect(fields[0].html).not.toContain('candidate');
-    expect(fields[3]).toMatchObject({ fieldLabel: 'Any other step that saves, sends or submits (its number, optional)', placeholder: '7, 9' });
+    expect(fields[3]).toMatchObject({ fieldLabel: 'Any other step that saves, sends or submits (its number, optional)', placeholder: 'for example 7, 9' });
     expect(fields[3]).not.toHaveProperty('requiredField');
     expect(fields[2].html).toBe('<p><em>Ticked steps are allowed to save or send. Allow this app… in the recorder protects the ticked buttons it recorded that have an id of their own, not the standard buttons of Windows dialogs (such as Save in a Save As dialog, OK or Yes), so leave such a step ticked: an unticked step is stopped when it presses a protected button, or a key other than Tab, arrows, Home, End, PageUp, PageDown or Escape in a window that holds one. While the policy of the app protects no button, nothing is stopped.</em></p>');
     // No candidate to tick: the box for numbers, and the same rule in its own words.
