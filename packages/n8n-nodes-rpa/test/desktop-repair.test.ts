@@ -1,8 +1,9 @@
 // AI Repair of desktop steps through the node: Run Steps on ERP Demo v2 with signed v1 steps and a chat model (the
 // engine's fake model playing the live model's turns) → Repaired Steps → Sign Steps with Write Steps → the next run on
 // version 2 calls no model. Then the failed-repair hold, the cost and the not-again sentence, and no model connected.
+import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IDataObject, INodeExecutionData } from 'n8n-workflow';
+import type { ICredentialDataDecryptedObject, IDataObject, INodeExecutionData } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +35,18 @@ function signedV1(): { steps: unknown; signature: string } {
   if (!signed.ok) throw new Error(signed.reasons.join('; '));
   return { steps: signed.row.steps, signature: signed.row.signature };
 }
+// The same version 1 approved with a key pair (pw-steps/3) for this instance, with the approver's AI choices. The key
+// pair is made at run time: no file holds a key block.
+const PAIR = generateKeyPairSync('ed25519');
+const PUBLIC_PEM = PAIR.publicKey.export({ format: 'pem', type: 'spki' }) as string;
+function keyPairV1(ai: { repair: boolean; pictures: boolean }): { steps: unknown; signature: string } {
+  const p = engine.desktopProposal(EXPECTED);
+  const key = { kid: 'approvals', key: engine.parseStepPrivateKey(PAIR.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string, 'Private Key'), instance: 'instance-1', days: 30, ai };
+  const signed = engine.signDesktopSteps({ proposal: p, key, approverId: APPROVER, reviewedDigest: engine.proposalDigest(p), writeSteps: [16] });
+  if (!signed.ok) throw new Error(signed.reasons.join('; '));
+  return { steps: signed.row.steps, signature: signed.row.signature };
+}
+const VERIFY: Record<string, ICredentialDataDecryptedObject> = { rpaStepVerifyApi: { keys: { values: [{ keyId: 'approvals', publicKey: PUBLIC_PEM, use: 'instance' }] } } };
 const plainVars = Object.entries(VARS).filter(([k]) => k !== 'password').map(([name, value]) => ({ name, value }));
 const creds = (endpoint: object) => ({
   rpaDesktopRunnerApi: { ...endpoint }, playwrightScriptSigningApi: { secretKey: KEY },
@@ -46,10 +59,13 @@ function runParams(row: { steps: unknown; signature: string }, over: Record<stri
   };
 }
 const details = (j: IDataObject) => j.details as IDataObject;
-const run = async (row: { steps: unknown; signature: string }, model: unknown, o: { staticData?: IDataObject; flow?: IDataObject; over?: Record<string, unknown>; options?: IDataObject } = {}) => {
+const run = async (
+  row: { steps: unknown; signature: string }, model: unknown,
+  o: { staticData?: IDataObject; flow?: IDataObject; over?: Record<string, unknown>; options?: IDataObject; credentials?: Record<string, ICredentialDataDecryptedObject> } = {},
+) => {
   const params = runParams(row, o.over);
   if (o.options) Object.assign(params.options as IDataObject, o.options);
-  const h = harness({ params, credentials: creds(runner!.endpoint), continueOnFail: true, ...(model ? { model } : {}), ...(o.staticData ? { staticData: o.staticData } : {}) });
+  const h = harness({ params, credentials: { ...creds(runner!.endpoint), ...o.credentials }, continueOnFail: true, ...(model ? { model } : {}), ...(o.staticData ? { staticData: o.staticData } : {}) });
   return { out: await executeRunSteps(h, fakeEngine(() => scriptOk())), h };
 };
 
@@ -104,11 +120,10 @@ describe('AI Repair of desktop steps through the node', () => {
     expect(String(item.stopLine)).toContain('The proof stopped at the same step because it looks like a write');
     expect(item.llmCalls).toBe(4);
     expect(item.llmTokens).toBe(4 * 110);
-    // Show the Model Screenshots turned on (an HMAC approval carries no AI choice, and there is no policy): the cost
-    // sentence says the share of the screenshots (an estimate, never more than the tokens reported).
-    expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens, about 440 of them for 4 screenshots.');
-    // The pictures went to the model only: never into an output.
-    expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(true);
+    // Show the Model Screenshots turned on, but an HMAC (0.2) approval allows no pictures: the model got the text view
+    // only, and the cost sentence has no share for screenshots.
+    expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens.');
+    expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(false);
     expect(JSON.stringify(out)).not.toContain('iVBORw0KGgo');
     expect(Object.keys(item).slice(-7)).toEqual(['attachmentNames', 'llmCalls', 'llmTokens', 'costLine', 'stopReason', 'stoppedAtStep', 'stopLine']);
 
@@ -158,8 +173,11 @@ describe('AI Repair of desktop steps through the node', () => {
     const err = first.out[0]![0]!.json;
     expect(details(err)).toMatchObject({ code: 'drift_detected', lane: 'agent', llmCalls: 1 });
     expect(String(err.message)).toContain('AI repair did not fix it: the repair gave up: the Search button is gone');
-    // Show the Model Screenshots was never added: the failed repair says the model had text only, and where to change it.
-    expect(String(err.message)).toContain("(pictures were off, so the model had the text view only: Show the Model Screenshots is off in this node's Options; the workflow's editor can turn it on)");
+    // An HMAC approval allows no pictures, and Show the Model Screenshots was never added: the failed repair says the
+    // model had text only, and who can change each.
+    expect(String(err.message)).toContain(
+      "(pictures were off, so the model had the text view only: the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version with a key pair; and Show the Model Screenshots is off in this node's Options; the workflow's editor can turn it on)",
+    );
     expect(String(err.message)).toContain('It used 1 chat model call');
     expect(String(err.message)).toMatch(/The next runs do not try AI Repair again for these steps until the Goal, the steps or AI Repair Reset Key change\.$/);
     const model = fakeModel(giveUp);
@@ -172,6 +190,19 @@ describe('AI Repair of desktop steps through the node', () => {
     (reset.options as IDataObject).repairResetKey = 'tried-again';
     await executeRunSteps(harness({ params: reset, credentials: creds(runner.endpoint), continueOnFail: true, model: third, staticData }), fakeEngine(() => scriptOk()));
     expect(third.invocations).toHaveLength(1);
+  });
+
+  it('a key-pair approval that allows Pictures, with Show the Model Screenshots on: the screenshots go, and the cost line says their share', async () => {
+    runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
+    const model = fakeModel(V2_TURNS);
+    const { out } = await run(keyPairV1({ repair: true, pictures: true }), model, { options: { showModelScreenshots: true }, credentials: VERIFY });
+    const item = (out[1] as INodeExecutionData[])[0]!.json;
+    expect(item).toMatchObject({ name: 'erp-1', baseVersion: 1, version: 2 });
+    // The cost sentence says the share of the screenshots (an estimate, never more than the tokens reported).
+    expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens, about 440 of them for 4 screenshots.');
+    // The pictures went to the model only: never into an output.
+    expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(true);
+    expect(JSON.stringify(out)).not.toContain('iVBORw0KGgo');
   });
 
   it('Show the Model Screenshots not added (as in every node saved before 0.3 that never touched it) or off: no picture, text only', async () => {

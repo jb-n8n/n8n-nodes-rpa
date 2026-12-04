@@ -131,6 +131,12 @@ docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool 
 
 It prints the token (`rpa_et_…`) once. It works for one machine, for 24 hours (`--uses` and `--hours` change that).
 
+To approve each new machine yourself, turn approval on before the machines enroll: add
+`RPA_CONTROL_APPROVE_NEW_MACHINES=1` to `.env` and run `docker compose --profile desktop up -d`. A machine that enrolls
+then waits as `pending` (step 9 shows it so) until `control approve <name>` lets it run. `RPA_CONTROL_REQUIRE_POLICY`
+and `RPA_CONTROL_TRUSTED_PROXIES` reach RPA Control from `.env` the same way
+([Settings](../../images/control/README.md#settings)).
+
 ## 6. Make a client key for n8n
 
 ```sh

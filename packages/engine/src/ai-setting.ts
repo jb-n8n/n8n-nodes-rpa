@@ -1,7 +1,7 @@
 // What a run may send to a chat model, decided in one place. Three parties choose, and the strictest wins:
 // - the node: AI Repair, and for desktop steps Show the Model Screenshots;
 // - the approval: a key-pair approval (pw-steps/3) signs the approver's AI Repair and Pictures (the statement's `ai`);
-//   an HMAC approval (pw-steps/2) and unsigned steps carry no AI choice, so they limit nothing here;
+//   an HMAC approval (pw-steps/2) allows AI repair and never pictures (approvalAi); unsigned steps limit nothing here;
 // - the instance policy: `ai` is "off" (no AI repair at all), "text" (repair from the text view, never a picture) or
 //   "on" (no limit beyond the other two); left out, it is "on".
 // No picture leaves when any of them says no, and AI repair does not run when any says no. Every caller that would
@@ -41,7 +41,7 @@ const REPAIR_OFF: Record<AiOffBy, string> = {
 
 const PICTURES_OFF: Record<AiOffBy, string> = {
   policy: `the instance policy allows AI repair from the text view only (ai: "text"), and only ${POLICY_KEEPER}`,
-  approval: 'the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version',
+  approval: 'the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version with a key pair',
   node: 'Show the Model Screenshots is off in this node\'s Options; the workflow\'s editor can turn it on',
 };
 
@@ -56,7 +56,7 @@ export const AI_OFF_FIRST_RUN =
 
 /**
  * The effective AI setting of one run: the strictest of the node, the approval and the instance policy. `approval` is
- * the verified statement's `ai` (absent: no key-pair approval, so no limit from it). A `policy` that is not one of
+ * approvalAi's answer (absent: unsigned steps, so no limit from it). A `policy` that is not one of
  * AI_POLICY_VALUES counts as "off": a value this code does not know never allows more.
  */
 export function effectiveAi(given: { node: AiChoice; approval?: AiChoice; policy?: AiPolicy }): EffectiveAi {

@@ -12,7 +12,7 @@ import { DESKTOP_PICTURE_CAPTION } from '../src/desktop/repair/prompt.js';
 import {
   PICTURE_MASK_TOO_MANY, PICTURE_MASK_TOO_SHORT, PICTURE_MAX_MASK_TEXT_LENGTH, PICTURE_MAX_MASK_TEXTS, pictureMaskTexts, RUNNER_TOO_OLD_FOR_PICTURES,
 } from '../src/desktop/surface.js';
-import { runDesktopTask, type DesktopRepairSuccess, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
+import { DESKTOP_REPAIR_NEEDS_SIGNED, runDesktopTask, type DesktopRepairSuccess, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
 import { costSentence } from '../src/messages.js';
 import { desktopProposal, signDesktopSteps } from '../src/proposal/desktop.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
@@ -39,12 +39,31 @@ const CLICK_SIGN_IN: DesktopScript = (() => {
   return d;
 })();
 
-function signed(): { script: unknown; trust: DesktopTaskInput['trust'] } {
+/** An HMAC (0.2) approval of the steps: it allows AI repair and never pictures. */
+function hmacSigned(): { script: unknown; trust: DesktopTaskInput['trust'] } {
   const p = desktopProposal(CLICK_SIGN_IN);
   const s = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
   if (!s.ok) throw new Error(s.reasons.join('; '));
   return { script: JSON.parse(JSON.stringify(s.row.steps)) as unknown, trust: { required: true, signature: s.row.signature, approvedBy: OWNER, key: KEY } };
 }
+
+// A key-pair approval (pw-steps/3) of the same steps with the approver's AI choices. The key pair is made at run time.
+const PAIR = generateKeyPairSync('ed25519');
+const PKCS8 = PAIR.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
+const PUBLIC = PAIR.publicKey.export({ format: 'pem', type: 'spki' }) as string;
+function keyPairSigned(ai: { repair: boolean; pictures: boolean }): { script: unknown; trust: DesktopTaskInput['trust'] } {
+  const p = desktopProposal(CLICK_SIGN_IN);
+  const key = { kid: 'approvals', key: parseStepPrivateKey(PKCS8, 'Private Key'), instance: 'inst-1', days: 30, ai };
+  const s = signDesktopSteps({ proposal: p, key, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
+  if (!s.ok) throw new Error(s.reasons.join('; '));
+  return {
+    script: JSON.parse(JSON.stringify(s.row.steps)) as unknown,
+    trust: { required: true, signature: s.row.signature, approvedBy: OWNER, verify: { keys: [PUBLIC], trusted: 'any-candidate', instance: 'inst-1' } },
+  };
+}
+
+/** The approval most tests run with: a key-pair approval that allows AI Repair and Pictures. */
+const signed = () => keyPairSigned({ repair: true, pictures: true });
 
 async function run(opts: { runner?: Partial<FakeRunnerOptions>; repair?: Partial<NonNullable<DesktopTaskInput['repair']>>; model?: ChatModel } = {}) {
   runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2', ...opts.runner });
@@ -262,20 +281,6 @@ describe('desktop repair with screenshots', () => {
   });
 });
 
-// A key-pair approval (pw-steps/3) of the same steps with the approver's AI choices. The key pair is made at run time.
-const PAIR = generateKeyPairSync('ed25519');
-const PKCS8 = PAIR.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
-const PUBLIC = PAIR.publicKey.export({ format: 'pem', type: 'spki' }) as string;
-function keyPairSigned(ai: { repair: boolean; pictures: boolean }): { script: unknown; trust: DesktopTaskInput['trust'] } {
-  const p = desktopProposal(CLICK_SIGN_IN);
-  const key = { kid: 'approvals', key: parseStepPrivateKey(PKCS8, 'Private Key'), instance: 'inst-1', days: 30, ai };
-  const s = signDesktopSteps({ proposal: p, key, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
-  if (!s.ok) throw new Error(s.reasons.join('; '));
-  return {
-    script: JSON.parse(JSON.stringify(s.row.steps)) as unknown,
-    trust: { required: true, signature: s.row.signature, approvedBy: OWNER, verify: { keys: [PUBLIC], trusted: 'any-candidate', instance: 'inst-1' } },
-  };
-}
 const GIVE_UP = () => fakeModel([call('give_up', { reason: 'nothing on the window does what Sign in did' })]);
 async function runWith(approval: { script: unknown; trust: DesktopTaskInput['trust'] }, repair: Partial<NonNullable<DesktopTaskInput['repair']>>, model: ChatModel) {
   runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
@@ -306,8 +311,37 @@ describe('who allows pictures and AI repair: the strictest of the node, the appr
     for (const sent of model.invocations) expect(imageParts(sent)).toEqual([]);
     const message = failedWith(r);
     expect(message).toContain('AI repair did not fix it');
-    expect(message).toContain('(pictures were off, so the model had the text view only: the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version)');
+    expect(message).toContain('(pictures were off, so the model had the text view only: the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version with a key pair)');
     expect(message).not.toContain('Show the Model Screenshots');
+  });
+
+  it('an HMAC (0.2) approval, with the node on: AI repair runs and no picture goes; a failed repair says the approval held them back', async () => {
+    const model = fakeModel(V2_TURNS);
+    const done = await runWith(hmacSigned(), { pictures: true }, model);
+    const out = repaired(done.r);
+    expect(done.looks).toEqual([]);
+    for (const sent of model.invocations) expect(imageParts(sent)).toEqual([]);
+    expect(out.pictures).toBeUndefined();
+    await runner?.close();
+    const giveUp = GIVE_UP();
+    const failed = await runWith(hmacSigned(), { pictures: true }, giveUp);
+    expect(failed.looks).toEqual([]);
+    for (const sent of giveUp.invocations) expect(imageParts(sent)).toEqual([]);
+    const message = failedWith(failed.r);
+    expect(message).toContain('AI repair did not fix it');
+    expect(message).toContain('(pictures were off, so the model had the text view only: the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version with a key pair)');
+    expect(message).not.toContain('Show the Model Screenshots');
+  });
+
+  it('unsigned steps, with the node on: as before, no model is asked (so no picture goes), and the drift says the steps need an approval', async () => {
+    runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
+    const model = GIVE_UP();
+    const r = await runDesktopTask({
+      script: EXPECTED, trust: { required: false }, runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 400, budgetMs: 120_000,
+      repair: { model, goal: 'Export the line items of a company as a CSV file', pictures: true },
+    });
+    expect(model.invocations).toHaveLength(0);
+    expect(failedWith(r).endsWith(`(${DESKTOP_REPAIR_NEEDS_SIGNED})`)).toBe(true);
   });
 
   it('an approval without AI Repair: no model call, the drift says who can allow it', async () => {
@@ -329,7 +363,7 @@ describe('who allows pictures and AI repair: the strictest of the node, the appr
     expect(failedWith(o.r)).toContain('(AI repair is off: the instance policy turns AI off (ai: "off")');
   });
 
-  it('pictures off on the node alone (an HMAC approval carries no AI choice): the failed repair says where to turn them on', async () => {
+  it('pictures off on the node alone (the approval allows them): the failed repair says where to turn them on', async () => {
     const model = GIVE_UP();
     const { r, looks } = await runWith(signed(), {}, model);
     expect(looks).toEqual([]);

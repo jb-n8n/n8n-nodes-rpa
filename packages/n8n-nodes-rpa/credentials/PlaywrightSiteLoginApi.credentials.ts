@@ -75,7 +75,8 @@ export class PlaywrightSiteLoginApi implements ICredentialType {
       typeOptions: { rows: 2 },
       default: '',
       placeholder: 'www.recaptcha.net',
-      description: 'Hosts embedded frames (for example a CAPTCHA widget) may load, one per line. Never opened as pages.',
+      description:
+        'Hosts embedded frames (for example a CAPTCHA widget) may load, one per line. Never opened as pages. Frames on these sites may send requests to one another, writes included, at any time in a run except during AI repair and its proof: list only the sites a frame needs, such as a CAPTCHA or a sign-in widget.',
     },
     {
       displayName: 'Pages Where the Password May Be Typed',

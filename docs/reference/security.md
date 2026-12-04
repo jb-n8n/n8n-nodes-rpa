@@ -861,10 +861,10 @@ the gated keys and the export folder. n8n cannot switch it off.
   `desktop.evidence: "off"` turns it off for every bot ([Instance policy](instance-policy.md)).
 - **AI repair of desktop steps** looks at the app through UI Automation (names, types, ids; typed values, secrets
   and clipboard texts masked) and, only when someone turned screenshots on, through screenshots. A screenshot goes only
-  when the node's **Show the Model Screenshots** is on (off by default), the approval allows **Pictures** (a key-pair
-  approval; an HMAC approval carries no AI choice) and the instance policy's `ai` is not `"text"` or `"off"`. Ordinary
-  app data on the window, such as grid values, goes to the chat model's provider in both. What a screenshot holds and
-  what the runner does before it leaves the Windows machine:
+  when the node's **Show the Model Screenshots** is on (off by default), the approval allows **Pictures** (only a
+  key-pair approval can; with an HMAC (0.2) approval no screenshot goes) and the instance policy's `ai` is not
+  `"text"` or `"off"`. Ordinary app data on the window, such as grid values, goes to the chat model's provider in
+  both. What a screenshot holds and what the runner does before it leaves the Windows machine:
   - Only the windows of the app the run started (and of the processes it started), each drawn from its own content,
     on black: never the desktop, and never a window of another program, even one in front of the app. A window that
     holds a window of another program gives no screenshot.
