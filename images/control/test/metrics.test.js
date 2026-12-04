@@ -198,6 +198,36 @@ test('GET /metrics: Prometheus text type, no-store; a render that throws is 500 
   assert.deepEqual(JSON.parse(res.body), { error: 'internal_error', message: 'RPA Control could not answer this request.' });
 });
 
+test('GET /metrics of the service: with no audit address the pending and lag gauges are 0 and not read; with one they are read', async () => {
+  const outbox = { pending: '12', abandoned: '3', lag: '42.5' };
+  const audited = { RPA_CONTROL_AUDIT_URL: 'https://siem.example.com/collector', RPA_CONTROL_AUDIT_HMAC_KEY_FILE: '/run/secrets/audit-hmac' };
+  for (const [env, pending, lag, outboxReads] of [
+    [{}, 0, 0, 1],
+    [audited, 12, 42.5, 3],
+  ]) {
+    const { log } = memoryLog();
+    const pool = fakePool({ outbox });
+    // deliverAudit: false, so no delivery starts and the only reads of the outbox are the scrape's.
+    const control = createControl({ config: testConfig(env), pool, log, deliverAudit: false });
+    assert.equal(control.config.audit.endpoint === undefined, env !== audited);
+    await control.listen(LOOPBACK);
+    try {
+      const r = await get(control.address('admin'), '/metrics');
+      assert.equal(r.status, 200);
+      const s = parse(r.body);
+      assert.equal(value(s, 'rpa_control_database_up'), 1);
+      assert.equal(value(s, 'rpa_control_audit_outbox_pending'), pending);
+      assert.equal(value(s, 'rpa_control_audit_outbox_lag_seconds'), lag);
+      assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 3);
+      const reads = pool.statements.filter((text) => /\baudit_outbox\b/.test(text));
+      assert.equal(reads.length, outboxReads, `reads of the outbox: ${reads.join(' | ')}`);
+      if (outboxReads === 1) assert.match(reads[0], /WHERE abandoned_at IS NOT NULL$/);
+    } finally {
+      await control.close(100);
+    }
+  }
+});
+
 test('a scrape flood is one read-only transaction per cacheMs, with a statement timeout set in it', async () => {
   const pool = fakePool();
   const metrics = createMetrics({ pool, cacheMs: 60_000, timeoutMs: 3000 });

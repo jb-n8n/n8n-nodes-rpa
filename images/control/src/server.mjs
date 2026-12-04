@@ -216,7 +216,8 @@ export function createControl({
   const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding });
   forwarding.attach(admin);
   const health = createHealth({ pool: healthPool, ...healthOptions });
-  const metrics = createMetrics({ pool, ...metricsOptions });
+  // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read.
+  const metrics = createMetrics({ pool, audit: config.audit, ...metricsOptions });
   metrics.provide({ leader: () => leader.isLeader() });
 
   service.route('GET', '/healthz', healthRoute(health));
