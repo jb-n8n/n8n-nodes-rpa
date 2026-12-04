@@ -202,7 +202,7 @@ export class RpaQueueTrigger implements INodeType {
         type: 'number',
         default: DEFAULT_LOCK_SECONDS,
         typeOptions: { minValue: 30, maxValue: 3600, numberPrecision: 0 },
-        hint: 'RPA Control grants at most its queue lock setting (3,600 seconds unless set otherwise); the item says what was granted in lockSeconds',
+        hint: 'At most the lock limit of the queue is granted (3,600 seconds); lockSeconds on the item says how much',
         description:
           'How long each item stays locked for its execution: long enough for the bot to wait for a machine and run. When it runs out before the item is completed, the item goes to review. Extend Queue Item Lock gives a longer run more time.',
       },
