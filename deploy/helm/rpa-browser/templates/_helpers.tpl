@@ -216,7 +216,7 @@ Every template includes this first, so the same message comes first whichever te
 secret, then the image, then the scaling settings, then the egress and NetworkPolicy inputs. Renders nothing.
 */}}
 {{- define "rpa-browser.validate" -}}
-{{- $_ := required "token.existingSecret is required: the name of an existing Secret in the release namespace that holds the gate token (kubectl create secret generic rpa-browser-token --from-literal=token=\"$(openssl rand -hex 32)\")" .Values.token.existingSecret -}}
+{{- $_ := required "token.existingSecret is required: the name of an existing Secret in the release namespace that holds the gate token (openssl rand -hex 32 | tr -d '\\n' | kubectl create secret generic rpa-browser-token --from-file=token=/dev/stdin)" .Values.token.existingSecret -}}
 {{- $_ = include "rpa-browser.image" . -}}
 {{- $mode := include "rpa-browser.autoscalingMode" . -}}
 {{- $a := .Values.autoscaling -}}
