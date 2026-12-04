@@ -713,6 +713,41 @@ test('a data channel is joined once, and only by the machine the open went to, w
   }, { rows: [a, b], keys: { [KEY]: { pools: ['finance'] } } });
 });
 
+test('a header given more than once is refused: the worker connect and the data channel answer 401 to two Authorization headers, the valid one first or second, and nothing is joined', async () => {
+  const a = machine();
+  await withService(async ({ base, port, worker, registry, lookups }) => {
+    const m = standIn(registry, a, port);
+    // Over a real HTTP/1.1 connection, the headers exactly as written.
+    const twice = (path, values, extra = '') => raw(base, upgradeRequest(path, `${values.map((v) => `Authorization: ${v}\r\n`).join('')}${extra}`));
+    for (const values of [[`Bearer ${KEY}`, `Bearer ${OTHER_KEY}`], [`Bearer ${OTHER_KEY}`, `Bearer ${KEY}`], [`Bearer ${KEY}`, `Bearer ${KEY}`]]) {
+      const r = await twice('/v1/connect?pool=finance', values, `X-RPA-Run: ${RUN}\r\n`);
+      assert.match(r.data, /^HTTP\/1\.1 401 /, r.data);
+      assert.match(r.data, /"error":"unauthorized"/);
+    }
+    assert.deepEqual(lookups, [], 'refused before any key is looked up');
+    assert.deepEqual(m.opens, [], 'no open was sent to the machine');
+
+    // The data channel of a pending open: the machine's signature, with another Authorization before or after it.
+    const w = await worker(KEY, 'pool=finance');
+    const open = await m.opened();
+    const signature = signText(a.privateKey, signedText('data', { audience: `127.0.0.1:${port}`, machineId: a.id, channel: open.channel, nonce: open.nonce }));
+    const valid = dataAuthorization(a.id, signature);
+    const other = dataAuthorization(a.id, 'A'.repeat(86));
+    for (const values of [[valid, other], [other, valid], [valid, valid]]) {
+      const r = await twice(dataPath(open.channel), values);
+      assert.match(r.data, /^HTTP\/1\.1 401 /, r.data);
+      assert.match(r.data, /"error":"unauthorized"/);
+    }
+    await sleep(50);
+    assert.deepEqual(w.texts, [], 'the worker is not joined');
+    // The open is still pending: the machine's data channel with the header once is joined.
+    const conn = await m.dataChannel(open);
+    assert.ok(!(conn instanceof Error), 'the refused requests did not use the open up');
+    assert.equal((await w.ready()).machine, 'win-01');
+    conn.destroy();
+  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
 test('a data channel opened after the time of its open is refused, and the waiter is not joined to it', async () => {
   const a = machine();
   await withService(async ({ worker, registry, port }) => {

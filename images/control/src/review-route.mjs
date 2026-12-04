@@ -9,7 +9,7 @@
 // reference (when it has one), attempt, reason (reviewReason: submitted or lock_expired) and since (when the item last
 // changed); and `total`, how many items of those queues are in review. Never a payload, a result or an error text.
 import { QUEUE_LIMITS } from '../protocol/limits.mjs';
-import { parseClientKey } from '../protocol/messages.mjs';
+import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { QUEUE_MESSAGES, reviewReason } from './queues.mjs';
 
@@ -21,7 +21,7 @@ export function reviewRoute({ pool, lookupClientKey, log }) {
   return async (req, res, ctx) => {
     let key;
     try {
-      key = parseClientKey(req.headers);
+      key = parseClientKey(requestHeaders(req));
     } catch {
       return ctx.error(401, 'unauthorized', QUEUE_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     }

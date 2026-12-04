@@ -51,6 +51,7 @@ import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT } from '../protocol/limits.mjs';
 import {
   parseClientKey, parseItemPath, parseQueueAdd, parseQueueClaim, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueuePath,
+  requestHeaders,
 } from '../protocol/messages.mjs';
 import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
@@ -294,7 +295,7 @@ export function createQueues({
   async function clientOf(req) {
     let key;
     try {
-      key = parseClientKey(req.headers);
+      key = parseClientKey(requestHeaders(req));
     } catch {
       throw new Refused(401, 'unauthorized', QUEUE_MESSAGES.unauthorized);
     }

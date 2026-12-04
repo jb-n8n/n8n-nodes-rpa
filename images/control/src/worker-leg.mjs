@@ -58,7 +58,7 @@
 // machine, which holds the secret, checks it inside the channel: the service only routes.
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { closeFor, message, newChannelId, newNonce, newSecret, parseClientKey, parseConnectRequest } from '../protocol/messages.mjs';
+import { closeFor, message, newChannelId, newNonce, newSecret, parseClientKey, parseConnectRequest, requestHeaders } from '../protocol/messages.mjs';
 import { parseFeaturesHeader, RESUME_ERRORS, RESUME_FEATURE, RESUME_SECRET_KIND, withChannelOffer } from '../protocol/resumable.mjs';
 import { acceptKey, FrameReader, isWebSocketKey, OPCODE, WsProtocolError } from '../protocol/ws.mjs';
 import { answerPing, CLOSE, createDataChannels, joinChannel, serverFrame, writeClose } from './channels.mjs';
@@ -210,9 +210,11 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
 
   async function connect(req, socket, head, ctx) {
     socket.on('error', () => {});
+    // The headers as sent: one given more than once is refused (Node's req.headers keeps the first of some).
+    const headers = requestHeaders(req);
     let key;
     try {
-      key = parseClientKey(req.headers);
+      key = parseClientKey(headers);
     } catch {
       return refuse(socket, 'unauthorized');
     }
@@ -234,7 +236,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     let request;
     let features = [];
     try {
-      request = parseConnectRequest(query, req.headers);
+      request = parseConnectRequest(query, headers);
       // A service without the feature ignores the header, as it ignores every header it does not know.
       if (records) features = parseFeaturesHeader(req.rawHeaders);
     } catch (err) {

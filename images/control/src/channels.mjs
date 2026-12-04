@@ -16,7 +16,7 @@
 // host names.
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { parseDataRequest, signedText, verifySignature } from '../protocol/messages.mjs';
+import { parseDataRequest, requestHeaders, signedText, verifySignature } from '../protocol/messages.mjs';
 import { acceptKey, isWebSocketKey, OPCODE } from '../protocol/ws.mjs';
 import { refuseUpgrade } from './http.mjs';
 import { audienceOfHost } from './machine-leg.mjs';
@@ -395,7 +395,7 @@ export function createDataChannels({ log, publicHosts, isLive, openTimeoutMs = C
     upgrade(req, socket, head, ctx) {
       let request;
       try {
-        request = parseDataRequest(ctx.path, req.headers);
+        request = parseDataRequest(ctx.path, requestHeaders(req));
         if (req.url !== ctx.path) throw new ControlProtocolError('invalid_message', 'channel');
       } catch (err) {
         if (!(err instanceof ControlProtocolError)) throw err;

@@ -4,6 +4,7 @@
 // of an audit key, and the adds' turns (a stand-in database that answers inserts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
 import { QUEUE_NEXT } from '../protocol/limits.mjs';
 import { parseQueueAddAnswer, parseQueueClaimAnswer, parseQueueItemAnswer } from '../protocol/messages.mjs';
@@ -16,7 +17,7 @@ import { ADD_TURNS, createQueues, createTurns, QUEUE_MESSAGES, reviewReason } fr
 import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
-import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
+import { LOOPBACK, memoryLog, raw, TEST_PASSWORD } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
 const DB_URL = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`;
@@ -512,6 +513,46 @@ test('no audit event or log line holds a payload, a result or an error text', { 
     assert.ok(outbox.rows.length >= 4);
     for (const r of outbox.rows) assert.doesNotMatch(r.text, new RegExp(marker));
     assert.doesNotMatch(mem.text(), new RegExp(marker));
+  });
+});
+
+test('a header given more than once is refused: two Authorization headers on a client key\'s routes are 401, the valid key first or second, and change nothing', { skip: dbSkip }, async () => {
+  await withQueues(async ({ pool, key, other, auditKey, service }) => {
+    const items = async () => (await pool.query('SELECT count(*)::int AS n FROM items')).rows[0].n;
+    const posted = async () => (await pool.query("SELECT count(*)::int AS n FROM audit_outbox WHERE source LIKE 'rpa-node:%'")).rows[0].n;
+    const event = { v: 1, id: randomUUID(), time: new Date().toISOString(), instance: randomUUID(), seq: 0, event: 'bot.run' };
+    // Over a real HTTP/1.1 connection, the headers exactly as written (fetch would join two Authorization headers).
+    const send = (method, path, keys, { type, body = '' } = {}) => raw(service, `${method} ${path} HTTP/1.1\r\nHost: rpa.example.com\r\n`
+      + keys.map((k) => `Authorization: Bearer ${k}\r\n`).join('')
+      + [].concat(type ?? []).map((t) => `Content-Type: ${t}\r\n`).join('')
+      + `Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+    const routes = [
+      ['POST', '/v1/queues/invoices/items', key, { type: 'application/json', body: JSON.stringify({ items: [{ payload: { n: 1 } }] }) }],
+      ['GET', '/v1/machines', key, {}],
+      ['GET', '/v1/review', key, {}],
+      ['POST', '/v1/audit', auditKey, { type: 'application/x-ndjson', body: `${JSON.stringify(event)}\n` }],
+    ];
+    for (const [method, path, valid, request] of routes) {
+      for (const keys of [[valid, other], [other, valid], [valid, valid]]) {
+        const r = await send(method, path, keys, request);
+        assert.match(r.data, /^HTTP\/1\.1 401 /, `${method} ${path} with ${keys.map((k) => (k === valid ? 'the valid key' : 'another key')).join(', ')}: ${r.data}`);
+        assert.match(r.data, /"error":"unauthorized"/);
+      }
+    }
+    // Content-Type given twice on the audit intake: 400 invalid_message.
+    const ndjson = 'application/x-ndjson';
+    const typeTwice = await send('POST', '/v1/audit', [auditKey], { type: [ndjson, ndjson], body: `${JSON.stringify(event)}\n` });
+    assert.match(typeTwice.data, /^HTTP\/1\.1 400 /, typeTwice.data);
+    assert.match(typeTwice.data, /"error":"invalid_message"/);
+    assert.equal(await items(), 0, 'no item was added');
+    assert.equal(await posted(), 0, 'no audit event was stored');
+    // The same requests with the header once are taken.
+    for (const [method, path, valid, request] of routes) {
+      const r = await send(method, path, [valid], request);
+      assert.match(r.data, /^HTTP\/1\.1 200 /, `${method} ${path}: ${r.data}`);
+    }
+    assert.equal(await items(), 1);
+    assert.equal(await posted(), 1);
   });
 });
 

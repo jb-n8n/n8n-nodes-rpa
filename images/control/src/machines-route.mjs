@@ -4,7 +4,7 @@
 // never by the admin key. The answer holds only the machines of the key's pools (names compared without ASCII case): a
 // key with queues alone gets an empty list, an audit key 403 forbidden. Each entry has the name, pool, status, version, online, busy, lastSeen and,
 // when a heartbeat declared one, the policyHash; no machine id, key, address or token, and no other pool's machine.
-import { parseClientKey } from '../protocol/messages.mjs';
+import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { foldName } from './names.mjs';
 
 const UNAUTHORIZED = 'The client key is not valid.';
@@ -17,7 +17,7 @@ export function machinesRoute({ registry, lookupClientKey, log }) {
   return async (req, res, ctx) => {
     let key;
     try {
-      key = parseClientKey(req.headers);
+      key = parseClientKey(requestHeaders(req));
     } catch {
       return ctx.error(401, 'unauthorized', UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
     }

@@ -25,7 +25,7 @@
 // receiver is configured), a post that would add more is refused with 429 rate_limited and Retry-After, and nothing of
 // it is stored: one key cannot fill the database. Events that were abandoned after their days of retries do not count.
 import { CONTROL_LIMITS, AUDIT_LIMITS } from '../protocol/limits.mjs';
-import { matchesFormat, parseClientKey } from '../protocol/messages.mjs';
+import { matchesFormat, parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { redact } from './log.mjs';
 
@@ -175,9 +175,11 @@ export async function storeAuditEvents(db, keyId, events, { maxUndelivered = AUD
  */
 export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered = AUDIT_INTAKE.maxUndeliveredPerKey }) {
   return async (req, res, ctx) => {
+    // The headers as sent: one given more than once is refused (Node's req.headers keeps the first of some).
+    const headers = requestHeaders(req);
     let presented;
     try {
-      presented = parseClientKey(req.headers);
+      presented = parseClientKey(headers);
     } catch {
       return ctx.error(401, 'unauthorized', UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
     }
@@ -190,7 +192,8 @@ export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered 
     }
     if (!key) return ctx.error(401, 'unauthorized', UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
     if (!key.audit) return ctx.error(403, 'forbidden', 'This client key does not post audit events: make an audit key (control key create --audit).');
-    const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    const contentType = headers['content-type'];
+    const type = typeof contentType === 'string' ? contentType.split(';')[0].trim().toLowerCase() : '';
     if (type !== 'application/x-ndjson') return ctx.error(400, 'invalid_message', 'The body is JSON lines: Content-Type application/x-ndjson.');
     const bytes = await readBody(req, AUDIT_LIMITS.maxBodyBytes);
     if (bytes === undefined) return ctx.error(413, 'too_large', `A request is at most ${AUDIT_LIMITS.maxBodyBytes} bytes.`);
