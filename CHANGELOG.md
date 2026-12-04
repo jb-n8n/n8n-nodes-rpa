@@ -255,7 +255,11 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   ([Windows machines behind a proxy](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-proxy.md)).
 - **A pinned CA**: with `-ControlCa <file>` (`CONTROL_CA`, a full path), a root CA in PEM or DER, the machine accepts
   only an RPA Control certificate that chains to that CA, so a proxy that inspects TLS is refused. Without it, the
-  Windows trust store decides.
+  Windows trust store decides. With your own certificate authority, the
+  [RPA Control install page](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/rpa-control.md#8-install-the-windows-machine)
+  and the desktop bot guide install this way: your authority is pinned for RPA only and is not added to Windows'
+  trusted root certificates. The installer checks the name and the certificate itself before its first step.
+- **`control machines`** prints a header line, `NAME  POOL  STATUS  CONNECTION  LAST SEEN`, above the machines.
 - **The files the installers read**, the enrollment token file, the CA and the proxy credential file, must be on a
   local drive in a folder only administrators can change: one that another user could change or replace is refused
   before it is read, and nothing changes. This holds for `Get-Rpa.ps1`, `Install-Rpa.ps1`, `rpa enroll`,
