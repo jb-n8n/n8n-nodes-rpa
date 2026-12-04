@@ -879,6 +879,28 @@ describe('the compatibility page', () => {
     expect(doc.compatibility).toContain('Node.js 22.12 or later');
     expect(node.engines.node).toBe('>=22.12');
   });
+
+  it('says what CI tests of RPA Control, and marks the rest untested', () => {
+    const s = section(doc.compatibility, '## RPA Control').replace(/\s+/g, ' ');
+    const ci = read('.github/workflows/ci.yml');
+    const majors = [...ci.matchAll(/^ {10}- postgres: (\d+)$/gm)].map((m) => Number(m[1])).sort((a, b) => a - b);
+    expect(majors).toEqual([16, 17, 18]);
+    expect(s).toContain(`${majors.slice(0, -1).join(', ')} and ${majors.at(-1)}: the job \`control-db\``);
+    expect(read('images/control/migrations/0001_init.sql')).toContain('PostgreSQL 13 or later; no extension is needed');
+    expect(s).toContain('| 13 to 15. The schema needs PostgreSQL 13 or later and no extension');
+    const desktop = read('.github/workflows/desktop.yml');
+    expect(desktop).toMatch(/\n {2}msi:\n(?: {4}.*\n)*? {4}runs-on: windows-latest\n/);
+    expect(s).toContain("on GitHub's `windows-latest` runner image");
+    // Unattended (Windows Server only) and no browser for a machine that dials out: the installer's own refusals.
+    const plan = read('desktop/installer/RpaInstall.Plan.ps1');
+    expect(plan).toContain("A machine that dials out to RPA Control runs unattended (-Unattended, Windows Server 2019 or later)");
+    expect(plan).toContain('-WithBrowser is for a machine n8n connects to');
+    // At most two replicas, in the chart and in the ECS module.
+    expect(read('deploy/helm/rpa-browser/values.schema.json')).toMatch(/"replicas": \{ "type": "integer", "minimum": 1, "maximum": 2,/);
+    expect(read('deploy/terraform/modules/aws-ecs-control/variables.tf')).toContain('contains([1, 2], var.desired_count)');
+    expect(s).toContain('More than two is refused');
+    expect(s).not.toMatch(/CNSA|conform/i);
+  });
 });
 
 describe('the operator guide', () => {
