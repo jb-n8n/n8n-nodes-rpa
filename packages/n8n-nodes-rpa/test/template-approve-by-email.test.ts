@@ -196,7 +196,7 @@ describe('approve-by-email.json', () => {
     expect(render(p.text, scope(two)).split('\n')[1]).toBe('Signed as writes: step 4 (Press Enter), step 16 (Click Save). The hash is now h1, not h0 as in the request, because steps 4 and 16 were marked as writes.');
     // Every subject of one approval names the hash the request named: the steps the approver reviewed, also when
     // ticking writes changed the hash of the steps signed (the body names both, short as in the subjects).
-    const asked = { hash: 'ee5a6ee4c0ffee00ee5a6ee4c0ffee00', digest: 'd0' };
+    const asked = { name: 'erp', version: 1, hash: 'ee5a6ee4c0ffee00ee5a6ee4c0ffee00', digest: 'd0' };
     const ask = String((byName(t, 'Ask for approval (desktop steps)').parameters as { subject: string }).subject);
     expect(render(ask, scope(signed, asked))).toBe('Approve desktop steps version 1 (ee5a6ee4) for erp?');
     expect(render(p.subject, scope({ ...signed, hash: 'a06057f5aa00aa00a06057f5aa00aa00' }, asked))).toBe('Signed: steps version 1 (ee5a6ee4) for erp are active');
