@@ -31,8 +31,9 @@ graph LR
   WIN -- "dial out on 443, machine key" --> CTRL
   CTRL --> PG
   CTRL -- "signed audit events" --> SIEM
-  SIEM ~~~~~~~ PAD[" "]
+  SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
   style PAD fill:none,stroke:none
+  style PAD2 fill:none,stroke:none
 ```
 
 The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
@@ -76,8 +77,9 @@ graph LR
   ADMIN -- "console sign-in" --> IDP
   RC --> PG
   RC -- "signed audit events" --> SIEM
-  SIEM ~~~~~~~ PAD[" "]
+  SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
   style PAD fill:none,stroke:none
+  style PAD2 fill:none,stroke:none
 ```
 
 The service listener is the one
@@ -303,7 +305,7 @@ graph LR
   end
   NODE -- "wss, token, pinned certificate" --> SUP
   SUP -- "signs the bot user in, passes the bytes on" --> RUN
-  RUN ~~~~ PAD[" "]
+  RUN ~~~ PAD[" "]
   style PAD fill:none,stroke:none
 ```
 
