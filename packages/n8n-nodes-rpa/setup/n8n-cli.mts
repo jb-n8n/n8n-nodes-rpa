@@ -1,9 +1,9 @@
 // The setup command's other way in: n8n's own command line, run where n8n runs (inside its container), with no API key.
 // n8n 2.45's commands used: export:credentials and export:workflow (lists, never --decrypted), import:credentials and
 // import:workflow (from a file this module writes and removes), publish:workflow. Each call starts a whole n8n (about
-// 1 to 2 seconds) that works on n8n's database directly. The running n8n takes a publish up on its own cycle, about 15 s
-// by default, and serves the version published before until then; so the setup command waits PUBLISH_TAKE_UP_MS after
-// its last publish before it says the form is ready (waitForTakeUp).
+// 1 to 2 seconds) that works on n8n's database directly. The running n8n takes a publish up on its own cycle, up to
+// about 20 s later, and serves the version published before until then; so the setup command waits PUBLISH_TAKE_UP_MS
+// after its last publish before it says the form is ready (waitForTakeUp).
 //
 // What n8n's command line does not check, and this module does before any write:
 // - The database. Run as another user, or with another HOME or N8N_USER_FOLDER, n8n's command line quietly makes and
@@ -32,9 +32,10 @@ const SAME_SETTINGS = /^(DB_[A-Z0-9_]+|N8N_ENCRYPTION_KEY(_FILE)?|N8N_USER_FOLDE
 const CALL_TIMEOUT_MS = 180_000;
 /**
  * How long the running n8n may take to serve what its command line published: n8n 2.45 polls its publication outbox
- * every 15 s by default (and reconciles every 10 s), so 15 s plus a margin of 5 s.
+ * every 15 s by default and reconciles every 10 s, up to about 20 s were measured on a real n8n, and 30 s leaves a
+ * margin.
  */
-export const PUBLISH_TAKE_UP_MS = 20_000;
+export const PUBLISH_TAKE_UP_MS = 30_000;
 
 /** The time, and a wait: the system's, or a made-up one for tests (fileClock). */
 export interface Clock {
@@ -73,7 +74,7 @@ export async function waitForTakeUp(cli: { lastPublish(): number | undefined; cl
   if (!cli || last === undefined) return;
   const left = PUBLISH_TAKE_UP_MS - (cli.clock.now() - last);
   if (left <= 0) return;
-  say(`Waiting ${PUBLISH_TAKE_UP_MS / 1000} s: the running n8n takes up what its command line published on its own cycle (about 15 s).`);
+  say(`Waiting ${PUBLISH_TAKE_UP_MS / 1000} s: the running n8n takes up what its command line published on its own cycle (up to about 20 s).`);
   await cli.clock.sleep(left);
 }
 

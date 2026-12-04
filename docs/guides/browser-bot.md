@@ -80,12 +80,12 @@ needs no API key. In the repository folder, run it. The first part of the line h
 RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site
 ```
 
-It waits until the form answers, then about 20 s more, because a running n8n takes up what its command line published
+It waits until the form answers, then about 30 s more, because a running n8n takes up what its command line published
 on its own cycle. Then it prints:
 
 ```text
 Setting up n8n for RPA through n8n's own command line: no API key is needed.
-Waiting 20 s: the running n8n takes up what its command line published on its own cycle (about 15 s).
+Waiting 30 s: the running n8n takes up what its command line published on its own cycle (up to about 20 s).
 Made "RPA Step Signing", "RPA Step Verification", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".
 
 The import form is ready.

@@ -1748,7 +1748,7 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
 type CliFake = Awaited<ReturnType<typeof cliN8n>>;
 const imports = (f: CliFake) => f.state().calls.filter((c) => c.command.startsWith('import:') || c.command.startsWith('publish:'));
 /** What a run through n8n's command line says before it waits for the running n8n to take up its publishes. */
-const WAIT_LINE = 'Waiting 20 s: the running n8n takes up what its command line published on its own cycle (about 15 s).';
+const WAIT_LINE = 'Waiting 30 s: the running n8n takes up what its command line published on its own cycle (up to about 20 s).';
 /** The calls of n8n's command line since the last publish: each moved the made-up clock on by a second. */
 const callsSinceLastPublish = (f: CliFake) => {
   const calls = f.state().calls.map((c) => c.command);
@@ -1806,15 +1806,15 @@ describe("setup through n8n's own command line, with no API key", () => {
     expectNoSecrets(r.out, [signing.data.secretKey, 'made-up-site-pw']);
   });
 
-  it('a run that publishes waits once, until 20 s after its last publish, before its closing lines; a run that publishes nothing does not wait', async () => {
+  it('a run that publishes waits once, until 30 s after its last publish, before its closing lines; a run that publishes nothing does not wait', async () => {
     const f = await cliN8n({ credentials: [SITE] });
     const first = await run(guide(f), f.env);
     expect(first.code, first.out).toBe(0);
-    // Counted from the last publish: each call of n8n's command line since then took a second of the 20.
+    // Counted from the last publish: each call of n8n's command line since then took a second of the 30.
     const since = callsSinceLastPublish(f);
     expect(since).toBeGreaterThan(0);
-    expect(since).toBeLessThan(20);
-    expect(f.clock().slept).toEqual([20_000 - since * 1000]);
+    expect(since).toBeLessThan(30);
+    expect(f.clock().slept).toEqual([30_000 - since * 1000]);
     expect(count(first.stdout, WAIT_LINE)).toBe(1);
     const shown = lines(first.stdout);
     const at = shown.indexOf(WAIT_LINE);
@@ -1825,7 +1825,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     expect(changed.stdout).toContain('where it was empty');
     const sinceChanged = callsSinceLastPublish(f);
     expect(sinceChanged).toBeGreaterThan(0);
-    expect(f.clock().slept).toEqual([20_000 - since * 1000, 20_000 - sinceChanged * 1000]);
+    expect(f.clock().slept).toEqual([30_000 - since * 1000, 30_000 - sinceChanged * 1000]);
     const shownChanged = lines(changed.stdout);
     const atChanged = shownChanged.indexOf(WAIT_LINE);
     expect(shownChanged.slice(atChanged, atChanged + 3)).toEqual([WAIT_LINE, expect.stringMatching(/^Changed the form /), 'The import form is ready.']);
@@ -1838,9 +1838,9 @@ describe("setup through n8n's own command line, with no API key", () => {
     expect(same.stdout).not.toContain(WAIT_LINE);
     expect(f.clock().slept).toHaveLength(2);
     expect(same.stdout).toContain('The import form is ready.\n');
-    // 20 s gone by since the last publish (here each call of n8n's command line takes 25 s): no wait and no line.
+    // 30 s gone by since the last publish (here each call of n8n's command line takes 35 s): no wait and no line.
     const slow = await cliN8n();
-    const late = await run(guide(slow), { ...slow.env, FAKE_N8N_CALL_MS: '25000' });
+    const late = await run(guide(slow), { ...slow.env, FAKE_N8N_CALL_MS: '35000' });
     expect(late.code, late.out).toBe(0);
     expect(callsSinceLastPublish(slow)).toBeGreaterThan(0);
     expect(late.stdout).not.toContain(WAIT_LINE);

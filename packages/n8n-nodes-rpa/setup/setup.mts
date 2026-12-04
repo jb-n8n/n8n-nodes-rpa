@@ -1353,7 +1353,7 @@ async function run(inputs: Inputs): Promise<number> {
   const { formUrl, shownUrl } = formAddress(nodeOf(workflow, NODE.form), inputs);
   const shownName = clean(workflow.name, workflow.id);
   // n8n registers the form a moment after it publishes the workflow; through n8n's command line, the running n8n
-  // takes the publish up on its own cycle, about 15 s by default (n8n-cli.mts PUBLISH_TAKE_UP_MS).
+  // takes the publish up on its own cycle, up to about 20 s later (n8n-cli.mts PUBLISH_TAKE_UP_MS).
   if (formUrl && inputs.cli && publishedNow) detail("waiting  for the form to answer: the running n8n takes up to half a minute to notice a publish through its command line");
   const answered = formUrl ? await waitForForm(formUrl, formAuthentication(workflow) === FORM_AUTH.basic, inputs.cli ? 40 : 10) : undefined;
   if (formUrl && answered?.ready && inputs.cli && publishedNow) detail(`answered the form, after ${answered.seconds} s`);

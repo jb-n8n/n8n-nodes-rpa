@@ -50,7 +50,7 @@ address last; `--verbose` prints every step, and `npx n8n-nodes-rpa setup --help
 
 **Where it runs.** Where n8n runs, as n8n's user, it uses n8n's own command line and needs no API key. In the compose
 stack: `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`. On this way
-the command waits about 20 s at its end when it published something, because a running n8n takes up what its command
+the command waits about 30 s at its end when it published something, because a running n8n takes up what its command
 line published on its own cycle. Anywhere else, or with `--api-key`, it uses n8n's public API and an API key
 ([below](#no-shell-on-n8ns-machine-with-an-api-key)).
 

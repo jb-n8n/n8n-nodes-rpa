@@ -603,10 +603,10 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 
 - **The setup command run again names the approvers.** Its `Approvers:` line showed no address on a run after the
   first; it now shows the addresses on **Sign steps** → Approver Allowlist, and leaves the line out when there are none.
-- **The setup command says "ready" when n8n is.** On the way through n8n's command line it now waits 20 s after its
-  last publish before it prints its result: a running n8n takes up such a publish on its own cycle of about 15 s and
-  serves the earlier version until then, so a coding agent's `doctor` called right after setup could still answer that
-  approval by email was not set up.
+- **The setup command says "ready" when n8n is.** On the way through n8n's command line it now waits 30 s after its
+  last publish before it prints its result: a running n8n takes up such a publish on its own cycle, up to about 20 s
+  later, and serves the earlier version until then, so a coding agent's `doctor` called right after setup could still
+  answer that approval by email was not set up.
 - **Two runs at once with a corrected Site Login password try one login between them, also without RPA Redis.** After
   the corrected password failed too, a run that had started before that failure could still read the older breaker
   from its own copy of the workflow's static data, put it back in place of the newer one and try the same password a
