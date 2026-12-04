@@ -269,6 +269,10 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   changes; then the RPA Supervisor restarts on it. The proxy given replaces the one kept. A pinned CA is never dropped:
   on a machine that pins one, give `-ControlCa` again (the same file, or another to replace it), or the command refuses
   and changes nothing.
+- **Antivirus and endpoint detection**, in the fleet guide: RPA needs no exclusion from scanning; an install and a run
+  on Windows Server 2022 with Microsoft Defender Antivirus as shipped gave no detection; and the list of what RPA does
+  that an endpoint detection product may ask about
+  ([Application control and checking the package](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md#8-application-control-and-checking-the-package)).
 - **Domain bot users**: `-User 'DOMAIN\name'` (`BOTUSER` on the MSI) runs the bots as an existing domain user. The
   install creates or changes no domain account and grants only what the bots need (Remote Desktop Users, the data
   folder, the tasks), and the uninstall takes back what it granted

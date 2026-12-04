@@ -276,9 +276,10 @@ const outbox = async (pool, where = 'TRUE') => (await pool.query(`SELECT seq, so
  * for the audience it is configured with), and the admin key on. Delivery is driven by the test (deliverAudit off).
  */
 async function withLive(fn, env = {}) {
-  const port = await freePort();
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
+    // Found free only now, just before it is listened on: another test process could take it during the migration.
+    const port = await freePort();
     const mem = memoryLog();
     const config = settings({
       RPA_CONTROL_PUBLIC_HOSTS: `127.0.0.1:${port}`,
