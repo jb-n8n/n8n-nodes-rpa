@@ -294,6 +294,43 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(seen).toHaveLength(3);
   });
 
+  it('token list ends with the ended tokens it leaves out, as the image\'s command line says it', async () => {
+    const id = '33333333-3333-4333-8333-333333333333';
+    const token = { id, pool: 'erp', usesLeft: 1, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: '2026-12-02T00:00:00.000Z', ended: false };
+    const row = `${id}  erp  1 use left  expires 2026-12-02T00:00:00.000Z  active`;
+    let body: unknown = { tokens: [token], endedNotShown: 17 };
+    answer = () => ({ status: 200, body });
+    const many = await control('token', 'list', ...auth());
+    expect(many.code).toBe(EXIT.ok);
+    expect(many.out).toBe(`${row}\n17 older tokens are not shown: all have ended (used up, ended or expired), so none can enroll a machine.\n`);
+    const json = await control('token', 'list', '--json', ...auth());
+    expect(JSON.parse(json.out)).toMatchObject({ ok: true, command: 'control token list', data: { endedNotShown: 17 } });
+    body = { tokens: [], endedNotShown: 1 };
+    expect((await control('token', 'list', ...auth())).out).toBe('1 older token is not shown: it has ended (used up, ended or expired), so it cannot enroll a machine.\n');
+    // None left out, or an RPA Control that does not say: the list alone.
+    for (const answered of [{ tokens: [token], endedNotShown: 0 }, { tokens: [token] }]) {
+      body = answered;
+      expect((await control('token', 'list', ...auth())).out).toBe(`${row}\n`);
+    }
+    body = { tokens: [] };
+    expect((await control('token', 'list', ...auth())).out).toBe('No enrollment token has been made yet.\n');
+  });
+
+  it('machines ends with whether a new machine waits for approval, as RPA Control has RPA_CONTROL_APPROVE_NEW_MACHINES', async () => {
+    const machines = [{ machineId: 'm', name: 'PC-01', pool: 'finance', status: 'pending', version: null, online: false, busy: false, lastSeen: null }];
+    let body: unknown = { machines, approveNewMachines: true };
+    answer = () => ({ status: 200, body });
+    const on = await control('machines', ...auth());
+    expect(on.code).toBe(EXIT.ok);
+    expect(on.out).toBe('PC-01  finance  pending  offline  never seen\nNew machines wait as pending until an admin approves them (RPA_CONTROL_APPROVE_NEW_MACHINES is 1).\n');
+    const json = await control('machines', '--json', ...auth());
+    expect(JSON.parse(json.out)).toMatchObject({ ok: true, command: 'control machines', data: { approveNewMachines: true } });
+    body = { machines: [], approveNewMachines: false };
+    expect((await control('machines', ...auth())).out).toBe('No machine has enrolled yet.\nNew machines are active at once, with no approval (RPA_CONTROL_APPROVE_NEW_MACHINES is 0 or not set).\n');
+    body = { machines: [] };
+    expect((await control('machines', ...auth())).out).toBe('No machine has enrolled yet.\nWhether new machines wait for approval is not known: this RPA Control does not say.\n');
+  });
+
   it('key create takes --queues alone and a date or a time without milliseconds; a usage mistake is exit 1, a refusal exit 2', async () => {
     answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: [], queues: ['invoices'], expiresAt: null, clientKey: `${CLIENT_KEY}@rpa.example.com` } });
     for (const given of ['2027-06-30', '2027-06-30T00:00:00Z']) {
