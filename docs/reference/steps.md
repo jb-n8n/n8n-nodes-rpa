@@ -179,7 +179,8 @@ group is signed with `"runIf": "exportSales"`.
 - The import runs every step. A run that skips a group was not tried, and the step after a skipped group goes on from
   the page the step before the group left: start the next part with a step that opens its page.
 - An import removes `runIf` from a step document; the review page fills the box from the approved version only when
-  its signature fits and the steps are unchanged. AI repair is not tried on steps with groups (a configuration error).
+  its signature fits and the steps are unchanged. AI repair is not tried on steps with groups or allowed requests
+  (`allow`): a configuration error, `AI repair does not work yet on steps with optional groups (runIf) or allowed requests (allow): turn AI Repair off for these steps`.
 - Browser steps only, for now.
 
 ## Allowed requests
@@ -377,6 +378,7 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
   message: `AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step`.
   `steps check` warns about such steps. Split them into one bot per file for a bot that repairs itself.
 - The other refusals are configuration errors:
+  - `AI repair does not work yet on steps with optional groups (runIf) or allowed requests (allow): turn AI Repair off for these steps`
   - `AI repair needs an ID Pattern and an extract step.`
   - `AI repair of a download needs a check on the download step that names the file or its columns (check.name or check.columns).`
   - `AI repair works only on steps that extract rows or download one file: remove screenshot, PDF, read and table steps, or turn AI Repair off`
@@ -509,7 +511,7 @@ fails when it is not there. A run never reports success when a required step fai
 
 Desktop steps say `"surface": "desktop"` and name the app instead of a start URL: `"app": { "exe", "args"? }`, where
 `args` (at most 50) are the arguments the app starts with, a list the runner's policy must allow exactly (`allowedArgs`). They need the
-**RPA Desktop Runner** credential and node version 0.2.0 or later. A run through RPA Control takes the **RPA Control**
+**RPA Desktop Runner** credential and n8n-nodes-rpa 0.2.0 or later. A run through RPA Control takes the **RPA Control**
 credential instead ([Desktop bots through RPA Control](../install/rpa-control.md)). The runner is installed by the
 [Windows package](../install/windows.md).
 
@@ -532,7 +534,7 @@ credential instead ([Desktop bots through RPA Control](../install/rpa-control.md
 | `select` | `{ field, option }` |
 | `check` | `{ field, checked? }` |
 | `waitFor` | `{ target, state? }` with `visible` or `hidden` |
-| `read` | `{ target, as }` returns the element's text in Data `values` (a check box `on` or `off`, a combo box its selected item, an empty field an empty text: [what each control reads as](desktop-support.md#what-a-step-checks)), or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
+| `read` | `{ target, as }` returns the element's text in Data `values` (a check box `on`, `off` or `indeterminate`, a combo box its selected item, an empty field an empty text: [what each control reads as](desktop-support.md#what-a-step-checks)), or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
 | `readTable` | `{ target, as, maxRows? }` returns every row of a grid, a table or a list in details view in Data `tables.<as>`: `{ columns, rows, rowCount }`, each row an object keyed by the column names (named as for `extractTable`: an empty header `column_N`, a repeated one `Name_2`). The runner scrolls a list that shows only part of its rows, reads each row by its place in the list, and puts the scroll position back; it sends no input. `maxRows` is 1 to 10000 (default 5000). More rows than `maxRows`, more than 200 columns or more than 8 MiB of cell text fail the step with a `limit:` sentence: raise `maxRows` or narrow the list with the app's own search or filter first ([Rows and grids](desktop-support.md#rows-and-grids)). Cells are masked as `read` values are. Cells of password fields and of credential-like fields or columns (a column headed Password, PIN, Token or API key) come back empty, and `hiddenColumns` lists those columns (from 0), so their empty texts are not taken for real ones. Needs the Windows package 0.3.0 or later |
 | `key` | `{ key, target? }` one chord: `Ctrl`, `Alt`, `Shift` in that order, then the key, as in `Ctrl+S`. Windows-key chords, `Ctrl+Escape`, `Ctrl+Shift+Escape`, `Alt+Tab` and `Alt+Escape` are refused |
 | `expectFile` | `{ pattern, check?, maxBytes?, mime? }` the file the app saved into the run's export folder, returned like a download. `maxBytes` lowers the size limit (at most 36 MiB, and never above the policy's `maxFileBytes`); `mime` lists the file types it may be, judged from its content (default CSV, plain text, PDF and XLSX) |

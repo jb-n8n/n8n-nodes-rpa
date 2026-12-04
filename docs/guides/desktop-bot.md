@@ -135,7 +135,7 @@ Now record the bot on that machine:
 1. Sign in to **your own administrator session** (not as the bot user). Open **RPA Recorder** from the Start menu. A
    narrow bar opens at the top right of the screen and says `Ready`.
 2. Choose **Start an app…**, then **Browse…** and pick `C:\Program Files\RPA Runner\erp-demo\v1\ErpDemo.exe`. Choose
-   **Start recording**. The bar says `Recording ErpDemo.exe`.
+   **Start recording**. The bar says `Recording ErpDemo.exe · no steps yet`.
 3. Do the work once, as the bot should do it: sign in as `clerk` with the password `demo1234`, choose `1000` in
    **Company code**, click **Search**, then **File → Export...** and **Save**. Each step shows on the bar as a
    sentence. The recorder does not read the password box: that step types a **secret**, which n8n supplies later.
@@ -184,8 +184,9 @@ changes: n8n stays on `127.0.0.1`.
 
 1. On the form (step 2 set it up, with its options), with the recording in **Bot file**, type `erp-line-items` in
    **Name for the steps**, and click **Submit**.
-2. The next page, **Review and approve**, lists the steps by number. The lighter, grey steps are the ones the import
-   added (a wait for each window, and one for the file the bot returns). Under **Which of these steps save, send or
+2. The next page, titled with the bot's name and version (`erp-line-items, version 1`), lists the steps by number.
+   The lighter, grey steps are the ones the import added (a wait for each window, and one for the file the bot
+   returns). Under **Which of these steps save, send or
    submit?**, keep **Click Save** ticked, and untick a step that does not save or send. Choose **Approve and sign**,
    then **Submit**.
 
@@ -236,9 +237,10 @@ scheduled run fails, choose an Error Workflow in the workflow's settings.
 ## When the app changes
 
 After an update of the app, a step may no longer find its control: the run fails `drift_detected` and names the step.
-To let the bot repair itself, follow the note on the RPA node: connect a chat model to its **Model** input, turn on
-**AI Repair** and write the **Goal** in plain words (for example "Export the line items of company 1000 for 2026 as a
-CSV file"), then send its **Repaired Steps** output to **RPA: Approve by email**. Repair stays off until you do.
+To let the bot repair itself, follow the note on the RPA node: turn on **AI Repair**, connect a chat model to the
+**Model** input that then appears, and write the **Goal** in plain words (for example "Export the line items of
+company 1000 for 2026 as a CSV file"), then send its **Repaired Steps** output to **RPA: Approve by email**. Repair
+stays off until you do.
 The `desktop-bot-with-repair` workflow pattern has this wiring ready, and keeps repair off while a repaired version
 waits for you ([Workflow patterns](../../AGENTS.md#workflow-patterns)). When the repair stops before a step that
 saves, sends or submits (or a changed command it may not click before approval, below), the work of that run was not

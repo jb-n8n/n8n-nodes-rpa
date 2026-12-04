@@ -15,7 +15,7 @@ engine need Node.js 24 or later (its `isolated-vm` has no build for Node 22) and
 ```bash
 pnpm install
 pnpm -r build
-pnpm test            # engine, node, eval, sandbox, gate, deploy script (one suite at a time)
+pnpm test            # engine, node, eval, sandbox, gate, RPA Control, deploy script (one suite at a time)
 pnpm -r typecheck
 pnpm -r lint
 pnpm acceptance      # offline; ANTHROPIC_API_KEY adds the live-model parts
@@ -34,15 +34,17 @@ Run one test file with `pnpm --filter n8n-rpa-engine exec vitest run <file>` or
 | Node | `pnpm --filter n8n-nodes-rpa test` | Every operation through an n8n execution harness, the credentials, the templates' JSON, and the doc texts the docs quote (`test/readme.test.ts`). |
 | Eval | `pnpm --filter n8n-rpa-eval test` | The eval's fixtures and leak detectors. `pnpm --filter n8n-rpa-eval start` runs the live heal-rate eval (needs `ANTHROPIC_API_KEY`). |
 | Sandbox and gate | `pnpm --filter n8n-rpa-sandbox test`, `pnpm --filter n8n-rpa-gate test` | The sample site and the browser's token gate. |
-| Deploy script | `node --test "deploy/scripts/test/*.test.mjs"` | `deploy/scripts/configure-n8n.mjs` against a fake n8n API. |
+| RPA Control | `pnpm --filter n8n-rpa-control test` | RPA Control: its protocol, the console and the work queues. The database tests run when `RPA_CONTROL_TEST_DATABASE_URL` names a PostgreSQL (and `RPA_CONTROL_TEST_APP_DATABASE_URL` the runtime role); without it they are skipped. |
+| Deploy script | `node --test "deploy/scripts/test/*.test.mjs"` | `deploy/scripts/configure-n8n.mjs` against a fake n8n API, and `deploy/scripts/desktop-testbed.sh` against fake terraform, aws and curl (one test needs `pwsh`). |
 | Acceptance | `pnpm acceptance` | The acceptance criteria through the templates. |
 | Desktop | see [`desktop/README.md`](desktop/README.md#building-and-testing) | The runner, the recorder and the installer (.NET and Pester). |
 
 **Stacks.** `docker compose up --build -d` runs n8n with the node built from the source, the browser, the sandbox and
 Mailpit ([browser bot guide](docs/guides/browser-bot.md)). `docker compose -p n8n-rpa-queue -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.queue.yml up -d --build`
 runs n8n in queue mode with Postgres, Redis and two workers, on its own ports (n8n http://localhost:35678).
-`SANDBOX_SAP=realistic` switches the sandbox's SAP pages to a realistic look-alike
-([runbook](docs/onboarding/sap-lookalike.md)). `docker/n8n.Dockerfile` builds the n8n image with the node baked in.
+With `docker-compose.dev.yml` in the command, `SANDBOX_SAP=realistic` switches the sandbox's SAP pages to a realistic
+look-alike ([runbook](docs/onboarding/sap-lookalike.md)). `docker/n8n.Dockerfile` builds the n8n image with the node
+baked in.
 Rebuild after changing the engine or the node: `docker compose up --build -d n8n`.
 
 **Secrets in this repo.** `.env` is git-ignored: copy `.env.example`. n8n writes its encryption key into the `n8n_data`
@@ -119,15 +121,16 @@ the workflows cut out the section whose heading starts `## <version>` and do not
   (devDependencies and scripts stripped, the manifest checked) and cuts the notes; the test job packs too, and the two
   tarballs must have the same SHA-256. A job with no checkout publishes the pack job's tarball to npm with provenance,
   under the dist-tag `latest` (`next` for a prerelease such as `v0.3.0-rc.1`); once it has, a last job with no
-  checkout attests the same tarball and creates the GitHub Release `v<version>` with the tarball, its SHA-256 and the
-  notes.
-- **The `rpa-browser` image**, `.github/workflows/browser-image.yml`, from a `browser-v<version>` tag. Its Playwright
+  checkout attests the same tarball and its SBOM and creates the GitHub Release `v<version>` with the tarball, its
+  SHA-256, the SBOM (`n8n-nodes-rpa-<version>.cdx.json`) and the notes.
+- **The `rpa-browser` and `rpa-control` images**, `.github/workflows/browser-image.yml`, from a `browser-v<version>`
+  tag; both carry that version. The browser image's Playwright
   version must equal the node's `playwright-core`.
 - **The Windows package**, `.github/workflows/desktop-release.yml`, from a `desktop-v<version>` tag, where `<version>`
   is the `<Version>` in `desktop/Directory.Build.props` (`X.Y.Z`, or `X.Y.0-beta.N` for a pre-release, which makes the
-  release a prerelease). It builds, tests and attests both zips and `Get-Rpa.ps1`, and
-  creates the GitHub Release `desktop-v<version>`. A manual run on `main` is a dry run that publishes nothing
-  ([desktop/README.md](desktop/README.md#releasing-the-windows-package)).
+  release a prerelease). It builds, tests and attests both zips, the MSI (`rpa-windows-x64.msi`), `Get-Rpa.ps1` and
+  their SBOMs, and creates the GitHub Release `desktop-v<version>`. A manual run on `main` is a dry run that publishes
+  nothing ([desktop/README.md](desktop/README.md#releasing-the-windows-package)).
 
 Before the first tag, turn on **Enable release immutability** in the repository settings (General, Releases): a
 release published after that keeps its files and its tag. Both release workflows create the release as a draft,

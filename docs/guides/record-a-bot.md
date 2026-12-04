@@ -40,7 +40,7 @@ window within 30 seconds is reported.
 **Recording.** `Recording <app> · <n> steps`, with a red dot. Do the work in the app once, as the bot should do it,
 without detours. Each step appears in the numbered list as a sentence, such as `Click Sign in`,
 `Type "clerk" into User name` or `Choose "2000" in Company code`.
-- **Pause** stops recording (the top line says `Paused`, with an amber dot), and **Resume** goes on.
+- **Pause** stops recording (the top line says `Paused · <n> steps`, with an amber dot), and **Resume** goes on.
 - To return a value to n8n, point at it in the app and press **F9**: `Point at a value in the app and press F9 to read it on every run.`
   The bar asks for an output name (for example `out_result_count`) and adds `Read "6 line items" as out_result_count`.
 - End on something you can check. A run that finishes with the app on an unexpected window still counts as done,

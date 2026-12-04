@@ -13,14 +13,15 @@ an accounts list, and these three fields added:
 - `error`: `"<code>: <message>"`
 - `message`: the message without the code
 - `details`: everything else: `code`, `message`, `name`, `version`, `lane`, `hash`, `stepIntent`, `durationMs`,
-  `llmTokens` (chat model tokens the run used), `llmCalls` (chat model calls it made), `submitted` (`true` once a submit was sent), `nothingWritten` (Run Steps:
-  `true` only when the node knows nothing was written, a refusal before the run or a run that failed before any write
-  left; absent when it does not know, as after a run that may have written), `log` (the steps that
-  finished), `traceRef` (the binary field that holds the scrubbed trace) and `guidance`: what to do, the same text as
-  the error's description in n8n, which n8n does not show for an item on the error output. It is empty when the
-  message itself says what to do (a secret not allowed where it would be typed, an app the runner may not start). With an RPA Site Login,
-  Run Steps adds `account`: the user name of that Site Login, also when the run stopped before it signed in, never
-  the password or a code
+  `llmTokens` (chat model tokens the run used), `llmCalls` (chat model calls it made), `submitted` (`true` once a
+  submit was sent), `nothingWritten` (Run Steps: `true` only when the node knows nothing was written, a refusal before
+  the run or a run that failed before any write left; absent when it does not know, as after a run that may have
+  written), `log` (the steps that finished), `traceRef` (the binary field that holds the scrubbed trace) and
+  `guidance`: what to do, the error's description in n8n without its leading code, which n8n does not show for an item
+  on the error output. It is empty when the message itself says what to do (a secret not allowed where it would be
+  typed, an app the runner may not start). When they apply, `passwordChanged`, `repairOff`, and `policyHash` (with a
+  valid [instance policy](instance-policy.md)) are there too. With an RPA Site Login, Run Steps adds `account`: the
+  user name of that Site Login, also when the run stopped before it signed in, never the password or a code
 
 Read them as `{{ $json.details.code }}` and `{{ $json.details.guidance }}`. Because the input item's values are there
 too, send on only the fields you need, never the whole item: it may carry a password. The workflow the import form hands over
@@ -71,8 +72,9 @@ of the item whose message starts with `policy_invalid:` and whose `details.code`
 
 ## Codes
 
-The same codes, with these fixes and who acts on each (`agent`, the coding agent that builds the bot, or `person`),
-ship in the package as `dist/error-catalogue.json`. `npx n8n-nodes-rpa explain` reads a failed execution and answers
+The same codes ship in the package as `dist/error-catalogue.json`, each with the node's own guidance as its fix (the
+text of `details.guidance`, in other words than this table) and who acts on it (`agent`, the coding agent that builds
+the bot, or `person`). `npx n8n-nodes-rpa explain` reads a failed execution and answers
 with them; Import Steps' error item has `details.guidance` and `details.decidedBy`.
 
 | Code | Meaning | What to do |
@@ -287,8 +289,10 @@ Self-repair (AI Repair on Run Steps) stops before it finds the data, with `incom
   it since the first. The same action is the same tool on the same control, on a page that looks the same as before.
   Anything new starts the count again: a page not seen before in this repair, new rows, or a file. The third time, the
   model is told once that it is going in circles. The message starts `the repair went in circles` (`the AI went in
-  circles` when it builds a bot's first steps);
-- it used **Options → Max Agent Actions** (40) or **Max LLM Tokens** (200,000): `the agent ran out of budget: …`;
+  circles` when it builds a bot's first steps); for desktop steps it starts with the failed step
+  (`Step 3 (Click Save): … The repair went in circles: …`);
+- it used **Options → Max Agent Actions** (40) or **Max LLM Tokens** (200,000): `the agent ran out of budget: …`
+  (for desktop steps after the failed step, as above);
 - it ran out of time (**Max Seconds**) or the run was cancelled.
 
 Once the chat model was called, every failure of a repair ends with what it used: `It used 16 chat model calls and
