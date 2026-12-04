@@ -188,7 +188,11 @@ export function createLeader({ pool, leasePool = pool, log, holder = replicaName
   }
 
   function unreachable(err) {
-    if (!failing) log.warn('could not reach the leader row', { error: err, leading });
+    // The line that says why a replica does not lead while it cannot reach its database (it answers not_leader then).
+    const detail = leading
+      ? `the database cannot be reached: this replica stops leading unless it renews the lease within ${times.fenceMs / 1000} s of the last renewal`
+      : 'the database cannot be reached: this replica cannot lead until it can reach it';
+    if (!failing) log.warn('could not reach the leader row', { error: err, leading, detail });
     failing = true;
   }
 

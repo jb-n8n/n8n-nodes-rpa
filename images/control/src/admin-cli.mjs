@@ -17,8 +17,9 @@
 //   queue create <name>
 //   item resolve <id> --to new|done|failed
 //   audit
-// --json prints RPA Control's answer as it came. Exit codes (as npx n8n-nodes-rpa control): 0 done, 1 usage, 2 refused
-// or unreachable.
+// --json prints RPA Control's answer as it came. `help`, --help or -h prints the usage on stdout. Exit codes (as npx
+// n8n-nodes-rpa control): 0 done (and the usage asked for), 1 usage (a command that is not one, or none), 2 refused or
+// unreachable.
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -27,8 +28,9 @@ import { adminKeyTexts, ConfigError, loadAdminCliConfig } from './config.mjs';
 
 export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token --pool <pool> [--uses <1-500>] [--hours <1-168>]   make an enrollment token (shown once)
-  token list | token revoke <id>                           list the tokens (never a token); end one at once
-  machines                                                 list the machines
+  token list | token revoke <id>                           list the tokens (never a token): all that can still be
+                                                           used, then the newest ended ones; end one at once
+  machines                                                 list the machines, and whether new ones wait for approval
   approve | release | revoke <machine name>                change a machine's status
   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <time>]   (at least one of the two)
                                                            make a client key for n8n (shown once)
@@ -44,7 +46,8 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
                                                            went out may be made twice), done or failed ends it
   audit                                                    the audit outbox: where events go, the backlog, the last error
 A machine, pool, queue or key name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.
-The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from RPA_CONTROL_ADMIN_LISTEN.`;
+The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from RPA_CONTROL_ADMIN_LISTEN.
+help, --help or -h prints this.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch)_/;
@@ -65,9 +68,11 @@ function parse(argv) {
   const words = [];
   const flags = {};
   let json = false;
+  let help = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') json = true;
+    else if (a === '--help' || a === '-h') help = true;
     else if (a === '--audit') flags.audit = true;
     else if (FLAGS.has(a)) {
       if (i + 1 >= argv.length) throw new UsageError(`${a} needs a value`);
@@ -75,7 +80,9 @@ function parse(argv) {
     } else if (a.startsWith('-')) throw new UsageError(`unknown option ${a.slice(0, 40)}`);
     else words.push(a);
   }
-  return { words, flags, json };
+  // `help` alone asks for the usage as well.
+  if (words.length === 1 && words[0] === 'help') help = true;
+  return { words, flags, json, help };
 }
 
 /** The service's name rule (the protocol's name format), said the way the service says it. */
@@ -163,6 +170,9 @@ function request({ words, flags }) {
   throw new UsageError(USAGE);
 }
 
+/** What a command answered not_leader prints: one sentence for each cause, a takeover, the database, the leader out of reach. */
+export const NOT_LEADER_TEXT = 'No replica of RPA Control leads just now (during a takeover, or while RPA Control cannot reach its database), or this one cannot reach the one that leads: try again shortly, and if it stays, the log of RPA Control says which (the replica that leads has the line "leading", and the command works there).';
+
 /** What `item resolve --to` takes: what an admin may make of an item in review. */
 const RESOLVE_TO = ['new', 'done', 'failed'];
 
@@ -187,15 +197,37 @@ export function auditText(a) {
   ].join('\n');
 }
 
+/** What a client key reaches, as `key list` names it: its pools, its queues, or both. */
+export function keyScope(k) {
+  const parts = [];
+  if (k.pools.length > 0) parts.push(`pools ${k.pools.join(', ')}`);
+  if (k.queues.length > 0) parts.push(`queues ${k.queues.join(', ')}`);
+  return parts.join(' and ');
+}
+
+/** The tokens, one line each, and a last line for the ended ones the list leaves out. */
+export function tokenListText({ tokens, endedNotShown = 0 }) {
+  if (tokens.length === 0 && endedNotShown === 0) return 'No enrollment token has been made yet.';
+  const lines = tokens.map((t) => [t.id, t.pool, `${t.usesLeft} ${t.usesLeft === 1 ? 'use' : 'uses'} left`, `expires ${t.expiresAt}`, t.ended ? 'ended' : 'active'].join('  '));
+  if (endedNotShown > 0) {
+    lines.push(endedNotShown === 1
+      ? '1 older token is not shown: it has ended (used up, ended or expired), so it cannot enroll a machine.'
+      : `${endedNotShown} older tokens are not shown: all have ended (used up, ended or expired), so none can enroll a machine.`);
+  }
+  return lines.join('\n');
+}
+
+/** The last line of `machines`: whether a newly enrolled machine waits for approval, as RPA Control has the switch. */
+export function approvalText(on) {
+  if (on === true) return 'New machines wait as pending until an admin approves them (RPA_CONTROL_APPROVE_NEW_MACHINES is 1).';
+  if (on === false) return 'New machines are active at once, with no approval (RPA_CONTROL_APPROVE_NEW_MACHINES is 0 or not set).';
+  return 'Whether new machines wait for approval is not known: this RPA Control does not say.';
+}
+
 /** What a successful answer prints. A token or client key appears once. */
 function text(method, path, json) {
   if (path === '/v1/admin/audit') return auditText(json);
-  if (method === 'GET' && path === '/v1/admin/tokens') {
-    if (json.tokens.length === 0) return 'No enrollment token has been made yet.';
-    return json.tokens
-      .map((t) => [t.id, t.pool, `${t.usesLeft} ${t.usesLeft === 1 ? 'use' : 'uses'} left`, `expires ${t.expiresAt}`, t.ended ? 'ended' : 'active'].join('  '))
-      .join('\n');
-  }
+  if (method === 'GET' && path === '/v1/admin/tokens') return tokenListText(json);
   if (path.endsWith('/revoke') && path.startsWith('/v1/admin/tokens/')) return `Enrollment token ${json.id} for pool ${json.pool} is ended: no machine can enroll with it.`;
   if (path === '/v1/admin/tokens') {
     return `Enrollment token for pool ${json.pool}: ${json.uses} ${json.uses === 1 ? 'use' : 'uses'}, valid until ${json.expiresAt}. Shown this once:\n${json.token}`;
@@ -227,7 +259,7 @@ function text(method, path, json) {
     return `Audit key ${json.name}: it posts the RPA node's audit events and nothing else. Shown this once; put it in the file the instance policy's audit.clientKeyFile names:\n${json.clientKey}`;
   }
   if (path === '/v1/admin/client-keys') {
-    return `Client key ${json.name} for pools ${json.pools.join(', ')}. Shown this once; paste it into the RPA Control credential in n8n:\n${json.clientKey}`;
+    return `Client key ${json.name} for ${keyScope(json)}. Shown this once; paste it into the RPA Control credential in n8n:\n${json.clientKey}`;
   }
   if (method === 'POST' && path === '/v1/admin/queues') {
     return `Work queue ${json.name} is made. A client key reaches it once it names it: control key create --queues ${json.name}`;
@@ -237,11 +269,13 @@ function text(method, path, json) {
     return `Item ${json.id}${json.reference !== undefined ? ` (reference ${json.reference})` : ''} of queue ${json.queue} is decided: ${what}.`;
   }
   if (path === '/v1/admin/machines') {
-    if (json.machines.length === 0) return 'No machine has enrolled yet.';
-    return [['NAME', 'POOL', 'STATUS', 'CONNECTION', 'LAST SEEN'], ...json.machines
-      .map((m) => [m.name, m.pool, m.status, m.online ? (m.busy ? 'online, busy' : 'online') : 'offline', m.lastSeen ?? 'never seen'])]
-      .map((row) => row.join('  '))
-      .join('\n');
+    const list = json.machines.length === 0
+      ? 'No machine has enrolled yet.'
+      : [['NAME', 'POOL', 'STATUS', 'CONNECTION', 'LAST SEEN'], ...json.machines
+        .map((m) => [m.name, m.pool, m.status, m.online ? (m.busy ? 'online, busy' : 'online') : 'offline', m.lastSeen ?? 'never seen'])]
+        .map((row) => row.join('  '))
+        .join('\n');
+    return `${list}\n${approvalText(json.approveNewMachines)}`;
   }
   return `${json.name}: ${json.status}`;
 }
@@ -257,6 +291,10 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   let req;
   try {
     parsed = parse(argv);
+    if (parsed.help) {
+      out(USAGE);
+      return EXIT.ok;
+    }
     req = request(parsed);
   } catch (e) {
     if (!(e instanceof UsageError)) throw e;
@@ -274,7 +312,7 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     }
     // The expiry this process was started with, said before anything is sent (the service answers 401 for every reason).
     if (Date.now() >= Date.parse(config.adminKey.expiresAt)) {
-      err(`the admin key expired on ${config.adminKey.expiresAt}: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and restart RPA Control`);
+      err(`the admin key expired on ${config.adminKey.expiresAt}: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and start RPA Control again with the new value`);
       return EXIT.refused;
     }
     origin = adminOrigin(config.admin);
@@ -304,10 +342,11 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     return EXIT.refused;
   }
   // With two replicas a command works in either: the replica that does not lead passes it on to the one that leads.
-  // not_leader comes back only when it cannot: no replica leads (a takeover), or the leader's admin listener cannot be
-  // reached from here (it listens on its loopback only).
+  // not_leader comes back only when it cannot: no replica leads (a takeover, or RPA Control cannot reach its
+  // database, with one replica or two), or the leader's admin listener cannot be reached from here (it listens on its
+  // loopback only).
   if (res.status === 503 && answer?.error === 'not_leader') {
-    err('No replica of RPA Control leads just now, or this one cannot reach the one that leads: try again shortly, and if it stays, run the command in the replica that leads (its log has the line "leading", its /metrics says rpa_control_leader 1).');
+    err(NOT_LEADER_TEXT);
     return EXIT.refused;
   }
   if (!res.ok || answer === undefined) {
