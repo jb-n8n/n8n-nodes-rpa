@@ -13,7 +13,7 @@ The example wires a worker pool named `rpa` for the projects that run RPA workfl
 
 - **Terraform** 1.11 or later, and the AWS CLI on the machine that runs it. The providers get cluster tokens from `aws eks get-token`.
 - **A VPC** with public and private subnets in at least two Availability Zones. The subnets need the EKS and load balancer tags that n8n's module documents.
-- **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. n8n's module also accepts `n8n_license_key_secret_ref` instead.
+- **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. n8n's module also accepts `n8n_license_key_secret_ref` instead, but this example does not pass it. To use it, edit `main.tf`: pass it in the `module "n8n"` block in place of `n8n_license_key`, and give the `n8n_license_key` variable a default or remove it.
 - **n8n 2.45 or later** (`n8n_image_tag`, default `2.45.3`; [Compatibility](../../../../docs/reference/compatibility.md)). Pools themselves need 2.39 or later.
 - **Queue mode.** n8n's module always runs n8n in queue mode: `EXECUTIONS_MODE=queue` on every pod, and manual executions offloaded to workers.
 - **The node package on the main pods and every worker.**
@@ -38,7 +38,7 @@ browser_image      = { repository = "ghcr.io/jb-n8n/rpa-browser", tag = "<versio
 # The sites the browser may open on 80/443; the VPC and the service range are always cut out.
 browser_allowed_egress_cidrs = ["0.0.0.0/0"]
 EOF
-export TF_VAR_n8n_license_key='...'   # or n8n_license_key_secret_ref, see Requirements
+export TF_VAR_n8n_license_key='...'
 terraform init
 terraform apply
 ```

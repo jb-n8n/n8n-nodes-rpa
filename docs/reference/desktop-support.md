@@ -22,8 +22,8 @@ and the row changes when the issue is fixed.
 | WPF | Verified, with the gaps below | The WPF Demo app (`desktop/samples/wpf-demo`) |
 | WebView2 (a web page in a window) | Verified, with the gaps below | The WebView2 Demo app (`desktop/samples/webview2-demo`) |
 
-The `desktop` workflow runs for pull requests that change the desktop code or the engine files its `paths` list, and on
-pushes to `main`.
+The `desktop` workflow runs for pull requests and pushes to `main` that change the desktop code or the engine files its
+`paths` list, every night, and on demand.
 
 ## Not supported
 
@@ -214,8 +214,9 @@ focus, so a `key` step aimed at one changes the field.
 
 ## Measured with
 
-Runner 0.2.0 on the hosted `windows-latest` image (Windows build 10.0.26100, 24H2, English (United States)), WebView2
-Runtime 157.0.4341.60, on 2026-12-02. The numbers and the findings of each run are in the `desktop-samples` artifact
+A pre-release build of runner 0.3.0 (it still reported its version as 0.2.0) on the hosted `windows-latest` image
+(Windows build 10.0.26100, 24H2, English (United States)), WebView2 Runtime 157.0.4341.60, on 2026-12-02; the
+row-target times are from a run on 2026-12-03. The numbers and the findings of each run are in the `desktop-samples` artifact
 (`environment.json`, `scenario.txt`, `findings-*.md`), and in the run's summary.
 
 Not tested here: the recorder on WPF and WebView2 apps (verified on WinForms and Win32 only), other UI frameworks

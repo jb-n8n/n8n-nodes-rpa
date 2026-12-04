@@ -63,7 +63,7 @@ aws secretsmanager create-secret --region <region> --name rpa-browser/token --se
 rm token.txt
 ```
 
-Pass the full ARN (with its 6-character suffix) as `existing_token_secret_arn`, and the KMS key as `token_kms_key_arn` if the secret uses a customer managed key. Don't read the secret with a `data "aws_secretsmanager_secret_version"`: that copies the token into state.
+Pass the full ARN (with its 6-character suffix) as the module's `existing_token_secret_arn`, and the KMS key as `token_kms_key_arn` if the secret uses a customer managed key. The `ecs-attach` example doesn't expose them, so add them to the example's `module` block. Don't read the secret with a `data "aws_secretsmanager_secret_version"`: that copies the token into state.
 
 **Rotation.** With the generated secret, raise `secret_string_wo_version` in the module's `secret.tf` from 1 to 2 and apply (it is a literal on purpose: the provider refuses an ephemeral value there). With your own secret, put a new value. Then force a new deployment (`aws ecs update-service --cluster <cluster> --service <name> --force-new-deployment`) and update n8n's credential. Tasks with open sessions stay protected until those end.
 

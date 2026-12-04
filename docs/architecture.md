@@ -38,8 +38,10 @@ graph LR
 
 The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
 
-**A person** approves every version of a bot, on the import form or by email, before it runs
-([Steps, approval and self-healing](#steps-approval-and-self-healing)).
+**A person** approves every version of a bot, on the import form or by email, before it runs as an approved version
+([Steps, approval and self-healing](#steps-approval-and-self-healing)). With **Require Signed Steps** off (it is on by
+default), Run Steps also runs unsigned steps, under the narrower limits in
+[Browser runs](reference/security.md#browser-runs).
 
 **n8n.** Everything a bot is lives in your n8n: the **RPA** node, the **RPA Queue Trigger**, the credentials, and two
 Data Tables (n8n's built-in tables), `playwright_steps` (each bot's approved, signed versions) and `playwright_runs`
@@ -109,10 +111,10 @@ first look on one machine on n8n's network ([The direct connection](#the-direct-
 |---|---|---|
 | Browser token | The **RPA Browser** credential, and the gate's setting (`BROWSER_GATE_TOKEN_FILE` or `BROWSER_GATE_TOKEN`) | Open browser sessions |
 | Signing key (Ed25519 private key) | The **RPA Step Signing** credential, in the project that holds the approvals | Approve steps |
-| Public keys | The **RPA Step Verification** credential, on every workflow that runs bots | Check an approval, never make one |
+| Public keys | The **RPA Step Verification** credential, on every workflow that runs bots | Check a key-pair approval, never make one. While its Legacy HMAC Key is filled, whoever can use it can also make 0.2 approvals |
 | Client key (`rpa_ck_…`) | The **RPA Control** credential | Runs on its pools and items of its queues, sent only to the address it is bound to |
 | Audit key | A file the instance policy names (`audit.clientKeyFile`) | Post the node's audit events to RPA Control, nothing else |
-| Enrollment token | A file the installer reads once | Enroll one machine into one pool |
+| Enrollment token | A file the installer reads once | Enroll machines into one pool, as many as its uses (1 by default, 500 at most) |
 | Machine key (ECDSA P-256) | The Windows machine key store, not exportable | Prove the machine to RPA Control |
 | Admin key | A file on RPA Control's host (`RPA_CONTROL_ADMIN_KEY_FILE`), with an expiry | The admin commands, never from the command line |
 | Runner token | The **Connection Line** in the **RPA Desktop Runner** credential | The direct connection to one runner |
@@ -224,7 +226,9 @@ flowchart TD
 
 - **The key pair.** **RPA Step Signing** holds the private key and stays in the project that holds the approvals.
   Run Steps checks an approval with the public keys in **RPA Step Verification** and n8n's instance id, so the
-  workflows that run bots hold no key that can approve. An approval names the steps, their version, the approver, when it ends, and
+  workflows that run bots hold no key that can approve, once the Legacy HMAC Key of **RPA Step Verification** is empty
+  and no HMAC **RPA Step Signing** credential is on the Run Steps node (Run Steps checks a 0.2 approval with either).
+  An approval names the steps, their version, the approver, when it ends, and
   the approver's choice of **AI Repair** and **Pictures**. A 0.2 HMAC key can stay for 0.2 approvals while you sign
   them again ([Security](reference/security.md#signing-and-approval)).
 - **Before approval**, browser steps are tried only with every write blocked. Desktop steps are not replayed by an

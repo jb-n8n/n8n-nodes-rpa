@@ -1,6 +1,6 @@
 # aws-ec2-desktop-runner
 
-A Terraform module for a Windows Server 2022 test VM on EC2 that runs the RPA desktop runner and the RPA browser. With `package_url` and `package_sha256` set, the first boot downloads the RPA Windows package and runs the package's own installer, `Install-Rpa.ps1`, the same one you would run by hand on any Windows machine. The installer creates a dedicated standard Windows user, `rpa-runner`, which signs in on the console automatically. Both programs start in that user's interactive session at logon, because UI Automation and a visible browser need a real, unlocked desktop. n8n's RPA Desktop Runner credential connects to `wss://<ip>:8765/rpa/v1`, and its RPA Browser credential to `wss://<ip>:3000`.
+A Terraform module for a Windows Server 2022 test VM on EC2, meant to run the RPA desktop runner and the RPA browser. As the code stands, a first boot with a package installs the runner only and then fails at step 6 (see the note under [What the first boot does](#what-the-first-boot-does)). With `package_url` and `package_sha256` set, the first boot downloads the RPA Windows package and runs the package's own installer, `Install-Rpa.ps1`, the same one you would run by hand on any Windows machine. The installer creates a dedicated standard Windows user, `rpa-runner`, which signs in on the console automatically. Both programs start in that user's interactive session at logon, because UI Automation and a visible browser need a real, unlocked desktop. n8n's RPA Desktop Runner credential connects to `wss://<ip>:8765/rpa/v1`, and its RPA Browser credential to `wss://<ip>:3000`.
 
 Without `package_url` the VM comes up with the test-bed setup only and nothing of the product installed (see [Without a package](#without-a-package)).
 
@@ -42,7 +42,7 @@ With `package_url` set, it goes on:
    The installer does the rest of what this module used to do itself, and what it does is described in the header of [`Install-Rpa.ps1`](../../../../desktop/installer/Install-Rpa.ps1): the user (a member of Users only), automatic sign-in and the no-lock settings, the programs under `C:\Program Files\RPA Runner`, the data directory `%ProgramData%\RPA Runner` with its access rules, a starter policy that allows no app, the two tokens, the scheduled tasks `\RPA\RPA Runner` and `\RPA\RPA Browser`, and the Windows Firewall rules `RPA-Runner-In` and `RPA-Browser-In`. Straight after the installer returns, `install-package.ps1` adds the second metadata rule, `RPA-Runner-No-IMDS`, for `rpa-runner` by its SID.
 6. Reads the two tokens the installer made and stores them in Secrets Manager.
 7. Applies `runner_policy` with the package's policy tool (see [The policy](#the-policy)).
-8. Writes `setup.done` and restarts the VM. `rpa-runner` signs in on the console and the two tasks start the runner and the browser.
+8. Writes `setup.done` and restarts the VM. `rpa-runner` signs in on the console and the two tasks start the runner and the browser. Not reached today: step 6 fails without `browser-token`.
 
 **As the code stands, no browser is installed.** `install-package.ps1` downloads only `rpa-windows-x64.zip` and runs
 the installer without `-WithBrowser`, so there is no `browser-token`, no `\RPA\RPA Browser` task and no `RPA-Browser-In`

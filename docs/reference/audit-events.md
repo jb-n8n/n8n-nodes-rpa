@@ -55,7 +55,7 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `machine.duplicate` | A second connection for a machine that is connected and answering was refused: two computers hold the same machine key (a cloned disk). An alert. | `machine`, `alert: true` |
 | `token.create` | An admin made an enrollment token. | `token` (`id`, `pool`, `uses`, `expiresAt`) |
 | `token.revoke` | An admin ended an enrollment token. | `token` (`id`, `pool`) |
-| `client-key.create` | An admin made a client key for n8n. | `clientKey` (`id`, `name`, `pools`, `queues`, `expiresAt`), `value` (`id`: its first value) |
+| `client-key.create` | An admin made a client key for n8n. | `clientKey` (`id`, `name`, `pools`, `queues`, `audit: true` for an audit key, `expiresAt`), `value` (`id`: its first value) |
 | `client-key.rotate` | An admin made the second value of a client key: both values are accepted until one is revoked or expires. | `clientKey` (`id`, `name`), `value` (`id`, `expiresAt`: the new value), `oldValue` (`id`: the value it is to replace) |
 | `client-key.revoke-value` | An admin ended one value of a client key: it is refused from then on, and the connections it opened were ended. The key goes on with its other value. | `clientKey` (`id`, `name`), `value` (`id`) |
 | `client-key.revoke` | An admin revoked a client key, with all its values. | `clientKey` (`id`, `name`) |
@@ -88,20 +88,20 @@ printf '%s' "$(printf '%s' "$(sed -n 1p admin-key)" | sha256sum | cut -c1-64)" |
 
 (`sed -n 2p` for the second line; on macOS, `shasum -a 256` in place of `sha256sum`.)
 
-`machine` is `{ id, name, pool }`, and in the admin events also `status`, the status after the change. `alert: true`
+`machine` is `{ id, name, pool }`, and in the admin events and `machine.enroll` also `status`, the status after the change. `alert: true`
 marks the events to alert on in your audit receiver; the RPA: Operations workflow does not read audit events
 ([Templates](templates.md#rpa-operations)). No console event holds the client secret, a code, a token or
 a session cookie.
 
 A change and its event are written in one database transaction: an event exists exactly when its change was made, and
 a change that was refused or failed (a machine in the wrong state, an unknown id, an enrollment with a used-up token)
-leaves no event. `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate`, the refused `key.use`,
-`console.sign-in-refused` and `console.refused` record no change of the database and are written on their own, by the
+leaves no event. `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate`, `queue.peek`, the refused
+`key.use`, `console.sign-in-refused` and `console.refused` record no change of the database and are written on their own, by the
 replica that saw them (also the ends of the connections a replica closes when it stops leading). A data channel whose
 start cannot be written is not
 opened: the worker is refused with `internal_error`, so no run goes through RPA Control without its record. The others
-(the end of `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate`, the refused `key.use`,
-`console.sign-in-refused`, `console.refused`) wait in RPA Control's memory while the database does not take them, at
+(the end of `bot.run`, `machine.connect`, `machine.disconnect`, `machine.duplicate`, `queue.peek`, the refused
+`key.use`, `console.sign-in-refused`, `console.refused`) wait in RPA Control's memory while the database does not take them, at
 most 10,000 (past that the oldest are dropped), and are lost if RPA Control stops before the database is back; the
 event of a change is never among them, since it is written with the change.
 
@@ -173,9 +173,11 @@ sends the outbox to that address:
 **What the database guards, and what it does not.** A trigger on the outbox refuses, whoever asks: changing an event;
 deleting one that was not delivered, or was abandoned; deleting a delivered one less than a day old (the least
 `RPA_CONTROL_AUDIT_RETENTION_DAYS` allows); marking an event delivered or abandoned at any time but the moment of the
-change, or a second time, or both; clearing either mark; and emptying the table with `TRUNCATE`. RPA Control runs with a
-database role that cannot remove or turn off that trigger. This stops a mistake, or a compromised RPA Control process,
-from quietly dropping events or backdating them away. It does not stop the database's owner role or a superuser, who
+change, or a second time, or both; clearing either mark; and emptying the table with `TRUNCATE`. With the Helm chart and the
+ECS module, RPA Control runs with a database role that cannot remove or turn off that trigger. This stops a mistake, or
+a compromised RPA Control process, from quietly dropping events or backdating them away. The compose stack runs the
+migration and the service as one role, which owns the table: there the guard stops mistakes, not a compromised RPA
+Control. It does not stop the database's owner role or a superuser, who
 can remove the trigger, and a compromised process can still mark an event delivered that was not (the receiver then
 has a gap in `seq`). **The SIEM's copy is the record of truth**, and a gap in `seq` is worth an alert.
 
@@ -285,7 +287,7 @@ since the node sends the event before its output exists. To turn them on:
 | `bot.sign` | Sign Steps re-signed a 0.2 (HMAC) approval with the key pair, one per version (`ok`; RPA: Approve by email's Re-sign approvals page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the new key), `resignedBy` (who confirmed), `approvedBy` (the 0.2 approver it carries over), `migratedFrom` (`pw-steps/2`); on a refusal `code` |
 | `bot.rebind` | Sign Steps re-signed for this n8n an approval made on another n8n instance with the same key pair, one per version (`ok`; the same page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the key that signed now), `resignedBy` (who confirmed), `approvedBy` (the approver it carries over), `rebound` (`fromInstance`, `toInstance`, `keyFingerprint` of the key that verified the source approval); on a refusal `code` |
 | `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
-| `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, through RPA Control `machine` and `channel`, and for a failed desktop run that returned [failure evidence](errors.md#failure-evidence-of-a-desktop-run) `evidence` (`picture` or `text`: which it returned, never the evidence itself); with One Session for All Items `session` on both phases |
+| `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, through RPA Control `machine`, `channel` and, for a failed run, `controlError` (RPA Control's own code), and for a failed desktop run that returned [failure evidence](errors.md#failure-evidence-of-a-desktop-run) `evidence` (`picture` or `text`: which it returned, never the evidence itself); with One Session for All Items `session` on both phases |
 | `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
 | `operation.run` | Screenshot, Get Page, PDF, Extract, Fill Form or Download started an item (`ok`, just before the browser is reached), or did not because its event was not accepted (`refused`, code `audit_not_accepted`). One per item; an item refused before it starts (a configuration error, an address the node does not open) has none. | `operation`, `service` (the browser service's host and port, or `local` for a browser inside n8n), `site` (the page's scheme and host: never its path, query, the values typed or the elements' names); on a refusal `code` and `about` |
 | `policy.refuse` | The instance policy refused a credential, in any operation, refused a first run (empty steps, all AI) under `ai: "off"`, refused a Run Steps item or a Fill and Submit Form item under `signing.required`, held back a desktop run's AI repair under `signing.required` (the item keeps its own failure), or refused an RPA Queue Trigger's RPA Control address when it starts or before a poll (`operation` `rpaQueueTrigger`). | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`, `signing.required`, or `ai`), `bot` when known |
@@ -336,8 +338,8 @@ signature is what proves the sender, so a SIEM that wants a token of its own nee
 `2xx` answer within 5 s accepts the request; the answer's body is not read, and no redirect is followed. Anything else
 is a failed attempt, tried again after 1 s, then 2, 4, 8 and 16 s, until 60 s after the event was made; then the event
 is dropped. An event that `required` waits for is tried at once, not after that wait (with the events before it). A `413` answer halves the batch and sends it again at once. At most 1,000 events wait; past that the oldest
-are dropped. Every drop is counted, and the count rides on the next event sent as `dropped`, so a gap in `seq` is
-explained.
+are dropped. An event larger than 64 KiB is dropped instead of sent. Every drop is counted, and the count rides on the
+next event sent as `dropped`, so a gap in `seq` is explained.
 
 **In memory only.** Events wait in the memory of the n8n process that made them: events still waiting when that process
 stops (a restart, a worker scaled down) are lost, on either route, unless `required` covers that action, which then did
@@ -374,7 +376,8 @@ To turn it on:
 5. Run a bot, and check with `control audit` that the backlog goes down, then that the receiver got the events.
 
 **What RPA Control stores.** Each event as the node sent it, with `source` set to `rpa-node` (the key decides it,
-never the event) and `clientKey` (the `id` and `name` of the audit key that posted it) added. RPA Control stores an
+never the event) and `clientKey` (the `id` and `name` of the audit key that posted it) added, and every string in it
+checked for secrets and written as `[redacted]` as in RPA Control's own events (see above). RPA Control stores an
 event's `instance` and `seq` once per audit key, so a request sent again after a lost answer stores nothing twice. It
 answers `200` only after the events are in its database: from then on they are RPA Control's to deliver, as its own are,
 and the rules of [Delivery](#delivery) hold for them: kept until delivered (abandoned, never deleted, after 7 days of
