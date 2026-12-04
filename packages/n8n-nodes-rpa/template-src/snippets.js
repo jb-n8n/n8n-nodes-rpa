@@ -55,6 +55,10 @@ const COMPARE_STEPS =
     const was = asDoc(parse(bot.steps));
     const now = asDoc(parse(typed));
     const out = (compared, unchanged, pairs) => ({ steps: typed, changed: true, unchanged, compared, pairs: pairs ?? [] });
+    // The engine's depth limit and sentence, before canon would overflow the stack (n8n's expressions swallow a throw).
+    // Sign Steps refuses such a document too: nothing is signed.
+    const deep = (v, d) => v !== null && typeof v === 'object' && (d > 64 || Object.entries(v).some((e) => deep(e[1], d + 1)));
+    if (deep(parse(bot.steps), 1) || deep(parse(typed), 1)) return out(who + 'A step document may nest objects and lists at most 64 levels deep.', false);
     const usable = (d) => d !== null && typeof d === 'object' && Array.isArray(d.steps);
     if (bot.found !== true || !usable(was) || !usable(now)) return out(
       who
@@ -1041,6 +1045,10 @@ const DESKTOP_REPAIR_BASE =
       const now = repaired.steps;
       if (was === null || typeof was !== 'object' || !Array.isArray(was.steps)) return null;
       if (now === null || typeof now !== 'object' || !Array.isArray(now.steps)) return null;
+      // The engine's depth limit, before canon would overflow the stack: no base (nothing compared, nothing ticked). Sign
+      // Steps refuses such a document: "A step document may nest objects and lists at most 64 levels deep."
+      const deep = (v, d) => v !== null && typeof v === 'object' && (d > 64 || Object.entries(v).some((e) => deep(e[1], d + 1)));
+      if (deep(was, 1) || deep(now, 1)) return null;
       const canon = (v) => (
         Array.isArray(v)
           ? '[' + v.map(canon).join(',') + ']'

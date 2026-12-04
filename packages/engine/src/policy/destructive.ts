@@ -1,11 +1,13 @@
 import type { PortalPolicy } from '../types.js';
 import { normalizeForDenylist } from './fold.js';
-import { findDestructiveWord } from './language-words.js';
+import { findDestructiveWord, findDestructiveWordBeyondEnglish } from './language-words.js';
 
 export { fold, INVISIBLE, normalizeForDenylist } from './fold.js';
 
-// The destructive-action denylist. The agent's tools refuse controls that match it (agent/tools.ts), and agent and prove
-// sessions refuse main-frame navigations whose path or query matches it (destructiveNavigation, via checkRequest).
+// The destructive-action denylist: the English DENYLIST below, and the German, French, Spanish and Japanese destructive
+// words of policy/language-words.json, the desktop's file (isDestructive). The agent's tools refuse controls that match
+// it (agent/tools.ts), and agent and prove sessions refuse main-frame navigations whose path or query matches it
+// (destructiveNavigation, via checkRequest).
 
 const WORDS = [
   'delete', 'remove', 'acknowledge', 'ack', 'approve', 'reject', 'cancel', 'archive', 'confirm', 'pay', 'payment', 'send', 'transfer',
@@ -26,16 +28,22 @@ export const DENYLIST = new RegExp(`(?<![a-z])((?:${WORDS.join('|')})(?: ?all)?|
 export const DENYLIST_ALTERNATIVES: readonly string[] = [
   ...WORDS, ...WORDS.map((w) => `${w}all`), ...WORDS.map((w) => `${w} all`), ...PHRASES.flatMap((p) => [p, p.replace(' ', '')]),
 ];
-/** True when the text names a destructive action (after normalization). */
+/**
+ * True when the text names a destructive action: the English DENYLIST after normalization, or a German, French, Spanish
+ * or Japanese destructive word of policy/language-words.json read with that file's matching rules (Löschen, Supprimer,
+ * Eliminar, 削除). The file's English entries beyond the DENYLIST (void, discard and the like) are not read here: `void`
+ * is in every `javascript:void(0)` link.
+ */
 export function isDestructive(s: string): boolean {
-  return DENYLIST.test(normalizeForDenylist(s));
+  return DENYLIST.test(normalizeForDenylist(s)) || findDestructiveWordBeyondEnglish(s) !== undefined;
 }
 
 /**
  * The destructive word a desktop control's name or automation id has (read as words: btnReject is btn Reject), or
  * undefined: the destructive list of policy/language-words.json, in all five languages (delete, Löschen, Supprimer,
  * Eliminar, 削除, discard, log out and the like). The desktop runner's DestructiveWords reads the same file; the matching
- * rules are described in it. The browser's DENYLIST above is a separate English list and stays as it is.
+ * rules are described in it. The browser's DENYLIST above is a separate English list; isDestructive adds the file's
+ * other four languages to it.
  */
 export function destructiveWordOf(name: string, automationId: string): { word: string; text: string } | undefined {
   for (const text of [name, automationId]) {

@@ -1015,7 +1015,10 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
   is told to keep and the mail to the approvers, which shows every signed version.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
-  detected.
+  detected. The browser agent reads these words in English and, from the word file the desktop reads
+  (`packages/engine/src/policy/language-words.json`), in German, French, Spanish and Japanese (`löschen`, `supprimer`,
+  `eliminar`, `削除`). It refuses a control whose name, text or address has one, and such an address ends the run. A few
+  of those words are English words too (`payer`, `suppression`, `remover`): on an English site a repair stops there.
 - **DNS lookups.** A remote browser may look up a host name a page mentions, so the name can reach a DNS server. With
   a remote browser a name whose answer changes can lead a navigation to an address on the browser's own network
   ([Names a remote browser looks up](#names-a-remote-browser-looks-up)).

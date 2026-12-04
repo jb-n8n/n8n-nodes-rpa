@@ -157,6 +157,17 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     expect(stepLine(render(String(ask.message), scope(hiding, true)), 9)).toMatch(/\[⚠ not in the approved version; ran in the proof\]$/);
   });
 
+  it('a repaired document nested deeper than 64 levels is not compared and starts nothing ticked; the engine refuses to sign it, naming the limit', () => {
+    const item = repairItem();
+    let deep: unknown = 'x';
+    for (let k = 0; k < 3000; k++) deep = { n: deep };
+    const doc = item.steps as { steps: IDataObject[] };
+    doc.steps[0] = { ...doc.steps[0], deep } as IDataObject;
+    const fields = jsonFormFields(String(ask.jsonOutput), scope(item, true));
+    expect(fields.some((f) => f.fieldLabel !== 'AI Repair' && f.defaultValue !== undefined)).toBe(false);
+    expect(() => engine.parseDesktopScript(item.steps)).toThrow('A step document may nest objects and lists at most 64 levels deep.');
+  });
+
   it('a base that is no longer the version in use: a warning, no comparison, no ticks; claims that differ from the comparison: a warning', () => {
     for (const [inUse, status] of [[[3], 'superseded'], [[], 'superseded']] as [number[], string][]) {
       const item = repairItem();
