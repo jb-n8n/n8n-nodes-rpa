@@ -6,7 +6,7 @@ import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import type { Client } from './n8n-api.mjs';
-import type { Ownership } from './n8n-cli.mjs';
+import type { Clock, Ownership } from './n8n-cli.mjs';
 import { redactor, Stop } from './io.mjs';
 
 /**
@@ -626,8 +626,11 @@ export interface Inputs {
   control?: { data: { url: string; clientKey: string; ca?: string }; origin: string };
   /** n8n's own address for its forms, when n8n's environment gives it here (formBase); undefined otherwise. */
   formBase?: string;
-  /** The way through n8n's command line: set when this run takes it. */
-  cli?: { ownership: Ownership; folder: string };
+  /**
+   * The way through n8n's command line: set when this run takes it. lastPublish: when this run last published through
+   * it (clock.now()), undefined before its first publish (n8n-cli.mts waitForTakeUp).
+   */
+  cli?: { ownership: Ownership; folder: string; lastPublish(): number | undefined; clock: Clock };
   /** --profile enterprise with n8n's projects: the project "RPA bots", where the credentials other than the signing key are. */
   profileBots?: string;
 }

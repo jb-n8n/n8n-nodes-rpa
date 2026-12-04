@@ -12,6 +12,7 @@ import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { APPROVAL_NAMES } from './entry.mjs';
 import { detail, say, Stop } from './io.mjs';
 import { clean } from './n8n-api.mjs';
+import { waitForTakeUp } from './n8n-cli.mjs';
 import type { Inputs } from './options.mjs';
 import { ownerProject, personalProject, projectCredentials, type Ref } from './ownership.mjs';
 import { settingsWith } from './template.mjs';
@@ -164,6 +165,8 @@ export async function setupAlerts(inputs: Inputs, check: () => Promise<void>): P
   } else {
     detail(`reused   workflow ${shown}: as it was, published`);
   }
+  // Published through n8n's command line: the running n8n takes it up on its own cycle, waited for before the result.
+  await waitForTakeUp(inputs.cli, say);
   for (const note of notes) say(`Note: ${note}`);
   say(alert && isMail(alert) ? `Alerts: ${shown} is published, and mails ${address}.` : `Alerts: ${shown} is published.`);
   say(`  ${retentionLine(nodes)}`);

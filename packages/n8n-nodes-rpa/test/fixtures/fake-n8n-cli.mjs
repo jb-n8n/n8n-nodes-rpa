@@ -1,8 +1,9 @@
 // A fake of n8n 2.45's command line for test/setup.test.ts: the commands the setup command uses, on a JSON state file
 // (FAKE_N8N_STATE) instead of a database, with n8n's own output lines. It records each call's arguments, which of the setup
-// command's secrets its environment held (it must hold none), and the mode of each file it imported from.
+// command's secrets its environment held (it must hold none), and the mode of each file it imported from. Each call moves
+// the setup command's made-up clock on, when the run has one.
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 
@@ -21,8 +22,17 @@ const done = (code) => {
   save();
   process.exit(code);
 };
+// The setup command's made-up clock (N8N_RPA_SETUP_TEST_CLOCK, setup/n8n-cli.mts fileClock): each call takes
+// FAKE_N8N_CALL_MS on it (1000 by default), as a call of n8n's real command line takes 1 to 2 seconds.
+const clockFile = process.env.N8N_RPA_SETUP_TEST_CLOCK;
+if (clockFile) {
+  const clock = existsSync(clockFile) ? JSON.parse(readFileSync(clockFile, 'utf8')) : { now: 0, slept: [] };
+  writeFileSync(clockFile, JSON.stringify({ ...clock, now: clock.now + Number(process.env.FAKE_N8N_CALL_MS ?? 1000) }));
+}
 out('[license SDK] Skipping renewal on init: license cert is not initialized');
-if (state.fail === command) {
+// state.fail: a command that fails each time ("import:credentials"), or only on its nth call ("publish:workflow#2").
+const [failing, nth] = String(state.fail ?? '').split('#');
+if (failing === command && (!nth || state.calls.filter((c) => c.command === command).length === Number(nth))) {
   out('An error occurred while importing. See log messages for details.');
   out('made-up failure');
   done(1);

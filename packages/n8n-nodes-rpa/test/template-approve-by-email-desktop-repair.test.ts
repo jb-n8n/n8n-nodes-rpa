@@ -13,6 +13,7 @@ import { desktopRepairedStepsJson } from '../nodes/Playwright/output.js';
 import { byName, evaluate, jsonFormFields, load, render } from './template-harness.js';
 
 const KEY = 'desktop-signing-key-0123456789abcdef';
+const count = (text: string, part: string) => text.split(part).length - 1;
 const t = load('approve-by-email.json');
 const ask = byName(t, 'Ask for approval (desktop steps)').parameters as Record<string, unknown>;
 
@@ -106,9 +107,12 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     const message = render(String(ask.message), scope(item, true));
     // The proof and the instruction to mark writes: the run's own list of the steps it changed is not beside the
     // comparison, here or in the details.
-    const proofAndMark = 'Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 15 ran; step 16 was found and not run (a write step). Check every step, and mark each step that saves, posts or submits as a write.';
-    expect(message).toContain(`Repaired by AI (as reported by the run): ${proofAndMark}\n`);
-    expect(message).toContain(`\nEvidence: ${proofAndMark}\n`);
+    // Each says "as reported by the run" once, in its label.
+    const proofAndMark = 'Proven in a fresh start of ErpDemo.exe: steps 1 to 15 ran; step 16 was found and not run (a write step). Check every step, and mark each step that saves, posts or submits as a write.';
+    expect(message).toContain(`\nRepaired by AI (as reported by the run): ${proofAndMark}\n`);
+    expect(message).toContain(`\nEvidence (as reported by the run): ${proofAndMark}\n`);
+    const repairedLine = message.split('\n').find((l) => l.startsWith('Repaired by AI'))!;
+    expect(count(repairedLine, '(as reported by the run)'), repairedLine).toBe(1);
     expect(message).not.toContain('The run reports that');
     expect(message).not.toContain('⚠ Version');
     expect(message).not.toContain('⚠ The run did not report');
@@ -128,7 +132,7 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     expect(render(String((ask.options as IDataObject).responseFormDescription), scope(item, true))).toContain('the ones your approved version marked start ticked');
   });
 
-  it('PROOF_PART keeps the proof part of the evidence line desktopRepairEvidenceLine builds, drops the run\'s list and ends with the instruction to mark writes', () => {
+  it('PROOF_PART keeps the proof part of the evidence line desktopRepairEvidenceLine builds, drops the run\'s list and "(as reported by the run)", and ends with the instruction to mark writes', () => {
     const piece = readSnippets().get('PROOF_PART');
     if (!piece) throw new Error('no PROOF_PART in snippets.js');
     const proofPart = evaluate(`={{ ${piece} }}`, {}) as (line: unknown) => string;
@@ -141,11 +145,19 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     ];
     for (const [proof, ran] of cases) {
       const line = desktopRepairEvidenceLine(repairVersion(proof));
-      // The full line names the run's list; the cut leaves the proof and the instruction, and nothing of the list.
+      // The full line names the run's list and says it is the run's report; the cut leaves the proof and the
+      // instruction, nothing of the list, and leaves "as reported by the run" to the email's labels.
       expect(line).toContain(' The run reports that AI repair retargeted ');
+      expect(line).toContain('Proven in a fresh start of ErpDemo.exe (as reported by the run): ');
       const cut = proofPart(line);
-      expect(cut, line).toBe(`Proven in a fresh start of ErpDemo.exe (as reported by the run): ${ran} ${MARK}`);
+      expect(cut, line).toBe(`Proven in a fresh start of ErpDemo.exe: ${ran} ${MARK}`);
       expect(cut).not.toMatch(/retargeted|added|reports that|taken out/);
+      expect(count(cut, 'as reported by the run')).toBe(0);
+      // The email's line with it: the label says it once.
+      const item = repairItem(proof);
+      const repairedLine = render(String(ask.message), scope(item, true)).split('\n').find((l) => l.startsWith('Repaired by AI'))!;
+      expect(repairedLine).toBe(`Repaired by AI (as reported by the run): ${cut}`);
+      expect(count(repairedLine, 'as reported by the run')).toBe(1);
     }
   });
 
@@ -167,9 +179,10 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     expect((item.steps as { steps: unknown[] }).steps).toHaveLength(18);
     const message = render(String(ask.message), scope(item, true));
     const proofOnly = 'Proven in a fresh start of ErpDemo.exe (as reported by the run): steps 1 to 13 ran; step 14 was found and not run (it looks like a write).';
+    const proofCut = 'Proven in a fresh start of ErpDemo.exe: steps 1 to 13 ran; step 14 was found and not run (it looks like a write).';
     const mark = 'Check every step, and mark each step that saves, posts or submits as a write.';
-    expect(message).toContain(`Repaired by AI (as reported by the run): ${proofOnly} ${mark}\n`);
-    expect(message).toContain(`\nEvidence: ${proofOnly} ${mark}\n`);
+    expect(message).toContain(`Repaired by AI (as reported by the run): ${proofCut} ${mark}\n`);
+    expect(message).toContain(`\nEvidence (as reported by the run): ${proofCut} ${mark}\n`);
     expect(message).not.toContain('The run reports that');
     expect(message).not.toContain('every other step');
     // The comparison: step 12 changed (File to Reports), steps 9 and 13 changed, step 14 added. The run named the same

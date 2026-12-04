@@ -55,7 +55,9 @@ import { ask, askHidden, detail, interactive, redact, redactor, replayDetails, r
 import {
   browserCredentialData, clean, type Client, createClient, isLoopback, MIN_BROWSER_TOKEN_LENGTH, parseBrowserUrl, parseN8nUrl,
 } from './n8n-api.mjs';
-import { checkSameN8n, CliError, cliClient, createCli, findN8n, n8nFolderOf, removeSecretDirs, type Ownership } from './n8n-cli.mjs';
+import {
+  checkSameN8n, CliError, cliClient, type Clock, createCli, fileClock, findN8n, n8nFolderOf, removeSecretDirs, systemClock, type Ownership, waitForTakeUp,
+} from './n8n-cli.mjs';
 import {
   BROWSER, checkApprover, CONTROL, FORM, type Inputs, type Options, readOptions, RUNNER, SAMPLE_SITE, SIGNING, USAGE, VERIFY, WHERE_KEYS, WHERE_LINE, WORKFLOW_NAME,
 } from './options.mjs';
@@ -137,8 +139,11 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
     say(way.chosen ? `This run uses an n8n API key: ${way.why}.` : `This run uses an n8n API key, because ${way.why}. Where n8n runs, as n8n's user, it needs none.`);
   }
   const cliWay = 'command' in way ? way : undefined;
-  let cli: { client: Client; ownership: Ownership } | undefined;
+  let cli: { client: Client; ownership: Ownership; lastPublish(): number | undefined; clock: Clock } | undefined;
   if (cliWay) {
+    // The clock the run waits by for the running n8n (waitForTakeUp). Tests give a made-up one in a file, so that no
+    // test sleeps: whoever sets it can only shorten their own run's wait.
+    const clock = env.N8N_RPA_SETUP_TEST_CLOCK ? fileClock(env.N8N_RPA_SETUP_TEST_CLOCK) : systemClock;
     const commandLine = createCli({ command: cliWay.command, env, redact, clean });
     // Who owns what, from n8n's own tables, before anything is asked or decided: the project this run works in, and
     // which credentials and workflows that project owns (not merely has shared into it).
@@ -153,7 +158,8 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
     detail(options.projectId !== undefined
       ? `  Your project: ${nameAndId(project)}, as --project-id says.`
       : `  Your project: n8n's owner's personal project ${nameAndId(project)}, where n8n's command line puts what it imports.`);
-    cli = { client: cliClient(commandLine, ownership, redact, clean), ownership };
+    const client = cliClient(commandLine, ownership, redact, clean, clock.now);
+    cli = { client, ownership, lastPublish: client.lastPublish, clock };
   }
   if (n8n.plaintext && !options.allowHttp && !cliWay) {
     throw new Stop(`${options.url} is http:// to another machine: the API key would cross the network unencrypted. Use n8n's https:// address, or add --allow-http if this network is yours.`, 2);
@@ -189,7 +195,7 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
     return {
       options, origin: n8n.origin, plaintext: false, client: cli.client, line, browser, control, userId: cli.ownership.owner.id,
       formBase: formBase(env, new URL(n8n.origin).hostname),
-      cli: { ownership: cli.ownership, folder: n8nFolderOf(env, process.cwd()) },
+      cli: { ownership: cli.ownership, folder: n8nFolderOf(env, process.cwd()), lastPublish: cli.lastPublish, clock: cli.clock },
     };
   }
   const claims = keyClaims(apiKey);
@@ -339,6 +345,8 @@ async function closeUnchanged(workflow: any, inputs: Inputs) {
   const basic = formAuthentication(workflow) === FORM_AUTH.basic;
   const { formUrl, shownUrl } = formAddress(workflow.nodes.find((n: any) => n?.name === NODE.form), inputs);
   const answered = formUrl && workflow.active ? await waitForForm(formUrl, basic, 3) : undefined;
+  // Another workflow this run published through n8n's command line (sync.mts): the running n8n takes it up first.
+  await waitForTakeUp(inputs.cli, say);
   say();
   say(`The form "${clean(workflow.name, workflow.id)}" was not changed, and nothing else was made or changed.`);
   if (answered?.ready) say(`  It is published, and answers at ${shownUrl}.`);
@@ -1345,18 +1353,16 @@ async function run(inputs: Inputs): Promise<number> {
   const { formUrl, shownUrl } = formAddress(nodeOf(workflow, NODE.form), inputs);
   const shownName = clean(workflow.name, workflow.id);
   // n8n registers the form a moment after it publishes the workflow; through n8n's command line, the running n8n
-  // notices the publish by itself, within about 5 to 20 seconds.
+  // takes the publish up on its own cycle, about 15 s by default (n8n-cli.mts PUBLISH_TAKE_UP_MS).
   if (formUrl && inputs.cli && publishedNow) detail("waiting  for the form to answer: the running n8n takes up to half a minute to notice a publish through its command line");
   const answered = formUrl ? await waitForForm(formUrl, formAuthentication(workflow) === FORM_AUTH.basic, inputs.cli ? 40 : 10) : undefined;
   if (formUrl && answered?.ready && inputs.cli && publishedNow) detail(`answered the form, after ${answered.seconds} s`);
   if (formUrl && !answered?.ready) warn(`Note: the form did not answer as expected at ${formUrl} (${answered?.status ?? 'no answer'}). ${inputs.cli ? 'Check that the n8n at this address is the one that runs here (--url), and its log. ' : ''}In n8n, open "${shownName}", then the node "${NODE.form}", for its production URL.`);
   const ready = formUrl === undefined || answered?.ready === true;
   // Through n8n's command line, a form that already answered keeps answering with its old version until the running
-  // n8n notices the publish (up to half a minute): its answer cannot show that the changes are live yet.
-  const changedLate = inputs.cli && (updated || filled || renamed);
-  const formSays = ready
-    ? `The import form is ready${changedLate ? '; the changes to it reach the running n8n within about half a minute, so wait that long before you use it' : ''}`
-    : 'The import form is published, but it did not answer at its address yet';
+  // n8n takes the publish up: its answer cannot show that the changes are live. The run waits for that before its
+  // closing lines (waitForTakeUp), so "ready" holds for the changes too.
+  const formSays = ready ? 'The import form is ready' : 'The import form is published, but it did not answer at its address yet';
   // Last, as it may wait a minute for a machine that does not answer: the form is ready by then.
   let runnerTest = runnerRef && testsRunner ? await testRunner(inputs, runnerRef, undefined, runnerLine) : undefined;
   // A failed test, at a terminal: one chance to paste a corrected line now, instead of running the whole command again.
@@ -1404,6 +1410,9 @@ async function run(inputs: Inputs): Promise<number> {
 
   const keptLogin = formRef && formRef.name !== FORM.name ? formRef : undefined;
   const codeOn = code && codeWorkflowOn(workflow) === code.ref.id ? code.ref : undefined;
+  // Through n8n's command line, the running n8n serves what this run published (the form, the agent entry, RPA:
+  // Approved steps) only once it takes it up on its own cycle: the closing lines wait for that, so that they hold.
+  await waitForTakeUp(inputs.cli, say);
   closingLines(inputs, {
     workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, controls, browserRef,
     newMachine, approver: !reused || made010 ? approver : undefined, codeOn, ...(entry ? { entry } : {}), ...(control ? { control } : {}),
