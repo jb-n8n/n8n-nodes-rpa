@@ -957,6 +957,20 @@ describe('the templates reference', () => {
     for (const text of ['Showing \\d+-\\d+ of (\\d+)', 'every host, form submission, download and pop-up handler', 'not their intents', 'look-alikes for `<`, `>` and `&`', 'an invisible space in each address', 'safety flags first',
       'Rejected Repaired steps can come back unchanged if the next repair produces the same steps as the same version. They reuse their row.']) expect(flat, text).toContain(text);
   });
+
+  it('says the import form hands over a desktop bot on the direct connection, and names the fields to change for RPA Control', () => {
+    const flat = doc.templates.replace(/\s+/g, ' ');
+    const bullet = flat.slice(flat.indexOf('**A desktop bot on the direct connection.**'), flat.indexOf('**Review and approve**'));
+    // The workflow file sets no Desktop Connection (its default is Direct) and passes on no RPA Control credential.
+    const builder = read('packages/n8n-nodes-rpa/nodes/Playwright/import/workflow.ts');
+    expect(builder).not.toMatch(/desktopConnection|rpaControlApi/);
+    expect(desktopConnectionProperties.find((p) => p.name === 'desktopConnection')?.default).toBe('direct');
+    for (const name of ['desktopConnection', 'controlTarget', 'pool', 'machine', 'waitForMachine']) {
+      const field = desktopConnectionProperties.find((p) => p.name === name);
+      expect(bullet, name).toContain(`**${field?.displayName}**`);
+    }
+    for (const text of ['**Through RPA Control**', '**RPA Control** credential', '**A Pool**', '**One Machine**', 'is 300 to start', 'machines migrate']) expect(bullet, text).toContain(text);
+  });
 });
 
 describe('the architecture page', () => {
