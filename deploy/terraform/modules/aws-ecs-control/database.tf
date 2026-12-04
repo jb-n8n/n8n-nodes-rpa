@@ -12,6 +12,10 @@
 #   RPA Control's client and RDS both speak). PostgreSQL 16 and 17 cannot select a hybrid group: they keep RDS's
 #   default parameter group, and the link stays classical. RDS's default rds.force_ssl (1 from PostgreSQL 15) applies
 #   either way, as this group sets nothing else.
+# - Storage autoscaling: RDS grows the storage from allocated_storage up to max_allocated_storage (0: off) when less than
+#   10 % is free, and never shrinks it; the provider then ignores a plan's smaller allocated_storage. A full disk would
+#   stop the database, and what RPA Control keeps there (finished items for their queue's retention time, audit events
+#   not yet delivered) grows with use.
 # - The database's security group admits the database port from the task's security group (the service and the
 #   migration task) and rds.admin_security_group_ids only.
 
@@ -90,6 +94,7 @@ resource "aws_db_instance" "this" {
   engine_version              = var.rds.engine_version
   instance_class              = var.rds.instance_class
   allocated_storage           = var.rds.allocated_storage
+  max_allocated_storage       = var.rds.max_allocated_storage
   storage_type                = "gp3"
   storage_encrypted           = true
   kms_key_id                  = var.rds.kms_key_arn

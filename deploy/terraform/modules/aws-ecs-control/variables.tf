@@ -258,12 +258,15 @@ variable "rds" {
     the migration task only) and the runtime role's (for RPA Control). The roles are made once, by you, with the master
     user (README: Database roles on RDS). PostgreSQL 18 (the default) gets a parameter group whose ssl_groups puts
     the hybrid post-quantum group X25519MLKEM768 first; 16 and 17 keep RDS's default group and a classical TLS key
-    exchange. Null: give database_url_secret_arn instead.
+    exchange. Storage starts at allocated_storage (20 GiB) and RDS grows it, when less than 10 % is free, up to
+    max_allocated_storage (100 GiB; at least 10 % above allocated_storage, as RDS requires; 0 turns storage autoscaling
+    off). Null: give database_url_secret_arn instead.
   EOT
   type = object({
     instance_class        = optional(string, "db.t4g.small")
     engine_version        = optional(string, "18")
     allocated_storage     = optional(number, 20)
+    max_allocated_storage = optional(number, 100)
     multi_az              = optional(bool, true)
     deletion_protection   = optional(bool, true)
     backup_retention_days = optional(number, 7)
@@ -277,6 +280,15 @@ variable "rds" {
   validation {
     condition     = var.rds == null ? true : can(regex("^[0-9]+(\\.[0-9]+)?$", var.rds.engine_version))
     error_message = "rds.engine_version must be a PostgreSQL version, a major (18) or a major and minor (18.1)."
+  }
+  validation {
+    # A full disk stops the database: the finished items RPA Control keeps and the audit events it has not delivered yet
+    # both grow with use. RDS refuses a ceiling less than 10 % above the allocated storage.
+    condition = var.rds == null ? true : (
+      floor(var.rds.max_allocated_storage) == var.rds.max_allocated_storage &&
+      (var.rds.max_allocated_storage == 0 || var.rds.max_allocated_storage * 10 >= var.rds.allocated_storage * 11)
+    )
+    error_message = "rds.max_allocated_storage must be 0 (no storage autoscaling) or a whole number of GiB at least 10 % above rds.allocated_storage (22 or more for 20)."
   }
   validation {
     condition     = var.rds == null ? true : var.rds.backup_retention_days >= 1 && var.rds.backup_retention_days <= 35

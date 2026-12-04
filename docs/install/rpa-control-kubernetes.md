@@ -583,7 +583,9 @@ module "rpa_control" {
 - **The database.** With `rds`, the module makes an encrypted, Multi-AZ PostgreSQL and the two role passwords; you make
   the roles once ([Database roles on RDS](../../deploy/terraform/modules/aws-ecs-control/README.md#database-roles-on-rds)).
   They can only be made once the database exists, so the first apply stops at the migration by design: make the two
-  roles, then apply again.
+  roles, then apply again. Its storage starts at 20 GiB (`rds.allocated_storage`) and RDS grows it when less than 10 %
+  is free, up to `rds.max_allocated_storage` (100 GiB; at least 10 % above the allocated storage; `0` turns this off),
+  because a full disk stops the database. Finished items and audit events not yet delivered are what grows.
   Or, for a database you run, give `database_url_secret_arn` and `migrate_database_url_secret_arn` (secrets that hold
   the runtime and the owner URLs, with `&sslrootcert=/tmp/rpa-secrets/database_ca.pem` in place of the chart's path,
   and `database_ca_pem`) and `database_cidrs`, where the database is.
@@ -616,7 +618,10 @@ module "rpa_control" {
 - **Two tasks.** `desired_count = 2` (1 or 2; [8. Two replicas](#8-two-replicas) says what it gives and what not). A
   deployment replaces one task at a time (minimum healthy 50 %, maximum 100 %). The target group checks `/healthz`,
   which both tasks pass, and an application load balancer balances round robin (a network load balancer spreads by
-  connection). Fargate spreads the two tasks over the Availability Zones of `subnet_ids`: give it subnets in two zones.
+  connection). ECS replaces a task once `/healthz` has failed for a minute (six checks 10 s apart, as the chart's
+  liveness probe). `/healthz` also fails while the database is away, and RPA Control recovers by itself when it is
+  back, so a shorter database failover replaces neither task. Fargate spreads the two tasks over the Availability
+  Zones of `subnet_ids`: give it subnets in two zones.
   With `admin_security_group_ids` the tasks may reach each other's admin listener (8081) and no other port of each
   other, so a command sent to either task works; without it the admin listener stays on each task's loopback. The
   migration has run before the first new task starts, and a task never serves on a schema older than its build: it
