@@ -1,9 +1,9 @@
 # Many items and long work
 
+**For:** someone building a bot, and the person who operates it. **What:** three ways to run work that is many items or longer than one run, and what each does when an item fails.
+
 A run of **Run Steps** lasts at most 10 minutes, the wait for a free machine through RPA Control included, and no
-setting raises it ([Operator guide](../reference/operator.md)). This guide is for work that is many items, or that
-takes longer than one run: for the person who builds the bot and the person who operates it. It names three ways and
-says what each does when an item fails.
+setting raises it ([n8n operator reference](../reference/operator.md)).
 
 ## Which to use
 
@@ -41,7 +41,7 @@ would, and then checks that these are the same for every item:
 - the steps (their hash also covers the app and how it starts)
 - the approval settings: **Require Signed Steps**, the signature, **Approved By**, **Options → Name**, **Expected
   Version** and **Allow Unsigned Writes**
-- **Desktop Connection**, the machine or pool, and **Wait for a Free Machine**
+- **Desktop Connection**, the machine or pool, and **Wait for a Free Machine (Seconds)**
 - the RPA Desktop Runner or RPA Control credential
 - **Max Seconds** and **Timeout**
 - the secret variables

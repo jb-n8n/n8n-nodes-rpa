@@ -1,5 +1,7 @@
 # Record a bot
 
+**For:** someone building a bot. **What:** how the RPA Recorder turns work in a Windows app into a recording for the import form.
+
 The **RPA Recorder** watches a person work in a Windows app and saves what they did as a recording file. n8n's import
 form turns that file into steps, which a person approves before the bot runs. The recorder only watches: it sends no
 input to the app, starts nothing but the app you choose, and changes no settings by itself.
@@ -69,7 +71,8 @@ asks before it replaces a file. **Back** returns to the values page, to tick ano
    them, and the tool shows what it will allow (the app's path and a fingerprint of the file) and the buttons it will
    protect, and asks. Type `y`. The
    bar then says the tool reported success. A recorder that is not part of an install shows the command for an
-   administrator instead.
+   administrator instead. Through RPA Control a run may go to any machine of the pool: allow the app on each of them,
+   with the saved change file ([Without the bar's button](#without-the-bars-button)).
 2. **Import the recording in n8n**: `Upload it in n8n's Import a bot form.` Set the form up before you record
    ([desktop bot guide](desktop-bot.md#2-set-up-n8n-with-one-command)). **Show the file** shows the
    `.rpa-recording.json` file: upload it on the form from the computer you use n8n from
