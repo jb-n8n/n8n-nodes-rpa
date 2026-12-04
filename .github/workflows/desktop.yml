@@ -1540,8 +1540,10 @@ jobs:
       # (the bot user's passwords, the enrollment tokens, the proxy's user name and password) are in none of PowerShell's
       # event logs, its transcripts and the command lines of the processes started since, and a probe shows that each
       # kind of logging was on.
+      # Reading some 77,000 events takes 4 minutes on a fast runner and over 10 on a slow one (the same events, read by
+      # wevtutil at a third of the speed), so the limit leaves room for the slow one.
       - name: No planted value in PowerShell's logs, its transcripts or a command line
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           . desktop/installer/test/CiPowerShellLogging.ps1
           $problems = Test-CiPowerShellLogs 'C:\rpa-ci\logging' -MinimumValues 8
