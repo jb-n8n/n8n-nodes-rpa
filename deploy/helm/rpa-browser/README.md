@@ -1,10 +1,16 @@
 # rpa-browser Helm chart
 
+**For:** the platform operator who installs the chart. **What:** the chart's install command, its values and what to check on the first install.
+
 The RPA browser service for n8n workers. Each pod runs the `rpa-browser` image: Playwright's run-server behind the token gate. A pod serves at most `sessionsPerReplica` browser sessions, reports metrics on port 9464, and drains on scale-in. The chart works with Helm 3 and Helm 4 (`apiVersion: v2`).
 
+The token goes from `openssl` to the Secret through a pipe, so it is in no command line and no shell history. The key of the Secret is `token` (the chart's `token.key`):
+
 ```sh
-kubectl -n rpa create secret generic rpa-browser-token --from-literal=token="$(openssl rand -hex 32)"
-helm install rpa-browser deploy/helm/rpa-browser -n rpa \
+kubectl create namespace rpa-browser
+openssl rand -hex 32 | tr -d '\n' \
+  | kubectl -n rpa-browser create secret generic rpa-browser-token --from-file=token=/dev/stdin
+helm install rpa-browser deploy/helm/rpa-browser -n rpa-browser \
   --set image.repository=ghcr.io/jb-n8n/rpa-browser --set image.tag=<version> \
   --set token.existingSecret=rpa-browser-token \
   --set n8n.podSelector.app\\.kubernetes\\.io/name=n8n \

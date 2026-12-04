@@ -1,5 +1,7 @@
 # RPA Control on Kubernetes and Amazon ECS
 
+**For:** the platform operator who runs RPA Control on a cluster or on Amazon ECS. **What:** RPA Control with the Helm chart or the ECS module, from the database and the secrets to two replicas.
+
 RPA Control is the service your Windows machines dial out to; n8n asks it for a free machine and the run goes through
 it. [The compose install](rpa-control.md) runs it on one Docker host. This page runs it the way a cluster runs other
 services: with the `rpa-browser` Helm chart (or the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, which installs that chart) on

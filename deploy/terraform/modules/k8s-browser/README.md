@@ -1,5 +1,7 @@
 # k8s-browser
 
+**For:** the platform operator who installs the browser service with Terraform. **What:** the module's inputs, outputs and the token Secret it needs.
+
 A Terraform module that installs the RPA browser service on Kubernetes, next to an existing n8n. It makes one `helm_release` of the [`rpa-browser` chart](../../../helm/rpa-browser). Each pod runs the `rpa-browser` image: Playwright's run-server behind the token gate. A pod serves a fixed number of browser sessions, reports metrics and drains on scale-in.
 
 n8n's workers connect to the service through the RPA Browser credential in Browser Server mode. Chromium never runs inside an n8n pod.
@@ -18,11 +20,11 @@ n8n's workers connect to the service through the RPA Browser credential in Brows
 
 ## The token
 
-The module never takes, creates or reads the gate token, so the token never enters Terraform state or outputs. Create the Secret yourself, or with External Secrets, before you apply:
+The module never takes, creates or reads the gate token, so the token never enters Terraform state or outputs. Create the Secret yourself, or with External Secrets, before you apply. By hand, the token goes from `openssl` to the Secret through a pipe, so it is in no command line and no shell history. The key of the Secret is `token` (`token_secret_key`):
 
 ```sh
-kubectl -n <namespace> create secret generic rpa-browser-token \
-  --from-literal=token="$(openssl rand -hex 32)"
+openssl rand -hex 32 | tr -d '\n' \
+  | kubectl -n <namespace> create secret generic rpa-browser-token --from-file=token=/dev/stdin
 ```
 
 Then pass its name as `token_secret_name`. Don't add a `kubernetes_secret` data source to look the token up: that copies it into state. the RPA Browser credential in n8n gets the same token; [Configure n8n](#configure-n8n) shows how to pass it without Terraform.

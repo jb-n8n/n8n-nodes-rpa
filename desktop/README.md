@@ -1,5 +1,7 @@
 # RPA desktop runner and ERP Demo
 
+**For:** contributors who build the runner and the Windows package, and administrators who want to know how it listens. **What:** the runner's build, its listen addresses in each mode, its policy and how a release is made.
+
 The runner speaks the desktop protocol and drives Windows apps through UI Automation; Run Steps sends it desktop
 steps ([Steps: Desktop steps](../docs/reference/steps.md#desktop-steps)). To install the runner, the policy tool and,
 with `-WithBrowser`, the RPA browser on a Windows machine, follow the [Windows install guide](../docs/install/windows.md),
@@ -29,7 +31,15 @@ which uses the packages this folder builds (`installer/`, released as `rpa-windo
 ## Running the runner
 
 The runner is a user-mode program in the signed-in user's interactive session (it drives that user's desktop; a
-Windows service cannot). It listens on `wss://0.0.0.0:8765/rpa/v1` and refuses plain `ws://`.
+Windows service cannot). Started by hand, as below, it listens on `wss://0.0.0.0:8765/rpa/v1` (`--bind` changes the
+address) and refuses plain `ws://`. The installed package starts it by `mode` and `connection` in `install.json`:
+
+- **Direct, signed in** (`-AutoSignIn`): the runner listens on the runner's port, on every address; the firewall rules
+  (`-AllowFrom`) decide who may connect.
+- **Direct, unattended** (`-Unattended -AllowFrom ...`): the RPA Supervisor listens on the runner's port, and the runner
+  listens on `127.0.0.1` at the inner port, the runner's port + 10000 (8765 and 18765 by default).
+- **Dialing out to RPA Control** (`-ControlUrl`, unattended): the runner listens on `127.0.0.1` only, at that inner
+  port, and nothing on the network reaches it. The machine opens no inbound port.
 
 ```powershell
 $env:RPA_RUNNER_TOKEN_FILE = 'C:\ProgramData\RPA Runner\token'   # a file holding the token, 32 characters or more (or RPA_RUNNER_TOKEN)
