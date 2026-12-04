@@ -274,7 +274,9 @@ audit events, is refused 403 `forbidden` by name) ([Work queues](../../docs/refe
 replica that leads. A waiting claim holds no database connection: it waits in memory and is tried again when an item
 of its queue may be ready. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
 `queue.item.review`, an alert), deferred items whose time came to `new`, and deletes `done` and `failed` items older
-than the queue's retention (30 days). A queue's lock is 3,600 seconds (an item whose work outlasts it goes to `review`); this
+than the queue's retention (30 days). Each of the three takes batches of 500, each in its own transaction, and another
+while a batch comes back full, up to 20 batches or 2 seconds a round, so up to 10,000 items of each every 5 seconds
+([Capacity](../../docs/reference/capacity.md#work-queues) has what one runner measured). A queue's lock is 3,600 seconds (an item whose work outlasts it goes to `review`); this
 version has no setting to change it, nor a queue's attempts (3) or retention. No log line, metric or audit event holds a payload, a result or an error text.
 `src/queues.mjs`.
 
