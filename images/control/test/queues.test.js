@@ -580,7 +580,7 @@ test('an audit key is refused 403 by name on every queue route, before its path 
   try {
     for (const [handler, path] of cases) {
       // A request whose body cannot be read: reading it would throw.
-      const req = { headers: { authorization: `Bearer ${secret}` }, on: () => assert.fail('body read'), once: () => assert.fail('body read') };
+      const req = { rawHeaders: ['Authorization', `Bearer ${secret}`], headers: { authorization: `Bearer ${secret}` }, on: () => assert.fail('body read'), once: () => assert.fail('body read') };
       const answers = [];
       await handler(req, { headersSent: false, destroyed: false, once: () => assert.fail('waited') }, {
         path,

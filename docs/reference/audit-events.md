@@ -147,7 +147,7 @@ sends the outbox to that address:
   of `seq`.
 - **Too large (`413`).** A receiver that answers `413 Payload Too Large` gets the same events again at once, in a batch
   of half as many events and half the bytes, halved again on each `413` down to one event. A size the receiver accepts
-  is kept for that lane until the lane has nothing waiting or RPA Control restarts; it does not grow step by step.
+  is kept for that lane until the lane has nothing waiting or RPA Control restarts; it is not grown back step by step.
   One event that is still refused alone is too large by itself: the lane's batches go back to the size they had before
   the halving, and that event is retried with the backoff above and given up after 7 days, its own days only. The
   events behind it wait that long at most, then are delivered as usual.
