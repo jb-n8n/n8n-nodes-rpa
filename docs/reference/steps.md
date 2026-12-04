@@ -425,7 +425,7 @@ input, **AI Repair** on and a **Goal**. When a step no longer finds its control 
 another menu, a new dialog in the way), the model looks at the app's window as UI Automation describes it (names,
 types and ids, typed values masked) and, with **Options → Show the Model Screenshots** on (off by default), at a
 screenshot of the app's windows too, and fixes the steps from there. A screenshot goes only when the approval allows
-**Pictures** too (a key-pair approval; an HMAC approval carries no AI choice) and the
+**Pictures** too (only a key-pair approval can; with an HMAC (0.2) approval no screenshot goes) and the
 [instance policy](instance-policy.md#the-keys)'s `ai` is not `"text"`; with `ai: "off"`, or an approval without **AI
 Repair**, no repair runs. With the instance policy's `signing.required`, no desktop repair runs either: a drift says so. A repair that fails with screenshots off says so, and who can turn them on:
 - The screenshot shows every visible top-level window of the processes the run started (the app's windows, its

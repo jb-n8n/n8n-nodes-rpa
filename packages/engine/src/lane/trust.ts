@@ -129,10 +129,12 @@ export function approvalFromElsewhere(raw: unknown, trust: TrustInput, now: Date
 /**
  * The approver's AI choices for a run of these steps (effectiveAi's `approval`): a key-pair approval's signed `ai`,
  * checked exactly as the trust gate checks it. A key-pair signature that does not verify allows nothing (the gate refuses
- * the run anyway). No signature, or an HMAC approval (pw-steps/2, which carries no AI choice): undefined, no limit.
+ * the run anyway). An HMAC approval (pw-steps/2) carries no AI choice and allows what the same approval re-signed with a
+ * key pair allows (Sign Steps' RESIGNED_AI): AI repair, never pictures. No signature: undefined, no limit.
  */
 export function approvalAi(raw: unknown, trust: TrustInput, now: Date = new Date()): AiChoice | undefined {
-  if (!hasSignature(trust) || !isKeyPairSignature(trust.signature)) return undefined;
+  if (!hasSignature(trust)) return undefined;
+  if (!isKeyPairSignature(trust.signature)) return { repair: true, pictures: false };
   const checked = keyPairCheck(raw, trust, now);
   return checked?.ok ? { repair: checked.statement.ai.repair, pictures: checked.statement.ai.pictures } : { repair: false, pictures: false };
 }
