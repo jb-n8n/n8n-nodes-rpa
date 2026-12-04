@@ -9,33 +9,34 @@ Every arrow in the diagrams is a connection that one part opens to another; the 
 
 ```mermaid
 graph LR
+  PERSON["A person"]
   subgraph N8N["n8n"]
     NODE["RPA node"]
     TRIG["RPA Queue Trigger"]
-    TABLES[("Data Tables: steps and runs")]
   end
-  MODEL["Chat model, for repairs"]
-  BROWSER["Browser service: token check, up to 4 sessions"]
-  subgraph CTRL["RPA Control"]
-    SVC["Service listener: the one https address"]
-    ADMIN["Admin listener: 127.0.0.1:8081, admin API and console"]
-  end
+  MODEL["Chat model"]
+  BROWSER["Browser service"]
+  CTRL["RPA Control"]
+  SITES["Websites"]
+  WIN["Windows Server machines"]
   PG[("PostgreSQL")]
-  POOL["Windows Server pool: RPA Supervisor and runner"]
-  ONE["One Windows machine: runner on TCP 8765"]
   SIEM["Your SIEM"]
-  IDP["Identity provider, OIDC"]
-  NODE --> TABLES
+  PERSON -- "approves every version" --> NODE
   NODE -- "repairs" --> MODEL
-  NODE -- "ws or wss, token" --> BROWSER
-  NODE -- "https and wss, client key" --> SVC
-  TRIG -- "https, client key" --> SVC
-  POOL -- "dials out, 443 by default, machine key" --> SVC
-  SVC --> PG
-  SVC -- "signed audit events" --> SIEM
-  ADMIN -- "console sign-in" --> IDP
-  NODE -. "direct connection: wss, Connection Line" .-> ONE
+  NODE -- "token" --> BROWSER
+  BROWSER --> SITES
+  NODE -- "client key" --> CTRL
+  TRIG -- "client key" --> CTRL
+  CTRL ~~~ WIN
+  WIN -- "dial out on 443, machine key" --> CTRL
+  CTRL --> PG
+  CTRL -- "signed audit events" --> SIEM
 ```
+
+The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
+
+**A person** approves every version of a bot, on the import form or by email, before it runs
+([Steps, approval and self-healing](#steps-approval-and-self-healing)).
 
 **n8n.** Everything a bot is lives in your n8n: the **RPA** node, the **RPA Queue Trigger**, the credentials, and two
 Data Tables, `playwright_steps` (each bot's approved, signed versions) and `playwright_runs` (the run log). Some parts
@@ -52,7 +53,30 @@ steps call it ([What the AI sees](#what-the-ai-sees)).
 **The browser service** runs Chromium behind a gate that checks a token. n8n opens a WebSocket to it with the address
 and token of the **RPA Browser** credential ([Browser bots](#browser-bots)).
 
-**RPA Control** is the service the Windows machines dial out to. It has two listeners. The service listener is the one
+**RPA Control** is the service the Windows machines dial out to. It has two listeners:
+
+```mermaid
+graph LR
+  W["n8n: RPA node and RPA Queue Trigger"]
+  ADM["An admin: control commands, console"]
+  subgraph RC["RPA Control, one or two replicas"]
+    SVC["Service listener: the one https address"]
+    ADMIN["Admin listener: 127.0.0.1:8081 by default"]
+  end
+  M["Windows Server machines"]
+  PG[("PostgreSQL")]
+  SIEM["Your SIEM"]
+  IDP["Identity provider, OIDC"]
+  W -- "client key" --> SVC
+  ADM -- "admin key, or a console sign-in" --> ADMIN
+  SVC ~~~ M
+  M -- "dial out on 443, machine key" --> SVC
+  ADMIN -- "console sign-in" --> IDP
+  RC --> PG
+  RC -- "signed audit events" --> SIEM
+```
+
+The service listener is the one
 `https://` address that the machines and n8n both use (port 443 unless you name another). The admin listener
 (`127.0.0.1:8081` by default) serves the admin API, the console and the metrics, and is never on the address the
 machines dial. RPA Control keeps its state in a PostgreSQL database of its own, sends its audit events to your SIEM,
@@ -181,15 +205,13 @@ A bot is a list of steps. Nothing an import, a try or an AI repair makes runs as
 approves it and Sign Steps signs it.
 
 ```mermaid
-flowchart TD
-  A["Import form: upload a bot"] --> B["A person reviews every step"]
-  B -- "Approve and sign" --> C["Sign Steps with RPA Step Signing, Ed25519 private key"]
-  C --> D[("playwright_steps Data Table")]
-  D --> E["RPA: Approved steps"]
-  E --> F["Run Steps checks with RPA Step Verification, public keys"]
-  F -- "page or window changed" --> G["AI repair, then a proof run"]
+graph LR
+  A["Import form: a person reviews every step"] -- "Approve and sign" --> C["Sign Steps: private key in RPA Step Signing"]
+  C --> D[("playwright_steps")]
+  D -- "RPA: Approved steps" --> F["Run Steps: checks with the public keys in RPA Step Verification"]
+  F -- "page or window changed" --> G["AI repair and a proof run"]
   G --> H["RPA: Approve by email"]
-  H -- "approved" --> C
+  H -- "approved: the next version" --> C
 ```
 
 - **The key pair.** **RPA Step Signing** holds the private key and stays in the project that holds the approvals.
@@ -267,6 +289,17 @@ For one machine on n8n's network, n8n can connect to the runner itself. The inst
 (`Get-Rpa.ps1 -AllowFrom <n8n's IP address>`) opens TCP 8765 to n8n's address only and prints the **Connection
 Line**: the runner's address, its token and its certificate's fingerprint. The setup command (`setup --windows`) makes
 the **RPA Desktop Runner** credential from it, and n8n reaches the runner at `wss://<machine>:8765/rpa/v1`.
+
+```mermaid
+graph LR
+  NODE["n8n: Run Steps, RPA Desktop Runner credential"]
+  subgraph WIN["One Windows machine"]
+    SUP["RPA Supervisor on port 8765, unattended"]
+    RUN["Runner on 127.0.0.1, port + 10000"]
+  end
+  NODE -- "wss, token, pinned certificate" --> SUP
+  SUP -- "signs the bot user in, passes the bytes on" --> RUN
+```
 
 - **Signed in**, a person or Windows' automatic sign-in keeps the bot user signed in, and n8n connects to the runner
   directly. This is the only way on Windows 10 and 11.

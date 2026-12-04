@@ -26,36 +26,34 @@ and a bot whose site or app changed can repair itself with an AI chat model, for
 
 ```mermaid
 graph LR
+  PERSON["A person"]
   subgraph N8N["n8n"]
     NODE["RPA node"]
     TRIG["RPA Queue Trigger"]
-    TABLES[("Data Tables: steps and runs")]
   end
-  MODEL["Chat model, for repairs"]
-  BROWSER["Browser service: token check, up to 4 sessions"]
-  subgraph CTRL["RPA Control"]
-    SVC["Service listener: the one https address"]
-    ADMIN["Admin listener: 127.0.0.1:8081, admin API and console"]
-  end
+  MODEL["Chat model"]
+  BROWSER["Browser service"]
+  CTRL["RPA Control"]
+  SITES["Websites"]
+  WIN["Windows Server machines"]
   PG[("PostgreSQL")]
-  POOL["Windows Server pool: RPA Supervisor and runner"]
-  ONE["One Windows machine: runner on TCP 8765"]
   SIEM["Your SIEM"]
-  IDP["Identity provider, OIDC"]
-  NODE --> TABLES
+  PERSON -- "approves every version" --> NODE
   NODE -- "repairs" --> MODEL
-  NODE -- "ws or wss, token" --> BROWSER
-  NODE -- "https and wss, client key" --> SVC
-  TRIG -- "https, client key" --> SVC
-  POOL -- "dials out, 443 by default, machine key" --> SVC
-  SVC --> PG
-  SVC -- "signed audit events" --> SIEM
-  ADMIN -- "console sign-in" --> IDP
-  NODE -. "direct connection: wss, Connection Line" .-> ONE
+  NODE -- "token" --> BROWSER
+  BROWSER --> SITES
+  NODE -- "client key" --> CTRL
+  TRIG -- "client key" --> CTRL
+  CTRL ~~~ WIN
+  WIN -- "dial out on 443, machine key" --> CTRL
+  CTRL --> PG
+  CTRL -- "signed audit events" --> SIEM
 ```
 
+- **A person** approves every version of a bot, on the import form or by email, before it runs.
 - **n8n** holds the RPA node, the RPA Queue Trigger, the credentials, and two Data Tables: the bots' approved steps and
   their run log. The setup command installs the workflows the node needs ([Templates](docs/reference/templates.md)).
+- **The chat model** repairs steps when a site or app changed; the repaired steps go to a person as the next version.
 - **The browser service** runs Chromium behind a token check. The **RPA Browser** credential holds its address and token.
 - **RPA Control** has one `https://` address for machines and n8n, its own PostgreSQL, and an admin listener. n8n's
   **RPA Control** credential holds a client key that reaches only its pools and queues.
