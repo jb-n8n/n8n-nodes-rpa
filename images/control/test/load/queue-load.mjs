@@ -746,7 +746,7 @@ async function phaseRetention() {
   result.phases.retention = {
     pastRetention: doneBefore, backdateSeconds: backdateS, measuredSeconds: RETENTION_S, deleted, deletedPerSecond: Math.round(perSecond),
     maxDeletedBetweenSamples: deltas.length ? Math.max(...deltas) : null,
-    hoursToDeleteAllAtThisRate: perSecond > 0 ? Math.round((doneBefore / perSecond / 3600) * 10) / 10 : null,
+    minutesToDeleteAllAtThisRate: perSecond > 0 ? Math.round((doneBefore / perSecond / 60) * 10) / 10 : null,
     reviewKept: reviewAfter, liveClaimMs: spread(samples.map((s) => s.ms)), ...sampled, answers: sortedObject(answers),
   };
   say(`retention: ${fmt(deleted)} deleted in ${RETENTION_S} s`);
@@ -905,7 +905,7 @@ function table() {
     add(`${label}: how the items ended`, `${fmt(f.done)} done, ${fmt(f.inReviewAfterTheLock)} in review after their ${f.lockSeconds} s lock (claims answered to no one); answers: ${Object.entries(f.answers ?? {}).map(([k, v]) => `${fmt(v)} × ${k}`).join('; ')}`);
   }
   if (p.retention) {
-    add(`Retention: ${fmt(p.retention.pastRetention)} done items past retention`, `${fmt(p.retention.deleted)} deleted in ${p.retention.measuredSeconds} s (${fmt(p.retention.deletedPerSecond)}/s, at most ${fmt(p.retention.maxDeletedBetweenSamples)} between two samples about 1 s apart); all would take ${p.retention.hoursToDeleteAllAtThisRate} h; review kept: ${fmt(p.retention.reviewKept)}`);
+    add(`Retention: ${fmt(p.retention.pastRetention)} done items past retention`, `${fmt(p.retention.deleted)} deleted in ${p.retention.measuredSeconds} s (${fmt(p.retention.deletedPerSecond)}/s, at most ${fmt(p.retention.maxDeletedBetweenSamples)} between two samples about 1 s apart); all would take ${p.retention.minutesToDeleteAllAtThisRate} min; review kept: ${fmt(p.retention.reviewKept)}`);
     add('Retention: other claims meanwhile', ms(p.retention.liveClaimMs));
   }
   if (p.deep) {
