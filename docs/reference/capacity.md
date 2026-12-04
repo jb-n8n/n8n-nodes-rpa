@@ -138,7 +138,8 @@ commit `7704d0f3` ([run 47232900427](https://github.com/jb-n8n/n8n-nodes-rpa/act
   though the database is up.
 - **A restarted database.** Requests made while PostgreSQL restarted were answered `500 internal_error` (24
   completes and 11 claims); RPA Control did not restart and led again 2.6 s after the database's return. The test's
-  clients sent those requests again, and every item ended `done` once.
+  clients sent those requests again, and every item ended `done` once. The RPA node sends a complete or an extend
+  answered with a server error again for up to 15 seconds.
 - **A lost leader.** The other replica led 8.2 s after the kill, and no complete was answered for 8.3 s; meanwhile
   requests got `503 not_leader` (77 completes, 40 claims) or a reset connection (16 completes, 4 claims). The items of
   a claim whose answer was lost with the leader went to `review` when their lock ran out: 10 of 30,000. Every other

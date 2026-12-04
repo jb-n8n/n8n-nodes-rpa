@@ -4,13 +4,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IDataObject, INodeExecutionData } from 'n8n-workflow';
 import { DISPATCH } from '../nodes/Playwright/Playwright.node.js';
-import { loadControlProtocol, rpaControlConfig } from '../nodes/Playwright/control.js';
+import { loadControlProtocol, RPA_CONTROL_LEADER_WAIT_MS, rpaControlConfig } from '../nodes/Playwright/control.js';
 import { PAYLOAD_HINT, QUEUE_OPERATIONS, queueProperties, SUBMITTED_DEFAULT, SUBMITTED_RULE, COMPLETE_EVERY_ITEM, type QueueOperation } from '../nodes/Playwright/description/queues.js';
 import {
   executeQueueOperation, NO_ITEM_ID, NO_LOCK_TOKEN, OUTCOME_UNKNOWN_QUEUE_GUIDANCE, QUEUES_NEED_CONTROL_CREDENTIAL,
 } from '../nodes/Playwright/operations/queues.js';
 import {
-  completeQueueItem, extendQueueItem, LOCK_LOST_QUEUE_GUIDANCE, lockLost, QUEUE_NODE_CODES, QUEUE_RESEND_TRIES, QueueError, watcherOf, type QueueClient,
+  completeQueueItem, deferQueueItem, extendQueueItem, LOCK_LOST_QUEUE_GUIDANCE, lockLost, QUEUE_NODE_CODES, QUEUE_RESEND_TRIES, QueueError, watcherOf, type QueueClient,
 } from '../nodes/Playwright/queue-client.js';
 import { harness } from './harness.js';
 import { at, claimed, fakeQueueControl, newClientKey, ok, refusedWith, type FakeQueueControl, type QueueHandler } from './queue-control-fake.js';
@@ -295,11 +295,103 @@ describe('Complete Queue Item', () => {
   });
 });
 
-describe('a complete or an extend whose answer is lost is sent again', () => {
+describe('a complete or an extend whose answer is lost, or answered with a server error, is sent again', () => {
+  // A clock that only the waits move: each wait is recorded and moves it on.
   const client = async (c: FakeQueueControl, key: string, waits: number[]): Promise<QueueClient> => {
     const protocol = await loadControlProtocol();
-    return { endpoint: rpaControlConfig(c.credential(key), protocol), protocol, options: { random: () => 0.5, sleep: async (ms) => void waits.push(ms) } };
+    let t = 0;
+    const sleep = async (ms: number) => {
+      waits.push(ms);
+      t += ms;
+    };
+    return { endpoint: rpaControlConfig(c.credential(key), protocol), protocol, options: { random: () => 0.5, now: () => t, sleep } };
   };
+  const doneState = ok({ id: ITEM, status: 'done', attempt: 1 });
+  const complete = async (c: FakeQueueControl, waits: number[]) => completeQueueItem(await client(c, newClientKey(), waits), ITEM, { lockToken: TOKEN, outcome: 'done' });
+
+  it('a complete answered 500 internal_error twice, then 200, gives the item: sent 3 times, the backoff between', async () => {
+    const waits: number[] = [];
+    const c = await control((_, n) => (n <= 2 ? refusedWith(500, 'internal_error') : doneState));
+    expect(await complete(c, waits)).toEqual({ id: ITEM, status: 'done', attempt: 1 });
+    expect(c.seen.map((s) => s.text)).toEqual(Array.from({ length: 3 }, () => c.seen[0].text));
+    // The protocol's backoff with random 0.5: half of 1 s, then half of 2 s.
+    expect(waits).toEqual([500, 1000]);
+  });
+
+  it('a proxy\'s 5xx page is sent again too; a 429 is not', async () => {
+    const waits: number[] = [];
+    const proxied = await control((_, n) => (n === 1 ? { status: 502, body: '<html>Bad Gateway</html>' } : doneState));
+    expect(await complete(proxied, waits)).toMatchObject({ status: 'done' });
+    expect(proxied.seen).toHaveLength(2);
+    const limited = await control(() => refusedWith(429, 'rate_limited', 'x', { 'retry-after': '1' }));
+    await expect(complete(limited, [])).rejects.toMatchObject({ code: 'rate_limited' });
+    expect(limited.seen).toHaveLength(1);
+  });
+
+  it(`a server error that lasts is thrown as it is (not outcome_unknown) once the next wait would end ${RPA_CONTROL_LEADER_WAIT_MS / 1000} s after the first try`, async () => {
+    const waits: number[] = [];
+    const c = await control(() => refusedWith(500, 'internal_error'));
+    const p = complete(c, waits);
+    await expect(p).rejects.toMatchObject({ code: 'internal_error', transient: true });
+    // 500 + 1,000 + 2,000 + 4,000 = 7,500 ms waited; the next, 8,000, would end at 15,500.
+    expect(waits).toEqual([500, 1000, 2000, 4000]);
+    expect(waits.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(RPA_CONTROL_LEADER_WAIT_MS);
+    expect(c.seen).toHaveLength(5);
+  });
+
+  it('the answer\'s Retry-After is the floor of the wait', async () => {
+    const waits: number[] = [];
+    const c = await control((_, n) => (n === 1 ? refusedWith(500, 'internal_error', 'x', { 'retry-after': '3' }) : doneState));
+    await complete(c, waits);
+    // 3 s asked is more than the backoff's 500 ms: 3 s plus the jitter (random 0.5 of half of it).
+    expect(waits).toEqual([3750]);
+  });
+
+  it('lock_lost on the first send stays lock_lost and is not sent again', async () => {
+    const waits: number[] = [];
+    const c = await control(() => refusedWith(409, 'lock_lost'));
+    await expect(complete(c, waits)).rejects.toMatchObject({ code: 'lock_lost' });
+    expect([c.seen.length, waits]).toEqual([1, []]);
+  });
+
+  it('a complete whose answer was lost, then lock_lost to the repeat: outcome_unknown, never lock_lost', async () => {
+    const waits: number[] = [];
+    const c = await control((_, n) => (n === 1 ? 'drop' : refusedWith(409, 'lock_lost')));
+    const p = complete(c, waits);
+    await expect(p).rejects.toMatchObject({ code: QUEUE_NODE_CODES.outcomeUnknown, transient: false });
+    await expect(p).rejects.toThrow(`RPA Control answered lock_lost when the complete of queue item ${ITEM} was sent again`);
+    expect(c.seen).toHaveLength(2);
+  });
+
+  it('a complete answered 500, then lock_lost to the repeat: outcome_unknown, with what to do, through the operation too', async () => {
+    const waits: number[] = [];
+    const c = await control((_, n) => (n === 1 ? refusedWith(500, 'internal_error') : refusedWith(409, 'lock_lost')));
+    await expect(complete(c, waits)).rejects.toMatchObject({ code: QUEUE_NODE_CODES.outcomeUnknown });
+    expect(c.seen).toHaveLength(2);
+    // Through the operation the wait is a real one: up to 1 s.
+    const again = await control((_, n) => (n === 1 ? refusedWith(500, 'internal_error') : refusedWith(409, 'lock_lost')));
+    const [out] = await run('completeQueueItem', again, newClientKey(), { ...held, outcome: 'system', errorText: 'x', submitted: false }, { continueOnFail: true });
+    expect(out[0].json.details).toMatchObject({ code: QUEUE_NODE_CODES.outcomeUnknown, guidance: OUTCOME_UNKNOWN_QUEUE_GUIDANCE, itemId: ITEM });
+    expect(JSON.stringify(out)).not.toContain(SERVER_TEXT);
+  });
+
+  it('an extend answered 500 is sent again; a lock_lost to its repeat stays lock_lost (the lock is gone either way)', async () => {
+    const waits: number[] = [];
+    const state = ok({ id: ITEM, status: 'in_progress', attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
+    const c = await control((_, n) => (n === 1 ? refusedWith(500, 'internal_error') : state));
+    expect(await extendQueueItem(await client(c, newClientKey(), waits), ITEM, TOKEN, 600)).toMatchObject({ lockSeconds: 600 });
+    expect([c.seen.length, waits]).toEqual([2, [500]]);
+    const gone = await control((_, n) => (n === 1 ? refusedWith(500, 'internal_error') : refusedWith(409, 'lock_lost')));
+    await expect(extendQueueItem(await client(gone, newClientKey(), []), ITEM, TOKEN, 600)).rejects.toMatchObject({ code: 'lock_lost' });
+    expect(gone.seen).toHaveLength(2);
+  });
+
+  it('a defer answered 500 is sent once', async () => {
+    const c = await control(() => refusedWith(500, 'internal_error'));
+    const waits: number[] = [];
+    await expect(deferQueueItem(await client(c, newClientKey(), waits), ITEM, TOKEN, '2026-12-10T09:00:00.000Z')).rejects.toMatchObject({ code: 'internal_error' });
+    expect([c.seen.length, waits]).toEqual([1, []]);
+  });
 
   it('a complete sent again after a lost answer is recorded once', async () => {
     const waits: number[] = [];

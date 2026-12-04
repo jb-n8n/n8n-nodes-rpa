@@ -146,9 +146,10 @@ unless the item that comes in says nothing was written. A second run of a write 
 sent twice. An item a person looks at costs less. So the node tries an item again only when it knows nothing was
 written. Turn it off by hand only when you know the same.
 
-A complete whose answer was lost is sent again, up to 3 times in all, and RPA Control applies it once. When none was
-answered, the item fails `outcome_unknown`: do not run its work again from this execution
-([Errors](../reference/errors.md#work-queues)).
+A complete whose answer was lost is sent again, up to 3 times in all, and RPA Control applies it once; one answered
+with a server error is sent again for up to 15 seconds. When none was answered, or a complete sent again is answered
+`lock_lost` (the first may have been recorded, and the item gone on since), the item fails `outcome_unknown`: do not
+run its work again from this execution ([Errors](../reference/errors.md#work-queues)).
 
 ### Long items: extend and defer
 
