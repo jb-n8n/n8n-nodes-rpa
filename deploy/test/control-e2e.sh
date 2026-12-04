@@ -14,9 +14,11 @@
 #   2. The admin API makes an enrollment token for the pool and a client key scoped to it, bound to its address.
 #   3. Three fake machines enroll with the token and connect: the admin API lists three online. e2e-machine-1 enrolls
 #      ten times first, by the protocol's rule alone: ten of ten through the balancer, some sent again after 503 not_leader.
-#   4. n8n gets an RPA Control credential and workflows (Run Steps, desktop steps, Through RPA Control), made with
-#      n8n's own command line; one run on the pool goes through a worker and RPA Control to a machine and comes back
-#      naming it.
+#   4. The setup command's --control, run where n8n runs, makes an RPA Control credential and says it is connected
+#      (the installed node's own test, loaded outside n8n), and the form hands it over with the pool
+#      (deploy/test/control-e2e-setup.mjs). n8n gets an RPA Control credential and workflows (Run Steps, desktop
+#      steps, Through RPA Control), made with n8n's own command line; one run on the pool goes through a worker and
+#      RPA Control to a machine and comes back naming it.
 #   5. Ten runs on the pool at once all finish, none busy; a machine killed is skipped by the runs after it; a run
 #      waiting for a machine that is revoked during the wait fails with machine_revoked.
 #   6. A long run (LONG_STEPS steps of about a second on e2e-machine-1) survives, each time: (a) `docker kill` of the
@@ -288,6 +290,11 @@ body="$(EMAIL=owner@example.com PASSWORD="$password" node -e 'process.stdout.wri
 curl -fsS -o /dev/null -c "$jar" -H 'content-type: application/json' -H 'browser-id: control-e2e' --data-binary @- "$base/rest/owner/setup" <<<"$body" \
   || fail "n8n's owner sign-up failed"
 unset password body
+# The setup command's --control, as the install guide runs it where n8n runs: it makes the owner's RPA Control credential,
+# tests it with the installed node's own test against this RPA Control, and hands it over on the form with the pool.
+RPA_E2E_CLIENT_KEY="$client_key" RPA_E2E_CA="$(cat "$work/machine/ca.pem")" RPA_E2E_CONTROL_URL="$control_url" \
+  compose exec -T -e RPA_E2E_CLIENT_KEY -e RPA_E2E_CA -e RPA_E2E_CONTROL_URL n8n node --input-type=module - "$pool" \
+  <"$here/control-e2e-setup.mjs" || fail "the setup command's --control did not test RPA Control and hand it over"
 RPA_E2E_CLIENT_KEY="$client_key" RPA_E2E_CA="$(cat "$work/machine/ca.pem")" RPA_E2E_CONTROL_URL="$control_url" \
   compose exec -T -e RPA_E2E_CLIENT_KEY -e RPA_E2E_CA -e RPA_E2E_CONTROL_URL n8n node --input-type=module - "$pool" e2e-machine-3 \
   "$long_machine" "$long_steps" <"$here/control-e2e-n8n.mjs" || fail "n8n did not take the credential and the workflows"

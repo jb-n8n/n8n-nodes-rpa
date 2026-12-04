@@ -40,6 +40,7 @@ const SKIPS = [
   ['packages/n8n-nodes-rpa/test/guard-store.test.ts', '!process.env.REDIS_URL', { job: 'ci.yml packages', env: ['REDIS_URL', 'redis://localhost:6379/15'] }],
   ['packages/n8n-nodes-rpa/test/description.test.ts', '!existsSync(DIST_NODE)', { job: 'ci.yml packages', why: "the package's test script compiles the node before vitest runs" }],
   ['packages/n8n-nodes-rpa/test/lazy-engine.test.ts', '!built', { job: 'ci.yml packages', why: "the package's test script compiles the node before vitest runs" }],
+  ['packages/n8n-nodes-rpa/test/setup-bundle.test.ts', '!built', { job: 'ci.yml packages', why: "the package's test script compiles the node and bundles dist/setup.mjs before vitest runs" }],
   ['packages/n8n-nodes-rpa/test/cli-input-swap.test.ts', "process.platform === 'win32'", LINUX_PACKAGES],
   ['packages/n8n-nodes-rpa/test/cli-input-swap.test.ts', "process.getuid?.() === 0 || process.platform === 'win32'", { job: 'ci.yml packages', os: 'linux', why: 'and the runner is not root' }],
   ['packages/n8n-nodes-rpa/test/cli-input-swap.test.ts', 'process.getuid?.() === 0', { job: 'ci.yml packages', why: 'the runner is not root' }],

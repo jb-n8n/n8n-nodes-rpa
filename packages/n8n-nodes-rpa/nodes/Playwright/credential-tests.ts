@@ -3,8 +3,9 @@ import type { PortalPolicy } from 'n8n-rpa-engine';
 import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, siteLoginConfig, type CredentialData } from './config.js';
 import { checkRpaControl, controlAddress, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
 import type { Engine } from './engine.js';
-import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, withPolicyHash, type PolicyState } from './policy.js';
-import { REQUIRE_POLICY_FIELD } from './policy-gate.js';
+// No module that needs n8n-workflow at run time (policy-gate.ts, errors.ts): the setup command loads these tests from the
+// installed node outside n8n, where it does not resolve (test/setup-bundle.test.ts checks).
+import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, REQUIRE_POLICY_FIELD, withPolicyHash, type PolicyState } from './policy.js';
 import { pingRedis, REDIS_TEST_OK } from './redis-store.js';
 import { shownName, stepSigningConfig, stepVerifyConfig, type StepKeyEngine } from './step-credentials.js';
 
