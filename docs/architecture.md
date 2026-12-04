@@ -205,7 +205,7 @@ A bot is a list of steps. Nothing an import, a try or an AI repair makes runs as
 approves it and Sign Steps signs it.
 
 ```mermaid
-graph LR
+flowchart TD
   A["Import form: a person reviews every step"] -- "Approve and sign" --> C["Sign Steps: private key in RPA Step Signing"]
   C --> D[("playwright_steps")]
   D -- "RPA: Approved steps" --> F["Run Steps: checks with the public keys in RPA Step Verification"]
