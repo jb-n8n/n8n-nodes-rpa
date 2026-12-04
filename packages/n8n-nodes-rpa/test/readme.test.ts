@@ -852,6 +852,18 @@ describe('the security reference', () => {
     expect(runbook).not.toContain('the username may have been rejected');
     expect(read('docker-compose.dev.yml')).toContain('IDP_KMSI: ${IDP_KMSI:-on}');
   });
+
+  it('the onboarding runbook is a contributor rehearsal of web pages, not SAP GUI for Windows, and names the tests that run it', () => {
+    const runbook = read('docs/onboarding/sap-lookalike.md');
+    expect(runbook.split('\n')[0]).toBe("# Contributor rehearsal: the sample site's SAP-style web pages");
+    expect(runbook).toContain('This is not SAP GUI for Windows, which 0.3.0 does not support.');
+    for (const test of ['e2e-sap-realistic', 'e2e-sap-sso', 'e2e-sap-sso2', 'e2e-sap-ui5']) {
+      const path = `packages/engine/test/${test}.test.ts`;
+      expect(runbook, path).toContain(`\`${path}\``);
+      expect(existsSync(new URL(path, root)), path).toBe(true);
+    }
+    expect(runbook).not.toMatch(/Microsoft Entra|RPA Corp|data feed templates/);
+  });
 });
 
 describe('the compatibility page', () => {

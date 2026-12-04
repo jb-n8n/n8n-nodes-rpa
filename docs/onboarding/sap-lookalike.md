@@ -1,6 +1,11 @@
-# Onboarding rehearsal: the realistic SAP look-alike
+# Contributor rehearsal: the sample site's SAP-style web pages
 
-> **Walked on 2026-10-21** against n8n 2.41.0 (`n8nio/n8n:2.41.0` with the node baked in, node package 0.1.0), the stack's browser server (Playwright 1.63) and OpenUI5 1.148.10. Steps 1 to 3 and 8 of the checklist were run end to end; steps 4 to 7 were not (see [Walkthrough record](#walkthrough-record)).
+**For:** contributors who change the engine or the sample site. **What:** a rehearsal of a first day of browser bots
+against the sample site's SAP-style web pages, and what to check on a real system.
+
+This is not SAP GUI for Windows, which 0.3.0 does not support. Everything here runs in a browser.
+
+> **Walked by hand once, on 2026-10-21,** against n8n 2.41.0 (`n8nio/n8n:2.41.0` with the node baked in, node package 0.1.0), the stack's browser server (Playwright 1.63) and OpenUI5 1.148.10. Steps 1 to 3 and 8 of the checklist were run end to end; steps 4 to 7 were not (see [Walkthrough record](#walkthrough-record)). It has not been walked by hand on a later version. In CI, the engine's tests `packages/engine/test/e2e-sap-realistic.test.ts`, `packages/engine/test/e2e-sap-sso.test.ts` and `packages/engine/test/e2e-sap-sso2.test.ts` run the classic GUI export and the sign-ins of section 6 against these pages, and the nightly run adds `packages/engine/test/e2e-sap-ui5.test.ts` for the Fiori app.
 
 This runbook is for rehearsing a first day of automating an SAP system. The sandbox has a realistic SAP mode, which provides:
 - an SAP system logon, or instead single sign-on through an identity provider with a TOTP code, on one page or identity-first (email, then password) ([section 6](#6-sso-and-mfa))
@@ -100,7 +105,7 @@ The same flow on the other report-screen releases (set them on `/admin` under **
 
 ### 3.4 First automation from a plain-English goal (AI build) (not walked)
 
-Use the data feed templates as in the [browser bot guide](../guides/browser-bot.md#7-import-the-two-workflows):
+Use the two templates **RPA: Approve by email** and **RPA example: Scheduled bot with self-repair**, as in the [browser bot guide](../guides/browser-bot.md#7-import-the-two-workflows):
 - Pick the SAP Site Login on **Run steps** and **Sign steps**.
 - Write a Goal such as "Open Line Item Report, run company code 1000 for 01.09.2026 to 30.09.2026, and read the document numbers in the list".
 - Set **ID Pattern** `19\d{8}`, and clear **Stated Total Pattern**, because the ALV states no "Showing … of N" total.
@@ -220,11 +225,11 @@ The look-alike was built from public documentation, SAP Community threads and th
 ## 6. SSO and MFA
 
 Enterprise SAP usually sits behind an identity provider with multi-factor sign-in. The realistic look-alike can rehearse that: with `SANDBOX_SAP_LOGIN=sso`, the SAP logon is off and a sessionless SAP page redirects to the sandbox's own identity provider. Sign-in has three stages:
-1. **Sign in** at `/idp/login` ("RPA Corp sign-in"): Email and Password, then **Sign in**.
+1. **Sign in** at `/idp/login` (the sample company's sign-in page): Email and Password, then **Sign in**.
 2. **Enter code** at `/idp/mfa`: the 6-digit TOTP code, then **Verify**.
 3. The identity provider returns a page that posts a signed assertion to SAP's assertion consumer service, `/sap/saml2/acs`, by itself (a **Continue** button without JavaScript). The ACS opens the SAP session as `RPA_BOT` and returns to the page that asked for the sign-in.
 
-It isn't real SAML. The assertion is a signed token that is valid for 60 seconds and can be used once. The identity provider lives on the sandbox host under `/idp/`, because the sandbox has one host name. Its field names follow Microsoft Entra's sign-in page, unverified.
+It isn't real SAML. The assertion is a signed token that is valid for 60 seconds and can be used once. The identity provider lives on the sandbox host under `/idp/`, because the sandbox has one host name. Its field names follow one widely used identity provider's sign-in page, unverified: check them against your identity provider ([6.2](#62-check-on-the-real-system)).
 
 **Start.** Add the variable to the realistic-mode command from section 1:
 
@@ -232,7 +237,7 @@ It isn't real SAML. The assertion is a signed token that is valid for 60 seconds
 SANDBOX_SAP=realistic SANDBOX_SAP_LOGIN=sso docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build sandbox
 ```
 
-`SANDBOX_SAP_LOGIN` is read by `docker-compose.dev.yml` like `SANDBOX_SAP`, and keeping it across restarts works the same way: a `SANDBOX_SAP_LOGIN=sso` line in `.env`, in addition to section 1's `SANDBOX_SAP=realistic` and `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` lines. Without it, realistic mode uses the SAP logon. Light mode ignores it. **Check:** open http://localhost:8080/sap/bc/gui/sap/its/webgui and you land on "RPA Corp sign-in". Get the code from any authenticator app with the secret below.
+`SANDBOX_SAP_LOGIN` is read by `docker-compose.dev.yml` like `SANDBOX_SAP`, and keeping it across restarts works the same way: a `SANDBOX_SAP_LOGIN=sso` line in `.env`, in addition to section 1's `SANDBOX_SAP=realistic` and `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` lines. Without it, realistic mode uses the SAP logon. Light mode ignores it. **Check:** open http://localhost:8080/sap/bc/gui/sap/its/webgui and you land on the sample company's sign-in page. Get the code from any authenticator app with the secret below.
 
 **RPA Site Login values.** Create a second **RPA Site Login** credential:
 
@@ -261,14 +266,14 @@ The rest of the document stays the same, and the result too. `packages/engine/te
 
 ### 6.1 Identity-first sign-in (email, then password)
 
-Microsoft Entra and many other identity providers ask for the email on one page and the password on the next. With `SANDBOX_SAP_LOGIN=sso2` the sandbox's identity provider does the same:
+Many identity providers, perhaps yours, ask for the email on one page and the password on the next. With `SANDBOX_SAP_LOGIN=sso2` the sandbox's identity provider does the same:
 1. **Sign in** at `/idp/login`: Email only, then **Next**.
 2. **Enter password** at `/idp/password`: the email again (read-only), then Password and **Sign in**.
 3. **Enter code** at `/idp/mfa`: the TOTP code, then **Verify**, as in `sso`.
 4. **Stay signed in?** with **No** and **Yes**. Both buttons post to `/idp/kmsi`. The page comes back as the answer to the code, so the address bar still shows `/idp/mfa`. With `IDP_KMSI=off` the identity provider skips this page. The dev compose file passes `IDP_KMSI` to the sandbox (default `on`), so put `IDP_KMSI=off` in front of the start command (or in `.env`) to try that.
 5. The assertion POST to `/sap/saml2/acs`, as in `sso`.
 
-**Start.** Run the command above with `SANDBOX_SAP_LOGIN=sso2` instead of `sso` (or put `SANDBOX_SAP_LOGIN=sso2` in `.env`). **Check:** open http://localhost:8080/sap/bc/gui/sap/its/webgui. "RPA Corp sign-in" shows only Email and **Next**.
+**Start.** Run the command above with `SANDBOX_SAP_LOGIN=sso2` instead of `sso` (or put `SANDBOX_SAP_LOGIN=sso2` in `.env`). **Check:** open http://localhost:8080/sap/bc/gui/sap/its/webgui. The sample company's sign-in page shows only Email and **Next**.
 
 **RPA Site Login values.** Use the values in the `sso` table above, with one change. **Pages Where the Password May Be Typed** lists both sign-in pages, plus the code page, the "Stay signed in?" answer and the ACS:
 
@@ -282,7 +287,7 @@ sandbox:8080/sap/saml2/acs
 
 - **Why both pages.** The username is a secret too, so the page where it is typed must be listed, like the password page. After **Next** the engine checks the new page. If that page is not listed, the run stops before the password is typed: a fatal `signin` violation that names the page.
 - **Why `/idp/kmsi`.** The "Stay signed in?" answer is a form POST. A POST to a page that isn't listed counts as a write and fails the run, as with the ACS.
-- **Background POSTs on Next.** The look-alike's **Next** is a plain form POST. Single-page-app identity providers may also POST the username in the background when Next is clicked (Microsoft Entra's `GetCredentialType` is one). Declare that path as a login page (or in **Requests That Only Read**), or the run fails `policy_violation`.
+- **Background POSTs on Next.** The look-alike's **Next** is a plain form POST. Single-page-app identity providers may also POST the username in the background when Next is clicked (a `GetCredentialType` request is one; check what your identity provider sends). Declare that path as a login page (or in **Requests That Only Read**), or the run fails `policy_violation`.
 - **Wrong values.** An unknown email shows `We couldn't find an account with that username.` on the email page again. The step then fails with `login_failed` (the login breaker trips) and the password is never typed. A password field that doesn't show within 15 s fails as drift with `signIn: after Next the password field did not appear`. A wrong password shows `Your account or password is incorrect.` on the password page. Codes work as in `sso`.
 
 **Steps.** Replace the **Log on** step with a `signIn` that has `next`, followed by a click on **No** that has a `when`:
@@ -302,9 +307,9 @@ The rest of the document stays the same. `packages/engine/test/e2e-sap-sso2.test
 
 ### 6.2 Check on the real system
 
-- **The identity provider's fields.** What are the real identity provider's field names, labels and buttons? The look-alike's names (`loginfmt`, `passwd`, **Next**, **Sign in**, **Verify**, **No** and **Yes** on "Stay signed in?") follow Microsoft Entra's sign-in page, unverified. Record what your tenant shows. Also check whether it asks for the email and password on one page (`sso`) or two (`sso2`, with `next`), and whether "Stay signed in?" appears for the bot's account.
-- **Every page in the sign-in.** On a two-page sign-in, list both the email page and the password page, by the exact paths the browser shows, plus every later page that receives a POST (code, "Stay signed in?", the ACS). Record the requests the browser sends when Next is clicked: a single-page-app identity provider may POST the username in the background (Microsoft Entra's `GetCredentialType`, for example), and that path must be declared as a login page (or in **Requests That Only Read**), or the run fails `policy_violation`. An identity provider can serve a page at a different path from the one the form posts to (the look-alike's "Stay signed in?" shows under `/idp/mfa` and posts to `/idp/kmsi`). List the path the form posts to.
-- **A separate host.** A real identity provider has its own host, such as `login.microsoftonline.com`. List it under Sites the Browser May Open, and its sign-in and code pages (exact paths) under Pages Where the Password May Be Typed, with SAP's ACS path.
+- **The identity provider's fields.** What are the real identity provider's field names, labels and buttons? The look-alike's names (`loginfmt`, `passwd`, **Next**, **Sign in**, **Verify**, **No** and **Yes** on "Stay signed in?") follow one widely used identity provider's sign-in page, unverified. Record what your identity provider shows. Also check whether it asks for the email and password on one page (`sso`) or two (`sso2`, with `next`), and whether "Stay signed in?" appears for the bot's account.
+- **Every page in the sign-in.** On a two-page sign-in, list both the email page and the password page, by the exact paths the browser shows, plus every later page that receives a POST (code, "Stay signed in?", the ACS). Record the requests the browser sends when Next is clicked: a single-page-app identity provider may POST the username in the background (a `GetCredentialType` request, for example), and that path must be declared as a login page (or in **Requests That Only Read**), or the run fails `policy_violation`. An identity provider can serve a page at a different path from the one the form posts to (the look-alike's "Stay signed in?" shows under `/idp/mfa` and posts to `/idp/kmsi`). List the path the form posts to.
+- **A separate host.** Your identity provider has its own host, such as `login.example.com`. List it under Sites the Browser May Open, and its sign-in and code pages (exact paths) under Pages Where the Password May Be Typed, with SAP's ACS path.
 - **Push MFA can't be automated.** Push approval and number matching in an authenticator app need a person. The bot's account needs a TOTP method (an authenticator app's secret), or a sign-in policy that doesn't ask it for a second factor.
 - **The assertion POST.** Check the ACS path on the target system (`/sap/saml2/sp/acs/<client>` is common) and whether the identity provider posts through more than one page.
 
