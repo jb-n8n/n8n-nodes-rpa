@@ -14,6 +14,21 @@ n8n reaches the Windows machines in one of two ways:
 The guide records a bot in **ERP Demo**, a small sample app that comes with the package, approves it on n8n's import
 form, and runs it from n8n with nobody signed in to Windows.
 
+## In short
+
+The numbered sections below give every command; through RPA Control, the path is:
+
+1. Start RPA Control, and make an enrollment token (it lets one machine join a pool) and a client key for n8n
+   ([the commands](../install/rpa-control.md#5-make-an-enrollment-token)).
+2. On Windows Server, run `.\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt` as
+   administrator. The machine enrolls in the pool and dials out.
+3. Set up n8n with one command: the import form, and the RPA Control credential (`setup --control`).
+4. Record the work with the **RPA Recorder**, allow the app with one button, and choose **Show the file**.
+5. Upload the recording on the form, read the steps and approve them.
+6. Import the workflow the form gives you. Its Run Steps node comes with **Desktop Connection** set to
+   **Through RPA Control**, **Machine or Pool** to **A Pool** and your pool in **Pool Name** (`setup --control-pool`).
+   Put the app's password in an **RPA Secret Variables** credential, as the form's last page says, and run it.
+
 ## 1. Before you start
 
 - **RPA Control and n8n**, in the compose stack of this repository: steps 1 to 5 of

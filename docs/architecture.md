@@ -42,16 +42,17 @@ The direct connection to one Windows machine is left out of this picture; it has
 ([Steps, approval and self-healing](#steps-approval-and-self-healing)).
 
 **n8n.** Everything a bot is lives in your n8n: the **RPA** node, the **RPA Queue Trigger**, the credentials, and two
-Data Tables, `playwright_steps` (each bot's approved, signed versions) and `playwright_runs` (the run log). Some parts
-can only be workflows: n8n lets only its own Data Table nodes write to Data Tables, passes a person's n8n sign-in only
-to its own form nodes, and shows agents only workflows through its MCP. So the setup command installs
-**RPA: Import and approve a bot** (the form where a person reviews and approves a bot), **RPA: Approved steps** (the one
-way a workflow reads a bot's approved steps) and **RPA: Coding agent access**, and updates them after an upgrade.
+Data Tables (n8n's built-in tables), `playwright_steps` (each bot's approved, signed versions) and `playwright_runs`
+(the run log). Some parts can only be workflows: n8n lets only its own Data Table nodes write to Data Tables, passes a
+person's n8n sign-in only to its own form nodes, and shows agents only workflows through its MCP. So the setup command
+installs **RPA: Import and approve a bot** (the form where a person reviews and approves a bot),
+**RPA: Approved steps** (the one way a workflow reads a bot's approved steps) and **RPA: Coding agent access**, and
+updates them after an upgrade. The other workflows, **RPA: Approve by email** among them, are templates you import.
 **RPA: Approve by email** is needed for approval by email, which self-repair and coding agents use. The node finds
 these workflows by name, so keep the names ([Templates](reference/templates.md)).
 
 **The chat model** is the n8n model node you connect to Run Steps. Only AI repair and a browser first run with empty
-steps call it ([What the AI sees](#what-the-ai-sees)).
+steps call it ([What the AI sees](#what-the-ai-sees)). The repaired steps go to a person as the next version.
 
 **The browser service** runs Chromium behind a gate that checks a token. n8n opens a WebSocket to it with the address
 and token of the **RPA Browser** credential ([Browser bots](#browser-bots)).
@@ -91,8 +92,9 @@ chart and the `k8s-browser` module, or the image behind a proxy of your own; the
 module do not offer it ([The RPA Control console](install/rpa-control-console.md)).
 
 **The Windows Server pool.** Each machine runs the desktop runner, which drives apps through UI Automation, and the
-**RPA Supervisor**, a Windows service. The Supervisor keeps one outbound connection to RPA Control and opens no
-inbound port ([Windows desktop bots through RPA Control](#windows-desktop-bots-through-rpa-control)).
+**RPA Supervisor**, a Windows service. The Supervisor keeps one outbound connection to RPA Control, with a key made
+on the machine, signs the bot user in for each run and opens no inbound port
+([Windows desktop bots through RPA Control](#windows-desktop-bots-through-rpa-control)).
 
 **One Windows machine on the direct connection.** n8n connects to the runner on TCP 8765 itself. This is the way for a
 first look on one machine on n8n's network ([The direct connection](#the-direct-connection)).

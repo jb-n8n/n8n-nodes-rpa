@@ -25,6 +25,9 @@ const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
 
 const PAGES = {
   readme: 'README.md',
+  // What left the README: the full requirements and install, and every limitation.
+  install: 'docs/install/README.md',
+  limitations: 'docs/reference/limitations.md',
   browserBot: 'docs/guides/browser-bot.md',
   desktopBot: 'docs/guides/desktop-bot.md',
   recordBot: 'docs/guides/record-a-bot.md',
@@ -79,18 +82,23 @@ const SETUP_IN_STACK = 'RPA_BROWSER_TOKEN="$(sed -n \'s/^BROWSER_TOKEN=//p\' .en
 const TOKEN_REFUSED = 'The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.';
 
 describe('the README', () => {
-  it('is the way in: what it is and an example first, then its sections in order, at most 285 lines', () => {
+  it('is the way in: what it is and an example first, then its sections in order, at most 160 lines', () => {
     expect(doc.readme.match(/^## .+$/gm)).toEqual([
-      'What you can do', 'Quick start', 'How it works', 'Requirements', 'Install', 'Ways in', 'Where the browser runs', 'Documentation', 'Limitations',
-      'Security', 'Contributing',
+      'What you can do', 'Quick start', 'How it works', 'Requirements and install', 'Documentation', 'Limitations', 'Security', 'Contributing',
     ].map((h) => `## ${h}`));
-    expect(doc.readme.split('\n').length).toBeLessThanOrEqual(285);
+    // A landing page: the rest is in the docs pages it links.
+    expect(doc.readme.split('\n').length).toBeLessThanOrEqual(160);
     // Before the first section: what it is, in words an outside reader knows, and one steps document as an example.
     const top = doc.readme.slice(0, doc.readme.indexOf('\n## '));
     expect(top).toContain('robotic process automation');
     expect(top).toContain('not an official n8n product');
     expect(top).toContain('```json');
-    for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have', '### With a coding agent']) expect(doc.readme).toContain(way);
+    // The ways in are guides: the first line of the Documentation list links each, and AGENTS.md for coding agents.
+    const build = section(doc.readme, '## Documentation').split('\n- ')[1];
+    for (const way of ['(docs/guides/browser-bot.md)', '(docs/guides/desktop-bot.md)', '(docs/guides/move-a-bot.md)', '(AGENTS.md)']) expect(build, way).toContain(way);
+    expect(build).toMatch(/^\*\*Build a bot:\*\*/);
+    // The pages that hold what left the README are in its Documentation list.
+    for (const page of ['(docs/install/README.md)', '(docs/reference/limitations.md)']) expect(section(doc.readme, '## Documentation'), page).toContain(page);
     expect(doc.readme).toContain('(AGENTS.md)');
     for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot', 'long-work']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
     // The front pages name no other RPA product and no agent product: the move-a-bot guide maps Power Automate Desktop.
@@ -99,8 +107,8 @@ describe('the README', () => {
     }
   });
 
-  it('walks the desktop way through RPA Control, with the field names n8n shows', () => {
-    const way = section(doc.readme, '### A Windows desktop bot');
+  it('the desktop guide walks the way through RPA Control in short, with the field names n8n shows', () => {
+    const way = section(doc.desktopBot, '## In short');
     expect(way).toContain('Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile');
     const names = desktopConnectionProperties.flatMap((p) => [p.displayName, ...((p.options ?? []) as { name: string }[]).map((o) => o.name)]);
     for (const text of ['Desktop Connection', 'Through RPA Control', 'Machine or Pool', 'A Pool', 'Pool Name']) {
@@ -124,16 +132,23 @@ describe('the README', () => {
     }
   });
 
-  it('keeps "Where the browser runs", which the node\'s messages name', () => {
-    const s = section(doc.readme, '## Where the browser runs');
-    for (const text of ['docker compose up -d browser', 'rpa status', '(docs/reference/operator.md#where-the-browser-runs)']) expect(s, text).toContain(text);
+  it('keeps "Where the browser runs", which the node\'s messages name: the README links it, the install page holds it', () => {
+    expect(section(doc.readme, '## Requirements and install')).toContain('[Where the browser runs](docs/install/README.md#where-the-browser-runs)');
+    const s = section(doc.install, '## Where the browser runs');
+    for (const text of ['docker compose up -d browser', 'rpa status', '(../reference/operator.md#where-the-browser-runs)']) expect(s, text).toContain(text);
+    expect(section(doc.operator, '## Where the browser runs')).toContain('**If n8n cannot connect**, start the compose stack\'s browser with `docker compose up -d browser`');
+    expect(doc.errors).toContain('([Where the browser runs](../install/README.md#where-the-browser-runs))');
   });
 
   it('names the release of each part, and the setup command at the node\'s version', () => {
-    const install = section(doc.readme, '## Install');
+    // The README's version note names the release of each part; the install page installs each.
+    const note = doc.readme.slice(0, doc.readme.indexOf('\n## '));
+    for (const text of ['**Version 0.3.0**', '`n8n-nodes-rpa`', 'ghcr.io/jb-n8n/rpa-browser:0.3.0', 'ghcr.io/jb-n8n/rpa-control:0.3.0', '`desktop-v0.3.0`']) expect(note, text).toContain(text);
+    expect(section(doc.readme, '## Requirements and install')).toContain('[Install](docs/install/README.md)');
+    const install = section(doc.install, '## Install the parts');
     for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
       'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
-      'ghcr.io/jb-n8n/rpa-control:0.3.0', 'docker compose --profile desktop up --build -d', '(docs/install/windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
+      'ghcr.io/jb-n8n/rpa-control:0.3.0', 'docker compose --profile desktop up --build -d', '(windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
     for (const text of ['npx n8n-nodes-rpa@0.3.0', 'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`']) expect(doc.npm, text).toContain(text);
     expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
@@ -154,18 +169,29 @@ describe('the README', () => {
     // Not "a bot runs only approved steps": a workflow editor can turn the check off unless the instance policy requires it.
     expect(top).toContain('That check is on by default, and an [instance policy](docs/reference/instance-policy.md) can require');
     expect(top).not.toMatch(/runs only steps that a person/);
-    const limits = section(doc.readme, '## Limitations');
+    const short = section(doc.readme, '## Limitations');
+    expect(short).toContain('`signing.required`');
+    expect(short).toContain('(docs/reference/instance-policy.md#the-keys)');
+    expect(short).toContain('[All limitations](docs/reference/limitations.md)');
+    // The four an evaluator needs first stay in the README; the limitations page holds all twelve.
+    for (const text of ['**Self-hosted n8n', '**Approval is a default, and a policy makes it a rule.**', '**Windows apps:**', '**The Windows package is not code-signed.**']) {
+      expect(short, text).toContain(text);
+    }
+    const limits = doc.limitations;
+    expect(limits.match(/^- \*\*/gm)).toHaveLength(12);
     expect(limits).toContain('`signing.required`');
-    expect(limits).toContain('(docs/reference/instance-policy.md#the-keys)');
+    expect(limits).toContain('(instance-policy.md#the-keys)');
     expect(read('packages/engine/src/lane/trust.ts')).toContain("ACCEPT_HMAC_UNTIL = '2027-06-30'");
     expect(limits).toContain('are accepted until 2027-06-30');
     // The agent limit names what it takes, as the security reference does: another member and a project that member cannot open.
     expect(limits).toContain('keep the signing key and the\n  approval workflows in a project that member cannot open');
   });
 
-  it('uses no use-case words', () => {
+  it('uses no use-case words, nor do the pages that hold what left it', () => {
     // `sandbox/portal` and `THIRD-PARTY-NOTICES.md` are names of files in the repo, not UI text.
-    expect(doc.readme.replaceAll('sandbox/portal', 'sandbox/site').replaceAll('THIRD-PARTY-NOTICES.md', 'THIRD-PARTY.md').match(new RegExp(USE_CASE_WORDS.source, 'gi')) ?? []).toEqual([]);
+    for (const name of ['readme', 'install', 'limitations'] as const) {
+      expect(doc[name].replaceAll('sandbox/portal', 'sandbox/site').replaceAll('THIRD-PARTY-NOTICES.md', 'THIRD-PARTY.md').match(new RegExp(USE_CASE_WORDS.source, 'gi')) ?? [], name).toEqual([]);
+    }
   });
 });
 
@@ -174,7 +200,7 @@ describe('every page', () => {
     const keep = ['playwright_steps', 'playwright_runs', 'toema/n8n-playwright', 'mcr.microsoft.com/playwright:v', 'npx playwright install chromium', 'npx playwright codegen',
       'npx playwright@1.63.0', 'playwright@1.63.0', 'playwright-core', 'playwright run-server', 'playwrightGuard', 'Playwright code', 'Playwright Code', 'Playwright recorder',
       'Playwright protocol', 'Playwright server', 'Playwright version', 'Playwright 1.63', 'Playwright trace', 'Playwright\'s', 'Recorder or Playwright'];
-    for (const name of ['readme', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'longWork', 'windows', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
+    for (const name of ['readme', 'install', 'limitations', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'longWork', 'windows', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
       let rest = doc[name];
       for (const k of keep) rest = rest.replaceAll(k, '');
       expect(rest.match(/^.*playwright.*$/gim) ?? [], name).toEqual([]);
@@ -968,8 +994,10 @@ describe('the compatibility page', () => {
     expect(doc.compatibility).toContain(`| ${oldest} | Oldest supported |`);
     const pkg = JSON.parse(read('packages/n8n-nodes-rpa/package.json'));
     expect(pkg.peerDependencies).toEqual({ 'n8n-workflow': `>=${minimum}.0 <3.0.0` });
-    expect(section(doc.readme, '## Requirements')).toContain(`n8n** ${minimum} or later ([Compatibility](docs/reference/compatibility.md))`);
+    expect(section(doc.readme, '## Requirements and install')).toContain(`n8n** ${minimum} or later ([Compatibility](docs/reference/compatibility.md))`);
+    expect(section(doc.install, '## Requirements')).toContain(`n8n** ${minimum} or later ([Compatibility](../reference/compatibility.md))`);
     expect(section(doc.readme, '## Limitations')).toContain(`n8n ${minimum} or later`);
+    expect(doc.limitations).toContain(`n8n ${minimum} or later`);
     // The npm README links the repository only at the version's tag (error-catalogue.test.ts), so it names no new page.
     expect(doc.npm).toContain(`n8n** ${minimum} or later, in the 2.x line,`);
     for (const runbook of ['docs/deploy/kubernetes.md', 'docs/deploy/aws-ecs.md']) {

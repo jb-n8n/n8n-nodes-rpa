@@ -148,6 +148,9 @@ node's (1.63).
 | Local Browser | Development only | none. Run `npx playwright install chromium` |
 | Chrome DevTools Protocol | Vendors that only speak CDP. Lower fidelity, and downloads are refused | `wss://...` or `https://...` |
 
+**If n8n cannot connect**, start the compose stack's browser with `docker compose up -d browser`, or on a Windows
+machine run `rpa status` there, in an administrator PowerShell: `& "C:\Program Files\RPA Runner\rpa.cmd" status`.
+
 **Which addresses are accepted.** `ws://` only for loopback (`127.0.0.1`, `localhost`, `[::1]`), or for a host on a
 private network when **Private Network Endpoint** is on and a token is set. Every other endpoint must be `wss://` (or
 `https://` in CDP mode). The node does not require a token there, but a server reachable from other machines needs

@@ -11,6 +11,10 @@ The sample site is the **sandbox**: a small site in this repository that changes
 1 to 5 are Part 1. [Part 2](#part-2-let-it-repair-itself) adds an AI chat model, so that a bot repairs itself when the
 site changes. To move a bot you already have instead, see [Move a bot](move-a-bot.md).
 
+In short, for any site: record the work with Chrome's Recorder, write the steps, or let a chat model build the first
+version from a goal. Upload it on the import form, approve it, and run the workflow the form gives you. Then let it
+repair itself when the site changes.
+
 ## 1. Start n8n and the browser
 
 In the repository folder, write the two keys the stack needs, then start it (the first build takes a few minutes):
