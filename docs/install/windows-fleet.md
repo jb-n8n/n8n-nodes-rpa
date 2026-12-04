@@ -232,6 +232,18 @@ With no publisher to allow, allow the package by file hash or by path:
 
 Every release has new hashes: add the next release's rules before you push its MSI.
 
+**Antivirus and endpoint detection.** RPA needs no exclusion from scanning: do not exclude
+`C:\Program Files\RPA Runner` or its data folder. On Windows Server 2022 (21H2) with Microsoft Defender Antivirus as
+Windows ships it (real-time protection, behavior monitoring and on-access scanning on, no exclusions), an install of
+0.3.0 and a run of the sample bot gave no detection. That is one product at one signature version: try your own
+before a rollout. What an endpoint detection product may ask about, because RPA does these things
+([Running with nobody signed in](windows.md#running-with-nobody-signed-in)):
+- the **RPA Supervisor** service runs as SYSTEM,
+- it keeps the bot user's password in an LSA secret (`L$RpaRunnerBotPassword`),
+- it signs the bot user in through a Remote Desktop connection from the machine to itself when a run arrives,
+- the installer starts Windows PowerShell with `-ExecutionPolicy Bypass`,
+- the runner drives other programs' windows through UI Automation, as the bot user.
+
 ## 9. Uninstall
 
 ```

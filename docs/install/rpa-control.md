@@ -22,8 +22,8 @@ of `rpa.example.com`.
   name, and reach it on TCP port 443: open that port in the host's firewall (or cloud security group). n8n reaches
   the same name inside Docker and needs no DNS record.
 - **A certificate for that name**, with its private key, as PEM files: from a public certificate authority or from
-  your own. Who must trust it: every Windows machine (in Windows' trusted root certificates) and n8n (it trusts the
-  public authorities; for your own, you paste the authority's certificate into the credential).
+  your own. Who must trust it: every Windows machine and n8n. Both trust the public authorities; for your own, you give
+  the authority's certificate to the installer (`-ControlCa`, step 8) and to the credential (**CA Certificate**, step 7).
 - **A Windows Server 2019 or later machine** with an administrator account ([Windows guide](windows.md#1-before-you-start)).
 
 ## 2. The secret files and .env
@@ -166,27 +166,37 @@ docker compose exec n8n rm /tmp/rpa-control.key
 
 In an administrator Windows PowerShell on the machine:
 
-1. **Trust the certificate**, with your own certificate authority: copy its certificate (`ca.pem`) to the machine as
-   `rpa-ca.cer`, then `Import-Certificate -FilePath .\rpa-ca.cer -CertStoreLocation Cert:\LocalMachine\Root`.
-2. **The name.** For a trial without a DNS record, point the name at the Docker host's address in the machine's
+1. **The name.** For a trial without a DNS record, point the name at the Docker host's address in the machine's
    hosts file: `Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value '192.0.2.10 rpa.example.com'`.
-   Check that the machine reaches RPA Control: `Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz`
-   answers `{"status":"ok"}`. Do not check with `curl.exe`: it fails on a certificate from your own authority without
-   a revocation list, which Windows PowerShell and RPA accept.
-3. **Install.** Get `Get-Rpa.ps1` and check it ([Windows guide, section 2](windows.md#2-install)). Save the token of
-   step 5 as the one line of `token.txt` beside it (`notepad token.txt`), then:
+2. **Install.** Get `Get-Rpa.ps1` and check it ([Windows guide, section 2](windows.md#2-install)). Save the token of
+   step 5 as the one line of `token.txt` beside it (`notepad token.txt`), and copy your authority's certificate
+   (`ca.pem`) there as `rpa-ca.cer`, in a folder only administrators can change, such as your Downloads folder (the
+   installer refuses one another user can change, such as `C:\Users\Public`). Then:
 
    ```powershell
    Set-ExecutionPolicy -Scope Process Bypass -Force
-   .\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt
+   .\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt -ControlCa .\rpa-ca.cer
    Remove-Item .\token.txt
    ```
 
+   `-ControlCa` pins your authority instead of adding it to Windows' trusted root certificates. RPA then accepts RPA
+   Control's certificate only from this authority, and Windows itself does not come to trust it. With a certificate
+   from a public authority, leave `-ControlCa` out.
+
+Before its first step, the installer connects to RPA Control by that name, with that rule for its certificate. When
+the name does not lead there, or the certificate is not for that name or not from that authority, it says
+`RPA Control could not be reached at https://rpa.example.com (<the reason>)` and `Nothing was changed.` Correct that,
+save `token.txt` again if it is gone, and run the same line with the `Install-Rpa.ps1` that `Get-Rpa.ps1` started
+(`Starting <folder>\Install-Rpa.ps1 ...`) in place of `.\Get-Rpa.ps1`: the package is unpacked already, so
+`Get-Rpa.ps1` would stop with `exists already. To install from it, run ...`.
+
 Type `YES` when it asks. The machine enrolls under the computer's name (add `-Name <name>` for another one), and the
-install ends with `This machine is enrolled with RPA Control as <name> in pool erp (machine id <id>).` A machine that
-has RPA already (installed with `-Unattended`): upgrade it ([Windows guide, section 9](windows.md#9-upgrade-and-uninstall)),
-then run `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl https://rpa.example.com`, which asks for the
-token. The rest of the machine's side, and what to do when the enrollment is refused:
+install ends with `This machine is enrolled with RPA Control as <name> in pool erp (machine id <id>).` and
+`RPA Control's certificate must chain to the CA pinned for this machine (SHA-256 <fingerprint>); the Windows trust store is not used.`
+A machine that has RPA already (installed with `-Unattended`): upgrade it
+([Windows guide, section 9](windows.md#9-upgrade-and-uninstall)), then run
+`& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl https://rpa.example.com -ControlCa .\rpa-ca.cer`, which
+asks for the token. The rest of the machine's side, and what to do when the enrollment is refused:
 [Through RPA Control](windows.md#through-rpa-control).
 
 ## 9. See it online
@@ -195,7 +205,8 @@ token. The rest of the machine's side, and what to do when the enrollment is ref
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 ```
 
-The machine's line reads `<name>  erp  active  online  <time>`.
+Under the header line `NAME  POOL  STATUS  CONNECTION  LAST SEEN`, the machine's line reads
+`<name>  erp  active  online  <time>`.
 
 ## 10. Run a bot through it
 
@@ -239,7 +250,9 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
   [Changing a client key](../../images/control/README.md#changing-a-client-key-with-no-downtime).
 - **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`. RPA Control
   reads them at start only. Once the certificate has expired, `docker compose ps control` shows `unhealthy`: the
-  health check validates it, as the machines and n8n do.
+  health check validates it, as the machines and n8n do. A machine pinned in step 8 refuses a certificate from another
+  authority until it is given that authority with `rpa set-route -ControlCa`
+  ([Changing the route](windows-proxy.md#6-changing-the-route)).
 - **Send the audit log to your SIEM**: RPA Control records every run (which client key ran which bot on which
   machine), every enrollment and every change an admin makes. Without more settings these events stay in its database.
   To deliver them, make the key that signs each delivery, and give your collector the same key:

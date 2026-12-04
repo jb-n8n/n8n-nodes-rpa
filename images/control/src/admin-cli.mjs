@@ -238,8 +238,9 @@ function text(method, path, json) {
   }
   if (path === '/v1/admin/machines') {
     if (json.machines.length === 0) return 'No machine has enrolled yet.';
-    return json.machines
-      .map((m) => [m.name, m.pool, m.status, m.online ? (m.busy ? 'online, busy' : 'online') : 'offline', m.lastSeen ?? 'never seen'].join('  '))
+    return [['NAME', 'POOL', 'STATUS', 'CONNECTION', 'LAST SEEN'], ...json.machines
+      .map((m) => [m.name, m.pool, m.status, m.online ? (m.busy ? 'online, busy' : 'online') : 'offline', m.lastSeen ?? 'never seen'])]
+      .map((row) => row.join('  '))
       .join('\n');
   }
   return `${json.name}: ${json.status}`;
