@@ -451,10 +451,10 @@ Repair**, no repair runs. With the instance policy's `signing.required`, no desk
   for an app in another language see [Security](security.md#desktop-runs). A command (a link, a split button, or a button or menu item that does not
   open a submenu and whose label does not end in `...`) is never clicked in a dialog, and nowhere at all while the
   runner's policy lists no write control of the app. A command outside a dialog that the policy does not list and
-  whose name has no write word is clicked once before approval: list every control of the app that
-  changes data, whatever its label and including ones the recording never clicked, in the policy before you turn on AI
-  repair: a partial list is not enough, because once one control is listed, any command that is not listed may be
-  clicked once before approval ([Security](security.md#desktop-runs)). Anything else is added for the approver
+  whose name has no write word may be clicked twice before approval, in the repair and again in its proof: list every
+  control of the app that changes data, whatever its label and including ones the recording never clicked, in the
+  policy before you turn on AI repair. A partial list is not enough, because once one control is listed, any command
+  that is not listed may be clicked ([Security](security.md#desktop-runs)). Anything else is added for the approver
   without being run.
 - The steps go on after a fix up to the first step that is a declared write or looks like one (what the review page
   flags as a candidate write): that step's control is found and not run. Only the failed step waits its full timeout

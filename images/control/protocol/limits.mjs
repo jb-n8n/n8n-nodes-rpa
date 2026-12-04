@@ -84,7 +84,7 @@ export const CONTROL_LIMITS = Object.freeze({
   rememberedChannelIds: 1024,
   /** Connections from one client address (IPv6: its /64) that have not authenticated; the next is refused (429). */
   maxUnauthenticatedPerAddress: 64,
-  /** Connections that have not authenticated, from all addresses together (the default of a setting). */
+  /** Connections that have not authenticated, from all addresses together (fixed: no setting changes it). */
   maxUnauthenticatedTotal: 4096,
   /** IPv6 client addresses are counted by this prefix. */
   ipv6PrefixBits: 64,

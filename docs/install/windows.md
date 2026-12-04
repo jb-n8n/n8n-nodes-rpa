@@ -69,7 +69,7 @@ when it is installed and signed in (never a `gh` on PATH; without it, two lines 
 elsewhere). It unpacks into `C:\Program Files\RPA package\<version>`, checks that only administrators can change that
 folder, and starts `Install-Rpa.ps1` with your parameters. A failed hash or attestation check stops it before anything
 is unpacked; the folder's access rules are checked after the unpack, before the installer starts. `-RequireAttestation`
-makes that check mandatory, and `-Zip <path>` takes a zip you downloaded already (with its `.sha256` beside it).
+makes the attestation check mandatory, and `-Zip <path>` takes a zip you have downloaded (with its `.sha256` beside it).
 
 ### Through RPA Control
 
