@@ -161,7 +161,7 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
             case ActionKind.Read:
                 return Read(node, op);
             case ActionKind.Expand:
-                Expand(el);
+                Expand(el, op);
                 return null;
             case ActionKind.Focus:
                 UiaNode.Guard(() => el.Focus());
@@ -175,13 +175,11 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     {
         var ct = UiaNode.Guard(() => el.Properties.ControlType.ValueOrDefault);
         var p = el.Patterns;
-        // A menu item with a submenu opens it; a leaf runs its command.
+        // A menu item with a submenu opens it, and the step succeeds once it shows open; one already open stays open (a
+        // mouse click would close it). A leaf runs its command.
         if (ct is ControlType.MenuItem or ControlType.SplitButton && p.ExpandCollapse.IsSupported &&
-            UiaNode.Guard(() => p.ExpandCollapse.Pattern.ExpandCollapseState.ValueOrDefault) == ExpandCollapseState.Collapsed)
-        {
-            Detached(() => p.ExpandCollapse.Pattern.Expand());
+            Opening.Open(new UiaOpen(el), new PollingWait(op.Timeout), Opening.MenuDidNotOpen))
             return;
-        }
         if (ct is ControlType.ListItem or ControlType.TabItem or ControlType.TreeItem or ControlType.DataItem && p.SelectionItem.IsSupported)
         {
             Detached(() => p.SelectionItem.Pattern.Select());
@@ -595,15 +593,37 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         return ReadOut.Of(new ControlReading(ct, node.Name, toggle, state, selection, range, hasValue, hasValue ? AgreedValue(node, op) : null));
     }
 
-    private static void Expand(AutomationElement el)
+    /// <summary>The same rule as a click on a menu: an open element is left open, and one asked to open must show it. A
+    /// leaf, or an element whose state cannot be read, is asked to expand as before (a leaf refuses).</summary>
+    private static void Expand(AutomationElement el, UiOperation op)
     {
         var p = el.Patterns;
-        if (p.ExpandCollapse.IsSupported)
+        if (!p.ExpandCollapse.IsSupported) throw RpcErrors.InvalidParamsError("the element cannot expand");
+        var ct = UiaNode.Guard(() => el.Properties.ControlType.ValueOrDefault);
+        var control = new UiaOpen(el);
+        var notOpened = ct is ControlType.MenuItem or ControlType.SplitButton ? Opening.MenuDidNotOpen : Opening.DidNotOpen;
+        if (Opening.Open(control, new PollingWait(op.Timeout), notOpened)) return;
+        control.Expand();
+    }
+
+    /// <summary>An element that opens (ExpandCollapse pattern), for <see cref="Opening.Open"/>.</summary>
+    private sealed class UiaOpen(AutomationElement el) : IOpenControl
+    {
+        public OpenState? State => UiaNode.Guard<OpenState?>(() =>
         {
-            Detached(() => p.ExpandCollapse.Pattern.Expand());
-            return;
-        }
-        throw RpcErrors.InvalidParamsError("the element cannot expand");
+            try
+            {
+                return el.Patterns.ExpandCollapse.Pattern.ExpandCollapseState.Value switch
+                {
+                    ExpandCollapseState.Collapsed => OpenState.Closed,
+                    ExpandCollapseState.LeafNode => OpenState.Leaf,
+                    _ => OpenState.Open,
+                };
+            }
+            catch (Exception e) when (e is COMException or PropertyNotSupportedException or PatternNotSupportedException or InvalidOperationException) { return null; }
+        });
+
+        public void Expand() => Detached(() => el.Patterns.ExpandCollapse.Pattern.Expand());
     }
 
     /// <summary>
