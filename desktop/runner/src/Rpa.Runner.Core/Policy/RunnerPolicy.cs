@@ -13,8 +13,8 @@ public sealed class RunnerPolicy
 {
     public const long DefaultMaxFileBytes = 20 * 1024 * 1024;
 
-    /// <summary>The largest file one file.retrieve answer can carry: its base64 plus the JSON stays under the 50 MiB
-    /// frame limit clients accept.</summary>
+    /// <summary>The largest file one file.retrieve answer can carry: its base64 (48 MiB) plus the JSON stays well under
+    /// the 72 MiB message limit of the engine's client and of RPA Control's data channels.</summary>
     public const long MaxFileBytesCeiling = 36L * 1024 * 1024;
 
     public IReadOnlyList<AllowedApp> AllowedApps { get; init; } = [];
