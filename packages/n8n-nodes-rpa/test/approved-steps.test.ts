@@ -126,11 +126,17 @@ describe('RPA: Approved steps', () => {
     expect(t.nodes.filter((n) => /trigger|webhook|form/i.test(n.type)).map((n) => n.name)).toEqual(['Called']);
     // Least privilege: what it returns is how a bot works and who approved it. Never "any workflow", which on an n8n
     // several teams share lets each read the others'; a caller of another project is let in by id (workflowsFromAList).
-    expect(t.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
+    expect(t.settings).toEqual({ executionOrder: 'v1', saveDataSuccessExecution: 'none', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
     expect(byName(t, 'About this workflow').parameters.content).toContain('**This workflow can be called by: workflows in the same project.**');
   });
   it('the setup command makes it with the template\'s settings, never "any workflow" (an update keeps the settings in n8n: setup/sync.mts)', () => {
-    expect(approvedStepsSettings()).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
+    expect(approvedStepsSettings()).toEqual({ executionOrder: 'v1', saveDataSuccessExecution: 'none', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
+  });
+  it('saves no successful execution, which would hold the steps it returned, and still saves a failed one (n8n\'s default)', () => {
+    expect(t.settings).toMatchObject({ saveDataSuccessExecution: 'none' });
+    expect(t.settings).not.toHaveProperty('saveDataErrorExecution');
+    const doc = readFileSync(new URL('../../../docs/reference/templates.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
+    expect(doc).toContain('**It saves no successful execution.** Each one would hold the approved steps it returned, one more for every run of every bot. Failed executions are still saved.');
   });
   it('only reads: it lists the tables, reads rows, and makes, writes and deletes nothing', () => {
     const tables = t.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable');

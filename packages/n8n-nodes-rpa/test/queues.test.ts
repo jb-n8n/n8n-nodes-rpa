@@ -117,6 +117,28 @@ describe('Add Queue Items', () => {
     expect(out.map((o) => (o.pairedItem as { item: number }[])[0].item)).toEqual([...Array(101).keys()]);
   });
 
+  it('20,000 items of two queues, one after the other: each queue gets its own items in input order, every item comes out once, paired', async () => {
+    const key = newClientKey();
+    const queueOf = (i: number) => (i % 2 === 0 ? 'invoices' : 'orders');
+    let adds = 0;
+    const c = await control((s) => {
+      adds++;
+      const items = (s.body as { items: { payload: { row: number } }[] }).items;
+      return ok({ added: items.map((it, index) => ({ index, id: `q_${it.payload.row}` })), skipped: [] });
+    });
+    const [out] = await run('addQueueItems', c, key, (i) => ({ queue: queueOf(i), payload: JSON.stringify({ row: i }) }), { items: inputs(20_000) });
+    // 10,000 items per queue, in adds of 100.
+    expect(adds).toBe(200);
+    for (const queue of ['invoices', 'orders']) {
+      const sent = c.seen.filter((s) => s.path === `/v1/queues/${queue}/items`).flatMap((s) => (s.body as { items: { payload: { row: number } }[] }).items.map((it) => it.payload.row));
+      expect(sent, queue).toEqual([...Array(20_000).keys()].filter((i) => queueOf(i) === queue));
+    }
+    expect(out).toHaveLength(20_000);
+    expect(out.map((o) => o.json.id)).toEqual([...Array(20_000).keys()].map((i) => `q_${i}`));
+    expect(out.map((o) => o.json.queue)).toEqual([...Array(20_000).keys()].map(queueOf));
+    expect(out.map((o) => (o.pairedItem as { item: number }[])[0].item)).toEqual([...Array(20_000).keys()]);
+  });
+
   it('a Defer Until in another zone is sent as RPA Control\'s time (UTC with milliseconds)', async () => {
     const c = await control(() => ok({ added: [{ index: 0, id: 'q_a' }], skipped: [] }));
     await run('addQueueItems', c, newClientKey(), { queue: 'invoices', payload: '{}', queueOptions: { deferUntil: '2026-12-10T10:00:00+01:00' } });

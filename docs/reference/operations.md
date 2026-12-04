@@ -562,7 +562,8 @@ seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 ### Defer Queue Item
 
 Gives a claimed item back, not to be claimed before **Defer Until** (30 seconds to 30 days ahead), for example when a
-system it needs is closed. Its attempt is given back: its next claim has the same `attempt` number. It comes out with
+system it needs is closed, or when Run Steps was refused because nothing could take the run
+([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)). Its attempt is given back: its next claim has the same `attempt` number. It comes out with
 `id`, `status` (`deferred`), `attempt` and `deferUntil`. A defer is sent once: when its answer was lost it fails
 `outcome_unknown`, and an item that was not deferred goes to review when its lock runs out.
 
@@ -603,7 +604,7 @@ that is never completed goes to review when its lock runs out, and a person must
 | Field | What it does |
 |---|---|
 | **Queue** | The queue's name. The client key must name it. |
-| **Items at Once** | How many items of this queue this workflow works at the same time, 1 to 100 (1 by default), often the number of machines its bot may use. An item counts until Complete Queue Item records it, or its lock runs out. RPA Control keeps the count, for this workflow's trigger on any main. |
+| **Items at Once** | How many items of this queue this workflow works at the same time, 1 to 100 (1 by default): at most the machines, browser sessions, Site Login accounts and n8n executions it may use ([How many items at once](../guides/long-work.md#how-many-items-at-once)). An item counts until Complete Queue Item records it, Defer Queue Item gives it back, or its lock runs out. RPA Control keeps the count, for this workflow's trigger on any main. |
 | **Lock Time (Seconds)** | As for Get Next Queue Item: 30 to 3,600, **900** by default, long enough for the bot to wait for a machine and run. |
 
 **A test run claims nothing.** In the editor, a test shows the next item of the queue (`peeked: true`, without

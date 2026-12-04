@@ -3413,7 +3413,7 @@ describe('RPA: Approved steps: made, published and picked where it is called, on
     expect(reader).toMatchObject({ active: true, projectId: HOME, connections: t.connections });
     expect(reader.nodes).toEqual(t.nodes);
     // Least privilege: the workflows of its own project only, and never in the MCP.
-    expect(reader.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
+    expect(reader.settings).toEqual({ executionOrder: 'v1', saveDataSuccessExecution: 'none', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' });
     expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(readerPicked(fake));
     for (const name of ENTRY_READS) expect(nodeIn(fake.state.workflows.find((w) => w.name === ENTRY_NAME), name).parameters.workflowId, name).toEqual(readerPicked(fake));
     // Every Import Steps node that writes a bot (not Try Only) holds the reader: no bot is handed over with its call unpicked.
@@ -3445,7 +3445,7 @@ describe('RPA: Approved steps: made, published and picked where it is called, on
     // Bringing it up to date is the shipped workflows' sync (setup/sync.mts: sync.test.ts), which asks first for one changed.
     expect(after.nodes).toEqual(nodes);
     expect(fake.state.requests.some((q) => q.method === 'PUT' && q.path === `/api/v1/workflows/${reader.id}`)).toBe(false);
-    expect(after.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: 'w-bot-1, w-bot-2' });
+    expect(after.settings).toEqual({ executionOrder: 'v1', saveDataSuccessExecution: 'none', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: 'w-bot-1, w-bot-2' });
     expect(after.active).toBe(true);
     expect(r.out).toContain(`reused   workflow "${READER_NAME}" (id ${reader.id}): RPA: Approved steps, not published: publishing it`);
     expect(nodeIn(formOf(fake), 'Import steps').parameters.options.approvedStepsWorkflowId.value).toBe(reader.id);

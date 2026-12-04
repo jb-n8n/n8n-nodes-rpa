@@ -259,7 +259,8 @@ By hand:
    the slots marked "only passed on to the workflow file". The import never reads them. The workflow it hands over then
    has them picked. Left empty, you pick them on that workflow's **Run steps**. With RPA Control picked, the workflow's
    desktop **Run steps** go **Through RPA Control** and carry no RPA Desktop Runner.
-7. Import `approved-steps.json` and publish it. On **Import steps**, add **Options → Approved Steps Workflow** and
+7. Import `approved-steps.json`, set **Save successful production executions** to **Do not save** in its **⋯ →
+   Settings** ([RPA: Approved steps](#rpa-approved-steps)), and publish it. On **Import steps**, add **Options → Approved Steps Workflow** and
    pick **RPA: Approved steps** from the list. The workflow the form hands over calls it for the approved steps. Left
    empty, you pick it on that workflow's **Get active steps** nodes.
 8. Click **Publish**. The form's address is the production URL on **Import a bot**.
@@ -542,6 +543,11 @@ Steps Workflow**, which the workflow the form hands over calls), and on **RPA: C
 and its **Import for approval**. Every Import Steps node it sets up that writes a bot names it, so no bot is handed
 over with its call unpicked; one you picked there yourself stays.
 On **RPA: One-time sign-in code**, the scheduled bot example and a pattern, you pick it from the list.
+
+**It saves no successful execution.** Each one would hold the approved steps it returned, one more for every run of
+every bot. Failed executions are still saved. The setup command makes it with this setting. n8n's import from file
+does not keep a workflow's settings: on one you import by hand, set **Save successful production executions** to
+**Do not save** in its **⋯ → Settings**.
 
 **Who may call it.** It ships with **This workflow can be called by: workflows in the same project**. A bot in
 another project is let in by its id: in its **⋯ → Settings**, choose the workflows in a list and add the id of every

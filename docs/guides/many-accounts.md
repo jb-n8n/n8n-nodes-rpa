@@ -249,6 +249,9 @@ The login breaker and the run lock are kept per account: the Site Login and the 
   **Options → Login Breaker Reset Key**. When no code came at all (the workflow timed out, several mails fitted, no TOTP
   Secret), nothing was typed and the breaker stays closed.
 - Two runs of the same account at the same time: the second fails `busy`. Different accounts may run at the same time.
+  With a work queue, keep the trigger's **Items at Once** at most the accounts the items use
+  ([How many items at once](long-work.md#how-many-items-at-once)): a `busy` item is deferred, not failed, by the
+  `queue-work-items` pattern.
 - A breaker from version 0.1.0 stops every account until you type a new reset key
   ([n8n operator reference](../reference/operator.md#login-breaker-and-run-lock)).
 
