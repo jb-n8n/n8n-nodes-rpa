@@ -715,6 +715,33 @@ export function reviewSteps(
   return steps.map((s, j) => review(s, j, String(j + 1)));
 }
 
+/** The characters each text of approvedStepTexts has at most: a longer one is cut there, with an ellipsis. */
+export const MAX_STEP_TEXT = 400;
+
+/**
+ * For the approval emails of a repair only (shown, never signed): each step of an approved version in the words those
+ * emails use for a step. A desktop step as the details of every step list it (the engine's describeDesktopStep, the
+ * words of its change list: `Click Search (click "Button" id "btnSearch" …)`), a browser step by its sentence
+ * (reviewSteps, the numbered list). One line each, at most MAX_STEP_TEXT characters. Built from the steps alone, with the
+ * functions the step lists use, so a variable's value is never in them (a step holds only its name); [] for a document
+ * without steps, or one these functions cannot read. Sign Steps' Check Only gives them only for a stored row whose
+ * signature fits.
+ */
+export function approvedStepTexts(engine: Pick<Engine, 'isDesktopDocument' | 'describeDesktopStep' | 'shownUrl'>, doc: unknown): string[] {
+  const d = asJson(doc);
+  if (!Array.isArray(d.steps)) return [];
+  const cut = (t: string): string => {
+    const chars = Array.from(oneLine(t));
+    return chars.length > MAX_STEP_TEXT ? `${chars.slice(0, MAX_STEP_TEXT).join('')}…` : chars.join('');
+  };
+  try {
+    if (engine.isDesktopDocument(doc)) return d.steps.map((s) => cut(engine.describeDesktopStep(s as DesktopStep)));
+    return reviewSteps(d.steps, { desktop: false, shownUrl: engine.shownUrl, startUrl: typeof d.startUrl === 'string' ? d.startUrl : undefined }).map((r) => cut(r.text));
+  } catch {
+    return [];
+  }
+}
+
 /** For the review page only: a desktop step list's candidate writes (desktopWriteCandidates), each with its intent on one line. */
 export function reviewWrites(steps: readonly DesktopStep[], candidates: readonly number[], secretVariables: readonly string[]): ReviewWrite[] {
   const signsIn = signInKeySteps(steps, secretVariables);

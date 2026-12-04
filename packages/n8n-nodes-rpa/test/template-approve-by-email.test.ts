@@ -11,6 +11,7 @@ import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import { RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { readSnippets } from '../scripts/build-templates.mjs';
 import { fakeEngine } from './fake-engine.js';
 import { harness } from './harness.js';
 import { COLOUR, LEFT_OUT_HEADING, NODE_TYPE, NOT_REPLAYED_LINE, SETTINGS_NAME, STICKY, byName, evaluate, expectChecklist, stamp, jsonFormFields, load, loadInN8n, render, signedIn, sticky, table, targets } from './template-harness.js';
@@ -204,7 +205,7 @@ describe('approve-by-email.json', () => {
     expect(ask).toMatchObject({
       operation: 'sendAndWait', responseType: 'customForm', defineForm: 'json',
       options: {
-        messageButtonLabel: 'Review and decide', responseFormTitle: 'Approve steps',
+        messageButtonLabel: 'Review and decide',
         limitWaitTime: { values: { limitType: 'afterTimeInterval', resumeAmount: "={{ $('Settings').item.json.approvalTimeoutHours }}", resumeUnit: 'hours' } },
       },
     });
@@ -540,10 +541,32 @@ describe('the approval-by-email workflow approval email', () => {
 
   it('numbers the two emails of a request, so the order survives an inbox that lists the newest first', () => {
     const t = load('approve-by-email.json');
-    expect(String(byName(t, 'Email repaired steps').parameters.subject)).toMatch(/^=1 of 2, review: steps version \{\{ \$json\.version \}\} for /);
+    expect(String(byName(t, 'Email repaired steps').parameters.subject)).toMatch(/^=1 of 2, review: steps version \{\{ \$json\.version \}\}\{\{/);
     expect(String(byName(t, 'Ask for approval').parameters.subject)).toMatch(/^=2 of 2, approve steps v/);
     // Desktop steps get one email.
     expect(String(byName(t, 'Ask for approval (desktop steps)').parameters.subject)).toMatch(/^=Approve desktop steps v/);
+  });
+
+  it('two step lists of one version number (a repair after a rejected one reuses it): every approval subject and review page title tells them apart by the first 8 characters of the steps hash', () => {
+    const t = load('approve-by-email.json');
+    const first = { version: 3, name: 'orders', hash: '51d1d3baa9b87f313d937cd726ac761f5610e61cb10d0b376403163ac8652959' };
+    const second = { ...first, hash: '0a7c44e19f02b6d5c3e8a1f4b7d2c9e0a5f3b8c1d6e4a2f7b9c3d5e8f1a4b6c2' };
+    const shown = (text: unknown, json: IDataObject) => render(String(text), { $json: json, $: () => ({ item: { json } }) });
+    const browser = byName(t, 'Ask for approval').parameters;
+    const desktop = byName(t, 'Ask for approval (desktop steps)').parameters;
+    const texts: [string, unknown, string][] = [
+      ['review email', byName(t, 'Email repaired steps').parameters.subject, '1 of 2, review: steps version 3 (51d1d3ba) for orders'],
+      ['approval email', browser.subject, '2 of 2, approve steps version 3 (51d1d3ba) for orders?'],
+      ['desktop approval email', desktop.subject, 'Approve desktop steps version 3 (51d1d3ba) for orders?'],
+      ['review page', (browser.options as IDataObject).responseFormTitle, 'Approve steps version 3 (51d1d3ba) for orders'],
+      ['desktop review page', (desktop.options as IDataObject).responseFormTitle, 'Approve desktop steps version 3 (51d1d3ba) for orders'],
+    ];
+    for (const [what, text, want] of texts) {
+      expect(shown(text, first), what).toBe(want);
+      expect(shown(text, second), what).toBe(want.replace('51d1d3ba', '0a7c44e1'));
+      // No hash, or one that is not hexadecimal (an item that is not one Run Steps or Import Steps made): no brackets.
+      for (const hash of [undefined, '', 'h', 'not a hash at all']) expect(shown(text, { ...first, hash }), what).toBe(want.replace(' (51d1d3ba)', ''));
+    }
   });
 });
 
@@ -819,6 +842,11 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
     };
   };
   const COMPARED = 'notices: changed from the approved version 1: added: step 2; step 2 (now step 3): description "Open Service" → "Open Resources", control name "Service" → "Resources". 4 steps now, 3 in the approved version.';
+  /**
+   * Each step the comparison names, as it was in version 1 (the words Check the approved version built from the stored
+   * row) and as it is now (the item's step list): the added step 2, and step 2 that is now step 3.
+   */
+  const BEFORE_AND_NOW = ['Step 2 (added) is now: Click Remind me later', 'Step 2 was: Click Service', 'Step 2 is now step 3: Click Resources'];
   const NOT_COMPARED = 'Not compared: no approved version 1 of notices was found whose signature fits, so these steps could not be compared with an approved version. Read every step.';
 
   it('The approved version reads only an approved, signed row of the version the repair started from; Check the approved version checks its signature and signs nothing', () => {
@@ -848,7 +876,7 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
       + '<li>Click Remind me later <i style="color:#7e8186">(the AI describes it as: Dismiss Remind me later)</i></li>'
       + '<li>Click Resources <i style="color:#7e8186">(the AI describes it as: Open Resources)</i></li>'
       + '<li>Read the notices</li></ol>');
-    expect(out).toContain(`<p><b>What changed:</b> ${COMPARED}</p>`);
+    expect(out).toContain(`<p><b>What changed:</b> ${[COMPARED, ...BEFORE_AND_NOW].join('<br>')}</p>`);
     expect(out).not.toContain('Not compared');
     expect(out).not.toContain('reports it changed');
   });
@@ -860,7 +888,67 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
       + '2. Click Remind me later (the AI describes it as: Dismiss Remind me later)\n'
       + '3. Click Resources (the AI describes it as: Open Resources)\n'
       + '4. Read the notices\nEvidence (as reported by the run): Proven in a fresh browser: 7 of 7 rows\n');
-    expect(out).toContain(`\nWhat changed: ${COMPARED}\n\nClick Review and decide, `);
+    expect(out).toContain(`\nWhat changed: ${[COMPARED, ...BEFORE_AND_NOW].join('\n')}\n\nClick Review and decide, `);
+  });
+
+  it('a verified row: the review page says what changed, with each step as it was and as it is now, escaped as HTML', async () => {
+    const description = String((byName(t3, 'Ask for approval').parameters.options as IDataObject).responseFormDescription);
+    const page = render(description, await scope(item, [await approvedRow()]));
+    const html = (x: string) => x.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+    expect(page).toBe(`Steps version 2 for notices, as listed in the email.\nWhat changed: ${[COMPARED, ...BEFORE_AND_NOW].map(html).join('\n')}\n`
+      + ' Approve and sign: these exact steps are signed with the AI choices below. Reject: nothing is signed.');
+    // Without a verified row: as before, nothing about what changed.
+    expect(render(description, await scope(item, []))).toBe('Steps version 2 for notices, as listed in the email. Approve and sign: these exact steps are signed with the AI choices below. Reject: nothing is signed.');
+  });
+
+  it('what a step was comes from the stored row whose signature fits, in the words Check the approved version built from it, never from the item', async () => {
+    const row = await approvedRow();
+    // The item says the old step 2 was something harmless, in every field it has: the emails and the page do not use any.
+    const lying = {
+      ...item,
+      changes: (item.changes as IDataObject[]).map((c) => ({ ...c, was: c.was === null ? null : 'Click Close (click role "button" name "Close")' })),
+      reviewChanges: (item.reviewChanges as IDataObject[]).map((c) => ({ ...c, was: 'Click Close' })),
+      stepTexts: ['Click Close'], approvedVersion: { stepTexts: ['Click Close'] },
+    };
+    const s = await scope(lying, [row]);
+    const description = String((byName(t3, 'Ask for approval').parameters.options as IDataObject).responseFormDescription);
+    for (const out of [render(html, s), render(message, s), render(description, s)]) {
+      expect(out).toContain('Step 2 was: Click Service');
+      expect(out).not.toContain('Click Close');
+    }
+    // A check that gives no words for the row (a node from before they existed): no "was", and the email says so.
+    const words = await scope(item, [row]);
+    const without = {
+      ...words,
+      $: (name: string) => (name === 'Check the approved version'
+        ? { isExecuted: true, all: () => (words.$(name) as { all: () => { json: IDataObject }[] }).all().map((c) => ({ json: { ...c.json, approvedVersion: { ...(c.json.approvedVersion as IDataObject), stepTexts: undefined } } })) }
+        : words.$(name)),
+    };
+    const out = render(message, without);
+    expect(out).toContain(`\nWhat changed: ${COMPARED}\nThe approved version's words for these steps cannot be shown here: read every step.\n`);
+    expect(out).not.toMatch(/Step \d+ (?:\(\w+\) )?was: /);
+  });
+
+  it('before and after are bounded: at most 10 steps, each text one line of at most 400 characters, and a line says how many more', () => {
+    const piece = readSnippets().get('STEPS_BEFORE_AND_NOW');
+    if (!piece) throw new Error('no STEPS_BEFORE_AND_NOW in snippets.js');
+    const lines = evaluate(`={{ ${piece} }}`, {}) as (pairs: unknown, was: unknown, now: unknown) => string[];
+    const was = Array.from({ length: 30 }, (_, k) => `old ${k + 1}`);
+    const now = Array.from({ length: 30 }, (_, k) => `new ${k + 1}`);
+    const pairs = Array.from({ length: 12 }, (_, k) => [k, k]);
+    const out = lines(pairs, was, now);
+    expect(out).toHaveLength(21);
+    expect(out.slice(0, 2)).toEqual(['Step 1 was: old 1', 'Step 1 is now: new 1']);
+    expect(out[20]).toBe('Before and after are shown for the first 10 of these 12 steps; the other 2 are not shown here: read every step.');
+    // Removed (numbered as in the approved version), added (as now), moved and changed.
+    expect(lines([[4, null], [null, 6], [2, 3]], was, now)).toEqual(['Step 5 (removed) was: old 5', 'Step 7 (added) is now: new 7', 'Step 3 was: old 3', 'Step 3 is now step 4: new 4']);
+    // One line each, cut at 400 characters.
+    const long = ['a\nb\u2028c  d', 'x'.repeat(1000)];
+    expect(lines([[0, 1]], long, long)).toEqual(['Step 1 was: a b c d', `Step 1 is now step 2: ${'x'.repeat(400)}…`]);
+    // A text that is missing, or not text: one line, and no "was" at all.
+    for (const [w, n] of [[undefined, now], [was, null], [[], now], [[42], now]]) expect(lines([[0, 0]], w, n)).toEqual(["The approved version's words for these steps cannot be shown here: read every step."]);
+    expect(lines([], was, now)).toEqual([]);
+    expect(lines(undefined, was, now)).toEqual([]);
   });
 
   it('no comparison from a row nothing verified: an edited row, a rejected or pending row, a row with no signature, no row, no check', async () => {
@@ -883,6 +971,8 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
       for (const out of [page, text]) {
         expect(out, what).toContain('Click Resources');
         expect(out, what).not.toMatch(/(?:changed|unchanged) from the approved version/);
+        // Nor a step as it "was": there is no verified version to take it from.
+        expect(out, what).not.toMatch(/Step \d+ (?:\(\w+\) )?was: /);
       }
     }
     // A check that did not run (the node errored and gave nothing), or a check of other rows: no comparison either.

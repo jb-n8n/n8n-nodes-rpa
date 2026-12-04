@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DENYLIST, DENYLIST_ALTERNATIVES, isDestructive, looksDestructive } from '../src/policy/destructive.js';
+import { DENYLIST, DENYLIST_ALTERNATIVES, destructiveNavigation, isDestructive, isDestructiveUrl, looksDestructive } from '../src/policy/destructive.js';
 import { INVISIBLE } from '../src/policy/fold.js';
-import { checkWordFile, findDestructiveWord, findWriteWord, LANGUAGES, quoteHit, TOO_LONG, UNREADABLE_CHARACTER, wordLimits, wordLists } from '../src/policy/language-words.js';
+import { checkWordFile, findDestructiveWord, findDestructiveWordBeyondEnglish, findWriteWord, LANGUAGES, quoteHit, TOO_LONG, UNREADABLE_CHARACTER, wordLimits, wordLists } from '../src/policy/language-words.js';
 import { DESKTOP_FLAGS_INCOMPLETE, DESKTOP_WRITE_RULES_CHANGED, desktopProposal, hasWriteWord, looksLikeWrite, signDesktopSteps } from '../src/proposal/desktop.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
 import { probeBlock } from '../src/desktop/repair/session.js';
@@ -372,6 +372,46 @@ describe('language word lists', () => {
       }
     }
     expect(wrong).toEqual([]);
+  });
+  it('the browser agent refuses every German, French, Spanish and Japanese destructive word of the shared fixture, as the desktop does', () => {
+    const beyondEnglish = new Set(wordLists().filter((l) => l.language !== 'en').flatMap((l) => l.destructive));
+    const wrong: string[] = [];
+    let read = 0;
+    for (const c of wordFixture.cases) {
+      const word = findDestructiveWord(c.text);
+      // A destructive word of another language: the browser reads it too, as a control's text and in an address.
+      if (word !== undefined && beyondEnglish.has(word)) {
+        read++;
+        if (!isDestructive(c.text) || !isDestructiveUrl(`https://erp.example.com/a/${encodeURIComponent(c.text)}`)) wrong.push(`${JSON.stringify(c.text)} (${word})`);
+      }
+      // A near miss stays one: the browser reads no word of another language that the desktop does not.
+      if (!c.destructive && findDestructiveWordBeyondEnglish(c.text) !== undefined) wrong.push(`${JSON.stringify(c.text)}: not destructive`);
+    }
+    expect(wrong).toEqual([]);
+    expect(read).toBeGreaterThanOrEqual(30);
+  });
+  it('the browser agent reads them in names, ids and addresses, and still only as whole words', () => {
+    for (const t of ['Löschen', 'Rechnung stornieren', 'btnLoeschen', 'Supprimer la facture', 'annuler_commande', 'Eliminar', 'Cerrar sesión', '削除', 'ログアウトする']) {
+      expect(isDestructive(t), t).toBe(true);
+    }
+    for (const t of ['Gelöscht', 'Löschfunktion', 'Stornos', 'Annulé', 'Eliminado', 'Pagination', 'Validation', 'Archived orders', 'Senders', 'Transfers']) {
+      expect(isDestructive(t), t).toBe(false);
+    }
+    expect(isDestructiveUrl('https://erp.example.de/beleg/l%C3%B6schen?id=7')).toBe(true);
+    expect(isDestructiveUrl('https://erp.example.fr/factures?action=supprimer')).toBe(true);
+    expect(isDestructiveUrl('https://erp.example.jp/item/%E5%89%8A%E9%99%A4')).toBe(true);
+    expect(isDestructiveUrl('https://erp.example.de/belege?status=offen')).toBe(false);
+    const agentPolicy = { startUrl: 'https://erp.example.de/start' } as never;
+    expect(destructiveNavigation(agentPolicy, new URL('https://erp.example.de/auftrag/stornieren'), false)).toBe(true);
+    expect(destructiveNavigation(agentPolicy, new URL('https://erp.example.de/auftraege'), false)).toBe(false);
+    // The English entries of the file beyond the DENYLIST stay out: `void` is in every javascript:void(0) link.
+    expect(isDestructive('javascript:void(0)')).toBe(false);
+    // Not the desktop's fail-closed rule: a long page text is read like any other.
+    expect(isDestructive('x'.repeat(5000))).toBe(false);
+    expect(isDestructive(`${'x '.repeat(3000)}Löschen`)).toBe(true);
+  });
+  it('known collisions: words of another language that are English words too are refused on English pages (fail closed)', () => {
+    for (const t of ['Payer ID', 'Suppression list', 'Hair remover']) expect(isDestructive(t), t).toBe(true);
   });
   it('reads a window title or static text: a Japanese word counts only used as an action', () => {
     const wrong = wordFixture.windowCases.filter((c) => inWindow(c.text) !== c.write).map((c) => c.text);

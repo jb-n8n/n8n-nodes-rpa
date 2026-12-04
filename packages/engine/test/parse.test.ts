@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseDesktopScript, parseScript, ScriptShapeError, verbOf } from '../src/steps/parse.js';
 import { baselineScript, reportScript } from './helpers.js';
 import { FIRST_STEP_GOTO, varInWriteLocator } from '../src/messages.js';
+import { MAX_DOCUMENT_DEPTH, NAME_LIMIT, START_LIMIT, TOO_DEEP } from '../src/document-limits.js';
 import { browserKeyProblem } from '../src/steps/browser-keys.js';
 
 const URL0 = 'http://127.0.0.1:9999';
@@ -137,8 +138,24 @@ describe('shape relaxations', () => {
     expect(FIRST_STEP_GOTO).toBe('the first step must be goto to an absolute URL, or set startUrl');
   });
   it('a present name or version must still be valid', () => {
-    expect(issuesOf({ name: '', steps: [open] })).toEqual(['name must be a non-empty string']);
+    expect(issuesOf({ name: '', steps: [open] })).toEqual([NAME_LIMIT]);
     expect(issuesOf({ version: 0, steps: [open] })).toEqual(['version must be a positive integer']);
+  });
+  it('takes a name and a start host only as signing (pw-steps/3) takes them, with its sentences', () => {
+    expect(NAME_LIMIT).toBe("The bot's name must be 1 to 1,024 characters with no control characters to be signed.");
+    expect(START_LIMIT).toBe('The start (the start URL\'s host, or "desktop app" and the app) must be 1 to 512 characters with no control characters to be signed.');
+    for (const name of ['n'.repeat(1025), '\u{1F600}'.repeat(513), 'orders\texport', 'orders\nexport', 'a\u0000b', 'a\u007fb', 'a\u0085b', 'a\ud800b', 'a\udc00']) {
+      expect(issuesOf({ name, steps: [open] }), JSON.stringify(name)).toEqual([NAME_LIMIT]);
+      expect(issuesOf({ name, startUrl: 'https://example.com/', steps: [open] }), JSON.stringify(name)).toEqual([NAME_LIMIT]);
+    }
+    for (const name of ['n', 'n'.repeat(1024), '\u{1F600}'.repeat(512), 'Rechnungen prüfen', '請求書 確認']) expect(issuesOf({ name, steps: [open] }), name).toEqual([]);
+    // The host as the URL parser gives it, the port included: what signing binds as the start.
+    const host = (n: number) => `${'a'.repeat(n - 4)}.com`;
+    expect(issuesOf({ startUrl: `https://${host(512)}/`, steps: [open] })).toEqual([]);
+    expect(issuesOf({ startUrl: `https://${host(513)}/`, steps: [open] })).toEqual([START_LIMIT]);
+    expect(issuesOf({ startUrl: `https://${host(508)}:8443/`, steps: [open] })).toEqual([START_LIMIT]);
+    expect(issuesOf([{ intent: 'Open', goto: `https://${host(513)}/a` }])).toEqual([START_LIMIT]);
+    expect(() => parseScript([{ intent: 'Click', click: { css: 'a' } }], { defaultStartUrl: `https://${host(513)}/` })).toThrow(START_LIMIT);
   });
   it('waitUntil is allowed only on goto, with one of three values', () => {
     expect(parseScript([{ ...open, waitUntil: 'networkidle' }]).steps[0]).toMatchObject({ waitUntil: 'networkidle' });
@@ -161,6 +178,42 @@ describe('shape relaxations', () => {
     for (const loc of [{ text: 'Sign in', exact: true }, { label: 'Email address', exact: true }, { role: 'button', name: 'Submit', exact: true }]) {
       expect(issuesOf([open, { intent: 'Click', click: loc }])).toEqual([]);
     }
+  });
+});
+
+describe('how deep a step document may nest', () => {
+  const open = { intent: 'Open', goto: 'https://example.com/' };
+  /** `levels` deep: the document is level 1, and each list inside it one more. */
+  const nested = (levels: number): unknown => {
+    let v: unknown = 'x';
+    for (let i = 1; i < levels; i++) v = [v];
+    return v;
+  };
+  const browser = (levels: number) => ({ startUrl: 'https://example.com/', steps: [open], extra: nested(levels) });
+  const desktop = (levels: number) => ({ surface: 'desktop', app: { exe: 'Erp.exe' }, steps: [{ intent: 'Go', click: { uia: { path: [{ controlType: 'Button', automationId: 'btnGo' }] } } }], extra: nested(levels) });
+  const desktopIssues = (input: unknown): string[] => {
+    try { parseDesktopScript(input); return []; } catch (e) { return (e as ScriptShapeError).issues; }
+  };
+  it('is 64 levels, with one sentence that names the limit', () => {
+    expect(MAX_DOCUMENT_DEPTH).toBe(64);
+    expect(TOO_DEEP).toBe('A step document may nest objects and lists at most 64 levels deep.');
+  });
+  it('64 levels are read as usual; 65 and more are refused before anything else is checked, browser and desktop', () => {
+    expect(issuesOf(browser(64))).toEqual(['the steps have the unknown key "extra"']);
+    expect(desktopIssues(desktop(64))).toEqual(['the steps have the unknown key "extra"']);
+    for (const levels of [65, 66, 5000, 100_000]) {
+      expect(issuesOf(browser(levels)), String(levels)).toEqual([TOO_DEEP]);
+      expect(desktopIssues(desktop(levels)), String(levels)).toEqual([TOO_DEEP]);
+    }
+    // A bare list of steps is level 1 itself.
+    expect(issuesOf([open, { intent: 'x', click: { css: 'a' }, extra: nested(63) }])).toEqual(['steps[1] has unknown key "extra"']);
+    expect(issuesOf([open, { intent: 'x', click: { css: 'a' }, extra: nested(64) }])).toEqual([TOO_DEEP]);
+  });
+  it('counts objects as lists are counted', () => {
+    let v: unknown = 'x';
+    for (let i = 1; i < 64; i++) v = { a: v };
+    expect(issuesOf({ startUrl: 'https://example.com/', steps: [open], extra: v })).toEqual(['the steps have the unknown key "extra"']);
+    expect(issuesOf({ startUrl: 'https://example.com/', steps: [open], extra: { a: v } })).toEqual([TOO_DEEP]);
   });
 });
 

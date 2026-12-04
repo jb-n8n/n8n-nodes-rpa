@@ -5,7 +5,8 @@
 // The HTML email that says a step list is ready for review: the Site Login Sign steps signs for (as Check the approved
 // version, which has the same one, names it), its safety flags, what the import left out, the numbered
 // steps (the whole bot), what changed (for a repair, compared with the approved version it repairs when its signature
-// fits: COMPARED_WITH_BASE; otherwise a sentence that it could not be compared, then what the repair reports), the
+// fits: COMPARED_WITH_BASE, each changed, added or removed step as it was there and as it is now; otherwise a sentence
+// that it could not be compared, then what the repair reports), the
 // evidence, the hash and which screenshots are attached. A description the chat model wrote reads "the AI describes it
 // as" (byAi). Every value from the run is shown as text (LOOKALIKE in snippets.js).
 
@@ -115,7 +116,7 @@
         && j.changes.every((c) => c && c.was === null)
         ? ''
         : fits && c !== ''
-        ? '<p><b>What changed:</b> ' + e(c) + '</p>'
+        ? '<p><b>What changed:</b> ' + c.map((l) => e(l)).join('<br>') + '</p>'
         : (
           fits && typeof j.baseVersion === 'number'
             ? '<p><b>Not compared:</b> no approved version '

@@ -70,7 +70,9 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
 5. Ask `status` when the person says the approver answered: active at that version means approved.
 6. `n8n-nodes-rpa workflow new --pattern <name> --bot <name> --json` gives the workflow that runs it. Bind credentials
    by id after list_credentials, create it in the project the setup command worked in, use test_workflow only for the
-   nodes around the bot with the RPA node pinned, and publish it when the person agrees.
+   nodes around the bot with the RPA node pinned, and publish it when the person agrees. Branch on the bot's outcome
+   (done, stopped for an approval, failed), each branch ending in something a person sees, and never let a trigger
+   answer that the work is done or under way before that outcome is known (the guide's Workflow patterns).
 7. Read a failed run narrowed to the RPA node, or for a bot with many logins only its run log rows (never
    get_workflow_execution: its error items carry each account's password), and run `n8n-nodes-rpa explain <file>
    --json`. Do the fixes it says are yours; ask the person for the others.

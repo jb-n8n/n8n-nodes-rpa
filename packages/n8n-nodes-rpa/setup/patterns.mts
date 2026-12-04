@@ -13,6 +13,8 @@ import desktopCode from '../template-src/patterns/desktop-bot/workflow.js?raw';
 import desktopJson from '../template-src/patterns/desktop-bot/workflow.json?raw';
 import repairCode from '../template-src/patterns/bot-with-repair/workflow.js?raw';
 import repairJson from '../template-src/patterns/bot-with-repair/workflow.json?raw';
+import desktopRepairCode from '../template-src/patterns/desktop-bot-with-repair/workflow.js?raw';
+import desktopRepairJson from '../template-src/patterns/desktop-bot-with-repair/workflow.json?raw';
 import queueAddCode from '../template-src/patterns/queue-add-items/workflow.js?raw';
 import queueAddJson from '../template-src/patterns/queue-add-items/workflow.json?raw';
 import queueWorkCode from '../template-src/patterns/queue-work-items/workflow.js?raw';
@@ -60,6 +62,21 @@ const siteLogin = (extra = ''): Fill => ({
   why: bindById('playwrightSiteLoginApi', `The RPA Site Login the bot was approved with: the signature binds its id, so another one fails script_untrusted.${extra}`),
   decidedBy: 'agent',
 });
+const DESKTOP_RUNNER: Fill = { node: 'Run steps', field: 'credentials.rpaDesktopRunnerApi', why: bindById('rpaDesktopRunnerApi', 'The RPA Desktop Runner of the Windows machine the bot runs on.'), decidedBy: 'agent' };
+const DESKTOP_VARIABLES: Fill = {
+  node: 'Run steps',
+  field: 'options.variables',
+  why: 'One variable per {{var.name}} the steps use, with its value or an expression that reads the item. Never a secret: a secret goes in an RPA Secret Variables credential that the person makes, bound on Run steps by its id (rpaSecretVariablesApi).',
+  decidedBy: 'agent',
+};
+/** The Goal and the chat model of a pattern that repairs itself. */
+const GOAL: Fill = { node: 'Run steps', field: 'goal', why: 'What the bot is for, in plain words: the chat model reads it when it repairs the steps.', decidedBy: 'agent' };
+const CHAT_MODEL: Fill = {
+  node: 'Chat model',
+  field: 'credentials.anthropicApi',
+  why: bindById('anthropicApi', 'The model provider\'s credential. For another provider, put its chat model node in place of Chat model.'),
+  decidedBy: 'agent',
+};
 const VERIFY: Fill = {
   node: 'Run steps',
   field: 'credentials.rpaStepVerifyApi',
@@ -156,14 +173,9 @@ export const PATTERNS: readonly Pattern[] = [
     fill: [
       SCHEDULE,
       approvedSteps('Get active steps'),
-      { node: 'Run steps', field: 'credentials.rpaDesktopRunnerApi', why: bindById('rpaDesktopRunnerApi', 'The RPA Desktop Runner of the Windows machine the bot runs on.'), decidedBy: 'agent' },
+      DESKTOP_RUNNER,
       VERIFY,
-      {
-        node: 'Run steps',
-        field: 'options.variables',
-        why: 'One variable per {{var.name}} the steps use, with its value or an expression that reads the item. Never a secret: a secret goes in an RPA Secret Variables credential that the person makes, bound on Run steps by its id (rpaSecretVariablesApi).',
-        decidedBy: 'agent',
-      },
+      DESKTOP_VARIABLES,
     ],
   },
   {
@@ -181,17 +193,37 @@ export const PATTERNS: readonly Pattern[] = [
       siteLogin(),
       VERIFY,
       CODE_WORKFLOW,
-      { node: 'Run steps', field: 'goal', why: 'What the bot is for, in plain words: the chat model reads it when it repairs the steps.', decidedBy: 'agent' },
-      {
-        node: 'Chat model',
-        field: 'credentials.anthropicApi',
-        why: bindById('anthropicApi', 'The model provider\'s credential. For another provider, put its chat model node in place of Chat model.'),
-        decidedBy: 'agent',
-      },
+      GOAL,
+      CHAT_MODEL,
       {
         node: 'Approve steps',
         field: 'workflowId',
         why: `${nameAndWas('approveByEmail')}, which the person imports and publishes with the same RPA Site Login on its Sign steps: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never run it yourself. ${APPROVALS_ELSEWHERE}`,
+        decidedBy: 'agent',
+      },
+    ],
+  },
+  {
+    name: 'desktop-bot-with-repair',
+    summary:
+      'one Windows desktop bot on a schedule that repairs itself with AI; repaired steps go to RPA: Approve by email for a person, with a run log. '
+      + 'A repair runs no step that writes: when it stops before one, the work of that run was not done, and the run ends as failed (Not done, waits for approval) with why. '
+      + 'Under the instance policy\'s signing.required a desktop bot does not repair itself: a change fails drift_detected.',
+    code: desktopRepairCode,
+    json: desktopRepairJson,
+    fill: [
+      SCHEDULE,
+      approvedSteps('Get pending'),
+      approvedSteps('Get active steps'),
+      DESKTOP_RUNNER,
+      VERIFY,
+      DESKTOP_VARIABLES,
+      GOAL,
+      CHAT_MODEL,
+      {
+        node: 'Approve steps',
+        field: 'workflowId',
+        why: `${nameAndWas('approveByEmail')}, which the person imports and publishes. Desktop steps are signed without an RPA Site Login, so it signs them whichever Site Login its Sign steps holds. Its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never run it yourself. ${APPROVALS_ELSEWHERE}`,
         decidedBy: 'agent',
       },
     ],

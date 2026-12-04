@@ -133,7 +133,8 @@ AI Repair on and a chat model connected):
   (WinForms `ShowDialog` and Win32 dialogs set one) or of class `#32770` (message boxes, file dialogs), the target's
   own window or one between it and the target. While the policy lists no write control of the app (by its exe name),
   it clicks no command at all, only tabs, list and tree items and what opens a menu or a dialog: list the app's write
-  controls before you turn on AI repair. A run makes at most 12 probe acts.
+  controls before you turn on AI repair. Nor does it click a command whose name has no letter (an icon-only button):
+  there are no words to read, so list it under `writeControls` if it writes. A run makes at most 12 probe acts.
   Every check runs again on an element the runner finds anew after the first one went away.
 
 Key chords that reach the Windows shell rather than the app (anything with Win, Ctrl+Esc, Ctrl+Shift+Esc,

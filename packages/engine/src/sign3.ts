@@ -1,5 +1,6 @@
 import nodeCrypto, { createHash, createPrivateKey, createPublicKey, KeyObject, sign } from 'node:crypto';
 import { FIRST_STEP_GOTO } from './messages.js';
+import { fitsText, NAME_LIMIT, NO_CONTROLS, START_LIMIT, TEXT_LIMITS as LIMITS } from './document-limits.js';
 import { ASCII_MAPPINGS } from './ascii-mappings.js';
 import { IGNORED_CODE_POINT_RANGES } from './ignored-code-points.js';
 import { canonicalize, documentStart, MAC_DOMAIN, nameAndVersion, scriptHash } from './sign.js';
@@ -157,17 +158,16 @@ export type StatementErrorCode =
   | 'bind.instance' | 'by' | 'at' | 'exp' | 'ai' | 'rebound' | 'rebound.kid' | 'rebound.fp' | 'rebound.by' | 'rebound.at'
   | 'rebound.start' | 'rebound.siteLogin' | 'rebound.instance' | 'restoredFrom' | 'migratedFrom';
 
-const NO_CONTROLS = 'with no control characters';
 const STATEMENT_SENTENCES: Record<StatementErrorCode, string> = {
   document: 'Only a step document with a name, a version and a start of its own can be signed.',
   statement: 'The statement has fields that pw-steps/3 does not sign, or lacks one it must have.',
   size: `The statement is larger than ${MAX_STATEMENT_BYTES.toLocaleString('en-US')} bytes and cannot be signed.`,
   kid: `The key id must be 1 to ${MAX_KID} letters, digits, "-" or "_" to be signed.`,
-  name: `The bot's name must be 1 to 1,024 characters ${NO_CONTROLS} to be signed.`,
+  name: NAME_LIMIT,
   version: "The bot's version must be a whole number from 1 to 9,007,199,254,740,991 to be signed.",
   hash: 'The steps hash must be 64 lowercase hexadecimal digits to be signed.',
   portableHash: 'The portable steps hash must be 64 lowercase hexadecimal digits to be signed.',
-  'bind.start': `The start (the start URL's host, or "desktop app" and the app) must be 1 to 512 characters ${NO_CONTROLS} to be signed.`,
+  'bind.start': START_LIMIT,
   'bind.siteLogin': `The Site Login credential id must be at most 256 characters ${NO_CONTROLS} to be signed.`,
   'bind.instance': `The instance id must be at most 128 characters ${NO_CONTROLS} to be signed.`,
   by: `The approver must be 1 to 512 characters ${NO_CONTROLS} to be signed.`,
@@ -457,12 +457,10 @@ export function ed25519Verify(publicKey: PublicKeyInput, message: Uint8Array, si
 // ---------------------------------------------------------------------------------------------------------------------
 // The statement
 
-/** C0 and C1 controls, DEL, and unpaired surrogates (which UTF-8 cannot carry). */
-const BAD_TEXT = /[\u0000-\u001f\u007f-\u009f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-const LIMITS = { name: 1024, by: 512, start: 512, siteLogin: 256, instance: 128 } as const;
 const MAX_APPROVAL_SECONDS = MAX_APPROVAL_DAYS * 86_400;
 
-const text = (v: unknown, min: number, max: number) => typeof v === 'string' && v.length >= min && v.length <= max && !BAD_TEXT.test(v);
+// BAD_TEXT and LIMITS (document-limits.ts) are the step parser's too: a document that parses fits name and start.
+const text = fitsText;
 const seconds = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= MAX_SECONDS;
 function exactKeys(o: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
   return Object.keys(o).every((k) => required.includes(k) || optional.includes(k)) && required.every((k) => Object.hasOwn(o, k));
@@ -953,6 +951,8 @@ function startOf(raw: unknown): ReturnType<typeof documentStart> {
 function documentFacts(raw: unknown): Pick<StepsStatement, 'name' | 'version' | 'hash' | 'portableHash'> & { start: string } {
   const nv = nameAndVersion(raw);
   if (!nv) throw new StatementError('document');
+  // Before the parse, which refuses such a name with the same sentence: the error keeps naming the field.
+  if (!text(nv.name, 1, LIMITS.name)) throw new StatementError('name');
   let start: ReturnType<typeof documentStart>;
   try {
     start = startOf(raw);
