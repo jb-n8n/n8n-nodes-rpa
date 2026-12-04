@@ -616,7 +616,7 @@ export interface PlaywrightV2Params {
     payload?: IDataObject | string | Expression<string>;
 /**
  * The item's own key, unique in the queue, such as an invoice number: 1 to 256 characters. An item whose reference the queue holds already is skipped and reported with that item's id.
- * @hint Strongly advised: with a reference, adding the same item again (a workflow run twice, a request sent again) skips it instead of adding it twice
+ * @hint Strongly advised: with a reference, adding the same item again skips it instead of adding it twice
  * @displayOptions.show { operation: ["addQueueItems"] }
  */
     reference?: string | Expression<string>;
@@ -642,7 +642,7 @@ export interface PlaywrightV2Params {
     maxItems?: number | Expression<number>;
 /**
  * How long the item stays locked for this workflow: long enough for the bot to wait for a machine and run. When it runs out before the item is completed, the item goes to review. Extend Queue Item Lock gives a longer run more time.
- * @hint RPA Control grants at most its queue lock setting (3,600 seconds unless set otherwise); the item says what was granted in lockSeconds
+ * @hint At most the lock limit of the queue is granted (3,600 seconds); lockSeconds on the item says how much
  * @displayOptions.show { operation: ["getNextQueueItem", "extendQueueItem"] }
  * @default 900
  */

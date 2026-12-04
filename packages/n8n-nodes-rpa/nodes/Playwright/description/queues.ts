@@ -81,6 +81,8 @@ export const queueProperties: INodeProperties[] = [
     type: 'json',
     default: '{}',
     required: true,
+    // Longer than a hint should be, on purpose: a warning about secrets belongs where the field is filled in, not in a tooltip.
+    // eslint-disable-next-line @n8n/community-nodes/hint-max-length
     hint: PAYLOAD_HINT,
     description: 'What the bot needs to work the item, as a JSON object of at most 256 KiB, for example the invoice number and the amount',
     displayOptions: only('addQueueItems'),
@@ -91,7 +93,7 @@ export const queueProperties: INodeProperties[] = [
     type: 'string',
     default: '',
     placeholder: 'INV-2026-0042',
-    hint: 'Strongly advised: with a reference, adding the same item again (a workflow run twice, a request sent again) skips it instead of adding it twice',
+    hint: 'Strongly advised: with a reference, adding the same item again skips it instead of adding it twice',
     description:
       "The item's own key, unique in the queue, such as an invoice number: 1 to 256 characters. An item whose reference the queue holds already is skipped and reported with that item's id.",
     displayOptions: only('addQueueItems'),
@@ -136,7 +138,7 @@ export const queueProperties: INodeProperties[] = [
     type: 'number',
     default: DEFAULT_LOCK_SECONDS,
     typeOptions: { minValue: 30, maxValue: 3600, numberPrecision: 0 },
-    hint: 'RPA Control grants at most its queue lock setting (3,600 seconds unless set otherwise); the item says what was granted in lockSeconds',
+    hint: 'At most the lock limit of the queue is granted (3,600 seconds); lockSeconds on the item says how much',
     description:
       'How long the item stays locked for this workflow: long enough for the bot to wait for a machine and run. When it runs out before the item is completed, the item goes to review. Extend Queue Item Lock gives a longer run more time.',
     displayOptions: only('getNextQueueItem', 'extendQueueItem'),

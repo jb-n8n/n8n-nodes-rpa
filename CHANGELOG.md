@@ -16,8 +16,8 @@ audit events to your SIEM; desktop steps that read a whole grid or act on the ro
 what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0, read
 [Upgrading from 0.2.0](#upgrading-from-020) first.
 
-- **The Windows package, its MSI and the programs and scripts in them are not code-signed.** Each release file has its
-  SHA-256 on the GitHub release, and a build attestation: check them as the
+- **The Windows package, its MSI and the programs and scripts in them are not code-signed.** Each zip and the
+  MSI come with a SHA-256 file on the GitHub release, and every release file has a build attestation: check them as the
   [Windows guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows.md#12-download-and-check-by-hand)
   and the [fleet guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md#1-the-install-command)
   show. Started by hand, the MSI shows as from an unknown publisher; a group policy that sets PowerShell's execution
@@ -494,6 +494,10 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   The operator page is now the
   [n8n operator reference](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md), with the setup command's options, and the earlier security
   review is part of the [threat model](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/threat-model.md#earlier-review). No page moved.
+- **The README opens for a reader from outside**: what the product is, one steps document as an example, and the quick
+  start before the architecture. Statements that were stronger than the product are corrected, there and on the npm
+  page: approval before a run is the default, and the instance policy's `signing.required` makes it a rule; approvals
+  made with 0.2's shared key are accepted until 2027-06-30; and what keeps approval out of a coding agent's reach.
 - **The guide for coding agents covers two things an agent meets when it builds a bot's workflow through the n8n MCP.**
   n8n may attach RPA Step Signing to a new Run Steps node by itself: the agent reads the node back, does not publish,
   and asks a person to remove it (a run never reads that credential for a key-pair approval). And a form or webhook the

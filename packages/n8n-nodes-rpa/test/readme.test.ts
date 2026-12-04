@@ -79,12 +79,17 @@ const SETUP_IN_STACK = 'RPA_BROWSER_TOKEN="$(sed -n \'s/^BROWSER_TOKEN=//p\' .en
 const TOKEN_REFUSED = 'The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.';
 
 describe('the README', () => {
-  it('is the way in: its sections in order, at most 250 lines', () => {
+  it('is the way in: what it is and an example first, then its sections in order, at most 285 lines', () => {
     expect(doc.readme.match(/^## .+$/gm)).toEqual([
-      'What you can do', 'How it works', 'Requirements', 'Quick start', 'Install', 'Ways in', 'Where the browser runs', 'Documentation', 'Limitations',
+      'What you can do', 'Quick start', 'How it works', 'Requirements', 'Install', 'Ways in', 'Where the browser runs', 'Documentation', 'Limitations',
       'Security', 'Contributing',
     ].map((h) => `## ${h}`));
-    expect(doc.readme.split('\n').length).toBeLessThanOrEqual(250);
+    expect(doc.readme.split('\n').length).toBeLessThanOrEqual(285);
+    // Before the first section: what it is, in words an outside reader knows, and one steps document as an example.
+    const top = doc.readme.slice(0, doc.readme.indexOf('\n## '));
+    expect(top).toContain('robotic process automation');
+    expect(top).toContain('not an official n8n product');
+    expect(top).toContain('```json');
     for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have', '### With a coding agent']) expect(doc.readme).toContain(way);
     expect(doc.readme).toContain('(AGENTS.md)');
     for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot', 'long-work']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
@@ -142,6 +147,20 @@ describe('the README', () => {
   it('counts eight credentials', () => {
     expect(doc.readme).toContain('eight credentials');
     expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(8);
+  });
+
+  it('says that approval is a default and what makes it a rule, and until when approvals made with a shared key run', () => {
+    const top = doc.readme.slice(0, doc.readme.indexOf('\n## Quick start'));
+    // Not "a bot runs only approved steps": a workflow editor can turn the check off unless the instance policy requires it.
+    expect(top).toContain('That check is on by default, and an [instance policy](docs/reference/instance-policy.md) can require');
+    expect(top).not.toMatch(/runs only steps that a person/);
+    const limits = section(doc.readme, '## Limitations');
+    expect(limits).toContain('`signing.required`');
+    expect(limits).toContain('(docs/reference/instance-policy.md#the-keys)');
+    expect(read('packages/engine/src/lane/trust.ts')).toContain("ACCEPT_HMAC_UNTIL = '2027-06-30'");
+    expect(limits).toContain('are accepted until 2027-06-30');
+    // The agent limit names what it takes, as the security reference does: another member and a project that member cannot open.
+    expect(limits).toContain('keep the signing key and the\n  approval workflows in a project that member cannot open');
   });
 
   it('uses no use-case words', () => {
