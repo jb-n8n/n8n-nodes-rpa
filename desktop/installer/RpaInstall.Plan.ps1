@@ -766,29 +766,28 @@ function Get-RpaInstallPlan {
     if ($machineName -and -not $enroll) { $refusals.Add("-Name is this machine's name at RPA Control and goes with -ControlUrl.") }
     elseif ($machineName -and -not (Test-RpaMachineName $machineName)) { $refusals.Add(('-Name {0} is not a machine name RPA Control takes: 1 to 63 of A-Z a-z 0-9 . _ - that start with a letter or a digit.' -f $machineName)) }
     if ($enroll) {
-      if (-not (Test-RpaControlUrl $controlUrl)) { $refusals.Add(("-ControlUrl {0} is not RPA Control's address. Give its https address, such as https://rpa.example.com." -f $controlUrl)) }
-      elseif ($Facts.ControlSettingsProblem -and -not $upgrade) {
+      # A machine enrolled already keeps its enrollment and its route through an upgrade; rpa set-route changes the
+      # route. rpa enroll is the way to switch an install n8n connects to: it keeps the inbound rules until the
+      # enrollment went through. Either is said first, and nothing about the token, which these do not take.
+      if ($upgrade -and [string]$Facts.InstalledConnection -eq 'outbound') { $refusals.Add('This machine is enrolled with RPA Control already, and an upgrade keeps its enrollment and its route. Upgrade it without -ControlUrl, the enrollment token, -Name, -Proxy, its credentials and -ControlCa; to change how it reaches RPA Control, run rpa set-route (rpa.cmd in the install folder), which needs no token.') }
+      elseif (-not (Test-RpaControlUrl $controlUrl)) { $refusals.Add(("-ControlUrl {0} is not RPA Control's address. Give its https address, such as https://rpa.example.com." -f $controlUrl)) }
+      elseif ($upgrade) { $refusals.Add(('RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl {0} (rpa.cmd in the install folder; it reads the token from its input).' -f $controlUrl)) }
+      elseif ($Facts.ControlSettingsProblem) {
         # -Proxy, its credentials or -ControlCa cannot be used as the RPA Supervisor would use them.
         $refusals.Add(('-Proxy, its credentials or -ControlCa cannot be used: {0}' -f $Facts.ControlSettingsProblem))
       }
-      elseif ($Facts.ControlProblem -and -not $upgrade) {
-        # The address did not answer before the first step (ControlProblem says why), by the route and certificate
-        # rule the RPA Supervisor will use: the enrollment, the last step, would fail the same way.
-        $port = '443'
-        if ($controlUrl -match ':([0-9]+)/?$') { $port = $Matches[1] }
-        if ($proxy -or $Parameters.ControlCa) {
-          $refusals.Add(("RPA Control could not be reached at {0} ({1}). Check -Proxy and its credentials, that the proxy lets this machine reach port {2} there, and -ControlCa." -f $controlUrl.TrimEnd('/'), $Facts.ControlProblem.TrimEnd('.'), $port))
-        } else {
-          $refusals.Add(("RPA Control could not be reached at {0} ({1}). Check the name, that this machine can reach port {2} there, and that it trusts the authority that issued RPA Control's certificate. Invoke-WebRequest -UseBasicParsing {0}/healthz shows the same." -f $controlUrl.TrimEnd('/'), $Facts.ControlProblem, $port))
-        }
+      elseif ($Facts.ControlProblem) {
+        # The address did not answer before the first step, by the route and certificate rule the RPA Supervisor will
+        # use: the enrollment, the last step, would fail the same way. ControlProblem says why, and ControlAdvice what
+        # to do for that kind of failure and the route the check took (nothing when the reason says it).
+        $refusal = "RPA Control could not be reached at {0} ({1})." -f $controlUrl.TrimEnd('/'), ([string]$Facts.ControlProblem).TrimEnd('.')
+        if ($Facts.ControlAdvice) { $refusal = '{0} {1}' -f $refusal, $Facts.ControlAdvice }
+        $refusals.Add($refusal)
       }
-      if ($tokenGiven -and $tokenFileGiven) { $refusals.Add('Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.') }
-      elseif (-not $tokenGiven -and -not $tokenFileGiven) { $refusals.Add("-ControlUrl needs the enrollment token RPA Control made for this machine: -EnrollmentTokenFile <file>, or -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString).") }
-      # A machine enrolled already keeps its enrollment and its route through an upgrade; rpa set-route changes the
-      # route. rpa enroll is the way to switch an install n8n connects to: it keeps the inbound rules until the
-      # enrollment went through.
-      if ($upgrade -and [string]$Facts.InstalledConnection -eq 'outbound') { $refusals.Add('This machine is enrolled with RPA Control already, and an upgrade keeps its enrollment and its route. Upgrade it without -ControlUrl, the enrollment token, -Name, -Proxy, its credentials and -ControlCa; to change how it reaches RPA Control, run rpa set-route (rpa.cmd in the install folder), which needs no token.') }
-      elseif ($upgrade) { $refusals.Add(('RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl {0} (rpa.cmd in the install folder; it reads the token from its input).' -f $controlUrl)) }
+      if (-not $upgrade) {
+        if ($tokenGiven -and $tokenFileGiven) { $refusals.Add('Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.') }
+        elseif (-not $tokenGiven -and -not $tokenFileGiven) { $refusals.Add("-ControlUrl needs the enrollment token RPA Control made for this machine: -EnrollmentTokenFile <file>, or -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString).") }
+      }
     }
     if ($outbound) {
       if ($given.Count -gt 0 -or $any -or $includePublic) { $refusals.Add('-AllowFrom, -AllowFromAnyAddress and -IncludePublicNetwork let n8n in through the firewall, and a machine that dials out to RPA Control needs no inbound port. Leave them out.') }

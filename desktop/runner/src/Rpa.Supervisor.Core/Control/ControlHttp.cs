@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
@@ -117,9 +118,11 @@ public sealed class PinnedCa
 /// The HTTP handler of every connection to RPA Control (the enrollment, the installer's check, the machine leg and the
 /// data channels): ControlWebSocketFactory.DefaultHandler's rules (no redirect, cookie or credential of its own, TLS 1.2
 /// or 1.3), the route of ProxySettings for each request, and, when a CA was pinned at enrollment, only a certificate
-/// that chains to it. Nothing turns the certificate check off. Failures on the way come back as ControlRouteException
-/// with a message an operator can act on: the proxy could not be reached, asked for credentials (407) or refused the
-/// tunnel, or the certificate did not chain to the pinned CA.
+/// that chains to it. Nothing turns the certificate check off: the check (CertificateCheck) accepts a certificate
+/// exactly when .NET found nothing wrong with it, and keeps what it found for the message. Failures on the way come back
+/// as ControlRouteException with a message an operator can act on: the proxy could not be reached, asked for
+/// credentials (407) or refused the tunnel, or the certificate was refused, for each cause that applies (it is for
+/// another name; it does not chain to the pinned CA, or without one to an authority Windows trusts).
 /// </summary>
 public static class ControlHttp
 {
@@ -127,11 +130,13 @@ public static class ControlHttp
     public static HttpMessageHandler Handler(ProxySettings proxy, PinnedCa? ca, Action<ControlRoute>? routed = null)
     {
         var routes = new RouteProxy(proxy.Credential);
+        var certificates = new CertificateCheck();
         var inner = ControlWebSocketFactory.DefaultHandler();
         inner.UseProxy = true;
         inner.Proxy = routes;
         if (ca is not null) inner.SslOptions.CertificateChainPolicy = ca.ChainPolicy();
-        return new RouteHandler(proxy, ca, routes, routed) { InnerHandler = inner };
+        inner.SslOptions.RemoteCertificateValidationCallback = certificates.Check;
+        return new RouteHandler(proxy, ca, routes, certificates, routed) { InnerHandler = inner };
     }
 
     /// <summary>
@@ -147,11 +152,58 @@ public static class ControlHttp
         return stored?.ToNetworkCredential() ?? CredentialCache.DefaultNetworkCredentials;
     }
 
-    /// <summary>What TLS says to an operator when a pinned CA refused RPA Control's certificate.</summary>
-    internal static string PinnedRefusal(PinnedCa ca, Exception e) =>
-        $"RPA Control's certificate was refused ({ControlConnector.Explain(e)}): only a certificate that chains to the CA pinned for this machine (SHA-256 {ca.Fingerprints}) is accepted. " +
-        "A proxy that inspects TLS shows this machine a certificate of its own: put RPA Control's host on that proxy's bypass list. " +
-        "If RPA Control's certificate now comes from another CA, give that CA's certificate with -ControlCa (on a machine that is enrolled, with rpa set-route).";
+    /// <summary>What TLS says to an operator when RPA Control's certificate was refused, from what the check found
+    /// (errors, never the text of an exception), for each cause that applies, and what to do about each: it is not for
+    /// host; it does not chain to the pinned CA (ca), or without one the Windows trust store does not accept its chain.
+    /// The pinned CA and a proxy that inspects TLS are named only when the chain is a cause.</summary>
+    internal static string CertificateRefusal(PinnedCa? ca, string host, SslPolicyErrors errors, Exception e)
+    {
+        var name = errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch);
+        var chain = ChainRefused(errors);
+        var causes = new List<string>();
+        if (name) causes.Add($"it is not for {host}");
+        if (chain) causes.Add(ca is null
+            ? "the Windows trust store does not accept its chain"
+            : $"only a certificate that chains to the CA pinned for this machine (SHA-256 {ca.Fingerprints}) is accepted");
+        var text = new StringBuilder($"RPA Control's certificate was refused ({ControlConnector.Explain(e)}): {string.Join(", and ", causes)}.");
+        if (name) text.Append($" Use a name it is for in RPA Control's address, or give RPA Control a certificate for {host}.");
+        if (chain)
+        {
+            text.Append(" A proxy that inspects TLS shows this machine a certificate of its own: put RPA Control's host on that proxy's bypass list.");
+            text.Append(ca is null
+                ? " If RPA Control's certificate comes from your own CA, give that CA's certificate with -ControlCa (on a machine that is enrolled, with rpa set-route)."
+                : " If RPA Control's certificate now comes from another CA, give that CA's certificate with -ControlCa (on a machine that is enrolled, with rpa set-route).");
+        }
+        return text.ToString();
+    }
+
+    // Whether the chain is a cause: anything the check found besides the name (no certificate counts as one).
+    private static bool ChainRefused(SslPolicyErrors errors) => (errors & ~SslPolicyErrors.RemoteCertificateNameMismatch) != SslPolicyErrors.None;
+
+    /// <summary>The check of RPA Control's certificate in TLS. It accepts a certificate exactly when .NET found nothing
+    /// wrong with it (with the pinned CA's chain policy, when one is pinned), as TLS does without a check of its own, and
+    /// keeps what it found wrong with the last certificate it refused for each host (under "" when TLS names no host),
+    /// for the message (CertificateRefusal).
+    /// </summary>
+    private sealed class CertificateCheck
+    {
+        private readonly ConcurrentDictionary<string, SslPolicyErrors> _refused = new(StringComparer.OrdinalIgnoreCase);
+
+        public bool Check(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
+        {
+            var key = sender is SslStream { TargetHostName: { Length: > 0 } host } ? Key(host) : "";
+            if (errors == SslPolicyErrors.None) _refused.TryRemove(key, out _);
+            else _refused[key] = errors;
+            return errors == SslPolicyErrors.None;
+        }
+
+        /// <summary>What was wrong with the certificate of url's host the check refused last, or null when it refused
+        /// none since it last accepted one (TLS then failed before any certificate was checked).</summary>
+        public SslPolicyErrors? Refused(Uri url) =>
+            _refused.TryGetValue(Key(url.IdnHost), out var errors) || _refused.TryGetValue("", out errors) ? errors : null;
+
+        private static string Key(string host) => host.Trim('[', ']').TrimEnd('.');
+    }
 
     // The proxy SocketsHttpHandler asks for each request: the route RouteHandler decided for the request's host just
     // before. A request it decided nothing for (none can come any other way) goes to a host that does not exist, so it
@@ -187,7 +239,7 @@ public static class ControlHttp
         private static string ProxyKey(Uri proxy) => $"{proxy.IdnHost}:{proxy.Port}".ToLowerInvariant();
     }
 
-    private sealed class RouteHandler(ProxySettings settings, PinnedCa? ca, RouteProxy routes, Action<ControlRoute>? routed) : DelegatingHandler
+    private sealed class RouteHandler(ProxySettings settings, PinnedCa? ca, RouteProxy routes, CertificateCheck certificates, Action<ControlRoute>? routed) : DelegatingHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -200,18 +252,24 @@ public static class ControlHttp
             {
                 return await base.SendAsync(request, cancellationToken);
             }
-            catch (Exception e) when (Explain(e, route) is { } routeProblem)
+            catch (Exception e) when (Explain(e, url, route) is { } routeProblem)
             {
                 throw routeProblem;
             }
         }
 
-        // The failure as a ControlRouteException when the route or the pinned CA explains it, else null (it goes on as it is).
-        private ControlRouteException? Explain(Exception e, ControlRoute route)
+        // The failure as a ControlRouteException when the route or the certificate check explains it, else null (it goes
+        // on as it is).
+        private ControlRouteException? Explain(Exception e, Uri url, ControlRoute route)
         {
             if (e is OperationCanceledException) return null;
-            if (ca is not null && Find<AuthenticationException>(e) is not null)
-                return new ControlRouteException(ControlRouteProblem.PinnedCa, PinnedRefusal(ca, e), e);
+            // TLS refused RPA Control's certificate: why, from what the check found. A TLS failure the check found
+            // nothing for is the pinned CA's, as before, when one is pinned (TLS refuses any other chain), and goes on as
+            // it is without one.
+            if (Find<AuthenticationException>(e) is not null
+                && (certificates.Refused(url) ?? (ca is not null ? (SslPolicyErrors?)SslPolicyErrors.RemoteCertificateChainErrors : null)) is { } errors)
+                return new ControlRouteException(ca is not null && ChainRefused(errors) ? ControlRouteProblem.PinnedCa : ControlRouteProblem.Certificate,
+                    CertificateRefusal(ca, url.Host, errors, e), e);
             if (route.Proxy is not { } proxy) return null;
             var where = route switch
             {
@@ -263,14 +321,79 @@ public static class ControlHttp
     }
 }
 
+/// <summary>Why RPA Control did not answer (Reason, in words a log may show) and what to do about it for that kind of
+/// failure and the route the request took (Advice; none when Reason says it already, as the messages of
+/// ControlRouteException do).</summary>
+public sealed record ReachProblem(string Reason, string? Advice)
+{
+    /// <summary>Both as one text.</summary>
+    public override string ToString() => Advice is null ? Reason : $"{Reason.TrimEnd('.')}. {Advice}";
+}
+
 /// <summary>Whether RPA Control answers at a URL, as the installer asks before its first step: GET /healthz through the
 /// handler the RPA Supervisor will use (its proxy and its certificate rule), within 10 s, nothing else sent.</summary>
 public static class ControlReach
 {
     public static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
 
+    /// <summary>The kind of a failure, from the exceptions .NET threw, never from their messages.</summary>
+    internal enum Failure
+    {
+        /// <summary>A ControlRouteException: its message says what to do (a proxy, a certificate).</summary>
+        Explained,
+        /// <summary>The name has no address.</summary>
+        Name,
+        /// <summary>Nothing took the connection (refused, unreachable).</summary>
+        Connection,
+        /// <summary>No answer within Limit.</summary>
+        Timeout,
+        /// <summary>Something answered /healthz with another status than 200.</summary>
+        Answer,
+        Other,
+    }
+
     /// <summary>Null when /healthz answered 200, else why not, in words a log may show.</summary>
-    public static async Task<string?> ProblemAsync(HttpMessageInvoker http, Uri service, CancellationToken ct, TimeProvider? time = null)
+    public static async Task<string?> ProblemAsync(HttpMessageInvoker http, Uri service, CancellationToken ct, TimeProvider? time = null) =>
+        (await FailureAsync(http, service, ct, time))?.Reason;
+
+    /// <summary>Null when /healthz answered 200 by transport's route and certificate rule, else why not and what to do
+    /// (Advice) for the route the request took. routed is called with each route a request takes.</summary>
+    public static async Task<ReachProblem?> CheckAsync(ControlTransport transport, Uri service, Action<ControlRoute>? routed, CancellationToken ct, TimeProvider? time = null)
+    {
+        ControlRoute? taken = null;
+        using var handler = transport.Handler(route =>
+        {
+            taken = route;
+            routed?.Invoke(route);
+        });
+        using var http = new HttpMessageInvoker(handler);
+        if (await FailureAsync(http, service, ct, time) is not { } failure) return null;
+        return new ReachProblem(failure.Reason, Advice(failure.Kind, taken, service));
+    }
+
+    /// <summary>What to do about a failure of kind for RPA Control at service, by the route the request took (taken; null
+    /// when none was decided): direct, or through a proxy (given for this machine, or the machine's WinHTTP proxy). Null
+    /// for a failure whose reason says it (Explained).</summary>
+    internal static string? Advice(Failure kind, ControlRoute? taken, Uri service)
+    {
+        if (kind == Failure.Explained) return null;
+        var at = $"{service.Host} port {service.Port}";
+        if (kind == Failure.Answer) return $"Check that {at} is RPA Control's address, and that RPA Control has started.";
+        if (taken is { Proxy: not null }) return $"The connection went {taken.Describe()}: check that this proxy lets this machine reach {at}.";
+        // Directly: say so when the WinHTTP settings or the PAC file sent it that way.
+        var how = taken is { Source: not ProxySource.Direct } ? $" The connection went {taken.Describe()}." : "";
+        return kind switch
+        {
+            Failure.Name => $"This machine's DNS does not know {service.Host}: check the name, or add it to DNS or to this machine's hosts file.{how}",
+            Failure.Connection => $"Nothing took the connection at {at}: check that RPA Control runs there and that no firewall blocks that port.{how}",
+            Failure.Timeout => $"Check that RPA Control runs at {at} and that no firewall drops that port.{how}",
+            _ => $"Check the name, and that this machine can reach {at}.{how}",
+        };
+    }
+
+    private sealed record Attempt(Failure Kind, string Reason);
+
+    private static async Task<Attempt?> FailureAsync(HttpMessageInvoker http, Uri service, CancellationToken ct, TimeProvider? time)
     {
         var url = new UriBuilder(new Uri(service, "/healthz")) { Scheme = Uri.UriSchemeHttps, Port = service.Port }.Uri;
         using var limit = new CancellationTokenSource(Limit, time ?? TimeProvider.System);
@@ -279,16 +402,44 @@ public static class ControlReach
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             using var response = await http.SendAsync(request, linked.Token);
-            return response.StatusCode == HttpStatusCode.OK ? null : $"/healthz answered HTTP {(int)response.StatusCode}";
+            return response.StatusCode == HttpStatusCode.OK ? null : new Attempt(Failure.Answer, $"/healthz answered HTTP {(int)response.StatusCode}");
         }
         catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            return $"no answer within {Limit.TotalSeconds:0} s";
+            return new Attempt(Failure.Timeout, $"no answer within {Limit.TotalSeconds:0} s");
         }
         catch (Exception e) when (e is HttpRequestException or IOException or SocketException)
         {
-            return ControlConnector.Explain(e);
+            return new Attempt(KindOf(e), ControlConnector.Explain(e));
         }
+    }
+
+    /// <summary>The kind of e: by its types and the operating system's error code under it, never by a message.</summary>
+    internal static Failure KindOf(Exception e)
+    {
+        if (ControlRouteException.In(e) is not null) return Failure.Explained;
+        for (var x = (Exception?)e; x is not null; x = x.InnerException)
+        {
+            if (x is SocketException socket)
+                return socket.SocketErrorCode switch
+                {
+                    SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain => Failure.Name,
+                    SocketError.ConnectionRefused or SocketError.TimedOut or SocketError.HostUnreachable or SocketError.NetworkUnreachable
+                        or SocketError.HostDown or SocketError.NetworkDown => Failure.Connection,
+                    _ => Failure.Other,
+                };
+        }
+        for (var x = (Exception?)e; x is not null; x = x.InnerException)
+        {
+            if (x is HttpRequestException http)
+                return http.HttpRequestError switch
+                {
+                    HttpRequestError.NameResolutionError => Failure.Name,
+                    HttpRequestError.ConnectionError => Failure.Connection,
+                    _ => Failure.Other,
+                };
+        }
+        return Failure.Other;
     }
 }
 

@@ -1847,6 +1847,9 @@ Describe 'Get-RpaInstallPlan' {
       @{ Why = '-WithBrowser'; Change = @{ WithBrowser = $true }; Upgrade = $false; Expected = '-WithBrowser is for a machine n8n connects to: through RPA Control n8n reaches the runner only. Leave out -WithBrowser.' }
       @{ Why = 'an install that is there'; Change = @{}; Upgrade = $true; Expected = 'RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl https://rpa.example.com (rpa.cmd in the install folder; it reads the token from its input).' }
       @{ Why = 'an install that dials out already, with -ControlUrl and a route'; Change = @{ Proxy = 'http://proxy.example.com:3128' }; Upgrade = $true; Outbound = $true; Expected = 'This machine is enrolled with RPA Control already, and an upgrade keeps its enrollment and its route. Upgrade it without -ControlUrl, the enrollment token, -Name, -Proxy, its credentials and -ControlCa; to change how it reaches RPA Control, run rpa set-route (rpa.cmd in the install folder), which needs no token.' }
+      # The refusal that applies comes alone: nothing asks for a token these do not take.
+      @{ Why = 'an install that dials out already, with -ControlUrl and -ControlCa and no token'; Change = @{ EnrollmentTokenFile = $null; ControlCa = 'C:\ca.pem' }; Upgrade = $true; Outbound = $true; Expected = 'This machine is enrolled with RPA Control already, and an upgrade keeps its enrollment and its route. Upgrade it without -ControlUrl, the enrollment token, -Name, -Proxy, its credentials and -ControlCa; to change how it reaches RPA Control, run rpa set-route (rpa.cmd in the install folder), which needs no token.' }
+      @{ Why = 'an install that is there, with -ControlUrl and no token'; Change = @{ EnrollmentTokenFile = $null }; Upgrade = $true; Expected = 'RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl https://rpa.example.com (rpa.cmd in the install folder; it reads the token from its input).' }
     ) {
       $facts = New-TestFacts
       if ($Upgrade) { $facts = New-UnattendedFacts @{ InstalledBrowser = $false; InstalledBrowserPort = $null } }
@@ -1858,13 +1861,18 @@ Describe 'Get-RpaInstallPlan' {
 
     # Before the first step the installer asks RPA Control's /healthz (Get-RpaControlProblem): an address that does not
     # answer would fail the enrollment, the last step, after everything else was done.
-    It 'refuses an address that did not answer before anything changes, with the port it tried: <Url>' -ForEach @(
-      @{ Url = 'https://rpa.example.com'; Problem = "The remote name could not be resolved: 'rpa.example.com'"; Expected = "RPA Control could not be reached at https://rpa.example.com (The remote name could not be resolved: 'rpa.example.com'). Check the name, that this machine can reach port 443 there, and that it trusts the authority that issued RPA Control's certificate. Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz shows the same." }
-      @{ Url = 'https://127.0.0.1:8443/'; Problem = 'The underlying connection was closed: Could not establish trust relationship for the SSL/TLS secure channel'; Expected = "RPA Control could not be reached at https://127.0.0.1:8443 (The underlying connection was closed: Could not establish trust relationship for the SSL/TLS secure channel). Check the name, that this machine can reach port 8443 there, and that it trusts the authority that issued RPA Control's certificate. Invoke-WebRequest -UseBasicParsing https://127.0.0.1:8443/healthz shows the same." }
+    # After the reason, what RpaSupervisor.exe check said to do for that kind of failure and the route it took
+    # (ControlAdvice): with -ControlCa and no proxy, nothing about a proxy. A reason that says what to do (a proxy's
+    # 407, a refused certificate) stands alone.
+    It 'refuses an address that did not answer before anything changes, and says what the check said to do: <Why>' -ForEach @(
+      @{ Why = 'a name with no address, -ControlCa and no proxy'; Url = 'https://rpa-nodns.example.com'; Change = @{ ControlCa = 'C:\ca.pem' }; Problem = 'The requested name is valid, but no data of the requested type was found (SocketException: NoData)'; Advice = "This machine's DNS does not know rpa-nodns.example.com: check the name, or add it to DNS or to this machine's hosts file."; Expected = "RPA Control could not be reached at https://rpa-nodns.example.com (The requested name is valid, but no data of the requested type was found (SocketException: NoData)). This machine's DNS does not know rpa-nodns.example.com: check the name, or add it to DNS or to this machine's hosts file." }
+      @{ Why = 'nothing took the connection, with a slash after the port'; Url = 'https://127.0.0.1:8443/'; Change = @{}; Problem = 'No connection could be made because the target machine actively refused it. (SocketException: ConnectionRefused)'; Advice = 'Nothing took the connection at 127.0.0.1 port 8443: check that RPA Control runs there and that no firewall blocks that port.'; Expected = 'RPA Control could not be reached at https://127.0.0.1:8443 (No connection could be made because the target machine actively refused it. (SocketException: ConnectionRefused)). Nothing took the connection at 127.0.0.1 port 8443: check that RPA Control runs there and that no firewall blocks that port.' }
+      @{ Why = 'a reason that says what to do'; Url = 'https://rpa.example.com'; Change = @{ ControlCa = 'C:\ca.pem' }; Problem = "RPA Control's certificate was refused (made up): it is not for rpa.example.com. Use a name it is for in RPA Control's address, or give RPA Control a certificate for rpa.example.com."; Advice = $null; Expected = "RPA Control could not be reached at https://rpa.example.com (RPA Control's certificate was refused (made up): it is not for rpa.example.com. Use a name it is for in RPA Control's address, or give RPA Control a certificate for rpa.example.com)." }
     ) {
-      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ ControlUrl = $Url }) -Facts (New-TestFacts @{ ControlProblem = $Problem })
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters (@{ ControlUrl = $Url } + $Change)) -Facts (New-TestFacts @{ ControlProblem = $Problem; ControlAdvice = $Advice })
       $plan.Refusals | Should -BeExactly @($Expected)
       $plan.Steps.Count | Should -Be 0
+      ($plan.Refusals -join "`n") | Should -Not -Match 'Check -Proxy|Invoke-WebRequest'
     }
 
     It 'asks RPA Control by the RPA Supervisor''s own route and certificate rule (RpaSupervisor.exe check), and sends no token' {
@@ -1960,10 +1968,10 @@ Describe 'Get-RpaInstallPlan' {
       }
     }
 
-    It 'refuses an address that did not answer through -Proxy or with -ControlCa, and says what to check' {
-      $problem = "The proxy proxy.example.com:3128 asks for a user name and password (HTTP 407), and did not take this machine's account."
+    It 'refuses an address that did not answer through -Proxy, with the reason that says what to do and nothing after it' {
+      $problem = "the proxy proxy.example.com:3128 asks for a user name and password (HTTP 407), and did not take this machine's account. Give -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential; on a machine that is enrolled, with rpa set-route)."
       $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ Proxy = 'http://proxy.example.com:3128'; ControlCa = 'C:\ca.pem' }) -Facts (New-TestFacts @{ ControlProblem = $problem })
-      $plan.Refusals | Should -BeExactly @("RPA Control could not be reached at https://rpa.example.com (The proxy proxy.example.com:3128 asks for a user name and password (HTTP 407), and did not take this machine's account). Check -Proxy and its credentials, that the proxy lets this machine reach port 443 there, and -ControlCa.")
+      $plan.Refusals | Should -BeExactly @("RPA Control could not be reached at https://rpa.example.com (the proxy proxy.example.com:3128 asks for a user name and password (HTTP 407), and did not take this machine's account. Give -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential; on a machine that is enrolled, with rpa set-route)).")
     }
 
     It 'never says the proxy''s password' {
@@ -3525,6 +3533,15 @@ Describe 'install.json' {
     $record.allowFrom | Should -BeExactly 'none'
     $json = $record | ConvertTo-Json -Depth 5 | ConvertFrom-Json
     @($json.listenAddresses) | Should -BeExactly @('127.0.0.1')
+    # An install that enrolls the machine leaves connection out until its enroll step, which sets it: the RPA
+    # Supervisor starts before that step, and must not report the machine as not enrolled meanwhile. It listens on
+    # 127.0.0.1 only all the same.
+    $plan.Steps = @('write install.json', 'register the supervisor service', 'enroll this machine with RPA Control')
+    $record = New-TestRecord $plan $null @{ Unattended = $true; NoBrowser = $true; AllowFrom = @() }
+    $record.Contains('connection') | Should -BeFalse
+    $record.mode | Should -BeExactly 'unattended'
+    @($record.listenAddresses) | Should -BeExactly @('127.0.0.1')
+    $record.allowFrom | Should -BeExactly 'none'
     # An upgrade of a machine rpa enroll switched keeps where its supervisor listens and what its record lets in.
     $previous = '{ "user": "rpa-runner", "autoSignIn": false, "allowFrom": ["10.0.0.5"], "publicNetwork": true, "mode": "unattended", "connection": "outbound", "listenAddresses": ["0.0.0.0"], "signInChanges": [] }' | ConvertFrom-Json
     $record = New-TestRecord @{ Steps = @(); AllowFrom = $null; PublicNetwork = $false; Unattended = $true; IdleSeconds = 15; Outbound = $true } $previous @{ Unattended = $true; NoBrowser = $true; AllowFrom = @() }
@@ -5657,7 +5674,7 @@ Describe 'Show-RpaConnection.ps1' {
       $output | Should -Contain 'Mode: unattended. The RPA Supervisor signs rpa-runner in when n8n connects, and out 15 s after the last connection.'
       $output | Should -Contain "Supervisor: the service RPA Supervisor is not registered. Run Install-Rpa.ps1 -Unattended again."
       @($output | Where-Object { $_ -like 'Sessions of rpa-runner: *' -or $_ -like 'Session of rpa-runner: *' }).Count | Should -BeGreaterThan 0
-      $output | Should -Contain "Supervisor's last failure: $failure"
+      $output | Should -Contain "Last sign-in or sign-out failure of rpa-runner: $failure"
       $output | Should -Contain "Supervisor log: $(Join-Path $script:SupervisorDir 'supervisor.log')"
       # What n8n needs stays as in the signed-in mode: the public ports, which the supervisor listens on.
       $output | Should -Contain "Runner fingerprint: $($script:RunnerFingerprint)"
@@ -5668,9 +5685,9 @@ Describe 'Show-RpaConnection.ps1' {
 
     It 'says when no failure is recorded' {
       Set-Content -LiteralPath $script:StateFile -Value (@{ sessionId = 3; logonTime = '2026-11-10T10:00:00+00:00'; lastFailure = $null } | ConvertTo-Json)
-      @(& $script:ShowScript) | Should -Contain "Supervisor's last failure: none recorded"
+      @(& $script:ShowScript) | Should -Contain 'Last sign-in or sign-out failure of rpa-runner: none recorded'
       Remove-Item -LiteralPath $script:StateFile
-      @(& $script:ShowScript) | Should -Contain "Supervisor's last failure: none recorded"
+      @(& $script:ShowScript) | Should -Contain 'Last sign-in or sign-out failure of rpa-runner: none recorded'
     }
 
     # As for the bot user, or a window that is not run as administrator: the file is there and cannot be read.
@@ -5679,7 +5696,7 @@ Describe 'Show-RpaConnection.ps1' {
       if ($env:OS -eq 'Windows_NT') { & icacls.exe $script:StateFile /inheritance:r | Out-Null } else { & chmod 000 $script:StateFile }
       try {
         $output = @(& $script:ShowScript)
-        $output | Should -Contain "Supervisor's last failure: $($script:StateFile) can be read by administrators only; run this from an administrator PowerShell."
+        $output | Should -Contain "Last sign-in or sign-out failure of rpa-runner: $($script:StateFile) can be read by administrators only; run this from an administrator PowerShell."
         $output | Should -Contain "Supervisor log: $(Join-Path $script:SupervisorDir 'supervisor.log')"
         ($output -join "`n") | Should -Not -Match 'none recorded|made up'
       } finally {
@@ -5697,7 +5714,7 @@ Describe 'Show-RpaConnection.ps1' {
       try {
         $output = @(& $script:ShowScript)
         $output | Should -Contain 'Supervisor: running'
-        $output | Should -Contain "Supervisor's last failure: $blocked"
+        $output | Should -Contain "Last sign-in or sign-out failure of rpa-runner: $blocked"
         $output | Should -Contain "Supervisor: sign-ins are blocked until the service is restarted. Store the right password with rpa set-password, which restarts it, or fix the cause and run: Restart-Service 'RPA Supervisor'"
         # Written before the service started: that block ended with the restart.
         (Get-Item -LiteralPath $script:StateFile).LastWriteTime = (Get-Process -Id $PID).StartTime.AddMinutes(-1)
@@ -5705,6 +5722,41 @@ Describe 'Show-RpaConnection.ps1' {
       } finally {
         Remove-Item -LiteralPath function:\Get-CimInstance
         Remove-Item -LiteralPath $script:StateFile -Force
+      }
+    }
+
+    # An enrolled machine: whether the RPA Supervisor is connected to RPA Control now, as it wrote into its state file
+    # last (control), and only while the service runs. The service is made up as above.
+    It 'says for an enrolled machine whether the RPA Supervisor is connected to RPA Control now and, when it is not, the last reason' {
+      $connectionFile = Join-Path $script:MadeUpData 'connection.json'
+      Set-Content -LiteralPath $connectionFile -Value (@{ url = 'https://rpa.example.com/'; machineId = '6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b'; keyName = 'rpa-machine-0a1b2c3d' } | ConvertTo-Json)
+      $connected = 'connected as BOTPC-01 in pool erp, since 2026-12-04 09:30:00 UTC'
+      $ended = 'not connected: at 2026-12-04 09:41:07 UTC the connection ended: no answer within 10 s. It connects again'
+      function global:Get-CimInstance { [pscustomobject]@{ State = 'Running'; ProcessId = $PID } }
+      try {
+        Set-Content -LiteralPath $script:StateFile -Value (@{ lastFailure = $null; control = $connected } | ConvertTo-Json)
+        $output = @(& $script:ShowScript -Status)
+        $output | Should -Contain "Connection to RPA Control: $connected."
+        $output | Should -Contain 'Last sign-in or sign-out failure of rpa-runner: none recorded'
+        $where = 'RPA Control: https://rpa.example.com/, machine id 6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b. Its connection errors are in ' + (Join-Path $script:SupervisorDir 'supervisor.log')
+        $output | Should -Contain $where
+        $output.IndexOf("Connection to RPA Control: $connected.") | Should -Be ($output.IndexOf($where) + 1)
+        Set-Content -LiteralPath $script:StateFile -Value (@{ lastFailure = $null; control = $ended } | ConvertTo-Json)
+        @(& $script:ShowScript -Status) | Should -Contain "Connection to RPA Control: $ended."
+        Set-Content -LiteralPath $script:StateFile -Value (@{ lastFailure = $null } | ConvertTo-Json)
+        @(& $script:ShowScript -Status) | Should -Contain 'Connection to RPA Control: not known: the RPA Supervisor has not recorded it yet. Its log says more.'
+        # What the service wrote while it ran says nothing once it has stopped.
+        function global:Get-CimInstance { [pscustomobject]@{ State = 'Stopped'; ProcessId = 0 } }
+        Set-Content -LiteralPath $script:StateFile -Value (@{ lastFailure = $null; control = $connected } | ConvertTo-Json)
+        $output = @(& $script:ShowScript -Status)
+        $output | Should -Contain 'Connection to RPA Control: not connected: the service RPA Supervisor, which holds the connection, does not run.'
+        ($output -join "`n") | Should -Not -Match 'connected as BOTPC-01'
+        # Without connection.json the machine is not enrolled, and nothing is said about a connection.
+        Remove-Item -LiteralPath $connectionFile -Force
+        ((@(& $script:ShowScript -Status)) -join "`n") | Should -Not -Match 'Connection to RPA Control'
+      } finally {
+        Remove-Item -LiteralPath function:\Get-CimInstance
+        Remove-Item -LiteralPath $connectionFile, $script:StateFile -Force -ErrorAction SilentlyContinue
       }
     }
   }
@@ -6103,7 +6155,7 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
             '2026-12-03T08:00:01.000Z INFO The RPA Supervisor started.'
             ('2026-12-03T08:00:02.000Z FAIL The connection to RPA Control stopped: Bearer {0}' -f $s['bearer token'])
           ) -join "`r`n") + "`r`n")
-      Write-Utf8 (Join-Path $supervisor 'supervisor-state.json') (@{ sessionId = 3; logonTime = '2026-12-03T07:59:00Z'; lastFailure = ('WrongPassword: {0}' -f $s['client key']); password = $s['bot user password'] } | ConvertTo-Json)
+      Write-Utf8 (Join-Path $supervisor 'supervisor-state.json') (@{ sessionId = 3; logonTime = '2026-12-03T07:59:00Z'; lastFailure = ('WrongPassword: {0}' -f $s['client key']); control = 'connected as BOTPC-01 in pool erp, since 2026-12-03 08:00:03 UTC'; password = $s['bot user password'] } | ConvertTo-Json)
       Write-Utf8 (Join-Path $install 'install.log') ('rpa enroll: {0} Bearer {1}' -f $s['enrollment token'], $s['bearer token'])
       Set-RpaTestInstall @{
         version = '0.3.0'; user = 'rpa-runner'; mode = 'unattended'; connection = 'outbound'; runnerPort = 8765; runnerInnerPort = 18765; idleSeconds = 15
@@ -6229,8 +6281,9 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $policy.allowedApps[0].exe | Should -BeExactly 'ErpDemo.exe'
       $policy.allowedApps[0].allowedArgs | Should -Match '^\(1 argument lists; left out'
       $state = Get-ZipText $path 'supervisor-state.json' | ConvertFrom-Json
-      @($state.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('sessionId', 'logonTime', 'lastFailure')
+      @($state.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('sessionId', 'logonTime', 'lastFailure', 'control')
       $state.lastFailure | Should -BeExactly 'WrongPassword: [redacted]'
+      $state.control | Should -BeExactly 'connected as BOTPC-01 in pool erp, since 2026-12-03 08:00:03 UTC'
     }
 
     It 'says what it is about the machine, the last error, and what it did not read and why' {
@@ -6567,7 +6620,9 @@ public static class Program {
     # and whether its input held the token (enroll only) and, with --proxy-credential, the proxy's user name and
     # password, one line each, and nothing after them (never what it read). For an address with "echo" in it, it
     # repeats the user name and password in its error output and fails; with "settings", it refuses the settings
-    # (exit 2); with "down", it says the proxy could not be reached (exit 1).
+    # (exit 2); with "down", it says the proxy could not be reached (exit 1); with "nodns", it says why on one line and
+    # what to do on the next (exit 1); with "repeat", it repeats the proxy it read in a line of its output and of its
+    # error output, as set-route says the proxy, and succeeds.
     $script:ProxyUser = 'bot-user@corp.example.com'
     # The key a hosted proxy puts in its PAC file's query (made up).
     $script:PacKey = 'pac-key-' + [guid]::NewGuid().ToString('N')
@@ -6581,9 +6636,9 @@ public static class Program {
   public static int Main(string[] args) {
     foreach (string arg in args) System.Console.WriteLine("[" + arg + "]");
     if (args.Length > 0 && args[0] == "enroll") System.Console.WriteLine(System.Console.In.ReadLine() == "TOKEN" ? "token on the input" : "no token on the input");
-    string user = null, password = null;
+    string user = null, password = null, proxy = null;
     if (System.Array.IndexOf(args, "--proxy") >= 0) {
-      string proxy = System.Console.In.ReadLine();
+      proxy = System.Console.In.ReadLine();
       System.Console.WriteLine(proxy == "http://proxy.example.com:3128" ? "proxy address on the input" : proxy == "https://wpad.example.com/proxy.pac?key=PACKEY" ? "PAC URL on the input" : "no proxy on the input");
     }
     if (System.Array.IndexOf(args, "--proxy-credential") >= 0) {
@@ -6596,6 +6651,8 @@ public static class Program {
     foreach (string arg in args) if (arg.Contains("echo")) { System.Console.Error.WriteLine("The proxy did not take " + user + " and " + password + "."); return 1; }
     foreach (string arg in args) if (arg.Contains("settings")) { System.Console.Error.WriteLine("The certificate in the CA file is not a root CA."); return 2; }
     foreach (string arg in args) if (arg.Contains("down")) { System.Console.Error.WriteLine("The proxy proxy.example.com:3128 could not be reached."); return 1; }
+    foreach (string arg in args) if (arg.Contains("nodns")) { System.Console.Error.WriteLine("No such host is known. (SocketException: HostNotFound)"); System.Console.Error.WriteLine("This machine's DNS does not know nodns.example.com: check the name, or add it to DNS or to this machine's hosts file."); return 1; }
+    foreach (string arg in args) if (arg.Contains("repeat")) { System.Console.WriteLine("Proxy: " + proxy + "/ (none was given before)."); System.Console.Error.WriteLine("The proxy " + proxy + " answered."); }
     return 0;
   }
 }
@@ -6623,14 +6680,35 @@ public static class Program {
   }
 
   It 'checks RPA Control by the same route before the install: <Why>' -Skip:($env:OS -ne 'Windows_NT') -ForEach @(
-    @{ Why = 'it answered'; Url = 'https://rpa.example.com'; Problem = $null; Settings = $null }
-    @{ Why = 'the program refused the settings'; Url = 'https://settings.example.com'; Problem = $null; Settings = 'The certificate in the CA file is not a root CA.' }
-    @{ Why = 'the proxy could not be reached'; Url = 'https://down.example.com'; Problem = 'The proxy proxy.example.com:3128 could not be reached'; Settings = $null }
-    @{ Why = 'the program repeated the credentials'; Url = 'https://echo.example.com'; Problem = 'The proxy did not take <hidden> and <hidden>'; Settings = $null }
+    @{ Why = 'it answered'; Url = 'https://rpa.example.com'; Problem = $null; Advice = $null; Settings = $null }
+    @{ Why = 'the program refused the settings'; Url = 'https://settings.example.com'; Problem = $null; Advice = $null; Settings = 'The certificate in the CA file is not a root CA.' }
+    @{ Why = 'the proxy could not be reached'; Url = 'https://down.example.com'; Problem = 'The proxy proxy.example.com:3128 could not be reached'; Advice = $null; Settings = $null }
+    @{ Why = 'the program repeated the credentials'; Url = 'https://echo.example.com'; Problem = 'The proxy did not take <hidden> and <hidden>'; Advice = $null; Settings = $null }
+    @{ Why = 'the program said why and what to do'; Url = 'https://nodns.example.com'; Problem = 'No such host is known. (SocketException: HostNotFound)'; Advice = "This machine's DNS does not know nodns.example.com: check the name, or add it to DNS or to this machine's hosts file."; Settings = $null }
   ) {
     $check = InModuleScope RpaInstall -Parameters @{ Exe = $script:RouteExe; Url = $Url; Credential = $script:ProxyCredential } { Get-RpaControlProblem $Url $Exe 'http://proxy.example.com:3128' $Credential 'C:\ca.pem' }
     $check.Problem | Should -Be $Problem
+    $check.Advice | Should -Be $Advice
     $check.Settings | Should -Be $Settings
+  }
+
+  # The proxy's address is no secret: what RpaSupervisor.exe says about it shows it. A PAC URL's query (a key) and a
+  # user name and password in a URL (which -Proxy refuses before) are never shown, whatever the program repeats.
+  It 'shows the proxy''s address in what RpaSupervisor.exe says, and never a PAC URL''s query or a user name and password: <Why>' -Skip:($env:OS -ne 'Windows_NT') -ForEach @(
+    @{ Why = 'an address'; Proxy = 'http://127.0.0.1:3128'; Shown = 'Proxy: http://127.0.0.1:3128/ (none was given before).'; Secrets = @() }
+    @{ Why = 'a PAC URL with a key in its query'; Proxy = 'https://wpad.example.com/proxy.pac?key=made-up-pac-key-7c1d'; Shown = 'Proxy: https://wpad.example.com/proxy.pac<hidden>/ (none was given before).'; Secrets = @('made-up-pac-key-7c1d') }
+    @{ Why = 'a user name and password in the URL'; Proxy = 'http://bot:s3cr3tq@proxy.example.com:3128'; Shown = 'Proxy: <hidden>/ (none was given before).'; Secrets = @('bot', 's3cr3tq') }
+  ) {
+    $secure = New-Object Security.SecureString
+    foreach ($char in $Proxy.ToCharArray()) { $secure.AppendChar($char) }
+    foreach ($given in $Proxy, $secure) {
+      $result = InModuleScope RpaInstall -Parameters @{ Exe = $script:RouteExe; Proxy = $given } {
+        Invoke-RpaSupervisorProgram $Exe ('set-route --url "https://repeat.example.com"' + (Get-RpaRouteArguments $Proxy $null '')) (Get-RpaRouteLines $Proxy $null) 60 'set-route'
+      }
+      $result.Code | Should -Be 0
+      @($result.Output -split "`r?`n") | Should -Contain $Shown
+      foreach ($secret in $Secrets) { ($result.Output + $result.Error) | Should -Not -Match ([regex]::Escape($secret)) }
+    }
   }
 
   # PowerShell's module logging records the value given to each parameter of a module's function, and a PAC URL's
@@ -6670,13 +6748,14 @@ public static class Program {
       # The credential goes on whole, so that no command is given its user name (Invoke-RpaSupervisorProgram writes it).
       $lines = InModuleScope RpaInstall -Parameters @{ Proxy = $proxy; Credential = $script:ProxyCredential } { Get-RpaRouteLines $Proxy $Credential }
       $lines.Count | Should -Be 2
-      $lines[0] | Should -BeExactly $proxy
+      $lines[0] | Should -BeOfType [hashtable]
+      $lines[0].Proxy | Should -BeExactly $proxy
       [object]::ReferenceEquals($lines[1], $script:ProxyCredential) | Should -BeTrue
       # The module holds the proxy as a SecureString (Get-RpaProxyParameter), which goes on as it is.
       $secure = New-Object Security.SecureString
       foreach ($char in $proxy.ToCharArray()) { $secure.AppendChar($char) }
       $lines = InModuleScope RpaInstall -Parameters @{ Proxy = $secure; Credential = $script:ProxyCredential } { Get-RpaRouteLines $Proxy $Credential }
-      [object]::ReferenceEquals($lines[0], $secure) | Should -BeTrue
+      [object]::ReferenceEquals($lines[0].Proxy, $secure) | Should -BeTrue
       (InModuleScope RpaInstall -Parameters @{ Proxy = $secure; Credential = $script:ProxyCredential } { Get-RpaRouteArguments $Proxy $Credential 'C:\ca.pem' }) | Should -BeExactly ' --proxy --proxy-credential --ca "C:\ca.pem"'
     }
     $none = InModuleScope RpaInstall { Get-RpaRouteLines '' $null }
@@ -6908,6 +6987,20 @@ public static class Program {
     InModuleScope RpaInstall -Parameters @{ Run = $enrolled; Token = $script:EnrollToken.Secure } { Invoke-RpaEnrollment $Run 'https://keyed.example.com' $Token 6>$null }
     $enrolled.EnrollmentKey | Should -BeNullOrEmpty
     Should -Invoke -ModuleName RpaInstall Restart-Service -Times 1 -Exactly
+  }
+
+  # New-RpaInstallRecord leaves connection out of an install that enrolls the machine; RpaSupervisor.exe enroll sets it
+  # in install.json, and the run's record follows. A machine left not enrolled keeps none.
+  It 'records connection outbound in the run once the enrollment went through, and not before' -Skip:($env:OS -ne 'Windows_NT') {
+    Mock -ModuleName RpaInstall Restart-Service { }
+    $enrolled = @{ Layout = @{ InstallDir = $script:EnrollRoot }; Install = [ordered]@{ mode = 'unattended' } }
+    InModuleScope RpaInstall -Parameters @{ Run = $enrolled; Token = $script:EnrollToken.Secure } { Invoke-RpaEnrollment $Run 'https://keyed.example.com' $Token 6>$null }
+    $enrolled.Install.connection | Should -BeExactly 'outbound'
+    $failed = @{ Layout = @{ InstallDir = $script:EnrollRoot }; Install = [ordered]@{ mode = 'unattended' } }
+    $null = InModuleScope RpaInstall -Parameters @{ Run = $failed; Token = $script:EnrollToken.Secure } {
+      try { Invoke-RpaEnrollment $Run 'https://expired.example.com' $Token 6>$null } catch { }
+    }
+    $failed.Install.Contains('connection') | Should -BeFalse
   }
 
   It 'says what to do for <Code>' -ForEach @(

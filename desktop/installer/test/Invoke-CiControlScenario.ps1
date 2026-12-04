@@ -295,8 +295,8 @@ $line | & dotnet $Scenario --describe-input
   $code = $LASTEXITCODE
   $said | ForEach-Object { Write-Host "  | $_" }
   Assert ($code -eq 0) "rpa set-route with the new proxy password exits 0 (it was $code)"
-  # The proxy's address went to the program on its input, so what it says shows it as <hidden>.
-  Assert (@($said | Where-Object { $_ -like 'Proxy: *, as before.' }).Count -eq 1 -and $said -contains "The proxy's user name and password: the ones given now, kept protected for this machine (DPAPI)." -and @($said | Where-Object { $_ -like "RPA Control's certificate: must chain to the pinned CA (SHA-256 *), as before." }).Count -eq 1) 'it says what changed: the proxy and the CA stay, the credentials are new'
+  # The proxy's address went to the program on its input; it is no secret, so what the program says shows it.
+  Assert ($said -contains "Proxy: $proxyUrl/, as before." -and $said -contains "The proxy's user name and password: the ones given now, kept protected for this machine (DPAPI)." -and @($said | Where-Object { $_ -like "RPA Control's certificate: must chain to the pinned CA (SHA-256 *), as before." }).Count -eq 1) 'it says what changed: the proxy and the CA stay, the credentials are new'
   Assert ($said -contains "This is the same machine: its name, its machine id $($before.machineId) and its key in RPA Control stay as they are, and no enrollment token was used.") 'it says the machine is the same machine'
   Assert ($said -contains 'The RPA Supervisor was restarted and connects to RPA Control by the new route.') 'it restarted the RPA Supervisor'
   $after = [IO.File]::ReadAllText((Join-Path $data 'connection.json'))

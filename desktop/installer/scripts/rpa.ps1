@@ -211,23 +211,26 @@ function Get-RpaRouteArguments($Proxy, [Management.Automation.PSCredential]$Cred
 # them: the proxy (-Proxy, one Test-RpaProxyText accepted), then with -Credential its user name and the password. The
 # installer's module gives the proxy as a SecureString of its text without the spaces around it, and either way the
 # credential goes on whole: PowerShell's module logging records what a command is given, and a PAC URL's query can
-# hold a key. Nothing without a proxy.
+# hold a key. The proxy goes as @{ Proxy = <its text or SecureString> }, so that Invoke-RpaSupervisorProgram knows
+# it for the proxy. Nothing without a proxy.
 function Get-RpaRouteLines($Proxy, [Management.Automation.PSCredential]$Credential) {
   $lines = @()
-  if ($Proxy -is [Security.SecureString]) { $lines += $Proxy }
-  elseif ($Proxy) { $lines += ([string]$Proxy).Trim() }
+  if ($Proxy -is [Security.SecureString]) { $lines += ,@{ Proxy = $Proxy } }
+  elseif ($Proxy) { $lines += ,@{ Proxy = ([string]$Proxy).Trim() } }
   if ($Proxy -and $Credential) { $lines += $Credential }
   ,$lines
 }
 
 # Runs -Exe (RpaSupervisor.exe) with -Arguments and -Lines as its input, one line each, and waits for it, -Seconds at
-# most. A line is a string, a SecureString (the enrollment token, the proxy) or a PSCredential (the proxy's user name
-# and password, two lines): a SecureString or a credential is plain text only inside this function, for the write to
-# the program's input, and never an argument of the program, a parameter of a command or part of a pipeline
-# (PowerShell's module logging records both). Returns the exit code (Code) and what the program wrote to its output
-# (Output) and error output (Error), with every copy of a SecureString line (and of a string line of 4 characters or
-# more, such as a user name) replaced by <hidden>, so that no message of the installer, its install log or a
-# transcript can hold it.
+# most. A line is a string, a SecureString (the enrollment token), the proxy as Get-RpaRouteLines gives it, or a
+# PSCredential (the proxy's user name and password, two lines): a SecureString, the proxy or a credential is plain text
+# only inside this function, for the write to the program's input, and never an argument of the program, a parameter
+# of a command or part of a pipeline (PowerShell's module logging records both). Returns the exit code (Code) and what
+# the program wrote to its output (Output) and error output (Error), with every copy of a SecureString line (and of a
+# string line of 4 characters or more, such as a user name) replaced by <hidden>, so that no message of the installer,
+# its install log or a transcript can hold it. Of the proxy, only what can be secret in it is hidden: a PAC URL's query
+# and fragment (a key), and a user name and password in it (which -Proxy refuses before: then the whole text and each
+# of them). Its scheme, host, port and path are no secret, and show as the program says them.
 function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]]$Lines, [int]$Seconds, [string]$What) {
   $start = New-Object Diagnostics.ProcessStartInfo
   $start.FileName = $Exe
@@ -262,14 +265,33 @@ function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]
       if ($line -is [Management.Automation.PSCredential]) { $parts += @($line.UserName, $line.Password) } else { $parts += ,$line }
     }
     foreach ($line in $parts) {
+      $proxy = $line -is [hashtable]
+      if ($proxy) { $line = $line.Proxy }
       if ($line -is [Security.SecureString]) {
         $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($line)
         $pointers += $pointer
         $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
-        $hidden += $plain
+        if (-not $proxy) { $hidden += $plain }
       } else {
         $plain = [string]$line
-        if ($plain.Length -ge 4) { $hidden += $plain }
+        if (-not $proxy -and $plain.Length -ge 4) { $hidden += $plain }
+      }
+      if ($proxy) {
+        $cut = $plain.IndexOfAny([char[]]'?#')
+        $address = $plain
+        if ($cut -ge 0) { $address = $plain.Substring(0, $cut) }
+        # A user name and password in it: the whole text first, then each of them, as typed and unescaped.
+        $end = $address.LastIndexOf('@')
+        if ($end -ge 0) {
+          $hidden += $plain
+          $from = $address.IndexOf('://')
+          if ($from -ge 0 -and $from + 3 -le $end) { $from += 3 } else { $from = 0 }
+          foreach ($part in $address.Substring($from, $end - $from).Split(':')) {
+            if ($part) { $hidden += $part; $hidden += [Uri]::UnescapeDataString($part) }
+          }
+        }
+        # A PAC URL's query and fragment.
+        if ($cut -ge 0 -and $plain.Length - $cut -gt 1) { $hidden += $plain.Substring($cut) }
       }
       $plainLines += $plain
     }
@@ -543,7 +565,7 @@ function ConvertTo-RpaDiagPolicy($Policy, [string[]]$Known) {
 }
 
 function ConvertTo-RpaDiagState($State, [string[]]$Known) {
-  Select-RpaDiagFields $State @('sessionId', 'logonTime', 'lastFailure') $Known
+  Select-RpaDiagFields $State @('sessionId', 'logonTime', 'lastFailure', 'control') $Known
 }
 
 # What a Windows tool (by its full path) said, one trimmed line each, through Protect-RpaDiagText; its error output and

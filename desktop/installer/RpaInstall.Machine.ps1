@@ -429,6 +429,7 @@ function Get-RpaMachineFacts {
     SupervisorDir              = $layout.SupervisorDir
     SupervisorDirState         = $null
     ControlProblem             = $null
+    ControlAdvice              = $null
     ControlSettingsProblem     = $null
     PolicyProblem              = $null
   }
@@ -478,6 +479,7 @@ function Get-RpaMachineFacts {
     if ($SourceDir) { $exe = Join-Path (Join-Path $SourceDir 'runner') 'RpaSupervisor.exe' }
     $check = Get-RpaControlProblem $controlUrl $exe $proxy $Parameters.ProxyCredential ([string]$Parameters.ControlCa)
     $facts.ControlProblem = $check.Problem
+    $facts.ControlAdvice = $check.Advice
     $facts.ControlSettingsProblem = $check.Settings
   }
   # Nobody signed in: whether the runner only waits for the RPA Supervisor to sign its session out. Whatever cannot be
@@ -1988,9 +1990,12 @@ function New-RpaInstallRecord {
   }
   # A machine that dials out to RPA Control (the plan's Outbound): connection outbound, which the RPA Supervisor and the
   # start scripts read. No firewall rule lets anything in, so the supervisor listens on 127.0.0.1 only; an upgrade of
-  # a machine rpa enroll switched keeps where its supervisor listens, as it keeps what its record lets in.
+  # a machine rpa enroll switched keeps where its supervisor listens, as it keeps what its record lets in. An install
+  # that enrolls the machine (its last step) leaves connection out until then: RpaSupervisor.exe enroll sets it, so
+  # that the RPA Supervisor, which starts before that step, does not report a machine that is not enrolled yet. Such
+  # a machine runs unattended, so its runner and its supervisor listen on 127.0.0.1 all the same.
   if ($Plan.Outbound) {
-    $record.connection = 'outbound'
+    if (@($Plan.Steps) -notcontains 'enroll this machine with RPA Control') { $record.connection = 'outbound' }
     if ($Plan.Unattended) {
       $record.listenAddresses = @('127.0.0.1')
       if ($Previous -and $Previous.listenAddresses) { $record.listenAddresses = @($Previous.listenAddresses) }
@@ -2233,23 +2238,26 @@ function Get-RpaRouteArguments($Proxy, [Management.Automation.PSCredential]$Cred
 # them: the proxy (-Proxy, one Test-RpaProxyText accepted), then with -Credential its user name and the password. The
 # installer's module gives the proxy as a SecureString of its text without the spaces around it, and either way the
 # credential goes on whole: PowerShell's module logging records what a command is given, and a PAC URL's query can
-# hold a key. Nothing without a proxy.
+# hold a key. The proxy goes as @{ Proxy = <its text or SecureString> }, so that Invoke-RpaSupervisorProgram knows
+# it for the proxy. Nothing without a proxy.
 function Get-RpaRouteLines($Proxy, [Management.Automation.PSCredential]$Credential) {
   $lines = @()
-  if ($Proxy -is [Security.SecureString]) { $lines += $Proxy }
-  elseif ($Proxy) { $lines += ([string]$Proxy).Trim() }
+  if ($Proxy -is [Security.SecureString]) { $lines += ,@{ Proxy = $Proxy } }
+  elseif ($Proxy) { $lines += ,@{ Proxy = ([string]$Proxy).Trim() } }
   if ($Proxy -and $Credential) { $lines += $Credential }
   ,$lines
 }
 
 # Runs -Exe (RpaSupervisor.exe) with -Arguments and -Lines as its input, one line each, and waits for it, -Seconds at
-# most. A line is a string, a SecureString (the enrollment token, the proxy) or a PSCredential (the proxy's user name
-# and password, two lines): a SecureString or a credential is plain text only inside this function, for the write to
-# the program's input, and never an argument of the program, a parameter of a command or part of a pipeline
-# (PowerShell's module logging records both). Returns the exit code (Code) and what the program wrote to its output
-# (Output) and error output (Error), with every copy of a SecureString line (and of a string line of 4 characters or
-# more, such as a user name) replaced by <hidden>, so that no message of the installer, its install log or a
-# transcript can hold it.
+# most. A line is a string, a SecureString (the enrollment token), the proxy as Get-RpaRouteLines gives it, or a
+# PSCredential (the proxy's user name and password, two lines): a SecureString, the proxy or a credential is plain text
+# only inside this function, for the write to the program's input, and never an argument of the program, a parameter
+# of a command or part of a pipeline (PowerShell's module logging records both). Returns the exit code (Code) and what
+# the program wrote to its output (Output) and error output (Error), with every copy of a SecureString line (and of a
+# string line of 4 characters or more, such as a user name) replaced by <hidden>, so that no message of the installer,
+# its install log or a transcript can hold it. Of the proxy, only what can be secret in it is hidden: a PAC URL's query
+# and fragment (a key), and a user name and password in it (which -Proxy refuses before: then the whole text and each
+# of them). Its scheme, host, port and path are no secret, and show as the program says them.
 function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]]$Lines, [int]$Seconds, [string]$What) {
   $start = New-Object Diagnostics.ProcessStartInfo
   $start.FileName = $Exe
@@ -2284,14 +2292,33 @@ function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]
       if ($line -is [Management.Automation.PSCredential]) { $parts += @($line.UserName, $line.Password) } else { $parts += ,$line }
     }
     foreach ($line in $parts) {
+      $proxy = $line -is [hashtable]
+      if ($proxy) { $line = $line.Proxy }
       if ($line -is [Security.SecureString]) {
         $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($line)
         $pointers += $pointer
         $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
-        $hidden += $plain
+        if (-not $proxy) { $hidden += $plain }
       } else {
         $plain = [string]$line
-        if ($plain.Length -ge 4) { $hidden += $plain }
+        if (-not $proxy -and $plain.Length -ge 4) { $hidden += $plain }
+      }
+      if ($proxy) {
+        $cut = $plain.IndexOfAny([char[]]'?#')
+        $address = $plain
+        if ($cut -ge 0) { $address = $plain.Substring(0, $cut) }
+        # A user name and password in it: the whole text first, then each of them, as typed and unescaped.
+        $end = $address.LastIndexOf('@')
+        if ($end -ge 0) {
+          $hidden += $plain
+          $from = $address.IndexOf('://')
+          if ($from -ge 0 -and $from + 3 -le $end) { $from += 3 } else { $from = 0 }
+          foreach ($part in $address.Substring($from, $end - $from).Split(':')) {
+            if ($part) { $hidden += $part; $hidden += [Uri]::UnescapeDataString($part) }
+          }
+        }
+        # A PAC URL's query and fragment.
+        if ($cut -ge 0 -and $plain.Length - $cut -gt 1) { $hidden += $plain.Substring($cut) }
       }
       $plainLines += $plain
     }
@@ -2332,23 +2359,27 @@ function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]
 # Whether RPA Control answers at -Url (one Test-RpaControlUrl accepted), before the install changes anything, by the
 # route and the certificate rule the RPA Supervisor will use: -Exe (the package's RpaSupervisor.exe) check, with
 # -Proxy and -Credential (on its input) and -CaFile as the install will hand them to its enrollment. A GET of
-# <-Url>/healthz within 10 s; nothing else is sent: no token. Returns @{ Problem; Settings }: Problem why it did not
-# answer 200 (nothing when it did), Settings what is wrong with -Proxy, its credentials or -CaFile (the program's exit
-# code 2), or nothing.
+# <-Url>/healthz within 10 s; nothing else is sent: no token. Returns @{ Problem; Advice; Settings }: Problem why it
+# did not answer 200 (nothing when it did), Advice what to do about it, which the program says for that kind of
+# failure and the route it took (nothing when the reason says it), Settings what is wrong with -Proxy, its credentials
+# or -CaFile (the program's exit code 2), or nothing.
 function Get-RpaControlProblem([string]$Url, [string]$Exe, $Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
-  if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return @{ Problem = ('the package has no {0} to check it with' -f $Exe); Settings = $null } }
+  if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return @{ Problem = ('the package has no {0} to check it with' -f $Exe); Advice = $null; Settings = $null } }
   try {
     $arguments = 'check --url {0}{1}' -f (ConvertTo-RpaArgument $Url), (Get-RpaRouteArguments $Proxy $Credential $CaFile)
     $lines = Get-RpaRouteLines $Proxy $Credential
     $result = Invoke-RpaSupervisorProgram $Exe $arguments $lines 60 ('RPA Control at {0} did not answer.' -f $Url)
-  } catch { return @{ Problem = $_.Exception.Message.Trim().TrimEnd('.'); Settings = $null } }
-  $why = (@($result.Error -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ' '
+  } catch { return @{ Problem = $_.Exception.Message.Trim().TrimEnd('.'); Advice = $null; Settings = $null } }
+  $said = @(@($result.Error -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
   switch ($result.Code) {
-    0 { return @{ Problem = $null; Settings = $null } }
-    2 { return @{ Problem = $null; Settings = $why } }
+    0 { return @{ Problem = $null; Advice = $null; Settings = $null } }
+    2 { return @{ Problem = $null; Advice = $null; Settings = ($said -join ' ') } }
   }
-  if (-not $why) { $why = 'RpaSupervisor.exe check ended with exit code {0}' -f $result.Code }
-  @{ Problem = $why.TrimEnd('.'); Settings = $null }
+  if ($said.Count -eq 0) { return @{ Problem = ('RpaSupervisor.exe check ended with exit code {0}' -f $result.Code); Advice = $null; Settings = $null } }
+  # The reason on the first line, what to do on the next.
+  $advice = $null
+  if ($said.Count -gt 1) { $advice = $said[1..($said.Count - 1)] -join ' ' }
+  @{ Problem = $said[0].TrimEnd('.'); Advice = $advice; Settings = $null }
 }
 
 # Whether the runner starts with the policy file that is there, before the install changes anything: -Exe (the
@@ -2414,7 +2445,7 @@ function Get-RpaEnrollmentAdvice([string]$Said) {
 # The step 'enroll this machine with RPA Control': RpaSupervisor.exe enroll, the same enrollment as rpa enroll. It
 # makes a new machine key in the Windows key store, enrolls the machine with RPA Control at -Url under -Name (the
 # computer's name when it is empty), and writes connection.json (SYSTEM and Administrators only) and install.json's
-# connection. What it says goes below the step; when it fails, its reason, and what to do about a refusal RPA Control
+# connection (New-RpaInstallRecord leaves it out until then). What it says goes below the step; when it fails, its reason, and what to do about a refusal RPA Control
 # gave, fail the step, and the key it said it made is kept in the run (EnrollmentKey) for the undo. The RPA Supervisor
 # started before the machine was enrolled, so it is restarted, and dials out with the new settings; a failed restart
 # is a warning, because the machine is enrolled by then and a later start of the service connects.
@@ -2430,6 +2461,8 @@ function Invoke-RpaEnrollment([hashtable]$Run, [string]$Url, [Security.SecureStr
     if ($advice) { $why = '{0} {1}' -f $why, $advice }
     throw $why
   }
+  # RpaSupervisor.exe enroll set install.json's connection to outbound; the run's record says the same.
+  if ($Run.Install) { $Run.Install.connection = 'outbound' }
   try { Restart-Service -Name $script:SupervisorService }
   catch { Write-Warning ('The RPA Supervisor could not be restarted ({0}); it connects to RPA Control when it starts next. Restart it with: Restart-Service ''RPA Supervisor''' -f $_.Exception.Message) }
 }

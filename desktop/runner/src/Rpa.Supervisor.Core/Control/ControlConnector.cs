@@ -65,6 +65,9 @@ public interface IDataChannels
 /// Leader: the wait is the leader backoff's (the leader is elsewhere), and Attempt counts within its row.</summary>
 public sealed record ConnectorRetry(string Action, TimeSpan Delay, int Attempt, string Reason, bool Leader = false);
 
+/// <summary>RPA Control welcomed the machine on a connection: the name and the pool it knows the machine by.</summary>
+public sealed record ConnectorWelcome(string Name, string Pool);
+
 /// <summary>The machine is parked (rpa-control/1, Reconnecting): RPA Control said, after the machine's auth, that it is
 /// revoked or released. Code is machine_revoked or machine_released, Since when it was told, NextAttempt when it asks
 /// again. The machine keeps its key and its enrollment; the state ends by itself on the next welcome.</summary>
@@ -157,6 +160,10 @@ public sealed class ControlConnector
     /// (the exception's type) and does not stop the connector or the other handlers.</summary>
     public event Action<ConnectorRetry>? Reconnecting;
 
+    /// <summary>Raised when RPA Control welcomed the machine on a connection, after the log line that says so. A handler
+    /// that throws is logged (the exception's type) and does not stop the connector or the other handlers.</summary>
+    public event Action<ConnectorWelcome>? Welcomed;
+
     /// <summary>Set while the machine is parked: what RPA Control said, when, and when the connector asks again; null
     /// otherwise (also once a welcome came after it).</summary>
     public ConnectorParked? Parked
@@ -207,7 +214,7 @@ public sealed class ControlConnector
                     ? $"RPA Control at {_audience} did not take this machine: {end.Reason}. It tries again in {next}."
                     : $"The connection to RPA Control at {_audience} ended: {end.Reason}. It connects again in {next}.");
             }
-            RaiseReconnecting(_backoff.LeaderWait
+            Raise(Reconnecting, nameof(Reconnecting), _backoff.LeaderWait
                 ? new ConnectorRetry(end.Action, delay, _backoff.LeaderAttempt - 1, end.Reason, Leader: true)
                 : new ConnectorRetry(end.Action, delay, _backoff.Attempt - 1, end.Reason));
             await wait;
@@ -226,18 +233,18 @@ public sealed class ControlConnector
         if (was is not null) _log.Info($"RPA Control at {_audience} welcomed the machine again: it is no longer parked ({was.Code}).");
     }
 
-    private void RaiseReconnecting(ConnectorRetry retry)
+    private void Raise<T>(Action<T>? handlers, string name, T value)
     {
-        if (Reconnecting is not { } handlers) return;
-        foreach (var handler in handlers.GetInvocationList().Cast<Action<ConnectorRetry>>())
+        if (handlers is null) return;
+        foreach (var handler in handlers.GetInvocationList().Cast<Action<T>>())
         {
             try
             {
-                handler(retry);
+                handler(value);
             }
             catch (Exception e)
             {
-                _log.Failure(null, $"A handler of the connector's Reconnecting event failed ({Describe(e)}).");
+                _log.Failure(null, $"A handler of the connector's {name} event failed ({Describe(e)}).");
             }
         }
     }
@@ -519,6 +526,7 @@ public sealed class ControlConnector
                     _c._backoff.Welcomed();
                     _c.OnWelcomed();
                     _c._log.Info($"The RPA Supervisor is connected to RPA Control at {_c._audience} as {welcome.Name} in pool {welcome.Pool}.");
+                    _c.Raise(_c.Welcomed, nameof(ControlConnector.Welcomed), new ConnectorWelcome(welcome.Name, welcome.Pool));
                     Schedule.Start();
                     return null;
 

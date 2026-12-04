@@ -28,10 +28,12 @@
 # (browser-cert.pem). The bot user can write both files, so the fingerprints are what this machine's bot user reports.
 #
 # In unattended mode (Install-Rpa.ps1 -Unattended) it also shows whether the service RPA Supervisor runs, the bot
-# user's sessions (quser.exe), the supervisor's last failure from supervisor-state.json and whether that failure blocks
-# sign-ins until the service is restarted (the service then still shows as running), and where its log is. Its folder
-# can be read by administrators only. On a machine enrolled with RPA Control, -Status also shows whether Windows TLS has a
-# post-quantum hybrid group turned on (Get-TlsEccCurve; read only: it never changes that machine-wide setting).
+# user's sessions (quser.exe), the last failure to sign the bot user in or out from supervisor-state.json and whether
+# that failure blocks sign-ins until the service is restarted (the service then still shows as running), and where its
+# log is. Its folder can be read by administrators only. On a machine enrolled with RPA Control, -Status also shows
+# whether the RPA Supervisor is connected to RPA Control now and, when it is not, since when and why (the same file),
+# and whether Windows TLS has a post-quantum hybrid group turned on (Get-TlsEccCurve; read only: it never changes that
+# machine-wide setting).
 param([switch]$ShowTokens, [string]$Address, [switch]$Status, [switch]$Short)
 $ErrorActionPreference = 'Stop'
 $installDir = Split-Path -Parent $PSScriptRoot
@@ -314,6 +316,9 @@ if ($Status -and $install.mode -ne 'unattended') {
   Write-Sessions ([string]$install.user)
 }
 
+# What the unattended block below reads, for the RPA Control block after it.
+$supervisorState = $null
+$supervisorRunning = $false
 if ($install.mode -eq 'unattended' -and -not $Short) {
   $supervisorDir = Join-Path $dataDir 'supervisor'
   $stateFile = Join-Path $supervisorDir 'supervisor-state.json'
@@ -325,23 +330,29 @@ if ($install.mode -eq 'unattended' -and -not $Short) {
   if (-not $service) { Write-Output 'Supervisor: the service RPA Supervisor is not registered. Run Install-Rpa.ps1 -Unattended again.' }
   elseif ($service.State -ne 'Running') { Write-Output ("Supervisor: the service RPA Supervisor is {0}. Start it: Start-Service 'RPA Supervisor'" -f $service.State.ToLowerInvariant()) }
   else { Write-Output 'Supervisor: running' }
+  $supervisorRunning = $service -and $service.State -eq 'Running'
 
   Write-Sessions $user
 
   # Only SYSTEM and administrators can open the supervisor's folder: a file that is not there (no failure yet) is told
-  # from one that this account may not read.
+  # from one that this account may not read. What it says about the connection to RPA Control is shown below.
   $failure = $null
+  $failureLine = 'Last sign-in or sign-out failure of {0}: {1}'
   try {
-    $failure = [string]([IO.File]::ReadAllText($stateFile) | ConvertFrom-Json).lastFailure
-    if ($failure) { Write-Output "Supervisor's last failure: $failure" } else { Write-Output "Supervisor's last failure: none recorded" }
+    $supervisorState = [IO.File]::ReadAllText($stateFile) | ConvertFrom-Json
+    $failure = [string]$supervisorState.lastFailure
+    if ($failure) { Write-Output ($failureLine -f $user, $failure) } else { Write-Output ($failureLine -f $user, 'none recorded') }
   } catch {
     # The exception and those inside it: the call's own comes wrapped, and may wrap the system's reason in turn.
     $chain = @()
     for ($e = $_.Exception; $e; $e = $e.InnerException) { $chain += $e }
     $cause = $chain[-1]
-    if (@($chain | Where-Object { $_ -is [IO.FileNotFoundException] -or $_ -is [IO.DirectoryNotFoundException] }).Count -gt 0) { Write-Output "Supervisor's last failure: none recorded" }
-    elseif (@($chain | Where-Object { $_ -is [UnauthorizedAccessException] }).Count -gt 0) { Write-Output ("Supervisor's last failure: {0} can be read by administrators only; run this from an administrator PowerShell." -f $stateFile) }
-    else { Write-Output ("Supervisor's last failure: {0} could not be read: {1}" -f $stateFile, $cause.Message) }
+    if (@($chain | Where-Object { $_ -is [IO.FileNotFoundException] -or $_ -is [IO.DirectoryNotFoundException] }).Count -gt 0) { Write-Output ($failureLine -f $user, 'none recorded') }
+    elseif (@($chain | Where-Object { $_ -is [UnauthorizedAccessException] }).Count -gt 0) {
+      $supervisorState = 'administrators only'
+      Write-Output ($failureLine -f $user, ('{0} can be read by administrators only; run this from an administrator PowerShell.' -f $stateFile))
+    }
+    else { Write-Output ($failureLine -f $user, ('{0} could not be read: {1}' -f $stateFile, $cause.Message)) }
   }
   # After a wrong or expired password the supervisor tries no sign-in until it starts again, and still shows as
   # running. The failure is from this run of the service when the file was written after the service started.
@@ -354,8 +365,9 @@ if ($install.mode -eq 'unattended' -and -not $Short) {
   }
   Write-Output ('Supervisor log: {0}' -f (Join-Path $supervisorDir 'supervisor.log'))
 }
-# An enrolled machine (rpa enroll): where it connects, and as which machine. Its connection errors are in the
-# supervisor's log.
+# An enrolled machine (rpa enroll): where it connects, and as which machine, whether the RPA Supervisor is connected
+# to it now (what the supervisor wrote into its state file last; only while the service runs), and when it is not, the
+# last reason. Its connection errors are in the supervisor's log.
 if ($Status) {
   $connectionFile = Join-Path $dataDir 'connection.json'
   if (Test-Path -LiteralPath $connectionFile) {
@@ -364,6 +376,15 @@ if ($Status) {
       $connection = [IO.File]::ReadAllText($connectionFile) | ConvertFrom-Json
       Write-Output ('RPA Control: {0}, machine id {1}. Its connection errors are in {2}' -f $connection.url, $connection.machineId, (Join-Path (Join-Path $dataDir 'supervisor') 'supervisor.log'))
     } catch { Write-Output ('RPA Control: {0} can be read by administrators only; run this from an administrator PowerShell.' -f $connectionFile) }
+    # The RPA Supervisor writes each change of its connection into its state file (unattended mode, which an enrolled
+    # machine runs in), the first when it starts to connect; while it does not run, that is not shown.
+    if ($install.mode -eq 'unattended') {
+      $connected = 'Connection to RPA Control: {0}'
+      if (-not $supervisorRunning) { Write-Output ($connected -f 'not connected: the service RPA Supervisor, which holds the connection, does not run.') }
+      elseif ($supervisorState -is [string]) { Write-Output ($connected -f ('{0} can be read by administrators only; run this from an administrator PowerShell.' -f (Join-Path (Join-Path $dataDir 'supervisor') 'supervisor-state.json'))) }
+      elseif ($supervisorState -and $supervisorState.control -is [string] -and $supervisorState.control) { Write-Output ($connected -f ('{0}.' -f $supervisorState.control.TrimEnd('.'))) }
+      else { Write-Output ($connected -f 'not known: the RPA Supervisor has not recorded it yet. Its log says more.') }
+    }
     # The way the RPA Supervisor goes to it (directly, through the proxy given at the enrollment, or through the
     # machine's WinHTTP proxy) and the rule for its certificate, as RpaSupervisor.exe route reads them from
     # connection.json now: without a credential, and a PAC file's URL without its query.
