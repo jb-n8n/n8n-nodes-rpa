@@ -580,7 +580,8 @@ hand in the editor).
   credential the review checks are off and send nothing. RPA Control also writes `queue.item.review`, marked
   `alert: true`, for your audit receiver ([Audit events](audit-events.md)).
 - **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
-  workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at,
+  workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at
+  (**Stop and Error** in a workflow the import form or a pattern gave you: it ends there after logging the run),
   and the RPA node's error code (such as `script_untrusted`); never the error message, which can hold a page's text or
   a typed value. When a desktop run stopped the workflow, the mail adds that no
   [failure evidence](errors.md#failure-evidence-of-a-desktop-run) was kept and how to keep it; it never attaches

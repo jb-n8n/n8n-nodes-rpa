@@ -1,4 +1,4 @@
-// The console's pages: Machines, Enrollment tokens, Client keys and Sessions. Without a database: escaping of hostile
+// The console's pages: Machines, Enrollment tokens, Client keys, Queues and Sessions. Without a database: escaping of hostile
 // names, quotes and control characters; the words for states; the list query and the pager; what each role sees; the
 // confirm pages' words. With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's
 // control-db job sets it): each action by role (allowed, refused with 403, refused without the CSRF token), the same

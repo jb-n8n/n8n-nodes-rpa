@@ -5,8 +5,8 @@ clicks, types, reads values and tables, and downloads files. Together with n8n's
 UiPath or Power Automate Desktop bot. A bot runs only steps that a person reviewed and approved, and a bot whose site or
 app changed can repair itself with an AI chat model, for a person to approve.
 
-> **Version 0.2.0**: the node on npm, the browser image `ghcr.io/jb-n8n/rpa-browser:0.2.0` and the Windows package
-> (GitHub Release `desktop-v0.2.0`). For self-hosted n8n. An open-source project (MIT), not an official n8n product.
+> **Version 0.3.0**: the node on npm, the images `ghcr.io/jb-n8n/rpa-browser:0.3.0` and `ghcr.io/jb-n8n/rpa-control:0.3.0`
+> and the Windows package (GitHub Release `desktop-v0.3.0`). For self-hosted n8n. An open-source project (MIT), not an official n8n product.
 
 ## What you can do
 
@@ -103,20 +103,20 @@ and returns a report as a CSV file. Each step, and what to do when one fails: [Y
 You need the first two parts, plus a browser for browser bots and the Windows package for desktop bots.
 
 1. **The node.** In n8n: **Settings → Community nodes → Install**, package `n8n-nodes-rpa`. The GitHub Release
-   `v0.2.0` carries the same tarball with a build attestation, and the
+   `v0.3.0` carries the same tarball with a build attestation, and the
    [Operator guide](docs/reference/operator.md#install-the-node) covers installing it in a Docker image and in queue mode.
 2. **The setup command**, once. Run where n8n runs, as n8n's user, it needs no API key (not in queue mode). With n8n
    in Docker: `docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`.
    From anywhere else (Node.js 22.12 or later), with an n8n API key and the node's version:
-   `npx n8n-nodes-rpa@0.2.0 setup --url <n8n address>`. It makes the **RPA Step Signing** key, the import form
+   `npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>`. It makes the **RPA Step Signing** key, the import form
    **RPA: Import and approve a bot** (approved by the n8n owner, or `--approver <email>`), **RPA: Approved steps**, which
    bots read their approved steps through, and **RPA: Coding agent access** for coding agents. Add
    `--browser-url <ws-url>` (token in `RPA_BROWSER_TOKEN`) for the browser, `--windows` for a Windows machine, or
-   `--site-login "<name>"` for your site's Site Login; `npx n8n-nodes-rpa@0.2.0 setup --help` lists every option.
-3. **A browser**, for browser bots: the image `ghcr.io/jb-n8n/rpa-browser:0.2.0` (from the `browser-v0.2.0` tag, with a
+   `--site-login "<name>"` for your site's Site Login; `npx n8n-nodes-rpa@0.3.0 setup --help` lists every option.
+3. **A browser**, for browser bots: the image `ghcr.io/jb-n8n/rpa-browser:0.3.0` (from the `browser-v0.3.0` tag, with a
    build attestation), the compose stack, the browser the Windows package adds, or a hosted one
    ([Where the browser runs](#where-the-browser-runs)).
-4. **The Windows package**, for desktop bots: from the GitHub Release `desktop-v0.2.0`, download `Get-Rpa.ps1`, check
+4. **The Windows package**, for desktop bots: from the GitHub Release `desktop-v0.3.0`, download `Get-Rpa.ps1`, check
    it with `gh attestation verify`, and run `.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>` as administrator. It
    installs the desktop runner, the RPA Recorder and the policy tool, and prints the **Connection Line** that
    `setup --windows` takes. Every step: [Windows guide](docs/install/windows.md).
@@ -150,7 +150,7 @@ Guide: [Move a bot](docs/guides/move-a-bot.md).
 
 ### With a coding agent
 
-Connect the agent to n8n's MCP server and point it at the guide: `npx n8n-nodes-rpa@0.2.0 guide` prints
+Connect the agent to n8n's MCP server and point it at the guide: `npx n8n-nodes-rpa@0.3.0 guide` prints
 [AGENTS.md](AGENTS.md), and `guide --skill` the builder skill ([`skills/rpa-bot-builder/SKILL.md`](skills/rpa-bot-builder/SKILL.md)).
 The agent works through **RPA: Coding agent access**: it tries steps with every write blocked, sends them to you for
 approval by email (or hands them to you for the import form), and wires the workflow around an approved bot. It never
@@ -164,7 +164,7 @@ The node does not ship a browser. The **RPA Browser** credential points at one:
 |---|---|
 | The compose stack in this repository (`ws://browser:3000/`) | Trying it out ([browser bot guide](docs/guides/browser-bot.md)) |
 | The browser the Windows package adds with `-WithBrowser` | Bots on that Windows machine ([Windows guide](docs/install/windows.md)) |
-| The `rpa-browser` image (`ghcr.io/jb-n8n/rpa-browser:0.2.0`), on Docker, Kubernetes or Amazon ECS | Production ([Kubernetes](docs/deploy/kubernetes.md), [Amazon ECS](docs/deploy/aws-ecs.md)) |
+| The `rpa-browser` image (`ghcr.io/jb-n8n/rpa-browser:0.3.0`), on Docker, Kubernetes or Amazon ECS | Production ([Kubernetes](docs/deploy/kubernetes.md), [Amazon ECS](docs/deploy/aws-ecs.md)) |
 | A hosted browser such as Browserless | No browser to run yourself |
 
 If n8n cannot connect, start the compose stack's browser with `docker compose up -d browser`, or on a Windows machine
@@ -202,7 +202,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Compatibility](docs/reference/compatibility.md) | The n8n versions, browser image and Windows package each version works with |
 | [Capacity](docs/reference/capacity.md) | How many machines one RPA Control holds, measured: memory, opening a run's channel, a failover under load |
 | [Licensing note](docs/install/licensing.md) | What Microsoft's terms say about unattended automation on Windows |
-| [Changelog](CHANGELOG.md) | What changed in each version, and [upgrading from 0.1.0](CHANGELOG.md#upgrading-from-010) |
+| [Changelog](CHANGELOG.md) | What changed in each version, and [upgrading from 0.2.0](CHANGELOG.md#upgrading-from-020) |
 
 ## Limitations
 

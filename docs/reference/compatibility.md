@@ -42,6 +42,7 @@ The node's `playwright-core` and the browser service's Playwright must be the sa
 
 | Node | `rpa-browser` image | Playwright |
 | --- | --- | --- |
+| 0.3.0 | `ghcr.io/jb-n8n/rpa-browser:0.3.0` (tag `browser-v0.3.0`) | 1.63.0 |
 | 0.2.0 | `ghcr.io/jb-n8n/rpa-browser:0.2.0` (tag `browser-v0.2.0`) | 1.63.0 |
 | 0.1.0 | `ghcr.io/jb-n8n/rpa-browser:0.1.0` (tag `browser-v0.1.0`) | 1.63.0 |
 

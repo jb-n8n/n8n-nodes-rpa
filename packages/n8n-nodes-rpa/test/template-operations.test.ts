@@ -406,6 +406,15 @@ describe('a failed run', () => {
     // The code from the message's start when n8n gives no context; none for another node's error, and the message never.
     const lead = await runCode('Failed run', [failure({}, { message: 'site_down: the site answered 503' })], {}, {});
     expect(lead[0].subject).toBe('RPA run failed: Orders feed (site_down)');
+    // The workflows the import form and the patterns hand over end at their own Stop and Error node, whose message
+    // starts "The run failed: <code> on <name>": the code is read from there, and nothing else of the message.
+    const stopped = await runCode('Failed run', [failure({ execution: { id: '232', error: { message: 'The run failed: drift_detected on erp-line-items. Planted-7c1d was not found. What to do: check the app.' }, lastNodeExecuted: 'Stop and Error', mode: 'trigger' } })], {}, {});
+    expect(stopped).toEqual([{
+      subject: 'RPA run failed: Orders feed (drift_detected)',
+      text: 'Workflow: Orders feed (id w-7)\nExecution: 232\nStopped at: Stop and Error\nError code: drift_detected',
+    }]);
+    const stoppedOther = await runCode('Failed run', [failure({}, { message: 'The run failed: config_error on the steps. Steps is empty.' })], {}, {});
+    expect(stoppedOther[0].subject).toBe('RPA run failed: Orders feed');
     const other = await runCode('Failed run', [failure({}, { message: 'secret_value: Planted-1a2b went wrong' })], {}, {});
     expect(other[0]).toEqual({
       subject: 'RPA run failed: Orders feed',

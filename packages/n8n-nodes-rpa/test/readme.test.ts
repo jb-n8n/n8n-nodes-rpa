@@ -98,9 +98,9 @@ describe('the README', () => {
 
   it('names the release of each part, and the setup command at the node\'s version', () => {
     const install = section(doc.readme, '## Install');
-    for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.2.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
-      'ghcr.io/jb-n8n/rpa-browser:0.2.0', '`browser-v0.2.0`', '`desktop-v0.2.0`', "Get-Rpa.ps1 -AllowFrom <n8n's IP address>", 'gh attestation verify']) expect(install, text).toContain(text);
-    for (const text of ['npx n8n-nodes-rpa@0.2.0', 'ghcr.io/jb-n8n/rpa-browser:0.2.0', '`browser-v0.2.0`', '`desktop-v0.2.0`']) expect(doc.npm, text).toContain(text);
+    for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
+      'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`', "Get-Rpa.ps1 -AllowFrom <n8n's IP address>", 'gh attestation verify']) expect(install, text).toContain(text);
+    for (const text of ['npx n8n-nodes-rpa@0.3.0', 'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`']) expect(doc.npm, text).toContain(text);
     expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
