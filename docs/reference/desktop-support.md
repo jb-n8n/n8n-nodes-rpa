@@ -108,7 +108,7 @@ and the selected item, and a step that reported a success it did not have now fa
 | WPF | `DataGrid`: see all rows | Does not work | A virtualizing grid exists for UI Automation only where it shows: 12 of 100 matching rows in the test. A locator sees only those; a `readTable` step reads every row (last row of this table). |
 | WPF | `DataGrid`: `read` a cell by its own text | Does not work | The row, its cell and the cell's text share one name, so the target is `not_unique`. |
 | WPF | `DataGrid`: `read` the Company cell of a row | Works | Found as the row, then its `Text` with the cell's text, or as the row, then its third `Custom` cell with an `index`. |
-| WPF | `DataGrid`: reach a row that is scrolled out | Does not work | The row is `not_found`. A step document cannot scroll or loop today: narrow the grid with the app's own search or filter until the row shows. |
+| WPF | `DataGrid`: reach a row that is scrolled out | Does not work | By a locator, the row is `not_found`: a step document cannot scroll or loop today. A row target reaches it by a column's value ([Rows and grids](#rows-and-grids)), or narrow the grid with the app's own search or filter until the row shows. |
 | WPF | `DataGrid`: `readTable`, every row | Works | All 500 rows of the virtualizing grid, in order, with the column headers; the scroll position is put back. With `maxRows: 100` the step fails at the limit and says the grid has 500 rows. |
 
 ## WebView2
@@ -127,7 +127,7 @@ and the selected item, and a step that reported a success it did not have now fa
 | WebView2 | Table: `click` a row | Works | By a cell's text or by the row's `id`. |
 | WebView2 | Table: `read` a cell of a row | Works | The row by its `id`, then the cell by its text or by its position (`index`). |
 | WebView2 | Table: see all rows | Does not work | Only the rows in view are in the tree: 8 of 60 matching rows in the test. A locator sees only those; a `readTable` step reads every row (last row of this table). |
-| WebView2 | Table: reach a row that is scrolled out | Does not work | The row is `not_found`. Narrow the table with the page's own search until the row shows. |
+| WebView2 | Table: reach a row that is scrolled out | Does not work | By a locator, the row is `not_found`. A row target reaches it by a column's value ([Rows and grids](#rows-and-grids)), or narrow the table with the page's own search until the row shows. |
 | WebView2 | Table: `readTable`, every row | Works | All 300 rows, with the header row as the column names. A web grid that leaves rows out of the page while they are out of view must number its rows with `aria-rowindex`, or the step fails. |
 
 ## Rows and grids

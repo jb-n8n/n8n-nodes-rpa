@@ -3,18 +3,19 @@
 **For:** everyone who installs the node from npm. **What:** what the package holds, how to install it, and its
 credentials and operations.
 
-RPA for self-hosted [n8n](https://n8n.io): a community node that drives a browser and Windows desktop apps the way a
-person would. It signs in, clicks, types, reads values and tables, and downloads files. A person approves every step
-before it runs, and a bot whose site or app changed can repair itself with an AI chat model, for a person to approve.
-Windows machines can dial out to RPA Control, a service of this project, so that n8n never connects to them.
+RPA (robotic process automation) for self-hosted [n8n](https://n8n.io): a community node that drives a browser and
+Windows desktop apps the way a person would. It signs in, clicks, types, reads values and tables, and downloads files.
+A person approves a bot's steps, and by default the node refuses to run steps that carry no approval. A bot whose site
+or app changed can repair itself with an AI chat model, for a person to approve. Windows machines can dial out to RPA
+Control, a service of this project, so that n8n never connects to them.
 
 Documentation, guides and the source: **https://github.com/jb-n8n/n8n-nodes-rpa**. An open-source project (MIT), not
 an official n8n product.
 
 ## Requirements
 
-- A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows community packages. n8n Cloud runs only verified
-  community nodes, and a node that drives a browser cannot be verified.
+- A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows unverified community packages. n8n Cloud cannot
+  run this node: it depends on `playwright-core`, which n8n's verification does not allow.
 - For browser bots, a **browser service**: the `rpa-browser` image or a hosted browser.
 - For desktop bots, **RPA Control** (the image `ghcr.io/jb-n8n/rpa-control:0.3.0`) and Windows Server 2019 or later
   machines that dial out to it; or one machine that n8n reaches directly, with its runner on TCP 8765.
