@@ -425,6 +425,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       publicHosts: config.publicHosts,
       trustedProxies: config.trustedProxies.length,
       requirePolicy: config.requirePolicy,
+      approveNewMachines: config.approveNewMachines,
       auditEndpoint: config.audit.endpoint?.host ?? null,
       schema: schema.current,
       leader: leader.isLeader(),

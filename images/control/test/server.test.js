@@ -92,12 +92,14 @@ test('start: with a database at the schema of this build, both listeners serve /
   const { log, entries } = memoryLog();
   let control;
   try {
-    control = await start(testConfig({}, stub.url()), { log, listen: LOOPBACK });
+    control = await start(testConfig({ RPA_CONTROL_APPROVE_NEW_MACHINES: '1' }, stub.url()), { log, listen: LOOPBACK });
     for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
     const started = entries().find((e) => e.msg === 'started');
     assert.equal(started.schema, (await loadMigrations()).at(-1).version, 'the last migration of this build');
     assert.deepEqual(started.publicHosts, ['rpa.example.com']);
     assert.equal(started.leader, false, 'another replica holds the lease: this one follows, and /healthz is still true');
+    assert.equal(started.requirePolicy, false, 'the switches in force: requirePolicy');
+    assert.equal(started.approveNewMachines, true, 'the switches in force: approveNewMachines (RPA_CONTROL_APPROVE_NEW_MACHINES=1)');
   } finally {
     await control?.close(100);
     await stub.close();
