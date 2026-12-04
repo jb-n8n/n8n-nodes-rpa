@@ -13,7 +13,7 @@ chart passes as `RPA_CONTROL_PUBLIC_HOSTS`) and the RPA Control credential in n8
 the client keys it makes to that address, and there is no `http://` address for the machines or for n8n. On this page,
 put your own name in place of `rpa.example.com`, your namespace in place of `rpa` and your release in place of
 `rpa-browser`. RPA Control's objects are named after the release: `rpa-browser-control` (the Deployment and the service
-listener's Service), `rpa-browser-control-admin` (the admin listener's Service) and `rpa-browser-control-migrate` (the
+listener's Service), `rpa-browser-control-admin` (the admin listener's Service, with `networkPolicy.enabled`) and `rpa-browser-control-migrate` (the
 migration Job).
 
 ## 1. What you need
@@ -143,8 +143,11 @@ Then remove the folder:
 ## 4. The values
 
 Add a `control` section to the release's values file, beside the browser service's values. Every value is documented
-in `deploy/helm/rpa-browser/values.yaml`, and every one this page does not set has a safe default. These are the ones
-every install sets:
+in `deploy/helm/rpa-browser/values.yaml`, and every one this page does not set has a safe default. Three settings of
+RPA Control are fixed at their defaults here and cannot be set through the chart or the ECS module: the service
+listener's connection cap (8192), the audit retention (a delivered event is deleted after 30 days) and an audit
+address read from a file (the chart takes the address as a value, with no query). These are the ones every install
+sets:
 
 ```yaml
 control:
@@ -170,8 +173,10 @@ control:
 so a change of the browser's tag also upgrades RPA Control and runs its migration. Set `control.image.tag` (or
 `control.image.digest`) only to pin RPA Control on its own, or when the browser's image is given by digest alone.
 `control.database.caConfigMap` is there only when the
-URLs name the CA (section 2). `control.networkPolicy.database.to` is where the database is, the only place RPA Control
-may connect to besides DNS. The chart refuses to render without it, and refuses a range that covers a cloud metadata address. `control.replicas`
+URLs name the CA (section 2). `control.networkPolicy.database.to` is where the database is. Besides it, RPA Control
+may connect only to DNS, the audit collector and the console's identity provider (when you turn those on) and the
+other replica's admin port. While `networkPolicy.enabled`, the chart refuses to render without it, and it refuses a
+range that covers a cloud metadata address. `control.replicas`
 is 1 by default; 2 keeps RPA Control up while a replica dies or is upgraded ([8. Two replicas](#8-two-replicas)).
 
 **The console or the admin key.** With [the console](rpa-control-console.md) (`control.console`, as
@@ -308,7 +313,7 @@ control:
   another key of the audit Secret: put the value in a file and add `--from-file=authorization=<that file>` to the
   command of section 3. The chart refuses it without `control.audit.url`.
 - `control.networkPolicy.audit.to` is where the collector is (with `networkPolicy.enabled`): the pod may connect there on
-  the address's port (443 when it names none), and nowhere else besides DNS and the database. The chart refuses an
+  the address's port (443 when it names none). The chart refuses an
   address without `hmacKeySecret.name`, without `networkPolicy.audit.to` while the NetworkPolicy is on, and a range that
   covers a cloud metadata address.
 - `kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control audit` shows the backlog and
@@ -331,11 +336,14 @@ kubectl -n rpa logs job/rpa-browser-control-migrate
 kubectl -n rpa logs deploy/rpa-browser-control
 ```
 
+The Job stays only when the migration failed; Helm deletes it once it succeeded.
+
 Point the DNS name at the load balancer's address (`kubectl -n rpa get service rpa-browser-control`, or your ingress),
 then check it from a machine's network: `https://rpa.example.com/healthz` answers `{"status":"ok"}`.
 
-With Terraform, the `k8s-browser` module takes the same values, the console's included (`control.console`), as its
-`control` input
+With Terraform, the `k8s-browser` module takes most of these values, the console's included (`control.console`), as
+its `control` input (not `control.tls.postQuantum`, the PodDisruptionBudget or the scheduling values: for those, use
+the chart)
 ([module README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-control)):
 
 ```hcl
@@ -367,7 +375,7 @@ Its output `control_address` is the one address.
 ## 6. Admin commands
 
 **With the console**, make the enrollment token and the client key there
-([Three common jobs](rpa-control-console.md#three-common-jobs)), then go on with [the RPA Control credential](rpa-control.md#7-the-rpa-control-credential-in-n8n) and
+([Four common jobs](rpa-control-console.md#four-common-jobs)), then go on with [the RPA Control credential](rpa-control.md#7-the-rpa-control-credential-in-n8n) and
 [the Windows machine](rpa-control.md#8-install-the-windows-machine). The commands below need the admin key: without it
 RPA Control refuses every admin command and every call to the admin API. A console-only install therefore has no
 command line, and `control audit` (the audit backlog and the last delivery error), which the console does not show,
@@ -576,7 +584,9 @@ module "rpa_control" {
   the roles once ([Database roles on RDS](../../deploy/terraform/modules/aws-ecs-control/README.md#database-roles-on-rds)).
   They can only be made once the database exists, so the first apply stops at the migration by design: make the two
   roles, then apply again.
-  Or give `database_url_secret_arn` and `migrate_database_url_secret_arn` for a database you run.
+  Or, for a database you run, give `database_url_secret_arn` and `migrate_database_url_secret_arn` (secrets that hold
+  the runtime and the owner URLs, with `&sslrootcert=/tmp/rpa-secrets/database_ca.pem` in place of the chart's path,
+  and `database_ca_pem`) and `database_cidrs`, where the database is.
 - **The owner's credential.** As on Kubernetes, only the migration holds the database owner's password. On ECS it is
   a one-off task of its own (`<name>-migrate`), which `terraform apply` runs once for each new image, before the
   service changes; its own execution role is the only one that can read the owner's secret. RPA Control's tasks and

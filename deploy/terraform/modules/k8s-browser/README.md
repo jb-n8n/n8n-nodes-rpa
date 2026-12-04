@@ -204,7 +204,7 @@ The `n8n_settings` fields:
 - **Metadata ranges are always excluded.** The chart cuts `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, `100.100.100.200/32`, `168.63.129.16/32` and `fd20:ce::254/128` out of every allowed CIDR that contains them, and refuses an allowed CIDR inside one. With `egress_fqdns`, the CiliumNetworkPolicy also denies those ranges and `egress_except_cidrs` on every port.
 - **DNS goes only to cluster DNS.** Egress on port 53 reaches the kube-dns pods, plus `dns_ip_blocks` when your cluster runs NodeLocal DNSCache (`169.254.20.10/32`).
 - **Ingress is only from n8n.** Port 3000 admits only pods matching `n8n_pod_selector` (and `n8n_namespace_selector`). The metrics port 9464 is never on the Service, and the NetworkPolicy admits only `metrics_from` to it.
-- **Domain allowlists** (`egress_fqdns`) need Cilium. On other CNIs, use CIDRs or route egress through a filtering proxy.
+- **Domain allowlists** (`egress_fqdns`) need Cilium. On other CNIs, use CIDRs or route egress through a transparent filtering gateway; the gate passes no proxy settings to the browser.
 - **The token stays out of Terraform.** See [The token](#the-token).
 
 ## Drain and evictions

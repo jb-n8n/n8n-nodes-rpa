@@ -48,7 +48,7 @@ form id that RPA Control marks used in the same database transaction that makes 
 (reloading that page, the back button, a second click) makes nothing and shows nothing, and says so. If you did not
 copy it, end it and make a new one.
 
-### Three common jobs
+### Four common jobs
 
 | Job | Clicks |
 |---|---|
@@ -195,7 +195,9 @@ control:
 
 `0.0.0.0/0` in `identityProviderTo` reaches public addresses only: the chart cuts the private, link-local and metadata
 ranges out of it. For an identity provider inside your network, give its own range. With Terraform, the `k8s-browser`
-module passes the same values as its `control.console` input.
+module takes these as its `control.console` input, in its own names (`client_id`, `client_secret.secret_name`,
+`roles_claim`, `role_map`, `ca.config_map_name`, and `identity_provider_to` with `cidr`, `pod_selector` or
+`namespace_selector`); see [its README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-control).
 
 Then make an Ingress of your own for `rpa-admin.example.com` with the path `/console` (`pathType: Prefix`) to the
 Service `<release>-control-admin`, port `admin` (8081). `rolesClaim` and `roleMap` set the two optional settings.

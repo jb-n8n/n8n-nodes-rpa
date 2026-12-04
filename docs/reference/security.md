@@ -28,9 +28,9 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 | Fill and Submit Form | The URL's site plus **Also Allow These Sites**. Files only from those sites. | At most 3 POST requests during the submit click, each to the URL's site or an allowed site. | The values you typed. Password fields are refused. |
 | Run Steps, unsigned, no Site Login | The Start URL's site plus **Also Allow These Sites**. Files for the page may come from any public site when **Also Allow These Sites** is empty and **Allow Private Network** is off. | Nothing, unless the steps declare a `submit` to an allowed site and **Allow Unsigned Writes** is on. That form only while its own step runs, at most 3 times. | None. `signIn` needs a Site Login. |
 | Run Steps, signed, no Site Login | As unsigned. | Only the `submit` and `download.via` targets the signed steps declare and the requests the approver allowed on a step (`allow`), on allowed sites, matched exactly (an allowed request by method, host and path; its query string is not checked), each only while its own step runs. Any other write fails `policy_violation`. | None. |
-| Run Steps with a Site Login | Only the sites in the credential (**Sites the Browser May Open**, files from **Sites It May Load Files From**, frames from **Sites Allowed in Embedded Frames**). | Only the forms the steps declare that the credential lists (**Forms It May Submit**), and the requests the approver allowed on a step (`allow`), matched exactly (an allowed request by method, host and path; its query string is not checked), each only while its own step runs. An allowed request must be in **Forms It May Submit** too, unless the credential's **Approvers May Allow Requests** is on: then it passes on the credential's sites. POSTs listed in **Requests That Only Read** pass in every run and are listed in the approval evidence: what they send is not checked. | The username, password and TOTP secret reach the page only through a `signIn` step on a page listed under **Pages Where the Password May Be Typed** (with `next`, both of its pages). |
+| Run Steps with a Site Login | Only the sites in the credential (**Sites the Browser May Open**, files from **Sites It May Load Files From**, frames from **Sites Allowed in Embedded Frames**). | Only the forms the steps declare that the credential lists (**Forms It May Submit**), and the requests the approver allowed on a step (`allow`), matched exactly (an allowed request by method, host and path; its query string is not checked), each only while its own step runs. An allowed request must be in **Forms It May Submit** too, unless the credential's **Approvers May Allow Requests** is on: then it passes on the credential's sites. POSTs listed in **Requests That Only Read** pass in every run and are listed in the approval evidence: what they send is not checked. Two more kinds of write pass at any moment of the run, outside any step's window and with no count limit: a POST to a page under **Pages Where the Password May Be Typed** (the Start URL's page when that field is empty); and, except in AI repair, its proof and Import Steps, any request, writes included, that a sub-frame on a site under **Sites Allowed in Embedded Frames** sends to a site under that field. | The username, password and TOTP secret reach the page only through a `signIn` step on a page listed under **Pages Where the Password May Be Typed** (with `next`, both of its pages). |
 | Sign Steps | No browser. | Nothing. | The Step Signing key signs. It does not appear in an output. |
-| Import Steps | As Run Steps. | Nothing. Imported steps that submit a form or download through a form post are refused before the browser opens, and every write is blocked. A write from the steps' own sites is recorded (step, method, host, path) for the review page; one in the background lets the run go on. Rows and files from these runs are never delivered. | Values typed in the recording are never imported. The Site Login's secrets reach the page only through the imported `signIn` step. |
+| Import Steps | As Run Steps. | Nothing. A step document that submits a form, downloads through a form post, types a secret or sets a password is not run: it goes to approval as written. Other imported steps (a recording, a UiPath project) that submit a form or download through a form post are refused before the browser opens, and every write is blocked. A write from the steps' own sites is recorded (step, method, host, path) for the review page; one in the background lets the run go on. Rows and files from these runs are never delivered. | Values typed in the recording are never imported. The Site Login's secrets reach the page only through the imported `signIn` step. |
 
 **What every browser run does.**
 - It blocks a site on your own network (loopback, private, link-local, shared address space, and Azure's host address
@@ -61,7 +61,9 @@ A run can do only what this table says. A POST you list in **Requests That Only 
   escaped in a script. What stays: the values you type into forms, the pages and the answers to reads apart from the
   values above, and any secret under another name. Set **Debug Trace** to Never for sensitive forms.
 - Limits: 10,000 rows, screenshots 16,384 px tall and 50 MB, downloads 50 MB by default and 200 MB at most, 250 MB of
-  files per item, 100 input items, 600 seconds per run. A limit that is hit fails `incomplete` and names the limit.
+  files per item, 600 seconds per run. A limit that is hit fails `incomplete` and names the limit. More input items
+  than **Max Items** (100 by default) fail the execution before anything runs (with **On Error** set to continue, each
+  item gets a configuration error instead).
 
 ### Names a remote browser looks up
 
@@ -121,11 +123,12 @@ Entra's `GetCredentialType` is one): declare that path as a login page too (or i
 
 ## Settings you must type
 
-Thirteen settings must be set directly on the node. Set with an expression, they are a configuration error, so item
+Fifteen settings must be set directly on the node. Set with an expression, they are a configuration error, so item
 data cannot switch them: **Require Signed Steps**, **Allow Private Network**, **Allow Unsigned Writes**, **Deliver
-Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key** (Import Steps' too), **AI Repair Reset Key** and **Show the
-Model Screenshots**, **One-Time Code Workflow**, Import Steps' **Try Only**, **Sign-Ins Per Hour** and **Approved Steps
-Workflow**, and Sign Steps' **Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps
+Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key** (Import Steps' too), **AI Repair Reset Key**, **Show the
+Model Screenshots** and **One Session for All Items**, **One-Time Code Workflow**, Import Steps' **Try Only**,
+**Sign-Ins Per Hour**, **Approved Steps Workflow** and **Pool Name for the Workflow File**, and Sign Steps' **Approver
+Allowlist** and **Approval Form Page**. They hold for browser and desktop steps
 alike. Sign Steps' **Re-Sign an Approval** takes no expression either, nor, for desktop steps, **Desktop
 Connection**, **Machine or Pool** and its **Pool Name** or **Machine Name**. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
 switches take their defaults, which are all off, **Show the Model Screenshots** included. Set Options field by field.
@@ -631,7 +634,8 @@ with the counts (changed, saved as a draft, refused, failed); it exits 1 unless 
    itself, which works only in the project of the approvals: before you move it to another project, hand it over
    again from the import form.
 4. When the instance policy lists trusted keys (`signing.trustedKeys`), add the new key:
-   `npx n8n-nodes-rpa keys trust <fingerprint>`, with the fingerprint setup printed.
+   `npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file>` (or with `RPA_POLICY_FILE` set as n8n
+   has it), with the fingerprint setup printed.
 5. Set up **RPA: Approve by email** ([Templates](templates.md#rpa-approve-by-email)).
 6. Re-sign the 0.2 approvals on its **Re-sign approvals** page, after reading the list.
 7. Empty the Legacy HMAC Key of RPA Step Verification. Bots approved only in the 0.2 format then stop until they are
@@ -871,7 +875,8 @@ the gated keys and the export folder. n8n cannot switch it off.
   - Black boxes, not blur, over every password or credential-like field, every control the run typed into (found
     again by its id if the app recreates it), and every control whose name, value, document text or accessible name
     or value contains a value the engine masks (every secret variable value, typed in this run or not, the runner's
-    token, every value the run typed, every text it read from the clipboard), compared without case. So with each look every value of the attached RPA Secret Variables
+    token, every variable value of 4 characters or more the run typed, the latest 64 texts it typed, every text of 4
+    characters or more it read from the clipboard), compared without case. So with each look every value of the attached RPA Secret Variables
     credential goes to the runner, including values this run never types, so that it can cover them; the runner keeps
     them for that look only and never logs them. The step-signing key and the RPA Control client key never go to the runner. A control whose value
     cannot be read is covered while there are values to look for, and a box the runner would draw outside its
@@ -895,8 +900,9 @@ the gated keys and the export folder. n8n cannot switch it off.
   delete, cancel, reject or sign out, with invisible characters and look-alike letters read through:
   - repair mode opens menus and selects tabs, list and tree items (never a combo box item), reads text, and presses
     Escape only while a menu is open; it never moves the focus;
-  - probe mode clicks a control the repair chose, once: only a button, menu item, link, tab, list or tree item, in a
-    window whose title and text have no write word, at most 12 times a run. It also judges the controls'
+  - probe mode clicks a control the repair chose, once in the repair and once more when the proof replays the repaired
+    steps: only a button, menu item, link, tab, list or tree item, in a window whose title and text have no write word,
+    at most 12 probe clicks in each run (the repair's and the proof's). It also judges the controls'
     structure (see the write words below for other languages). A command is a link, a split button, or a button or menu item that does not open a
     submenu and whose label does not end in an ellipsis (...). Probe mode clicks no command in a dialog (a window with an owner, or a
     Win32 dialog such as a message box), because a dialog's buttons answer whatever it asks. Until the policy lists
@@ -914,7 +920,7 @@ the gated keys and the export folder. n8n cannot switch it off.
   and replays the steps up to that point. Its claims are the runner's, as for browser evidence (accepted risks below).
   Write words exist for English, German, French, Spanish and Japanese. For an application in
   any other language, list every one of its write controls in the policy: AI repair may otherwise click an unlisted one
-  once before approval. The words are one file (`packages/engine/src/policy/language-words.json`) that the engine, the
+  twice before approval (in the repair and again in its proof). The words are one file (`packages/engine/src/policy/language-words.json`) that the engine, the
   runner and the recorder read; each runs the same shared test cases, so none can read a word differently. Its `about`
   text describes the matching. A word is a write only as a whole word (Gespeichert and Postfach are not), a digit
   after it does not stop it (`btnSave2`), and the German, French and Spanish verbs for "update" (aktualisieren,
@@ -926,7 +932,7 @@ the gated keys and the export folder. n8n cannot switch it off.
   outside a dialog, in an app whose policy lists write controls.
   List all of an app's write controls in the runner's policy before you turn on AI repair, whatever their labels and
   including those the recording never clicked: a command outside a dialog that the policy does not list and whose name
-  has a letter but no write word is clicked once before approval. Listing only buttons such as Save, Post or Submit protects nothing
+  has a letter but no write word is clicked twice before approval (in the repair and again in its proof). Listing only buttons such as Save, Post or Submit protects nothing
   new (their words already stop probe mode) and removes the one rule that guarded the others, such as "Process" or
   "Close period".
 - In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
@@ -1050,12 +1056,14 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
   key. Pin RPA Control's CA on the machines ([Pinning RPA Control's CA](../install/windows-proxy.md#3-pinning-rpa-controls-ca))
   and in the credential's **CA Certificate**, or put RPA Control's host on the proxy's bypass list.
 - **A run that waits holds a worker slot.** A run that waits for a free machine waits inside its n8n execution, up to
-  **Wait for a Free Machine** (300 s by default, 3,600 s at most), so while the machines are busy, waiting runs can
+  **Wait for a Free Machine** (300 s by default; the field takes up to 3,600 s, but a run, its wait included, lasts
+  at most 10 minutes), so while the machines are busy, waiting runs can
   take all of n8n's worker slots. One client key holds at most 100 waiting connects; the next is refused
   (`429 rate_limited`). Keep **Wait for a Free Machine** as short as your runs allow, give each team a client key of
   its own, and size n8n's workers for the runs that wait as well as those that run ([Capacity](capacity.md)).
 - **The break-glass admin key.** Whoever holds RPA Control's admin key can make enrollment tokens and client keys,
-  approve, release and revoke machines, and read the state of audit delivery. A machine enrolled with a token they
+  approve, release and revoke machines, make work queues, read every queue item's payload and result, resolve items in
+  review, and read the state of audit delivery. A machine enrolled with a token they
   made receives the runs of its pool. Its events name the key, not a person (`actor: "admin-key"`). It is off unless
   set, always expires, is taken only on the admin listener (the loopback by default), and every use is a `key.use`
   event that names the action, written before the action runs; every enrollment is a `machine.enroll` event with

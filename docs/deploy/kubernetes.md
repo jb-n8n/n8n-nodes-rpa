@@ -185,7 +185,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
 - **The browser's egress.** The NetworkPolicy allows DNS to kube-dns and `allowed_egress_cidrs` on 80 and 443, nothing else.
   - **List the cluster's own ranges in `egress_except_cidrs`** (`egress.exceptCIDRs` in the chart): the VPC or node range, the pod range and the service range. NetworkPolicy applies after Service translation, so `0.0.0.0/0` on 80/443 opens every in-cluster pod listening on 80 or 443 (an ingress controller, a dashboard, a webhook), though not n8n (5678), Redis (6379) or Postgres (5432) on their own ports. If n8n's database or Redis sits outside the cluster in a private range, list that range too. On EKS the default service ranges are `10.100.0.0/16` or `172.20.0.0/16`; `eks-attach` reads the cluster's and adds `vpc_cidrs`.
   - **Metadata addresses are always cut out** of every allowed CIDR: `169.254.0.0/16` (the cloud metadata services, including 169.254.169.254), `fe80::/10`, `fd00:ec2::/32`, `100.100.100.200/32`, `168.63.129.16/32` and `fd20:ce::254/128`.
-  - **NodeLocal DNSCache.** Pods that use it send DNS to `169.254.20.10`, not to kube-dns, and the policy would block that. Add `169.254.20.10/32` to `dns_ip_blocks` (`egress.dns.ipBlocks`); it is the only metadata-range address the chart accepts, and only for port 53. The attach examples don't expose `dns_ip_blocks`; add it to the example's `module` block.
+  - **NodeLocal DNSCache.** Pods that use it send DNS to `169.254.20.10`, not to kube-dns, and the policy would block that. Add `169.254.20.10/32` to `dns_ip_blocks` (`egress.dns.ipBlocks`); it is the only metadata-range address the chart accepts, and only for port 53. The examples (attach and managed) don't expose `dns_ip_blocks`; add it to the example's `module` block.
 - **Enforcement.** On EKS, the VPC CNI enforces NetworkPolicy only with its network policy agent on: `aws eks update-addon --cluster-name <cluster> --addon-name vpc-cni --configuration-values '{"enableNetworkPolicy":"true"}'`, or the add-on's configuration in Terraform. The managed example adopts `vpc-cni` as a managed add-on with `resolve_conflicts_on_create = "OVERWRITE"`. Adopting it that way replaces a self-managed CNI configuration (custom environment variables such as warm IP targets or custom networking); if you have one, set `manage_vpc_cni_network_policy = false` and turn the agent on yourself.
 - **Domain allowlists.** NetworkPolicy matches addresses only. For names:
   - On Cilium, `egress_fqdns` (`egress.fqdns`) adds a CiliumNetworkPolicy that allows the listed names on 80/443 through Cilium's DNS proxy, and denies the metadata ranges and `egress_except_cidrs` on every port, so a name that resolves into them stays blocked.
@@ -210,7 +210,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
 
 | Mode | When | Signal |
 |---|---|---|
-| `keda` | Default once `autoscaling.prometheus_server` is set | Session utilisation: `sum(active) / sum(capacity)` over this release's pods that aren't draining, target 0.7 |
+| `keda` | Default once a Prometheus is set (`autoscaling.prometheus.serverAddress` in the chart, `autoscaling.prometheus_server` in the module) | Session utilisation: `sum(active) / sum(capacity)` over this release's pods that aren't draining, target 0.7 |
 | `hpa-cpu` | Default without Prometheus | CPU at 70 % of the request |
 | `none` | Fixed size | `replicas` (in the module, `autoscaling.min`) |
 
@@ -227,7 +227,7 @@ KEDA details that matter:
   ```hcl
   autoscaling = {
     prometheus_server         = "https://aps-workspaces.<region>.amazonaws.com/workspaces/<id>"
-    authentication_ref        = "<TriggerAuthentication name>"
+    authentication_ref        = { name = "<TriggerAuthentication name>" }   # kind = "ClusterTriggerAuthentication" for a cluster-wide one
     prometheus_extra_metadata = { awsRegion = "<region>" }
   }
   ```

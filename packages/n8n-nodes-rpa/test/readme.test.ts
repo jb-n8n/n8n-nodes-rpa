@@ -913,9 +913,17 @@ describe('the security reference', () => {
     const row = (start: string) => s.split('\n').find((l) => l.startsWith(start)) ?? '';
     expect(row('| Run Steps, unsigned, no Site Login |')).toContain('may come from any public site when **Also Allow These Sites** is empty');
     for (const text of ['what they send is not checked', '(with `next`, both of its pages)']) expect(row('| Run Steps with a Site Login |'), text).toContain(text);
-    for (const text of ['refused before the browser opens', 'never delivered', 'never imported']) expect(row('| Import Steps |'), text).toContain(text);
+    // The two writes that pass outside a step's window (browser/session.ts checkRequest): a POST to a login page, and,
+    // unless the no-write policy of repair, proof and import is on (policy/derive.ts), frame host to frame host.
+    for (const text of ['a POST to a page under **Pages Where the Password May Be Typed**', 'except in AI repair, its proof and Import Steps',
+      'a sub-frame on a site under **Sites Allowed in Embedded Frames** sends to a site under that field']) expect(row('| Run Steps with a Site Login |'), text).toContain(text);
+    expect(read('packages/engine/src/browser/session.ts')).toContain("if (frameHosts.includes(frameHost) && frameHosts.includes(u.host) && (policy.frameHostWrites !== false || isLogin)) return null;");
+    expect(read('packages/engine/src/policy/derive.ts')).toContain("frameHostWrites: false");
+    for (const text of ['With a Site Login, two more kinds of write pass at any moment of the run', '**Pages Where the Password May Be Typed**',
+      '**Sites Allowed in Embedded Frames**']) expect(read('SECURITY.md'), text).toContain(text);
+    for (const text of ['refused before the browser opens', 'goes to approval as written', 'never delivered', 'never imported']) expect(row('| Import Steps |'), text).toContain(text);
     const typed = section(doc.security, '## Settings you must type').replace(/\s+/g, ' ');
-    for (const text of ['Thirteen settings must be set directly', "**AI Repair Reset Key**", "Import Steps' **Try Only**, **Sign-Ins Per Hour** and **Approved Steps Workflow**", "**Re-Sign an Approval** takes no expression either",'**Show the Model Screenshots**', 'They hold for browser and desktop steps alike', '**Require Signed Steps**', '**Allow Private Network**', '**Allow Unsigned Writes**', '**Deliver Unconfirmed Rows**',
+    for (const text of ['Fifteen settings must be set directly', "**AI Repair Reset Key**", "Import Steps' **Try Only**, **Sign-Ins Per Hour**, **Approved Steps Workflow** and **Pool Name for the Workflow File**", '**One Session for All Items**', "**Re-Sign an Approval** takes no expression either",'**Show the Model Screenshots**', 'They hold for browser and desktop steps alike', '**Require Signed Steps**', '**Allow Private Network**', '**Allow Unsigned Writes**', '**Deliver Unconfirmed Rows**',
       "Run Steps' **Login Breaker Reset Key**", '**One-Time Code Workflow**', "Sign Steps' **Approver Allowlist** and **Approval Form Page**"]) expect(typed, text).toContain(text);
     for (const text of ['A 0.2 shared key, while it is kept', 'GET side effects', 'images or canvas', 'Closed shadow roots']) expect(section(doc.security, '## Accepted risks'), text).toContain(text);
   });
