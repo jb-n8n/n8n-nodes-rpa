@@ -617,7 +617,7 @@ test('a payload and a result up to 262,144 bytes as compact JSON are accepted, h
     const over = await post('/v1/queues/invoices/items', { items: [{ payload: { x: 'a'.repeat(limit - 7) } }] });
     assert.equal(over.status, 413, over.text);
     assert.equal(over.json.error, 'too_large');
-    assert.match(over.json.message, /items\.0\.payload/);
+    assert.equal(over.json.message, 'The request is not valid: the field items.0.payload is too large.');
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM items')).rows[0].n, 3, 'nothing of the refused add is stored');
 
     // Claimed back as they were sent, and completed with a result up to the limit.
@@ -633,6 +633,48 @@ test('a payload and a result up to 262,144 bytes as compact JSON are accepted, h
     const overResult = await post(`/v1/items/${items[2].id}/complete`, { lockToken: items[2].lockToken, outcome: 'done', result: { x: 'a'.repeat(limit - 7) } });
     assert.equal(overResult.status, 413, overResult.text);
     assert.equal(overResult.json.error, 'too_large');
+    assert.equal(overResult.json.message, 'The request is not valid: the field result is too large.');
     assert.deepEqual((await pool.query('SELECT result FROM items ORDER BY id')).rows.map((r) => r.result), [tiny, exact, null]);
+  });
+});
+
+test('a payload or a result PostgreSQL cannot store (a NUL, a lone surrogate) is 400 invalid_message, never a 500, and nothing is written', { skip: dbSkip, timeout: 120_000 }, async () => {
+  await withQueue(async ({ pool, post }) => {
+    const count = async () => (await pool.query('SELECT count(*)::int AS n FROM items')).rows[0].n;
+    // JSON.stringify writes both as escapes ("\u0000", "\ud800"): the body is valid UTF-8, and JSON.parse reads them back.
+    const nul = { x: 'a\u0000b' };
+    const surrogate = { x: '\ud800' };
+    const nulName = { 'a\u0000': 1 };
+    for (const [payload, message] of [
+      [nul, 'The request is not valid: the field items.0.payload is missing or not valid.'],
+      [nulName, 'The request is not valid: the field items.0.payload is missing or not valid.'],
+      [surrogate, 'The request is not valid: the body is not a JSON object.'],
+    ]) {
+      const added = await post('/v1/queues/invoices/items', { items: [{ payload }] });
+      assert.equal(added.status, 400, added.text);
+      assert.equal(added.json.error, 'invalid_message');
+      assert.equal(added.json.message, message);
+    }
+    assert.equal(await count(), 0, 'nothing of the refused adds is stored');
+
+    const added = await post('/v1/queues/invoices/items', { items: [{ payload: { n: 1 } }] });
+    assert.equal(added.status, 200, added.text);
+    const claim = await post('/v1/queues/invoices/next', { max: 1, waitMs: 0, lockSeconds: 600, watcher: 'w1', limit: 10 });
+    assert.equal(claim.status, 200, claim.text);
+    const [item] = parseQueueClaimAnswer(claim.text).items;
+    for (const [result, message] of [
+      [nul, 'The request is not valid: the field result is missing or not valid.'],
+      [surrogate, 'The request is not valid: the body is not a JSON object.'],
+    ]) {
+      const done = await post(`/v1/items/${item.id}/complete`, { lockToken: item.lockToken, outcome: 'done', result });
+      assert.equal(done.status, 400, done.text);
+      assert.equal(done.json.error, 'invalid_message');
+      assert.equal(done.json.message, message);
+    }
+    const failed = await post(`/v1/items/${item.id}/complete`, { lockToken: item.lockToken, outcome: 'business', error: 'a\u0000b' });
+    assert.equal(failed.status, 400, failed.text);
+    assert.equal(failed.json.message, 'The request is not valid: the field error is missing or not valid.');
+    const { rows: [row] } = await pool.query('SELECT status, result FROM items WHERE id = $1', [item.id]);
+    assert.deepEqual(row, { status: 'in_progress', result: null }, 'the item is still claimed, with no result');
   });
 });

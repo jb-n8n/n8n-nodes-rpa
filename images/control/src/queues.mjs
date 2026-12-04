@@ -158,7 +158,9 @@ class Refused extends Error {
 
 /** The protocol's refusal of a body that does not parse: its code's status, naming the first wrong field. */
 function refusedBody(err) {
-  const where = err.field === '$' ? 'the body is not a JSON object' : `the field ${err.field} is missing or not valid`;
+  const where = err.field === '$'
+    ? (err.code === 'too_large' ? 'the body is too large' : 'the body is not a JSON object')
+    : `the field ${err.field} is ${err.code === 'too_large' ? 'too large' : 'missing or not valid'}`;
   return new Refused(CONTROL_ERRORS[err.code].http, err.code, `The request is not valid: ${where}.`);
 }
 

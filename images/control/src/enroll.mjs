@@ -221,7 +221,9 @@ export function enrollRoute({ pool, config, log }) {
       request = parseEnrollRequest(text);
     } catch (err) {
       if (!(err instanceof ControlProtocolError)) throw err;
-      const where = err.field === '$' ? 'the body is not a JSON object' : `the field ${err.field} is missing or not valid`;
+      const where = err.field === '$'
+        ? (err.code === 'too_large' ? 'the body is too large' : 'the body is not a JSON object')
+        : `the field ${err.field} is ${err.code === 'too_large' ? 'too large' : 'missing or not valid'}`;
       return ctx.error(CONTROL_ERRORS[err.code].http, err.code, `The enrollment request is not valid: ${where}.`);
     }
     const result = await enroll(pool, request, options);
