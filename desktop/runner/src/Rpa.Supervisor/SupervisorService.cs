@@ -167,8 +167,12 @@ internal sealed class SupervisorService : ServiceBase
         _connector = RunConnectorAsync(path, unattended, runnerPort, botUser);
     }
 
+    // The connection to RPA Control as rpa status shows it (ControlStatus) goes into the state file (unattended mode:
+    // SessionManager.RecordControl) at each change: started, welcomed, ended, stopped.
     private async Task RunConnectorAsync(string path, SupervisorOptions? unattended, int runnerPort, Func<SecurityIdentifier?> botUser)
     {
+        var time = TimeProvider.System;
+        _manager?.RecordControl(ControlStatus.Connecting(time.GetUtcNow()));
         try
         {
             var (settings, key, transport) = await ConnectorStart.ReadAsync(() =>
@@ -176,7 +180,12 @@ internal sealed class SupervisorService : ServiceBase
                 var read = SupervisorFiles.ReadConnection(path);
                 var how = ControlTransport.From(read, new WindowsProxy(), MachineSecret.Unprotect);
                 return (read, MachineKey.Open(read.KeyName), how);
-            }, StartProblem, _log, TimeProvider.System, Random.Shared.NextDouble, _stop.Token);
+            }, e =>
+            {
+                var problem = StartProblem(e);
+                if (problem is not null) _manager?.RecordControl(ControlStatus.NotRead(problem, time.GetUtcNow()));
+                return problem;
+            }, _log, time, Random.Shared.NextDouble, _stop.Token);
             _machineKey = key;
             var audience = ControlSignatures.AudienceOf(settings.Url);
             _log.Info($"The RPA Supervisor connects to RPA Control at {audience}: RPA Control's certificate {transport.DescribeCertificate()}.");
@@ -190,6 +199,8 @@ internal sealed class SupervisorService : ServiceBase
                 _log, TimeProvider.System, TimeSpan.FromSeconds(unattended?.ReadySeconds ?? 90));
             var connector = new ControlConnector(options, new ControlWebSocketFactory(transport.Handler(route.Routed)),
                 new ServiceMachineStatus(unattended is not null), channels, _log, TimeProvider.System, Random.Shared.NextDouble);
+            connector.Welcomed += welcome => _manager?.RecordControl(ControlStatus.Connected(welcome, time.GetUtcNow()));
+            connector.Reconnecting += retry => _manager?.RecordControl(ControlStatus.Waiting(retry, time.GetUtcNow()));
             await connector.RunAsync(_stop.Token);
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
@@ -198,6 +209,7 @@ internal sealed class SupervisorService : ServiceBase
         catch (Exception e)
         {
             _log.Failure(null, $"The connection to RPA Control stopped: {e.GetType().Name}.");
+            _manager?.RecordControl(ControlStatus.Stopped(e.GetType().Name, time.GetUtcNow()));
         }
     }
 

@@ -415,22 +415,37 @@ public sealed class ProxySettingsTests : IDisposable
         Assert.Single(PinnedCa.Parse(ca.Certificate.ExportCertificatePem()).Certificates);
     }
 
+    // The handler's own check only notes why TLS refused a certificate, for the message: it accepts exactly what .NET
+    // found nothing wrong with.
     [Fact]
     public void The_handler_never_turns_the_certificate_check_off_and_pins_the_CA_when_given()
     {
         using var ca = TestCa.Create("CN=RPA test CA");
         var proxy = new ProxySettings(null, null, new FakeMachine());
+        SslPolicyErrors[] refused =
+        [
+            SslPolicyErrors.RemoteCertificateNameMismatch,
+            SslPolicyErrors.RemoteCertificateChainErrors,
+            SslPolicyErrors.RemoteCertificateNotAvailable,
+            SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateChainErrors,
+        ];
 
         using var plain = (DelegatingHandler)ControlHttp.Handler(proxy, null);
         var inner = Assert.IsType<SocketsHttpHandler>(plain.InnerHandler);
-        Assert.Null(inner.SslOptions.RemoteCertificateValidationCallback);
+        var check = inner.SslOptions.RemoteCertificateValidationCallback;
+        Assert.NotNull(check);
+        Assert.True(check(new object(), null, null, SslPolicyErrors.None));
+        foreach (var errors in refused) Assert.False(check(new object(), null, null, errors));
         Assert.Null(inner.SslOptions.CertificateChainPolicy);
         Assert.False(inner.AllowAutoRedirect);
         Assert.Null(inner.Credentials);
 
         using var pinned = (DelegatingHandler)ControlHttp.Handler(proxy, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()));
         var pinnedInner = Assert.IsType<SocketsHttpHandler>(pinned.InnerHandler);
-        Assert.Null(pinnedInner.SslOptions.RemoteCertificateValidationCallback);
+        var pinnedCheck = pinnedInner.SslOptions.RemoteCertificateValidationCallback;
+        Assert.NotNull(pinnedCheck);
+        Assert.True(pinnedCheck(new object(), null, null, SslPolicyErrors.None));
+        foreach (var errors in refused) Assert.False(pinnedCheck(new object(), null, null, errors));
         var policy = pinnedInner.SslOptions.CertificateChainPolicy!;
         Assert.Equal(X509ChainTrustMode.CustomRootTrust, policy.TrustMode);
         Assert.Equal(ca.Certificate.Thumbprint, Assert.Single(policy.CustomTrustStore).Thumbprint);
@@ -453,6 +468,61 @@ public sealed class ProxySettingsTests : IDisposable
         Assert.Contains(Convert.ToHexString(other.Certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant(), e.Message);
         Assert.Contains("bypass list", e.Message);
         Assert.Contains(e.Message.TrimEnd('.'), await ReachAsync(direct, PinnedCa.Parse(other.Certificate.ExportCertificatePem()), server.Url));
+    }
+
+    // RPA Control's certificate is for 127.0.0.1, and the machine asks for localhost: the name is the cause, not the
+    // chain, so neither the pinned CA nor a proxy is named.
+    [Fact]
+    public async Task A_certificate_for_another_name_is_refused_for_its_name_alone_when_its_chain_is_the_pinned_one()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        var direct = new ProxySettings(null, null, new FakeMachine());
+        var localhost = new UriBuilder(server.Url) { Host = "localhost" }.Uri;
+
+        var e = await RefusedAsync(direct, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), localhost);
+
+        Assert.Equal(ControlRouteProblem.Certificate, e.Problem);
+        Assert.Equal("RPA Control's certificate was refused (RemoteCertificateNameMismatch): it is not for localhost. Use a name it is for in RPA Control's address, or give RPA Control a certificate for localhost.", e.Message);
+        Assert.DoesNotContain("pinned", e.Message);
+        Assert.DoesNotContain("bypass list", e.Message);
+        Assert.Equal(0, server.Requests);
+    }
+
+    [Fact]
+    public async Task A_certificate_for_another_name_and_of_another_chain_is_refused_for_both()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        using var other = TestCa.Create("CN=Another CA");
+        await using var server = TlsServer.Start(ca);
+        var direct = new ProxySettings(null, null, new FakeMachine());
+        var localhost = new UriBuilder(server.Url) { Host = "localhost" }.Uri;
+        var pinned = PinnedCa.Parse(other.Certificate.ExportCertificatePem());
+
+        var e = await RefusedAsync(direct, pinned, localhost);
+
+        Assert.Equal(ControlRouteProblem.PinnedCa, e.Problem);
+        Assert.StartsWith("RPA Control's certificate was refused (RemoteCertificateNameMismatch, RemoteCertificateChainErrors: ", e.Message);
+        Assert.Contains($"): it is not for localhost, and only a certificate that chains to the CA pinned for this machine (SHA-256 {pinned.Fingerprints}) is accepted. Use a name it is for in RPA Control's address, or give RPA Control a certificate for localhost. A proxy that inspects TLS shows this machine a certificate of its own: put RPA Control's host on that proxy's bypass list.", e.Message);
+    }
+
+    // Without a pinned CA the Windows trust store decides, and the test CA is not in it.
+    [Fact]
+    public async Task Without_a_pinned_CA_a_chain_the_trust_store_refuses_is_said_so_with_what_to_do()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        var direct = new ProxySettings(null, null, new FakeMachine());
+
+        var e = await RefusedAsync(direct, null, server.Url);
+
+        Assert.Equal(ControlRouteProblem.Certificate, e.Problem);
+        // What the check found, in .NET's names, not the text of the exception TLS threw for the refusal.
+        Assert.StartsWith("RPA Control's certificate was refused (RemoteCertificateChainErrors: ", e.Message);
+        Assert.DoesNotContain("ValidationCallback", e.Message);
+        Assert.EndsWith("): the Windows trust store does not accept its chain. A proxy that inspects TLS shows this machine a certificate of its own: put RPA Control's host on that proxy's bypass list. If RPA Control's certificate comes from your own CA, give that CA's certificate with -ControlCa (on a machine that is enrolled, with rpa set-route).", e.Message);
+        Assert.DoesNotContain("it is not for", e.Message);
+        Assert.DoesNotContain("pinned", e.Message);
     }
 
     [Fact]
@@ -584,6 +654,76 @@ public sealed class ProxySettingsTests : IDisposable
         var problem = await ReachAsync(settings, null, new Uri("https://127.0.0.1:1/"));
 
         Assert.Equal($"the proxy {new Uri(proxy.Address).Authority} refused to open a connection to RPA Control (HTTP 403). Check that it lets this machine reach RPA Control's host and port", problem);
+    }
+
+    // ---- what the reach check says to do, by the route and the kind of failure
+
+    [Fact]
+    public void A_name_DNS_does_not_know_is_told_by_the_error_code_under_it_and_gets_advice_about_DNS_and_none_about_a_proxy()
+    {
+        var noData = new HttpRequestException(HttpRequestError.ConnectionError, "made up", new SocketException((int)SocketError.NoData));
+        var notFound = new HttpRequestException(HttpRequestError.NameResolutionError, "made up");
+        var refused = new HttpRequestException(HttpRequestError.ConnectionError, "made up", new SocketException((int)SocketError.ConnectionRefused));
+
+        Assert.Equal(ControlReach.Failure.Name, ControlReach.KindOf(noData));
+        Assert.Equal(ControlReach.Failure.Name, ControlReach.KindOf(notFound));
+        Assert.Equal(ControlReach.Failure.Connection, ControlReach.KindOf(refused));
+        Assert.Equal(ControlReach.Failure.Explained, ControlReach.KindOf(new ControlRouteException(ControlRouteProblem.PinnedCa, "made up")));
+        var advice = ControlReach.Advice(ControlReach.Failure.Name, new ControlRoute(ProxySource.Direct, null, null, false), new Uri("https://rpa.example.com:8443/"));
+        Assert.Equal("This machine's DNS does not know rpa.example.com: check the name, or add it to DNS or to this machine's hosts file.", advice);
+    }
+
+    // Route: Direct, WinHttp (its proxy), WinHttpBypass (its settings leave RPA Control out), Install (the proxy set for
+    // this machine).
+    [Theory]
+    [InlineData("Connection", "Direct", "Nothing took the connection at rpa.example.com port 8443: check that RPA Control runs there and that no firewall blocks that port.")]
+    [InlineData("Timeout", "Direct", "Check that RPA Control runs at rpa.example.com port 8443 and that no firewall drops that port.")]
+    [InlineData("Connection", "WinHttp", "The connection went through the machine's WinHTTP proxy proxy.example.com:3128, with this machine's account if it asks: check that this proxy lets this machine reach rpa.example.com port 8443.")]
+    [InlineData("Name", "WinHttpBypass", "This machine's DNS does not know rpa.example.com: check the name, or add it to DNS or to this machine's hosts file. The connection went directly: the machine's WinHTTP proxy settings leave RPA Control out (their bypass list, or no proxy for https).")]
+    [InlineData("Connection", "Install", "The connection went through the proxy proxy.example.com:3128 set for this machine")]
+    [InlineData("Answer", "Direct", "Check that rpa.example.com port 8443 is RPA Control's address, and that RPA Control has started.")]
+    [InlineData("Explained", "Install", null)]
+    public void The_advice_fits_the_route_the_request_took_and_the_kind_of_failure(string kind, string route, string? expected)
+    {
+        var proxy = new Uri("http://proxy.example.com:3128");
+        var taken = route switch
+        {
+            "WinHttp" => new ControlRoute(ProxySource.WinHttp, proxy, null, false),
+            "WinHttpBypass" => new ControlRoute(ProxySource.WinHttp, null, null, false),
+            "Install" => new ControlRoute(ProxySource.Install, proxy, null, false),
+            _ => new ControlRoute(ProxySource.Direct, null, null, false),
+        };
+
+        var advice = ControlReach.Advice(Enum.Parse<ControlReach.Failure>(kind), taken, new Uri("https://rpa.example.com:8443/"));
+
+        if (expected is null) Assert.Null(advice);
+        else Assert.StartsWith(expected, advice);
+        Assert.DoesNotContain("-Proxy", advice ?? "", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_port_nothing_listens_on_is_told_with_the_address_and_what_to_check_and_no_word_of_a_proxy()
+    {
+        var closed = new TcpListener(IPAddress.Loopback, 0);
+        closed.Start();
+        var port = ((IPEndPoint)closed.LocalEndpoint).Port;
+        closed.Stop();
+        var transport = new ControlTransport(new ProxySettings(null, null, new FakeMachine()), null);
+
+        var problem = await ControlReach.CheckAsync(transport, new Uri($"https://127.0.0.1:{port}/"), null, CancellationToken.None).WaitAsync(Patience.Limit);
+
+        Assert.NotNull(problem);
+        Assert.Equal($"Nothing took the connection at 127.0.0.1 port {port}: check that RPA Control runs there and that no firewall blocks that port.", problem.Advice);
+        Assert.EndsWith($". {problem.Advice}", problem.ToString());
+        Assert.DoesNotContain("-Proxy", problem.ToString(), StringComparison.Ordinal);
+    }
+
+    private static async Task<ControlRouteException> RefusedAsync(ProxySettings settings, PinnedCa? ca, Uri url)
+    {
+        using var handler = ControlHttp.Handler(settings, ca);
+        using var http = new HttpMessageInvoker(handler);
+        return await Assert.ThrowsAsync<ControlRouteException>(() =>
+            http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
     }
 
     private static async Task<string?> ReachAsync(ProxySettings settings, PinnedCa? ca, Uri url)

@@ -225,12 +225,8 @@ internal static class Program
         RouteChangeResult result;
         try
         {
-            result = RouteChange.ApplyAsync(current, transport, async (t, ct) =>
-                {
-                    using var handler = t.Handler(route.Routed);
-                    using var http = new HttpMessageInvoker(handler);
-                    return await ControlReach.ProblemAsync(http, current.Url, ct);
-                },
+            result = RouteChange.ApplyAsync(current, transport,
+                async (t, ct) => (await ControlReach.CheckAsync(t, current.Url, route.Routed, ct))?.ToString(),
                 MachineSecret.Protect, text => ProtectedFile.Write(ConnectionFilePath, text), CancellationToken.None).GetAwaiter().GetResult();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
@@ -252,8 +248,9 @@ internal static class Program
     /// lines of enroll's input after its token (RouteInput: the proxy, then its user name and password): GET /healthz
     /// (ControlReach) by the route and with the certificate rule rpa enroll would give the RPA Supervisor, so the
     /// installer refuses before its first step exactly when the supervisor could not connect. It sends nothing else and
-    /// writes nothing. Prints the route on standard output; exit 0 when RPA Control answered, 1 with the reason on
-    /// standard error when not, 2 for wrong arguments or settings (the reason on standard error).
+    /// writes nothing. Prints the route on standard output; exit 0 when RPA Control answered, 1 when not, with the
+    /// reason on the first line of standard error and, on the next, what to do for that failure and the route taken
+    /// (none when the reason says it); 2 for wrong arguments or settings (the reason on standard error).
     /// </summary>
     private static int Check(string[] args)
     {
@@ -273,12 +270,11 @@ internal static class Program
             return 2;
         }
         var route = new RouteLog(new ConsoleAndLog(null), ControlSignatures.AudienceOf(service));
-        using var handler = transport.Handler(route.Routed);
-        using var http = new HttpMessageInvoker(handler);
-        var problem = ControlReach.ProblemAsync(http, service, CancellationToken.None).GetAwaiter().GetResult();
+        var problem = ControlReach.CheckAsync(transport, service, route.Routed, CancellationToken.None).GetAwaiter().GetResult();
         Console.WriteLine($"RPA Control's certificate {transport.DescribeCertificate()}.");
         if (problem is null) return 0;
-        Console.Error.WriteLine(problem);
+        Console.Error.WriteLine(problem.Reason);
+        if (problem.Advice is { } advice) Console.Error.WriteLine(advice);
         return 1;
     }
 

@@ -186,6 +186,37 @@ public sealed class SessionManagerTests : IDisposable
         Assert.Contains("No further sign-in is tried until the RPA Supervisor service is restarted.", ReadState()["lastFailure"]!.GetValue<string>());
     }
 
+    // rpa status reads it (Show-RpaConnection.ps1): one field, control, in the same file, never read back.
+    [Fact]
+    public async Task The_connection_to_RPA_Control_goes_into_the_state_file_as_control_next_to_the_session_and_is_never_read_back()
+    {
+        File.WriteAllText(StateFile, new JsonObject { ["control"] = "connected as old-01 in pool old, since 2026-11-01 08:00:00 UTC" }.ToJsonString());
+        var manager = Manager();
+        await manager.EnsureAsync(CancellationToken.None);
+        // Without RecordControl (a machine that does not dial out) the file has no such field: what was there is gone.
+        Assert.False(ReadState().AsObject().ContainsKey("control"));
+
+        manager.RecordControl("connected as bot-01 in pool finance, since 2026-11-10 08:00:00 UTC");
+
+        var state = ReadState();
+        Assert.Equal("connected as bot-01 in pool finance, since 2026-11-10 08:00:00 UTC", state["control"]!.GetValue<string>());
+        Assert.Equal(Assert.Single(_sessions.ForUser(Bot)).Id, state["sessionId"]!.GetValue<uint>());
+    }
+
+    [Fact]
+    public async Task A_sign_in_failure_written_to_the_state_file_keeps_the_connection_to_RPA_Control()
+    {
+        var manager = Manager();
+        manager.RecordControl("not connected: at 2026-11-10 08:00:00 UTC the connection ended: no answer within 10 s. It connects again");
+        _host.Outcomes.Enqueue(SessionFailure.NotAllowed);
+
+        Assert.Equal(SessionFailure.NotAllowed, (await Fails(() => manager.EnsureAsync(CancellationToken.None))).Reason);
+
+        var state = ReadState();
+        Assert.Contains("NotAllowed", state["lastFailure"]!.GetValue<string>());
+        Assert.Equal("not connected: at 2026-11-10 08:00:00 UTC the connection ended: no answer within 10 s. It connects again", state["control"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task A_refusal_that_repeats_is_logged_and_written_once_per_30_s()
     {

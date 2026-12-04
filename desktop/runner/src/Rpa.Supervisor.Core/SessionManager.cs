@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Rpa.Supervisor.Core;
 
@@ -37,6 +38,8 @@ public sealed class SessionManager : Control.IRunSession
     private ITimer? _idleTimer;
 
     private State _state; // written under _lock only
+    private readonly object _write = new(); // around Save and RecordControl, which write the state file
+    private string? _control; // RecordControl's text, in the state file as control
     private IRdpConnection? _connection;
     private SessionException? _blocked;
     private bool _stopping;
@@ -60,6 +63,18 @@ public sealed class SessionManager : Control.IRunSession
     /// <summary>The last sign-in or sign-out failure ("Reason: message"), cleared by a successful sign-in. Also in the
     /// state file as lastFailure.</summary>
     public string? LastFailure => _state.LastFailure;
+
+    /// <summary>Records the connection to RPA Control as rpa status shows it (ControlStatus): in the state file as
+    /// control, next to the session and the last failure, and never read back (a restart records it anew). No secret
+    /// goes in: the reasons are those of the supervisor's log.</summary>
+    public void RecordControl(string text)
+    {
+        lock (_write)
+        {
+            _control = text;
+            Write(_state);
+        }
+    }
 
     /// <summary>Whether the session's Remote Desktop connection is open; read without the lock, so it can be stale.
     /// A connection that waits for its target uses it to notice that the session went away.</summary>
@@ -416,12 +431,21 @@ public sealed class SessionManager : Control.IRunSession
 
     private void Save(State state)
     {
-        _state = state;
+        lock (_write)
+        {
+            _state = state;
+            Write(state);
+        }
+    }
+
+    // Under _write.
+    private void Write(State state)
+    {
         if (_options.StateFile == "") return;
         try
         {
             var temporary = _options.StateFile + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(state, Json));
+            File.WriteAllText(temporary, JsonSerializer.Serialize(state with { Control = _control }, Json));
             File.Move(temporary, _options.StateFile, overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -430,8 +454,10 @@ public sealed class SessionManager : Control.IRunSession
         }
     }
 
-    /// <summary>The state file's content: the session the supervisor created, and the last failure.</summary>
-    private sealed record State(uint? SessionId = null, DateTimeOffset? LogonTime = null, string? LastFailure = null);
+    /// <summary>The state file's content: the session the supervisor created, the last failure, and on a machine that
+    /// dials out to RPA Control its connection (RecordControl; left out of the file without one).</summary>
+    private sealed record State(uint? SessionId = null, DateTimeOffset? LogonTime = null, string? LastFailure = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Control = null);
 
     private sealed class Holder(SessionManager manager) : IDisposable
     {

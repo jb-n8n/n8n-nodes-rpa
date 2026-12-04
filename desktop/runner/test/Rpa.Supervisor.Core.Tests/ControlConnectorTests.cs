@@ -687,6 +687,34 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         Assert.False(_run!.IsCompleted);
     }
 
+    // rpa status shows the connection from these (ControlStatus, SessionManager.RecordControl).
+    [Fact]
+    public async Task A_welcome_raises_Welcomed_with_the_name_and_pool_after_its_log_line_and_a_handler_that_throws_is_logged()
+    {
+        var welcomes = new List<ConnectorWelcome>();
+        var logged = new List<bool>();
+        var connector = Start();
+        connector.Welcomed += w =>
+        {
+            lock (welcomes)
+            {
+                welcomes.Add(w);
+                logged.Add(_log.Infos.Contains("The RPA Supervisor is connected to RPA Control at rpa.example.com:443 as bot-01 in pool finance."));
+            }
+        };
+        connector.Welcomed += _ => throw new InvalidOperationException("a handler's own trouble");
+
+        await Welcomed();
+
+        lock (welcomes)
+        {
+            Assert.Equal(new ConnectorWelcome("bot-01", "finance"), Assert.Single(welcomes));
+            Assert.True(Assert.Single(logged));
+        }
+        Assert.Contains(_log.Failures, f => f.Message == "A handler of the connector's Welcomed event failed (InvalidOperationException).");
+        Assert.False(_run!.IsCompleted);
+    }
+
     // ---- liveness
 
     [Fact]

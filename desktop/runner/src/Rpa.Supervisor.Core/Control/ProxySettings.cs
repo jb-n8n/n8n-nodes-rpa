@@ -7,8 +7,8 @@ using System.Text.RegularExpressions;
 namespace Rpa.Supervisor.Core.Control;
 
 /// <summary>Why a connection to RPA Control could not be routed or was refused on its way: a proxy setting that cannot
-/// be used, a proxy that asked for credentials or refused the tunnel, or a certificate that does not chain to the CA
-/// pinned at enrollment. Its message is written here, never by a proxy, a PAC file or a peer, and holds no credential,
+/// be used, a proxy that asked for credentials or refused the tunnel, or a certificate TLS refused (for another name, or
+/// not chaining to the CA pinned at enrollment or to one Windows trusts). Its message is written here, never by a proxy, a PAC file or a peer, and holds no credential,
 /// so a log may show it whole (ControlConnector.Describe does).</summary>
 public sealed class ControlRouteException(ControlRouteProblem problem, string message, Exception? inner = null) : IOException(message, inner)
 {
@@ -33,8 +33,11 @@ public enum ControlRouteProblem
     ProxyAuthentication,
     /// <summary>The proxy refused to open the tunnel with another status.</summary>
     ProxyRefused,
-    /// <summary>RPA Control's certificate was refused under the CA pinned at enrollment.</summary>
+    /// <summary>RPA Control's certificate does not chain to the CA pinned at enrollment (and may be for another name too).</summary>
     PinnedCa,
+    /// <summary>RPA Control's certificate was refused for another cause: it is for another name, or, with no CA pinned,
+    /// the Windows trust store does not accept its chain.</summary>
+    Certificate,
 }
 
 /// <summary>Where the route to RPA Control comes from, in the order it is looked for.</summary>

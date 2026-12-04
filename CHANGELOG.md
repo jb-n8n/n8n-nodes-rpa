@@ -615,6 +615,16 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 - **A WebView2 date field whose parts were just filled is never read with its old value**: `read` waits up to 1.5 s for
   the field's value to match its parts, then fails `drift_detected` (`the field's value and its parts disagree, so the
   value was not returned`), and a snapshot leaves such a value out.
+- **The Windows installer, `rpa` and the RPA Supervisor say what went wrong when RPA Control cannot be reached.** The
+  advice after the reason fits the route the connection took and the kind of failure, so a machine with no proxy is
+  not told to check `-Proxy`. A refused certificate names each cause that applies (`it is not for <host>`; its chain
+  does not lead to the pinned CA, or without one to an authority Windows trusts). `rpa set-route` and the installer
+  show the proxy's address (they showed `<hidden>`); a user name, a password and a PAC URL's query stay hidden. The
+  installer run again with `-ControlUrl` on an enrolled machine refuses at once, without asking for a token. An
+  install no longer writes a `FAIL` line about a machine that is not enrolled to `supervisor.log` before its own
+  enrollment. `rpa status` says in the line `Connection to RPA Control:` whether the RPA Supervisor is connected to
+  RPA Control now and, when not, the time and the last reason; the line `Supervisor's last failure` now reads
+  `Last sign-in or sign-out failure of <user>`.
 
 ### Security
 
