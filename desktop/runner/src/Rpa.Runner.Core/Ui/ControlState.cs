@@ -2,10 +2,10 @@ using System.Globalization;
 
 namespace Rpa.Runner.Core.Ui;
 
-// What check, fill, select and read decide, apart from the UI Automation calls that make them happen (the Windows
-// driver makes those): a step succeeds only once the control shows the state it asked for, read back after the action
-// had time to arrive. An app may apply a change a moment after the call returns (a web page in WebView2 does), so every
-// read-back waits for the state, up to a named limit, instead of looking once.
+// What check, fill, select, read and the opening of a menu decide, apart from the UI Automation calls that make them
+// happen (the Windows driver makes those): a step succeeds only once the control shows the state it asked for, read
+// back after the action had time to arrive. An app may apply a change a moment after the call returns (a web page in
+// WebView2 does), so every read-back waits for the state, up to a named limit, instead of looking once.
 
 /// <summary>A check box's or toggle button's state, or a radio button's (selected: on).</summary>
 public enum ToggleValue
@@ -205,6 +205,65 @@ public static class Choices
         if (wait.Until(() => control.IsExpanded != true, CloseLimit)) return;
         control.Collapse();
         wait.Until(() => control.IsExpanded != true, CloseLimit);
+    }
+}
+
+/// <summary>Whether a menu item, split button or other element that opens shows itself open (UI Automation's
+/// ExpandCollapse state).</summary>
+public enum OpenState
+{
+    Closed,
+
+    /// <summary>Open, or partly open.</summary>
+    Open,
+
+    /// <summary>It has nothing to open (a menu item that runs a command).</summary>
+    Leaf,
+}
+
+/// <summary>A menu item, split button or other element that opens, as the driver reaches it.</summary>
+public interface IOpenControl
+{
+    /// <summary>The state it shows now; null when it cannot be read.</summary>
+    OpenState? State { get; }
+
+    /// <summary>UI Automation's Expand: no mouse. Throws <see cref="RetryableActionException"/> when the control refuses.</summary>
+    void Expand();
+}
+
+/// <summary>A <c>click</c> on a menu that opens a submenu, and an <c>expand</c>: the step asks for the menu to be open.</summary>
+public static class Opening
+{
+    /// <summary>How long a menu may take to show itself open after it was asked to.</summary>
+    public static readonly TimeSpan OpenLimit = TimeSpan.FromSeconds(2);
+
+    /// <summary>The step's failure when a menu item or split button does not open.</summary>
+    public const string MenuDidNotOpen = "the menu did not open";
+
+    /// <summary>The step's failure when another element (a tree item, a combo box) does not open.</summary>
+    public const string DidNotOpen = "the element did not open";
+
+    /// <summary>
+    /// Makes the control open. One that shows itself open is left alone: a mouse click on an open menu closes it, so a
+    /// second click on the same menu used to undo the first. One that shows itself closed is asked to open, and the step
+    /// succeeds only once it shows itself open within <see cref="OpenLimit"/>; otherwise it throws
+    /// <see cref="RetryableActionException"/> with <paramref name="notOpened"/>, and the next attempt finds it open (a late
+    /// opening) or asks again. False, with nothing done, when the control has nothing to open or its state cannot be
+    /// read: the caller acts as it did before.
+    /// </summary>
+    public static bool Open(IOpenControl control, IUiWait wait, string notOpened)
+    {
+        switch (control.State)
+        {
+            case OpenState.Open:
+                return true;
+            case OpenState.Closed:
+                control.Expand();
+                if (!wait.Until(() => control.State == OpenState.Open, OpenLimit)) throw new RetryableActionException(notOpened);
+                return true;
+            default:
+                return false;
+        }
     }
 }
 

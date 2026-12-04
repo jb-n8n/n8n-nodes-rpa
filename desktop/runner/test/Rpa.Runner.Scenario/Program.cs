@@ -109,6 +109,7 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
                 if (vendors) await VendorsFlow();
                 if (rows) await ErpRowsFlow();
                 await V2Smoke();
+                await V2MenuClicks();
                 await V2Repair();
                 await LeaseExpiry();
                 await WrongToken();
@@ -434,6 +435,72 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
                 await Call("run.end", new { runId = _runId });
             }
         });
+    }
+
+    /// <summary>
+    /// A click on a menu that is open leaves it open. A version repaired after the v2 change clicked Reports twice, then
+    /// waited for "Export line items...": the second click (a mouse click on the open menu) closed the menu, and the
+    /// item never showed.
+    /// </summary>
+    private async Task V2MenuClicks()
+    {
+        _runId = "menu-" + Guid.NewGuid().ToString("N")[..8];
+        var failedBefore = _results.Count(r => !r.Ok);
+        var begun = false;
+        var reports = TW(MainTitle, new { controlType = "MenuItem", name = "Reports" });
+        var exportItem = T(new { controlType = "MenuItem", name = "Export line items..." });
+        List<JsonNode> baseline = [];
+        try
+        {
+            if (!await Step("menu (v2): run.begin, launch the v2 build, sign in", async () =>
+                {
+                    await BeginRun(_runId, 120000);
+                    begun = true;
+                    await Call("app.launch", new { runId = _runId, app = new { exe = appV2Path } });
+                    await SignIn("btnFind");
+                    baseline = await WaitWindows("after sign-in (menu)",
+                        l => l.Any(w => Str(w, "title") == MainTitle) && !l.Any(w => Str(w, "title") == LoginTitle), print: false);
+                }))
+                return;
+
+            await Step("menu: a click on the open Reports menu leaves it open, and so does an expand (mode repair)", async () =>
+            {
+                await Act(reports, "click");
+                var list = await WaitWindows("after a click on Reports", l => NewWindows(l, baseline).Count > 0, print: false);
+                Expect(NewWindows(list, baseline).Count > 0, "the first click opens the Reports drop-down");
+                await Act(reports, "click");
+                await Task.Delay(500);
+                list = await WaitWindows("after a second click on Reports", _ => true);
+                Expect(NewWindows(list, baseline).Count > 0, "the Reports drop-down is still open after the second click");
+                await Call("resolve", new { runId = _runId, target = exportItem, timeoutMs = 0 });
+                await Act(reports, "expand", new { mode = "repair" });
+                await Task.Delay(500);
+                list = await WaitWindows("after an expand on the open Reports menu", _ => true, print: false);
+                Expect(NewWindows(list, baseline).Count > 0, "the Reports drop-down is still open after an expand");
+                // Close the drop-down and leave the menu bar: two step-mode Escapes, as in the v2 smoke step.
+                await Call("act", new { runId = _runId, action = "key", value = "Escape", timeoutMs = 5000 });
+                await Call("act", new { runId = _runId, action = "key", value = "Escape", timeoutMs = 5000 });
+                list = await WaitWindows("after two Escapes", l => NewWindows(l, baseline).Count == 0, print: false);
+                Expect(NewWindows(list, baseline).Count == 0, "two Escapes close the Reports drop-down");
+            });
+
+            await Step("menu: click Reports, click Reports again, click Export line items...: its command runs (Confirm export opens)", async () =>
+            {
+                await Act(reports, "click");
+                await Act(reports, "click");
+                await Act(exportItem, "click", timeoutMs: 5000);
+                await Call("resolve", new { runId = _runId, target = TW("Confirm export", new { automationId = "btnConfirmExport" }), timeoutMs = 15000 });
+            });
+        }
+        finally
+        {
+            if (_results.Count(r => !r.Ok) > failedBefore && begun) await CaptureFailure("menu");
+            if (begun)
+            {
+                try { await Call("run.end", new { runId = _runId }); }
+                catch (Exception e) { Console.WriteLine($"    (run.end failed: {e.Message})"); }
+            }
+        }
     }
 
     // The repair agent's exploration on the v2 build: what repair mode may do (expand, Escape without a target, windows,
