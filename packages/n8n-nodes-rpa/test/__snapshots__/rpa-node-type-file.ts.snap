@@ -992,6 +992,10 @@ export interface PlaywrightV2Params {
      * @default false
      */
     handOverAccounts?: boolean | Expression<boolean>;
+    /** With RPA Control (only passed on to the workflow file) picked: the pool, as RPA Control names it, that the desktop Run Steps of the workflow file go to. Empty: they go Through RPA Control with Pool Name left for you to fill in. The setup command sets it with --control-pool.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     */
+    handOverPool?: string;
     /** With a Site Login, a failed login stops further logins until its username, password or TOTP Secret is changed, which gets one try. If the login was right, or the account is unlocked now, change this value (for example to today's date) to allow the next login. Type it, not an expression: a login that fails stays blocked for the rest of the execution.
      * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
      */

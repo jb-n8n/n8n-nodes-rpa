@@ -4,6 +4,7 @@ import type {
   TryOutcome, UiPathFlow,
 } from 'n8n-rpa-engine';
 import { ConfigError, CREDENTIALS, namedHosts, policyFor, siteLoginConfig, type SiteLogin } from '../config.js';
+import { RPA_CONTROL_CREDENTIAL } from '../control.js';
 import type { NodeContext } from '../context.js';
 import { emitAudit, isPolicyRefusal, workflowActor } from '../audit/event.js';
 import type { Engine } from '../engine.js';
@@ -14,7 +15,7 @@ import {
   DESKTOP_DOCUMENT_EVIDENCE_LINE, DESKTOP_EVIDENCE_LINE, DESKTOP_RECORDING_EVIDENCE_LINE, importAddedSteps, reviewSteps, reviewWrites,
 } from '../format.js';
 import { isQueueMode, openGuardStore, queueNeedsRedis, redisAttached, type GuardStoreDeps } from '../guard-store.js';
-import { nonSecretStart, passwordChangeVariables, secretTypedInto, stepVariables, workflowFile, type CredentialRef, type PassedOn } from '../import/workflow.js';
+import { nonSecretStart, passwordChangeVariables, POOL_NAME, secretTypedInto, stepVariables, workflowFile, type CredentialRef, type PassedOn } from '../import/workflow.js';
 import { lazyChatModel } from '../model.js';
 import { aiPolicyFor } from '../policy.js';
 import { executionPolicy } from '../policy-gate.js';
@@ -50,6 +51,7 @@ export const TEXT_TOO_LARGE = 'Recording or Code is larger than 20 MiB, so it wa
 export const NAME_REQUIRED = 'Name is required: it names the imported steps.';
 export const NAME_EQUALS = 'Name must not start with "=".';
 export const VERSION_INVALID = 'Options → Version must be a whole number of 1 or more.';
+export const HAND_OVER_POOL_INVALID = 'Options → Pool Name for the Workflow File must be a pool\'s name as RPA Control names it: 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.';
 export const SOURCE_UNKNOWN =
   'Source must be Work It Out From the File, Chrome Recorder (JSON), Playwright Code (JavaScript or TypeScript), UiPath Project (ZIP or XAML), Step Document (JSON) or RPA Recording';
 /** Source → Work It Out From the File, for a file whose name and content say nothing Import Steps knows. */
@@ -121,6 +123,8 @@ interface ImportParams {
   importForm: { name: string; address: string };
   /** Options → Hand Over a Place for Accounts: the workflow file reads the accounts in a Get accounts node. */
   accounts: boolean;
+  /** Options → Pool Name for the Workflow File: the pool its desktop Run steps go to Through RPA Control, '' when not set. */
+  controlPool: string;
   /** Options → Try Only: the agent entry's try (tryItem). */
   tryOnly: boolean;
   /** Options → Sign-Ins Per Hour: with a Site Login, the most sign-ins of one account an hour; 0 for no limit. */
@@ -160,6 +164,9 @@ function readImportParams(ctx: NodeContext, i: number): ImportParams {
   const idPattern = asString(get('idPattern', '')).trim();
   const version = Number(ctx.getNodeParameter('options.version', i, 1));
   if (!Number.isSafeInteger(version) || version < 1) throw new ConfigError(VERSION_INVALID);
+  // Typed in, as Pool Name on Run Steps is: an expression is refused by name before anything is read.
+  const controlPool = literalString(ctx, 'options.handOverPool', 'Pool Name for the Workflow File').trim();
+  if (controlPool && !POOL_NAME.test(controlPool)) throw new ConfigError(HAND_OVER_POOL_INVALID);
   return {
     source: source as ImportSource | 'auto',
     // A UiPath project and an RPA recording are always a file (Input From is hidden for them).
@@ -177,6 +184,7 @@ function readImportParams(ctx: NodeContext, i: number): ImportParams {
     approvedBeforeHandOver: asBoolean(ctx.getNodeParameter('options.approvedBeforeHandOver', i, false), false),
     importForm: { name: asString(ctx.getNodeParameter('options.importFormName', i, '')).trim(), address: asString(ctx.getNodeParameter('options.importFormAddress', i, '')).trim() },
     accounts: asBoolean(ctx.getNodeParameter('options.handOverAccounts', i, false), false),
+    controlPool,
     tryOnly,
     signInsPerHour,
     // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
@@ -368,7 +376,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
   if (flow) {
     try {
       const file = workflowFile(flow, imported.drafts, {
-        name: p.name, desktopDrafts, source, credentials: passedOn(node, (type) => hiddenByRunsOn(ctx, type)), approvedBeforeHandOver: p.approvedBeforeHandOver, importForm: p.importForm, accounts: p.accounts,
+        name: p.name, desktopDrafts, source, credentials: passedOn(node, (type) => hiddenByRunsOn(ctx, type)), approvedBeforeHandOver: p.approvedBeforeHandOver, importForm: p.importForm, accounts: p.accounts, controlPool: p.controlPool,
         ...(p.codeWorkflowId ? { codeWorkflow: { id: p.codeWorkflowId, timeoutSeconds: p.codeTimeoutMs / 1000 } } : {}),
         ...(p.approvedStepsWorkflowId ? { approvedStepsWorkflow: p.approvedStepsWorkflowId } : {}),
         run: { maxSeconds: p.common.maxSeconds, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, idPatterns },
@@ -713,8 +721,9 @@ function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffe
 
 /**
  * The RPA credentials on this node, by id and name only, for the workflow file: the RPA Browser and RPA Site Login the
- * import used, and the RPA Step Verification and RPA Desktop Runner slots it never reads (no getCredentials). A credential's
- * values never leave n8n's store here. A slot Runs On hides passes nothing on.
+ * import used, and the RPA Step Verification, RPA Desktop Runner and RPA Control slots it never reads (no getCredentials:
+ * the import reaches no Windows machine and no RPA Control with them). A credential's values never leave n8n's store
+ * here. A slot Runs On hides passes nothing on.
  */
 function passedOn(node: { credentials?: Record<string, { id: string | null; name: string }> }, hidden: (type: string) => boolean): PassedOn {
   const ref = (type: string): CredentialRef | undefined => {
@@ -722,7 +731,9 @@ function passedOn(node: { credentials?: Record<string, { id: string | null; name
     return c && typeof c.id === 'string' && c.id !== '' && typeof c.name === 'string' ? { id: c.id, name: c.name } : undefined;
   };
   const out: PassedOn = {};
-  const pairs = [['browser', CREDENTIALS.browser], ['siteLogin', CREDENTIALS.siteLogin], ['verify', STEP_VERIFY_CREDENTIAL], ['desktopRunner', CREDENTIALS.desktopRunner]] as const;
+  const pairs = [
+    ['browser', CREDENTIALS.browser], ['siteLogin', CREDENTIALS.siteLogin], ['verify', STEP_VERIFY_CREDENTIAL], ['desktopRunner', CREDENTIALS.desktopRunner], ['control', RPA_CONTROL_CREDENTIAL],
+  ] as const;
   for (const [slot, type] of pairs) {
     const r = ref(type);
     if (r) out[slot] = r;

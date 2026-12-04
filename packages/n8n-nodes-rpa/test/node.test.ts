@@ -160,7 +160,7 @@ describe('RPA node credential labels', () => {
   it('names every credential slot with its credential type name (the "RPA" prefix)', () => {
     expect(new Playwright().description.credentials?.map((c) => c.displayName)).toEqual([
       'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification',
-      'RPA Step Verification (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)',
+      'RPA Step Verification (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)', 'RPA Control (only passed on to the workflow file)',
     ]);
   });
 });

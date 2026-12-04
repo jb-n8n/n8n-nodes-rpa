@@ -234,12 +234,12 @@ describe('Import Steps: the description', () => {
       'File Type', 'File Name Pattern (Regex)', 'Minimum Size (Bytes)', 'Required Columns', 'Minimum Rows',
     ]);
     expect(optionsFor('importSteps').map((o) => o.name)).toEqual([
-      'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId', 'version', 'tryOnly', 'signInsPerHour', 'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'breakerResetKey', 'saveTrace', 'maxItems',
+      'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId', 'version', 'tryOnly', 'signInsPerHour', 'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'handOverPool', 'breakerResetKey', 'saveTrace', 'maxItems',
     ]);
-    // Credentials: the browser, the Site Login and its Redis guard store; then the verify credential and the desktop runner,
-    // which the import only passes on to the workflow file (it never reads them, and never passes on the signing key).
+    // Credentials: the browser, the Site Login and its Redis guard store; then the verify credential, the desktop runner and
+    // RPA Control, which the import only passes on to the workflow file (it never reads them, and never passes on the signing key).
     expect((d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation: 'importSteps' }, c, null, d)).map((c) => c.name)).toEqual([
-      'playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'rpaStepVerifyApi', 'rpaDesktopRunnerApi',
+      'playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'rpaStepVerifyApi', 'rpaDesktopRunnerApi', 'rpaControlApi',
     ]);
     // List Machines closes the menu (docs/reference/operations.md): Import Steps is found by its value.
     expect((OPERATIONS.options as INodePropertyOptions[]).find((o) => o.value === 'importSteps')).toEqual({

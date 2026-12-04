@@ -86,9 +86,9 @@ describe('Runs On: the field', () => {
       desktop: ['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification'],
     });
     expect(table.importSteps).toEqual({
-      browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Verification'), passOn('RPA Desktop Runner')],
+      browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Verification'), passOn('RPA Desktop Runner'), passOn('RPA Control')],
       browser: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Verification')],
-      desktop: [passOn('RPA Step Verification'), passOn('RPA Desktop Runner')],
+      desktop: [passOn('RPA Step Verification'), passOn('RPA Desktop Runner'), passOn('RPA Control')],
     });
     // Sign Steps and the quick operations have no Runs On: a value left on them changes nothing.
     for (const runsOn of CHOICES) expect(table.signSteps[runsOn]).toEqual(['RPA Site Login', 'RPA Step Signing', 'RPA Step Verification']);

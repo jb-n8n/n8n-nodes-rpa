@@ -416,6 +416,17 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     displayOptions: only(['importSteps']),
   },
   {
+    displayName: 'Pool Name for the Workflow File',
+    name: 'handOverPool',
+    type: 'string',
+    default: '',
+    noDataExpression: true,
+    placeholder: 'erp',
+    description:
+      'With RPA Control (only passed on to the workflow file) picked: the pool, as RPA Control names it, that the desktop Run Steps of the workflow file go to. Empty: they go Through RPA Control with Pool Name left for you to fill in. The setup command sets it with --control-pool.',
+    displayOptions: only(['importSteps']),
+  },
+  {
     displayName: 'Login Breaker Reset Key',
     name: 'breakerResetKey',
     type: 'string',

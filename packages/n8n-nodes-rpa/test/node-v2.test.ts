@@ -29,7 +29,7 @@ const BEFORE: INodeTypeDescription = { ...d, version: 1, credentials: base.crede
 const OPERATIONS = Object.keys(DISPATCH).filter((o) => !RPA_CONTROL_OPERATIONS.includes(o));
 const TYPES = Object.values(CREDENTIALS);
 /** The slots of credential types added after version 2, which both versions show: shown in addition to those of before. */
-const SLOTS_ADDED_SINCE = ['RPA Control', 'RPA Step Verification', 'RPA Step Verification (only passed on to the workflow file)'];
+const SLOTS_ADDED_SINCE = ['RPA Control', 'RPA Step Verification', 'RPA Step Verification (only passed on to the workflow file)', 'RPA Control (only passed on to the workflow file)'];
 /**
  * The one slot taken away since: RPA Step Signing on Import Steps, which only passed the key on to the workflow file. A
  * workflow that runs bots must not hold the key that approves them, so Import Steps passes on RPA Step Verification instead.
@@ -187,9 +187,9 @@ describe('version 2: a new node shows less', () => {
   it('Import Steps the same, with its slots only passed on', () => {
     const imp = (p: INodeParameters = {}) => slots({ operation: 'importSteps', ...p }, 2);
     expect(imp()).toEqual(['RPA Browser', 'RPA Site Login', passOn('RPA Step Verification')]);
-    expect(imp({ runsOn: 'browserAndDesktop' })).toEqual(['RPA Browser', 'RPA Site Login', passOn('RPA Step Verification'), passOn('RPA Desktop Runner')]);
-    expect(imp({ runsOn: 'desktop' })).toEqual([passOn('RPA Step Verification'), passOn('RPA Desktop Runner')]);
-    expect(imp({ runsOn: 'browserAndDesktop', [SHARE_ACROSS_WORKERS]: true })).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Verification'), passOn('RPA Desktop Runner')]);
+    expect(imp({ runsOn: 'browserAndDesktop' })).toEqual(['RPA Browser', 'RPA Site Login', passOn('RPA Step Verification'), passOn('RPA Desktop Runner'), passOn('RPA Control')]);
+    expect(imp({ runsOn: 'desktop' })).toEqual([passOn('RPA Step Verification'), passOn('RPA Desktop Runner'), passOn('RPA Control')]);
+    expect(imp({ runsOn: 'browserAndDesktop', [SHARE_ACROSS_WORKERS]: true })).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Verification'), passOn('RPA Desktop Runner'), passOn('RPA Control')]);
   });
 
   it('Sign Steps and the quick operations show what they show in version 1', () => {
