@@ -548,7 +548,9 @@ leading), with that code's close code.
 
 **Choosing a machine.** For a pool, RPA Control keeps the waiting workers in order (first come, first served) and
 picks an online machine whose heartbeat says it is not busy and that holds no channel; offline and pending machines
-are skipped.
+are skipped. Of the free machines, it picks the one whose last channel ended longest ago (an `open` that came to
+nothing counts as a channel that ended; a machine that has had no channel yet comes first), so a machine whose runs
+fail at once does not draw most of the runs while other machines are free.
 
 - A waiter whose connection closed is removed before any `open` is sent for it.
 - An `open` the machine does not answer within 10 seconds puts the waiter back at the head of the line.

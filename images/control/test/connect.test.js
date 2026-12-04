@@ -661,6 +661,30 @@ test('after a channel ends, its machine is not offered again until a heartbeat t
   }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } } });
 });
 
+test('a pool\'s run goes to the free machine whose last channel ended longest ago: three free machines are used in turn', async () => {
+  const rows = [machine(), machine({ name: 'win-02' }), machine({ name: 'win-03' })];
+  await withService(async ({ worker, registry, port }) => {
+    const standIns = rows.map((row) => standIn(registry, row, port));
+    const opens = () => standIns.reduce((n, m) => n + m.opens.length, 0);
+    const used = [];
+    for (let i = 0; i < 4; i++) {
+      const w = await worker(KEY, 'pool=finance');
+      await until(() => opens() === i + 1, 3000, 'the open');
+      const at = standIns.findIndex((m, k) => m.opens.length > used.filter((u) => u === k).length);
+      const conn = await standIns[at].dataChannel(standIns[at].opens.at(-1));
+      assert.ok(!(conn instanceof Error), 'the data channel is accepted');
+      assert.equal((await w.ready()).machine, rows[at].name);
+      used.push(at);
+      w.conn.destroy();
+      conn.destroy();
+      await until(() => registry.get(rows[at].id).channel === undefined, 3000, 'the end of the channel');
+      // The machine says it is free again after the channel's end.
+      registry.heartbeat(rows[at].id, { version: '0.3.0', busy: false });
+    }
+    assert.deepEqual(used.map((k) => rows[k].name), ['win-01', 'win-02', 'win-03', 'win-01']);
+  }, { rows, keys: { [KEY]: { pools: ['finance'] } } });
+});
+
 test('a data channel is joined once, and only by the machine the open went to, with its signature and its id', async () => {
   const a = machine();
   const b = machine({ name: 'win-02' });
