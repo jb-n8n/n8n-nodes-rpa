@@ -6,7 +6,7 @@ import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import type { Client } from './n8n-api.mjs';
-import type { Clock, Ownership } from './n8n-cli.mjs';
+import type { Clock, Ownership, StartWait } from './n8n-cli.mjs';
 import { redactor, Stop } from './io.mjs';
 
 /**
@@ -17,6 +17,8 @@ const holdsSecret = (word: string) => /rpa_[a-z]{2}_[A-Za-z0-9_-]{16}/.test(word
 const KEY_IN_FLAG = 'An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one, and put the new one in a file for --control-key-file. Nothing was sent to n8n.';
 
 const DEFAULT_URL = 'http://localhost:5678';
+/** What a usage error ends with: where every option is described, instead of all of them. */
+export const HELP_HINT = 'Add --help to see every option.';
 export const WORKFLOW_NAME = SHIPPED_WORKFLOWS.importForm.name;
 
 export const FORM = { name: 'RPA import form', type: 'httpBasicAuth', user: 'rpa' };
@@ -510,16 +512,22 @@ export function readOptions(argv: string[]): Options | 'help' {
       allowPositionals: true,
     });
   } catch (err) {
-    // Never echo the arguments: someone may have typed a secret as a flag (--api-key ..., --token ...).
-    const flag = /'(--?[A-Za-z0-9-]+)/.exec(String((err as Error).message))?.[1];
-    throw new Stop(`${flag ? `Unknown option ${flag}.` : 'Unexpected argument.'} Secrets go in the environment or the prompts, never in flags.\n\n${USAGE}`, 2);
+    // Never echo the arguments: someone may have typed a secret as a flag (--api-key ..., --token ...). Only the flag's
+    // name is said, and only when it is one this command knows or looks like a flag; one line, then where help is.
+    const text = String((err as Error).message);
+    const flag = /'(--?[A-Za-z0-9-]+)/.exec(text)?.[1];
+    const what = !flag ? 'Unexpected argument.'
+      : /does not take an argument/.test(text) ? `${flag} takes no value.`
+      : /argument missing|argument is ambiguous/.test(text) ? `${flag} needs a value.`
+      : `Unknown option ${flag}.`;
+    throw new Stop(`${what} Secrets go in the environment or the prompts, never in flags. ${HELP_HINT}`, 2);
   }
   const { values, positionals } = parsed;
   if (values.help || positionals[0] === 'help') return 'help';
   if (positionals.length !== 1 || positionals[0] !== 'setup') {
     // Never echoed: --api-key is a switch, and a key typed after it is a positional.
     const keyAfter = values['api-key'] && positionals.length > 1 ? ' --api-key takes no value: the key goes in N8N_API_KEY or the prompt, never in flags.' : '';
-    throw new Stop(`${positionals.length ? 'Unknown command.' : 'Say what to do: setup.'}${keyAfter}\n\n${USAGE}`, 2);
+    throw new Stop(`${positionals.length ? 'Unknown command.' : 'Say what to do: setup.'}${keyAfter} ${HELP_HINT}`, 2);
   }
   if (values['api-key'] && values['no-api-key']) throw new Stop('Give --api-key or --no-api-key, not both.', 2);
   if (values.alerts !== undefined) {
@@ -622,15 +630,18 @@ export interface Inputs {
   keyExpires?: number | null;
   line?: string;
   browser?: { href: string; token: string };
+  /** --browser-url without RPA_BROWSER_TOKEN: the address given. The project's RPA Browser is then used as it is. */
+  browserWithoutToken?: string;
   /** --control: the RPA Control credential's fields, checked, and RPA Control's address as the closing lines name it. */
   control?: { data: { url: string; clientKey: string; ca?: string }; origin: string };
   /** n8n's own address for its forms, when n8n's environment gives it here (formBase); undefined otherwise. */
   formBase?: string;
   /**
    * The way through n8n's command line: set when this run takes it. lastPublish: when this run last published through
-   * it (clock.now()), undefined before its first publish (n8n-cli.mts waitForTakeUp).
+   * it (clock.now()), undefined before its first publish (n8n-cli.mts waitForTakeUp). startWait: the run's wait for an
+   * n8n that is still starting (n8n-cli.mts whileStarting), which checkCli shares.
    */
-  cli?: { ownership: Ownership; folder: string; lastPublish(): number | undefined; clock: Clock };
+  cli?: { ownership: Ownership; folder: string; lastPublish(): number | undefined; clock: Clock; startWait: StartWait };
   /** --profile enterprise with n8n's projects: the project "RPA bots", where the credentials other than the signing key are. */
   profileBots?: string;
 }

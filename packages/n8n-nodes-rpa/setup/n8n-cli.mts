@@ -78,6 +78,35 @@ export async function waitForTakeUp(cli: { lastPublish(): number | undefined; cl
   await cli.clock.sleep(left);
 }
 
+/**
+ * How long the setup command waits for an n8n that is still starting where it runs (checkSameN8n `starting`, or no answer
+ * at its address yet), and how often it looks again. A restarted n8n container copies the RPA package, then n8n opens its
+ * database and starts to answer: about 20 s were seen, and 60 s leaves a margin.
+ */
+export const N8N_START_WAIT_MS = 60_000;
+export const N8N_START_POLL_MS = 2_000;
+export const N8N_STARTING_LINE = `n8n is still starting here: this command waits up to ${N8N_START_WAIT_MS / 1000} s for it.`;
+export const N8N_STILL_STARTING = `n8n is still starting here, ${N8N_START_WAIT_MS / 1000} s after this command began. Run this command again once n8n has started. Nothing was changed.`;
+
+/** One run's wait for a starting n8n: its clock, when the run began (the wait counts from there), and whether it said so. */
+export interface StartWait { clock: Clock; since: number; said: boolean }
+
+/**
+ * Checks again while `starting` says n8n is still starting, every N8N_START_POLL_MS until N8N_START_WAIT_MS have passed
+ * since the run began, and says N8N_STARTING_LINE once in the run first. Returns the last answer, starting or not.
+ */
+export async function whileStarting<T extends { starting?: boolean }>(check: () => T | Promise<T>, wait: StartWait, say: (line: string) => void): Promise<T> {
+  let last = await check();
+  if (!last.starting) return last;
+  if (!wait.said) say(N8N_STARTING_LINE);
+  wait.said = true;
+  while (last.starting && wait.clock.now() - wait.since < N8N_START_WAIT_MS) {
+    await wait.clock.sleep(N8N_START_POLL_MS);
+    last = await check();
+  }
+  return last;
+}
+
 /** The n8n command on PATH: the first executable file named n8n, or undefined. */
 export function findN8n(env: NodeJS.ProcessEnv): string | undefined {
   for (const dir of String(env.PATH ?? '').split(delimiter)) {
@@ -101,9 +130,16 @@ export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
+/** `starting`: n8n's container is there but n8n has not started yet (checkSameN8n); worth waiting for, briefly. */
 export type SameN8n =
-  | { ok: true; database: string }
-  | { ok: false; why: string };
+  | { ok: true; database: string; starting?: undefined }
+  | { ok: false; why: string; starting?: true };
+
+/**
+ * An entrypoint of an n8n container: n8n's image runs `tini -- /docker-entrypoint.sh`, this repository's image `tini --
+ * /n8n-rpa-entrypoint.sh` (docker/n8n.Dockerfile), and tini stays as process 1 while n8n runs. Matched on one argument.
+ */
+const CONTAINER_ENTRYPOINT = /(?:^|\/)(?:docker-entrypoint|n8n-rpa-entrypoint)\.sh$/;
 
 /** n8n's folder as n8n computes it (@n8n/config getN8nFolder): N8N_USER_FOLDER, else HOME, else the working directory, then .n8n. */
 export const n8nFolderOf = (env: Record<string, string | undefined>, cwd: string) => join(env.N8N_USER_FOLDER ?? env.HOME ?? cwd, '.n8n');
@@ -128,6 +164,8 @@ function readEnviron(file: string): Record<string, string> {
  *    device and inode). With Postgres, the same DB_POSTGRESDB_* settings are the proof: same host, port, database,
  *    schema and user.
  * Values are compared, never shown: a difference is named by its variable only.
+ * In n8n's container (CONTAINER_ENTRYPOINT is a process here), no n8n process yet, or an n8n whose database is not there
+ * or not open yet, is n8n still starting: the answer says `starting`, and the caller waits a little (whileStarting).
  * procRoot is /proc; the tests give a made-up one (a Linux /proc cannot be made on another system).
  */
 export function checkSameN8n(env: NodeJS.ProcessEnv, cwd: string, procRoot = '/proc'): SameN8n {
@@ -139,17 +177,25 @@ export function checkSameN8n(env: NodeJS.ProcessEnv, cwd: string, procRoot = '/p
     return { ok: false, why: 'this command cannot see the processes of this machine' };
   }
   const mains: number[] = [];
+  // In n8n's container (its entrypoint is a process here) and no n8n process of any kind yet: n8n is still starting.
+  let container = false;
+  let anyN8n = false;
   for (const pid of pids) {
-    let title: string;
+    let args: string[];
     try {
-      title = readFileSync(join(procRoot, pid, 'cmdline')).toString('utf8').split('\0').filter(Boolean).join(' ').trim();
+      args = readFileSync(join(procRoot, pid, 'cmdline')).toString('utf8').split('\0').filter(Boolean);
     } catch {
       continue;
     }
+    const title = args.join(' ').trim();
     // n8n's bin sets its title to "n8n <command>" (packages/cli/bin/n8n): the main is "n8n" or "n8n start".
     if (title === 'n8n' || title === 'n8n start') mains.push(Number(pid));
+    if (title === 'n8n' || title.startsWith('n8n ')) anyN8n = true;
+    if (args.some((a) => CONTAINER_ENTRYPOINT.test(a))) container = true;
   }
-  if (!mains.length) return { ok: false, why: 'no running n8n is visible here' };
+  /** A reason that, in n8n's container, means n8n has not finished starting: worth waiting for. */
+  const notYet = (why: string): SameN8n => ({ ok: false, why, ...(container ? { starting: true as const } : {}) });
+  if (!mains.length) return anyN8n ? { ok: false, why: 'no running n8n is visible here' } : notYet('no running n8n is visible here');
   if (mains.length > 1) return { ok: false, why: `${mains.length} n8n processes run here (process ids ${mains.join(', ')}), and this command cannot tell which one serves your n8n` };
   const pid = mains[0];
   const dir = join(procRoot, String(pid));
@@ -190,7 +236,7 @@ export function checkSameN8n(env: NodeJS.ProcessEnv, cwd: string, procRoot = '/p
   try {
     want = statSync(file);
   } catch {
-    return { ok: false, why: `there is no database at ${file}, the one n8n's command line here would use` };
+    return notYet(`there is no database at ${file}, the one n8n's command line here would use`);
   }
   let fds: string[] = [];
   try {
@@ -206,7 +252,8 @@ export function checkSameN8n(env: NodeJS.ProcessEnv, cwd: string, procRoot = '/p
       // closed meanwhile, or not a file
     }
   }
-  return { ok: false, why: `the running n8n does not have ${file} open, so n8n's command line here would use another database` };
+  // In n8n's container, n8n opens its database a moment after it starts.
+  return notYet(`the running n8n does not have ${file} open, so n8n's command line here would use another database`);
 }
 
 /** Directories holding a secret file right now: removed on every way out, also when the process is stopped. */

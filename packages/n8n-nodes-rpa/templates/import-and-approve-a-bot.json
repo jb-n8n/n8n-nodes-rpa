@@ -248,7 +248,7 @@
           "conditions": [
             {
               "id": "3d6f1a20-7b4c-4e8a-9c11-0000000005b5",
-              "leftValue": "={{ ((s, f, d) => s !== 'RPA recording' && !/\\.rpa-recording\\.json$/i.test(f) && !(d !== null && typeof d === 'object' && (d.format === 'rpa-recording/1' || d.surface === 'desktop' || ((l) => Array.isArray(l) && l.length > 0 && l.every((x) => x !== null && typeof x === 'object' && typeof x.intent === 'string'))(Array.isArray(d) ? d : d.steps))))(String($('Settings').first().json.source ?? ''), String($('Settings').first().json.bot?.filename ?? ''), ((text) => { try { return JSON.parse(text); } catch (e) { return null; } })(typeof $json.text === 'string' ? $json.text : '')) }}",
+              "leftValue": "={{ ((s, f, d) => s !== 'RPA recording' && !/\\.rpa-recording\\.json$/i.test(f) && !/\\.(?:py|java|cs)$/i.test(f) && !(d !== null && typeof d === 'object' && (d.format === 'rpa-recording/1' || d.surface === 'desktop' || ((l) => Array.isArray(l) && l.length > 0 && l.every((x) => x !== null && typeof x === 'object' && typeof x.intent === 'string'))(Array.isArray(d) ? d : d.steps))))(String($('Settings').first().json.source ?? ''), String($('Settings').first().json.bot?.filename ?? ''), ((text) => { try { return JSON.parse(text); } catch (e) { return null; } })(typeof $json.text === 'string' ? $json.text : '')) }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -269,7 +269,7 @@
         1100,
         0
       ],
-      "notes": "Asks on a second page about the file the bot downloads, for every upload but a recording and a step document. A recording never asks: the recorder makes its export step. A step document never asks either: its download steps carry their own checks, and Import steps does not use the answers for it (Read the upload gives its text; the shape is the one Work it out from the file looks for). Every other upload, a UiPath project too, gets the optional question."
+      "notes": "Asks on a second page about the file the bot downloads, for every upload but a recording, a step document, and Playwright code in Python, Java or C# (.py, .java, .cs: the import refuses it at once). A recording never asks: the recorder makes its export step. A step document never asks either: its download steps carry their own checks, and Import steps does not use the answers for it (Read the upload gives its text; the shape is the one Work it out from the file looks for). Every other upload, a UiPath project too, gets the optional question."
     },
     {
       "parameters": {

@@ -323,7 +323,7 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
   file. The import form's **Import steps** has **Browser and desktop apps**, so that it passes on both kinds.
 - **Share Login Breaker Across Workers (RPA Redis)**: as in Run Steps, version 2 only.
 - **Source**: **Work It Out From the File** (by the file name: `.rpa-recording.json`, `.zip` or `.xaml`, `.js` or
-  `.ts`, else by the JSON's shape), **Chrome Recorder (JSON)**, **Playwright Code (JavaScript or TypeScript)**,
+  `.ts`, else by the JSON's shape; a `.py`, `.java` or `.cs` file gets the Playwright code refusal at once), **Chrome Recorder (JSON)**, **Playwright Code (JavaScript or TypeScript)**,
   **UiPath Project (ZIP or XAML)**, **Step Document (JSON)** or **RPA Recording**.
 - **Input From**: **Binary File** (**Input Binary Field**, default `data`) or **Text** (**Recording or Code**, pasted).
   A UiPath project and an RPA recording come as a file. A file over 20 MiB is not read:

@@ -53,6 +53,15 @@ const oneLine = (s: string): string =>
   s.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => ({ '\n': '\\n', '\r': '\\r', '\t': '\\t', '\b': '\\b', '\f': '\\f' })[c] ?? Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`).join(''));
 
 
+/** A number of rows in words: 1 row, 2 rows (the engine's filesEvidenceText says it the same way). */
+const rowCount = (n: number): string => `${n} row${n === 1 ? '' : 's'}`;
+/**
+ * An evidence line as versions before 0.3.0 wrote it, with "1 rows": Sign Steps still accepts it on an item made then.
+ * Only the counts the line itself writes change, never a file name (those stand inside JSON quotes before " bytes").
+ */
+export const evidenceLineBefore030 = (line: string): string =>
+  line.replace(/( bytes), 1 row\)/g, '$1, 1 rows)').replace(/^Proven in a fresh browser: 1 row \(the page states no total\)/, 'Proven in a fresh browser: 1 rows (the page states no total)');
+
 /**
  * One line of evidence for the approver. For a file proposal it describes the PROVEN file (the evidence's), and the
  * checks come from the download step of the steps, never from the evidence.
@@ -68,9 +77,9 @@ export function evidenceLine(p: Proposal | DesktopProposal, engine: Pick<Engine,
   if (p.evidence.files) return oneLine(`${engine.filesEvidenceText({ files: p.evidence.files, screenshots: p.evidence.screenshots ?? [] })}${reads}`);
   if (f) {
     const checks = engine.describeCheck(downloadTemplate(p.steps.steps) ?? { check: {} });
-    return oneLine(`Proven in a fresh browser: downloaded ${JSON.stringify(f.fileName)} (${f.mimeType}, ${f.bytes} bytes${f.rows !== null ? `, ${f.rows} rows` : ''}); checks: ${checks}${reads}`);
+    return oneLine(`Proven in a fresh browser: downloaded ${JSON.stringify(f.fileName)} (${f.mimeType}, ${f.bytes} bytes${f.rows !== null ? `, ${rowCount(f.rows)}` : ''}); checks: ${checks}${reads}`);
   }
-  const head = total === null ? `Proven in a fresh browser: ${count} rows (the page states no total)` : `Proven in a fresh browser: ${count} of ${total} rows`;
+  const head = total === null ? `Proven in a fresh browser: ${rowCount(count)} (the page states no total)` : `Proven in a fresh browser: ${count} of ${total} rows`;
   const delta = diff.missing.length || diff.extra.length ? `; compared with the repair run: ${diff.missing.length} missing, ${diff.extra.length} extra` : '';
   return oneLine(`${head}${delta}${reads}`);
 }

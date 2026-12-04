@@ -46,7 +46,7 @@ describe('Fill and Submit Form against the sandbox (real engine)', () => {
     for (const path of ['/public/form-cross', '/public/form-formaction']) {
       const item = await run(params(path));
       expect(failed(item, 'policy_violation')).toBe(
-        `Submit the form: the form posts to localhost:${portal.port}, which is not allowed. This run only submits to ${portal.host}.`,
+        `Submit the form: the form posts to localhost:${portal.port}, which is not allowed. This run only submits to ${portal.host}. Add it under Options → Also Allow These Sites if the form is meant to post there.`,
       );
       expect(await posts()).toEqual([]);
     }

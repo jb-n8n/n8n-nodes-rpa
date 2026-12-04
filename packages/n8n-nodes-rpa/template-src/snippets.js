@@ -990,6 +990,20 @@ const CHANGE_BY_AI =
     )
   )(Array.isArray(j.reviewSteps) && typeof x.step === 'number' ? j.reviewSteps[x.step - 1] ?? null : null);
 
+// Who a step's own description in the list of steps comes from, in the words before it: the chat model (ai: the step
+// is labelled byAi, as every step the change list names as added or changed is), else for a repair (base: the item's
+// baseVersion, a number) the approved version it started from, which the step was kept from and whose author no record
+// names, else the author of the steps (an import). The approval-by-email workflow, Email repaired steps and Ask for
+// approval.
+const DESCRIBED_BY(ai, base) =
+  (
+    ai
+      ? 'the AI describes it as: '
+      : typeof base === 'number'
+        ? 'as approved in version ' + base + ': '
+        : 'the author calls it: '
+  );
+
 // The sentence Stop and Error ends a failed run with, from a run log row r (code, name, message, guidance), exactly as
 // the workflow the import form hands over words it (import/workflow.ts STOP_MESSAGE). The scheduled bot example, Stop
 // and Error.

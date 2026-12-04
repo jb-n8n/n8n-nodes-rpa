@@ -294,15 +294,22 @@ describe('Complete Queue Item', () => {
   it('lock_lost is its own error: what it means and what to do, never the service\'s text', async () => {
     const c = await control(() => refusedWith(409, 'lock_lost'));
     const p = run('completeQueueItem', c, newClientKey(), { ...held, outcome: 'done' });
-    await expect(p).rejects.toThrow(`lock_lost: ${lockLost(ITEM)}`);
+    await expect(p).rejects.toThrow(`lock_lost: ${lockLost(ITEM, 'Complete Queue Item')}`);
     await expect(p).rejects.toMatchObject({ description: LOCK_LOST_QUEUE_GUIDANCE, context: { code: 'lock_lost', itemId: ITEM } });
     const [out] = await run('completeQueueItem', c, newClientKey(), { ...held, outcome: 'done' }, { continueOnFail: true });
     expect(out[0].json).toEqual({
-      error: `lock_lost: ${lockLost(ITEM)}`,
-      message: lockLost(ITEM),
-      details: { code: 'lock_lost', message: lockLost(ITEM), guidance: LOCK_LOST_QUEUE_GUIDANCE, itemId: ITEM },
+      error: `lock_lost: ${lockLost(ITEM, 'Complete Queue Item')}`,
+      message: lockLost(ITEM, 'Complete Queue Item'),
+      details: { code: 'lock_lost', message: lockLost(ITEM, 'Complete Queue Item'), guidance: LOCK_LOST_QUEUE_GUIDANCE, itemId: ITEM },
     });
     expect(JSON.stringify(out)).not.toContain(SERVER_TEXT);
+  });
+
+  it('lock_lost names the operation that got it: Extend Queue Item Lock, Defer Queue Item', async () => {
+    const c = await control(() => refusedWith(409, 'lock_lost'));
+    await expect(run('extendQueueItem', c, newClientKey(), { ...held, lockSeconds: 600 })).rejects.toThrow(`lock_lost: ${lockLost(ITEM, 'Extend Queue Item Lock')}`);
+    await expect(run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T10:00:00Z' })).rejects.toThrow(`lock_lost: ${lockLost(ITEM, 'Defer Queue Item')}`);
+    expect(lockLost(ITEM, 'Defer Queue Item')).toContain('its lock ran out before this Defer Queue Item reached RPA Control.');
   });
 
   it('refuses an item with no lock token (a test run\'s peeked item) or no id, before anything is sent', async () => {

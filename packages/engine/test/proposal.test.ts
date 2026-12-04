@@ -146,7 +146,7 @@ describe('signSteps', () => {
     const t = signSteps({ proposal: tampered, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, reviewedDigest: proposalDigest(tampered) });
     if (t.ok) throw new Error('expected refusal');
     expect(t.reasons).toContain('the steps do not match the hash that was reviewed');
-    expect(t.reasons.some((r) => /evil\.example is not in the allowed hosts/.test(r))).toBe(true);
+    expect(t.reasons.some((r) => /opens evil\.example, which is not allowed/.test(r))).toBe(true);
     const old = { ...proposal(), baseVersion: 2 };
     const o = signSteps({ proposal: old, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, reviewedDigest: proposalDigest(old) });
     expect(o.ok ? [] : o.reasons).toContain('version 2 is not newer than the base version 2');

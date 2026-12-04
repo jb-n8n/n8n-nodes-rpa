@@ -348,6 +348,26 @@ describe('npx n8n-nodes-rpa setup', () => {
     expect(fake.state.requests).toEqual([]);
   });
 
+  it('an option it cannot use: one line that says what is wrong, then where help is, never the whole help or a value', async () => {
+    const fake = await n8n();
+    const cases: [string[], string][] = [
+      [['--api-key=abc-not-a-key-0123456789'], '--api-key takes no value.'],
+      [['--url'], '--url needs a value.'],
+      [['--nope'], 'Unknown option --nope.'],
+    ];
+    for (const [args, what] of cases) {
+      const r = await run(['setup', ...args], ENV);
+      expect(r.code, args.join(' ')).toBe(2);
+      expect(r.out.trim()).toBe(`${what} Secrets go in the environment or the prompts, never in flags. Add --help to see every option.`);
+      expect(r.out).not.toContain('Usage:');
+      expect(r.out).not.toContain('abc-not-a-key');
+    }
+    const word = await run(['setup', 'again'], ENV);
+    expect(word.code).toBe(2);
+    expect(word.out.trim()).toBe('Unknown command. Add --help to see every option.');
+    expect(fake.state.requests).toEqual([]);
+  });
+
   it('an http address that is not this machine: refused unless --allow-http, before anything is sent', async () => {
     const remote = await run(setup('http://n8n.example.invalid:5678'), ENV);
     expect(remote.code).toBe(2);
@@ -783,9 +803,20 @@ describe('npx n8n-nodes-rpa setup', () => {
       playwrightBrowserApi: { id: browser.id, name: 'RPA Browser' }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' },
     });
     expectNoSecrets(out);
-    const noToken = await run(setup(fake.url, '--browser-url', 'ws://browser:3000/'), ENV);
-    expect(noToken.code).toBe(2);
-    expect(noToken.out).toMatch(/RPA_BROWSER_TOKEN/);
+    // Again without the token: the project's RPA Browser is used as it is, and the run says so and how to change it.
+    const before = JSON.stringify(credsOf(fake));
+    const noToken = await run(setup(fake.url, '--browser-url', 'ws://other-browser:3000/'), ENV);
+    expect(noToken.code, noToken.out).toBe(0);
+    expect(noToken.stdout).toContain(`--browser-url was given without RPA_BROWSER_TOKEN: your project's RPA Browser "RPA Browser" (id ${browser.id}) is used as it is. To point it at ws://other-browser:3000/, change its Endpoint URL and Token in n8n, or set RPA_BROWSER_TOKEN and run this again.`);
+    expect(JSON.stringify(credsOf(fake))).toBe(before);
+    expect(formsOf(fake)[0].nodes.find((n: any) => n.name === 'Import steps').credentials.playwrightBrowserApi).toEqual({ id: browser.id, name: 'RPA Browser' });
+    // A project with no RPA Browser: says exactly what is missing, before anything is made.
+    const fresh = await n8n();
+    const none = await run(setup(fresh.url, '--browser-url', 'ws://browser:3000/'), ENV);
+    expect(none.code, none.out).toBe(2);
+    expect(none.out).toContain('--browser-url needs the browser service token in RPA_BROWSER_TOKEN (read -rs RPA_BROWSER_TOKEN && export RPA_BROWSER_TOKEN): your project has no RPA Browser credential to use instead, and this run makes one only with the token. Nothing was changed.');
+    expect(credsOf(fresh)).toEqual([]);
+    expect(formsOf(fresh).filter((w) => w.active)).toEqual([]);
   });
 
   describe('--site-login and --allow-private-network', () => {
@@ -836,6 +867,18 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(node(pwf, 'Sign steps').credentials).not.toHaveProperty('playwrightSiteLoginApi');
       expect(node(pwf, 'Import steps').parameters.options).not.toHaveProperty('allowPrivateNetwork');
       expect(p.stdout).not.toContain('Private network');
+    });
+
+    it('Private network: on is said whenever the form has it on, also on a run without the flag', async () => {
+      const fake = await n8n();
+      const first = await run(setup(fake.url, '--allow-private-network'), ENV);
+      expect(first.code, first.out).toBe(0);
+      const line = '  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.';
+      expect(first.stdout).toContain(line);
+      const plain = await run(setup(fake.url), ENV);
+      expect(plain.code, plain.out).toBe(0);
+      expect(node(formsOf(fake)[0], 'Import steps').parameters.options.allowPrivateNetwork).toBe(true);
+      expect(plain.stdout).toContain(line);
     });
 
     it('a name that matches none, or more than one, in the project stops before anything is changed, listing what it found', async () => {
@@ -1660,7 +1703,13 @@ afterEach(() => {
  * made-up clock (N8N_RPA_SETUP_TEST_CLOCK): it never sleeps for real, each call of the fake command line moves the clock
  * on by a second, and clock().slept lists what the run waited, in ms.
  */
-async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; workflows?: any[]; environ?: Record<string, string>; uid?: number; dbOpen?: boolean; noPackage?: boolean; noRunnerTest?: boolean; fail?: string; processes?: number } = {}) {
+async function cliN8n(o: {
+  credentials?: (Cred & { sharedWith?: string[] })[]; workflows?: any[]; environ?: Record<string, string>; uid?: number; dbOpen?: boolean; noPackage?: boolean; noRunnerTest?: boolean; fail?: string; processes?: number;
+  /** n8n's container: tini with its entrypoint as process 1, as in this repository's image. */
+  container?: boolean;
+  /** How many /healthz requests get no answer (the connection is dropped), as while n8n starts. */
+  healthzLost?: number;
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'r16-cli-'));
   cliRoots.push(root);
   const home = join(root, 'home');
@@ -1718,12 +1767,23 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
     symlinkSync(home, join(pdir, 'cwd'));
     if (o.dbOpen !== false) symlinkSync(join(home, '.n8n', 'database.sqlite'), join(pdir, 'fd', '21'));
   }
-  // Another process: a task runner, never taken for n8n.
-  mkdirSync(join(proc, '19'), { recursive: true });
-  writeFileSync(join(proc, '19', 'cmdline'), 'n8n task-runner\0');
+  // Another process: a task runner, never taken for n8n. n8n starts it, so there is none before n8n runs.
+  if ((o.processes ?? 1) > 0) {
+    mkdirSync(join(proc, '19'), { recursive: true });
+    writeFileSync(join(proc, '19', 'cmdline'), 'n8n task-runner\0');
+  }
+  if (o.container) {
+    mkdirSync(join(proc, '1'), { recursive: true });
+    writeFileSync(join(proc, '1', 'cmdline'), 'tini\0--\0/n8n-rpa-entrypoint.sh\0');
+  }
+  let healthzLost = o.healthzLost ?? 0;
   const state = (): CliState => JSON.parse(readFileSync(stateFile, 'utf8'));
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fake');
+    if (url.pathname === '/healthz' && healthzLost > 0) {
+      healthzLost--;
+      return req.socket.destroy();
+    }
     if (url.pathname === '/healthz') return res.writeHead(200).end('{"status":"ok"}');
     const form = /^\/form\/(.+)$/.exec(url.pathname);
     const trigger = form && state().workflows.filter((w) => w.activeVersionId).flatMap((w) => w.nodes).find((x: any) => /\.formTrigger$/.test(x.type) && (x.parameters?.options?.path || x.webhookId) === form[1]);
@@ -1958,6 +2018,50 @@ describe("setup through n8n's own command line, with no API key", () => {
       expect(fallback.out).toMatch(/No API key: set N8N_API_KEY/);
       expect(f.state().calls, 'n8n\'s command line never ran').toEqual([]);
     }
+  });
+
+  it('n8n still starting in its container (no n8n yet, or its database not open yet): waits up to 60 s, then says so and sends nobody to make an API key', async () => {
+    const STARTING = 'n8n is still starting here: this command waits up to 60 s for it.';
+    const STILL = 'n8n is still starting here, 60 s after this command began. Run this command again once n8n has started. Nothing was changed.';
+    for (const options of [{ processes: 0, container: true }, { dbOpen: false, container: true }]) {
+      for (const extra of [[], ['--no-api-key']]) {
+        const f = await cliN8n(options);
+        const r = await run(['setup', '--url', f.url, '--approver', 'ops@example.com', ...extra], f.env);
+        expect(r.code, r.out).toBe(2);
+        expect(r.out.split('\n')[0], JSON.stringify(options)).toBe(STARTING);
+        expect(r.out).toContain(STILL);
+        expect(r.out).toMatch(/What this command saw last: (no running n8n is visible here|the running n8n does not have .+ open, so n8n's command line here would use another database)\./);
+        expect(r.out).not.toMatch(/API key|N8N_API_KEY|Settings → n8n API/);
+        // Every 2 s on the run's clock, 60 s in all; n8n's command line never ran.
+        expect(f.clock().slept.every((ms) => ms === 2000)).toBe(true);
+        expect(f.clock().slept.reduce((a, b) => a + b, 0)).toBe(60_000);
+        expect(f.state().calls).toEqual([]);
+      }
+    }
+    // Outside n8n's container nothing is taken for a start: no n8n is the API key way at once, as before.
+    const away = await cliN8n({ processes: 0 });
+    const r = await run(['setup', '--url', away.url, '--approver', 'ops@example.com'], away.env);
+    expect(r.code).toBe(2);
+    expect(r.out.split('\n')[0]).toBe("This run uses an n8n API key, because no running n8n is visible here. Where n8n runs, as n8n's user, it needs none.");
+    expect(r.out).not.toContain(STARTING);
+    expect(away.clock().slept).toEqual([]);
+    // In the container with an n8n of another kind running (a worker): not a start either.
+    const worker = await cliN8n({ processes: 0, container: true });
+    const pdir = join(worker.env.N8N_RPA_SETUP_TEST_PROC, '77');
+    mkdirSync(pdir, { recursive: true });
+    writeFileSync(join(pdir, 'cmdline'), 'n8n worker\0');
+    const w = await run(['setup', '--url', worker.url, '--approver', 'ops@example.com'], worker.env);
+    expect(w.out).not.toContain(STARTING);
+    expect(w.out.split('\n')[0]).toMatch(/^This run uses an n8n API key, because no running n8n is visible here\./);
+  });
+
+  it('n8n running but not answering yet at its address: waits for it, says so once, then goes on', async () => {
+    const f = await cliN8n({ healthzLost: 3 });
+    const r = await run(['setup', '--url', f.url, '--approver', 'ops@example.com'], f.env);
+    expect(r.code, r.out).toBe(0);
+    expect(count(r.stdout, 'n8n is still starting here: this command waits up to 60 s for it.')).toBe(1);
+    expect(f.clock().slept.slice(0, 3)).toEqual([2000, 2000, 2000]);
+    expect(r.stdout).toContain('The import form is ready.\n');
   });
 
   it('--api-key takes the API key way where the command line could be used; no n8n command: the API key way, and why', async () => {

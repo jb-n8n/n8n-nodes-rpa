@@ -325,7 +325,9 @@ that expires after `approvalTimeoutHours` (72), then:
   with look-alikes for `<`, `>` and `&`, and an invisible space in each address so that mail programs do not link it.
   The safety flags are the full list: every host, form submission, download and pop-up handler the steps have. A
   repair's item carries its steps too, so the emails list the whole repaired bot. A description the chat model wrote
-  reads `(the AI describes it as: …)`, on the review page too; the red mark is the same whoever wrote it. **What
+  reads `(the AI describes it as: …)`, on the review page too. In the list of a repair's steps, a step the repair kept
+  reads `(as approved in version 1: …)`: its description is the approved version's, and no record says who wrote it.
+  The red mark is the same whoever wrote it. **What
   changed**: for a repair, **The approved version** reads the approved row (active or superseded, signed) of the version
   it started from, and **Check the approved version** (Sign Steps with **Check Only**, with the same RPA Step Signing
   and RPA Site Login as **Sign steps**) checks its signature as a run does. When it fits, the emails and the review page
@@ -506,7 +508,8 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   types the entry into Search, clicks its Copy button and reads the clipboard. Change the window title and the control
   names to your app's, then upload it on your import form. The runner's policy needs the app and `clipboardRead`.
   **Get app steps** gets the approved version from **RPA: Approved steps**, which the setup command makes: pick it
-  there from the list.
+  there from the list, whatever the source. n8n checks every node before it publishes, so the workflow does not
+  publish with it empty, also when the source is email or typed.
 - **Typed**: the **Type a code** form (n8n sign-in, for people who may run this workflow) keeps a code in the
   `rpa_typed_codes` Data Table (`code`, `account`). The code request takes the newest code typed since the request,
   for its account or for none, removes it, and returns it. It looks again every 5 seconds.

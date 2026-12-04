@@ -318,7 +318,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     }
     return { asked, upload: { json, ...(binary ? { binary } : {}) } };
   }
-  it('The file it downloads is asked for every upload but a recording and a step document: each kind of upload, through Read the upload', () => {
+  it('The file it downloads is asked for every upload but a recording, a step document and Playwright code in another language: each kind of upload, through Read the upload', () => {
     const asked = (source: string, file: Buffer, filename: string) => {
       const item = formItem(source, file);
       (item.json.bot as IDataObject).filename = filename;
@@ -345,6 +345,11 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(asked(auto, doc({ steps: [] }), 'empty.json')).toBe(true);
     // A step document named as a ZIP is not read, and so asked (the import then refuses it as a project).
     expect(asked(auto, doc(download), 'steps.zip')).toBe(true);
+    // Never asked: Playwright code in Python, Java or C#, which the import refuses at once.
+    for (const name of ['test_login.py', 'Login.java', 'Login.CS']) {
+      expect(asked(auto, Buffer.from('from playwright.sync_api import Page'), name), name).toBe(false);
+      expect(asked('Playwright code', Buffer.from('from playwright.sync_api import Page'), name), name).toBe(false);
+    }
     // Never asked: a recording, by name, by Source or by its format.
     expect(asked(auto, doc({ format: 'rpa-recording/1' }), 'erp.rpa-recording.json')).toBe(false);
     expect(asked('RPA recording', doc({}), 'renamed.json')).toBe(false);

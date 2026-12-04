@@ -8,7 +8,8 @@
 // fits: COMPARED_WITH_BASE, each changed, added or removed step as it was there and as it is now; otherwise a sentence
 // that it could not be compared, then what the repair reports), the
 // evidence, the hash and which screenshots are attached. A description the chat model wrote reads "the AI describes it
-// as" (byAi). Every value from the run is shown as text (LOOKALIKE in snippets.js).
+// as" (byAi); in a repair, one it kept reads "as approved in version N" (DESCRIBED_BY). Every value from the run is shown
+// as text (LOOKALIKE in snippets.js).
 
 =<!-- Every value below comes from the run (page text, model output): each is shown as text, with look-alikes for <, > and & and a zero-width space in each address, so it cannot restyle or hide parts of this email and mail programs do not make a link of it. -->
 <h2>Steps version {{ (LOOKALIKE)($json.version) }} for {{ (LOOKALIKE)($json.name) }} are ready for review</h2>
@@ -53,7 +54,7 @@
                   ? (
                     x.quiet === true
                       ? ' <i style="color:#7e8186">('
-                        + (x.byAi === true ? 'the AI describes it as: ' : 'the author calls it: ')
+                        + DESCRIBED_BY(x.byAi === true, $json.baseVersion)
                         + e(x.describedAs)
                         + ')</i>'
                       : ' <b style="color:#b00020">(described differently as: ' + e(x.describedAs) + ')</b>'
@@ -78,7 +79,7 @@
                             ? (
                               y.quiet === true
                                 ? ' <i style="color:#7e8186">('
-                                  + (y.byAi === true ? 'the AI describes it as: ' : 'the author calls it: ')
+                                  + DESCRIBED_BY(y.byAi === true, $json.baseVersion)
                                   + e(y.describedAs)
                                   + ')</i>'
                                 : ' <b style="color:#b00020">(described differently as: '
