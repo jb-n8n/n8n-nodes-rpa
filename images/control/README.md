@@ -136,7 +136,8 @@ RPA Control has one address: `https://host[:port]`, the port only when it is not
 first entry of `RPA_CONTROL_PUBLIC_HOSTS` and the URL of the RPA Control credential in n8n are that same address, and the
 client keys RPA Control hands out are bound to it. There is no plain-HTTP address for machines or for n8n: they connect
 over `https://` and `wss://` only, and both must trust the certificate: a public CA's already, a private CA's through the
-trusted root certificates of the Windows machine and the **CA Certificate** field of the credential.
+installer's `-ControlCa` on the Windows machine (it pins that CA, outside Windows' trusted root certificates) and the
+**CA Certificate** field of the credential.
 
 TLS is served one of two ways:
 

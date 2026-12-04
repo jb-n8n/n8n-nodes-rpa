@@ -422,8 +422,47 @@ describe('the RPA Control install page', () => {
     const params = /^param\(\n([\s\S]*?)^\)/m.exec(read('desktop/installer/Get-Rpa.ps1'))?.[1] ?? '';
     const install = page.split('\n').find((l) => l.includes('Get-Rpa.ps1 -ControlUrl')) ?? '';
     const given = [...install.matchAll(/ -([A-Za-z]+)/g)].map((m) => m[1]);
-    expect(given).toEqual(['ControlUrl', 'EnrollmentTokenFile']);
+    expect(given).toEqual(['ControlUrl', 'EnrollmentTokenFile', 'ControlCa']);
     for (const p of given) expect(params, p).toMatch(new RegExp(`\\]\\$${p}\\b`));
+  });
+
+  it('pins your own authority with -ControlCa instead of the trusted roots, and quotes what the installer says', () => {
+    const step = section(page, '## 8. Install the Windows machine');
+    // No CA in Windows' trusted roots, and no check by hand that a pinned machine would fail: the installer checks.
+    for (const gone of ['Import-Certificate', 'LocalMachine\\Root', 'Invoke-WebRequest', '/healthz', 'curl.exe']) expect(step, gone).not.toContain(gone);
+    expect(step).toContain("`Add-Content -Path C:\\Windows\\System32\\drivers\\etc\\hosts -Value '192.0.2.10 rpa.example.com'`");
+    expect(step).toContain('-EnrollmentTokenFile .\\token.txt -ControlCa .\\rpa-ca.cer\n');
+    const flat = step.replace(/\s+/g, ' ');
+    expect(flat).toContain('RPA then accepts RPA Control\'s certificate only from this authority, and Windows itself does not come to trust it.');
+    // What the page quotes, as the installer and the RPA Supervisor print it: [the page's text, the code's, its file].
+    const said: [string, string, string][] = [
+      ['`RPA Control could not be reached at https://rpa.example.com (', 'RPA Control could not be reached at {0} ({1})', 'desktop/installer/RpaInstall.Plan.ps1'],
+      ['`Nothing was changed.`', "Write-Host 'Nothing was changed.'", 'desktop/installer/Install-Rpa.ps1'],
+      ['`Starting <folder>\\Install-Rpa.ps1 ', "Write-Host ('Starting {0} {1}'", 'desktop/installer/Get-Rpa.ps1'],
+      ['`exists already. To install from it, run ', "'{0} exists already. To install from it, run {1} with", 'desktop/installer/Get-Rpa.ps1'],
+      ['`This machine is enrolled with RPA Control as <name> in pool erp (machine id <id>).`', 'This machine is enrolled with RPA Control as {answer.Name} in pool {answer.Pool} (machine id {answer.MachineId}).', 'desktop/runner/src/Rpa.Supervisor/Program.cs'],
+      ['must chain to the CA pinned for this machine (SHA-256 <fingerprint>); the Windows trust store is not used.`', 'must chain to the CA pinned for this machine (SHA-256 {Ca.Fingerprints}); the Windows trust store is not used', 'desktop/runner/src/Rpa.Supervisor.Core/Control/ControlHttp.cs'],
+    ];
+    for (const [shown, code, file] of said) {
+      expect(read(file), `${code} in ${file}`).toContain(code);
+      expect(flat, shown).toContain(shown);
+    }
+    // A machine that has RPA already enrolls with the same pin, by parameters rpa.ps1 takes.
+    const rpaParams = /^param\(\n([\s\S]*?)^\)/m.exec(read('desktop/installer/scripts/rpa.ps1'))?.[1] ?? '';
+    const enroll = /rpa\.cmd" enroll([^`]*)`/.exec(step)?.[1] ?? '';
+    const enrollGiven = [...enroll.matchAll(/ -([A-Za-z]+)/g)].map((m) => m[1]);
+    expect(enrollGiven).toEqual(['ControlUrl', 'ControlCa']);
+    for (const p of enrollGiven) expect(rpaParams, p).toMatch(new RegExp(`\\]\\$${p}\\b`));
+    // The desktop bot guide installs the same way, and the Windows guide's row for the refusal points at the pin.
+    expect(doc.desktopBot).toContain('-EnrollmentTokenFile .\\token.txt -ControlCa .\\rpa-ca.cer\n');
+    expect(doc.desktopBot).not.toMatch(/items 1 and 2 of|trust the\s+certificate/);
+    expect(doc.windows).not.toContain('Check the authority in the trusted roots');
+  });
+
+  it('says who trusts RPA Control\'s certificate the way step 8 and the credential set it up', () => {
+    const need = section(page, '## 1. What you need');
+    expect(need).not.toContain('trusted root certificates');
+    for (const text of ['`-ControlCa`', '**CA Certificate**']) expect(need, text).toContain(text);
   });
 
   it('sets the fields of Run Steps and of the RPA Control credential by the names n8n shows', () => {

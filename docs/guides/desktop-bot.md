@@ -76,9 +76,9 @@ installed another way, and the way with an API key: [The setup command](../refer
 ## 3. Install the Windows machine and record the bot
 
 On the Windows machine, open **Windows PowerShell** as administrator (Start, type `Windows PowerShell`, right-click it,
-**Run as administrator**). With your own certificate authority, or a name with no DNS record, do items 1 and 2 of
-[step 8 of the RPA Control page](../install/rpa-control.md#8-install-the-windows-machine) first: trust the
-certificate, and check that the machine reaches RPA Control. Then download the installer script and check it with the
+**Run as administrator**). With a name with no DNS record, do item 1 of
+[step 8 of the RPA Control page](../install/rpa-control.md#8-install-the-windows-machine) first: the line in the hosts
+file. Then download the installer script and check it with the
 [GitHub CLI](https://cli.github.com/), with the release's version in place of `<version>`:
 
 ```powershell
@@ -94,13 +94,18 @@ instead. `<version>` is the version of the latest Windows release not marked Pre
 `0.3.0`. No GitHub CLI on this machine: [check it elsewhere](../install/windows.md#12-download-and-check-by-hand).
 
 When `gh` says the verification succeeded, save the enrollment token of step 1 as the one line of a file beside the
-script (`notepad token.txt`), then install, and remove the file:
+script (`notepad token.txt`), copy your own certificate authority's certificate (`ca.pem`) there as `rpa-ca.cer`, then
+install, and remove the token's file:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
-.\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt
+.\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt -ControlCa .\rpa-ca.cer
 Remove-Item .\token.txt
 ```
+
+`-ControlCa` pins that authority for RPA alone: Windows itself does not come to trust it
+([step 8](../install/rpa-control.md#8-install-the-windows-machine)). With a certificate from a public authority, leave
+out `-ControlCa .\rpa-ca.cer`.
 
 The installer lists what it will change and asks you to type `YES`. It sets up the **unattended** mode: a Windows
 service signs the bot user in when RPA Control sends a run and signs it out afterwards, so nobody needs to stay signed
