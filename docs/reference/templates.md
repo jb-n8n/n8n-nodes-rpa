@@ -1,5 +1,8 @@
 # Templates reference
 
+**For:** whoever builds bots or sets up n8n for them. **What:** every workflow the package ships, what each node does,
+and the two Data Tables they use.
+
 The package ships workflow templates in `packages/n8n-nodes-rpa/templates/` (also in the npm package's `templates/`
 folder). Import one with **⋯ → Import → From File** in a new workflow. In some n8n versions the **⋯** menu says
 **Import from File**. A green note lists what to pick, in order: **Set once**, or, on the two first examples, **Before
@@ -140,6 +143,15 @@ nothing.
   `Import a bot for`, as the setup command makes it) its **Options → Hand Over a Place for Accounts** is on: the file
   has **Get accounts**, off until a table is picked, and the last page says that a password change's new password
   comes from each account's data, not from an RPA Secret Variables credential.
+- **A desktop bot on the direct connection.** The workflow file runs desktop steps the direct way: **Desktop
+  Connection** is left at **Direct**, its default, and **Run steps** gets the **RPA Desktop Runner** picked on **Import
+  steps**, or names `RPA Desktop Runner` for you to pick. Neither this form nor the setup command puts RPA Control on
+  it. For Windows machines that connect to RPA Control, change four fields on **Run steps** after you import the file:
+  **Desktop Connection** to **Through RPA Control**, the **RPA Control** credential, **Machine or Pool** (**A Pool**,
+  or **One Machine**), and **Pool Name** (with **One Machine**, **Machine Name**). **Wait for a Free Machine
+  (Seconds)** is 300 to start ([Through RPA Control](operations.md#through-rpa-control)). For workflows that use a
+  direct runner already, `npx n8n-nodes-rpa machines migrate` switches them to **One Machine** by name
+  ([Moving from a direct runner](operations.md#moving-from-a-direct-runner)).
 - **Review and approve** shows each step list: what it opens, whether it signs in, forms it submits, files it returns,
   what the replay proved, the steps it left out, and the numbered steps. For desktop steps it asks "Which of these steps
   save, send or submit?". The boxes are the rule's candidates and the steps the steps given mark as writes (on the
