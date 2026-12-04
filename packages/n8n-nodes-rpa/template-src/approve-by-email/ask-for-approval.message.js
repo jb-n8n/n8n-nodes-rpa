@@ -4,8 +4,9 @@
 //
 // The approval email (send and wait): the version and name, what the import left out, the numbered steps (the whole
 // bot; "the AI describes it as" on a description the chat model wrote), what changed (for a repair, compared with the
-// approved version it repairs when its signature fits: COMPARED_WITH_BASE; otherwise a sentence that it could not be
-// compared, then what the repair reports), the evidence and safety flags, what the form asks and what Approve and sign
+// approved version it repairs when its signature fits: COMPARED_WITH_BASE, each changed, added or removed step as it was
+// there and as it is now, a line each; otherwise a sentence that it could not be compared, then what the repair
+// reports), the evidence and safety flags, what the form asks and what Approve and sign
 // and Reject do, the hash and the
 // review digest. Every value from the run goes through LOOKALIKE (snippets.js), so a mail program shows it as text and
 // makes no link of it.
@@ -83,7 +84,7 @@ Safety flags: {{ (LOOKALIKE)($('Repaired steps received').item.json.safetyLine) 
         && j.changes.every((c) => c && c.was === null)
         ? ''
         : fits && c !== ''
-        ? '\nWhat changed: ' + e(c)
+        ? '\nWhat changed: ' + c.map((l) => e(l)).join('\n')
         : (
           fits && typeof j.baseVersion === 'number'
             ? '\nNot compared: no approved version '

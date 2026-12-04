@@ -27,9 +27,11 @@ const ESCAPE_HTML_CH =
     );
 
 // Compares the approved steps (bot: found, name, version, steps) with the steps typed (text, '' for none). Returns
-// { steps, changed, unchanged, compared }: compared is the line the review page shows (unchanged, cannot be compared,
-// or which steps and which other signed fields changed, step by step, spacing and key order aside). The import form,
-// Compared with the approved version and Compared with the running version.
+// { steps, changed, unchanged, compared, pairs }: compared is the line the review page shows (unchanged, cannot be
+// compared, or which steps and which other signed fields changed, step by step, spacing and key order aside); pairs
+// lists each step that line counts as removed, added or changed, as [its index in the approved steps or null, its index
+// in the steps typed or null] (from 0), removed ones first, then added, then changed, as the line names them. The import
+// form, Compared with the approved version and Compared with the running version; the approval-by-email workflow.
 const COMPARE_STEPS =
   (bot, typed) => {
     const n = String(bot.version);
@@ -52,7 +54,7 @@ const COMPARE_STEPS =
     );
     const was = asDoc(parse(bot.steps));
     const now = asDoc(parse(typed));
-    const out = (compared, unchanged) => ({ steps: typed, changed: true, unchanged, compared });
+    const out = (compared, unchanged, pairs) => ({ steps: typed, changed: true, unchanged, compared, pairs: pairs ?? [] });
     const usable = (d) => d !== null && typeof d === 'object' && Array.isArray(d.steps);
     if (bot.found !== true || !usable(was) || !usable(now)) return out(
       who
@@ -172,7 +174,7 @@ const COMPARE_STEPS =
     const counts = b.length === a.length
       ? ''
       : ' ' + b.length + ' steps now, ' + a.length + ' in the approved version.';
-    const tail = (parts) =>
+    const tail = (parts, pairs) =>
       out(
         who
           + 'changed from the approved version '
@@ -181,7 +183,8 @@ const COMPARE_STEPS =
           + parts.concat(others.length ? [others.join(', ')] : []).join('; ')
           + '.'
           + counts,
-        false
+        false,
+        pairs
       );
     let head = 0;
     while (head < a.length && head < b.length && a[head] === b[head]) head++;
@@ -210,7 +213,8 @@ const COMPARE_STEPS =
           : []
       ).concat(
         ['compared step by step in place, because there are too many steps to line up: after a step added or taken out, every later step reads as changed']
-      )
+      ),
+      steps.map((s) => (s > a.length ? [null, s - 1] : s > b.length ? [s - 1, null] : [s - 1, s - 1]))
     );
     const L = [];
     for (let i = ra; i >= 0; i--) {
@@ -470,7 +474,8 @@ const COMPARE_STEPS =
         byPosition
           ? ['some steps were compared in place, because there are too many steps or fields to line them up: after a step added or taken out, the steps after it there read as changed']
           : []
-      )
+      ),
+      gone.map((r) => [r, null]).concat(added.map((q) => [null, q]), changed)
     );
   };
 
@@ -853,28 +858,97 @@ const LOOKALIKE =
       (u) => u.split('://').join(':\u200b//').split('.').join('.\u200b')
     );
 
-// A Repaired steps item compared with the version it repairs (COMPARE_STEPS, the import review page's words), or ''
-// when there is none to compare with: a first version, or no row of that name and version that was approved (active or
-// superseded, with a signature and Approved By) and whose signature fits (Check the approved version, Check Only, the
-// check a run makes). Never a row nothing verified: an edited, pending, rejected or added row is not compared with. The
-// approval-by-email workflow, Email repaired steps and Ask for approval. No optional chaining on an indexed value
-// (`list[n]?.field`): in n8n 2.45, in the same expression as COMPARE_STEPS, it gave undefined, so the comparison was
-// never shown (seen live; the same text in plain JavaScript showed it).
+// Each step a comparison found removed, added or changed (the pairs of COMPARE_STEPS), as it was in the approved version
+// and as it is now, as lines of plain text (escaped where they are shown). was[r]: the approved version's own words for
+// its step r, which Check the approved version builds from the stored row whose signature fits (its stepTexts), never
+// from the item; now[s]: the words the email's step list uses for step s. At most 10 steps, each text on one line and at
+// most 400 characters; a last line says how many were not shown. When a text is missing (an item or a check without
+// them), one line says that the approved version's words cannot be shown. The approval-by-email workflow, both approval
+// emails and both review pages.
+const STEPS_BEFORE_AND_NOW =
+  (pairs, was, now) => (
+    (line, has) => (
+      !Array.isArray(pairs) || pairs.length === 0
+        ? []
+        : !pairs.every((p) => (p[0] === null || has(was, p[0])) && (p[1] === null || has(now, p[1])))
+        ? ['The approved version\'s words for these steps cannot be shown here: read every step.']
+        : pairs.slice(0, 10).flatMap(
+          (p) => (
+            p[1] === null
+              ? ['Step ' + (p[0] + 1) + ' (removed) was: ' + line(was[p[0]])]
+              : p[0] === null
+              ? ['Step ' + (p[1] + 1) + ' (added) is now: ' + line(now[p[1]])]
+              : [
+                'Step ' + (p[0] + 1) + ' was: ' + line(was[p[0]]),
+                'Step ' + (p[0] + 1) + (p[0] === p[1] ? ' is now: ' : ' is now step ' + (p[1] + 1) + ': ') + line(now[p[1]])
+              ]
+          )
+        ).concat(
+          pairs.length > 10
+            ? ['Before and after are shown for the first 10 of these ' + pairs.length + ' steps; the other ' + (pairs.length - 10) + ' are not shown here: read every step.']
+            : []
+        )
+    )
+  )(
+    (t) => (
+      (c) => (c.length > 400 ? c.slice(0, 400).join('') + '…' : c.join(''))
+    )(Array.from(String(t).replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim())),
+    (list, k) => Array.isArray(list) && Number.isInteger(k) && k >= 0 && k < list.length && typeof list[k] === 'string'
+  );
+
+// A line of plain text for the review page above an approval form (its description, which n8n shows as HTML and in
+// which it makes a line break of a backslash before n and of <br>): HTML-escaped, a line break a space and a backslash
+// before n a full-width one, so that no text from the steps or the name starts a line of its own. The approval-by-email
+// workflow, both review pages.
+const FORM_LINE =
+  (s) =>
+    String(s ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\\(?=n)/g, '\uff3c').replace(
+      /[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]
+    );
+
+// A Repaired steps item compared with the version it repairs, or '' when there is none to compare with: a first
+// version, or no row of that name and version that was approved (active or superseded, with a signature and Approved
+// By) and whose signature fits (Check the approved version, Check Only, the check a run makes). Never a row nothing
+// verified: an edited, pending, rejected or added row is not compared with. Otherwise the lines to show, as plain text:
+// the comparison (COMPARE_STEPS, the import review page's words), then each step it names as it was and as it is now
+// (STEPS_BEFORE_AND_NOW): before, in the words Check the approved version built from that same row (stepTexts); now, in
+// the item's own sentences (reviewSteps, which Sign Steps builds again before it signs). The approval-by-email
+// workflow, Email repaired steps and Ask for approval (its email and its review page). No optional chaining on an
+// indexed value (`list[n]?.field`): in n8n 2.45, in the same expression as COMPARE_STEPS, it gave undefined, so the
+// comparison was never shown (seen live; the same text in plain JavaScript showed it).
 const COMPARED_WITH_BASE =
   (repaired) => (
-    (approvedRow) => (
-      approvedRow
-        ? (COMPARE_STEPS)(
-          { found: true, name: repaired.name, version: approvedRow.version, steps: approvedRow.steps },
-          JSON.stringify(repaired.steps)
-        ).compared
+    (approved) => (
+      approved
+        ? (
+          (c) => [c.compared].concat(
+            (STEPS_BEFORE_AND_NOW)(
+              c.pairs,
+              approved.check.approvedVersion.stepTexts,
+              Array.isArray(repaired.reviewSteps)
+                && repaired.steps !== null
+                && typeof repaired.steps === 'object'
+                && Array.isArray(repaired.steps.steps)
+                && repaired.reviewSteps.length === repaired.steps.steps.length
+                ? repaired.reviewSteps.map((x) => (x !== null && typeof x === 'object' ? x.text : undefined))
+                : null
+            )
+          )
+        )(
+          (COMPARE_STEPS)(
+            { found: true, name: repaired.name, version: approved.row.version, steps: approved.row.steps },
+            JSON.stringify(repaired.steps)
+          )
+        )
         : ''
     )
   )(
     typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted
       ? undefined
       : (
-        (storedRows, signatureChecks) => storedRows.filter(
+        (storedRows, signatureChecks) => (
+          (row) => (row ? { row: row, check: signatureChecks[storedRows.indexOf(row)] } : undefined)
+        )(storedRows.filter(
           (stored, at) => stored.name === repaired.name
             && stored.version === repaired.baseVersion
             && ['active', 'superseded'].includes(stored.status)
@@ -888,7 +962,7 @@ const COMPARED_WITH_BASE =
             && ((check) => Boolean(check && check.approvedVersion && check.approvedVersion.signatureFits === true))(signatureChecks[at])
         ).sort(
           (first, second) => (first.status === 'active' ? 0 : 1) - (second.status === 'active' ? 0 : 1)
-        )[0]
+        )[0])
       )(
         $('The approved version').all().map((found) => found.json),
         $('Check the approved version').all().map((checked) => checked.json)
@@ -954,11 +1028,13 @@ const REPAIR_WAITING =
 // that name and base version (the version in use), with a signature and Approved By, whose signature fits (Check the
 // approved version, Check Only). A superseded base is never compared with and never pre-ticks: DESKTOP_IN_USE says so. `at[i]` is the index of the approved
 // step that repaired step i is (the same step, its write mark aside; -1 for a step the repair changed or added), from
-// the longest common run of steps; `write[i]` is that approved step's own write mark. Never from the item: its own
-// claims (evidence.proof) only label steps. The approval-by-email workflow, the desktop approval email and form.
+// the longest common run of steps; `write[i]` is that approved step's own write mark; `texts` the approved steps' words
+// that Check the approved version built from that same row (its stepTexts: approvedCheck), for what a step was. Never
+// from the item: its own claims (evidence.proof) only label steps. The approval-by-email workflow, the desktop approval
+// email and form.
 const DESKTOP_REPAIR_BASE =
   (repaired) => (
-    (approvedRow) => {
+    (approvedRow, approvedCheck) => {
       if (!approvedRow) return null;
       const parse = (s) => { try { return JSON.parse(String(s)); } catch (e) { return undefined; } };
       const was = parse(approvedRow.steps);
@@ -1001,14 +1077,17 @@ const DESKTOP_REPAIR_BASE =
         bare: (doc) => JSON.stringify(
           Object.assign({}, doc, { steps: doc.steps.map((s) => JSON.parse(bare(s))) })
         ),
-        was
+        was,
+        texts: approvedCheck.approvedVersion.stepTexts
       };
     }
   )(
-    typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted
-      ? undefined
+    ...(typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted
+      ? []
       : (
-        (storedRows, signatureChecks) => storedRows.filter(
+        (storedRows, signatureChecks) => (
+          (row) => (row ? [row, signatureChecks[storedRows.indexOf(row)]] : [])
+        )(storedRows.filter(
           (stored, at) => stored.name === repaired.name
             && stored.version === repaired.baseVersion
             && stored.status === 'active'
@@ -1020,11 +1099,11 @@ const DESKTOP_REPAIR_BASE =
             && stored.approvedBy !== ''
             && signatureChecks.length === storedRows.length
             && ((check) => Boolean(check && check.approvedVersion && check.approvedVersion.signatureFits === true))(signatureChecks[at])
-        )[0]
+        )[0])
       )(
         $('The approved version').all().map((found) => found.json),
         $('Check the approved version').all().map((checked) => checked.json)
-      )
+      ))
   );
 
 // A desktop Repaired steps item's proof (an AI repair's evidence.proof, the run's own report of it), or null for an

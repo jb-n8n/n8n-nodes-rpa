@@ -249,6 +249,11 @@ with every browser write blocked, and on the desktop only in the runner's repair
   (the approver not on its Approver Allowlist, a missing credential), or a higher version was approved meanwhile, the
   row is marked `failed`, not `rejected`, and the approver gets a mail saying it was not signed and why. The data feed
   does not repair that bot again while that row is newer than the version in use.
+  For a repair, the emails and the review page show each step the repair changed, added or removed as it was in the
+  approved version and as it is now. What it was comes only from the stored row of that version, worded by Sign Steps'
+  check and only when the row's signature fits, never from what the repair sends; when that is missing, they say so and
+  to read every step. Each email subject and review page title names the version with the first 8 characters of its
+  steps hash, so two step lists sent as one version number do not read alike.
 - **What each step says.** The review page builds each step's sentence from the step itself: what it does, where, and
   the value it types or chooses. A secret's or a variable's value is never shown. A variable is marked from what the step
   types or chooses, never from its description. A step's description comes from

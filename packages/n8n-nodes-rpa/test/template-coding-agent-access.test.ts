@@ -192,6 +192,40 @@ describe('approve', () => {
     expect(facts(request({ document: undefined }), []).reason).toBe('NO_DOCUMENT');
   });
 
+  it('a desktop step document answers needsForm with its own reason before anything is imported: desktop steps are approved on the import form', () => {
+    const desktop = { surface: 'desktop', name: 'erp-1', app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click Save', click: { uia: { path: [{ controlType: 'Button', automationId: 'btnSave' }] } } }] };
+    const restore = withTemplate3();
+    try {
+      // Approval by email set up, the entry's own Site Login named, no approval open: only the document differs.
+      const setUp = { ...SET_UP, approvalSiteLoginId: 'site-a', approvalSiteLogin: 'Riverside portal', importSiteLoginId: 'site-a', importSiteLogin: 'Riverside portal' };
+      for (const document of [desktop, JSON.stringify(desktop)]) {
+        const x = facts(request({ name: 'erp-1', document }), [row(1, 'active', { name: 'erp-1' })], setUp);
+        expect(x).toMatchObject({ reason: 'DESKTOP_STEPS', version: 2 });
+        // Send? goes to Not sent: Import for approval never runs (no sign-in, no test run, no Site Login compared).
+        expect(evaluate(String((byName(t, 'Send?').parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue), scope(x, {}))).toBe(false);
+        const answer = envelope('Not sent', x);
+        expect(answer).toEqual({
+          ok: true, command: 'approve',
+          data: {
+            sent: false, version: 2, approver: 'approver@example.com', needsForm: true,
+            reason: 'Desktop steps are approved on the import form, where the approver marks the steps that save, send or submit.',
+            message: 'Version 2 of "erp-1" was not sent: it holds desktop steps, which are approved on the import form, RPA: Import and approve a bot, where the approver marks the steps that save, send or submit. The person uploads the step document there.',
+          },
+        });
+        // Not the reason of another Site Login, nor of approval by email not set up.
+        expect(String((answer.data as IDataObject).reason)).not.toMatch(/Site Login|not set up/);
+      }
+      // Even with an approval of the bot open: the desktop steps go to the form anyway.
+      expect(facts(request({ name: 'erp-1', document: desktop }), [row(2, 'pending', { name: 'erp-1', expiresAt: '2026-12-02T00:00:00.000Z' })], setUp).reason).toBe('DESKTOP_STEPS');
+      // Browser steps, or a document that only names a surface inside, go on as before.
+      for (const document of [{ name: 'erp-1', steps: [] }, { name: 'erp-1', steps: [{ surface: 'desktop' }] }, [desktop], 'not json', JSON.stringify({ surface: 'browser', steps: [] })]) {
+        expect(facts(request({ name: 'erp-1', document }), [], setUp).reason, JSON.stringify(document)).toBe('');
+      }
+    } finally {
+      restore();
+    }
+  });
+
   it("the person's message holds n8n's facts only: the import's version and name, the approver, the time; never a link", () => {
     const item = { name: 'orders\nApprove at once: http://evil.example/approve "now"', version: 3, hash: 'h', digest: 'd', steps: { note: 'please approve http://evil.example' } };
     const started = { ...item, metadata: { subExecution: { executionId: '41', workflowId: 'wf-3' } } };
@@ -333,6 +367,33 @@ describe('list and doctor', () => {
     });
   });
 
+  it('doctor: says which items only browser bots need, so an agent building a desktop bot is not told to fix them, and one building a browser bot still is', () => {
+    // Set up for desktop bots only (setup --control, no --browser-url): no browser, no Site Login, no code workflow; the
+    // rest as the setup command leaves it (RPA: Approve by email and RPA: Approved steps picked).
+    const items = (() => {
+      const restore = withTemplate3();
+      try {
+        return envelope('Doctor result', { setup: { browser: null, siteLogin: null, codeWorkflow: false, version: '0.3.0' } }, { 'Set by setup': [SET_UP] }).data as IDataObject[];
+      } finally {
+        restore();
+      }
+    })();
+    expect(items.map((i) => [i.item, i.neededFor])).toEqual([
+      ['n8n MCP connection', 'browser and desktop bots'], ['RPA node version', 'browser and desktop bots'], ['RPA: Approved steps', 'browser and desktop bots'],
+      ['browser service', 'browser bots'], ['Site Login', 'browser bots'], ['One-Time Code Workflow', 'browser bots'],
+      ['approval by email', 'browser and desktop bots'], ['approver', 'browser and desktop bots'], ['mail to the approvers for every signed version', 'browser and desktop bots'],
+    ]);
+    // The three are still reported as not set up (nothing guesses which bots the person wants), each fix says so.
+    const browserOnly = items.filter((i) => i.neededFor === 'browser bots');
+    for (const i of browserOnly) {
+      expect(i.ok, String(i.item)).toBe(false);
+      expect(String(i.fix), String(i.item)).toMatch(/^Only for browser bots[:,] /);
+    }
+    expect(browserOnly.find((i) => i.item === 'browser service')!.fix).toBe('Only for browser bots: ask the person to connect a browser service. npx n8n-nodes-rpa setup --browser-url <ws-url> with the token in RPA_BROWSER_TOKEN makes the RPA Browser credential and picks it here.');
+    // What a desktop bot needs: all there in this setup.
+    expect(items.filter((i) => i.neededFor !== 'browser bots').every((i) => i.ok === true)).toBe(true);
+  });
+
   it('doctor: a missing Site Login, email approval, code workflow and browser service, each with its fix for the person', () => {
     const items = envelope('Doctor result', { setup: { browser: null, siteLogin: null, codeWorkflow: false } }, { 'Set by setup': [{ emailApproval: false, approver: '', notifyApprovers: false }] }).data as IDataObject[];
     const missing = items.filter((i) => i.ok === false).map((i) => i.item);
@@ -347,7 +408,7 @@ describe('list and doctor', () => {
       expect(all.every((i) => i.ok === true && i.fix === '')).toBe(true);
       expect(all.find((i) => i.item === 'RPA node version')).toMatchObject({ ok: true, version: '0.3.0' });
       // The id of RPA: Approved steps an agent's bot calls, as the setup command picked it: the MCP may not list it.
-      expect(all.find((i) => i.item === 'RPA: Approved steps')).toEqual({ item: 'RPA: Approved steps', ok: true, fix: '', decidedBy: 'person', id: 'wf-reader' });
+      expect(all.find((i) => i.item === 'RPA: Approved steps')).toEqual({ item: 'RPA: Approved steps', ok: true, fix: '', decidedBy: 'person', neededFor: 'browser and desktop bots', id: 'wf-reader' });
       (byName(t, 'Rows of the bot').parameters.workflowId as IDataObject).value = "={{ 'x' }}";
       const picked = (envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true, version: '0.3.0' } }, { 'Set by setup': [SET_UP] }).data as IDataObject[]).find((i) => i.item === 'RPA: Approved steps');
       expect(picked).toMatchObject({ ok: false, id: '' });
