@@ -23,10 +23,11 @@ The [browser bot guide](browser-bot.md#2-set-up-the-import-form-with-one-command
 
 The form opens with your n8n sign-in, and only the n8n users on **Sign steps → Approver Allowlist** may approve.
 **Import steps** holds the credentials the import uses: the **RPA Browser** for browser bots, and for a bot that signs
-in an **RPA Site Login** (on **Sign steps** too). It also holds **RPA Step Verification** and the **RPA Desktop Runner** in two slots
+in an **RPA Site Login** (on **Sign steps** too). It also holds **RPA Step Verification**, the **RPA Desktop Runner** and **RPA Control** in slots
 marked "only passed on to the workflow file": the import never reads them, it writes their name and id into the
-workflow it hands over. That workflow reaches a Windows machine directly: to run a desktop bot through RPA Control,
-change four fields on its RPA node ([desktop bot guide, step 5](desktop-bot.md#5-run-it)). A bot that signs in with
+workflow it hands over. With RPA Control there (`setup --control`, and `--control-pool` for its pool), that workflow
+runs a desktop bot through RPA Control; otherwise it reaches a Windows machine directly
+([desktop bot guide, step 5](desktop-bot.md#5-run-it)). A bot that signs in with
 many accounts needs only one Site Login: see [One bot, many accounts](many-accounts.md).
 
 <img src="../images/import-form.png" alt="The Import a bot form: a file, an optional source and a name for the steps" width="360">

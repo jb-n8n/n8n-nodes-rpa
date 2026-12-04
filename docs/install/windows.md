@@ -276,7 +276,7 @@ remote shell), not with "Run as administrator" on the bot user's desktop. The po
 ([RPA Control install, step 7](rpa-control.md#7-the-rpa-control-credential-in-n8n)) reaches the machines of the pools
 its client key names. On the node that runs the desktop steps, set **Desktop Connection** to **Through RPA Control**,
 **Machine or Pool** to **A Pool** and **Pool Name** to this machine's pool (or **One Machine** and its **Machine Name**).
-A workflow the import form hands over starts on **Direct**: change those fields ([desktop bot guide](../guides/desktop-bot.md#5-run-it)).
+A workflow the import form hands over has them set when the form passes RPA Control on ([desktop bot guide](../guides/desktop-bot.md#5-run-it)).
 
 ### The direct connection
 
@@ -466,7 +466,7 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs: `C:\ProgramDa
 | `runner_unavailable: the desktop runner could not start ErpDemo.exe: it is not installed at the path the runner's policy names ...` | The app is not where the policy says. | Install the app there, or allow it at its real path. |
 | `busy: the desktop runner is busy with another run` | One run at a time: another one held the runner longer than this run waited (45 s). | Run less often, or at other times. |
 | `The browser service at wss://...:3000/ had no free browser session for 60 s.` | The browser here serves one session at a time. | Start fewer browser runs at once. |
-| `Save as PDF needs headless Chromium` | The browser here shows a window. | Run Save as PDF on another browser ([Operator guide](../reference/operator.md#where-the-browser-runs)). |
+| `Save as PDF needs headless Chromium` | The browser here shows a window. | Run Save as PDF on another browser ([n8n operator reference](../reference/operator.md#where-the-browser-runs)). |
 | `Port 3000 is in use by <process>. Choose another with -RunnerPort or -BrowserPort.` | Another program holds the port. | Stop it, or install with another port. |
 | `The browser files are not in ...` or `This install has the browser, and its files are not in ...` | The browser zip was not unpacked into the package folder. | Run `Get-Rpa.ps1 -WithBrowser`, or unpack `rpa-browser-windows-x64.zip` there with the `Expand-Archive` command the message gives, and run `Install-Rpa.ps1` again. To remove the browser instead, add `-NoBrowser`. |
 | `... exists already. To install from it, run ...\Install-Rpa.ps1 with the same parameters` | `Get-Rpa.ps1` found the package folder of its version, for example after an uninstall. | Run that `Install-Rpa.ps1` with the same parameters. |

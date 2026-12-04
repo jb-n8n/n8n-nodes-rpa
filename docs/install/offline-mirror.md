@@ -111,7 +111,7 @@ package names, and what they depend on) from a registry. Inside the site, that i
   The dependencies are what that registry serves, so mirror it from `registry.npmjs.org` only.
 - **An n8n image you build on the mirror side**, where npm reaches its registry, from the checked tarball
   (`docker/n8n.Dockerfile` with `--build-arg RPA_PACKAGE=release --build-context rpa-release=<directory holding the
-  tarball>`, [Operator guide](../reference/operator.md#install-the-node)). Push it to your registry and run it by
+  tarball>`, [n8n operator reference](../reference/operator.md#install-the-node)). Push it to your registry and run it by
   digest.
 
 To upgrade, install the new version the same way, then run the setup command of the installed package, not `npx`,
@@ -128,7 +128,7 @@ Set the image's repository to your registry and pin the digest from section 3:
 | The chart `deploy/helm/rpa-browser` | `image.repository` and `image.digest`; with RPA Control, `control.image.repository` and `control.image.digest` |
 | The Terraform module `k8s-browser` | `image = { repository, digest }`; with RPA Control, `control.image` the same way |
 | Amazon ECS (`aws-ecs-browser`, `aws-ecs-control`) | `image = "<registry>/<name>@sha256:<digest>"` |
-| Docker by hand | `docker run ... registry.example.com/rpa/rpa-browser@sha256:<digest>` ([Operator guide](../reference/operator.md#where-the-browser-runs)) |
+| Docker by hand | `docker run ... registry.example.com/rpa/rpa-browser@sha256:<digest>` ([n8n operator reference](../reference/operator.md#where-the-browser-runs)) |
 
 The chart and the Terraform modules are folders of this repository, not files of the release: take them from the tag
 `browser-v<version>` (`git clone --branch browser-v<version>`, or the tag's source archive on GitHub) and run

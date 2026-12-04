@@ -41,7 +41,7 @@ the last removes the key file:
 ```sh
 docker compose exec -T control /opt/rpa-control/entrypoint.sh control key create --pools erp | tail -n 1 | docker compose exec -T n8n sh -c 'umask 077 && cat > /tmp/rpa-control.key'
 docker compose exec -T n8n sh -c 'cat > /tmp/rpa-ca.pem' < ~/rpa-trial-ca/ca.pem
-docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --control https://rpa.example.com --control-key-file /tmp/rpa-control.key --control-ca-file /tmp/rpa-ca.pem
+docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --control https://rpa.example.com --control-key-file /tmp/rpa-control.key --control-ca-file /tmp/rpa-ca.pem --control-pool erp
 docker compose exec n8n rm /tmp/rpa-control.key
 ```
 
@@ -182,18 +182,15 @@ changes: n8n stays on `127.0.0.1`.
 
 1. In n8n, create a workflow, **⋯ → Import → From File**, and pick `erp-line-items.workflow.json`, in the
    **Downloads** folder of the computer you approved on.
-2. The RPA node is named after your bot (here **erp-line-items**), as is the workflow. The import form hands over a
-   workflow set to the direct connection, so set four fields on that node by hand:
-   - **Desktop Connection**: **Through RPA Control**. The **RPA Desktop Runner** slot goes, and an **RPA Control**
-     slot shows.
-   - **RPA Control**: the credential step 2 made, named **RPA Control**.
-   - **Machine or Pool**: **A Pool**, which it shows to start with.
-   - **Pool Name**: `erp`.
+2. The RPA node is named after your bot (here **erp-line-items**), as is the workflow. It comes set for RPA Control:
+   **Desktop Connection** is **Through RPA Control**, **Machine or Pool** is **A Pool**, **Pool Name** is `erp` and
+   the **RPA Control** credential of step 2 is picked. The setup command put that credential and the pool
+   (`--control-pool erp`) on the import form, and the form passes them on. Without `--control-pool`, **Pool Name** is
+   empty: type the pool there.
 
    **Wait for a Free Machine (Seconds)** is how long a run waits when every machine of the pool is busy: 300 by
    default, at most 3,600. A run lasts at most 10 minutes, the wait included.
-3. Its **RPA Step Verification** credential is already picked: the setup command put it on the import form, and the
-   form passes it on. Its **Runs On** is **A Windows desktop app**, so the node shows only the four slots a desktop bot
+3. Its **RPA Step Verification** credential is already picked too, the same way. Its **Runs On** is **A Windows desktop app**, so the node shows only the four slots a desktop bot
    uses, and no **Start URL**. **RPA Step Signing** stays empty. **Signature** and **Approved By**, which the import
    sets, are on the node's **Settings** tab.
 4. The last slot is yours: the password. On that node, create an **RPA Secret Variables** credential and copy into it

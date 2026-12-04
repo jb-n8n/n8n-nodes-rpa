@@ -95,7 +95,7 @@ credential slot, Allow Private Network), never replaces what is set, and says wh
    `RPA_BROWSER_TOKEN`, makes the credential
    ([Where the browser runs](docs/reference/operator.md#where-the-browser-runs)).
    Desktop bots need a Windows machine with the RPA package instead. When the machines dial out to RPA Control, n8n
-   is connected to it with `n8n-nodes-rpa setup --control <url> --control-key-file <file>`
+   is connected to it with `n8n-nodes-rpa setup --control <url> --control-key-file <file> --control-pool <pool>`
    ([RPA Control install](docs/install/rpa-control.md)); one machine n8n connects to directly, with
    `n8n-nodes-rpa setup --windows` ([Your first Windows desktop bot](docs/guides/desktop-bot.md)).
 3. **An RPA Site Login for each site that signs in.** The person makes it in n8n: **Login Page URL**, **Username**,
@@ -606,7 +606,8 @@ a Windows machine: **RPA: One-time sign-in code** with `source` `app` and the sa
 in the machine's policy ([Your first Windows desktop bot](docs/guides/desktop-bot.md)). n8n reaches the machine in one
 of two ways, and the person runs the setup command for it: directly, with
 `n8n-nodes-rpa setup --windows` and the **RPA Desktop Runner** credential, or through RPA Control, with
-`n8n-nodes-rpa setup --control <url> --control-key-file <file>` and the **RPA Control** credential. Ask the person
+`n8n-nodes-rpa setup --control <url> --control-key-file <file> --control-pool <pool>` and the **RPA Control**
+credential. Ask the person
 which one their machines use. Its steps are best recorded by the person with
 **RPA Recorder**, which reads the app's controls; you may also write them with the desktop verbs and UI Automation
 locators, and `steps check` checks them. `try` refuses desktop steps: never send desktop steps with `approve` either.
@@ -616,9 +617,11 @@ email when the form's approval is set to by email. A password the bot types is a
 credential holds, with the app in its **May Be Typed Into**. Then `n8n-nodes-rpa workflow new --pattern desktop-bot
 --bot <name> --json`, with the **RPA Desktop Runner** credential bound by id.
 
-**Through RPA Control.** `desktop-bot` runs on the direct connection, and so does the workflow the import form hands
-over. For machines that dial out to RPA Control, change four fields on the RPA node that runs the steps (**Run steps**
-in `desktop-bot`): **Desktop Connection** to **Through RPA Control**, the **RPA Control** credential (`rpaControlApi`,
+**Through RPA Control.** The workflow the import form hands over goes through RPA Control when the form passes RPA
+Control on (`setup --control <url> --control-key-file <file> --control-pool <pool>`, or the credential picked on
+**Import steps** in the slot "only passed on to the workflow file"); without a pool, its **Pool Name** is left to fill
+in. `desktop-bot` runs on the direct connection. For machines that dial out to RPA Control, change four fields on the
+RPA node that runs the steps (**Run steps** in `desktop-bot`): **Desktop Connection** to **Through RPA Control**, the **RPA Control** credential (`rpaControlApi`,
 bound by id), **Machine or Pool** (**A Pool**, or **One Machine** for one named machine), and **Pool Name** or
 **Machine Name**, which the person gives ([Through RPA Control](docs/reference/operations.md#through-rpa-control)).
 `queue-work-items` runs through RPA Control already.

@@ -76,10 +76,13 @@ goes in a flag: one there is refused before anything is sent. The credential sto
 `RPA Control is connected (credential "RPA Control" (id …)). The test said: …`, or that it is not connected yet, with
 the reason. A credential your project has is kept as it is, and the command says so: `Your project has the RPA Control
 credential "<its name>" (id …): it was kept as it is, so <address> and the key in --control-key-file were not used. To
-use them, change its RPA Control URL and Client Key in n8n.` It does
-not put RPA Control on the import form: the workflow the form hands over runs on the direct connection, and a bot on
-the machines of RPA Control needs four fields changed on its **Run steps**
-([Templates](templates.md#rpa-import-and-approve-a-bot)).
+use them, change its RPA Control URL and Client Key in n8n.` It puts
+RPA Control on **Import steps** of the import form, in the slot "only passed on to the workflow file", where that slot
+is empty: the workflow the form hands over then runs each desktop bot **Through RPA Control**, with no RPA Desktop
+Runner. `--control-pool <name>` gives the pool your client key was made for: it goes in **Options → Pool Name for the
+Workflow File**, only where that is empty, and the handed-over bots run on a free machine of that pool. Without it,
+**Pool Name** is left for you to fill in on that workflow's **Run steps**. The closing lines say which of these the
+form does ([Templates](templates.md#rpa-import-and-approve-a-bot)).
 
 **One Windows machine n8n connects to: `--windows`.** At a terminal it asks for that machine's **Connection Line**
 (`Paste the Connection Line, which starts with rpa-runner:// (not shown), or press Enter to skip:`), makes **RPA Desktop

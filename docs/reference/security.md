@@ -35,7 +35,7 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 **What every browser run does.**
 - It blocks a site on your own network (loopback, private, link-local, shared address space, and Azure's host address
   168.63.129.16) as a literal address, as a name that resolves to one, and on every redirect hop, unless **Allow
-  Private Network** is on. The checks run in n8n's process ([Operator guide](operator.md#address-checks-run-in-n8n)).
+  Private Network** is on. The checks run in n8n's process ([n8n operator reference](operator.md#address-checks-run-in-n8n)).
   With a remote browser, a name whose answer changes can still lead the browser to such an address: see
   [Names a remote browser looks up](#names-a-remote-browser-looks-up).
 - It allows only `http` and `https`, and refuses a URL with a user name or password in it.
@@ -191,7 +191,7 @@ checks that the command line works on the running n8n's database. A credential's
 a file only its user can read, which is removed right after, never in a command's arguments.
 
 **What a second setup run changes.** On a form it finds, the setup command fills only empty slots: the RPA Desktop
-Runner and the RPA Browser on **Import steps**, the Site Login that `--site-login` or `--sample-site` names on
+Runner, the RPA Browser and (`--control`) RPA Control with its pool (`--control-pool`) on **Import steps**, the Site Login that `--site-login` or `--sample-site` names on
 **Import steps** and **Sign steps** (not beside another Site Login), and **Allow Private Network** on **Import steps**
 when `--allow-private-network` or `--sample-site` asks for it and the form has no value for it. A credential that is
 set, or Allow Private Network turned off by hand, stays as it is, and the command says what was set and what was not.

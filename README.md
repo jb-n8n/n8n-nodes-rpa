@@ -109,7 +109,7 @@ You need the first two parts, then a browser for browser bots, or RPA Control an
    From anywhere else (Node.js 22.12 or later), with an n8n API key: `npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>`.
    It makes the key pair (**RPA Step Signing** and **RPA Step Verification**), the import form
    **RPA: Import and approve a bot**, **RPA: Approved steps** and **RPA: Coding agent access**. Add `--browser-url <ws-url>` for the browser, or
-   `--control <url> --control-key-file <file>` for RPA Control ([The setup command](docs/reference/operator.md#the-setup-command)).
+   `--control <url> --control-key-file <file> --control-pool <pool>` for RPA Control ([The setup command](docs/reference/operator.md#the-setup-command)).
 3. **A browser**, for browser bots: the image `ghcr.io/jb-n8n/rpa-browser:0.3.0` (from the `browser-v0.3.0` tag, with a
    build attestation), the compose stack, or a hosted one ([Where the browser runs](#where-the-browser-runs)).
 4. **RPA Control**, for desktop bots: the image `ghcr.io/jb-n8n/rpa-control:0.3.0`. In the compose stack,
@@ -137,8 +137,8 @@ site changes. Guide: [Your first browser bot](docs/guides/browser-bot.md).
 3. Set up n8n with one command: the **Import a bot** form, and the RPA Control credential (`setup --control`).
 4. Record the work with the **RPA Recorder**, allow the app with one button, and choose **Show the file**.
 5. Upload the recording on the form, review the steps and approve them.
-6. Import the workflow the form gives you. On its Run Steps node, set **Desktop Connection** to **Through RPA Control**,
-   pick the RPA Control credential, set **Machine or Pool** to **A Pool** and type the **Pool Name**. Add the password and run it.
+6. Import the workflow the form gives you. Its Run Steps node comes with **Desktop Connection** set to **Through RPA
+   Control**, **Machine or Pool** to **A Pool** and your pool in **Pool Name** (`setup --control-pool`). Add the password and run it.
 
 Guides: [Your first Windows desktop bot](docs/guides/desktop-bot.md), [Record a bot](docs/guides/record-a-bot.md). One
 machine on n8n's network, or Windows 10 and 11:

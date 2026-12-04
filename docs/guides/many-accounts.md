@@ -249,7 +249,7 @@ The login breaker and the run lock are kept per account: the Site Login and the 
   Secret), nothing was typed and the breaker stays closed.
 - Two runs of the same account at the same time: the second fails `busy`. Different accounts may run at the same time.
 - A breaker from version 0.1.0 stops every account until you type a new reset key
-  ([Operator guide](../reference/operator.md#login-breaker-and-run-lock)).
+  ([n8n operator reference](../reference/operator.md#login-breaker-and-run-lock)).
 
 ## Rotating passwords
 

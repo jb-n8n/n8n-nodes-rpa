@@ -154,7 +154,7 @@ authority's certificate there too, run the setup command, and remove the key fil
 ```sh
 docker compose exec -T control /opt/rpa-control/entrypoint.sh control key create --pools erp | tail -n 1 | docker compose exec -T n8n sh -c 'umask 077 && cat > /tmp/rpa-control.key'
 docker compose exec -T n8n sh -c 'cat > /tmp/rpa-ca.pem' < ~/rpa-trial-ca/ca.pem
-docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --control https://rpa.example.com --control-key-file /tmp/rpa-control.key --control-ca-file /tmp/rpa-ca.pem
+docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --control https://rpa.example.com --control-key-file /tmp/rpa-control.key --control-ca-file /tmp/rpa-ca.pem --control-pool erp
 docker compose exec n8n rm /tmp/rpa-control.key
 ```
 
@@ -213,10 +213,10 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
    http://localhost:5678/form/rpa-import). Upload the bot file, name the steps and submit; then review the steps and
    choose **Approve and sign** ([Import and approve](../guides/desktop-bot.md#4-import-and-approve)). The browser
    downloads `<name>.workflow.json`.
-2. In n8n, import that file (**⋯ → Import → From File**). The import form hands over a workflow set to the direct
-   connection, so change four fields on its RPA node, the one named after your bot: set **Desktop Connection** to
-   **Through RPA Control**, pick your RPA Control credential, check that **Machine or Pool** is **A Pool** (its default),
-   and set **Pool Name** to `erp`.
+2. In n8n, import that file (**⋯ → Import → From File**). After the setup command of step 7 with `--control-pool erp`,
+   its RPA node, the one named after your bot, comes **Through RPA Control** on the pool `erp` with your RPA Control
+   credential picked. If you made the credential in n8n instead, set those on that node as in step 3 above, or pick the
+   credential on the form's **Import steps** ([Templates](../reference/templates.md#set-it-up-by-hand)).
 3. Click **Execute workflow**. If the bot types a password, the last page of the import form says which RPA Secret
    Variables credential to make ([Run it](../guides/desktop-bot.md#5-run-it)).
 

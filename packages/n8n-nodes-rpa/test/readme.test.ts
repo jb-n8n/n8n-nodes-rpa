@@ -1012,9 +1012,12 @@ describe('the operator guide', () => {
       expect(s, said).toContain(said.trim());
     }
     for (const text of ['`setup --control <url> --control-key-file <file>`', '`--control-ca-file <file>`', 'The Windows machine is connected.', '`RPA Desktop Runner (<address>)`',
-      '`--browser-url <ws-url>`', 'RPA_BROWSER_TOKEN', 'runs on the direct connection', '(templates.md#rpa-import-and-approve-a-bot)']) expect(s, text).toContain(text);
+      '`--browser-url <ws-url>`', 'RPA_BROWSER_TOKEN', '(templates.md#rpa-import-and-approve-a-bot)',
+      // The import form passes RPA Control on: the slot and the option by the names the node shows, and the flag.
+      '`--control-pool <name>`', 'only passed on to the workflow file', '**Options → Pool Name for the Workflow File**', '**Through RPA Control**']) expect(s, text).toContain(text);
     // The setup command takes each flag named there.
-    expect(readOptions(['setup', '--control', 'https://rpa.example.com', '--control-key-file', 'key.txt', '--control-ca-file', 'ca.pem', '--windows'])).toMatchObject({ windows: true, controlCaFile: 'ca.pem' });
+    expect(readOptions(['setup', '--control', 'https://rpa.example.com', '--control-key-file', 'key.txt', '--control-ca-file', 'ca.pem', '--control-pool', 'erp', '--windows']))
+      .toMatchObject({ windows: true, controlCaFile: 'ca.pem', controlPool: 'erp' });
   });
 });
 

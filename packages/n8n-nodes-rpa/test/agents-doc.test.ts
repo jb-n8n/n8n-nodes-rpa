@@ -424,7 +424,9 @@ describe('AGENTS.md: the recipe after the entry', () => {
     expect(pattern('desktop-bot')).toContain("rpaDesktopRunnerApi: newCredential('RPA Desktop Runner')");
     expect(pattern('desktop-bot')).not.toMatch(/desktopConnection/);
     expect(pattern('queue-work-items')).toContain("desktopConnection: 'control'");
-    expect(d).toMatch(/`desktop-bot` runs on the direct connection, and so does the workflow the import form hands over/);
+    // The import form's workflow goes through RPA Control when the form passes it on; the pattern stays direct.
+    expect(d).toMatch(/The workflow the import form hands over goes through RPA Control when the form passes RPA\s+Control on \(`setup --control <url> --control-key-file <file> --control-pool <pool>`/);
+    expect(d).toMatch(/`desktop-bot` runs on the direct connection\./);
     expect(d).toMatch(/`queue-work-items` runs through RPA Control already/);
     // The four fields, by the names the node shows.
     for (const name of ["displayName: 'Desktop Connection'", "name: 'Through RPA Control'", "displayName: 'Machine or Pool'", "name: 'A Pool'", "name: 'One Machine'", "displayName: 'Pool Name'", "displayName: 'Machine Name'"]) {

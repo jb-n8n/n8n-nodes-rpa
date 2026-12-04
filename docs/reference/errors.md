@@ -96,7 +96,7 @@ with them; Import Steps' error item has `details.guidance` and `details.decidedB
 **The login breaker.** With a Site Login, one failed login stops every further login with it and the same username, so
 a wrong password does not lock the account. Other accounts of the same Site Login keep running. A changed username, password or TOTP Secret gets one try. In other cases, change **Options →
 Login Breaker Reset Key**. A breaker that opened in version 0.1.0 needs a new reset key in every case. In
-queue mode with an RPA Redis credential the breaker is kept in Redis ([Operator guide](operator.md#login-breaker-and-run-lock)).
+queue mode with an RPA Redis credential the breaker is kept in Redis ([n8n operator reference](operator.md#login-breaker-and-run-lock)).
 
 ## Messages
 
