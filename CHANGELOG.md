@@ -69,14 +69,17 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   default). A machine enrolls with it once, then proves itself with its own key, which the RPA Supervisor keeps in the
   Windows machine key store, not exportable. With `RPA_CONTROL_APPROVE_NEW_MACHINES=1` a new machine waits until an
   admin approves it. A machine name is taken once, without regard to ASCII case, and a machine key belongs to one name:
-  it is refused under any other, and a revoked key is never accepted again.
+  it is refused under any other, and a revoked key is never accepted again. RPA Control reads at most 16 KiB of an
+  enrollment request.
 - **Revoke or release a machine**: `control revoke <name>` refuses it for good and keeps its name taken;
   `control release <name>` frees the name for a new install.
 - **Client keys for n8n**: `control key create --pools <a,b>` (and `--queues <a,b>` for work queues) makes a key, shown
   once, bound to RPA Control's address and limited to those pools and queues; `control key create --audit` makes an
   audit key, which only posts the RPA node's audit events. `control key rotate <id>` adds a second value, so n8n moves
   to a new one with no downtime, and `control key revoke` ends a value or the key, and its connections at once. One
-  client key holds at most 100 data channels, 100 waiting connects and 100 waiting queue claims at once.
+  client key holds at most 100 data channels, 100 waiting connects and 100 waiting queue claims at once. A header of
+  the protocol given more than once is refused on every route: two `Authorization` headers are `401 unauthorized`,
+  whichever comes first.
 - **Its own PostgreSQL database**, with numbered migrations that `entrypoint.sh migrate` runs with the database's owner
   role, while RPA Control runs with a role of its own and refuses a schema older than its build, or a newer one unless
   `RPA_CONTROL_ALLOW_NEWER_SCHEMA` allows a rollback by one release
@@ -88,14 +91,22 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 - **A run goes on after a dropped connection**: a desktop run through RPA Control resumes its data channel after a
   dropped connection or the loss of the leading replica, within the run's lease (60 s by default), and no step runs
   twice. Otherwise a drop after the steps were sent ends the item with `outcomeUnknown`.
+- **Which machine of a pool gets a run**: of the pool's free machines, the one whose last run ended longest ago, so a
+  machine whose runs fail at once does not draw most of the runs while others are free. Runs that wait are served
+  first come, first served.
 - **Health, metrics and settings**: `GET /healthz` on both listeners, and Prometheus metrics at `/metrics` on the admin
   listener (`127.0.0.1:8081` unless `RPA_CONTROL_ADMIN_LISTEN` says otherwise). Settings are `RPA_CONTROL_*`
   environment variables; every secret comes from a file (`…_FILE`), and a secret given as a value is refused at start.
+  The health check has a database connection of its own, so `/healthz` keeps answering while the pool is busy: a
+  replica opens `RPA_CONTROL_DATABASE_POOL_MAX` (10) connections and two more, for its lease and for the health check.
+  The compose stack, the chart and the ECS module give RPA Control 1 GiB of memory, which holds every connection the
+  service listener allows by default (`RPA_CONTROL_SERVICE_MAX_CONNECTIONS`, 8,192).
 - **The admin commands**: `control` in the image and `npx n8n-nodes-rpa control …` from another computer: `token`,
   `token list`, `token revoke`, `machines`, `approve`, `release`, `revoke`, `key create`, `key list`, `key rotate`,
   `key revoke`, `queue create`, `item resolve` and `audit`, each with `--json`. They read the break-glass admin key
   from a file (`RPA_CONTROL_ADMIN_KEY_FILE`, its expiry in `RPA_CONTROL_ADMIN_KEY_EXPIRES`), never from the command
-  line.
+  line. `token list` shows every token that can still be used and says how many ended ones it leaves out, and
+  `machines` ends with whether new machines wait for approval.
 - **Measured under load**: one RPA Control of two replicas held 1,000 simulated machines and 100 runs at once on a
   4-CPU, 16 GB host, at about 68 KiB of memory per connected machine. After the leader was killed, the other replica
   led after 8 s, every machine was back within 12.9 s, and all 100 runs in flight finished with every step done once.
@@ -135,7 +146,8 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   under a lock that runs out. `control queue create <name>` makes a queue, and a client key reaches only the queues it
   names. An item is tried at most 3 times, a lock lasts at most 3,600 s, and done and failed items are deleted after 30
   days. A payload or a result holds at most 256 KiB, an error text is cut at 8,192 characters, and no log line, metric
-  or audit event holds any of them. The guide
+  or audit event holds any of them. RPA Control reads and works two adds at a time, at most one of each client key,
+  while the others wait with their body unread. The guide
   [Many items and long work](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/long-work.md) says when to
   use a plain loop, One Session for All Items or a queue, and what each does when an item fails.
 - **Six queue operations** on the RPA node, with the RPA Control credential and no browser: **Add Queue Items** (one per
@@ -174,7 +186,10 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   runs the test weekly and on demand.
 - **Workflow patterns** `queue-add-items` (adds one item per row of a table, with the row's reference) and
   `queue-work-items` (the RPA Queue Trigger, Run Steps through RPA Control, and Complete Queue Item for every item) for
-  `workflow new`.
+  `workflow new`. In `queue-work-items`, a run refused for lack of capacity (`busy` with nothing written: every machine
+  of the pool, the runner or the Site Login account in use) defers the item for a minute and gives its attempt back,
+  so a full pool does not fail items after three tries
+  ([A run refused for lack of capacity](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/long-work.md#a-run-refused-for-lack-of-capacity)).
 - **Workflow pattern `desktop-bot-with-repair`**: a Windows desktop bot that repairs itself with AI, with approval by
   email and the guard that keeps repair off while a repaired version waits, so no second approval email goes out. A run
   whose repair stopped before a step that writes ends as failed, with a message that the work was not done and what
@@ -216,8 +231,10 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   pod (`control.tls.mode: pod`) or at your ingress (`proxy`). Every secret comes from a Secret of yours, as a file.
 - **Terraform**: the `k8s-browser` module takes `control`, and the new `aws-ecs-control` module runs RPA Control on
   Amazon ECS (Fargate) as one task or two, behind a network or an application load balancer, with a database of yours
-  or an RDS PostgreSQL it creates. Every secret is a Secrets Manager ARN, and the admin listener is never behind the
-  load balancer
+  or an RDS PostgreSQL it creates, whose storage grows up to `rds.max_allocated_storage` (100 GiB; 0 turns that off).
+  Its load balancer replaces a task only after `/healthz` has failed for a minute, so a short database failover does
+  not replace the tasks. Every secret is a Secrets Manager ARN, and the admin listener is never behind the load
+  balancer
   ([module README](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/deploy/terraform/modules/aws-ecs-control/README.md)).
 - **On ECS the migration is a one-off task of its own** (`<name>-migrate`), the only task whose execution role reads the
   database owner's secret: the service's tasks run as the runtime role and never name it. With `migrate_on_apply`
@@ -411,7 +428,9 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   connecting and leaving, two events per run, work queue items that fail, go to review or are resolved, console
   sign-ins and takeovers. Each delivery is JSON lines signed with an HMAC key of yours (`X-RPA-Signature`), at least
   once and in order per source; an event is written in the same transaction as the change and retried for up to 7 days
-  ([Audit events](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/audit-events.md)).
+  ([Audit events](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/audit-events.md)). With no address
+  set, the events stay in the database as the record, and `rpa_control_audit_outbox_pending` and
+  `rpa_control_audit_outbox_lag_seconds` are 0.
 - **The RPA node sends its own audit events** to the receiver in the instance policy's `audit.url`, signed the same way
   (`audit.hmacKeyFile`), or through RPA Control (below): approvals, rejections and re-signings, imports, runs, the
   quick operations' items and refusals by the policy; the `keys` commands send theirs too. With `audit.required`
@@ -573,6 +592,13 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   30 s faster otherwise.
 - **The Windows package ships System.Drawing.Common 8.0.34** (was 8.0.10).
 - **The compose stack runs Mailpit 1.34** (was 1.32); n8n stays at 2.45.3.
+- **The compose stack gives the browser service 4 GB of memory** (was 2 GB): 1 GB for each of its 4 sessions, as the
+  Helm chart and the ECS module do.
+- **A browser run keeps its debug trace only up to 32 MiB**, as a file and as text once unpacked: a larger trace is not
+  read or attached, and the failure says so in `details.traceNote`. Pictures and removed bodies are no longer unpacked
+  while a trace is scrubbed.
+- **RPA: Approved steps no longer saves its successful executions**: it runs once for every bot run, and n8n kept the
+  steps of each.
 - **RPA example: Scheduled bot with self-repair** comes with an empty address on its alert node (it held
   `ops@example.com`).
 - **The sample site** (repository only) uses neutral names for its accounts and its notices page, so a bot recorded on
@@ -608,6 +634,14 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 
 ### Fixed
 
+- **AI Repair no longer fails its proof because of an approved step.** When an approved step before the repaired ones
+  matched by its fallback and had the same name as a step the repair wrote, the proof blamed the repair: the run ended
+  `incomplete`, no version went for approval, and the next runs did not try again. The proof now judges the repair's
+  steps by their position (seen after the sample site's Shuffle).
+- **A sign-in the site keeps on another of its sign-in pages stops there.** When the site asks for another kind of
+  code than the step types, such as a code by email for steps that type an authenticator app's code, the sign-in step
+  now stops `auth_blocked` and says what the site asks for and what the Site Login has. Before, the step reported
+  success after 5 s, the run failed `drift_detected` at a later step, and AI Repair could start.
 - **A second click on an open menu keeps it open (desktop).** A click on a menu that opens a submenu, or on a split
   button, opened it when it was closed and closed it again when it was open, so steps that click the same menu twice,
   as an AI repair may write them, failed on their next run; and a menu that did not open still counted as a success.
