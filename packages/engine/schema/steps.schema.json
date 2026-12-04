@@ -13,9 +13,9 @@
       "required": ["steps"],
       "properties": {
         "surface": { "const": "browser", "description": "What the steps drive. Absent or \"browser\" here; a desktop step set says \"desktop\" (desktopDocument)." },
-        "name": { "type": "string", "minLength": 1, "description": "The step list's name. Signed steps carry it, and the Data Tables are keyed by it." },
+        "name": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$", "description": "The step list's name: 1 to 1,024 characters with no control characters, as signing takes it. Signed steps carry it, and the Data Tables are keyed by it." },
         "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "The version of these steps. Sign Steps signs it; Run Steps checks it as Expected Version." },
-        "startUrl": { "type": "string", "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://", "description": "An absolute http(s) URL where the run starts. Without it, the first step's absolute goto, else the node's Start URL." },
+        "startUrl": { "type": "string", "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://", "description": "An absolute http(s) URL where the run starts, whose host as a URL parser reads it has 1 to 512 characters (what signing binds). Without it, the first step's absolute goto, else the node's Start URL." },
         "interrupts": {
           "type": "array",
           "description": "Pop-ups dismissed whenever they appear: when target shows, click click.",
@@ -680,14 +680,14 @@
       "required": ["surface", "app", "steps"],
       "properties": {
         "surface": { "const": "desktop" },
-        "name": { "type": "string", "minLength": 1, "description": "The step list's name. Signed steps carry it, and the Data Tables are keyed by it." },
+        "name": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$", "description": "The step list's name: 1 to 1,024 characters with no control characters, as signing takes it. Signed steps carry it, and the Data Tables are keyed by it." },
         "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "app": {
           "type": "object",
           "description": "The app the runner starts.",
           "required": ["exe"],
           "properties": {
-            "exe": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[^\\r\\n]+$", "not": { "type": "string", "pattern": "\\{\\{" }, "description": "A file name or path, without templates." },
+            "exe": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$", "not": { "type": "string", "pattern": "\\{\\{" }, "description": "A file name or path of 1 to 260 characters with no control characters, without templates." },
             "args": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 1000, "not": { "type": "string", "pattern": "\\{\\{" } } }
           },
           "additionalProperties": false

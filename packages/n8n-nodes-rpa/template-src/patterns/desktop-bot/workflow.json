@@ -8,13 +8,13 @@
       "typeVersion": 1,
       "position": [
         0,
-        -380
+        -400
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Desktop Runner of the Windows machine, and RPA Step Verification.\n- **Run steps → Options → Variables**: one per {{var.name}} the steps use. A secret goes in an RPA Secret Variables credential instead.\n- **Get active steps**: RPA: Approved steps, picked from the list.\n- Connect what uses the values the steps read to the Data output of **Run steps**.\nNever turn off Require Signed Steps: the bot runs only what a person approved.",
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Desktop Runner of the Windows machine, and RPA Step Verification.\n- **Run steps → Options → Variables**: one per {{var.name}} the steps use. A secret goes in an RPA Secret Variables credential instead.\n- **Get active steps**: RPA: Approved steps, picked from the list.\n- Connect what uses the values the steps read to the Data output of **Run steps**.\nNever turn off Require Signed Steps: the bot runs only what a person approved.\nFor a bot that repairs itself with AI, use the desktop-bot-with-repair pattern instead.",
         "color": 4,
         "width": 460,
-        "height": 300
+        "height": 320
       }
     },
     {

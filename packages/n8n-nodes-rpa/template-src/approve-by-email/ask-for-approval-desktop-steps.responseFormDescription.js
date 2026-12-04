@@ -3,8 +3,10 @@
 // Parameter: options.responseFormDescription
 //
 // The text above the desktop approval form: the version and name (HTML-escaped), and what a tick allows. For a desktop
-// AI repair with a verified approved version, that its marks start ticked on the steps it did not change; and which
-// steps the steps given marked as writes that the rule does not flag, to tick again.
+// AI repair with a verified approved version (DESKTOP_REPAIR_BASE): what changed from it and each step it names as it
+// was there and as it is now, as the email says them (each line through FORM_LINE), and that its marks start ticked on
+// the steps the repair did not change; and which steps the steps given marked as writes that the rule does not flag, to
+// tick again.
 
 =Steps version {{
   String($('Repaired steps received').item.json.version ?? '').replace(
@@ -14,7 +16,40 @@
   String($('Repaired steps received').item.json.name ?? '').replace(
     /[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
   )
-}}. Tick the steps that save, send or submit, from the numbered list in the email; {{
+}}.{{
+  (
+    (proof, base, j) => (
+      proof && base
+        ? (
+          (c) => '\n'
+            + [(FORM_LINE)(c.compared) + ' (which steps are writes is not compared: you tick them again)'].concat(
+              (STEPS_BEFORE_AND_NOW)(
+                c.pairs,
+                base.texts,
+                Array.isArray(j.changes)
+                  && j.steps !== null
+                  && typeof j.steps === 'object'
+                  && Array.isArray(j.steps.steps)
+                  && j.changes.length === j.steps.steps.length
+                  ? j.changes.map((x) => (x !== null && typeof x === 'object' ? x.now : undefined))
+                  : null
+              ).map((l) => (FORM_LINE)(l))
+            ).join('\n')
+            + '\n'
+        )(
+          (COMPARE_STEPS)(
+            { found: true, name: j.name, version: base.version, steps: base.bare(base.was) },
+            base.bare(j.steps)
+          )
+        )
+        : ''
+    )
+  )(
+    (DESKTOP_PROOF)($('Repaired steps received').item.json),
+    (DESKTOP_REPAIR_BASE)($('Repaired steps received').item.json),
+    $('Repaired steps received').item.json
+  )
+}} Tick the steps that save, send or submit, from the numbered list in the email; {{
   (DESKTOP_PROOF)($('Repaired steps received').item.json)
     && (DESKTOP_REPAIR_BASE)($('Repaired steps received').item.json)
     ? 'the ones your approved version marked start ticked on the steps the repair did not change: check them.'

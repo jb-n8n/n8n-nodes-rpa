@@ -468,16 +468,18 @@ active version (its `steps` and the rest), only when its signature fits. Start a
 
 ### `doctor`
 
-Takes `{ "action": "doctor" }`. Returns as `data` a list of `{ item, ok, fix, decidedBy }`: the n8n MCP connection, the
-item `RPA node version`, which also has `version`, the package version of the RPA node that runs the steps (empty unless
-it is a plain version such as `0.3.0`; it is the version for `npx n8n-nodes-rpa@<version>`), the item `RPA: Approved
-steps`, which also has `id`, the id a bot you build calls for its approved steps (the n8n MCP may not list that workflow:
-take the id from here), the browser service, the
+Takes `{ "action": "doctor" }`. Returns as `data` a list of `{ item, ok, fix, decidedBy, neededFor }`: the n8n MCP
+connection, the item `RPA node version`, which also has `version`, the package version of the RPA node that runs the
+steps (empty unless it is a plain version such as `0.3.0`; it is the version for `npx n8n-nodes-rpa@<version>`), the
+item `RPA: Approved steps`, which also has `id`, the id a bot you build calls for its approved steps (the n8n MCP may
+not list that workflow: take the id from here), the browser service, the
 Site Login, the One-Time Code Workflow, approval by email, the approver, and the mail to the approvers for every signed
 version. The version, the browser, the Site Login and the One-Time Code Workflow it reads from **Try steps** (the
 credentials by name, never their values), the id from the entry's own reads; the rest are what the setup command found
-when it last ran. Give the person
-the `fix` of each item that is not `ok`, in the order of [What the person sets up](#what-the-person-sets-up).
+when it last ran. `neededFor` is `browser bots` for the browser service, the Site Login and the One-Time Code Workflow,
+and `browser and desktop bots` for the rest; their `fix` starts with `Only for browser bots`. Give the person
+the `fix` of each item that is not `ok`, in the order of [What the person sets up](#what-the-person-sets-up), and leave
+out the items for browser bots when the person builds desktop bots only.
 
 ### Another site: a copy of the entry
 
@@ -599,7 +601,7 @@ AI repair repairs a download only in steps with exactly one download step, outsi
 (`steps check` warns otherwise). Steps with several downloads still run with AI Repair on, but without repair: each
 result says why in `repairOff`, and a drift fails `drift_detected` with that reason. For such a bot, use
 `one-bot-schedule`, or split it into one bot per file before you choose `bot-with-repair`; tell the person either way.
-Desktop bots repair the same way and arrive by email too ([Desktop bots](#desktop-bots), [When the app changes](docs/guides/desktop-bot.md#when-the-app-changes)).
+Desktop bots repair the same way with the `desktop-bot-with-repair` pattern, and arrive by email too ([Desktop bots](#desktop-bots), [When the app changes](docs/guides/desktop-bot.md#when-the-app-changes)).
 
 ## Desktop bots
 
@@ -639,12 +641,17 @@ ones it proved, and the approver ticks the writes again. The ticks start from th
 version is still the one in use and its signature checks; otherwise no step starts ticked. The setup is the one of any
 approval by email ([What the person sets up](#what-the-person-sets-up), item 4).
 
-**Wiring a desktop repair.** No pattern does it for you: `bot-with-repair` is for browser steps. Start from
-`desktop-bot`, turn on **AI Repair** on **Run steps** with a chat model on its **Model** input and a **Goal**, and
-connect its **Repaired Steps** output to an Execute Workflow node that calls **RPA: Approve by email**, as **Approve
-steps** does in `bot-with-repair` (fire and forget). `desktop-bot` ships with AI Repair off and nothing on Repaired
-Steps. A hand-wired desktop bot also has no guard like `bot-with-repair`'s **Get pending**, which turns AI Repair off
-while a repaired version waits for a decision: until the person decides, a later drift can repair and send again.
+**Wiring a desktop repair.** Use the `desktop-bot-with-repair` pattern (`bot-with-repair` is for browser steps). It is
+`desktop-bot` with **AI Repair** on **Run steps**, a chat model on its **Model** input and a **Goal**. Its **Repaired
+Steps** output goes to **Approve steps**, an Execute Workflow node that calls **RPA: Approve by email** without waiting,
+and **Get pending** turns AI Repair off while a repaired version waits for a decision, so a later run does not repair
+again and send another approval mail. `desktop-bot` ships with AI Repair off. A desktop repair runs no step that is a
+declared write or looks like one: it stops before the first such step, and the approver approves the repaired steps as
+the next version. A step after the stop that changed too shows on a later run: AI repair takes it when no write step
+ran before it in that run; after one, the run fails `drift_detected`. A run whose repair stopped did not do its work:
+what the person who asked is told is in [Workflow patterns](#workflow-patterns). Under the instance policy's
+`signing.required`, a desktop bot does not repair itself at all: AI repair does not start, and a change fails
+`drift_detected` with why ([Instance policy](docs/reference/instance-policy.md)), so wire no desktop repair there.
 
 **A step that saves a file.** A step that saves a file needs no `expectFile` for a repair to work. The repair and its
 proof run the steps up to the first step that is a declared write or looks like one (a click whose control or intent
@@ -661,8 +668,10 @@ return the file.
 bot, as Workflow SDK code for `create_workflow_from_code` (`--format json` gives the JSON for n8n's Import from File).
 The patterns: `one-bot-schedule` (one bot on a schedule), `many-logins-code-export` (many logins in turn, with a
 one-time code, optional exports, each file written to disk and a run log; a file it cannot write, such as one in a
-folder that is not there, is a run log row and the other logins go on), `desktop-bot` (a Windows desktop bot) and
-`bot-with-repair` (a bot that repairs itself with AI; the repaired steps go to **RPA: Approve by email** for a person).
+folder that is not there, is a run log row and the other logins go on), `desktop-bot` (a Windows desktop bot),
+`bot-with-repair` (a browser bot that repairs itself with AI; the repaired steps go to **RPA: Approve by email** for a
+person) and `desktop-bot-with-repair` (the same for a Windows desktop bot, with the same **Get pending** guard; a run
+whose repair stopped before a step that writes ends as not done).
 `--bot` is the name the steps were approved under. Every pattern that runs a bot runs only the approved row, which it
 gets from **RPA: Approved steps**; no pattern signs anything or holds a secret.
 
@@ -686,3 +695,43 @@ A trigger you add yourself decides who can start the bot. A Form Trigger or a We
 **None** runs the bot for anyone who can reach n8n's address. On a Form Trigger, set **Authentication** to n8n's own
 sign-in (`n8nUserAuth`) where the node offers it, else to Basic Auth (`basicAuth`) with a credential the person makes.
 Tell the person which one you set, or that the trigger is open and why.
+
+**What the person who asked is told.** A run of the bot ends in one of three outcomes, and the workflow branches on it.
+Each branch ends in something a person sees; `desktop-bot-with-repair` shows where:
+- **Done**: the item on the RPA node's **Data** output. A run log row, and what the person asked for (the values at
+  their destination, an answer).
+- **Stopped, waiting for an approval**: a desktop repair stopped before a step that writes, or before a changed command
+  it may not click before approval. Its **Repaired Steps** item has `stopReason` and `stoppedAtStep`, and nothing comes
+  out on **Data**: the work was not done. **Stopped before the end?** sends it to a run log row and to **Not done, waits
+  for approval**, which ends the run as failed with why, so it shows under Executions and an Error Workflow runs.
+  Without that branch the run ends green, and nobody learns that the work was not done.
+- **Failed**: the error output. A run log row, then **Stop and Error**. The error item says `details.nothingWritten:
+  true` only when nothing was written; otherwise a write may have gone out, and someone checks the app before the work
+  is sent again.
+
+A browser repair (`bot-with-repair`) does not stop this way: the run that repairs reads the data, and **Data** has it
+once the repaired steps passed their proof; otherwise the run fails, unless **Deliver Unconfirmed Rows** is on.
+
+**What becomes of work that was not done.** Nothing runs it again by itself. The approval signs the repaired steps as
+the next version, and does not run the bot. While that version waits, a run meets the same change and fails (**Get
+pending** keeps AI Repair off); once it is approved, the next run uses it: on the schedule, when someone runs the bot,
+or when the person sends the form again. So the answer for "stopped" says three things: that the work was NOT done,
+that repaired steps wait for a person's approval by email, and what happens to this piece of work. For a form:
+`Document 4711 was NOT posted. The app has changed, so the bot stopped before the step that posts, and nothing was
+written. Repaired steps wait for a person's approval by email. Once they are approved, send document 4711 again.`
+
+When a piece of work must not depend on someone sending it again, such as one document number typed into a form, put
+it in a work queue: the form's workflow adds it with the RPA node's **Add Queue Items**, with the document number as
+its reference (as `queue-add-items` does from a table), and answers that it is in the queue, not that it is done.
+`queue-work-items` works it. RPA Control keeps the item until it is done or a person decides: a run that fails with
+nothing written puts it back in the queue (3 attempts, then `failed`, where a person sees it among the queue's failed
+items), and one where a write may have gone out sends it to review ([Many items and long work](docs/guides/long-work.md)).
+`queue-work-items` has AI Repair off: a change in the app fails the item's run `drift_detected`, and the steps are fixed
+and approved as in [Repairs](#repairs).
+
+**A trigger's answer never says that the work is being done or is done before the bot's outcome is known.** On a Form
+Trigger, answer after the run, at the end of each branch and before its **Stop and Error** (a node after it never
+runs): an n8n Form node with **Page Type** **Form Ending** whose text gives that outcome. **Respond When** **Form Is
+Submitted** answers before the run: its text may say only that the request was received. On a Webhook, set **Respond**
+to **Using 'Respond to Webhook' Node** and end each branch in a **Respond to Webhook** node that answers with the
+outcome.

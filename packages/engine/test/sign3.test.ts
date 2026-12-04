@@ -326,13 +326,17 @@ describe('statementFor', () => {
     }
   });
 
-  describe('a document the engine runs but signing refuses fails with a sentence that states the limit', () => {
+  // The step parser refuses the same (document-limits.ts): the name is checked before the parse, so its error keeps the field.
+  describe('a document whose name or app signing refuses fails with a sentence that states the limit', () => {
     it.each<[string, unknown, string, string]>([
       ['a name over 1,024 characters', { ...doc(), name: 'n'.repeat(1025) }, 'name', "The bot's name must be 1 to 1,024 characters with no control characters to be signed."],
       ['1,024 emoji (2,048 UTF-16 units)', { ...doc(), name: '\u{1F600}'.repeat(1024) }, 'name', "The bot's name must be 1 to 1,024 characters with no control characters to be signed."],
       ['a name with a tab', { ...doc(), name: 'orders\texport' }, 'name', "The bot's name must be 1 to 1,024 characters with no control characters to be signed."],
       ['a name with a newline', { ...doc(), name: 'orders\nexport' }, 'name', "The bot's name must be 1 to 1,024 characters with no control characters to be signed."],
-      ['an app with a tab', { ...desktopDoc, app: { exe: 'Erp\tDemo.exe' } }, 'bind.start', 'The start (the start URL\'s host, or "desktop app" and the app) must be 1 to 512 characters with no control characters to be signed.'],
+      ['an app with a tab', { ...desktopDoc, app: { exe: 'Erp\tDemo.exe' } }, 'document',
+        'Only a step document with a name, a version and a start of its own can be signed. invalid steps: app.exe must be a file name or path of 1 to 260 characters with no control characters, without templates'],
+      ['a start host over 512 characters', { name: 'long-host', version: 1, steps: [{ intent: 'Open', goto: `https://${'a'.repeat(509)}.com/` }] }, 'document',
+        'Only a step document with a name, a version and a start of its own can be signed. invalid steps: The start (the start URL\'s host, or "desktop app" and the app) must be 1 to 512 characters with no control characters to be signed.'],
     ])('%s', (_name, raw, code, sentence) => {
       const err = statementError(() => statement({}, raw)) as StatementError;
       expect(err).toBeInstanceOf(StatementError);

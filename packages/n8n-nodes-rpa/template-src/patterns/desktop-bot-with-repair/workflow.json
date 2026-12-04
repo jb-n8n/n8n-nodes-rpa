@@ -1,0 +1,1085 @@
+{
+  "name": "RPA bot: __BOT_NAME__",
+  "nodes": [
+    {
+      "id": "1c1564ae-1839-4e8d-8abf-9907ebe21d21",
+      "name": "Fill in",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -480
+      ],
+      "parameters": {
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Desktop Runner of the Windows machine, and RPA Step Verification; the Goal, in plain words; in Options → Variables one per {{var.name}} the steps use (a secret goes in an RPA Secret Variables credential instead).\n- **Chat model**: the model provider's credential.\n- **Approve steps**: RPA: Approve by email, picked from the list.\n- **Get pending** and **Get active steps**: RPA: Approved steps, picked from the list.\nRepaired steps never run until a person approves them there. Never turn off Require Signed Steps.\nUnder the instance policy's signing.required a desktop bot does not repair itself: a change fails drift_detected.",
+        "color": 4,
+        "width": 480,
+        "height": 400
+      }
+    },
+    {
+      "id": "2edb8795-a3fe-4328-a6a3-51fd8585c85c",
+      "name": "What a person sees",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        520,
+        -480
+      ],
+      "parameters": {
+        "content": "### What a person sees\n- **Done** (Data): a run log row. Connect what uses the values the steps read here.\n- **Stopped, waiting for approval** (Repaired Steps, then **Stopped before the end?** true): the repair stopped before a step that writes, so the work of this run was not done. A run log row, and the run ends as failed: **Not done, waits for approval** says why. The approval does not run the bot; the next run after it uses the approved version.\n- **Failed** (error): a run log row, and **Stop and Error**.\nWith a Form Trigger in place of the schedule, answer at the end of each branch, never before the run: for stopped, say the work was NOT done, that repaired steps wait for approval by email, and to send it again once they are approved.",
+        "color": 7,
+        "width": 560,
+        "height": 400
+      }
+    },
+    {
+      "id": "27353b99-758e-47ba-9cfb-9c850bfdbe73",
+      "name": "Run the bot",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        96
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "be01ddc0-4fc9-4874-a33d-fd253b1dcd79",
+      "name": "Create run log table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        192
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "playwright_runs",
+        "columns": {
+          "column": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "code",
+              "type": "string"
+            },
+            {
+              "name": "message",
+              "type": "string"
+            },
+            {
+              "name": "guidance",
+              "type": "string"
+            },
+            {
+              "name": "file",
+              "type": "string"
+            },
+            {
+              "name": "account",
+              "type": "string"
+            },
+            {
+              "name": "lane",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "number"
+            },
+            {
+              "name": "hash",
+              "type": "string"
+            },
+            {
+              "name": "confirmed",
+              "type": "boolean"
+            },
+            {
+              "name": "rowCount",
+              "type": "number"
+            },
+            {
+              "name": "durationMs",
+              "type": "number"
+            },
+            {
+              "name": "llmTokens",
+              "type": "number"
+            },
+            {
+              "name": "executionId",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "notes": "Creates the run log playwright_runs when it is missing."
+    },
+    {
+      "id": "daf2cbfc-63e6-4fe1-a4c7-c113cc2c8b89",
+      "name": "Get pending",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        448,
+        192
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "__BOT_NAME__",
+            "want": "pending"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "notes": "Repaired steps waiting for a decision, from RPA: Approved steps. An unexpired one turns AI Repair off on Run steps.",
+      "executeOnce": true
+    },
+    {
+      "id": "69ec3692-bda5-455d-b970-12ff91d3e8e7",
+      "name": "Get active steps",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        192
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "__BOT_NAME__",
+            "want": "active"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "notes": "The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.",
+      "executeOnce": true
+    },
+    {
+      "id": "7c814f41-50ce-49b5-b735-0cb28d016bcd",
+      "name": "Run steps",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        896,
+        192
+      ],
+      "parameters": {
+        "operation": "runSteps",
+        "runsOn": "desktop",
+        "steps": "={{ $('Get active steps').first().json.steps ?? '' }}",
+        "requireSignedSteps": true,
+        "signature": "={{ $('Get active steps').first().json.signature }}",
+        "approvedBy": "={{ $('Get active steps').first().json.approvedBy }}",
+        "aiRepair": "={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}",
+        "goal": "",
+        "options": {
+          "name": "__BOT_NAME__",
+          "expectedVersion": "={{ $('Get active steps').first().json.version }}"
+        },
+        "shippedWorkflow": {
+          "id": "pattern-desktop-bot-with-repair",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Runs the approved desktop steps of the bot, and repairs them when the app changes. Data: what the steps read, when every step ran. Repaired Steps: a repaired version for approval. error: a failed run.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4212b116-9c76-454f-9b29-cf722274219c",
+      "name": "Chat model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.5,
+      "position": [
+        976,
+        448
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-sonnet-5-5"
+        },
+        "options": {}
+      },
+      "credentials": {}
+    },
+    {
+      "id": "7cbbd378-abad-4990-9ca1-2f03202598c3",
+      "name": "On a schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        288
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "notes": "Every day at 6:00. Set the time the bot should run, then publish the workflow."
+    },
+    {
+      "id": "5907cd9a-3a8e-4e63-b6fc-aa0088da3ece",
+      "name": "Log run",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1248,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: '', message: '', guidance: '', file: [].concat($json.files ?? []).map((f) => f?.fileName).filter((n) => n).join(', '), account: $json.account ?? '', lane: $json.lane ?? null, version: $json.version ?? null, hash: $json.hash ?? '', confirmed: Array.isArray($json.rows) ? $json.confirmed === true : null, rowCount: Array.isArray($json.rows) ? $json.rows.length : null, durationMs: $json.durationMs ?? null, llmTokens: $json.llmTokens ?? null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}",
+        "options": {}
+      },
+      "notes": "The row Write run row writes to playwright_runs for each successful run."
+    },
+    {
+      "id": "deffd3ff-e4c4-4262-8399-23d157efca0a",
+      "name": "Write run row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_runs"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "code",
+              "displayName": "code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "guidance",
+              "displayName": "guidance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "file",
+              "displayName": "file",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "account",
+              "displayName": "account",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lane",
+              "displayName": "lane",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "version",
+              "displayName": "version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hash",
+              "displayName": "hash",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confirmed",
+              "displayName": "confirmed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "rowCount",
+              "displayName": "rowCount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "durationMs",
+              "displayName": "durationMs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "llmTokens",
+              "displayName": "llmTokens",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "executionId",
+              "displayName": "executionId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1bb6ed3-5bbb-4017-89e3-8379a2dac513",
+      "name": "Approve steps",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1248,
+        192
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approve by email"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "notes": "Fire and forget: the approval waits for a person; this run goes on to Stopped before the end?."
+    },
+    {
+      "id": "bd7de08e-2ff3-42c7-bf8d-3bdea7d7b1e9",
+      "name": "Stopped before the end?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1472,
+        192
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "repair-stopped",
+              "leftValue": "={{ Boolean($json.stopReason) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when the repair stopped before a step that writes: nothing came out on Data, and the work of this run was not done. False when the proof ran every step: Data has the values, and the run is done."
+    },
+    {
+      "id": "bcd39e2e-dad9-47b2-9aae-f756c3aee0b7",
+      "name": "Log stopped run",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1696,
+        192
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: '', message: (((r) => 'Not done: the app changed, and ' + (r.name || 'the bot') + ' stopped before step ' + r.stoppedAtStep + ', so the work of this run was not done. AI repair made version ' + r.version + ' of the steps, which waits for approval by email and does not run before. This run is not tried again: while version ' + r.version + ' waits, a run meets the same change and fails; once it is approved, the next run uses it, on the schedule or when someone runs the bot.')($('Stopped before the end?').first().json)).slice(0, 1000), guidance: 'Approve or reject version ' + $json.version + ' from the approval email. Once it is approved, run the bot again if the work of this run cannot wait for the schedule.', file: '', account: '', lane: 'agent', version: $json.baseVersion ?? null, hash: $('Get active steps').first().json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: $json.llmTokens ?? null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}",
+        "options": {}
+      },
+      "notes": "The row Write stopped run row writes to playwright_runs for a run whose repair stopped: its message says the work was not done."
+    },
+    {
+      "id": "a6e0b2b7-85d8-4b34-83e9-4841fb73665b",
+      "name": "Write stopped run row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1920,
+        192
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_runs"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "code",
+              "displayName": "code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "guidance",
+              "displayName": "guidance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "file",
+              "displayName": "file",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "account",
+              "displayName": "account",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lane",
+              "displayName": "lane",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "version",
+              "displayName": "version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hash",
+              "displayName": "hash",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confirmed",
+              "displayName": "confirmed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "rowCount",
+              "displayName": "rowCount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "durationMs",
+              "displayName": "durationMs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "llmTokens",
+              "displayName": "llmTokens",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "executionId",
+              "displayName": "executionId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "If the row cannot be written, the run still ends as not done.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "e1b544fe-62d3-4429-9454-97b2a69007ee",
+      "name": "Not done, waits for approval",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2144,
+        192
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ ((r) => 'Not done: the app changed, and ' + (r.name || 'the bot') + ' stopped before step ' + r.stoppedAtStep + ', so the work of this run was not done. AI repair made version ' + r.version + ' of the steps, which waits for approval by email and does not run before. This run is not tried again: while version ' + r.version + ' waits, a run meets the same change and fails; once it is approved, the next run uses it, on the schedule or when someone runs the bot.')($('Stopped before the end?').first().json) }}"
+      },
+      "notes": "Ends the run as failed, so it shows in Executions and an Error Workflow runs: the work of this run was not done."
+    },
+    {
+      "id": "06b147e6-4dd8-4dad-b0cf-3de4ab24f8f0",
+      "name": "Log failed run",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1248,
+        384
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.details?.name ?? '', code: $json.details?.code || 'config_error', message: ((m) => (m.length > 1000 ? m.slice(0, 999).join('') + '…' : m.join('')))(Array.from(String($json.message ?? ''))), guidance: $json.details?.guidance ?? '', file: '', account: $json.details?.account ?? '', lane: $json.details?.lane ?? null, version: $json.details?.version ?? null, hash: $json.details?.hash ?? '', confirmed: null, rowCount: null, durationMs: $json.details?.lane ? ($json.details?.durationMs ?? null) : null, llmTokens: $json.details?.lane ? ($json.details?.llmTokens ?? null) : null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}",
+        "options": {}
+      },
+      "notes": "The row Write failed run row writes for each failed run: the error code, the message and what to do."
+    },
+    {
+      "id": "83b06952-b43c-4c68-a01a-85a91a7ebdbe",
+      "name": "Write failed run row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        384
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_runs"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "code",
+              "displayName": "code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "guidance",
+              "displayName": "guidance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "file",
+              "displayName": "file",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "account",
+              "displayName": "account",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lane",
+              "displayName": "lane",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "version",
+              "displayName": "version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hash",
+              "displayName": "hash",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confirmed",
+              "displayName": "confirmed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "rowCount",
+              "displayName": "rowCount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "durationMs",
+              "displayName": "durationMs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "llmTokens",
+              "displayName": "llmTokens",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "executionId",
+              "displayName": "executionId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "If the row cannot be written, the run still stops as failed.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "04de8426-988c-4fdf-9e3e-bae2c7d4de2b",
+      "name": "Stop and Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1696,
+        384
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ ((rows) => ((r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.'))(rows[0]) + (rows.length > 1 ? ' ' + (rows.length - 1) + ' more failed (' + rows.slice(1, 6).map((x) => x.code || 'config_error').join(', ') + (rows.length > 6 ? ', …' : '') + '): the run log has each one, with its account.' : ''))($('Log failed run').all().map((i) => i.json)) }}"
+      },
+      "notes": "Ends a failed run as failed, so it shows in Executions and an Error Workflow runs."
+    }
+  ],
+  "connections": {
+    "Run the bot": {
+      "main": [
+        [
+          {
+            "node": "Create run log table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create run log table": {
+      "main": [
+        [
+          {
+            "node": "Get pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get pending": {
+      "main": [
+        [
+          {
+            "node": "Get active steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get active steps": {
+      "main": [
+        [
+          {
+            "node": "Run steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run steps": {
+      "main": [
+        [
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Approve steps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log failed run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Run steps",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On a schedule": {
+      "main": [
+        [
+          {
+            "node": "Create run log table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log run": {
+      "main": [
+        [
+          {
+            "node": "Write run row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve steps": {
+      "main": [
+        [
+          {
+            "node": "Stopped before the end?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stopped before the end?": {
+      "main": [
+        [
+          {
+            "node": "Log stopped run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log stopped run": {
+      "main": [
+        [
+          {
+            "node": "Write stopped run row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write stopped run row": {
+      "main": [
+        [
+          {
+            "node": "Not done, waits for approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log failed run": {
+      "main": [
+        [
+          {
+            "node": "Write failed run row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write failed run row": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

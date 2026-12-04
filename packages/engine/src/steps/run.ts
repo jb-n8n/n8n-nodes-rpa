@@ -273,6 +273,7 @@ export async function runSteps(
       ctx.writeStep = !opts.nested && ctx.policy.writeWindow !== undefined && ctx.policy.writeWindow.step === i;
       let candidate: number | void;
       ctx.interrupts?.takeDismissFailure(); // a dismiss that failed during an earlier step is not this step's
+      ctx.interrupts?.takeDismissWarning(); // nor one that clicked outside its overlay
       arm();
       try {
         candidate = await handler(ctx, live, state, timeout);
@@ -285,7 +286,10 @@ export async function runSteps(
       if (live.expect) await surface.checkExpect(live.expect, timeout);
       if (step.checkpoint && !opts.nested) state.lastCheckpoint = i;
       const output = logOutput(state, verb, outputsBefore, downloadsBefore);
-      const note = output?.table?.hiddenColumns ? hiddenColumnsNote(output.table.hiddenColumns) : undefined;
+      // An overlay dismissed during the step with a control outside it (interrupts.ts): the warning stays on the step.
+      const outside = ctx.interrupts?.takeDismissWarning();
+      const notes = [output?.table?.hiddenColumns ? hiddenColumnsNote(output.table.hiddenColumns) : undefined, outside && shownMessage(outside, ctx.masker)];
+      const note = notes.filter((n): n is string => !!n).join('; ') || undefined;
       log('ok', Date.now() - t0, { ...(typeof candidate === 'number' ? { candidate } : {}), ...(output ? { output } : {}), ...(note ? { note } : {}) });
       await endHook(true);
     } catch (err) {

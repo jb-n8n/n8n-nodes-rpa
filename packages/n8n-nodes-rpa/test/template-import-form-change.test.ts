@@ -6,12 +6,15 @@ import { signScript } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
 import { readFileSync } from 'node:fs';
 import { Expression, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
-import { checkDesktopTrust, DESKTOP_VERBS, STEP_VERBS } from 'n8n-rpa-engine';
+import { checkDesktopTrust, DESKTOP_VERBS, parseScript, STEP_VERBS } from 'n8n-rpa-engine';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { siteLoginData } from './feed-fixtures.js';
 import { harness } from './harness.js';
 import { template5 as t, CHROME, COLOUR, COMPARED, COMPLETION, DATA_TABLE, NOT_ADOPTABLE, REVIEW, SITE, type TemplateNode, byName, changePath, changedUpload, changedUploadOf, compared, completion, escapeHtml, evaluate, expectChecklist, form, formItem, imp, importEngine, importedRecording, jsonFormFields, load, nodesRan, render, resolved, review, reviewFields, reviewHead, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, withoutEditor } from './template-harness.js';
+
+/** The engine's sentence for a document nested deeper than 64 levels (document-limits.ts); the snippets say the same. */
+const TOO_DEEP = 'A step document may nest objects and lists at most 64 levels deep.';
 
 describe('import-and-approve-a-bot.json (the first-day import)', () => {
   const SIGN_AGAIN = 'Sign the approved steps again, unchanged';
@@ -126,10 +129,12 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(lineOf([edge, flat(2000, 'a')], [edge, put, tweak(flat(2000, 'a'))])).toBe(LINED);
     const over = lineOf([edge, flat(2001, 'a')], [edge, put, tweak(flat(2001, 'a'))]);
     expect(over).toBe(head + 'added: step 3; step 2: several fields; ' + SAID + '. 3 steps now, 2 in the approved version.');
-    // Nested 64 levels deep (counted from the step) is lined up; 65 is not.
+    // A document nested 64 levels deep (the document is level 1, its steps 2, a step 3) is lined up; one level more is
+    // not walked: the line names the limit, as the engine does when it refuses the document.
     const nest = (d: number) => { let x: IDataObject = { x: 1 }; for (let k = 1; k < d; k++) x = { n: x }; return { intent: 'Many', goto: '/many', deep: x } as IDataObject; };
-    expect(lineOf([edge, nest(63)], [edge, put, tweak(nest(63))])).toBe(LINED);
-    expect(lineOf([edge, nest(64)], [edge, put, tweak(nest(64))])).toContain(SAID);
+    expect(lineOf([edge, nest(61)], [edge, put, tweak(nest(61))])).toBe(LINED);
+    expect(lineOf([edge, nest(62)], [edge, put, tweak(nest(62))])).toBe(`feed: ${TOO_DEEP}`);
+    expect(lineOf([edge, nest(61)], [edge, put, tweak(nest(62))])).toBe(`feed: ${TOO_DEEP}`);
     // One gap over a per-step limit is by position; another gap in the same document is lined up.
     const mixed = lineOf(
       [click('A'), flat(2001, 'a'), click('B'), click('C')],
@@ -226,6 +231,21 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // A verbless step against a click is a change in place (by position).
     expect(lineOf([click('Start'), bare(1), click('End')], [click('Start'), click('X'), click('End')])).toContain('step 2: ');
     expect(lineOf([click('Start'), bare(1), click('End')], [click('Start'), click('X'), click('End')])).not.toContain('removed');
+  });
+
+  it('Compared with the approved version: a document nested 3,000 levels deep is refused with the engine\'s sentence before anything walks it, in n8n\'s own expression evaluator too', () => {
+    const doc = { startUrl: `${SITE.url}/a`, name: 'feed', version: 1, steps: [{ intent: 'A', goto: '/a' }] as IDataObject[] };
+    const { ran } = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(doc), status: 'active' }]);
+    let deep: unknown = 1;
+    for (let k = 0; k < 3000; k++) deep = [deep];
+    const text = JSON.stringify({ ...doc, steps: [{ intent: 'A', goto: '/a', deep }] });
+    const code = String(byName(t, COMPARED).parameters.jsonOutput);
+    const scope = { $: nodesRan({ ...ran, 'Change or sign again': [[{ json: { changedSteps: text } }]] }) };
+    const real = new Expression('UTC').resolveSimpleParameterValue(code as never, scope as never) as unknown as { compared: string; changed: boolean; unchanged: boolean; steps: string };
+    expect(real).toEqual({ steps: text, changed: true, unchanged: false, compared: `feed: ${TOO_DEEP}`, pairs: [] });
+    expect(compared(ran, text)).toEqual(real);
+    // The engine refuses the same document with the same sentence, so Sign Steps signs nothing.
+    expect(() => parseScript(JSON.parse(text))).toThrow(TOO_DEEP);
   });
 
   it('Compared with the approved version: a step key such as constructor or caller does not break the line in n8n\'s own expression evaluator', () => {
@@ -652,7 +672,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(one.applied.changed).toEqual([4]);
     const doc = JSON.parse(one.applied.steps) as typeof LINE_ITEMS;
     expect(doc).toEqual({ ...LINE_ITEMS, steps: LINE_ITEMS.steps.map((s, i) => (i === 3 ? { intent: 'Type into To: "2026-09-30"', fill: { field: { label: 'To' }, value: '2026-09-30' } } : s)) });
-    expect(one.line).toEqual({ steps: one.applied.steps, changed: true, unchanged: false, compared: 'line-items: changed from the approved version 1: step 4: description "Type into To: "2026-09-15"" → "Type into To: "2026-09-30"", typed value "2026-09-15" → "2026-09-30".' });
+    expect(one.line).toEqual({ steps: one.applied.steps, changed: true, unchanged: false, compared: 'line-items: changed from the approved version 1: step 4: description "Type into To: "2026-09-15"" → "Type into To: "2026-09-30"", typed value "2026-09-15" → "2026-09-30".', pairs: [[3, 3]] });
     // The old value in another step's description, or in a locator, stays: only the step's own description changes.
     const shared = { ...LINE_ITEMS, steps: [
       { intent: 'Type "2026-09-15" into From', fill: { field: { label: 'From 2026-09-15' }, value: '2026-09-15' } },
@@ -1026,7 +1046,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // line break in a box as CR LF (multipart form data); n8n hands on the rest as typed (Form utils.ts
     // addFormResponseDataToReturnItem: a textarea is neither trimmed nor escaped).
     const pasted = JSON.stringify({ ...doc, steps: [{ ...doc.steps[0], fill: { ...doc.steps[0].fill, value: '<i>2000</i> & $1' } }] }, null, 2).replace(/\n/g, '\r\n');
-    expect(compared(ran, pasted)).toEqual({ steps: pasted, changed: true, unchanged: false, compared: 'erp: changed from the approved version 3: step 1: typed value "<b>Tom & Jerry</b> café $5 $HOME $& \\ "q"" → "<i>2000</i> & $1".' });
+    expect(compared(ran, pasted)).toEqual({ steps: pasted, changed: true, unchanged: false, compared: 'erp: changed from the approved version 3: step 1: typed value "<b>Tom & Jerry</b> café $5 $HOME $& \\ "q"" → "<i>2000</i> & $1".', pairs: [[0, 0]] });
     expect(compared(ran, JSON.stringify(doc))).toMatchObject({ changed: true, unchanged: true, compared: 'erp: unchanged from the approved version 3.' });
     const [changed, changedOut] = await runImport(changedUpload(ran, pasted), never, ran);
     expect(changed[0].json.error).toBeUndefined();

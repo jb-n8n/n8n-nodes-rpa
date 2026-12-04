@@ -175,6 +175,13 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 - **Workflow patterns** `queue-add-items` (adds one item per row of a table, with the row's reference) and
   `queue-work-items` (the RPA Queue Trigger, Run Steps through RPA Control, and Complete Queue Item for every item) for
   `workflow new`.
+- **Workflow pattern `desktop-bot-with-repair`**: a Windows desktop bot that repairs itself with AI, with approval by
+  email and the guard that keeps repair off while a repaired version waits, so no second approval email goes out. A run
+  whose repair stopped before a step that writes ends as failed, with a message that the work was not done and what
+  happens next (before, such a run ended green). `AGENTS.md` tells coding agents to branch on the bot's outcome (done,
+  stopped and waiting for an approval, failed), to never answer that the work is being done or is done before the
+  outcome is known, and to put work that must not be lost in a work queue. Under the instance policy's
+  `signing.required` a desktop bot does not repair itself, and the pattern says so.
 - **UiPath imports bring queue activities over**: Add Queue Item and Bulk Add Queue Items become Add Queue Items, Get
   Transaction Item Get Next Queue Item, Set Transaction Status Complete Queue Item, Postpone Transaction Item Defer
   Queue Item. A status set by an expression becomes a System Failure with A Write May Have Gone Out on; activities
@@ -557,6 +564,26 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 - **The sample site** (repository only) uses neutral names for its accounts and its notices page, so a bot recorded on
   the 0.2.0 sample site meets a changed page.
 
+- **The approval emails and the review page show each changed step before and after.** For each step a repair
+  changed, added or removed, a line gives the step as it was in the approved version and a line as it is now
+  (`Step 7 was: …`, `Step 7 is now: …`), for at most 10 steps and 400 characters a step. What a step was comes from
+  the stored row of the approved version, and only when its signature fits, never from what the repair sends. Every
+  email subject and review page title names the version with the first 8 characters of its steps hash,
+  `version 3 (51d1d3ba)`, so two step lists sent under one version number do not read alike. Run the setup command
+  after the upgrade so that **RPA: Approve by email** and the import form get these texts.
+- **The agent entry's `doctor` says what each item is needed for** (`neededFor`: `browser bots`, or
+  `browser and desktop bots`), and the fix of the browser service, the Site Login and the One-Time Code Workflow
+  starts with `Only for browser bots`, so an install with desktop bots only is not told that it is incomplete.
+  `approve` with desktop steps says why the agent entry cannot send them and where they go instead.
+- **Browser AI repair reads destructive words in German, French, Spanish and Japanese too** (`löschen`, `supprimer`,
+  `eliminar`, `削除`), from the word file the desktop already reads. It refuses a control whose name, text or address
+  has one. A few of those words are English words too (`payer`, `suppression`, `remover`): a repair stops there on an
+  English site as well.
+- **A step document must keep the signing limits to be read at all**: a name of 1 to 1,024 characters and a start of
+  at most 512, with no control characters, and objects and lists nested at most 64 levels deep. Before, such a
+  document parsed and ran, and only the key-pair approval refused it; now the step check, the import form and Run Steps
+  refuse it with the same sentence, and a document nested thousands of levels deep is refused before anything walks it.
+
 ### Fixed
 
 - **Two runs at once with a corrected Site Login password try one login between them, also without RPA Redis.** After
@@ -568,6 +595,9 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   `download did not finish within N ms` (it said "canceled"), a screenshot Chromium could not capture is tried once
   more within the step's time, and an overlay that could not be dismissed fails its step, naming the overlay, instead
   of stopping the n8n process.
+- **A pop-up handler clicks its `click` control inside the pop-up `target` finds.** It clicked the first match on the
+  page, which could be a control of the page behind the pop-up. Only when the pop-up holds no such control is the first
+  match on the page clicked, with a warning in the log of the step during which it happened.
 - **The approval emails and the review page list an inserted step as added**, not as a run of changed steps that each
   took a neighbour's place; a step list too long to line up is compared in place, and says so.
 - **`workflow new --pattern one-bot-schedule` and `bot-with-repair`** list the One-Time Code Workflow among the
@@ -586,6 +616,9 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   administrators can change**, naming the program and who can change the folder. `RpaPolicy.exe check` runs the same
   checks, and an upgrade refuses such a policy before it changes anything. A helper counts as the run's own only while
   it descends from a process the run started, and a started process's id only while it still belongs to that process.
+- **Desktop AI repair never clicks a command whose name has no letter before approval**, such as an icon-only button
+  (a trash can, a send arrow): there are no words to read, so the runner refuses it. List such a button under the
+  policy's write controls if it writes, or approve a step that clicks it.
 - **The desktop runner refuses a token shorter than 32 characters.** The installer writes 48.
 - **Sign Steps refuses a key-pair approval of a start URL that is not written plainly**: an international host must be
   written in its `xn--` form.
@@ -647,7 +680,10 @@ at version 2. In this order:
 6. **Desktop bots**: steps that reported a success they did not have now fail, a `read` of a check box returns `on` or
    `off`, more controls count as writes, and desktop AI repair sends no screenshot unless you turn on **Show the Model
    Screenshots** (see [Changed](#changed)). Run the desktop bots once after the upgrade, and import or repair again a
-   desktop import or repair that was waiting for approval.
+   desktop import or repair that was waiting for approval. A browser bot with AI Repair on a German, French, Spanish
+   or Japanese site may now stop at a control it clicked before, because its name reads as destructive: approve a step
+   that clicks it. A bot whose name or start holds a control character no longer runs: import it again under a plain
+   name.
 7. **Upgrade the Windows machines one by one**, when it suits you, with the new release's `Get-Rpa.ps1` and the same
    `-User` and ports as the first install
    ([Upgrade and uninstall](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows.md#9-upgrade-and-uninstall)).
