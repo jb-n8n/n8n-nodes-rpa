@@ -40,8 +40,9 @@
 // (events and bytes) and sends it again at once, down to one event; the smaller size is kept while the lane has events
 // waiting. One event refused alone with 413 waits out the backoff and counts its own days of retries, not the events'
 // behind it. When a lane's delivery has failed for retryDays in a row (no request of it succeeded since), the events
-// that waited all that time are marked abandoned_at, counted (rpa_control_audit_outbox_abandoned) and kept: the database
-// refuses to delete an event that was not delivered. Events behind them are tried next. Delivery is at least
+// that waited all that time are marked abandoned_at (looked for once a minute, abandonCheckMs, and in the first round
+// of each lead), counted (rpa_control_audit_outbox_abandoned) and kept: the database refuses to delete an event that
+// was not delivered. Events behind them are tried next. Delivery is at least
 // once: an answer lost after the receiver stored a batch sends it again, and the receiver drops a repeat by the event's
 // `id` (or by source, instance and seq, with clientKey.id for an event that has one). A delivered event is deleted retentionDays after its delivery, by the
 // database's clock. With no audit address nothing is delivered, abandoned or deleted: the outbox keeps every event.
@@ -109,6 +110,8 @@ export const AUDIT_DELIVERY = Object.freeze({
   requestTimeoutMs: 30_000,
   /** How often the outbox is looked at when nothing waits (and whether this replica leads). */
   pollMs: 2_000,
+  /** How often events past their days of retries are looked for, at most (and at the first round of each lead). */
+  abandonCheckMs: 60_000,
   /** Refused admin requests are written as one key.use event per this window. */
   refusedWindowMs: 60_000,
   /** Addresses one refused-requests event names at most. */
@@ -227,12 +230,21 @@ const iso = (d) => (d === null || d === undefined ? null : new Date(d).toISOStri
  * @param {{ except?: string }} [options] except: the id of an event to leave out (the key.use of the request asking)
  */
 export async function auditStatus(db, settings, { except } = {}) {
+  // Each count through a partial index that holds only the rows it counts (as the metrics read, metrics.mjs): the
+  // waiting events through those of migrations 0001, 0005 and 0010, the abandoned ones through 0012's. The oldest is the
+  // first waiting one by seq, the order events were stored in. Without an audit address every event waits, and this
+  // count, asked for by hand, counts them all.
   const counts = await db.query(
-    `SELECT count(*) FILTER (WHERE abandoned_at IS NULL) AS backlog,
-            count(*) FILTER (WHERE abandoned_at IS NOT NULL) AS abandoned,
-            min(created_at) FILTER (WHERE abandoned_at IS NULL) AS oldest,
-            extract(epoch FROM now() - min(created_at) FILTER (WHERE abandoned_at IS NULL)) AS age
-       FROM audit_outbox WHERE delivered_at IS NULL AND (event->>'id') IS DISTINCT FROM $1::text`,
+    `WITH oldest AS (
+       SELECT created_at FROM audit_outbox
+        WHERE delivered_at IS NULL AND abandoned_at IS NULL AND (event->>'id') IS DISTINCT FROM $1::text
+        ORDER BY seq LIMIT 1
+     )
+     SELECT (SELECT count(*) FROM audit_outbox
+              WHERE delivered_at IS NULL AND abandoned_at IS NULL AND (event->>'id') IS DISTINCT FROM $1::text) AS backlog,
+            (SELECT count(*) FROM audit_outbox WHERE abandoned_at IS NOT NULL) AS abandoned,
+            (SELECT created_at FROM oldest) AS oldest,
+            extract(epoch FROM now() - (SELECT created_at FROM oldest)) AS age`,
     [except ?? null],
   );
   const status = await db.query('SELECT value FROM settings WHERE key = $1', [STATUS_KEY]);
@@ -264,8 +276,12 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
   const db = leader?.fenced ?? pool;
   /** The request in flight, aborted when this replica stops leading. */
   let inFlightPost;
+  /** When this process last looked for events past their days of retries, on the delivery clock (-Infinity: never in this lead). */
+  let lastAbandonCheck = -Infinity;
   leader?.subscribe((change) => {
     if (!change.leading) inFlightPost?.abort();
+    // A lead that ends or begins: the first round of the next lead looks for events past their days of retries.
+    lastAbandonCheck = -Infinity;
   });
   const endpoint = settings?.endpoint;
   const retentionDays = settings?.retentionDays ?? 30;
@@ -385,9 +401,10 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
   const leads = () => leader === undefined || leader.isLeader();
 
   /**
-   * One round of delivery, while this replica leads: events past their days of retries abandoned, delivered events
-   * past their retention deleted (once an hour), then one batch from the oldest undelivered event. Resolves to
-   * { delivered, failed, abandoned, waitMs }: waitMs is how long to wait before the next round (0: go on at once).
+   * One round of delivery, while this replica leads: events past their days of retries abandoned (looked for once per
+   * abandonCheckMs, and in the first round of each lead), delivered events past their retention deleted (once an
+   * hour), then one batch from the oldest undelivered event. Resolves to { delivered, failed, abandoned, waitMs }:
+   * waitMs is how long to wait before the next round (0: go on at once).
    */
   async function tick() {
     const result = { delivered: 0, failed: 0, abandoned: 0, waitMs: AUDIT_DELIVERY.pollMs };
@@ -395,18 +412,25 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     if (!leads()) {
       // When it leads again, another replica may have delivered or failed meanwhile.
       lanes.clear();
+      lastAbandonCheck = -Infinity;
       return result;
     }
     const at = new Date(now());
-    const gaveUp = await db.query(
-      `UPDATE audit_outbox SET abandoned_at = now()
-        WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since < $1::timestamptz - make_interval(days => $2)`,
-      [at, AUDIT_DELIVERY.retryDays],
-    );
-    if (gaveUp.rowCount > 0) {
-      result.abandoned = gaveUp.rowCount;
-      counters.abandoned += gaveUp.rowCount;
-      log.error('audit events were not delivered within their days of retries and are abandoned (kept in the outbox)', { events: gaveUp.rowCount, days: AUDIT_DELIVERY.retryDays });
+    // Looking for them reads every waiting event (failing_since has no index), and a backlog is drained in rounds that
+    // follow each other at once: once a minute is enough for days of retries, and costs the same however long the
+    // backlog is.
+    if (at.getTime() - lastAbandonCheck >= AUDIT_DELIVERY.abandonCheckMs) {
+      lastAbandonCheck = at.getTime();
+      const gaveUp = await db.query(
+        `UPDATE audit_outbox SET abandoned_at = now()
+          WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since < $1::timestamptz - make_interval(days => $2)`,
+        [at, AUDIT_DELIVERY.retryDays],
+      );
+      if (gaveUp.rowCount > 0) {
+        result.abandoned = gaveUp.rowCount;
+        counters.abandoned += gaveUp.rowCount;
+        log.error('audit events were not delivered within their days of retries and are abandoned (kept in the outbox)', { events: gaveUp.rowCount, days: AUDIT_DELIVERY.retryDays });
+      }
     }
     if (at.getTime() - lastRetention >= 3_600_000) {
       lastRetention = at.getTime();

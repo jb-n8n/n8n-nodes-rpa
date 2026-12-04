@@ -225,6 +225,64 @@ test('the README lists every setting and every metric; the install guide links t
   assert.match(readme, /\(\.\.\/\.\.\/docs\/reference\/audit-events\.md(?:#[a-z-]+)?\)/);
 });
 
+test('events past their days of retries are looked for once a minute however many rounds run, and in the first round of each lead', async () => {
+  // A stand-in for the outbox with nothing waiting: it counts the statements that look for events to give up.
+  const db = {
+    checks: 0,
+    async query(text) {
+      if (/SET abandoned_at = now\(\)/.test(text)) db.checks++;
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  const listeners = new Set();
+  let leading = true;
+  const leader = {
+    isLeader: () => leading,
+    fenced: db,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+  const lead = (on) => {
+    leading = on;
+    for (const fn of listeners) fn({ leading: on, epoch: 1, reason: on ? 'expired' : 'released' });
+  };
+  const clock = { now: 1_000_000 };
+  const start = clock.now;
+  const endpoint = { url: 'https://siem.example.com/collector', host: 'siem.example.com', hmacKey: 'k'.repeat(32) };
+  const audit = createAudit({ pool: db, settings: { endpoint, retentionDays: 30 }, log: memoryLog().log, now: () => clock.now, leader, post: async () => assert.fail('nothing waits') });
+  assert.equal(AUDIT_DELIVERY.abandonCheckMs, 60_000, 'once a minute');
+  // A backlog drained in rounds that follow each other at once: the first round looks, the others in that minute do not.
+  for (let i = 0; i < 200; i++) {
+    await audit.tick();
+    clock.now += 250;
+  }
+  clock.now = start + AUDIT_DELIVERY.abandonCheckMs - 1;
+  await audit.tick();
+  assert.equal(db.checks, 1, '201 rounds within a minute look once');
+  clock.now = start + AUDIT_DELIVERY.abandonCheckMs;
+  await audit.tick();
+  assert.equal(db.checks, 2, 'a minute later it looks again');
+  await audit.tick();
+  assert.equal(db.checks, 2);
+  // A lead that ends and begins again within the minute: the first round of the new lead looks.
+  lead(false);
+  await audit.tick();
+  assert.equal(db.checks, 2, 'a replica that does not lead does not look');
+  lead(true);
+  await audit.tick();
+  assert.equal(db.checks, 3, 'the first round of a new lead looks');
+  await audit.tick();
+  assert.equal(db.checks, 3);
+  // Also when the lead changed between two rounds, with no round in between.
+  lead(false);
+  lead(true);
+  await audit.tick();
+  assert.equal(db.checks, 4);
+  await audit.close();
+});
+
 // ---- with a database
 
 /** A free port on the loopback. */
@@ -642,6 +700,36 @@ test('delivery that fails for 7 days gives up the events that waited all that ti
       await recordEvent(pool, 'token.revoke', { token: { id: 'after' } });
       await deliver(audit, clock, { stop: async () => (await auditStatus(pool, receiverSettings(r))).backlog === 0 });
       assert.deepEqual(r.delivered().map((e) => e.token.id), ['day-3', 'after']);
+      await audit.close();
+    });
+  } finally {
+    await r.close();
+  }
+});
+
+test('an event whose days of retries end between two checks is given up at the next check, a minute after the last one', { skip: dbSkip, timeout: 60_000 }, async () => {
+  const r = await receiver();
+  try {
+    await withDatabase(async (pool) => {
+      await migrate(pool, { log: () => {} });
+      const clock = { now: Date.now() };
+      const audit = createAudit({ pool, settings: receiverSettings(r), log: memoryLog().log, now: () => clock.now, random: () => 0.5, instance: randomUUID() });
+      await recordEvent(pool, 'token.revoke', { token: { id: 'late' } });
+      await deliver(audit, clock, { stop: () => r.requests.length > 0 });
+      const since = (await pool.query('SELECT failing_since FROM audit_outbox')).rows[0].failing_since.getTime();
+      const abandoned = async () => (await pool.query('SELECT abandoned_at FROM audit_outbox')).rows[0].abandoned_at !== null;
+      // A check 30 s before its days are up: too early.
+      clock.now = since + AUDIT_DELIVERY.retryDays * DAY - 30_000;
+      assert.equal((await audit.tick()).abandoned, 0);
+      // Its days are up 10 s before the next round, which comes within the minute and does not look.
+      clock.now += 40_000;
+      assert.equal((await audit.tick()).abandoned, 0);
+      assert.equal(await abandoned(), false, 'not looked for within the minute');
+      // The next check, a minute after the last one, gives it up.
+      clock.now += AUDIT_DELIVERY.abandonCheckMs - 40_000;
+      assert.equal((await audit.tick()).abandoned, 1);
+      assert.equal(await abandoned(), true);
+      assert.equal(audit.counters.abandoned, 1);
       await audit.close();
     });
   } finally {
