@@ -1150,7 +1150,7 @@
         "allowedRequests": "={{ [].concat($('Review and approve').first().json['allow_' + $itemIndex] ?? []).concat(String($('Review and approve').first().json['moreAllow_' + $itemIndex] ?? '').split('\\n')).map((l) => String(l).trim()).filter((l) => l).join('\\n') }}",
         "aiRepairAllowed": "={{ [].concat($('Review and approve').first().json['aiRepair_' + $itemIndex] ?? []).includes('Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them') }}",
         "picturesAllowed": "={{ [].concat($('Review and approve').first().json['pictures_' + $itemIndex] ?? []).includes('Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any') }}",
-        "checkOnly": "={{ !$('Review and approve').isExecuted }}",
+        "checkOnly": "={{ !$('Step lists to sign').isExecuted }}",
         "shippedWorkflow": {
           "id": "import-and-approve-a-bot",
           "version": "0.3.0"
@@ -1165,7 +1165,64 @@
         -220
       ],
       "onError": "continueErrorOutput",
-      "notes": "Checks first, with Check Only on (Review and approve has not run): before the change page on a change, and before the review page. A check signs nothing, names the RPA Site Login it signs for, and checks the approved version's signature with its key and Site Login. Then item n is step list n of the review page: its Decision, and for desktop steps the ticked steps and the numbers typed under them. Approver: the n8n user who submitted Review and approve (with Basic Auth on Import a bot, Approved By). Approver Allowlist: the n8n address of each person who may approve, typed here (it cannot be an expression). With Basic Auth and one address there, Approved By can stay empty and that address is recorded. Outputs: the active or rejected record (0), error (1)."
+      "notes": "Checks first, with Check Only on until Step lists to sign has run (every item from Rows to check): before the change page on a change, before the review page, and again after edited steps from the review page were imported. A check signs nothing, names the RPA Site Login it signs for, and checks the approved version's signature with its key and Site Login. Then item n is step list n of the review page: its Decision, and for desktop steps the ticked steps and the numbers typed under them. Approver: the n8n user who submitted Review and approve (with Basic Auth on Import a bot, Approved By). Approver Allowlist: the n8n address of each person who may approve, typed here (it cannot be an expression). With Basic Auth and one address there, Approved By can stay empty and that address is recorded. Outputs: the active or rejected record (0), error (1): a refused check goes to Check refused?; a refused signing is on the last page."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3d6f1a20-7b4c-4e8a-9c11-000000000619",
+              "leftValue": "={{ !$('Step lists to sign').isExecuted && $('Sign steps').all(0).length === 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000618",
+      "name": "Check refused?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4620,
+        60
+      ],
+      "notes": "The error output of Sign steps. Its check refused (before the change page or the review page: Step lists to sign has not run) and nothing passed it, as when the rows to check are more than its Max Items: on to Not checked, a page that says why, never n8n's bare Form Submitted. A refused signing goes nowhere here: the last page (Imported) reports it."
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "Nothing was signed",
+        "completionMessage": "={{ ((s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]))($json.error) }}{{ $('The bot to change').isExecuted ? ((e, b) => '\\nNothing was signed or changed: ' + e(b.name) + ' version ' + e(b.version) + ' keeps running.')((s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]), $('The bot to change').first().json) : '\\nNothing was signed.' }}\nDetails are in the error output of Sign steps in this execution.",
+        "limitWaitTime": true,
+        "limitType": "afterTimeInterval",
+        "resumeAmount": 1,
+        "resumeUnit": "hours",
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-00000000061a",
+      "name": "Not checked",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        4840,
+        140
+      ],
+      "notes": "Sign steps could not check the steps: the reason, and that nothing was signed. The run pauses here until the browser shows this page, at most 1 hour."
     },
     {
       "parameters": {
@@ -2240,6 +2297,24 @@
         [
           {
             "node": "Checked?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check refused?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check refused?": {
+      "main": [
+        [
+          {
+            "node": "Not checked",
             "type": "main",
             "index": 0
           }

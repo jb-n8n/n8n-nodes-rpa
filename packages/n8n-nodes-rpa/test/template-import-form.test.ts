@@ -121,11 +121,11 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const working = t.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort();
     expect(working).toEqual([
       'Add the login page', 'Address with values', 'Approval by email?', 'Approve on this form?', 'Approve steps', 'Approved bot found?', 'Approved bots', 'Approved meanwhile', 'Approved on another form?', 'Asks about a download?', 'Change an approved bot?',
-      'Change it on its own form', 'Change or sign again', 'Change page next?', 'Change values', 'Change values?', 'Checked?', 'Choice and box differ', 'Choice fits the box?', 'Compared with the approved version', 'Compared with the running version', 'Create run log table', 'Create steps table', 'Edited steps?', 'Fits this form?', 'Import a bot', 'Import failed', 'Import steps', 'Imported', 'Imported, with the workflow file', 'Missing login page?',
-      'No approved bot', 'Notify approvers', 'Page answered?', 'Plain address?', 'Read the upload', 'Record rejection', REVIEW, 'Rows to check', 'Running versions', 'Save signed steps', 'Settings', 'Sign it again here?', 'Sign steps', 'Signed?', 'Step editor', 'Step editor page', 'Step lists', 'Step lists to sign', 'Still the next version?', 'Supersede older versions',
+      'Change it on its own form', 'Change or sign again', 'Change page next?', 'Change values', 'Change values?', 'Check refused?', 'Checked?', 'Choice and box differ', 'Choice fits the box?', 'Compared with the approved version', 'Compared with the running version', 'Create run log table', 'Create steps table', 'Edited steps?', 'Fits this form?', 'Import a bot', 'Import failed', 'Import steps', 'Imported', 'Imported, with the workflow file', 'Missing login page?',
+      'No approved bot', 'Not checked', 'Notify approvers', 'Page answered?', 'Plain address?', 'Read the upload', 'Record rejection', REVIEW, 'Rows to check', 'Running versions', 'Save signed steps', 'Settings', 'Sign it again here?', 'Sign steps', 'Signed?', 'Step editor', 'Step editor page', 'Step lists', 'Step lists to sign', 'Still the next version?', 'Supersede older versions',
       'The approved version', 'The bot to change', 'The edited steps', 'The file it downloads', 'The steps as a file', 'The upload', 'Value not taken', 'Values taken?', 'Values to steps', 'Versions now', 'What it replaces', 'Workflow file?',
     ]);
-    expect(t.nodes.filter((n) => n.type === COMPLETION).map((n) => n.typeVersion)).toEqual(Array(15).fill(2.5));
+    expect(t.nodes.filter((n) => n.type === COMPLETION).map((n) => n.typeVersion)).toEqual(Array(16).fill(2.5));
     // A form page pauses the run until the browser loads it; a closed tab must not leave the execution waiting for ever.
     // A page that waits for a person and holds no work (the change page, the values page, the question and the review page)
     // stops after 10 minutes and says so; the others keep an hour.
@@ -182,9 +182,14 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(checkedCond).toEqual([expect.objectContaining({ leftValue: '={{ $json.checkOnly === true }}', operator: { type: 'boolean', operation: 'true', singleValue: true } })]);
     // A record never carries checkOnly, and the check never carries a status: neither can reach the other's path.
     expect([{ checkOnly: true, siteLogin: null, approvedVersion: null }, { status: 'active' }, { status: 'rejected' }, {}].map(($json) => evaluate(checkedCond[0].leftValue, { $json }))).toEqual([true, false, false, false]);
-    // Check Only exactly while the review page has not run: the check before it, the signing after it.
-    const checkOnly = (reviewed: boolean) => evaluate(String(byName(t, 'Sign steps').parameters.checkOnly), { $: (n: string) => ({ isExecuted: n === REVIEW ? reviewed : true }) });
-    expect([checkOnly(false), checkOnly(true)]).toEqual([true, false]);
+    // Check Only until Step lists to sign has run: every item from Rows to check only checks (before the change page,
+    // before the review page, and after edited steps from the review page were imported again, when the review page has
+    // run); only the step lists the review page decided are signed.
+    const checkOnly = (reviewed: boolean, listsToSign: boolean) =>
+      evaluate(String(byName(t, 'Sign steps').parameters.checkOnly), { $: (n: string) => ({ isExecuted: n === REVIEW ? reviewed : n === 'Step lists to sign' ? listsToSign : true }) });
+    expect([checkOnly(false, false), checkOnly(true, false), checkOnly(true, true)]).toEqual([true, true, false]);
+    expect(into('Step lists to sign')).toEqual([['Step lists', 0]]);
+    expect(into('Step lists')).toEqual([['Still the next version?', 0]]);
     expect(into('Record rejection')).toEqual([['Signed?', 1]]);
     expect(into('Supersede older versions')).toEqual([['Save signed steps', 0]]);
     const signed = byName(t, 'Signed?').parameters as { conditions: { conditions: { leftValue: string; rightValue: string; operator: unknown }[] } };
