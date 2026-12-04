@@ -687,7 +687,9 @@ id of the item that holds it), so a second run adds nothing twice; a row without
 hour from the start of the run (one item is one transaction of under an hour; an item whose work outlasts its lock
 goes to review), **Run steps** runs the approved desktop steps through RPA Control with the item's payload in its
 variables, and every item reaches **Complete Queue Item**: Done, a Business Failure when the person's rule on **Refused
-by a business rule?** says so, or a System Failure for every failure after the claim. A System Failure runs the item
+by a business rule?** says so, or a System Failure for every failure after the claim. The one exception is a run refused
+for lack of capacity (`busy`: no machine of the pool was free, nothing written): it goes to **Defer a minute**, which
+gives the item back with its attempt, so a pool short of machines never fails an item. A System Failure runs the item
 again only when the run says nothing was written: **A Write May Have Gone Out** on **Complete system failure** is on by
 default for every other failure, which sends the item to review. Set it to true for steps that write without Run Steps
 knowing it. The queue's name,
@@ -731,7 +733,7 @@ it in a work queue: the form's workflow adds it with the RPA node's **Add Queue 
 its reference (as `queue-add-items` does from a table), and answers that it is in the queue, not that it is done.
 `queue-work-items` works it. RPA Control keeps the item until it is done or a person decides: a run that fails with
 nothing written puts it back in the queue (3 attempts, then `failed`, where a person sees it among the queue's failed
-items), and one where a write may have gone out sends it to review ([Many items and long work](docs/guides/long-work.md)).
+items), one refused because no machine was free is given back for a minute without counting an attempt, and one where a write may have gone out sends it to review ([Many items and long work](docs/guides/long-work.md)).
 `queue-work-items` has AI Repair off: a change in the app fails the item's run `drift_detected`, and the steps are fixed
 and approved as in [Repairs](#repairs).
 
