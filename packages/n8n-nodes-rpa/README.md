@@ -1,14 +1,12 @@
 # n8n-nodes-rpa
 
-RPA for self-hosted [n8n](https://n8n.io): a community node that drives a browser and Windows desktop apps the way a
-person would. It signs in, clicks, types, reads values and tables, and downloads files. Together with n8n's own nodes
-it does the work of a UiPath or Power Automate Desktop bot.
+**For:** everyone who installs the node from npm. **What:** what the package holds, how to install it, and its
+credentials and operations.
 
-- **Bring your bots over** from UiPath, Chrome Recorder, Playwright code or a recording of a Windows app, or build new
-  ones.
-- **Approve before anything runs.** A person reviews every step and approves it; the node runs only signed steps.
-- **Self-healing.** When a site or app changes, an AI chat model repairs the steps, and you approve the new version.
-- **Coding agents welcome.** Claude Code, Codex and other agents can build bots through the n8n MCP server.
+RPA for self-hosted [n8n](https://n8n.io): a community node that drives a browser and Windows desktop apps the way a
+person would. It signs in, clicks, types, reads values and tables, and downloads files. A person approves every step
+before it runs, and a bot whose site or app changed can repair itself with an AI chat model, for a person to approve.
+Windows machines can dial out to RPA Control, a service of this project, so that n8n never connects to them.
 
 Documentation, guides and the source: **https://github.com/jb-n8n/n8n-nodes-rpa**. An open-source project (MIT), not
 an official n8n product.
@@ -17,84 +15,106 @@ an official n8n product.
 
 - A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows community packages. n8n Cloud runs only verified
   community nodes, and a node that drives a browser cannot be verified.
-- A **browser service** for browser bots, and a **Windows Server 2019 or later** machine for desktop bots.
+- For browser bots, a **browser service**: the `rpa-browser` image or a hosted browser.
+- For desktop bots, **RPA Control** (the image `ghcr.io/jb-n8n/rpa-control:0.3.0`) and Windows Server 2019 or later
+  machines that dial out to it; or one machine that n8n reaches directly, with its runner on TCP 8765.
 
 ## Install
 
 1. **The node.** In n8n: **Settings → Community nodes → Install**, package `n8n-nodes-rpa`. To install from the GitHub
    Release tarball or in queue mode, see the
-   [Operator guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/operator.md#install-the-node).
-2. **The setup command**, once, at the node's version. Where n8n runs, as n8n's user, it needs no API key (with n8n in
-   Docker: `docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs
-   setup`). From anywhere else, with an n8n API key: `npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>`. It makes the
-   **RPA Step Signing** key, the import form **RPA: Import and approve a bot** and **RPA: Coding agent access**; `setup
-   --help` lists its options (`--browser-url`, `--windows`, `--site-login` and more).
+   [n8n operator reference](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/operator.md#install-the-node).
+2. **The setup command**, once at the node's version, and again after each upgrade. Where n8n runs, as n8n's user, it
+   needs no API key (with n8n in Docker:
+   `docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`). From
+   anywhere else, with an n8n API key: `npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>`. It makes the key pair
+   (**RPA Step Signing** and **RPA Step Verification**) and the workflows the node needs, among them the import form
+   **RPA: Import and approve a bot**. `setup --help` lists its options (`--browser-url`, `--control`, `--windows` and
+   more).
 3. **A browser**, for browser bots: point the **RPA Browser** credential at the `rpa-browser` image
-   (`ghcr.io/jb-n8n/rpa-browser:0.3.0`, from the `browser-v0.3.0` tag), a hosted endpoint such as Browserless, or the
-   browser the Windows package installs.
-4. **The Windows package**, for desktop bots: `Get-Rpa.ps1` from the GitHub Release `desktop-v0.3.0`, checked with
-   `gh attestation verify` and run as administrator
+   (`ghcr.io/jb-n8n/rpa-browser:0.3.0`, from the `browser-v0.3.0` tag), or a hosted endpoint.
+4. **RPA Control and the Windows package**, for desktop bots: RPA Control with the compose stack, the Helm chart or on
+   Amazon ECS ([Desktop bots through RPA Control](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/install/rpa-control.md)),
+   then `Get-Rpa.ps1 -ControlUrl <address> -EnrollmentTokenFile <file>` from the GitHub Release `desktop-v0.3.0`,
+   checked with `gh attestation verify` and run as administrator, or the MSI for many machines
    ([Windows guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/install/windows.md)).
 
-## Get started
+## Credentials
 
-- **A browser bot**: [Your first browser bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/browser-bot.md)
-- **A Windows desktop bot**: [Your first Windows desktop bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/desktop-bot.md)
-- **Move a bot you already have** (UiPath, a recording, Playwright code, Power Automate Desktop):
-  [Move a bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/move-a-bot.md)
-- **With a coding agent** through the n8n MCP server: the package ships `AGENTS.md` and the builder skill
-  `skills/rpa-bot-builder/SKILL.md`. `npx n8n-nodes-rpa@0.3.0 guide` prints the guide, and
-  `npx n8n-nodes-rpa@0.3.0 help` lists the offline commands (`steps check`, `explain`, `workflow new` and more).
-- **How it fits together**: [Architecture](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/architecture.md)
+| Credential | What it holds |
+|---|---|
+| **RPA Browser** | Where the browser runs: a browser server, a Chrome DevTools Protocol endpoint, or a local Chromium for development; its address and token |
+| **RPA Site Login** | A site's username, password and TOTP secret, and the sites, pages and forms a run may use with them |
+| **RPA Secret Variables** | Passwords and other secrets the steps type as `{{var.name}}`, masked in every output, and the apps or sites they may be typed into |
+| **RPA Step Signing** | The Ed25519 private key that signs approved steps (or a 0.2 HMAC key). Keep it with the approvals |
+| **RPA Step Verification** | The public keys Run Steps checks approvals with, the versions that are revoked, and an optional 0.2 HMAC key |
+| **RPA Control** | RPA Control's address, a client key for some of its pools and queues, and an optional CA certificate |
+| **RPA Desktop Runner** | The direct connection to one Windows machine: the Connection Line (address, token and certificate fingerprint) |
+| **RPA Redis** | Redis or Redis Sentinel, for the login breaker and the run lock in queue mode |
 
-## How approval and self-repair work
-
-A bot is a list of steps. Before approval, an import, a try or an AI repair runs its steps only with every browser
-write blocked, and on Windows only in the desktop runner's limited repair and probe modes. A person reviews every step
-on the import form (or in an approval email) and approves; **Sign Steps** then signs them with the **RPA Step Signing**
-key, and **Run Steps** runs only steps whose signature matches. With a chat model and **AI Repair** on, Run Steps
-repairs steps that no longer find their control, proves them in a fresh start, and sends them for approval as the next
-version.
+A workflow that runs bots needs RPA Step Verification, not RPA Step Signing: it can check an approval and cannot make
+one ([Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/security.md#signing-and-approval)).
 
 ## Operations
 
-Screenshot, Get Page, Save as PDF, Extract Data, Fill and Submit Form and Download File take a URL and one or two
-fields. **Run Steps** runs a signed list of browser or desktop steps, and can repair them with an AI chat model when a
-site or an app changes. **Import Steps** turns a recording, code or a UiPath project into steps for approval, and
-tries steps for a coding agent. **Sign Steps** signs them once a person approved them. **List Machines** lists the Windows machines of RPA Control. Reference:
+The **RPA** node has sixteen operations.
+
+| Group | Operation | What it does |
+|---|---|---|
+| Browser | **Screenshot** | Take a screenshot of a page |
+| Browser | **Get Page** | Get the text, HTML or title of a page |
+| Browser | **Save as PDF** | Save a page as PDF |
+| Browser | **Extract Data** | Extract a table or list from a page |
+| Browser | **Fill and Submit Form** | Fill in and submit a form |
+| Browser | **Download File** | Download a file from a page |
+| Browser and desktop | **Run Steps** | Run a list of browser or desktop steps, with AI repair when a page or app changed |
+| Browser and desktop | **Import Steps** | Import steps from a recording, code or a UiPath bot, for approval |
+| Approvals | **Sign Steps** | Sign a repaired step list once a person approved it, or record a rejection |
+| Administration | **List Machines** | List the Windows machines of RPA Control |
+| Work queues | **Add Queue Items** | Add items to an RPA Control work queue |
+| Work queues | **Get Next Queue Item** | Claim the next items of a work queue |
+| Work queues | **Complete Queue Item** | Complete a claimed queue item: Done, Business Failure or System Failure |
+| Work queues | **Extend Queue Item Lock** | Extend the lock of a claimed queue item |
+| Work queues | **Defer Queue Item** | Give a claimed queue item back until a later time |
+| Work queues | **List Review Items** | List the work queue items waiting for a person |
+
+The **RPA Queue Trigger** starts the workflow once for each item of a work queue, with **Items at Once** (1 to 100) at
+the same time and a **Lock Time (Seconds)** of 900 by default. Every item a workflow claims must reach Complete Queue
+Item, on success and on failure; an item that is never completed goes to review when its lock runs out. List Machines,
+the work queue operations and the trigger use the RPA Control credential and no browser.
+
+## Through RPA Control
+
+Run Steps reaches a Windows machine **Direct** by default. To run through RPA Control, set on the Run Steps node:
+
+- **Desktop Connection**: **Through RPA Control**, and pick the RPA Control credential.
+- **Machine or Pool**: **A Pool** (any free machine of the pool) or **One Machine**.
+- **Pool Name** or **Machine Name**: typed in, never an expression.
+- **Wait for a Free Machine (Seconds)**: 300 by default, at most 3,600. A run lasts at most 10 minutes, the wait
+  included.
+
+The workflow the import form gives you is set to Direct: change these fields on its Run Steps node.
+
+## Links
+
 [Operations](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/operations.md),
 [Steps](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/steps.md),
-[Errors](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/errors.md).
+[Errors](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/errors.md),
+[Templates](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/templates.md) (the workflows in the
+package's `templates/` folder),
+[Architecture](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/architecture.md),
+[Your first browser bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/browser-bot.md),
+[Your first Windows desktop bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/desktop-bot.md),
+[Move a bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/move-a-bot.md),
+[Many items and long work](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/long-work.md).
 
-## The workflows that come with the package
+Coding agents: the package ships `AGENTS.md` and the builder skill `skills/rpa-bot-builder/SKILL.md`;
+`npx n8n-nodes-rpa@0.3.0 guide` prints the guide, and `npx n8n-nodes-rpa@0.3.0 help` lists the offline commands.
 
-RPA is a node plus a few n8n workflows, shipped in the package's `templates/` folder (also in the repository's
-[`packages/n8n-nodes-rpa/templates`](https://github.com/jb-n8n/n8n-nodes-rpa/tree/v0.3.0/packages/n8n-nodes-rpa/templates)).
-Some parts can only be workflows: n8n lets only its own Data Table nodes write to Data Tables, passes a person's n8n
-sign-in only to its own form nodes, and shows agents only workflows through its MCP. So these parts are workflows, and
-the node depends on them. The setup command installs and updates the ones it needs; import the others yourself.
-
-| Workflow | Role | What it does |
-|---|---|---|
-| RPA: Import and approve a bot | **Required.** Installed by setup | A form: upload a bot, review and approve it, download the workflow that runs it |
-| RPA: Approved steps | **Required.** Installed by setup | Returns a bot's approved steps to the workflows that run it |
-| RPA: Approve by email | **Required for approval by email** (self-repair and coding agents use it) | Emails the evidence, waits for a person, signs the steps |
-| RPA: Coding agent access | Installed by setup; used only by coding agents | What a coding agent calls through the n8n MCP: try steps, send them for approval, see what is approved |
-| RPA: One-time sign-in code | Only for sites that send a one-time code | Gives a sign-in its code: from an email, an authenticator app on Windows, or typed by a person |
-| RPA: Operations | Optional, `setup --alerts <email>` | Alerts by mail and the daily clean-up of the two Data Tables |
-| RPA example: Scheduled bot with self-repair | Example | Runs approved steps on a schedule, and repairs them with AI when the site changes |
-| RPA example: Connection check, RPA example: Hello world | Examples | A first screenshot of your site, or of the sample site |
-
-Keep the required workflows in place and up to date: run the setup command again after you upgrade the node. It
-brings every shipped workflow your project has up to date, the examples included
-([Upgrading from 0.2.0](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/CHANGELOG.md#upgrading-from-020)).
-
-## Security and support
-
-What a run may do, how signing and approval work, and the agent guards:
-[Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/security.md). Limitations:
+Security: [Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/security.md). Limitations:
 [README](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/README.md#limitations). Support is best effort, through
 [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues). Report vulnerabilities as
 [SECURITY.md](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/SECURITY.md) describes. Changes:
-[CHANGELOG](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/CHANGELOG.md). License:
+[CHANGELOG](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/CHANGELOG.md), and
+[Upgrading from 0.2.0](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/CHANGELOG.md#upgrading-from-020). License:
 [MIT](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/LICENSE).
