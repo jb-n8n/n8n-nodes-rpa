@@ -99,7 +99,8 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(byName(t, 'Step lists').position[1]).toBeLessThan(byName(t, 'Workflow file?').position[1]);
     expect(targets(t, 'Step lists')).toEqual([['Step lists to sign']]);
     expect(targets(t, 'Step lists to sign')).toEqual([['Sign steps']]);
-    expect(targets(t, 'Sign steps')).toEqual([['Checked?'], []]);
+    expect(targets(t, 'Sign steps')).toEqual([['Checked?'], ['Check refused?']]);
+    expect(targets(t, 'Check refused?')).toEqual([['Not checked'], []]);
     expect(targets(t, 'Signed?')).toEqual([['Save signed steps'], ['Record rejection']]);
     expect(targets(t, 'Save signed steps')).toEqual([['Supersede older versions', 'Notify approvers']]);
     expect(targets(t, 'Workflow file?')).toEqual([['Imported, with the workflow file'], ['Imported']]);

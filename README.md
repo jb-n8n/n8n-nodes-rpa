@@ -137,8 +137,9 @@ site changes. Guide: [Your first browser bot](docs/guides/browser-bot.md).
 3. Set up n8n with one command: the **Import a bot** form, and the RPA Control credential (`setup --control`).
 4. Record the work with the **RPA Recorder**, allow the app with one button, and choose **Show the file**.
 5. Upload the recording on the form, review the steps and approve them.
-6. Import the workflow the form gives you. Its Run Steps node comes with **Desktop Connection** set to **Through RPA
-   Control**, **Machine or Pool** to **A Pool** and your pool in **Pool Name** (`setup --control-pool`). Add the password and run it.
+6. Import the workflow the form gives you. Its Run Steps node comes with **Desktop Connection** set to
+   **Through RPA Control**, **Machine or Pool** to **A Pool** and your pool in **Pool Name** (`setup --control-pool`).
+   Add the password and run it.
 
 Guides: [Your first Windows desktop bot](docs/guides/desktop-bot.md), [Record a bot](docs/guides/record-a-bot.md). One
 machine on n8n's network, or Windows 10 and 11:

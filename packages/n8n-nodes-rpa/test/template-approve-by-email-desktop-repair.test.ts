@@ -194,9 +194,11 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     expect(stepLine(message, 3)).toMatch(new RegExp(`^3\\. Read the "Status" cell of ${where} "Document" is the variable document `));
     expect(stepLine(message, 4)).toMatch(new RegExp(`^4\\. Click ${where} "Customer" is a secret value `));
     // Its change list (the details of every step): the grid, the row's condition as the signed steps hold it, the cell.
-    expect(message).toContain('Step 1: Open the document (double-click "DataGrid" id "gridResults" > row where "Document" is "{{var.document}}")');
-    expect(message).toContain('Step 2: Pick the first document (click "DataGrid" id "gridResults" > row where "Document" is "1000-0007")');
-    expect(message).toContain('Step 3: Read its status (read "DataGrid" id "gridResults" > row where "Document" is "{{var.document}}", its "Status" cell as "status")');
+    // As the email shows text: ">" as "›", and a zero-width space after each dot, so that nothing in it becomes a link.
+    const mailed = (text: string) => text.split('>').join('›').split('.').join('.\u200b');
+    expect(message).toContain(mailed('Step 1: Open the document (double-click "DataGrid" id "gridResults" > row where "Document" is "{{var.document}}")'));
+    expect(message).toContain(mailed('Step 2: Pick the first document (click "DataGrid" id "gridResults" > row where "Document" is "1000-0007")'));
+    expect(message).toContain(mailed('Step 3: Read its status (read "DataGrid" id "gridResults" > row where "Document" is "{{var.document}}", its "Status" cell as "status")'));
     expect(message).not.toContain('without a name');
   });
 });

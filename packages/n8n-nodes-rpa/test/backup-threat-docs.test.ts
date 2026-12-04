@@ -170,7 +170,8 @@ describe('the backup and restore page', () => {
   });
 
   it("says where the node's audit events wait on each route", () => {
-    const direct = flat(read('packages/n8n-nodes-rpa/nodes/Playwright/audit/direct.ts'));
+    // A block comment's sentences, without its line starts.
+    const direct = flat(read('packages/n8n-nodes-rpa/nodes/Playwright/audit/direct.ts').replace(/^\s*\* ?/gm, ''));
     expect(direct).toContain('Through RPA Control an event waits until it is stored');
     expect(direct).toContain('Events that wait when the process stops are lost on either route');
     expect(text).toContain('Posted to RPA Control (`audit.clientKeyFile`), each waits until RPA Control has stored it');

@@ -36,13 +36,14 @@ describe('RPA node', () => {
     expect(d.credentials?.map((c) => c.name)).toEqual([
       CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, RPA_CONTROL_CREDENTIAL, CREDENTIALS.secretVariables,
       STEP_VERIFY_CREDENTIAL,
-      // Import Steps' two slots it only passes on to the workflow file: after the entries Run Steps reads through.
-      STEP_VERIFY_CREDENTIAL, CREDENTIALS.desktopRunner,
+      // Import Steps' three slots it only passes on to the workflow file: after the entries Run Steps reads through.
+      STEP_VERIFY_CREDENTIAL, CREDENTIALS.desktopRunner, RPA_CONTROL_CREDENTIAL,
     ]);
     expect(d.credentials?.map((c) => [c.name, c.testedBy])).toEqual([
       [CREDENTIALS.browser, 'browserTest'], [CREDENTIALS.siteLogin, 'siteLoginTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.redis, 'guardRedisTest'],
       [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'],
       [STEP_VERIFY_CREDENTIAL, 'stepVerifyTest'], [STEP_VERIFY_CREDENTIAL, 'stepVerifyTest'], [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
+      [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'],
     ]);
     for (const c of d.credentials ?? []) expect(Object.keys(node.methods.credentialTest)).toContain(c.testedBy);
   });

@@ -606,8 +606,7 @@ a Windows machine: **RPA: One-time sign-in code** with `source` `app` and the sa
 in the machine's policy ([Your first Windows desktop bot](docs/guides/desktop-bot.md)). n8n reaches the machine in one
 of two ways, and the person runs the setup command for it: directly, with
 `n8n-nodes-rpa setup --windows` and the **RPA Desktop Runner** credential, or through RPA Control, with
-`n8n-nodes-rpa setup --control <url> --control-key-file <file> --control-pool <pool>` and the **RPA Control**
-credential. Ask the person
+`n8n-nodes-rpa setup --control <url> --control-key-file <file>` and the **RPA Control** credential. Ask the person
 which one their machines use. Its steps are best recorded by the person with
 **RPA Recorder**, which reads the app's controls; you may also write them with the desktop verbs and UI Automation
 locators, and `steps check` checks them. `try` refuses desktop steps: never send desktop steps with `approve` either.

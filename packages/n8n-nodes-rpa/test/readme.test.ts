@@ -420,7 +420,7 @@ describe('the RPA Control install page', () => {
     // Any other bold name the page sets is a field, an option, the sample's node, or n8n's own words.
     const sample = JSON.parse(read('docs/install/samples/erp-demo.workflow.json')) as { nodes: { name: string }[] };
     const known = new Set([...desktopConnectionProperties.flatMap((p) => [p.displayName, ...((p.options ?? []) as { name: string }[]).map((o) => o.name)]),
-      ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', 'Approve and sign', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
+      ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', 'Approve and sign', 'Import steps', 'For:', 'What:', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
     const inline = [...prose(page).matchAll(/(?<!^\s*(?:-|\d+\.) )\*\*([^*\n]+)\*\*/gm)].map((m) => m[1]).filter((b) => !b.endsWith('.'));
     for (const b of inline) expect(known, b).toContain(b);
   });
@@ -866,7 +866,7 @@ describe('the security reference', () => {
     // machines route gives a queues-only key no machine, the token's limits, and the machine key's export policy.
     expect(read('images/control/migrations/0010_audit_keys.sql')).toContain('CHECK (NOT audit OR (cardinality(pools) = 0 AND cardinality(queues) = 0))');
     expect(read('images/control/src/audit-intake.mjs')).toMatch(/if \(!key\.audit\) return ctx\.error\(403, 'forbidden'/);
-    expect(read('images/control/src/machines-route.mjs')).toContain('a key with queues alone gets an empty list');
+    expect(read('images/control/src/machines-route.mjs').replace(/\s*\n\/\/ /g, ' ')).toContain('a key with queues alone gets an empty list');
     expect(read('images/control/src/tokens.mjs')).toContain('TOKEN_DEFAULTS = Object.freeze({ uses: 1, hours: 24 })');
     expect(read('images/control/protocol/limits.mjs')).toMatch(/enrollmentTokenMaxUses: 500,\s+enrollmentTokenMaxHours: 168,/);
     expect(read('desktop/runner/src/Rpa.Supervisor/MachineKey.cs')).toContain('ExportPolicy = CngExportPolicies.None,');
@@ -1039,18 +1039,24 @@ describe('the templates reference', () => {
       'Rejected Repaired steps can come back unchanged if the next repair produces the same steps as the same version. They reuse their row.']) expect(flat, text).toContain(text);
   });
 
-  it('says the import form hands over a desktop bot on the direct connection, and names the fields to change for RPA Control', () => {
+  it('says the import form hands over a desktop bot through RPA Control when it passes RPA Control on, and on the direct connection otherwise', () => {
     const flat = doc.templates.replace(/\s+/g, ' ');
-    const bullet = flat.slice(flat.indexOf('**A desktop bot on the direct connection.**'), flat.indexOf('**Review and approve**'));
-    // The workflow file sets no Desktop Connection (its default is Direct) and passes on no RPA Control credential.
+    const start = flat.indexOf('**A desktop bot, through RPA Control or direct.**');
+    expect(start).toBeGreaterThan(0);
+    const bullet = flat.slice(start, flat.indexOf('**Review and approve**', start));
+    // With RPA Control passed on, the workflow file sets a desktop Run steps to a pool Through RPA Control; without it
+    // the file sets no Desktop Connection, whose default is Direct.
     const builder = read('packages/n8n-nodes-rpa/nodes/Playwright/import/workflow.ts');
-    expect(builder).not.toMatch(/desktopConnection|rpaControlApi/);
+    expect(builder).toContain("this.viaControl ? { desktopConnection: 'control', controlTarget: 'pool', pool: this.controlPool ?? '' } : {}");
     expect(desktopConnectionProperties.find((p) => p.name === 'desktopConnection')?.default).toBe('direct');
-    for (const name of ['desktopConnection', 'controlTarget', 'pool', 'machine', 'waitForMachine']) {
+    for (const name of ['desktopConnection', 'pool', 'waitForMachine']) {
       const field = desktopConnectionProperties.find((p) => p.name === name);
       expect(bullet, name).toContain(`**${field?.displayName}**`);
     }
-    for (const text of ['**Through RPA Control**', '**RPA Control** credential', '**A Pool**', '**One Machine**', 'is 300 to start', 'machines migrate']) expect(bullet, text).toContain(text);
+    // The option by the name Import Steps shows.
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/description/options.ts')).toContain("displayName: 'Pool Name for the Workflow File'");
+    for (const text of ['**Through RPA Control**', '**A Pool**', '**Options → Pool Name for the Workflow File**', '"only passed on to the workflow file"', 'no RPA Desktop Runner',
+      '**Direct**', '**One Machine**', 'is 300 to start', 'machines migrate']) expect(bullet, text).toContain(text);
   });
 });
 
