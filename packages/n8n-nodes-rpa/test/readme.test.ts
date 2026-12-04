@@ -2,7 +2,7 @@
 // page where a reader looks for them, and every relative link working.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CONTROL_ERRORS, DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
+import { CONTROL_ERRORS, CONTROL_QUEUE_ITEM_STATUSES, DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
   BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, browserPolicyRequired, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
   IMPORT_EMPTY, IMPORT_NEEDS_SITE_LOGIN, IMPORT_NOT_ADOPTABLE, IMPORT_PROOF_FAILED, IMPORT_REFUSES_WRITES, IMPORT_UNSUPPORTED_TARGET,
@@ -88,7 +88,35 @@ describe('the README', () => {
     for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have', '### With a coding agent']) expect(doc.readme).toContain(way);
     expect(doc.readme).toContain('(AGENTS.md)');
     for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot', 'long-work']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
-    expect(doc.readme).toContain('Power Automate Desktop has no importer');
+    // The front pages name no other RPA product and no agent product: the move-a-bot guide maps Power Automate Desktop.
+    for (const [name, text] of [['readme', doc.readme], ['npm', doc.npm], ['architecture', read('docs/architecture.md')]] as const) {
+      expect(text.match(/Power Automate|Claude Code|Codex/g) ?? [], name).toEqual([]);
+    }
+  });
+
+  it('walks the desktop way through RPA Control, with the field names n8n shows', () => {
+    const way = section(doc.readme, '### A Windows desktop bot');
+    expect(way).toContain('Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile');
+    const names = desktopConnectionProperties.flatMap((p) => [p.displayName, ...((p.options ?? []) as { name: string }[]).map((o) => o.name)]);
+    for (const text of ['Desktop Connection', 'Through RPA Control', 'Machine or Pool', 'A Pool', 'Pool Name']) {
+      expect(names, text).toContain(text);
+      expect(way, text).toContain(`**${text}**`);
+    }
+  });
+
+  it('the npm README lists every operation and credential the node has, the trigger, and the fields of Through RPA Control', () => {
+    const operations = section(doc.npm, '## Operations');
+    for (const o of OPERATION_OPTIONS) expect(operations, o.name).toContain(`| **${o.name}** |`);
+    expect(operations).toContain('**RPA Queue Trigger**');
+    const credentials = readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))
+      .map((f) => /displayName = '([^']+)';/.exec(read(`packages/n8n-nodes-rpa/credentials/${f}`))?.[1] ?? f);
+    expect(credentials).toHaveLength(8);
+    for (const c of credentials) expect(section(doc.npm, '## Credentials'), c).toContain(`| **${c}** |`);
+    const control = section(doc.npm, '## Through RPA Control');
+    for (const p of desktopConnectionProperties.filter((x) => x.name !== 'oneSessionForAllItems')) {
+      expect(control, p.displayName).toContain(`**${p.displayName}**`);
+      for (const o of (p.options ?? []) as { name: string }[]) expect(control, o.name).toContain(`**${o.name}**`);
+    }
   });
 
   it('keeps "Where the browser runs", which the node\'s messages name', () => {
@@ -99,7 +127,8 @@ describe('the README', () => {
   it('names the release of each part, and the setup command at the node\'s version', () => {
     const install = section(doc.readme, '## Install');
     for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
-      'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`', "Get-Rpa.ps1 -AllowFrom <n8n's IP address>", 'gh attestation verify']) expect(install, text).toContain(text);
+      'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
+      'ghcr.io/jb-n8n/rpa-control:0.3.0', 'docker compose --profile desktop up --build -d', '(docs/install/windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
     for (const text of ['npx n8n-nodes-rpa@0.3.0', 'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`']) expect(doc.npm, text).toContain(text);
     expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
@@ -954,5 +983,12 @@ describe('the architecture page', () => {
     expect(architecture).toContain(`token check, up to ${sessions} sessions`);
     expect(architecture).not.toMatch(/one session at a time|signed package/);
     expect(architecture).toContain('The Windows package is not code-signed');
+  });
+
+  it('draws every work queue status the protocol has, and no other', () => {
+    const architecture = read('docs/architecture.md');
+    const diagram = /^```mermaid\nstateDiagram-v2\n([\s\S]*?)^```/m.exec(architecture)?.[1] ?? '';
+    const states = new Set([...diagram.matchAll(/^ *(\S+) --> (\S+?):/gm)].flatMap((m) => [m[1], m[2]]).filter((s) => s !== '[*]'));
+    expect([...states].sort()).toEqual([...CONTROL_QUEUE_ITEM_STATUSES].sort());
   });
 });
