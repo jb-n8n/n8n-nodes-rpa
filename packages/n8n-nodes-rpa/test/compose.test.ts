@@ -338,6 +338,17 @@ describe('the compose stacks', () => {
     expect(control).toMatch(/^ {4}extra_hosts:\n {6}- host\.docker\.internal:host-gateway$/m);
   });
 
+  it('compose, the chart and the ECS module give RPA Control 1 GiB of memory, one limit everywhere', () => {
+    // Past its memory limit the container is stopped and every machine connects again. 1 GiB holds every connection
+    // the service listener allows by default.
+    expect(service(read('docker-compose.yml'), 'control')).toMatch(/^ {4}mem_limit: 1g$/m);
+    const values = read('deploy/helm/rpa-browser/values.yaml');
+    const chart = values.slice(values.search(/^control:$/m));
+    expect(chart).toMatch(/^ {2}resources:\n {4}requests:\n(?: {6}.*\n)+(?: {4}#.*\n)* {4}limits:\n {6}memory: 1Gi$/m);
+    const ecs = read('deploy/terraform/modules/aws-ecs-control/variables.tf');
+    expect(/^variable "memory" \{\n(?: {2}.*\n)*? {2}default {5}= (\d+)$/m.exec(ecs)?.[1]).toBe('1024');
+  });
+
   it('the queue-mode stack takes RPA Control\'s database URL from RPA_CONTROL_DATABASE_URL and puts n8n and its workers on RPA Control\'s network', () => {
     const queue = read('docker-compose.queue.yml');
     expect(service(queue, 'control')).toMatch(/^ {6}RPA_CONTROL_DATABASE_URL: \$\{RPA_CONTROL_DATABASE_URL:-postgres:\/\/rpa_control@control-db:5432\/rpa_control\}$/m);

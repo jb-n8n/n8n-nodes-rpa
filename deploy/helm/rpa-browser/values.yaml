@@ -365,8 +365,9 @@ control:
     requests:
       cpu: 250m
       memory: 256Mi
+    # 1 GiB holds every connection the service listener allows (8192 by default) with room for two large queue adds.
     limits:
-      memory: 512Mi
+      memory: 1Gi
   # /tmp is an emptyDir: the only place RPA Control may write (the root filesystem is read-only).
   tmpVolume:
     sizeLimit: 64Mi

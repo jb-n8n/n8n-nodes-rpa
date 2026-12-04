@@ -69,9 +69,9 @@ export const ADMIN_PAGE = 100;
  * Adds read and worked at once; the next waits for a turn before its body is read. An add's body is at most
  * QUEUE_LIMITS.maxAddBytes (16 MiB), and at its largest one add holds about 110 MiB at its peak: the body as it
  * arrives (16 MiB) and joined into one buffer (16 MiB), the text (16 MiB, 32 MiB when a character needs two bytes in
- * memory), and the parsed JSON (up to about 48 MiB for ordinary payloads). The leader with 1,000 machines connected
- * holds about 165 MiB, so two turns come to about 165 + 2 x 110 = 385 MiB, well under the container's 512 MiB, where
- * three (495 MiB) would not be. A small add takes the same turns: it waits only while two adds are in progress, or
+ * memory), and the parsed JSON (up to about 48 MiB for ordinary payloads). The leader with every connection its
+ * service listener allows by default (8,192) holds about 650 MiB, so two turns come to about 650 + 2 x 110 = 870 MiB,
+ * under the container's 1 GiB, where three (980 MiB) would leave no room. A small add takes the same turns: it waits only while two adds are in progress, or
  * while its own client key has one in progress (fairness between client keys: one key holds one of the two turns).
  */
 export const ADD_TURNS = 2;

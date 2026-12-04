@@ -144,7 +144,9 @@ services:
     tmpfs: [/tmp]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    mem_limit: 512m
+    # 1 GiB holds every connection the service listener allows (RPA_CONTROL_SERVICE_MAX_CONNECTIONS, 8192 by default)
+    # with room for two large queue adds; the chart and the ECS module set the same.
+    mem_limit: 1g
     pids_limit: 256
     # The service runs as the image's non-root user and listens on RPA_CONTROL_PORT (443 by default). This lets an
     # unprivileged process bind ports from 443 up, in this container's own network namespace only (Docker's default is
