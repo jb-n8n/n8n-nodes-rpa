@@ -1,0 +1,80 @@
+# The work queues under load and under failure (images/control/test/load/queue-load.sh): 200,000 items added and
+# drained, long polls at the cap, a backlog of a million, claimers that die, PostgreSQL restarted and the leader killed in
+# the middle of a drain, the retention sweep under volume. The numbers of the Work queues section of
+# docs/reference/capacity.md come from a run of this workflow. Not a check of pull requests, so it adds no minute to
+# their round: on demand, on a push to a branch load/**, and once a week. Fails only when an invariant broke (an item
+# lost, handed out twice or left in progress, a count that does not add up); rates and latencies are reported in the
+# run's summary and in the artifact queue-load (the table and the JSON). Uses no repository secrets: every key, password
+# and certificate is made at run time and never printed. Actions are pinned by full commit SHA (the same ones as ci.yml).
+name: queue-load
+
+on:
+  push:
+    branches: ['load/**']
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per branch: a newer run on the same branch cancels the older one; the weekly run has a group of its own.
+concurrency:
+  group: queue-load-${{ github.ref_name }}${{ github.event_name == 'schedule' && ' schedule' || '' }}
+  cancel-in-progress: true
+
+jobs:
+  queue-load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: The work queues under load and under failure
+        env:
+          RPA_QLOAD_OUT: ${{ runner.temp }}/queue-load
+        run: bash images/control/test/load/queue-load.sh
+      - name: The table in the run's summary
+        if: ${{ !cancelled() }}
+        env:
+          OUT: ${{ runner.temp }}/queue-load
+        run: |
+          {
+            echo "## Work queues under load and under failure"
+            echo
+            echo "Commit ${GITHUB_SHA}, runner ${RUNNER_OS} ${ImageOS:-} ($(nproc) CPUs, $(free -g | awk '/^Mem:/ {print $2}') GiB)."
+            echo
+            cat "$OUT/queue-load.md" 2>/dev/null || echo "No table: the measurement did not get that far (see the log)."
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: queue-load
+          path: ${{ runner.temp }}/queue-load
+          if-no-files-found: warn
+
+  # GitHub tells only whoever last edited the cron line when the weekly run fails. So when it did not succeed, open the
+  # issue "Weekly work queue load test failed", or comment on the open one, with the run's link.
+  weekly-failed:
+    needs: [queue-load]
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or update the issue "Weekly work queue load test failed"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/scheduled-failure.sh "Weekly work queue load test failed" "weekly work queue load test"
