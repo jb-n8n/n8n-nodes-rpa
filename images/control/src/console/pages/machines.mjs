@@ -1,12 +1,13 @@
 // The Machines page: every enrolled machine, 100 to a page, with its pool, state, version, when it was last seen and
 // the run in progress; search by the start of the name, filter by state. Actions (admin.mjs changeMachine, the same
 // function as the admin API's and so the `control` command's): approve (operator), release (operator) and revoke
-// (admin). Release and revoke first show a page of their own that says exactly what will happen.
+// (admin). Release and revoke first show a page of their own that says exactly what will happen. Approve is a button
+// on the list; its address opened in the address bar (a GET) shows a confirm page as the other two do.
 //
-//   GET  /console/machines                          the list (viewer)
-//   GET  /console/machines/<name>/(release|revoke)  the confirm page (the action's role)
+//   GET  /console/machines                                  the list (viewer)
+//   GET  /console/machines/<name>/(approve|release|revoke)  the confirm page (the action's role)
 //   POST /console/machines/<name>/(approve|release|revoke)
-import { changeMachine, consoleActor } from '../../admin.mjs';
+import { changeMachine, consoleActor, MACHINE_ACTIONS } from '../../admin.mjs';
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole } from '../session.mjs';
 import { PAGE_SIZE, counted, empty, filters, listQuery, notice, pager, postButton, problem, time } from './ui.mjs';
@@ -88,8 +89,11 @@ ${canChange || canRevoke ? html`<td class="actions">${actions.length > 0 ? actio
   return html`${filters({ action: BASE, prefix: query.prefix, state: query.state, states: MACHINE_STATES, label: 'Name starts with' })}${roleNote}${table}${pager({ action: BASE, page: query.page, total, params })}`;
 }
 
-/** What releasing or revoking a machine does, exactly, for the confirm page. */
+/** What approving, releasing or revoking a machine does, exactly, for the confirm page. */
 export function machineConsequences(action, m, { connected, run }) {
+  if (action === 'approve') {
+    return html`<p>Approving <strong>${m.name}</strong> (pool ${m.pool}) lets it take the pool's runs, with the values those runs send it. ${connected ? 'It is connected now and can take a run at once.' : 'It is not connected now: it takes runs once it connects.'}</p>`;
+  }
   const runText = run === undefined ? '' : html` Its run in progress (${run.bot === undefined ? 'a bot with no name' : html`bot ${run.bot}`}${run.version === undefined ? '' : html` version ${run.version}`}) ends, and n8n gets an unknown outcome for it.`;
   const connection = connected
     ? html`It is connected now: its connection to RPA Control is closed.${runText}`
@@ -120,25 +124,31 @@ export function machinePages({ route, pool, log, registry, workerLeg }) {
     return { machine: m, connected: registry.get(m.id) !== undefined, run: workerLeg.runs().get(m.id) };
   }
   const notFound = (ctx) => ctx.page(404, 'No such machine', problem(html`<p>There is no machine of this name. It may have been renamed by a new enrollment.</p><p><a href="${BASE}">Back to machines</a></p>`), { current: BASE });
+  // An address under a machine that is not one of its actions: no page, whether the machine exists or not.
+  const noPage = (ctx) => ctx.page(404, 'Not found', problem(html`<p>There is no such page. A machine's actions are approve, release and revoke.</p><p><a href="${BASE}">Back to machines</a></p>`), { current: BASE });
 
   route('GET', { prefix: `${BASE}/` }, { role: CONSOLE_RIGHTS.view }, async (req, res, ctx) => {
     const m = ACTION_PATH.exec(ctx.path);
-    if (!m || m[2] === 'approve') return notFound(ctx);
+    if (!m) return noPage(ctx);
     const [, name, action] = m;
     if (!ctx.need(CONSOLE_RIGHTS[`machines.${action}`])) return undefined;
     const it = await found(name);
     if (it === undefined) return notFound(ctx);
-    const title = action === 'revoke' ? `Revoke ${it.machine.name}?` : `Release ${it.machine.name}?`;
-    if (action === 'revoke' ? it.machine.status === 'revoked' : it.machine.status === 'released') {
-      return ctx.page(409, title, problem(html`<p>${it.machine.name} is ${it.machine.status} already; there is nothing to do.</p><p><a href="${BASE}">Back to machines</a></p>`), { current: BASE });
+    const verb = { approve: 'Approve', release: 'Release', revoke: 'Revoke' }[action];
+    const title = `${verb} ${it.machine.name}?`;
+    if (!MACHINE_ACTIONS[action].from(it.machine.status)) {
+      const why = action === 'approve' && it.machine.status !== 'active'
+        ? html`${it.machine.name} is ${it.machine.status}; only a machine pending approval can be approved.`
+        : html`${it.machine.name} is ${it.machine.status} already; there is nothing to do.`;
+      return ctx.page(409, title, problem(html`<p>${why}</p><p><a href="${BASE}">Back to machines</a></p>`), { current: BASE });
     }
     return ctx.page(200, title, html`${machineConsequences(action, it.machine, it)}
-<div class="buttons">${postButton({ action: `${BASE}/${encodeURIComponent(it.machine.name)}/${action}`, label: action === 'revoke' ? `Revoke ${it.machine.name}` : `Release ${it.machine.name}`, csrf: ctx.session.csrf, danger: true })}<a href="${BASE}">Cancel</a></div>`, { current: BASE });
+<div class="buttons">${postButton({ action: `${BASE}/${encodeURIComponent(it.machine.name)}/${action}`, label: `${verb} ${it.machine.name}`, csrf: ctx.session.csrf, danger: action !== 'approve' })}<a href="${BASE}">Cancel</a></div>`, { current: BASE });
   });
 
   route('POST', { prefix: `${BASE}/` }, { role: CONSOLE_RIGHTS['machines.approve'] }, async (req, res, ctx) => {
     const m = ACTION_PATH.exec(ctx.path);
-    if (!m) return notFound(ctx);
+    if (!m) return noPage(ctx);
     const [, name, action] = m;
     if (!ctx.need(CONSOLE_RIGHTS[`machines.${action}`])) return undefined;
     const result = await changeMachine({ db: pool, registry, log }, name, action, consoleActor(ctx.session));

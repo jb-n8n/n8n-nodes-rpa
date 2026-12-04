@@ -1,8 +1,15 @@
 // Constraints, triggers and indexes of the shipped schema. Each test runs in its own schema.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { QUEUE_LIMITS } from '../protocol/limits.mjs';
+import { parseQueueAddAnswer, parseQueueClaimAnswer } from '../protocol/messages.mjs';
+import { ADMIN_KEY_ACTOR } from '../src/admin.mjs';
+import { createClientKey } from '../src/client-keys.mjs';
+import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
-import { dbSkip, appSkip, withSchema, inSchema, newAppPool } from './helpers.js';
+import { createControl } from '../src/server.mjs';
+import { dbSkip, appSkip, withDatabase, withSchema, inSchema, newAppPool } from './helpers.js';
+import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
 
 const HEX = 'a'.repeat(64);
 const UUID = '11111111-1111-4111-8111-111111111111';
@@ -394,17 +401,29 @@ test('items: failure_kind values and the statuses that may carry one', { skip: d
   });
 });
 
-test('items: size caps use the text size of payload and result and the length of error', { skip: dbSkip }, async () => {
+test('items: payload and result within the compact limit are stored however long their text form; the backstop past it; the length of error', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
     await q("INSERT INTO queues (name) VALUES ('q')");
-    // jsonb prints {"a": "xxx"} with a space after the colon: 9 bytes of structure plus the pad. Exactly 262144 bytes.
-    const json = (bytes) => JSON.stringify({ a: 'x'.repeat(bytes - 9) });
-    await q('INSERT INTO items (queue, payload, result) VALUES (\'q\', $1, $1)', [json(262144)]);
-    assert.deepEqual((await q('SELECT octet_length(payload::text) AS p, octet_length(result::text) AS r FROM items')).rows[0], { p: 262144, r: 262144 });
-    await refuses(q, "INSERT INTO items (queue, payload) VALUES ('q', $1)", [json(262145)], 'items_payload_size');
-    await refuses(q, "INSERT INTO items (queue, result) VALUES ('q', $1)", [json(262145)], 'items_result_size');
+    const ins = (column, value) => q(`INSERT INTO items (queue, ${column}) VALUES ('q', $1) RETURNING octet_length(${column}::text) AS n`, [value]).then((r) => r.rows[0].n);
+    // The worst case a compact payload of at most 262,144 bytes can be (migration 0013): 37,448 times 5e-324, which
+    // PostgreSQL writes as "0." and 324 digits, each after ", ".
+    const worst = JSON.stringify({ '': Array(37448).fill(5e-324) });
+    assert.equal(Buffer.byteLength(worst), 262142);
+    for (const column of ['payload', 'result']) assert.equal(await ins(column, worst), 12282950, column);
+    // As negative numbers and as the largest number in full, within 262,144 compact bytes too.
+    const negative = JSON.stringify({ '': Array(32767).fill(-5e-324) });
+    assert.ok(Buffer.byteLength(negative) <= 262144);
+    assert.ok((await ins('payload', negative)) <= 12320768);
+    const large = JSON.stringify({ '': Array(37448).fill(1e308) });
+    assert.ok(Buffer.byteLength(large) <= 262144);
+    assert.equal(await ins('payload', large), 6 + 37448 * 309 + 37447 * 2 + 2);
+    // The backstop: one byte of text form over 47 * 262,144 is refused, whatever the compact size.
+    const text = (bytes) => JSON.stringify({ a: 'x'.repeat(bytes - 9) }); // {"a": "…"} as PostgreSQL writes it: 9 bytes of structure
+    assert.equal(await ins('payload', text(12320768)), 12320768);
+    await refuses(q, "INSERT INTO items (queue, payload) VALUES ('q', $1)", [text(12320769)], 'items_payload_size');
+    await refuses(q, "INSERT INTO items (queue, result) VALUES ('q', $1)", [text(12320769)], 'items_result_size');
     // Multi-byte text counts in bytes, and compressible text still counts in full.
-    await refuses(q, "INSERT INTO items (queue, payload) VALUES ('q', $1)", [JSON.stringify({ a: 'é'.repeat(131072) })], 'items_payload_size');
+    await refuses(q, "INSERT INTO items (queue, payload) VALUES ('q', $1)", [JSON.stringify({ a: 'é'.repeat(6160385) })], 'items_payload_size');
     await q("INSERT INTO items (queue, error) VALUES ('q', repeat('e', 8192))");
     await refuses(q, "INSERT INTO items (queue, error) VALUES ('q', repeat('e', 8193))", [], 'items_error_size');
   });
@@ -540,5 +559,80 @@ test('the runtime role can work with rows but cannot change the schema or delete
     } finally {
       await app.end();
     }
+  });
+});
+
+// The size of a work queue item's payload and result through the service: the protocol's rule (262,144 bytes as compact
+// JSON, as JSON.stringify writes it) is the rule, whatever the database's text form of the value is (migration 0013).
+const DB_URL = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`;
+const config = () => loadConfig(
+  { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url' },
+  { readFile: (path) => ({ '/run/secrets/db-url': DB_URL })[path] },
+);
+const compact = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+
+/** RPA Control's service on a fresh database with the queue `invoices` and a client key for it: post(path, body). */
+async function withQueue(fn) {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    await pool.query("INSERT INTO queues (name) VALUES ('invoices')");
+    const key = (await createClientKey(pool, { name: 'n8n', queues: ['invoices'], by: ADMIN_KEY_ACTOR })).secret;
+    const control = createControl({ config: config(), pool, log: memoryLog().log });
+    await control.listen(LOOPBACK);
+    const post = async (path, body) => {
+      const res = await fetch(`${control.address('service')}${path}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      return { status: res.status, text, json: text ? JSON.parse(text) : undefined };
+    };
+    try {
+      await fn({ pool, post });
+    } finally {
+      await control.close(0);
+    }
+  });
+}
+
+test('a payload and a result up to 262,144 bytes as compact JSON are accepted, however long the database writes them; one byte more is too_large', { skip: dbSkip, timeout: 120_000 }, async () => {
+  await withQueue(async ({ pool, post }) => {
+    const limit = QUEUE_LIMITS.maxPayloadBytes;
+    assert.equal(limit, 262144);
+    // 100,000 zeros (200,007 bytes compact, about 300,000 as the database writes it, with a space after each comma).
+    const zeros = { x: Array(100000).fill(0) };
+    assert.equal(compact(zeros), 200007);
+    // A string up to the limit exactly (the database writes it one byte longer).
+    const exact = { x: 'a'.repeat(limit - 8) };
+    assert.equal(compact(exact), limit);
+    // The numbers the database writes longest: 12,282,950 bytes as text.
+    const tiny = { '': Array(37448).fill(5e-324) };
+    assert.ok(compact(tiny) <= limit);
+    const added = await post('/v1/queues/invoices/items', { items: [{ payload: zeros }, { payload: exact }, { payload: tiny }] });
+    assert.equal(added.status, 200, added.text.slice(0, 300));
+    assert.equal(parseQueueAddAnswer(added.text).added.length, 3);
+    const stored = (await pool.query('SELECT octet_length(payload::text) AS n FROM items ORDER BY id')).rows.map((r) => r.n);
+    assert.ok(stored[0] > limit && stored[1] > limit && stored[2] > limit, `longer as stored: ${stored}`);
+
+    // One byte over the compact limit: refused before anything is stored, at the field.
+    const over = await post('/v1/queues/invoices/items', { items: [{ payload: { x: 'a'.repeat(limit - 7) } }] });
+    assert.equal(over.status, 413, over.text);
+    assert.equal(over.json.error, 'too_large');
+    assert.match(over.json.message, /items\.0\.payload/);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM items')).rows[0].n, 3, 'nothing of the refused add is stored');
+
+    // Claimed back as they were sent, and completed with a result up to the limit.
+    const claim = await post('/v1/queues/invoices/next', { max: 3, waitMs: 0, lockSeconds: 600, watcher: 'w1', limit: 10 });
+    assert.equal(claim.status, 200, claim.text.slice(0, 300));
+    const items = parseQueueClaimAnswer(claim.text).items;
+    assert.deepEqual(items.map((i) => i.payload), [zeros, exact, tiny]);
+    const results = [tiny, exact];
+    for (const [i, result] of results.entries()) {
+      const done = await post(`/v1/items/${items[i].id}/complete`, { lockToken: items[i].lockToken, outcome: 'done', result });
+      assert.equal(done.status, 200, done.text.slice(0, 300));
+    }
+    const overResult = await post(`/v1/items/${items[2].id}/complete`, { lockToken: items[2].lockToken, outcome: 'done', result: { x: 'a'.repeat(limit - 7) } });
+    assert.equal(overResult.status, 413, overResult.text);
+    assert.equal(overResult.json.error, 'too_large');
+    assert.deepEqual((await pool.query('SELECT result FROM items ORDER BY id')).rows.map((r) => r.result), [tiny, exact, null]);
   });
 });

@@ -219,6 +219,28 @@ function header(headers, lower) {
   return found;
 }
 
+/**
+ * A request's headers as the parse functions here take them, from the headers as the request carried them (Node's
+ * `rawHeaders`): a header given once is its value, one given more than once the list of its values, which they refuse.
+ * Node's `req.headers` cannot be used for this: it keeps only the first of some repeated headers, Authorization among
+ * them, so a second one would go unseen.
+ * @param {{ rawHeaders?: string[] }} req a request of node:http (or anything with its rawHeaders)
+ * @returns {Record<string, string | string[]>}
+ */
+export function requestHeaders(req) {
+  const headers = Object.create(null);
+  const raw = req?.rawHeaders ?? [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const name = asciiLower(String(raw[i]));
+    const value = String(raw[i + 1]);
+    const had = headers[name];
+    if (had === undefined) headers[name] = value;
+    else if (Array.isArray(had)) had.push(value);
+    else headers[name] = [had, value];
+  }
+  return headers;
+}
+
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function runHeader(value) {

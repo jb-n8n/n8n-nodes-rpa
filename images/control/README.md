@@ -80,9 +80,13 @@ secret file must be a regular file (not a directory, pipe or device) of at most 
 
 An `RPA_CONTROL_` name that is not a setting is refused at start when it is close to one (the same after removing
 underscores, case and a plural ending, or at most two letters away: `RPA_CONTROL_REQUIRE_POLICIES`), and the message
-names the setting meant, so a misspelt switch cannot quietly leave its default in place. Any other unknown name is
-logged at error level and ignored, so the previous release still starts with the next release's settings during a
-rollback.
+names the setting meant, so a misspelt switch that reaches RPA Control cannot quietly leave its default in place. Any
+other unknown name is logged at error level and ignored, so the previous release still starts with the next release's
+settings during a rollback. The check applies to every name in RPA Control's environment. The compose stack
+(`docker-compose.yml`) passes RPA Control only the names it lists, never the rest of `.env` (other services' secrets are
+in it), so a name misspelt in `.env` never reaches RPA Control and nothing refuses it. After a change of `.env`, check
+the start-up line `started`, which lists the switches in force (`requirePolicy`, `approveNewMachines`), or the last
+line of `control machines`, which says whether new machines wait for approval.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -298,8 +302,11 @@ answer.
 
 ### Admin API
 
-`/v1/admin/*` on the admin listener only: `tokens` (GET: the newest 200 tokens, each with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
-`machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
+`/v1/admin/*` on the admin listener only: `tokens` (GET: every token that can still be used, then the newest ended
+ones, 200 in all at least, each with `ended`, never a token or hash, and `endedNotShown`, how many ended ones are left
+out; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
+`machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them, and
+`approveNewMachines`, whether a new machine waits for approval; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
 connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
@@ -317,12 +324,15 @@ releasing or revoking a machine each write an audit event in the same transactio
 admin key are counted and written as one `key.use` event per minute.
 
 To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
-token itself) and `control token revoke <id>` (or POST `/v1/admin/tokens/<id>/revoke`) ends it at once: it is refused at
-enrollment like an unknown one, a second call answers the same, and the first writes an audit event `token.revoke`.
+token itself): every token that can still be used, then the newest ended ones, 200 lines in all at least, and a last
+line that says how many older ended tokens it leaves out. `control token revoke <id>` (or POST
+`/v1/admin/tokens/<id>/revoke`) ends one at once: it is refused at enrollment like an unknown one, a second call answers
+the same, and the first writes an audit event `token.revoke`.
 
 If the admin key has expired, the command line says so before it sends anything, and the service logs one warning at
-start: set `RPA_CONTROL_ADMIN_KEY_EXPIRES` to a future time and restart RPA Control. A caller of the API always gets the
-same 401.
+start: set `RPA_CONTROL_ADMIN_KEY_EXPIRES` to a future time and start RPA Control again with the new value. The
+setting is read when RPA Control's container is made, so on the compose stack that is `docker compose --profile desktop
+up -d`, not `docker compose restart`. A caller of the API always gets the same 401.
 
 To turn off a client key that leaked, revoke it by its id (`control key list` shows the ids, never a key): `control key
 revoke <id>`, or POST `/v1/admin/client-keys/<id>/revoke`. It sets `revoked_at` once (a second call answers the same and
@@ -431,6 +441,8 @@ vanished). `src/leader.mjs` has the details.
   machine and worker connection, and nothing leads until the database answers again; then a replica takes the lease
   (10 s after its last renewal, on the database's clock). A run on a resumable data channel continues only if the
   database is back within the run's lease, 60 s by default; any other run in progress ends with an unknown outcome.
+  Meanwhile every request but `/healthz` and `/metrics`, and every `control` command, is answered `not_leader`, as
+  during a takeover: the log line `could not reach the leader row` says it is the database.
 - **Clocks.** The 3 s between the fence (7 s) and the takeover (10 s) are the margin that keeps two replicas from
   serving at once. It assumes that the database's clock does not jump forward by 3 s or more during a lease (keep the
   database servers on NTP, also across a Postgres failover) and that a replica's timers are not late by that much; a

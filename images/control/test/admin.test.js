@@ -154,6 +154,7 @@ test('a key that expires while the service runs is refused from then on; the ser
   const expired = memoryLog();
   adminRoutes(createListener('admin', { log: expired.log, proxies: proxyList([]) }), { pool: noDatabase(), config: adminConfig({ key: ADMIN_KEY, expires: '2020-01-01T00:00:00Z' }), log: expired.log, registry: {}, workerLeg: {} });
   assert.equal(expired.text().split('the admin key expired').length - 1, 1);
+  assert.match(expired.text(), /until RPA Control is started again with RPA_CONTROL_ADMIN_KEY_EXPIRES set to a future time/);
   assert.ok(!expired.text().includes(ADMIN_KEY));
 });
 
@@ -290,6 +291,8 @@ test('a token is shown once, when it is made; the list holds no token and no has
     assert.ok(!text.includes(made.json.token) && !text.includes(secretHash(made.json.token)));
     assert.deepEqual(list.json.tokens.map((t) => [t.id, t.usesLeft, t.ended]), [[made.json.id, 50, false]]);
     assert.deepEqual(Object.keys(list.json.tokens[0]).sort(), ['createdAt', 'createdBy', 'ended', 'expiresAt', 'id', 'pool', 'usesLeft']);
+    assert.deepEqual(Object.keys(list.json).sort(), ['endedNotShown', 'tokens']);
+    assert.equal(list.json.endedNotShown, 0);
     assert.ok(!mem.text().includes(made.json.token), 'the token is in no log line');
     const over = await call(admin, 'POST', '/v1/admin/tokens', { key: ADMIN_KEY, body: { pool: 'Finance', uses: 501 } });
     assert.equal(over.status, 400);
@@ -318,7 +321,7 @@ test('an enrollment token can be ended once: the list says ended, a repeat answe
     assert.deepEqual(list.json.tokens.map((t) => [t.id, t.usesLeft, t.ended]), [[made.json.id, 0, true]]);
     for (const id of ['22222222-2222-4222-8222-222222222222', 'not-an-id']) {
       const r = await call(admin, 'POST', `/v1/admin/tokens/${id}/revoke`, { key: ADMIN_KEY });
-      assert.deepEqual([r.status, r.json.error], [404, 'not_found'], id);
+      assert.deepEqual([r.status, r.json.error, r.json.message], [404, 'not_found', 'There is no enrollment token with this id (control token list shows the ids).'], id);
     }
     assert.equal((await call(admin, 'POST', `/v1/admin/tokens/${made.json.id}/other`, { key: ADMIN_KEY })).status, 404);
   });
@@ -335,7 +338,8 @@ test('revoke and release write the row first, then drop the machine\'s leg in th
     assert.deepEqual(await Promise.all(ends), [{ code: 'machine_revoked', statusThen: 'revoked' }]);
     assert.equal(control.registry.get(id), undefined, 'no leg held');
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM revoked_keys WHERE public_key = $1', ['key-of-PC-01'])).rows[0].n, 1);
-    assert.equal((await call(admin, 'POST', '/v1/admin/machines/pc-01/revoke', { key: ADMIN_KEY })).status, 409);
+    const again = await call(admin, 'POST', '/v1/admin/machines/pc-01/revoke', { key: ADMIN_KEY });
+    assert.deepEqual([again.status, again.json.error, again.json.message], [409, 'invalid_state', 'The machine is revoked already: there is nothing to revoke.']);
 
     await attachLeg(control, pool, id, ends);
     const released = await call(admin, 'POST', '/v1/admin/machines/PC-01/release', { key: ADMIN_KEY });
@@ -350,8 +354,16 @@ test('revoke and release write the row first, then drop the machine\'s leg in th
     assert.equal(ends.length, 2, 'approving drops nothing');
     assert.ok(control.registry.get(pendingId), 'its leg stays');
     assert.equal((await pool.query('SELECT status FROM machines WHERE id = $1', [pendingId])).rows[0].status, 'active');
-    assert.equal((await call(admin, 'POST', '/v1/admin/machines/pc-02/approve', { key: ADMIN_KEY })).status, 409);
-    assert.equal((await call(admin, 'POST', '/v1/admin/machines/pc-09/revoke', { key: ADMIN_KEY })).status, 404);
+    const twice = await call(admin, 'POST', '/v1/admin/machines/pc-02/approve', { key: ADMIN_KEY });
+    assert.deepEqual([twice.status, twice.json.error, twice.json.message], [409, 'invalid_state', 'The machine is active: only a machine pending approval can be approved.']);
+    const releasedAgain = await call(admin, 'POST', '/v1/admin/machines/PC-01/release', { key: ADMIN_KEY });
+    assert.deepEqual([releasedAgain.status, releasedAgain.json.message], [409, 'The machine is released already: there is nothing to release.']);
+    const approveReleased = await call(admin, 'POST', '/v1/admin/machines/PC-01/approve', { key: ADMIN_KEY });
+    assert.equal(approveReleased.json.message, 'The machine is released: only a machine pending approval can be approved.');
+    const none = await call(admin, 'POST', '/v1/admin/machines/pc-09/revoke', { key: ADMIN_KEY });
+    assert.deepEqual([none.status, none.json.error, none.json.message], [404, 'not_found', 'There is no machine of this name (control machines lists them).']);
+    const keyNone = await call(admin, 'POST', '/v1/admin/client-keys/not-an-id/revoke', { key: ADMIN_KEY });
+    assert.deepEqual([keyNone.status, keyNone.json.message], [404, 'There is no such client key, or no such value of it (a value revoked before is gone).']);
 
     // The admin's changes (the legs attached here also write machine.connect and machine.disconnect).
     const { rows } = await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' IN ('machine.revoke', 'machine.release', 'machine.approve') ORDER BY seq");
@@ -374,6 +386,41 @@ test('the machine list holds every stored machine, online and busy as the regist
     assert.equal(r.json.machines[0].machineId, on);
     assert.match(r.json.machines[0].lastSeen, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
     assert.equal(r.json.machines[1].lastSeen, null);
+    assert.equal(r.json.approveNewMachines, false, 'approval off by default');
+  });
+  await withDatabaseControl(async ({ admin }) => {
+    const r = await call(admin, 'GET', '/v1/admin/machines', { key: ADMIN_KEY });
+    assert.deepEqual(r.json, { machines: [], approveNewMachines: true });
+  }, { RPA_CONTROL_APPROVE_NEW_MACHINES: '1' });
+});
+
+test('the token list shows every token that can still be used, then the newest ended ones up to 200, and how many ended ones it leaves out', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    // n tokens of a pool, made ageMinutes (and 1 to n more) ago, valid for hours from then.
+    const add = (n, { pool: name, uses, hours, ageMinutes }) => pool.query(
+      `INSERT INTO tokens (hash, pool, uses_left, created_at, expires_at, created_by)
+       SELECT encode(sha256(convert_to($1::text || g::text, 'UTF8')), 'hex'), $1::text, $2::int, c, c + make_interval(hours => $3::int), 'test'
+         FROM (SELECT g, now() - make_interval(mins => $4::int + g) AS c FROM generate_series(1, $5::int) g) s`,
+      [name, uses, hours, ageMinutes, n],
+    );
+    // Oldest first: 5 tokens that can be used, older than every ended one; then 250 used up and 10 expired.
+    await add(5, { pool: 'erp', uses: 1, hours: 168, ageMinutes: 5000 });
+    await add(250, { pool: 'used', uses: 0, hours: 24, ageMinutes: 1000 });
+    await add(10, { pool: 'gone', uses: 3, hours: 1, ageMinutes: 120 });
+    const list = (await call(admin, 'GET', '/v1/admin/tokens', { key: ADMIN_KEY })).json;
+    assert.equal(list.tokens.length, 200);
+    assert.deepEqual(list.tokens.slice(0, 5).map((t) => [t.pool, t.ended]), Array(5).fill(['erp', false]), 'the old tokens that can be used come first');
+    assert.ok(list.tokens.slice(5).every((t) => t.ended), 'then ended ones');
+    assert.deepEqual(list.tokens.slice(5, 15).map((t) => t.pool), Array(10).fill('gone'), 'the newest ended first');
+    const times = list.tokens.slice(5).map((t) => Date.parse(t.createdAt));
+    assert.deepEqual(times, [...times].sort((a, b) => b - a));
+    assert.equal(list.endedNotShown, 265 - 200);
+    // More tokens that can be used than the list's 200: every one of them is shown, and no ended one.
+    await add(230, { pool: 'wave', uses: 2, hours: 24, ageMinutes: 0 });
+    const big = (await call(admin, 'GET', '/v1/admin/tokens', { key: ADMIN_KEY })).json;
+    assert.equal(big.tokens.length, 235);
+    assert.ok(big.tokens.every((t) => !t.ended));
+    assert.equal(big.endedNotShown, 260);
   });
 });
 

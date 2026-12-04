@@ -119,7 +119,9 @@ Then start RPA Control again with the new settings (an `exec` alone still says `
 docker compose --profile desktop up -d
 ```
 
-After that time the commands are refused: set a later time and run `up -d` again.
+RPA Control reads its settings when its container is made. `up -d` makes it again with the new values of `.env`;
+`docker compose restart` starts the same container with the old ones. After that time the commands are refused: set a
+later time and run `up -d` again.
 
 ## 5. Make an enrollment token
 
@@ -136,6 +138,17 @@ To approve each new machine yourself, turn approval on before the machines enrol
 then waits as `pending` (step 9 shows it so) until `control approve <name>` lets it run. `RPA_CONTROL_REQUIRE_POLICY`
 and `RPA_CONTROL_TRUSTED_PROXIES` reach RPA Control from `.env` the same way
 ([Settings](../../images/control/README.md#settings)).
+
+The compose stack passes RPA Control only the names it knows, so a name misspelt in `.env` changes nothing and nothing
+says so. Check that approval is on before a machine enrolls:
+
+```sh
+docker compose exec control /opt/rpa-control/entrypoint.sh control machines
+```
+
+Its last line must read
+`New machines wait as pending until an admin approves them (RPA_CONTROL_APPROVE_NEW_MACHINES is 1).` If it says new
+machines are active at once, correct the name in `.env` and run `up -d` again.
 
 ## 6. Make a client key for n8n
 
@@ -214,7 +227,7 @@ docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 ```
 
 Under the header line `NAME  POOL  STATUS  CONNECTION  LAST SEEN`, the machine's line reads
-`<name>  erp  active  online  <time>`.
+`<name>  erp  active  online  <time>`. The last line says whether new machines wait for approval.
 
 ## 10. Run a bot through it
 

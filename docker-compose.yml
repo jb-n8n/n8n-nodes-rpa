@@ -175,7 +175,9 @@ services:
       RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: ${RPA_CONTROL_AUDIT_AUTHORIZATION_FILE:-}
       RPA_CONTROL_AUDIT_CA_FILE: ${RPA_CONTROL_AUDIT_CA_FILE:-}
       # Off unless set in .env (.env.example): new machines wait as pending until approved; a worker without a policy
-      # hash is refused; the proxies whose X-Forwarded-For the per-address limits believe.
+      # hash is refused; the proxies whose X-Forwarded-For the per-address limits believe. Only the names listed here
+      # reach RPA Control, so a name misspelt in .env is not refused, it changes nothing: after `up -d`, the last line
+      # of `control machines` says whether new machines wait for approval.
       RPA_CONTROL_APPROVE_NEW_MACHINES: ${RPA_CONTROL_APPROVE_NEW_MACHINES:-}
       RPA_CONTROL_REQUIRE_POLICY: ${RPA_CONTROL_REQUIRE_POLICY:-}
       RPA_CONTROL_TRUSTED_PROXIES: ${RPA_CONTROL_TRUSTED_PROXIES:-}

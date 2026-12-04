@@ -1,8 +1,13 @@
 // The admin API, on the admin listener only (http.mjs keeps /v1/admin off the service listener):
-//   GET  /v1/admin/tokens                          the enrollment tokens, newest first, with `ended` (never a token or hash)
+//   GET  /v1/admin/tokens                          the enrollment tokens (tokens.mjs listTokens): every one that can still
+//                                                  be used, then the newest ended ones, 200 in all at least, each with
+//                                                  `ended` (never a token or hash), and endedNotShown, how many ended ones
+//                                                  are left out
 //   POST /v1/admin/tokens                          { pool, uses?, hours? } -> 201, the token shown this once
 //   POST /v1/admin/tokens/<id>/revoke              ends a token at once (once; a repeat answers the same)
-//   GET  /v1/admin/machines                        every machine, online and busy as this replica's registry knows them
+//   GET  /v1/admin/machines                        every machine, online and busy as this replica's registry knows them,
+//                                                  and approveNewMachines (RPA_CONTROL_APPROVE_NEW_MACHINES as this
+//                                                  replica, the one that leads and so enrolls, has it)
 //   POST /v1/admin/machines/<name>/approve         pending -> active
 //   POST /v1/admin/machines/<name>/release         -> released (the name can be enrolled again), connection dropped
 //   POST /v1/admin/machines/<name>/revoke          -> revoked (its key is never accepted again), connection dropped
@@ -49,7 +54,7 @@ import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { auditStatus, recordEvent } from './audit.mjs';
 import {
-  boundClientKey, ClientKeyError, ClientKeyRequestError, createClientKey, listClientKeys, revokeClientKey, revokeClientKeyValue, rotateClientKey,
+  boundClientKey, CLIENT_KEY_ERRORS, ClientKeyError, ClientKeyRequestError, createClientKey, listClientKeys, revokeClientKey, revokeClientKeyValue, rotateClientKey,
 } from './client-keys.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { isSecret, sameHash } from './secrets.mjs';
@@ -61,11 +66,25 @@ export { MAX_KEY_SCOPE } from './client-keys.mjs';
 
 export const ADMIN_MESSAGES = Object.freeze({
   unauthorized: 'The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless RPA Control is configured with one, and it expires.',
-  not_found: 'There is no such item.',
-  invalid_state: 'The machine is not in a state this action applies to.',
   name_taken: 'A queue of this name exists.',
   too_large: 'The request body is larger than the admin API accepts.',
 });
+
+/** The 404 not_found of each admin route, naming what was not found. */
+export const NOT_FOUND_MESSAGES = Object.freeze({
+  token: 'There is no enrollment token with this id (control token list shows the ids).',
+  machine: 'There is no machine of this name (control machines lists them).',
+  clientKey: CLIENT_KEY_ERRORS.not_found.message,
+});
+
+/**
+ * The 409 invalid_state of a machine action, with the state the machine is in: approve applies to a machine pending
+ * approval only, release and revoke to one that is not released or revoked already.
+ */
+export function invalidStateMessage(action, current) {
+  if (action === 'approve') return `The machine is ${current}: only a machine pending approval can be approved.`;
+  return `The machine is ${current} already: there is nothing to ${action}.`;
+}
 
 const ACTIONS = Object.freeze({
   approve: { from: (s) => s === 'pending', to: 'active', drop: false },
@@ -246,8 +265,6 @@ export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
   return ended;
 }
 
-const ERROR_STATUS = Object.freeze({ not_found: 404, invalid_state: 409 });
-
 /**
  * Registers the admin API on the admin listener.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
@@ -261,7 +278,7 @@ const ERROR_STATUS = Object.freeze({ not_found: 404, invalid_state: 409 });
 export function adminRoutes(admin, { pool, config, log, registry, workerLeg, audit, now = Date.now }) {
   const keyConfig = config.adminKey;
   if (keyConfig !== undefined && now() >= Date.parse(keyConfig.expiresAt)) {
-    log.warn('the admin key expired: every admin request is refused until RPA_CONTROL_ADMIN_KEY_EXPIRES is a future time and RPA Control is restarted', { expiredAt: keyConfig.expiresAt });
+    log.warn('the admin key expired: every admin request is refused until RPA Control is started again with RPA_CONTROL_ADMIN_KEY_EXPIRES set to a future time', { expiredAt: keyConfig.expiresAt });
   }
 
   /** The fingerprint of the key line the request used (adminKeyFingerprint), or undefined when it is not authorized. */
@@ -307,7 +324,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   };
 
   // ---- tokens
-  admin.route('GET', '/v1/admin/tokens', guarded('tokens.list', async (req, res, ctx) => ctx.json(200, { tokens: await listTokens(pool) })));
+  admin.route('GET', '/v1/admin/tokens', guarded('tokens.list', async (req, res, ctx) => ctx.json(200, await listTokens(pool))));
   admin.route(
     'POST',
     '/v1/admin/tokens',
@@ -320,7 +337,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   admin.route('POST', { prefix: '/v1/admin/tokens/' }, guarded('tokens.revoke', async (req, res, ctx) => {
     const m = TOKEN_REVOKE.exec(ctx.path.slice('/v1/admin/tokens/'.length));
     const result = m ? await revokeToken({ db: pool }, m[1], ADMIN_KEY_ACTOR) : { error: 'not_found' };
-    if (result.error) return ctx.error(ERROR_STATUS[result.error], result.error, ADMIN_MESSAGES[result.error]);
+    if (result.error) return ctx.error(404, 'not_found', NOT_FOUND_MESSAGES.token);
     return ctx.json(200, { id: result.id, pool: result.pool, ended: true });
   }));
 
@@ -331,6 +348,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
       machines: machines.map((m) => ({
         machineId: m.machineId, name: m.name, pool: m.pool, status: m.status, version: m.version, online: m.online, busy: m.busy, lastSeen: m.lastSeen,
       })),
+      approveNewMachines: config.approveNewMachines === true,
     });
   }));
   const MACHINE_ACTION = /^([^/]+)\/(approve|release|revoke)$/;
@@ -338,7 +356,8 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   admin.route('POST', { prefix: '/v1/admin/machines/' }, guarded((ctx) => `machines.${machineAction(ctx)?.[2] ?? 'unknown'}`, async (req, res, ctx) => {
     const m = machineAction(ctx);
     const result = m ? await changeMachine({ db: pool, registry, log }, m[1], m[2], ADMIN_KEY_ACTOR) : { error: 'not_found' };
-    if (result.error) return ctx.error(ERROR_STATUS[result.error], result.error, ADMIN_MESSAGES[result.error]);
+    if (result.error === 'invalid_state') return ctx.error(409, 'invalid_state', invalidStateMessage(m[2], result.current));
+    if (result.error) return ctx.error(404, 'not_found', NOT_FOUND_MESSAGES.machine);
     return ctx.json(200, result.machine);
   }));
 
@@ -373,7 +392,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   };
   admin.route('POST', { prefix: '/v1/admin/client-keys/' }, guarded((ctx) => `client-keys.${keyPath(ctx)?.action ?? 'unknown'}`, async (req, res, ctx) => {
     const p = keyPath(ctx);
-    if (!p || !UUID.test(p.id) || (p.valueId !== undefined && !UUID.test(p.valueId))) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
+    if (!p || !UUID.test(p.id) || (p.valueId !== undefined && !UUID.test(p.valueId))) return ctx.error(404, 'not_found', NOT_FOUND_MESSAGES.clientKey);
     if (p.action === 'rotate') {
       return withBody(async (body) => {
         const rotated = await rotateClientKey(pool, p.id, { expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now() });
