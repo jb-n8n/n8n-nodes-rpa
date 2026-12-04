@@ -319,7 +319,7 @@ const result = {
   environment: {
     commit: env.GITHUB_SHA ?? null, runner: env.RUNNER_NAME ? `${env.RUNNER_OS} ${env.ImageOS ?? ''}`.trim() : null, cpus: cpus().length,
     memoryGiB: Math.round(totalmem() / 2 ** 30), node: process.version, postgres: env.RPA_QLOAD_POSTGRES ?? null,
-    databasePoolMax: 10, sweep: { intervalMs: SWEEP.intervalMs, batch: SWEEP.batch },
+    databasePoolMax: 10, sweep: SWEEP,
   },
   settings: { phases: PHASES, fill: FILL, deep: DEEP, dead: DEAD, failureItems: FAILURE_ITEMS, retentionSeconds: RETENTION_S },
   phases: {},
@@ -588,23 +588,36 @@ async function phaseDead() {
   const counts = await statusCounts('dead');
   const noOutcome = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'dead' AND status = 'review' AND outcome IS NULL");
   const events = await sqlNumber("SELECT count(*) FROM audit_outbox WHERE event->>'event' = 'queue.item.review' AND event->>'reason' = 'lock_expired' AND event->>'queue' = 'dead'");
-  // A sweeper round writes one updated_at (its transaction's now()) on every item it moves: the rounds, exactly.
-  const rounds = (await sql("SELECT count(*) FROM items WHERE queue = 'dead' AND status = 'review' GROUP BY updated_at ORDER BY updated_at")).split('\n').filter(Boolean).map(Number);
-  const roundGaps = (await sql("SELECT round(extract(epoch FROM updated_at - lag(updated_at) OVER (ORDER BY updated_at)) * 1000) FROM (SELECT DISTINCT updated_at FROM items WHERE queue = 'dead' AND status = 'review') r")).split('\n').filter(Boolean).map(Number);
+  // A sweeper batch is one transaction and writes its now() as updated_at on every item it moves: the batches, exactly.
+  // Batches less than 2.5 s apart are one round's (a job takes at most 2 s and a batch; rounds start 5 s apart).
+  const batches = (await sql("SELECT round(extract(epoch FROM updated_at) * 1000), count(*) FROM items WHERE queue = 'dead' AND status = 'review' GROUP BY updated_at ORDER BY updated_at"))
+    .split('\n').filter(Boolean).map((l) => l.split('|').map(Number)).map(([at, n]) => ({ at, n }));
+  const rounds = [];
+  for (const b of batches) {
+    const last = rounds.at(-1);
+    if (last && b.at - last.lastAt < 2_500) {
+      last.n += b.n;
+      last.batches++;
+      last.lastAt = b.at;
+    } else rounds.push({ n: b.n, batches: 1, firstAt: b.at, lastAt: b.at });
+  }
+  const roundGaps = rounds.slice(1).map((r, i) => r.firstAt - rounds[i].firstAt);
   check(phase, counts.review === DEAD && Object.keys(counts).length === 1, `the queue holds ${JSON.stringify(counts)}, not ${DEAD} in review`);
   check(phase, noOutcome === DEAD, `${noOutcome} of the items in review have no outcome (reason lock_expired), not ${DEAD}`);
   check(phase, events === DEAD, `${events} queue.item.review events with reason lock_expired, not ${DEAD}`);
-  check(phase, rounds.every((n) => n <= SWEEP.batch), `a sweeper round moved ${Math.max(...rounds)} items, more than its batch of ${SWEEP.batch}`);
+  check(phase, batches.every((b) => b.n <= SWEEP.batch), `a sweeper batch moved ${Math.max(...batches.map((b) => b.n))} items, more than its ${SWEEP.batch}`);
+  check(phase, rounds.every((r) => r.batches <= SWEEP.batchesPerRound), `a sweeper round took ${Math.max(...rounds.map((r) => r.batches))} batches, more than its ${SWEEP.batchesPerRound}`);
   const before = samples.filter((s) => firstAt === null || s.at < firstAt).map((s) => s.ms);
   const during = samples.filter((s) => firstAt !== null && s.at >= firstAt && (allAt === null || s.at <= allAt)).map((s) => s.ms);
   result.phases.dead = {
     items: DEAD, dyingClaimers: DEAD_CLAIMERS, lockSeconds: DEAD_LOCK_S, inReview: counts.review ?? 0, reviewEvents: events,
     firstInReviewSecondsAfterClaim: firstAt ? seconds(firstAt - claimedAt) : null, allInReviewSecondsAfterClaim: allAt ? seconds(allAt - claimedAt) : null,
-    sweeperRounds: rounds.length, itemsPerRound: rounds.length ? { max: Math.max(...rounds), min: Math.min(...rounds) } : null,
-    msBetweenRounds: spread(roundGaps.filter((g) => g > 0)),
+    sweeperBatches: batches.length, itemsPerBatchMax: batches.length ? Math.max(...batches.map((b) => b.n)) : null,
+    sweeperRounds: rounds.length, itemsPerRound: rounds.length ? { max: Math.max(...rounds.map((r) => r.n)), min: Math.min(...rounds.map((r) => r.n)) } : null,
+    batchesPerRoundMax: rounds.length ? Math.max(...rounds.map((r) => r.batches)) : null, msBetweenRounds: spread(roundGaps),
     liveClaimMs: { beforeTheSweep: spread(before), duringTheSweep: spread(during) }, liveClaimers: LIVE_CLAIMERS, ...sampled, answers: sortedObject(answers),
   };
-  say(`dead: ${fmt(counts.review ?? 0)} in review after ${rounds.length} sweeper rounds`);
+  say(`dead: ${fmt(counts.review ?? 0)} in review after ${rounds.length} sweeper rounds of ${batches.length} batches`);
 }
 
 /** A drain with a failure in its middle (pg, failover): what both have in common, and the invariants they share. */
@@ -718,19 +731,21 @@ async function phaseRetention() {
   const sampled = await stopSampling();
   const deleted = doneBefore - series.at(-1).n;
   const deltas = [];
-  for (let i = 1; i < series.length; i++) if (series[i].at - series[i - 1].at < SWEEP.intervalMs - 500) deltas.push(series[i - 1].n - series[i].n);
+  // Samples less than 2.5 s apart see at most one round's deletes (a job takes at most 2 s and a batch).
+  for (let i = 1; i < series.length; i++) if (series[i].at - series[i - 1].at < 2_500) deltas.push(series[i - 1].n - series[i].n);
   const reviewAfter = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'dead' AND status = 'review'");
   const kept = await statusCounts('fill');
   const liveDone = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'retention' AND status = 'done'");
   const liveCompleted = answers.get('complete 200') ?? 0;
   check(phase, reviewAfter === reviewBefore, `items in review past retention: ${reviewBefore} before, ${reviewAfter} after (review is kept)`);
   check(phase, Object.keys(kept).every((s) => s === 'done'), `the filled queue holds ${JSON.stringify(kept)}`);
-  check(phase, deltas.every((n) => n <= SWEEP.batch), `${Math.max(...deltas)} items deleted within one second, more than one round's batch of ${SWEEP.batch}`);
+  const perRound = SWEEP.batch * SWEEP.batchesPerRound;
+  check(phase, deltas.every((n) => n <= perRound), `${Math.max(...deltas)} items deleted between two samples, more than one round's ${perRound}`);
   check(phase, liveDone === liveCompleted, `items done within retention were deleted: ${liveCompleted} completed, ${liveDone} done in the database`);
   const perSecond = deleted / RETENTION_S;
   result.phases.retention = {
     pastRetention: doneBefore, backdateSeconds: backdateS, measuredSeconds: RETENTION_S, deleted, deletedPerSecond: Math.round(perSecond),
-    maxDeletedWithinASecond: deltas.length ? Math.max(...deltas) : null,
+    maxDeletedBetweenSamples: deltas.length ? Math.max(...deltas) : null,
     hoursToDeleteAllAtThisRate: perSecond > 0 ? Math.round((doneBefore / perSecond / 3600) * 10) / 10 : null,
     reviewKept: reviewAfter, liveClaimMs: spread(samples.map((s) => s.ms)), ...sampled, answers: sortedObject(answers),
   };
@@ -878,7 +893,7 @@ function table() {
     add('Long polls: answered after the first add', ms(p.poll.answeredMsAfterFirstAdd));
   }
   if (p.dead) {
-    add(`Dead claimers: ${fmt(p.dead.items)} items locked ${p.dead.lockSeconds} s, never completed`, `${fmt(p.dead.inReview)} in review (${fmt(p.dead.reviewEvents)} lock_expired events); first ${p.dead.firstInReviewSecondsAfterClaim} s, all ${p.dead.allInReviewSecondsAfterClaim} s after the claim; ${p.dead.sweeperRounds} sweeper rounds of at most ${p.dead.itemsPerRound?.max}`);
+    add(`Dead claimers: ${fmt(p.dead.items)} items locked ${p.dead.lockSeconds} s, never completed`, `${fmt(p.dead.inReview)} in review (${fmt(p.dead.reviewEvents)} lock_expired events); first ${p.dead.firstInReviewSecondsAfterClaim} s, all ${p.dead.allInReviewSecondsAfterClaim} s after the claim; ${p.dead.sweeperRounds} sweeper rounds of at most ${fmt(p.dead.itemsPerRound?.max)} items (${p.dead.sweeperBatches} batches of at most ${p.dead.itemsPerBatchMax})`);
     add('Dead claimers: other claims before; during the sweep', `${ms(p.dead.liveClaimMs?.beforeTheSweep)}; ${ms(p.dead.liveClaimMs?.duringTheSweep)}`);
   }
   for (const [name, label] of [['pg', 'PostgreSQL restarted'], ['failover', 'Leader killed (two replicas)']]) {
@@ -890,7 +905,7 @@ function table() {
     add(`${label}: how the items ended`, `${fmt(f.done)} done, ${fmt(f.inReviewAfterTheLock)} in review after their ${f.lockSeconds} s lock (claims answered to no one); answers: ${Object.entries(f.answers ?? {}).map(([k, v]) => `${fmt(v)} × ${k}`).join('; ')}`);
   }
   if (p.retention) {
-    add(`Retention: ${fmt(p.retention.pastRetention)} done items past retention`, `${fmt(p.retention.deleted)} deleted in ${p.retention.measuredSeconds} s (${fmt(p.retention.deletedPerSecond)}/s, at most ${fmt(p.retention.maxDeletedWithinASecond)} in a second); all would take ${p.retention.hoursToDeleteAllAtThisRate} h; review kept: ${fmt(p.retention.reviewKept)}`);
+    add(`Retention: ${fmt(p.retention.pastRetention)} done items past retention`, `${fmt(p.retention.deleted)} deleted in ${p.retention.measuredSeconds} s (${fmt(p.retention.deletedPerSecond)}/s, at most ${fmt(p.retention.maxDeletedBetweenSamples)} between two samples about 1 s apart); all would take ${p.retention.hoursToDeleteAllAtThisRate} h; review kept: ${fmt(p.retention.reviewKept)}`);
     add('Retention: other claims meanwhile', ms(p.retention.liveClaimMs));
   }
   if (p.deep) {
