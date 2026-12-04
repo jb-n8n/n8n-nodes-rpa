@@ -1,5 +1,7 @@
 # Runbook: the RPA browser service on Kubernetes
 
+**For:** the platform operator whose n8n runs on Kubernetes. **What:** a runbook that installs the browser service next to n8n, with Amazon EKS as the worked example, and runs the first automation.
+
 This runbook installs the RPA browser service next to an n8n that runs on Kubernetes, with Amazon EKS as the worked example. It covers the first day too: n8n's credential, the connection check and the first automation. For an n8n on Amazon ECS, use [aws-ecs.md](aws-ecs.md) instead.
 
 The service is a Deployment of the `rpa-browser` image: Playwright's run-server behind the RPA token gate. Each pod serves a fixed number of browser sessions (4 by default), reports metrics on port 9464, and drains on scale-in. n8n's workers connect to it through the **RPA Browser** credential in Browser Server mode. Chromium never runs inside an n8n pod.
@@ -164,7 +166,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, `egress_except_cidrs`, or DNS (NodeLocal DNSCache, section 9). The examples set `egress_except_cidrs` from the VPC's and the cluster's ranges (`vpc_cidrs` in `eks-attach`). |
 
 2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your cluster doesn't have: point it at a table on a page of your own, or remove it.
-3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with the setup command run the API key way, as queue mode needs ([how](../guides/desktop-bot.md#no-shell-on-n8ns-machine-with-an-api-key)), and an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)); with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
+3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with the setup command run the API key way, as queue mode needs ([how](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)), and an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)); with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
 
 ## 8. Sizing
 
@@ -187,7 +189,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
 - **Enforcement.** On EKS, the VPC CNI enforces NetworkPolicy only with its network policy agent on: `aws eks update-addon --cluster-name <cluster> --addon-name vpc-cni --configuration-values '{"enableNetworkPolicy":"true"}'`, or the add-on's configuration in Terraform. The managed example adopts `vpc-cni` as a managed add-on with `resolve_conflicts_on_create = "OVERWRITE"`. Adopting it that way replaces a self-managed CNI configuration (custom environment variables such as warm IP targets or custom networking); if you have one, set `manage_vpc_cni_network_policy = false` and turn the agent on yourself.
 - **Domain allowlists.** NetworkPolicy matches addresses only. For names:
   - On Cilium, `egress_fqdns` (`egress.fqdns`) adds a CiliumNetworkPolicy that allows the listed names on 80/443 through Cilium's DNS proxy, and denies the metadata ranges and `egress_except_cidrs` on every port, so a name that resolves into them stays blocked.
-  - Elsewhere, route the browser's egress through a transparent filtering gateway. The gate doesn't pass proxy settings to the browser, and an explicit forward proxy would also blur the engine's address checks ([Operator guide](../reference/operator.md#address-checks-run-in-n8n)).
+  - Elsewhere, route the browser's egress through a transparent filtering gateway. The gate doesn't pass proxy settings to the browser, and an explicit forward proxy would also blur the engine's address checks ([n8n operator reference](../reference/operator.md#address-checks-run-in-n8n)).
 - **Ingress** on 3000 comes only from `n8n_pod_selector`; on 9464 only from `metrics_from`. The Service never carries 9464.
 - **The token.**
   - It stays out of Terraform state, Helm values, logs and metrics.

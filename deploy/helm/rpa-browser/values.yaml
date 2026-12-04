@@ -63,7 +63,8 @@ autoscaling:
 token:
   # Required: an existing Secret in the release namespace holding the gate token (32 characters or more). The chart never
   # creates it and never takes the token as a value, so the token stays out of Helm values and Terraform state:
-  #   kubectl -n <namespace> create secret generic rpa-browser-token --from-literal=token="$(openssl rand -hex 32)"
+  # (through a pipe, so the token is in no command line and no shell history):
+  #   openssl rand -hex 32 | tr -d '\n' | kubectl -n <namespace> create secret generic rpa-browser-token --from-file=token=/dev/stdin
   existingSecret: ""
   key: token
 

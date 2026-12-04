@@ -15,7 +15,7 @@ Control, and six work with RPA Control's [work queues](#work-queues), beside a t
 | **Download File** | Download a file from a page | RPA Browser |
 | **Run Steps** | Run a list of browser or desktop steps | RPA Browser, RPA Desktop Runner or RPA Control, and optionally RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Secret Variables, RPA Redis |
 | **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use. With **Check Only**, RPA Step Verification when it has one: it then checks with the keys a run checks with |
-| **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Verification and RPA Desktop Runner are never read: they are only passed on to the workflow file |
+| **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Verification, RPA Desktop Runner and RPA Control are never read: they are only passed on to the workflow file |
 | **List Machines** | List the Windows machines of RPA Control | RPA Control |
 | **Add Queue Items** | Add items to an RPA Control work queue | RPA Control |
 | **Get Next Queue Item** | Claim the next items of a work queue | RPA Control |
@@ -127,7 +127,7 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **Signature**, **Approved By** | From the signed row, mapped from the same item as the steps. In version 2 they are on the node's **Settings** tab, as the import sets them. |
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
-| **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([Operator guide](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
+| **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
 | **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. |
 
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
@@ -156,9 +156,9 @@ says. Type it. An expression shows every slot.
 
 | Runs On | Run Steps shows | Import Steps shows |
 |---|---|---|
-| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the two slots only passed on: RPA Step Verification, RPA Desktop Runner |
+| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (Desktop Connection **Direct**) or RPA Control (**Through RPA Control**), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the three slots only passed on: RPA Step Verification, RPA Desktop Runner, RPA Control |
 | **A browser** (default in version 2) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Verification (only passed on) |
-| **A Windows desktop app** | RPA Step Verification, RPA Step Signing, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Step Verification and RPA Desktop Runner (only passed on) |
+| **A Windows desktop app** | RPA Step Verification, RPA Step Signing, RPA Desktop Runner (Desktop Connection **Direct**) or RPA Control (**Through RPA Control**), RPA Secret Variables | RPA Step Verification, RPA Desktop Runner and RPA Control (only passed on) |
 
 In version 2, RPA Redis shows only with **Share Login Breaker Across Workers (RPA Redis)** on, so a new Run Steps
 node shows five slots: RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing and RPA Secret Variables.
@@ -333,7 +333,9 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
   notes send the reader to, to change the steps or sign them again (empty: **RPA: Import and approve a bot**, no
   address). The import form sets both to its own workflow's name and address. **Hand Over a Place for Accounts**: the
   file puts **Get accounts** (a Data Table read, off, no table picked) before each browser Run Steps, and reads a
-  password change's new password from each account's item; a Site Login's own import form turns it on. The workflow file
+  password change's new password from each account's item; a Site Login's own import form turns it on. **Pool Name for
+  the Workflow File**: with RPA Control in its slot, the pool the file's desktop **Run steps** go to, as RPA Control
+  names it (typed, never an expression); `npx n8n-nodes-rpa setup --control-pool` sets it. The workflow file
   and its RPA nodes are named after the Name, never after the recording or the file.
 
 **What is never imported.** A value typed into a password, PIN, secret or code field, or a value equal to the Site
@@ -402,7 +404,10 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   Each **Run steps** has the import's RPA credentials picked, by name and id, never a value: a browser one gets the
   RPA Browser, the RPA Site Login and the RPA Step Verification, a desktop one the RPA Desktop Runner and the RPA
   Step Verification. RPA Step Signing is never passed on: a workflow that runs steps holds no key that approves. Each also has **Runs On** set to its kind, so a desktop one shows four slots. The last two come from the slots marked "only passed on to the workflow file", which the import never
-  reads. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
+  reads. With RPA Control in its slot, each desktop **Run steps** gets RPA Control and the RPA Step Verification
+  instead, with **Desktop Connection** Through RPA Control, **Machine or Pool** A Pool and **Pool Name** from **Pool Name
+  for the Workflow File** (left empty to fill in when that is empty), and no RPA Desktop Runner, even when that slot is
+  set too; each work queue node gets the same RPA Control. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
   takes the only credential of that type with the same name, and otherwise asks for one on the node.
 - **Error output** (output 2): a configuration problem, nothing imported, or every step list failed. A failed step
   list's trace and screenshot are binary `trace` and `screenshot`.
@@ -527,14 +532,17 @@ not used up.
 The item comes out as RPA Control answers it: `id`, `status`, `attempt`, and `failureKind` once it failed. A status or
 failure kind this version does not know is passed on as it is. A complete whose answer was lost is sent again, up to 3
 times in all: RPA Control applies it once. When none was answered, the item fails `outcome_unknown`: do not run its
-work again.
+work again. A complete answered with a server error (a 5xx, from RPA Control or from what is in front of it) is sent
+again for up to 15 seconds, and then fails with that error. When a complete sent again is answered `lock_lost`, the
+item fails `outcome_unknown` instead: the first send may have recorded the outcome, and the item may since have gone
+on to another attempt or another claimer. Do not run its work again: the item's state in RPA Control says which.
 
 ### Extend Queue Item Lock
 
 Keeps a claimed item locked for **Lock Time (Seconds)** from now (30 to 3,600, at most the queue's lock setting), for a
 bot that runs longer than its lock. It comes out with `id`, `status`, `attempt`, `lockedUntil` and `lockSeconds`. An
-extend whose answer was lost is sent again, up to 3 times in all. An item whose lock ran out cannot be extended: it
-fails `lock_lost`.
+extend whose answer was lost is sent again, up to 3 times in all, and one answered with a server error for up to 15
+seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 
 ### Defer Queue Item
 

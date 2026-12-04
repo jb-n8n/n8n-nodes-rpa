@@ -1,6 +1,7 @@
 # Compatibility
 
-Which n8n, browser and Windows package versions work with each version of the node, and how that is tested.
+**For:** whoever runs n8n, RPA Control or the Windows machines. **What:** which n8n, browser, Windows package,
+PostgreSQL and Windows versions work with each version of the node, and how that is tested.
 
 ## n8n
 
@@ -37,7 +38,7 @@ and the job passes on it.
 ## The browser service
 
 The node's `playwright-core` and the browser service's Playwright must be the same version
-([Operator guide](operator.md#where-the-browser-runs), Version matching). A mismatch fails every run with
+([n8n operator reference](operator.md#where-the-browser-runs), Version matching). A mismatch fails every run with
 `browser_unavailable`.
 
 | Node | `rpa-browser` image | Playwright |
@@ -94,6 +95,27 @@ A test runs the node on a fake runner that has only the 0.2.0 runner's methods a
 (`packages/engine/test/desktop-previous-minor.test.ts`): a plain bot, AI repair with its proof, the refusal of a
 `readTable` step and of a row target before the run, and the refusals above. The same test fails when the runner gains a method it does not list, so that a fallback for older
 machines and a row here come with it.
+
+## RPA Control
+
+RPA Control is new in 0.3.0: the 0.3 node and Windows package connect to it, and no older version does.
+
+| What | Tested in CI | Not tested |
+| --- | --- | --- |
+| PostgreSQL | 16, 17 and 18: the job `control-db` of `.github/workflows/ci.yml` runs RPA Control's database tests on each, directly and through PgBouncer in transaction mode. 16 and 17 are required checks; 18 is not yet | 13 to 15. The schema needs PostgreSQL 13 or later and no extension (`images/control/migrations/0001_init.sql`) |
+| Windows machines that dial out to RPA Control | The job `msi` of `.github/workflows/desktop.yml` installs the MSI through RPA Control, upgrades it and removes it, on GitHub's `windows-latest` runner image, whose Windows Server release GitHub chooses | Every Windows Server release that image is not. Windows 10 and 11 cannot dial out (below) |
+| Replicas | One, or two on one database of which one leads ([Two replicas](../../images/control/README.md#two-replicas)): the leader tests run in the job `control-db` | More than two is refused: the chart's `control.replicas` and the ECS module's `desired_count` take 1 or 2 |
+
+**Windows Server only.** A machine that dials out to RPA Control runs unattended (`-Unattended`): the RPA Supervisor
+holds the connection and signs the bot user in for each run. The installer sets that up on Windows Server 2019 or later
+only, and refuses it on Windows 10 and 11, so those connect only the direct way ([Windows guide](../install/windows.md)).
+Such a machine has no browser: the installer refuses `-WithBrowser` with `-ControlUrl`.
+
+**Key exchange.** RPA Control offers the hybrid post-quantum group `X25519MLKEM768` first on its TLS connections, and a
+connection uses it only where the other end has it too: n8n on Node.js 22.20 or later (24.5 or later on Node.js 24),
+Windows only on the builds that have the groups and with them turned on, PostgreSQL 18 or later built with OpenSSL 3.5
+or later. The table in [Key exchange, connection by connection](security.md#key-exchange-connection-by-connection) says
+which connection uses what, and how to check it.
 
 ## Node.js
 

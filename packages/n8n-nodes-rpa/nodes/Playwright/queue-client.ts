@@ -9,7 +9,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import type { IDataObject } from 'n8n-workflow';
 import { ConfigError } from './config.js';
 import {
-  attempt, codeOf, controlKeyRefused, getWhileNotLeader, pinnedLookup, rpaControlReplicasChanging, send, unreachable,
+  attempt, codeOf, controlKeyRefused, getWhileNotLeader, pinnedLookup, RPA_CONTROL_LEADER_WAIT_MS, rpaControlReplicasChanging, send, unreachable,
   type Answer, type ControlProtocol, type QueueAddItem, type QueueItem, type QueueItemState, type RpaControlCheckOptions, type RpaControlEndpoint,
 } from './control.js';
 
@@ -225,32 +225,58 @@ export async function claimQueueItems(c: QueueClient, queue: string, claim: Queu
 export interface QueueComplete { lockToken: string; outcome: 'done' | 'business' | 'system'; result?: Record<string, unknown>; error?: string; submitted?: boolean }
 
 /**
- * Sends a request for an item that may be sent again after a lost answer (complete, extend), up to QUEUE_RESEND_TRIES
- * times with the protocol's backoff between; when no try got an answer, outcome_unknown.
+ * Sends a request for an item that RPA Control lets be sent again (complete, extend). After a lost answer: again, up to
+ * QUEUE_RESEND_TRIES tries in all with the protocol's backoff between, then outcome_unknown (`unknown` says it). After a
+ * transient answer (a 5xx, RPA Control's or a proxy's, and a not_leader that outlasted its own wait; not a 429): again
+ * with the protocol's backoff and the answer's Retry-After as its floor, while that wait ends within
+ * RPA_CONTROL_LEADER_WAIT_MS of the first try, then that answer's error as it is. Any other refusal is thrown at once.
+ * `repeatLockLost`, when given, is what a lock_lost answered to a repeat says instead (as outcome_unknown): the first
+ * send may have been recorded and the item gone on since.
  */
-async function resent(c: QueueClient, id: string, path: string, body: string, unknown: string): Promise<string> {
-  const { sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), random = Math.random } = c.options ?? {};
-  for (let tried = 1; ; tried++) {
+async function resent(c: QueueClient, id: string, path: string, body: string, unknown: string, repeatLockLost?: string): Promise<string> {
+  const { sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), random = Math.random, now = Date.now } = c.options ?? {};
+  const started = now();
+  let lost = 0;
+  let answered = 0;
+  for (let sends = 1; ; sends++) {
     const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id } }));
     if (sent.ok) return sent.value;
-    const lost = sent.error instanceof QueueError && sent.error.code === QUEUE_NODE_CODES.unreachable;
-    if (!lost || tried >= QUEUE_RESEND_TRIES) throw lostAnswer(sent.error, unknown);
-    await sleep(c.protocol.reconnectDelayMs({ action: 'retry', attempt: tried - 1, random: random() }));
+    const e = sent.error instanceof QueueError ? sent.error : undefined;
+    if (e?.code === QUEUE_NODE_CODES.unreachable) {
+      lost++;
+      if (lost >= QUEUE_RESEND_TRIES) throw lostAnswer(sent.error, unknown);
+      await sleep(c.protocol.reconnectDelayMs({ action: 'retry', attempt: lost - 1, random: random() }));
+      continue;
+    }
+    if (sends > 1 && e?.code === 'lock_lost' && repeatLockLost !== undefined) {
+      throw new QueueError(QUEUE_NODE_CODES.outcomeUnknown, repeatLockLost, false);
+    }
+    if (!e?.transient || e.code === 'rate_limited') throw sent.error;
+    const asked = e.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: e.retryAfterSeconds };
+    const wait = c.protocol.reconnectDelayMs({ action: 'retry', attempt: answered++, ...asked, random: random() });
+    if (now() - started + wait > RPA_CONTROL_LEADER_WAIT_MS) throw sent.error;
+    await sleep(wait);
   }
 }
 
 /**
- * Completes an item. Sent again after a lost answer: RPA Control answers a repeat with the same lock token and outcome
- * with the item as it is, so a 200 means the outcome was applied once.
+ * Completes an item. Sent again after a lost answer or a server error: RPA Control answers a repeat with the same lock
+ * token and outcome with the item as it is, so a 200 means the outcome was applied once. While the item keeps that
+ * token, that is; an outcome that gave the item back for another attempt lets it be claimed again with a new token, and
+ * a repeat after that is lock_lost though this complete was recorded: so a lock_lost to a repeat is outcome_unknown.
  */
 export async function completeQueueItem(c: QueueClient, id: string, complete: QueueComplete): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'complete'));
   const body = checked(c.protocol.queue.parseComplete, complete);
   const unknown = `RPA Control did not answer ${QUEUE_RESEND_TRIES} tries to complete queue item ${id}, so it may or may not have recorded the outcome. Do not run the item's work again: if nothing was recorded, the item goes to review when its lock runs out.`;
-  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, path, body, unknown));
+  const repeatLockLost = `RPA Control answered lock_lost when the complete of queue item ${id} was sent again after its first answer was lost or a server error: the first send may have recorded the outcome, and the item may since have gone on to another attempt or another claimer. Do not run the item's work again: the item's state in RPA Control says which (the Queues page of RPA Control's console, or List Review Items when it is in review).`;
+  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, path, body, unknown, repeatLockLost));
 }
 
-/** Lengthens an item's lock: it then runs lockSeconds from RPA Control's clock (at most the queue's lock setting). */
+/**
+ * Lengthens an item's lock: it then runs lockSeconds from RPA Control's clock (at most the queue's lock setting). Sent
+ * again as a complete is: a repeat only sets the lock again. A lock_lost, to a repeat as well, means the lock is gone.
+ */
 export async function extendQueueItem(c: QueueClient, id: string, lockToken: string, lockSeconds: number): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'extend'));
   const body = checked(c.protocol.queue.parseExtend, { lockToken, lockSeconds });

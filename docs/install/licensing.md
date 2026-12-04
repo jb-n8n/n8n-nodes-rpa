@@ -1,5 +1,7 @@
 # Licensing note: Windows for unattended automation
 
+**For:** the Windows administrator and the licensing contact. **What:** what we read in Microsoft's terms about unattended automation on Windows, and the questions to take to your licensing contact.
+
 **This is not legal advice.** It records what we read in Microsoft's own terms and documentation about running
 unattended automation on Windows, so that you know which questions to take to your licensing contact (your
 Microsoft licensing partner, reseller or legal team). We read the sources on **10 November 2026** (UTC). Microsoft changes
@@ -20,8 +22,8 @@ licence allows.
 - With `-Unattended` (Windows Server only), a service signs the bot user in through a Remote Desktop connection from
   the machine to itself for each run, and out again afterwards.
 - People may reach the machine through **Remote Desktop**, to sign the bot user in or to watch it.
-- n8n reaches the machine over the network (the runner on TCP 8765, the browser on TCP 3000), or the machine dials out
-  to RPA Control and takes no inbound connection.
+- The machine dials out to RPA Control (`-ControlUrl`) and takes no inbound connection, or n8n reaches it directly over
+  the network (the runner on TCP 8765, the browser on TCP 3000).
 
 ## What we found
 

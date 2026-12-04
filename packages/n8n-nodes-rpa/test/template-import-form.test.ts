@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { changeList, reviewSteps } from '../nodes/Playwright/format.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import * as engineModule from 'n8n-rpa-engine';
-import { shownUrl } from 'n8n-rpa-engine';
+import { rowTargetWords, shownUrl } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
 import { type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import { adoptDraft as realAdoptDraft, buildProposal, createMasker, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, notReplayedProposal, parseScript, partlyReplayedProposal, verifyScript, proposalDigest, validateScript, type AdoptInput, type AdoptResult, type Script } from 'n8n-rpa-engine';
@@ -99,7 +99,8 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(byName(t, 'Step lists').position[1]).toBeLessThan(byName(t, 'Workflow file?').position[1]);
     expect(targets(t, 'Step lists')).toEqual([['Step lists to sign']]);
     expect(targets(t, 'Step lists to sign')).toEqual([['Sign steps']]);
-    expect(targets(t, 'Sign steps')).toEqual([['Checked?'], []]);
+    expect(targets(t, 'Sign steps')).toEqual([['Checked?'], ['Check refused?']]);
+    expect(targets(t, 'Check refused?')).toEqual([['Not checked'], []]);
     expect(targets(t, 'Signed?')).toEqual([['Save signed steps'], ['Record rejection']]);
     expect(targets(t, 'Save signed steps')).toEqual([['Supersede older versions', 'Notify approvers']]);
     expect(targets(t, 'Workflow file?')).toEqual([['Imported, with the workflow file'], ['Imported']]);
@@ -121,11 +122,11 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const working = t.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort();
     expect(working).toEqual([
       'Add the login page', 'Address with values', 'Approval by email?', 'Approve on this form?', 'Approve steps', 'Approved bot found?', 'Approved bots', 'Approved meanwhile', 'Approved on another form?', 'Asks about a download?', 'Change an approved bot?',
-      'Change it on its own form', 'Change or sign again', 'Change page next?', 'Change values', 'Change values?', 'Checked?', 'Choice and box differ', 'Choice fits the box?', 'Compared with the approved version', 'Compared with the running version', 'Create run log table', 'Create steps table', 'Edited steps?', 'Fits this form?', 'Import a bot', 'Import failed', 'Import steps', 'Imported', 'Imported, with the workflow file', 'Missing login page?',
-      'No approved bot', 'Notify approvers', 'Page answered?', 'Plain address?', 'Read the upload', 'Record rejection', REVIEW, 'Rows to check', 'Running versions', 'Save signed steps', 'Settings', 'Sign it again here?', 'Sign steps', 'Signed?', 'Step editor', 'Step editor page', 'Step lists', 'Step lists to sign', 'Still the next version?', 'Supersede older versions',
+      'Change it on its own form', 'Change or sign again', 'Change page next?', 'Change values', 'Change values?', 'Check refused?', 'Checked?', 'Choice and box differ', 'Choice fits the box?', 'Compared with the approved version', 'Compared with the running version', 'Create run log table', 'Create steps table', 'Edited steps?', 'Fits this form?', 'Import a bot', 'Import failed', 'Import steps', 'Imported', 'Imported, with the workflow file', 'Missing login page?',
+      'No approved bot', 'Not checked', 'Notify approvers', 'Page answered?', 'Plain address?', 'Read the upload', 'Record rejection', REVIEW, 'Rows to check', 'Running versions', 'Save signed steps', 'Settings', 'Sign it again here?', 'Sign steps', 'Signed?', 'Step editor', 'Step editor page', 'Step lists', 'Step lists to sign', 'Still the next version?', 'Supersede older versions',
       'The approved version', 'The bot to change', 'The edited steps', 'The file it downloads', 'The steps as a file', 'The upload', 'Value not taken', 'Values taken?', 'Values to steps', 'Versions now', 'What it replaces', 'Workflow file?',
     ]);
-    expect(t.nodes.filter((n) => n.type === COMPLETION).map((n) => n.typeVersion)).toEqual(Array(15).fill(2.5));
+    expect(t.nodes.filter((n) => n.type === COMPLETION).map((n) => n.typeVersion)).toEqual(Array(16).fill(2.5));
     // A form page pauses the run until the browser loads it; a closed tab must not leave the execution waiting for ever.
     // A page that waits for a person and holds no work (the change page, the values page, the question and the review page)
     // stops after 10 minutes and says so; the others keep an hour.
@@ -182,9 +183,14 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(checkedCond).toEqual([expect.objectContaining({ leftValue: '={{ $json.checkOnly === true }}', operator: { type: 'boolean', operation: 'true', singleValue: true } })]);
     // A record never carries checkOnly, and the check never carries a status: neither can reach the other's path.
     expect([{ checkOnly: true, siteLogin: null, approvedVersion: null }, { status: 'active' }, { status: 'rejected' }, {}].map(($json) => evaluate(checkedCond[0].leftValue, { $json }))).toEqual([true, false, false, false]);
-    // Check Only exactly while the review page has not run: the check before it, the signing after it.
-    const checkOnly = (reviewed: boolean) => evaluate(String(byName(t, 'Sign steps').parameters.checkOnly), { $: (n: string) => ({ isExecuted: n === REVIEW ? reviewed : true }) });
-    expect([checkOnly(false), checkOnly(true)]).toEqual([true, false]);
+    // Check Only until Step lists to sign has run: every item from Rows to check only checks (before the change page,
+    // before the review page, and after edited steps from the review page were imported again, when the review page has
+    // run); only the step lists the review page decided are signed.
+    const checkOnly = (reviewed: boolean, listsToSign: boolean) =>
+      evaluate(String(byName(t, 'Sign steps').parameters.checkOnly), { $: (n: string) => ({ isExecuted: n === REVIEW ? reviewed : n === 'Step lists to sign' ? listsToSign : true }) });
+    expect([checkOnly(false, false), checkOnly(true, false), checkOnly(true, true)]).toEqual([true, true, false]);
+    expect(into('Step lists to sign')).toEqual([['Step lists', 0]]);
+    expect(into('Step lists')).toEqual([['Still the next version?', 0]]);
     expect(into('Record rejection')).toEqual([['Signed?', 1]]);
     expect(into('Supersede older versions')).toEqual([['Save signed steps', 0]]);
     const signed = byName(t, 'Signed?').parameters as { conditions: { conditions: { leftValue: string; rightValue: string; operator: unknown }[] } };
@@ -779,11 +785,11 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // A variable written with spaces gets its mark too (the page's own regex used to miss it).
     expect(reviewSteps([{ intent: 'Type the note', fill: { field: { label: 'Note' }, value: '{{ var.note }}' } }], { desktop: false, shownUrl }))
       .toEqual([{ text: 'Type into Note: a variable', describedAs: 'Type the note', quiet: true, marks: ['variable note'] }]);
-    expect(reviewSteps([{ intent: 'Pick', select: { field: { uia: { path: [{ controlType: 'ComboBox', name: 'Plant' }] } }, option: '{{ var.plant }}' } }], { desktop: true }))
+    expect(reviewSteps([{ intent: 'Pick', select: { field: { uia: { path: [{ controlType: 'ComboBox', name: 'Plant' }] } }, option: '{{ var.plant }}' } }], { desktop: true, rowWords: rowTargetWords }))
       .toEqual([{ text: 'Choose an item in Plant', marks: ['variable plant'] }]);
     // A desktop read names its control by the name a person sees, never by its automation id, and says the output once.
     const read = (cond: Record<string, string>) => ({ intent: `Read ${cond.name ?? cond.automationId} as out_result_count`, read: { target: { uia: { window: { exe: 'erpdemo.exe' }, path: [{ automationId: 'gridResults' }, cond] } }, as: 'out_result_count' } });
-    expect(reviewSteps([read({ controlType: 'Text', automationId: 'lblResultCount' }), read({ controlType: 'Text', automationId: 'lblCount', name: ' Result count ' })], { desktop: true })).toEqual([
+    expect(reviewSteps([read({ controlType: 'Text', automationId: 'lblResultCount' }), read({ controlType: 'Text', automationId: 'lblCount', name: ' Result count ' })], { desktop: true, rowWords: rowTargetWords })).toEqual([
       { text: 'Read a value from the app', marks: ['gives its text to n8n as out_result_count'] },
       { text: 'Read Result count', marks: ['gives its text to n8n as out_result_count'] },
     ]);
@@ -797,7 +803,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { intent: 'Pick the plant', select: { field: bare, option: '1000' } },
       { intent: 'Uncheck the box', check: { field: bare, checked: true } },
       { intent: '', check: { field: bare, checked: false } },
-    ], { desktop: true }).map(line)).toEqual([
+    ], { desktop: true, rowWords: rowTargetWords }).map(line)).toEqual([
       'Type "2026-01-20" into a field without a name (described differently as: Type into the date field)',
       'Type "a" into a field without a name (described differently as: Read the total (a value such as a))',
       'Type into a field without a name (described differently as: Type the date)',
@@ -812,7 +818,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { intent: 'Read the total', click: post },
       { intent: 'Open the row', doubleClick: post },
       { intent: 'Look at the list', click: { uia: { path: [{ controlType: 'Pane' }] } } },
-    ], { desktop: true }).map(line)).toEqual([
+    ], { desktop: true, rowWords: rowTargetWords }).map(line)).toEqual([
       'Click Post',
       'Click Post (described differently as: Read the total)',
       'Double-click Post (described differently as: Open the row)',
@@ -859,7 +865,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     }
     // Desktop steps alike.
     const field = { uia: { path: [{ name: 'Total' }] } };
-    expect(reviewSteps([{ intent: 'Read the total', click: field }, { intent: 'Press the button', click: field }], { desktop: true })).toEqual([
+    expect(reviewSteps([{ intent: 'Read the total', click: field }, { intent: 'Press the button', click: field }], { desktop: true, rowWords: rowTargetWords })).toEqual([
       { text: 'Click Total', describedAs: 'Read the total', marks: [] }, { text: 'Click Total', describedAs: 'Press the button', quiet: true, marks: [] },
     ]);
   });
@@ -894,7 +900,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     }
     // Desktop steps alike: the control's name and the value are the step's own fields.
     const save = (intent: string) => ({ intent, click: { uia: { path: [{ name: 'Save' }] } } });
-    expect(reviewSteps([save('Click "Save" to keep it'), save('Click "Save all"'), save('Post it for 2026-09-30')], { desktop: true }).map((r) => r.quiet === true)).toEqual([true, false, false]);
+    expect(reviewSteps([save('Click "Save" to keep it'), save('Click "Save all"'), save('Post it for 2026-09-30')], { desktop: true, rowWords: rowTargetWords }).map((r) => r.quiet === true)).toEqual([true, false, false]);
   });
 
   it('a browser step\'s sentence comes from the step itself; the description stands beside it only when it says something else', () => {
@@ -1153,11 +1159,11 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const choose = (option: string) => ({ intent: 'Choose {{var.company_code}} in Company code', select: { field: { uia: { path: [{ name: 'Company code' }] } }, option } });
     const doc = { surface: 'desktop', name: 'erp', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [choose('{{var.company_code}}')] };
     // Approved with the variable: the description says what the step does.
-    expect(reviewSteps(doc.steps, { desktop: true })).toEqual([{ text: 'Choose an item in Company code', marks: ['variable company_code'] }]);
+    expect(reviewSteps(doc.steps, { desktop: true, rowWords: rowTargetWords })).toEqual([{ text: 'Choose an item in Company code', marks: ['variable company_code'] }]);
     // The value changed to a fixed 2000 on the change page, the description left as it was: no variable mark, and the
     // description shows beside the sentence as saying something else.
     const fixed = { ...doc, steps: [choose('2000')] };
-    expect(reviewSteps(fixed.steps, { desktop: true })).toEqual([{ text: 'Choose "2000" in Company code', describedAs: 'Choose {{var.company_code}} in Company code', quiet: true, marks: [] }]);
+    expect(reviewSteps(fixed.steps, { desktop: true, rowWords: rowTargetWords })).toEqual([{ text: 'Choose "2000" in Company code', describedAs: 'Choose {{var.company_code}} in Company code', quiet: true, marks: [] }]);
     // A browser step alike.
     expect(reviewSteps([{ intent: 'Type {{var.code}} into Code', fill: { field: { label: 'Code' }, value: '2000' } }], { desktop: false, shownUrl: (u: string) => u })[0].marks).toEqual([]);
     const { ran } = changePath('erp', [{ id: 1, name: 'erp', version: 1, steps: JSON.stringify(doc), status: 'active' }]);

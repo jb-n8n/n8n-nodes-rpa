@@ -1,8 +1,9 @@
 # AGENTS.md: build RPA bots with n8n
 
-This guide is for coding agents (Claude Code, Codex or any other harness) that build RPA bots for a person with the
-`n8n-nodes-rpa` package and the n8n MCP server. To change this repository itself, read
-[CONTRIBUTING.md](CONTRIBUTING.md) instead.
+**For:** coding agents (Claude Code, Codex or any other harness) that build RPA bots for a person with the
+`n8n-nodes-rpa` package and the n8n MCP server. **What:** the rules you keep, what the person sets up, and how to write,
+check, try, hand over, wire and repair a bot. To change this repository itself, read [CONTRIBUTING.md](CONTRIBUTING.md)
+instead.
 
 Paths such as `docs/reference/steps.md` are in the repository, https://github.com/jb-n8n/n8n-nodes-rpa. The npm
 package carries this file, the skill (`skills/rpa-bot-builder/SKILL.md`), the step schema
@@ -93,7 +94,9 @@ credential slot, Allow Private Network), never replaces what is set, and says wh
    with `-WithBrowser`, or a hosted one. `n8n-nodes-rpa setup --browser-url <ws-url>`, with the token in
    `RPA_BROWSER_TOKEN`, makes the credential
    ([Where the browser runs](docs/reference/operator.md#where-the-browser-runs)).
-   Desktop bots need the Windows machine with the RPA package instead, connected with
+   Desktop bots need a Windows machine with the RPA package instead. When the machines dial out to RPA Control, n8n
+   is connected to it with `n8n-nodes-rpa setup --control <url> --control-key-file <file> --control-pool <pool>`
+   ([RPA Control install](docs/install/rpa-control.md)); one machine n8n connects to directly, with
    `n8n-nodes-rpa setup --windows` ([Your first Windows desktop bot](docs/guides/desktop-bot.md)).
 3. **An RPA Site Login for each site that signs in.** The person makes it in n8n: **Login Page URL**, **Username**,
    **Password**, **TOTP Secret** when the site asks for an authenticator code, and the lists that limit the run:
@@ -310,7 +313,7 @@ rows: the RPA workflows make them. Reading them is fine.
 | To | Use |
 |---|---|
 | Learn the RPA node's fields | `get_node_types` for `n8n-nodes-rpa.playwright` |
-| Pick credentials | `list_credentials` filtered by type: `playwrightBrowserApi` (RPA Browser), `playwrightSiteLoginApi` (RPA Site Login), `rpaDesktopRunnerApi` (RPA Desktop Runner), `rpaSecretVariablesApi` (RPA Secret Variables), and on Run Steps nodes `rpaStepVerifyApi` (RPA Step Verification, which checks signatures and cannot approve; never `playwrightScriptSigningApi`). Bind each by its id. You cannot make credentials: the person does |
+| Pick credentials | `list_credentials` filtered by type: `playwrightBrowserApi` (RPA Browser), `playwrightSiteLoginApi` (RPA Site Login), `rpaDesktopRunnerApi` (RPA Desktop Runner), `rpaControlApi` (RPA Control, for desktop runs through RPA Control and the work queue nodes), `rpaSecretVariablesApi` (RPA Secret Variables), and on Run Steps nodes `rpaStepVerifyApi` (RPA Step Verification, which checks signatures and cannot approve; never `playwrightScriptSigningApi`). Bind each by its id. You cannot make credentials: the person does |
 | Build a workflow | `create_workflow_from_code`, `validate_workflow`, `get_workflow_details`, `publish_workflow` |
 | Change a workflow | `update_workflow`, never on the approval workflows or RPA: Coding agent access |
 | Test the wiring | `test_workflow`, with the RPA node pinned on purpose |
@@ -599,9 +602,12 @@ person for it before anything else. Only when the key cannot be had does a deskt
 a Windows machine: **RPA: One-time sign-in code** with `source` `app` and the sample
 `docs/samples/authenticator-code.steps.json`.
 
-**Windows apps.** A desktop bot needs the Windows machine with the RPA package, connected with
-`n8n-nodes-rpa setup --windows` (the person runs it), and an administrator who allows each app in the machine's
-policy ([Your first Windows desktop bot](docs/guides/desktop-bot.md)). Its steps are best recorded by the person with
+**Windows apps.** A desktop bot needs a Windows machine with the RPA package, and an administrator who allows each app
+in the machine's policy ([Your first Windows desktop bot](docs/guides/desktop-bot.md)). n8n reaches the machine in one
+of two ways, and the person runs the setup command for it: directly, with
+`n8n-nodes-rpa setup --windows` and the **RPA Desktop Runner** credential, or through RPA Control, with
+`n8n-nodes-rpa setup --control <url> --control-key-file <file>` and the **RPA Control** credential. Ask the person
+which one their machines use. Its steps are best recorded by the person with
 **RPA Recorder**, which reads the app's controls; you may also write them with the desktop verbs and UI Automation
 locators, and `steps check` checks them. `try` refuses desktop steps: never send desktop steps with `approve` either.
 The first version of a desktop bot goes through the import form: the person uploads the steps there, they are not run
@@ -609,6 +615,15 @@ before approval, the approver ticks the steps that save, send or submit, and app
 email when the form's approval is set to by email. A password the bot types is a variable an **RPA Secret Variables**
 credential holds, with the app in its **May Be Typed Into**. Then `n8n-nodes-rpa workflow new --pattern desktop-bot
 --bot <name> --json`, with the **RPA Desktop Runner** credential bound by id.
+
+**Through RPA Control.** The workflow the import form hands over goes through RPA Control when the form passes RPA
+Control on (`setup --control <url> --control-key-file <file> --control-pool <pool>`, or the credential picked on
+**Import steps** in the slot "only passed on to the workflow file"); without a pool, its **Pool Name** is left to fill
+in. `desktop-bot` runs on the direct connection. For machines that dial out to RPA Control, change four fields on the
+RPA node that runs the steps (**Run steps** in `desktop-bot`): **Desktop Connection** to **Through RPA Control**, the **RPA Control** credential (`rpaControlApi`,
+bound by id), **Machine or Pool** (**A Pool**, or **One Machine** for one named machine), and **Pool Name** or
+**Machine Name**, which the person gives ([Through RPA Control](docs/reference/operations.md#through-rpa-control)).
+`queue-work-items` runs through RPA Control already.
 
 **Desktop repairs by email.** A desktop repair does arrive for approval by email, like a browser one: **RPA: Approve by
 email** mails the approver every step of the repaired version, says which ones the repair changed or added and which

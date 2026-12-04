@@ -1,0 +1,7 @@
+# The work queue load test's one change to the RPA Control end-to-end stack (images/control/test/load/queue-load.sh
+# starts it with docker-compose.yml, docker-compose.queue.yml and deploy/test/control-e2e.compose.yml, profile desktop):
+# RPA Control's database is PostgreSQL 17, the image ci.yml's control-db job tests with, instead of the stack's 16.
+# Test-only: never part of a real stack.
+services:
+  control-db:
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24

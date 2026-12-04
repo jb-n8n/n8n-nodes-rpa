@@ -1,5 +1,8 @@
 # Security reference
 
+**For:** security reviewers and whoever runs the parts. **What:** what a run may do, what approval covers, where each
+key and secret lives, and the risks the project accepts.
+
 This page says what a run may do, what signing and approval cover, where secrets live, and the risks the project
 accepts. It describes what the software does. It does not promise that nothing can go wrong: read it as the rules you
 can check, and report a gap as [`SECURITY.md`](../../SECURITY.md) describes.
@@ -32,7 +35,7 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 **What every browser run does.**
 - It blocks a site on your own network (loopback, private, link-local, shared address space, and Azure's host address
   168.63.129.16) as a literal address, as a name that resolves to one, and on every redirect hop, unless **Allow
-  Private Network** is on. The checks run in n8n's process ([Operator guide](operator.md#address-checks-run-in-n8n)).
+  Private Network** is on. The checks run in n8n's process ([n8n operator reference](operator.md#address-checks-run-in-n8n)).
   With a remote browser, a name whose answer changes can still lead the browser to such an address: see
   [Names a remote browser looks up](#names-a-remote-browser-looks-up).
 - It allows only `http` and `https`, and refuses a URL with a user name or password in it.
@@ -188,7 +191,7 @@ checks that the command line works on the running n8n's database. A credential's
 a file only its user can read, which is removed right after, never in a command's arguments.
 
 **What a second setup run changes.** On a form it finds, the setup command fills only empty slots: the RPA Desktop
-Runner and the RPA Browser on **Import steps**, the Site Login that `--site-login` or `--sample-site` names on
+Runner, the RPA Browser and (`--control`) RPA Control with its pool (`--control-pool`) on **Import steps**, the Site Login that `--site-login` or `--sample-site` names on
 **Import steps** and **Sign steps** (not beside another Site Login), and **Allow Private Network** on **Import steps**
 when `--allow-private-network` or `--sample-site` asks for it and the form has no value for it. A credential that is
 set, or Allow Private Network turned off by hand, stays as it is, and the command says what was set and what was not.
@@ -809,8 +812,27 @@ the gated keys and the export folder. n8n cannot switch it off.
   refused before any row is read, or at a hidden cell anywhere in the column, so no step can find out a hidden value
   by trying values. A read of such a cell of the row is refused too. The value a row target compares is in no message
   and no log.
-- Whoever holds the RPA Desktop Runner credential can do whatever a marked write could do in the allowed apps. Protect
-  it as you would the n8n instance.
+- Whoever holds the key that reaches a machine can do whatever a marked write could do in the allowed apps. Protect
+  each as you would the n8n instance:
+  - **The RPA Desktop Runner credential** (the direct connection): the runner's token and certificate fingerprint, for
+    one machine.
+  - **The RPA Control credential's client key** (`rpa_ck_…`): every machine of the pools it names. `control key create`
+    gives it pools (`--pools`), work queues (`--queues`) or both, at least one, and an optional expiry (`--expires`). A
+    key reaches no pool and no queue it does not name; a key with queues only reaches no machine. `--audit` makes an
+    audit key instead: it reaches no pool or queue and only posts the RPA node's audit events (`POST /v1/audit`), and
+    RPA Control refuses a key for pools or queues there. The credential stores the key with RPA Control's address
+    (`rpa_ck_…@host`) and sends it to that address only; RPA Control keeps only the SHA-256 of each of its values.
+    `control key rotate` adds a second value, and `control key revoke` ends a value or the key at once
+    ([Admin API](../../images/control/README.md#admin-api)).
+  - **The machine key**, on each machine that dials out to RPA Control: an ECDSA P-256 key in the Windows machine key
+    store, made not exportable and usable by SYSTEM only (the RPA Supervisor). The machine signs its enrollment and every
+    connection with it. A local administrator can still use it. `control revoke <name>` refuses the machine and its key
+    for good.
+  - **The enrollment token** (`rpa_et_…`): whoever holds it can enroll a machine into its one pool, and that machine is
+    then given the pool's runs, with the values they send, unless `RPA_CONTROL_APPROVE_NEW_MACHINES=1` keeps it
+    `pending` until an admin approves it. It has 1 to 500 uses (1 by default) and lasts 1 to 168 hours (24 by
+    default); RPA Control keeps only its SHA-256, and `control token revoke <id>` ends it at once
+    ([Enrollment](../../images/control/README.md#enrollment)).
 - The installer adds the browser beside the runner only with `-WithBrowser`. With it, whoever holds the browser token
   acts as the bot user through the browser, which the runner's policy does not limit. Add it only when your bots need a
   browser on that machine. The [Windows guide](../install/windows.md#who-can-reach-the-ports) says more.
@@ -920,7 +942,7 @@ none. This product does not claim conformance to CNSA 2.0.
 | n8n to RPA Control: the RPA node's runs, its credential test and List Machines, with TLS served by RPA Control | n8n runs on Node.js 22.20 or later (24.5 or later on Node.js 24). RPA Control offers `X25519MLKEM768` first (the Node.js of its image has the hybrid groups), and so does n8n. | The RPA Control credential test ends with the key exchange of the connection that carried the client key, for example `Key exchange: X25519MLKEM768 (post-quantum).` or `Key exchange: X25519 (not post-quantum).` n8n on Node.js 24.19 or later names every group. n8n on Node.js 22 names classical groups only: for a TLS 1.3 connection whose group it does not name, the test ends with `Key exchange: not named by this Node.js version (Node.js 22 names classical groups only; Node.js 24.19 or later names every group).` To be sure, use `RPA_CONTROL_TLS_POST_QUANTUM=require` (below). |
 | A Windows machine to RPA Control | The machine's connections use Windows' own TLS, which offers a hybrid ML-KEM group only on the Windows builds Microsoft lists ([Windows 11 24H2 or later and Windows Server 2025](https://learn.microsoft.com/en-us/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)), and only after an administrator turned the groups on: they are off by default ([Windows fleet, Post-quantum key exchange](../install/windows-fleet.md#post-quantum-key-exchange)). Windows Server 2019 has no TLS 1.3 at all. | On the machine, `rpa status` says `Post-quantum key exchange (Windows TLS): on (x25519_mlkem768 first)` or `off, or this Windows build does not have it`. With `RPA_CONTROL_TLS_POST_QUANTUM=require`, RPA Control refuses every machine that does not use a hybrid group, so a machine that connects uses one. |
 | RPA Control behind a load balancer or an ingress that ends TLS (and the console behind your TLS proxy) | That proxy's TLS settings decide. Between the proxy and RPA Control the traffic is plain HTTP on your network. On AWS with the `aws-ecs-control` module and `type = "application"`, the listener's `load_balancer.ssl_policy` decides; the module's default, `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, accepts TLS 1.3 and 1.2 and offers the hybrid groups on TLS 1.3, and `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` accepts TLS 1.3 only ([module README, Post-quantum key exchange](../../deploy/terraform/modules/aws-ecs-control/README.md#post-quantum-key-exchange)). With `type = "network"`, TLS passes through to RPA Control and the rows above apply. An ingress controller offers what its TLS library and its settings offer (for ingress-nginx, the OpenSSL it is built with and its `ssl-ecdh-curve` option). | The credential test, as above: it names what n8n and the proxy agreed. `RPA_CONTROL_TLS_POST_QUANTUM=require` cannot be used here: RPA Control refuses to start with it when it does not serve TLS itself. |
-| n8n to the browser service | With TLS on the browser gate (`wss://`: `BROWSER_GATE_TLS_KEY_FILE` and `BROWSER_GATE_TLS_CERT_FILE`, or the browser on a Windows machine), the gate is a Node.js server with Node's default groups and n8n offers `X25519MLKEM768` first: post-quantum when both run Node.js 22.20 or later (24.5 or later on Node.js 24). Inside one Compose project or one Kubernetes namespace the default address is `ws://`: no TLS at all, so that traffic is not encrypted, post-quantum or otherwise ([Operator guide](operator.md)). | No test names it. |
+| n8n to the browser service | With TLS on the browser gate (`wss://`: `BROWSER_GATE_TLS_KEY_FILE` and `BROWSER_GATE_TLS_CERT_FILE`, or the browser on a Windows machine), the gate is a Node.js server with Node's default groups and n8n offers `X25519MLKEM768` first: post-quantum when both run Node.js 22.20 or later (24.5 or later on Node.js 24). Inside one Compose project or one Kubernetes namespace the default address is `ws://`: no TLS at all, so that traffic is not encrypted, post-quantum or otherwise ([n8n operator reference](operator.md)). | No test names it. |
 | n8n to a Windows runner directly (`-AllowFrom`) | The runner serves TLS with Windows' own TLS: post-quantum only where Windows has the groups and an administrator turned them on, as for a Windows machine above. n8n offers `X25519MLKEM768` first. | No test names it. |
 | RPA Control to PostgreSQL | The database URL asks for TLS (`sslmode`), and the server is PostgreSQL 18 or later, built with OpenSSL 3.5 or later, with `ssl_groups` naming `X25519MLKEM768`. PostgreSQL 16 and 17 cannot. RPA Control offers the group first. The `aws-ecs-control` module's RDS database is PostgreSQL 18 with a parameter group whose `ssl_groups` is `X25519MLKEM768:X25519:prime256v1`, where RDS's own default for 18 has no ML-KEM group ([module README, Post-quantum key exchange](../../deploy/terraform/modules/aws-ecs-control/README.md#post-quantum-key-exchange)). In the Compose stack the database connection has no TLS at all: it stays on the one Compose network. | The server's settings. |
 | RPA Control to the audit receiver, and the RPA node's own audit events | RPA Control offers `X25519MLKEM768` first, and so does n8n on Node.js 22.20 or later. The receiver's TLS decides. | The receiver's settings. |

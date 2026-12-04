@@ -76,17 +76,19 @@ describe('the backup and threat model pages', () => {
   });
 
   it('name no feature that is not shipped', () => {
+    // Work queues, RPA: Operations and the audit route through RPA Control (/v1/audit) shipped in 0.3, so the pages
+    // describe them; the tests below pin what they say against the code.
     for (const [name, text] of Object.entries(doc)) {
-      // n8n's own queue mode is n8n's; RPA Control's work queues are not described here.
-      expect(text.replaceAll('queue mode', 'scaling mode').match(/\bqueues?\b/gi) ?? [], name).toEqual([]);
-      for (const word of ['RPA: Operations', 'endpoint-security', 'Endpoint security', 'audit intake', '/v1/audit', 'work item']) {
+      for (const word of ['endpoint-security', 'Endpoint security', 'work item']) {
         expect(text.toLowerCase(), `${name}: ${word}`).not.toContain(word.toLowerCase());
       }
     }
   });
 
   it('name Playwright only where they mean Playwright itself or a stored identifier', () => {
-    const keep = ['playwright_steps', 'playwright_runs', REDIS_KEY_PREFIX, BREAKER_KEY, "Playwright's Browser Server protocol"];
+    // The earlier review (threat model) names Playwright itself: its server, what it exposes, and its package.
+    const keep = ['playwright_steps', 'playwright_runs', REDIS_KEY_PREFIX, BREAKER_KEY, "Playwright's Browser Server protocol",
+      'a Playwright server', 'what Playwright exposes', '`playwright-core`'];
     for (const [name, text] of Object.entries(doc)) {
       let rest = text;
       for (const k of keep) rest = rest.replaceAll(k, '');
@@ -121,16 +123,59 @@ describe('the backup and restore page', () => {
     expect(doc.backup.slice(first)).toMatch(/^\n## The stores\n\n\| Store \| What it holds \| How often it changes \| What you lose without it \|/);
   });
 
-  it("names every table of RPA Control's database (but the work queues')", () => {
+  it("names every table of RPA Control's database", () => {
     const tables = new Set<string>();
     for (const f of readdirSync(new URL('images/control/migrations/', root)).filter((n) => n.endsWith('.sql'))) {
       for (const m of read(`images/control/migrations/${f}`).matchAll(/CREATE TABLE (?:IF NOT EXISTS )?([a-z_]+)/g)) tables.add(m[1]);
     }
     expect(tables.size).toBeGreaterThan(8);
-    for (const table of tables) {
-      if (table === 'queues' || table === 'items') continue;
-      expect(text, table).toContain(`\`${table}\``);
-    }
+    expect(tables).toContain('queues');
+    expect(tables).toContain('items');
+    for (const table of tables) expect(text, table).toContain(`\`${table}\``);
+  });
+
+  it('says what a restore to an earlier point does to work queue items, as the queue code does it', () => {
+    const migrations = 'images/control/migrations/';
+    const queues = read('images/control/src/queues.mjs');
+    // The statuses an item can have.
+    expect(read(`${migrations}0011_queue_items_served.sql`)).toContain("CHECK (status IN ('new', 'deferred', 'in_progress', 'done', 'failed', 'review'))");
+    expect(text).toContain('status (`new`, `deferred`, `in_progress`, `done`, `failed`, `review`)');
+    // A lock that runs out puts an item in review, never back to new; the claimer's late complete ends that review.
+    expect(flat(read(`${migrations}0011_queue_items_served.sql`))).toContain('A lock that runs out puts an item in review, never back to new');
+    expect(queues).toContain("`UPDATE items SET status = 'review', locked_until = NULL, updated_at = now()");
+    expect(queues).toContain("reason: 'late_complete'");
+    expect(text).toContain('goes to `review` once its lock has run out, never back to `new`, unless the bot that holds that lock reports first');
+    // A complete under a lock the database does not hold is refused.
+    expect(queues).toContain("if (row === undefined || !sameToken(row.lock_token, request.lockToken)) throw lockLost();");
+    expect(text).toContain('A bot that still works on it is refused when it reports (`lock_lost`), as its lock is not in the restored database');
+    // An add skips a reference the queue holds.
+    expect(queues).toContain('ON CONFLICT (queue, reference) WHERE reference IS NOT NULL DO NOTHING');
+    expect(text).toContain('A workflow that adds it again under the same reference adds it once: a reference the queue holds is skipped.');
+    // Only an item in review is decided by hand.
+    expect(queues).toContain("'Only an item in review can be resolved.'");
+    expect(text).toContain('Only an item in `review` can be decided by hand: `control item resolve <id> --to new|done|failed`');
+    // RPA Control records no event for an add or a done: its queue events are these four.
+    const events = read('images/control/src/audit.mjs');
+    const list = events.slice(events.indexOf('export const AUDIT_EVENTS'), events.indexOf('export const AUDIT_DELIVERY'));
+    expect([...list.matchAll(/'(queue\.[a-z.]+)':/g)].map((m) => m[1])).toEqual(['queue.item.failed', 'queue.item.review', 'queue.item.resolve', 'queue.peek']);
+    expect(text).toContain('RPA Control records no event when an item is added or done');
+  });
+
+  it('says what RPA: Operations deletes and keeps, from its template', () => {
+    const template = read('packages/n8n-nodes-rpa/templates/operations.json');
+    expect(template).toMatch(/"name": "retentionDays",\s*"value": 90,/);
+    expect(template).toContain("$getWorkflowStaticData('global')");
+    expect(text).toContain('`playwright_runs` rows past its **Retention days** (90 by default) and `rejected` or `superseded` rows of `playwright_steps`');
+    expect(text).toContain('in **RPA: Operations** the alerts it has mailed and its last retention passes');
+  });
+
+  it("says where the node's audit events wait on each route", () => {
+    // A block comment's sentences, without its line starts.
+    const direct = flat(read('packages/n8n-nodes-rpa/nodes/Playwright/audit/direct.ts').replace(/^\s*\* ?/gm, ''));
+    expect(direct).toContain('Through RPA Control an event waits until it is stored');
+    expect(direct).toContain('Events that wait when the process stops are lost on either route');
+    expect(text).toContain('Posted to RPA Control (`audit.clientKeyFile`), each waits until RPA Control has stored it');
+    expect(text).toContain('On either route, those still waiting when the process stops are lost');
   });
 
   it('links the signing-key text instead of copying it', () => {
@@ -213,7 +258,7 @@ describe('the threat model', () => {
 
   it('answers each main threat, with a test or a page', () => {
     const table = doc.threats.slice(doc.threats.indexOf('## The main threats'), doc.threats.indexOf('## Accepted risks'));
-    for (const threat of ['A bot changed after approval', 'A stolen client key', 'A stolen enrollment token', 'A hostile machine', 'A hostile page or desktop app steering AI repair',
+    for (const threat of ['A bot changed after approval', 'A stolen client key', 'A work queue item run twice', 'A stolen enrollment token', 'A hostile machine', 'A hostile page or desktop app steering AI repair',
       'A secret reaching a log, an audit event or the model', 'A replica impersonating the leader', 'An editor avoiding the audit trail']) {
       const row = table.split('\n').find((l) => l.startsWith(`| **${threat}** |`));
       expect(row, threat).toBeDefined();
@@ -241,5 +286,37 @@ describe('the threat model', () => {
   it('says that Require Signed Steps is a node setting no event records', () => {
     const row = doc.threats.split('\n').find((l) => l.startsWith('| **An editor avoiding the audit trail** |'))!;
     expect(row).toContain('**Require Signed Steps** is a setting of the node, so whoever may edit the workflow can turn it off; no event records the setting');
+  });
+
+  it('says what a client key reaches, and that an audit key only posts audit events, as RPA Control checks it', () => {
+    const audit = flat(read('images/control/migrations/0010_audit_keys.sql'));
+    expect(audit).toContain('CHECK (NOT audit OR (cardinality(pools) = 0 AND cardinality(queues) = 0))');
+    expect(audit).toContain('A key for pools or queues -- is refused on /v1/audit.');
+    expect(text).toContain('An audit key reaches no pool or queue and only posts audit events; a key for pools or queues is refused on `/v1/audit`.');
+    const row = doc.threats.split('\n').find((l) => l.startsWith('| **A stolen client key** |'))!;
+    expect(row).toContain('the key reaches only its pools and queues, and an audit key only `POST /v1/audit`');
+  });
+
+  it('says that a lock that runs out puts a work queue item in review, and who takes it out', () => {
+    expect(flat(read('images/control/migrations/0011_queue_items_served.sql'))).toContain('A lock that runs out puts an item in review, never back to new');
+    const queues = read('images/control/src/queues.mjs');
+    expect(queues).toContain("else if (request.submitted === true) [status, failureKind] = ['review', 'system'];");
+    expect(queues).toContain("reason: 'late_complete'");
+    expect(text).toContain('A queue item whose lock runs out goes to review, never back to `new`');
+    const row = doc.threats.split('\n').find((l) => l.startsWith('| **A work queue item run twice** |'))!;
+    expect(row).toContain('A lock that runs out puts the item in review, never back to `new`');
+    expect(row).toContain('or by a late complete from the bot that held it');
+  });
+
+  it('keeps the earlier security review as its last section, marked with its date and scope, and the old page as a stub', () => {
+    const earlier = doc.threats.slice(doc.threats.indexOf('\n## Earlier review\n'));
+    expect(earlier.length).toBeGreaterThan(1000);
+    expect(earlier.split('\n## ').length, 'the last section').toBe(2);
+    expect(earlier).toContain('**October 2026, scope 0.1, superseded by the key-pair approvals in 0.3.**');
+    expect(earlier).toContain('### Findings and fixes');
+    expect(earlier).toContain('### Residual risk');
+    const stub = read('docs/security-review.md');
+    expect(stub.trim().split('\n').length).toBeLessThan(8);
+    expect(stub).toContain('(reference/threat-model.md#earlier-review)');
   });
 });

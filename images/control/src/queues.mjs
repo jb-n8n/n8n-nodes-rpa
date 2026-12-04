@@ -51,8 +51,12 @@ import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { foldName, foldSql } from './names.mjs';
 
-/** The sweeper: how often it runs on the replica that leads, and how many items each of its steps takes per round. */
-export const SWEEP = Object.freeze({ intervalMs: 5_000, batch: 500 });
+/**
+ * The sweeper: how often a round runs on the replica that leads, and how much each of its three jobs (locks that ran
+ * out, deferred items whose time came, finished items past retention) takes in a round: one batch after another, each
+ * its own statement and transaction, while a batch comes back full, for at most batchesPerRound batches and msPerJob.
+ */
+export const SWEEP = Object.freeze({ intervalMs: 5_000, batch: 500, batchesPerRound: 20, msPerJob: 2_000 });
 /** The admin API's list: items per page at most. */
 export const ADMIN_PAGE = 100;
 
@@ -168,11 +172,16 @@ function sizeRefusal(err, field) {
  * @param {{ pool: { query: Function }, writes: { query: Function, connect: Function }, log: any,
  *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[] } | undefined>,
  *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
- *   now?: () => number, sweepMs?: number }} options pool: reads; writes: the leader's checked writes (leader.mjs
- *   fenced); actor: who the sweeper's events name (the replica); now: the wall clock the defer window is checked
- *   against; sweepMs: how often the sweeper runs (0: only when sweep() is called)
+ *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number }} options pool: reads;
+ *   writes: the leader's checked writes (leader.mjs fenced); actor: who the sweeper's events name (the replica); now:
+ *   the wall clock the defer window is checked against; sweepMs: how often the sweeper runs (0: only when sweep() is
+ *   called); sweepLimits: a round's batch, batches and time per job (tests make them small); clock: the monotonic
+ *   clock a job's time is measured on
  */
-export function createQueues({ pool, writes, log, lookupClientKey, audit, leading = () => true, actor = () => 'replica:unknown', now = Date.now, sweepMs = SWEEP.intervalMs }) {
+export function createQueues({
+  pool, writes, log, lookupClientKey, audit, leading = () => true, actor = () => 'replica:unknown', now = Date.now, sweepMs = SWEEP.intervalMs,
+  sweepLimits = SWEEP, clock = () => performance.now(),
+}) {
   /** Waiting claims: { queue (folded name), wake(reason) }. */
   const waiters = new Set();
   /** Waiting claims per client key id. */
@@ -525,39 +534,78 @@ export function createQueues({ pool, writes, log, lookupClientKey, audit, leadin
 
   // ---- the sweeper
 
-  /** One round: locks that ran out go to review, deferred items whose time came to new, finished items past retention away. */
-  async function sweep() {
-    if (!leading()) return { review: 0, ready: 0, deleted: 0 };
-    const expired = await inTransaction(writes, async (c) => {
+  // The three jobs of a round. Each takes one batch in one statement and transaction and resolves to the queues of the
+  // items it moved (one entry per item; none for a deletion), so a job never holds rows longer than one batch.
+  const JOBS = {
+    /** Locks that ran out: to review, with an alert event each, in the batch's own transaction. */
+    review: () => inTransaction(writes, async (c) => {
       const { rows } = await c.query(
         `UPDATE items SET status = 'review', locked_until = NULL, updated_at = now()
           WHERE id IN (SELECT id FROM items WHERE status = 'in_progress' AND locked_until <= now() ORDER BY locked_until LIMIT $1 FOR UPDATE SKIP LOCKED)
           RETURNING id, queue, reference, attempts`,
-        [SWEEP.batch],
+        [sweepLimits.batch],
       );
       for (const r of rows) {
         await recordEvent(c, 'queue.item.review', {
           actor: actor(), queue: r.queue, item: { id: String(r.id), reference: r.reference ?? undefined }, status: 'review', attempt: r.attempts, reason: 'lock_expired', alert: true,
         });
       }
-      return rows;
-    });
-    const ready = await writes.query(
+      return rows.map((r) => r.queue);
+    }),
+    /** Deferred items whose time came: new again. */
+    ready: async () => (await writes.query(
       `UPDATE items SET status = 'new', defer_until = NULL, updated_at = now()
         WHERE id IN (SELECT id FROM items WHERE status = 'deferred' AND defer_until <= now() ORDER BY defer_until LIMIT $1 FOR UPDATE SKIP LOCKED)
         RETURNING queue`,
-      [SWEEP.batch],
-    );
-    const deleted = await writes.query(
-      `DELETE FROM items WHERE id IN (
-         SELECT i.id FROM items i JOIN queues q ON q.name = i.queue
-          WHERE i.status IN ('done', 'failed') AND i.updated_at < now() - make_interval(days => q.retention_days)
-          LIMIT $1 FOR UPDATE OF i SKIP LOCKED)`,
-      [SWEEP.batch],
-    );
-    for (const queue of new Set([...expired.map((r) => r.queue), ...ready.rows.map((r) => r.queue)])) notify(queue);
-    if (expired.length > 0) log.warn('queue items went to review: their lock ran out', { count: expired.length });
-    return { review: expired.length, ready: ready.rowCount, deleted: deleted.rowCount };
+      [sweepLimits.batch],
+    )).rows.map((r) => r.queue),
+    /** Done and failed items past their queue's retention: deleted (review is kept until a person decides). */
+    deleted: async () => {
+      const r = await writes.query(
+        `DELETE FROM items WHERE id IN (
+           SELECT i.id FROM items i JOIN queues q ON q.name = i.queue
+            WHERE i.status IN ('done', 'failed') AND i.updated_at < now() - make_interval(days => q.retention_days)
+            LIMIT $1 FOR UPDATE OF i SKIP LOCKED)`,
+        [sweepLimits.batch],
+      );
+      return Array.from({ length: r.rowCount ?? 0 });
+    },
+  };
+
+  /**
+   * One job's turn in a round: a batch, and another while the last came back full, at most batchesPerRound batches and
+   * msPerJob (whichever comes first), and only while this replica leads. Reaching a bound is not an error: the rest
+   * waits for the next round. The queues of moved items are woken after each batch. Resolves to the items it took.
+   */
+  async function sweepJob(name) {
+    const started = clock();
+    let items = 0;
+    for (let batches = 0; batches < sweepLimits.batchesPerRound && leading(); ) {
+      const queues = await JOBS[name]();
+      batches++;
+      items += queues.length;
+      for (const queue of new Set(queues)) if (queue) notify(queue);
+      if (queues.length < sweepLimits.batch || clock() - started >= sweepLimits.msPerJob) break;
+    }
+    return items;
+  }
+
+  /**
+   * One round: locks that ran out go to review, deferred items whose time came to new, finished items past retention
+   * away. A job that fails is logged and the other two still run; a replica that stops leading stops at its next batch.
+   */
+  async function sweep() {
+    const counts = { review: 0, ready: 0, deleted: 0 };
+    for (const name of Object.keys(counts)) {
+      if (!leading()) break;
+      try {
+        counts[name] = await sweepJob(name);
+      } catch (err) {
+        if (err?.code !== 'not_leader') log.error('the queue sweeper failed', { job: name, error: err });
+      }
+    }
+    if (counts.review > 0) log.warn('queue items went to review: their lock ran out', { count: counts.review });
+    return counts;
   }
 
   let timer;
@@ -566,9 +614,7 @@ export function createQueues({ pool, writes, log, lookupClientKey, audit, leadin
     timer = setInterval(() => {
       if (running || closed || !leading()) return;
       running = sweep()
-        .catch((err) => {
-          if (err?.code !== 'not_leader') log.error('the queue sweeper failed', { error: err });
-        })
+        .catch((err) => log.error('the queue sweeper failed', { error: err }))
         .finally(() => {
           running = undefined;
         });

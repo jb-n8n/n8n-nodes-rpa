@@ -1,73 +1,116 @@
 # Architecture
 
-How the parts of RPA for n8n fit together, for browser bots and Windows desktop bots. Every arrow is a connection one
-part makes to another; the labels say what travels over it.
+**For:** everyone, and security reviewers first. **What:** the parts of RPA for n8n, who connects to whom, and which
+part holds which key.
+
+Every arrow in the diagrams is a connection that one part opens to another; the label says what travels over it.
 
 ## The whole system
 
-Everything a bot needs lives in your n8n: the RPA node, the workflow templates the setup command installs, the Data
-Tables that hold each bot's signed steps and its run log, and the credentials. A person sets it up once, approves each
-bot, and approves each repair. A coding agent, when you use one, reaches n8n only through the n8n MCP server.
+```mermaid
+graph LR
+  PERSON["A person"]
+  subgraph N8N["n8n"]
+    NODE["RPA node"]
+    TRIG["RPA Queue Trigger"]
+  end
+  MODEL["Chat model"]
+  BROWSER["Browser service"]
+  CTRL["RPA Control"]
+  SITES["Websites"]
+  WIN["Windows Server machines"]
+  PG[("PostgreSQL")]
+  SIEM["Your SIEM"]
+  PERSON -- "approves every version" --> NODE
+  NODE -- "repairs" --> MODEL
+  NODE -- "token" --> BROWSER
+  BROWSER --> SITES
+  NODE -- "client key" --> CTRL
+  TRIG -- "client key" --> CTRL
+  CTRL ~~~ WIN
+  WIN -- "dial out on 443, machine key" --> CTRL
+  CTRL --> PG
+  CTRL -- "signed audit events" --> SIEM
+```
+
+The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
+
+**A person** approves every version of a bot, on the import form or by email, before it runs
+([Steps, approval and self-healing](#steps-approval-and-self-healing)).
+
+**n8n.** Everything a bot is lives in your n8n: the **RPA** node, the **RPA Queue Trigger**, the credentials, and two
+Data Tables, `playwright_steps` (each bot's approved, signed versions) and `playwright_runs` (the run log). Some parts
+can only be workflows: n8n lets only its own Data Table nodes write to Data Tables, passes a person's n8n sign-in only
+to its own form nodes, and shows agents only workflows through its MCP. So the setup command installs
+**RPA: Import and approve a bot** (the form where a person reviews and approves a bot), **RPA: Approved steps** (the one
+way a workflow reads a bot's approved steps) and **RPA: Coding agent access**, and updates them after an upgrade.
+**RPA: Approve by email** is needed for approval by email, which self-repair and coding agents use. The node finds
+these workflows by name, so keep the names ([Templates](reference/templates.md)).
+
+**The chat model** is the n8n model node you connect to Run Steps. Only AI repair and a browser first run with empty
+steps call it ([What the AI sees](#what-the-ai-sees)).
+
+**The browser service** runs Chromium behind a gate that checks a token. n8n opens a WebSocket to it with the address
+and token of the **RPA Browser** credential ([Browser bots](#browser-bots)).
+
+**RPA Control** is the service the Windows machines dial out to. It has two listeners:
 
 ```mermaid
 graph LR
-  P[Person / owner]
-  AG[Coding agent<br/>Claude Code, Codex]
-  CLI[n8n-nodes-rpa command<br/>setup, steps check,<br/>explain, copy-entry]
-  subgraph N8N [n8n, self-hosted]
-    MCP[n8n MCP server]
-    T7[RPA: Coding agent access<br/>try, approve, status]
-    T5[RPA: Import and approve a bot<br/>form and review page]
-    BOT[Bot workflows<br/>RPA example: Scheduled bot with self-repair, patterns]
-    NODE[RPA node<br/>Run / Import / Sign Steps]
-    T3[RPA: Approve by email<br/>email approval]
-    DT[(Data Tables<br/>playwright_steps<br/>playwright_runs)]
+  W["n8n: RPA node and RPA Queue Trigger"]
+  ADM["An admin: control commands, console"]
+  subgraph RC["RPA Control, one or two replicas"]
+    SVC["Service listener: the one https address"]
+    ADMIN["Admin listener: 127.0.0.1:8081 by default"]
   end
-  AP[Approver]
-  MAIL[Mail server]
-  LLM[Chat model<br/>Claude Sonnet 5.5]
-  BR[Browser service<br/>rpa-browser]
-  WIN[Windows machine<br/>RPA runner]
-  WEB[Websites]
-  APP[Windows apps]
-
-  AG -- MCP only --> MCP
-  AG -. offline .-> CLI
-  P -- setup --> CLI
-  CLI -- REST API or n8n CLI --> T5
-  CLI -- makes --> T7
-  MCP --> T7
-  P -- upload a bot --> T5
-  T7 -- try, import --> NODE
-  T5 -- import, test run --> NODE
-  BOT -- run active steps --> NODE
-  T7 -- approve --> T3
-  BOT -- repaired steps --> T3
-  T3 -- review mail --> MAIL --> AP
-  AP -- Approve link --> T3
-  T3 -- Sign Steps --> DT
-  T5 -- Sign Steps --> DT
-  BOT -- read steps through RPA: Approved steps, write run log --> DT
-  NODE -- AI repair --> LLM
-  NODE -- Playwright protocol --> BR
-  NODE -- desktop protocol --> WIN
-  BR --> WEB
-  WIN --> APP
+  M["Windows Server machines"]
+  PG[("PostgreSQL")]
+  SIEM["Your SIEM"]
+  IDP["Identity provider, OIDC"]
+  W -- "client key" --> SVC
+  ADM -- "admin key, or a console sign-in" --> ADMIN
+  SVC ~~~ M
+  M -- "dial out on 443, machine key" --> SVC
+  ADMIN -- "console sign-in" --> IDP
+  RC --> PG
+  RC -- "signed audit events" --> SIEM
 ```
 
-- **RPA: Import and approve a bot** is the form where you upload a bot, review every step and approve it.
-- **RPA: Approve by email** sends the review by email and signs the steps when the approver answers.
-- **RPA: Coding agent access** is what a coding agent calls: it tries steps with every write blocked and sends them for
-  approval.
-- **RPA example: Scheduled bot with self-repair** and the workflows the form hands over run the approved steps on a
-  schedule.
+The service listener is the one
+`https://` address that the machines and n8n both use (port 443 unless you name another). The admin listener
+(`127.0.0.1:8081` by default) serves the admin API, the console and the metrics, and is never on the address the
+machines dial. RPA Control keeps its state in a PostgreSQL database of its own, sends its audit events to your SIEM,
+and signs people in to the console through your identity provider (OpenID Connect). The console comes with the Helm
+chart and the `k8s-browser` module, or the image behind a proxy of your own; the compose stack and the Amazon ECS
+module do not offer it ([The RPA Control console](install/rpa-control-console.md)).
 
-These workflows are **dependencies** of the node, not optional extras. Some parts can only be workflows: n8n lets only
-its own Data Table nodes write to Data Tables, passes a person's n8n sign-in only to its own form nodes, and shows
-agents only workflows through its MCP. The setup command installs **RPA: Import and approve a bot**,
-**RPA: Approved steps** (which every workflow that runs an approved bot calls for its steps) and **RPA: Coding agent
-access** and updates them when you run it again after an upgrade; **RPA: Approve by email** is needed for approval by
-email, which self-repair and coding agents use. The node finds them by name, so keep those names.
+**The Windows Server pool.** Each machine runs the desktop runner, which drives apps through UI Automation, and the
+**RPA Supervisor**, a Windows service. The Supervisor keeps one outbound connection to RPA Control and opens no
+inbound port ([Windows desktop bots through RPA Control](#windows-desktop-bots-through-rpa-control)).
+
+**One Windows machine on the direct connection.** n8n connects to the runner on TCP 8765 itself. This is the way for a
+first look on one machine on n8n's network ([The direct connection](#the-direct-connection)).
+
+**A coding agent**, when you use one, reaches n8n only through the n8n MCP server and the workflow
+**RPA: Coding agent access**: it tries steps with every write blocked and sends them to a person for approval
+([AGENTS.md](../AGENTS.md)).
+
+### Who holds which key
+
+| Key | Where it is kept | What it allows |
+|---|---|---|
+| Browser token | The **RPA Browser** credential, and the gate's setting (`BROWSER_GATE_TOKEN_FILE` or `BROWSER_GATE_TOKEN`) | Open browser sessions |
+| Signing key (Ed25519 private key) | The **RPA Step Signing** credential, in the project that holds the approvals | Approve steps |
+| Public keys | The **RPA Step Verification** credential, on every workflow that runs bots | Check an approval, never make one |
+| Client key (`rpa_ck_…`) | The **RPA Control** credential | Runs on its pools and items of its queues, sent only to the address it is bound to |
+| Audit key | A file the instance policy names (`audit.clientKeyFile`) | Post the node's audit events to RPA Control, nothing else |
+| Enrollment token | A file the installer reads once | Enroll one machine into one pool |
+| Machine key (ECDSA P-256) | The Windows machine key store, not exportable | Prove the machine to RPA Control |
+| Admin key | A file on RPA Control's host (`RPA_CONTROL_ADMIN_KEY_FILE`), with an expiry | The admin commands, never from the command line |
+| Runner token | The **Connection Line** in the **RPA Desktop Runner** credential | The direct connection to one runner |
+
+The full list, with what each key protects against: [Security](reference/security.md) and the
+[threat model](reference/threat-model.md).
 
 ## Browser bots
 
@@ -77,136 +120,205 @@ The RPA node does not ship a browser. Its **RPA Browser** credential points at a
 
 ```mermaid
 graph LR
-  subgraph N8N [n8n container]
-    WF[Bot workflow<br/>schedule, Get active steps]
-    RS[Run Steps<br/>RPA node]
-    ENG[RPA engine<br/>policy, masking, traces]
-    VER[Signature check<br/>RPA Step Verification]
-    MODEL[Chat model node]
-    LOG[(playwright_runs)]
-    STEPS[(playwright_steps)]
-    APPR[RPA: Approve by email]
-    CODE[RPA: One-time sign-in code]
+  subgraph N8N["n8n"]
+    STEPS[("playwright_steps and playwright_runs")]
+    RS["Run Steps"]
+    VER["Signature check: RPA Step Verification"]
+    ENG["RPA engine: policy, masking, traces"]
+    MODEL["Chat model node"]
   end
-  subgraph BRC [rpa-browser container]
-    GATE[Gate :3000<br/>token check, up to 4 sessions]
-    PWS[Playwright run-server<br/>loopback :3001]
-    CHR[Chromium]
+  subgraph BRC["rpa-browser container"]
+    GATE["Gate on 3000: token check, up to 4 sessions"]
+    PWS["Playwright's server, loopback 3001"]
+    CHR["Chromium"]
   end
-  SITE[Portal website]
-  IDP[Mailbox / authenticator<br/>one-time codes]
-  LLM[Model provider<br/>Claude Sonnet 5.5]
-  OUT[Destination<br/>files, sheet, alert]
-
-  WF -- active row, through RPA: Approved steps --> STEPS
-  WF --> RS
+  SITE["The sites the Site Login lists"]
+  STEPS -- "approved steps, through RPA: Approved steps" --> RS
   RS --> VER
-  VER -- signature fits --> ENG
-  ENG -- ws://browser:3000 on the compose net,<br/>or wss:// + certificate fingerprint --> GATE
+  VER -- "signature fits" --> ENG
+  ENG -- "ws on the compose network, or wss with a certificate fingerprint" --> GATE
   GATE --> PWS --> CHR
-  CHR -- only Site Login sites;<br/>private addresses only if allowed --> SITE
-  ENG -- sign-in code --> CODE
-  CODE --> IDP
-  ENG -- page changed: drift --> MODEL
-  MODEL --> LLM
-  MODEL -- repaired steps,<br/>proved in a fresh browser --> APPR
-  APPR -- person approves:<br/>new signed version --> STEPS
-  RS -- rows, files, masked --> OUT
-  RS -- run log row --> LOG
+  CHR -- "private addresses only if allowed" --> SITE
+  ENG -- "page changed" --> MODEL
 ```
 
-- The engine checks the steps' signature before it opens a page, and lets the browser reach only the sites the Site
-  Login lists.
+- Run Steps checks the steps' signature before it opens a page, and the engine lets the browser reach only the sites
+  the **RPA Site Login** lists.
+- A sign-in that needs a one-time code gets it from **RPA: One-time sign-in code** (from an email, an authenticator
+  app on Windows, or a person).
 - Passwords, codes and secret variables are masked in every output, log and trace.
 - When a page changed, the connected chat model finds the new way. The engine proves the repaired steps in a fresh
-  browser, and they wait for a person's approval as the next version.
+  browser, with no model and no writes, and they wait for a person's approval as the next version.
 
-## Windows desktop bots
+Where the browser runs, its token gate and TLS: [n8n operator reference](reference/operator.md#where-the-browser-runs).
 
-A Windows machine runs the **RPA runner**, which drives apps through UI Automation. n8n connects to it with the
-**Connection Line** the installer prints: its address, a token and its certificate's fingerprint.
+## Windows desktop bots through RPA Control
+
+Nothing connects in to a Windows machine. Its RPA Supervisor dials out to RPA Control, and n8n's workers connect to
+the same address. RPA Control picks a free machine of the pool and passes the run's data between the two, unchanged:
+inside, n8n speaks the runner's own protocol, as it does on the direct connection.
 
 ```mermaid
-graph LR
-  subgraph N8N [n8n, any host]
-    WF[Bot workflow<br/>schedule, Get active steps]
-    RS[Run Steps<br/>desktop steps]
-    VER[Signature check<br/>and declared writes]
-    MODEL[Chat model node<br/>vision repair]
-    STEPS[(playwright_steps)]
-    APPR[RPA: Approve by email]
-    CRED[RPA Desktop Runner<br/>Connection Line]
-    FORM[RPA: Import and approve a bot<br/>form]
-  end
-  subgraph WINM [Windows machine]
-    SUP[RPA Supervisor<br/>Windows service, SYSTEM]
-    RDP[RDP to itself<br/>signs bot user in and out]
-    RUN[RPA runner<br/>wss :8765/rpa/v1]
-    POL[Local policy floor<br/>apps, write controls]
-    UIA[UI Automation<br/>FlaUI]
-    APP[Windows app<br/>ERP, etc.]
-    REC[RPA Recorder<br/>person records a bot]
-    INST[Get-Rpa.ps1 / Install-Rpa.ps1<br/>attested package, access rules]
-  end
-  LLM[Model provider<br/>Claude Sonnet 5.5]
-
-  WF -- active row, through RPA: Approved steps --> STEPS
-  WF --> RS --> VER
-  VER -- uses --> CRED
-  VER -- JSON-RPC over wss :8765,<br/>bearer token, pinned fingerprint --> SUP
-  SUP -- unattended: proxies the port --> RUN
-  VER -- attended: same protocol, direct --> RUN
-  SUP --> RDP --> RUN
-  RUN --> POL
-  RUN --> UIA --> APP
-  RUN -- drift: screenshot, secrets blacked out --> MODEL
-  MODEL --> LLM
-  MODEL -- probe clicks held back;<br/>repaired steps --> APPR
-  APPR -- person approves --> STEPS
-  REC -- saves steps file --> FORM
-  FORM -- review, approve, sign --> STEPS
-  INST -. installs .-> RUN
-  INST -. installs .-> SUP
+sequenceDiagram
+  participant W as n8n worker, Run Steps
+  participant C as RPA Control
+  participant S as RPA Supervisor
+  participant R as Runner
+  S->>C: machine leg /v1/machine, signed with the machine key
+  W->>C: worker leg /v1/connect, client key, pool erp
+  Note over W,C: waits for a free machine, 300 s by default
+  C->>S: open, with a channel id
+  S->>C: data channel /v1/data/id, signed again
+  C->>W: ready, with the machine's name
+  S->>R: sign the bot user in over Remote Desktop, then reach the runner
+  W->>R: steps, passed on by RPA Control and the Supervisor
+  R->>W: results and files
+  Note over W,R: a dropped channel resumes within the run's lease, 60 s by default
+  S->>R: sign the bot user out after the idle time, 15 s by default
 ```
 
-- **Attended**, a person is signed in and n8n connects to the runner directly.
-- **Unattended**, the **RPA Supervisor** service answers on the runner's port, signs the bot user in over a Remote
-  Desktop connection to the machine itself, and hands the connection to the runner.
-- The runner's local policy limits which apps it may start and which controls count as writes.
-- When an app changed, the chat model sees a screenshot with typed values and secrets blacked out; clicks that could
-  write are held back until a person approves the repaired steps.
+- **Enrollment.** An admin makes an enrollment token for one pool (`control token --pool <pool>`): 1 to 500 uses and
+  1 to 168 hours, 24 by default. The installer (`Get-Rpa.ps1 -ControlUrl … -EnrollmentTokenFile …`, or the MSI)
+  enrolls the machine once, and from then on the machine proves itself with its own key. A machine name is taken once.
+- **Approval of new machines.** With `RPA_CONTROL_APPROVE_NEW_MACHINES=1`, a new machine waits as `pending` until an
+  admin approves it (`control approve <name>`). `control revoke <name>` refuses a machine for good.
+- **Pools.** n8n asks for a pool (**Machine or Pool** → **A Pool**) or for one machine by name. With no free machine
+  within **Wait for a Free Machine (Seconds)**, the item fails `busy` (`no_free_machine`). A run lasts at most 10
+  minutes, the wait included.
+- **Client keys.** `control key create --pools <a,b>` makes the key for n8n, shown once and bound to RPA Control's
+  address; it reaches only the pools (and, with `--queues`, the queues) it names.
+- **A dropped connection.** A run resumes its data channel within its lease, and no step runs twice. Otherwise a drop
+  after the steps were sent ends the item with an unknown outcome.
+- **Two replicas** share the database: one leads, the other stands by and takes over
+  ([Two replicas](../images/control/README.md#two-replicas)).
+- On the machine, the runner works as on the direct connection: its local policy limits which apps it may start and
+  which controls count as writes. A machine that dials out has no browser (`-WithBrowser` is for the direct connection).
 - The Windows package is not code-signed (no Authenticode signature). Each file of the release has a build
   attestation and a SHA-256: check `Get-Rpa.ps1` with `gh attestation verify` before it runs.
 
-Details: [Operator guide](reference/operator.md), [Windows guide](install/windows.md),
-[Security](reference/security.md).
+Install: [Desktop bots through RPA Control](install/rpa-control.md); the machine's side:
+[Windows guide](install/windows.md); the wire format: [RPA Control protocol](reference/rpa-control-protocol.md).
 
-## Windows machines through RPA Control
+## Steps, approval and self-healing
 
-**RPA Control** sits between n8n and Windows machines that n8n cannot reach, or that work as a pool. Nothing connects
-in to the machine: its RPA Supervisor dials out to RPA Control's one `https://` address (443 unless you give another
-port), and so do n8n's workers. RPA Control pairs a run with a free machine of the pool and relays the run's data
-channel between them; the runner and its policy work as above.
+A bot is a list of steps. Nothing an import, a try or an AI repair makes runs as an approved version until a person
+approves it and Sign Steps signs it.
+
+```mermaid
+flowchart TD
+  A["Import form: a person reviews every step"] -- "Approve and sign" --> C["Sign Steps: private key in RPA Step Signing"]
+  C --> D[("playwright_steps")]
+  D -- "RPA: Approved steps" --> F["Run Steps: checks with the public keys in RPA Step Verification"]
+  F -- "page or window changed" --> G["AI repair and a proof run"]
+  G --> H["RPA: Approve by email"]
+  H -- "approved: the next version" --> C
+```
+
+- **The key pair.** **RPA Step Signing** holds the private key and stays in the project that holds the approvals.
+  Run Steps checks an approval with the public keys in **RPA Step Verification** and n8n's instance id, so the
+  workflows that run bots hold no key that can approve. An approval names the steps, their version, the approver, when it ends, and
+  the approver's choice of **AI Repair** and **Pictures**. A 0.2 HMAC key can stay for 0.2 approvals while you sign
+  them again ([Security](reference/security.md#signing-and-approval)).
+- **Before approval**, browser steps are tried only with every write blocked. Desktop steps are not replayed by an
+  import; a desktop repair acts only in the runner's repair and probe modes, and never changes a declared write step
+  ([Desktop runs](reference/security.md#desktop-runs)).
+- **A repair** is proved before a person sees it: in a fresh browser with no model and no writes, or, on the desktop,
+  up to the first step that writes, whose control is found and not used. The person approves the next version by
+  email.
+
+Every step and its fields: [Steps](reference/steps.md); the shipped workflows: [Templates](reference/templates.md).
+
+## Work queues
+
+A work queue is a named list of items in RPA Control, each with a payload. The RPA Queue Trigger (or **Get Next Queue
+Item**) claims items under a lock, and the workflow completes each one with **Complete Queue Item**.
+
+```mermaid
+stateDiagram-v2
+  [*] --> new: Add Queue Items
+  [*] --> deferred: added with a later time
+  deferred --> new: its time comes
+  new --> in_progress: claimed, one more attempt
+  in_progress --> deferred: Defer Queue Item, attempt given back
+  in_progress --> done: Done
+  in_progress --> failed: Business Failure, or System Failure with no attempt left
+  in_progress --> new: System Failure, attempts left, nothing written
+  in_progress --> review: System Failure after a write, or the lock ran out
+  review --> new: resolved by an admin
+  review --> done: resolved by an admin
+  review --> failed: resolved by an admin
+  done --> [*]: deleted after 30 days
+  failed --> [*]: deleted after 30 days
+```
+
+- **The lock.** A claim asks for a lock of 30 to 3,600 s (**Lock Time (Seconds)**, 900 by default), and
+  **Extend Queue Item Lock** lengthens it. An item whose lock runs out with no result goes to `review`, never back to
+  `new`: a write may have gone out.
+- **Attempts.** An item is tried at most 3 times. Only a System Failure with nothing written goes back to `new`; with
+  **A Write May Have Gone Out** on (the default unless Run Steps says nothing was written) it goes to `review`.
+- **Review.** A person decides each item in review: on the console's **Queues** page, or with
+  `control item resolve <id> --to new|done|failed`. `new` runs the item again, so a write may be made twice. A
+  complete that arrives with the item's lock token after its lock ran out still counts, as from `in_progress`.
+- Done and failed items are deleted after 30 days; items in review stay until someone resolves them. Never put a
+  secret in a payload.
+
+Which to use, a loop, One Session for All Items or a queue: [Many items and long work](guides/long-work.md). The
+operations: [Work queues](reference/operations.md#work-queues); the statuses on the wire:
+[RPA Control protocol](reference/rpa-control-protocol.md#statuses).
+
+## Policy and audit
+
+**The instance policy** is a file for the whole n8n (`RPA_POLICY_FILE`, or `RPA_POLICY`, on every n8n process) that
+workflow editors cannot change and that only makes the node stricter: which signing keys it trusts
+(`signing.trustedKeys`), whether nothing unapproved may write (`signing.required`), which browser services and RPA
+Control addresses it may use (`services.browser`, `services.control`), no direct desktop runners
+(`desktop.direct: false`), no failure evidence (`desktop.evidence: "off"`), the AI (`ai`) and the audit (`audit`). The
+browser service (`BROWSER_GATE_REQUIRE_POLICY=1`) and RPA Control (`RPA_CONTROL_REQUIRE_POLICY=1`) can refuse a caller
+that sends no policy hash ([Instance policy](reference/instance-policy.md)).
+
+**Audit events.** RPA Control writes an event in the same transaction as each change (enrollments, keys, tokens, runs,
+work queue items, console sign-ins) and delivers them to `RPA_CONTROL_AUDIT_URL` as JSON lines signed with an HMAC key
+(`X-RPA-Signature`), retried for up to 7 days. The RPA node sends its own events (approvals, imports, runs, refusals by
+the policy) to the policy's `audit.url`, or, with an audit key in `audit.clientKeyFile`, to RPA Control at
+`POST /v1/audit`, which delivers them with its own. With `audit.required`, an approval or a run does not happen unless
+its event was accepted ([Audit events](reference/audit-events.md)).
+
+## The direct connection
+
+For one machine on n8n's network, n8n can connect to the runner itself. The installer
+(`Get-Rpa.ps1 -AllowFrom <n8n's IP address>`) opens TCP 8765 to n8n's address only and prints the **Connection
+Line**: the runner's address, its token and its certificate's fingerprint. The setup command (`setup --windows`) makes
+the **RPA Desktop Runner** credential from it, and n8n reaches the runner at `wss://<machine>:8765/rpa/v1`.
 
 ```mermaid
 graph LR
-  W[n8n worker<br/>Run Steps, RPA Control credential] -- wss /v1/connect,<br/>client key --> S
-  M[RPA Supervisor<br/>Windows machine] -- wss /v1/machine and /v1/data/,<br/>enrolled machine key --> S
-  subgraph RC [RPA Control, one or two replicas]
-    S[Service listener<br/>the one https:// address]
-    A[Admin listener<br/>127.0.0.1:8081 by default]
+  NODE["n8n: Run Steps, RPA Desktop Runner credential"]
+  subgraph WIN["One Windows machine"]
+    SUP["RPA Supervisor on port 8765, unattended"]
+    RUN["Runner on 127.0.0.1, port + 10000"]
   end
-  RC --> DB[(PostgreSQL)]
-  ADM[Admin: control commands,<br/>console with single sign-on] --> A
-  RC -- signed JSON lines over HTTPS --> SIEM[Your audit receiver]
+  NODE -- "wss, token, pinned certificate" --> SUP
+  SUP -- "signs the bot user in, passes the bytes on" --> RUN
 ```
 
-- The **admin listener** serves the admin API, the console and the metrics. It is never on the address the machines
-  dial; keep it on the loopback or behind a proxy of your own.
-- **Two replicas** share the database: one leads, the other stands by and takes over
-  ([Two replicas](install/rpa-control-kubernetes.md#8-two-replicas)).
-- **Audit events** wait in the database until the receiver at `RPA_CONTROL_AUDIT_URL` takes them
-  ([Audit events](reference/audit-events.md)).
+- **Signed in**, a person or Windows' automatic sign-in keeps the bot user signed in, and n8n connects to the runner
+  directly. This is the only way on Windows 10 and 11.
+- **Unattended** (Windows Server), the RPA Supervisor answers on port 8765, signs the bot user in over a Remote Desktop
+  connection to the machine itself, and passes the connection to the runner, which listens on `127.0.0.1` at its port
+  + 10000.
 
-Install: [Desktop bots through RPA Control](install/rpa-control.md); the wire format:
-[RPA Control protocol](reference/rpa-control-protocol.md).
+Use it for a trial on one machine, for Windows 10 and 11, for the browser on a Windows machine (`-WithBrowser`), and
+for the workflow that reads a code from an authenticator app on Windows, which needs the direct connection for now. A
+first look takes about a third of the commands RPA Control takes. From the second machine on, RPA Control costs less:
+an enrollment token, which can serve many machines, nothing new in n8n, no inbound port on any machine, and a pool
+that picks a free machine. `npx n8n-nodes-rpa machines migrate` moves
+the Run Steps nodes to RPA Control ([Moving from a direct runner](reference/operations.md#moving-from-a-direct-runner)).
+
+## What the AI sees
+
+Only AI repair (in Run Steps and in Import Steps' test run) and a browser first run with empty steps call a model,
+through the model node you connect. A secret the run knows is masked before anything is sent. A desktop repair sends a
+screenshot only when **Show the Model Screenshots** is on and the approval allows **Pictures**, with black boxes over
+password fields, typed values and secrets. The instance policy's `ai` turns AI off (`"off"`), allows desktop repair
+from the text view only (`"text"`), or allows it (`"on"`, the default); a run takes the strictest of the policy, the
+node and the approval. Every call, what it holds and where it goes: [What the node sends to an AI model](reference/ai-data.md).

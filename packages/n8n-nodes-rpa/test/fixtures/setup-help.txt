@@ -40,6 +40,10 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
                          The key itself never goes in a flag.
   --control-ca-file <file>   with --control: the PEM certificate of the certificate authority that made RPA Control's
                          certificate, when n8n does not trust it already. Then only that authority is trusted for it.
+  --control-pool <name>  with --control: the pool your client key was made for (control key create --pools). The form
+                         passes RPA Control on to the workflow it hands over, whose desktop bots then run on a free
+                         machine of this pool. Without it they still go through RPA Control, with Pool Name to fill
+                         in. A form that has a pool keeps it: this only fills an empty one.
   --sample-site          for the compose stack's sample site: makes the RPA Site Login "RPA Site Login (sample site)" with
                          the sample values of the browser guide, picks it as --site-login does, and turns on Allow Private
                          Network. Only for the sample site: make a real site's Site Login in n8n, and give --site-login.

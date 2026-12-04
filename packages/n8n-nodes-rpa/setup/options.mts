@@ -26,6 +26,8 @@ export const VERIFY = { name: 'RPA Step Verification', type: STEP_VERIFY_CREDENT
 export const RUNNER = { name: 'RPA Desktop Runner', type: CREDENTIALS.desktopRunner };
 export const BROWSER = { name: 'RPA Browser', type: CREDENTIALS.browser };
 export const CONTROL = { name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL };
+/** A pool's name as RPA Control takes it (its protocol's name format). */
+export const CONTROL_POOL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 /**
  * --sample-site: the RPA Site Login of the compose stack's sample site (the sandbox), with the sample values the browser
  * guide lists: its public demo account, its two password pages and the one post its SAP pages make to show a screen. Sample
@@ -101,6 +103,10 @@ export const USAGE = [
   '                         The key itself never goes in a flag.',
   "  --control-ca-file <file>   with --control: the PEM certificate of the certificate authority that made RPA Control's",
   '                         certificate, when n8n does not trust it already. Then only that authority is trusted for it.',
+  '  --control-pool <name>  with --control: the pool your client key was made for (control key create --pools). The form',
+  '                         passes RPA Control on to the workflow it hands over, whose desktop bots then run on a free',
+  '                         machine of this pool. Without it they still go through RPA Control, with Pool Name to fill',
+  '                         in. A form that has a pool keeps it: this only fills an empty one.',
   '  --sample-site          for the compose stack\'s sample site: makes the RPA Site Login "RPA Site Login (sample site)" with',
   '                         the sample values of the browser guide, picks it as --site-login does, and turns on Allow Private',
   '                         Network. Only for the sample site: make a real site\'s Site Login in n8n, and give --site-login.',
@@ -447,6 +453,8 @@ export interface Options {
   controlKeyFile?: string;
   /** --control-ca-file: the PEM certificate of the authority that made RPA Control's certificate. */
   controlCaFile?: string;
+  /** --control-pool: the pool the form's handed-over desktop bots go to Through RPA Control. */
+  controlPool?: string;
   /** The name of an RPA Site Login of the project, picked on Import steps and Sign steps. */
   siteLogin?: string;
   /** --sample-site: the sample site's Site Login is made (or reused) and picked; Allow Private Network is on. */
@@ -491,7 +499,7 @@ export function readOptions(argv: string[]): Options | 'help' {
         url: { type: 'string' }, approver: { type: 'string' }, 'form-login': { type: 'string' }, 'allow-http': { type: 'boolean' }, 'show-signing-key': { type: 'boolean' },
         'replace-signing-key': { type: 'boolean' }, 'signing-key': { type: 'string' },
         'new-form-password': { type: 'boolean' }, 'browser-url': { type: 'string' },
-        control: { type: 'string' }, 'control-key-file': { type: 'string' }, 'control-ca-file': { type: 'string' }, 'project-id': { type: 'string' },
+        control: { type: 'string' }, 'control-key-file': { type: 'string' }, 'control-ca-file': { type: 'string' }, 'control-pool': { type: 'string' }, 'project-id': { type: 'string' },
         'site-login': { type: 'string' }, 'desktop-runner': { type: 'string' }, 'allow-private-network': { type: 'boolean' }, 'code-workflow': { type: 'string' },
         'new-workflow': { type: 'boolean' }, 'reuse-project-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
         'api-key': { type: 'boolean' }, 'no-api-key': { type: 'boolean' }, 'sample-site': { type: 'boolean' }, windows: { type: 'boolean' }, verbose: { type: 'boolean' },
@@ -556,8 +564,13 @@ export function readOptions(argv: string[]): Options | 'help' {
   if (values.control !== undefined && values['control-key-file'] === undefined) {
     throw new Stop('--control needs --control-key-file: the file that holds the client key RPA Control made for this n8n.', 2);
   }
-  for (const flag of ['control-key-file', 'control-ca-file'] as const) {
+  for (const flag of ['control-key-file', 'control-ca-file', 'control-pool'] as const) {
     if (values[flag] !== undefined && values.control === undefined) throw new Stop(`--${flag} applies only with --control, RPA Control's address.`, 2);
+  }
+  const controlPool = values['control-pool']?.trim();
+  // A pool's name as RPA Control takes it: typed into the form as it is, never an expression.
+  if (controlPool !== undefined && !CONTROL_POOL.test(controlPool)) {
+    throw new Stop('--control-pool must be a pool\'s name as RPA Control names it, such as erp: 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', 2);
   }
   return {
     url: values.url ?? DEFAULT_URL,
@@ -572,6 +585,7 @@ export function readOptions(argv: string[]): Options | 'help' {
     control: values.control,
     controlKeyFile: values['control-key-file'],
     controlCaFile: values['control-ca-file'],
+    ...(controlPool !== undefined ? { controlPool } : {}),
     siteLogin,
     desktopRunner,
     // The sample site is on the stack's own network: --sample-site turns it on, as the guide's command did.

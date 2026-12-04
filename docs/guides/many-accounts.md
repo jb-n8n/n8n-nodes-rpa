@@ -1,5 +1,7 @@
 # One bot, many accounts
 
+**For:** someone building a bot. **What:** one approved bot that signs in with many accounts, and where its one-time codes come from.
+
 Many bots sign in to the same site with one account after another: one per branch, store or client, read from a
 database. One **RPA Site Login**, one approved step list and one workflow do this. The Site Login's username and
 password are expressions that read each account from the item, so every item signs in as its own account.
@@ -105,7 +107,7 @@ Some sites ask for a one-time code at each sign-in. Choose where the bot gets it
 |---|---|---|
 | From an authenticator app whose secret key you have | the Site Login's **TOTP Secret** | the key behind the app's QR code |
 | By email | the one-time sign-in code workflow, `source` `email` | a mail account n8n can read: Outlook, Gmail, or a mail API (Mailpit, in the compose stack, for a try) |
-| From an authenticator app on the Windows machine | the one-time sign-in code workflow, `source` `app` | the RPA Desktop Runner, and the app on that machine with an entry per account |
+| From an authenticator app on the Windows machine | the one-time sign-in code workflow, `source` `app` | the RPA Desktop Runner (the direct connection: this way was not tried through RPA Control), and the app on that machine with an entry per account |
 | To a person, by text message or a phone app | the one-time sign-in code workflow, `source` `typed` | a person who types it on a form while the bot waits |
 
 With a TOTP Secret the run makes the code itself, and you are done (see **Codes without Windows** below). For the other three:
@@ -120,6 +122,9 @@ With a TOTP Secret the run makes the code itself, and you are done (see **Codes 
      app's. Upload it on your import form and approve it under the name in **Settings** `appSteps`
      (`authenticator-code`). Pick **RPA Desktop Runner** on **Read the code from the app**, and **RPA: Approved steps**
      on **Get app steps**. The runner's policy needs the app and `clipboardRead` ([Steps](../reference/steps.md#desktop-steps)).
+     This way needs the direct connection
+     ([desktop bot guide](desktop-bot.md#one-machine-on-n8ns-network-the-direct-connection)): it was not tried
+     through RPA Control.
    - `typed`: nothing more.
 3. In its **⋯ → Settings**, set **Save successful production executions** to **Do not save**: the code is in each
    execution. Click **Publish**.
@@ -244,7 +249,7 @@ The login breaker and the run lock are kept per account: the Site Login and the 
   Secret), nothing was typed and the breaker stays closed.
 - Two runs of the same account at the same time: the second fails `busy`. Different accounts may run at the same time.
 - A breaker from version 0.1.0 stops every account until you type a new reset key
-  ([Operator guide](../reference/operator.md#login-breaker-and-run-lock)).
+  ([n8n operator reference](../reference/operator.md#login-breaker-and-run-lock)).
 
 ## Rotating passwords
 

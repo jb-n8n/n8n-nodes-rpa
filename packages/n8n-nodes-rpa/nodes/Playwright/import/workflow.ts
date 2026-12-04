@@ -8,10 +8,13 @@
 // browser steps) and the variables its steps type, empty for the user to fill in (secrets from a secret source). Everything else follows a fixed table of n8n 2.41 node types. Text from the project is
 // never evaluated: it goes into literal parameters only when n8n cannot read it as an expression, and otherwise into
 // notes and stickies as text. The RPA credentials the import was given are attached by id and name (opts.credentials),
-// so the file needs nothing picked; without them the desktop runner is named by name only. A Run steps whose steps type a
+// so the file needs nothing picked; without them the desktop runner is named by name only. With an RPA Control credential
+// passed on, each desktop Run steps goes Through RPA Control to a pool (opts.controlPool, else Pool Name left to fill in)
+// and carries no RPA Desktop Runner. A Run steps whose steps type a
 // secret variable names the RPA Secret Variables credential by name only (SECRET_VARIABLES_BY_NAME). No secret is ever written.
 import type { DesktopDraft, Draft, FlowNode, QueueFlowNode, UiPathFlow } from 'n8n-rpa-engine';
 import { CREDENTIALS, NODE_VERSION, normalizeHost } from '../config.js';
+import { RPA_CONTROL_CREDENTIAL } from '../control.js';
 import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT } from '../description/queues.js';
 import { RPA_NODE_TYPE } from '../node-type.js';
 import { APPROVED_STEPS_WORKFLOW, approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS } from '../rows.js';
@@ -83,9 +86,16 @@ export interface BuildWorkflowOptions {
   /**
    * The RPA credentials the import was given (Import Steps' own slots), by id and name: browser Run steps get the
    * Browser, the Site Login and the Step Verification; desktop Run steps get the Desktop Runner and the Step Verification.
-   * Never the Step Signing: a workflow that runs bots checks their approvals and cannot make one.
+   * Never the Step Signing: a workflow that runs bots checks their approvals and cannot make one. With RPA Control passed
+   * on, desktop Run steps get RPA Control instead of the Desktop Runner, and the work queue nodes get it too.
    */
   credentials?: PassedOn;
+  /**
+   * The pool desktop Run steps go to Through RPA Control (Import Steps' Options → Pool Name for the Workflow File), only
+   * with RPA Control passed on. Taken only in RPA Control's name format; otherwise, and without it, Pool Name is left
+   * empty and the notes say to fill it in.
+   */
+  controlPool?: string;
   /**
    * The workflow that imported the steps approves them before it hands this file over (the import form): the notes then
    * do not ask the reader to import and approve them. Import Steps alone approves nothing, so off by default.
@@ -105,7 +115,9 @@ export interface BuildWorkflowOptions {
   accounts?: boolean;
 }
 /** The credentials an import passes on to the workflow file. */
-export interface PassedOn { browser?: CredentialRef; siteLogin?: CredentialRef; verify?: CredentialRef; desktopRunner?: CredentialRef }
+export interface PassedOn { browser?: CredentialRef; siteLogin?: CredentialRef; verify?: CredentialRef; desktopRunner?: CredentialRef; control?: CredentialRef }
+/** A pool's name as RPA Control takes it: 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit (never "="). */
+export const POOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 export type ImportedFrom = 'uipath' | 'recording' | 'chrome' | 'playwright' | 'steps';
 /** How the generated texts name where the steps came from. */
 const FROM = {
@@ -136,13 +148,14 @@ export function importFormText(form: BuildWorkflowOptions['importForm']): string
 }
 
 /** The display name of each RPA credential a Run steps uses, as the node shows it. */
-const LABEL = { browser: 'RPA Browser', siteLogin: 'RPA Site Login', verify: 'RPA Step Verification', desktopRunner: 'RPA Desktop Runner' } as const;
+const LABEL = { browser: 'RPA Browser', siteLogin: 'RPA Site Login', verify: 'RPA Step Verification', desktopRunner: 'RPA Desktop Runner', control: 'RPA Control' } as const;
 type Slot = keyof typeof LABEL;
 /** Each slot's credential type. RPA Step Verification, never RPA Step Signing: the workflow that runs checks, it cannot sign. */
-const SLOT_TYPE: Record<Slot, string> = { browser: CREDENTIALS.browser, siteLogin: CREDENTIALS.siteLogin, verify: STEP_VERIFY_CREDENTIAL, desktopRunner: CREDENTIALS.desktopRunner };
-/** The slots a browser Run steps uses, and a desktop one. */
+const SLOT_TYPE: Record<Slot, string> = { browser: CREDENTIALS.browser, siteLogin: CREDENTIALS.siteLogin, verify: STEP_VERIFY_CREDENTIAL, desktopRunner: CREDENTIALS.desktopRunner, control: RPA_CONTROL_CREDENTIAL };
+/** The slots a browser Run steps uses, a desktop one, and a desktop one Through RPA Control (never the Desktop Runner then). */
 const BROWSER_SLOTS: Slot[] = ['browser', 'siteLogin', 'verify'];
 const DESKTOP_SLOTS: Slot[] = ['desktopRunner', 'verify'];
+const CONTROL_SLOTS: Slot[] = ['control', 'verify'];
 /** Without the import's own, a desktop Run steps names the RPA Desktop Runner by name: n8n selects it when one has that name. */
 const DESKTOP_RUNNER_BY_NAME = { id: null, name: LABEL.desktopRunner } as const;
 /**
@@ -435,6 +448,7 @@ interface BuilderOptions {
   approvedBeforeHandOver: boolean;
   importForm: string;
   accounts: boolean;
+  controlPool?: string;
 }
 
 class Builder {
@@ -488,6 +502,10 @@ class Builder {
   private readonly approvedBeforeHandOver: boolean;
   readonly importForm: string;
   readonly accounts: boolean;
+  /** RPA Control was passed on: desktop Run steps go Through RPA Control, and the work queue nodes get it. */
+  readonly viaControl: boolean;
+  /** The pool they go to, when one in RPA Control's name format was given. */
+  readonly controlPool: string | undefined;
   /** The Get accounts nodes drawn (one per browser Run steps of a many-accounts bot). */
   readonly accountNodes: string[] = [];
 
@@ -503,6 +521,14 @@ class Builder {
     this.approvedBeforeHandOver = o.approvedBeforeHandOver;
     this.importForm = o.importForm;
     this.accounts = o.accounts;
+    this.viaControl = cleanRef(this.passedOn.control) !== undefined;
+    const pool = o.controlPool?.trim();
+    this.controlPool = this.viaControl && pool && POOL_NAME.test(pool) ? pool : undefined;
+  }
+
+  /** The slots a desktop Run steps uses: RPA Control's when it was passed on, else the Desktop Runner's. */
+  get desktopSlots(): Slot[] {
+    return this.viaControl ? CONTROL_SLOTS : DESKTOP_SLOTS;
   }
 
   /**
@@ -830,10 +856,21 @@ class Builder {
     const plainVars = draft.variables.filter((v) => !secret.has(v));
     // Only what applies: a list with no variables asks for none, and one whose variables are all secret has no Variables.
     const fillIn = plain(start).length ? ` The Variables start with ${FROM[this.source].startValues}: change them here.` : plainVars.length ? ' Fill in the Variables.' : '';
-    const creds = this.slots(DESKTOP_SLOTS, secret.size > 0);
+    const creds = this.slots(this.desktopSlots, secret.size > 0);
+    // Through RPA Control: a free machine of the pool. The pool is typed in (an expression is refused there), so an
+    // unknown one stays empty, for the person to fill in; the run refuses an empty Pool Name before it reaches anything.
+    const connection = this.viaControl ? { desktopConnection: 'control', controlTarget: 'pool', pool: this.controlPool ?? '' } : {};
+    const where = this.viaControl
+      ? `on a free Windows machine of ${this.controlPool ? `the pool ${this.controlPool}` : 'a pool'}, Through RPA Control`
+      : 'on the desktop runner';
+    const poolNote = this.viaControl && !this.controlPool ? ' Type the pool in Pool Name, as RPA Control names it (List Machines shows each machine\'s pool).' : '';
+    const runnerToo = this.viaControl && cleanRef(this.passedOn.desktopRunner) !== undefined
+      ? ' The import form passes on an RPA Desktop Runner too: to reach that one machine directly instead, set Desktop Connection to Direct and pick it.'
+      : '';
     this.add(T.rpa, run, [runX, y], {
       operation: 'runSteps',
       runsOn: 'desktop',
+      ...connection,
       steps: fromRow(get, 'steps'),
       requireSignedSteps: true,
       signature: fromRow(get, 'signature'),
@@ -844,7 +881,7 @@ class Builder {
       onError: 'continueErrorOutput',
       credentials: creds.credentials,
       notes: [
-        `Runs the signed desktop steps ${draftName} on the desktop runner. ${pickText(creds.picked, creds.missing)}${fillIn}${secret.size ? secretNote([...secret]) : ''}`,
+        `Runs the signed desktop steps ${draftName} ${where}. ${pickText(creds.picked, creds.missing)}${poolNote}${runnerToo}${fillIn}${secret.size ? secretNote([...secret]) : ''}`,
         ...REPAIR_HOW_TO('the app'),
       ].join('\n'),
     });
@@ -1059,8 +1096,8 @@ class Builder {
   }
 
   /**
-   * A queue activity as the RPA node's work queue operation, wired in the flow with its RPA Control credential left to
-   * pick (Set once lists it). Complete and Defer find the item the last Get Next Queue Item before them claimed, else
+   * A queue activity as the RPA node's work queue operation, wired in the flow with the RPA Control credential the import
+   * passed on, else with it left to pick (Set once lists it). Complete and Defer find the item the last Get Next Queue Item before them claimed, else
    * the node's default, the RPA Queue Trigger's item. Nothing but literals is taken: the node's note says what to set.
    */
   private queueStep(n: QueueFlowNode, tails: Tail[], x: number, y: number): Walked {
@@ -1099,7 +1136,9 @@ class Builder {
     } else {
       parameters = { operation: 'deferQueueItem', ...held, deferUntil: literal(n.deferUntil) ?? '' };
     }
-    return this.step(tails, x, y, T.rpa, name, parameters, { notes: notes.filter(Boolean).join(' ') });
+    // RPA Control passed on: the same credential as the desktop Run steps, by id and name.
+    const control = this.viaControl ? cleanRef(this.passedOn.control) : undefined;
+    return this.step(tails, x, y, T.rpa, name, parameters, { notes: notes.filter(Boolean).join(' '), ...(control ? { credentials: { [RPA_CONTROL_CREDENTIAL]: control } } : {}) });
   }
 }
 
@@ -1136,7 +1175,7 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
   const b = new Builder({
     prefix: opts.name, drafts: new Map(drafts.map((d) => [d.name, d])), desktopDrafts: new Map((opts.desktopDrafts ?? []).map((d) => [d.name, d])),
     codeWorkflow: opts.codeWorkflow, approvedStepsWorkflow: opts.approvedStepsWorkflow, source: opts.source, run: opts.run, passedOn: opts.credentials,
-    approvedBeforeHandOver: opts.approvedBeforeHandOver === true, importForm: importFormText(opts.importForm), accounts: opts.accounts === true,
+    approvedBeforeHandOver: opts.approvedBeforeHandOver === true, importForm: importFormText(opts.importForm), accounts: opts.accounts === true, controlPool: opts.controlPool,
   });
   const from = FROM[b.source];
   const uipath = b.source === 'uipath';
@@ -1190,8 +1229,12 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
   // Each RPA credential the Run steps use: picked when the import passed it on (by id and name: no secret is in this file).
   const used = (slots: Slot[], runs: string[]) => (runs.length ? b.slots(slots) : { picked: [], missing: [] });
   const browserCreds = used(BROWSER_SLOTS, b.runNodes);
-  const desktopCreds = used(DESKTOP_SLOTS, b.desktopRunNodes);
-  const picked = [...new Set([...browserCreds.picked, ...desktopCreds.picked])];
+  const desktopCreds = used(b.desktopSlots, b.desktopRunNodes);
+  // The work queue nodes hold RPA Control when it was passed on.
+  const queueControl = b.queueNodes.length > 0 && b.viaControl;
+  const picked = [...new Set([...browserCreds.picked, ...desktopCreds.picked, ...(queueControl ? [LABEL.control] : [])])];
+  // Through RPA Control without a pool: Pool Name is the one field left to fill in.
+  const poolMissing = b.viaControl && !b.controlPool && b.desktopRunNodes.length > 0;
   // What to copy into the one credential the secret variables come from: its name, each variable's name, May Be Typed Into.
   const secretLine = b.secretVariables.size
     ? `- ${SECRET_VARIABLES}: n8n selects the one named ${code(SECRET_VARIABLES_NAME)} on the Run steps that name its variables when exactly one has that name; otherwise make one, or add these to the one you have for this app or site, and pick it there. Copy these into it. Type each value there, never in this workflow.\n${secretBlock([...b.secretVariables].slice(0, 10), [...b.secretTargets].slice(0, 10))}`
@@ -1200,18 +1243,19 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
     b.getNodes.length && !b.approvedStepsPicked ? `- The workflow **${APPROVED_STEPS_WORKFLOW}** (Workflow, From list): ${listed(b.getNodes)}. Until it is picked the bot stops there.` : '',
     browserCreds.missing.length ? `- ${and(browserCreds.missing.map((l) => `**${l}**`))}: ${listed(b.runNodes)}` : '',
     desktopCreds.missing.length ? `- ${and(desktopCreds.missing.map((l) => `**${l}**`))}: ${listed(b.desktopRunNodes)}` : '',
+    poolMissing ? `- **Pool Name**, the pool of Windows machines as RPA Control names it: ${listed(b.desktopRunNodes)}` : '',
     b.credentials && !b.desktopRunNodes.length ? '- UiPath credential lookups (green notes in the flow): the RPA Site Login on Run steps holds that login' : '',
     b.credentials && b.desktopRunNodes.length ? `- UiPath credential lookups (green notes in the flow): desktop steps type the sign-in from their Run steps' Variables (a password from ${SECRET_VARIABLES}); browser steps use the RPA Site Login on their Run steps` : '',
     b.s3Nodes.length ? `- **AWS**: ${listed(b.s3Nodes)}` : '',
     b.emailNodes.length ? `- **SMTP**: ${listed(b.emailNodes)}` : '',
     b.httpNodes.length ? `- HTTP authentication, if the endpoint needs it: ${listed(b.httpNodes)}` : '',
-    b.queueNodes.length ? `- **RPA Control**, its client key naming the queue: ${listed(b.queueNodes)}` : '',
+    b.queueNodes.length && !queueControl ? `- **RPA Control**, its client key naming the queue: ${listed(b.queueNodes)}` : '',
   ].filter(Boolean);
   const onNodes = b.allRuns.length === 1 ? 'the RPA node' : 'the RPA nodes';
   const setOnce = [
     '### Set once',
     toPick.length
-      ? ['No secret is in this file. Pick these on the nodes:', ...toPick, picked.length ? `- Already set on ${onNodes}: ${and(picked.map((l) => `**${l}**`))}` : ''].filter(Boolean).join('\n')
+      ? [`No secret is in this file. ${poolMissing ? 'Pick or fill in' : 'Pick'} these on the nodes:`, ...toPick, picked.length ? `- Already set on ${onNodes}: ${and(picked.map((l) => `**${l}**`))}` : ''].filter(Boolean).join('\n')
       : picked.length ? `Nothing to pick: ${and(picked.map((l) => `**${l}**`))} ${picked.length === 1 ? 'is' : 'are'} set on ${onNodes}.` : 'Nothing to pick.',
     secretLine,
   ].filter(Boolean).join('\n');

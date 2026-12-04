@@ -113,6 +113,13 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   whether it is online and busy, its version, when it was last seen and its runner policy's hash.
 - **`npx n8n-nodes-rpa setup --control <url> --control-key-file <file>`** makes the RPA Control credential and tests it
   (`--control-ca-file` for a certificate from your own CA).
+- **The import form passes RPA Control on**: with `setup --control … --control-pool <pool>`, or RPA Control picked in
+  Import Steps' new slot "RPA Control (only passed on to the workflow file)" and the pool typed in **Options → Pool
+  Name for the Workflow File**, the workflow the form hands over runs each desktop bot Through RPA Control on a free
+  machine of that pool, with no RPA Desktop Runner; without a pool, Pool Name is left to fill in. Import Steps never
+  reads that credential. The setup command fills the slot and the pool only where they are empty, and its closing
+  lines say how the handed-over bots run
+  ([The setup command](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md#the-setup-command)).
 - **`npx n8n-nodes-rpa machines migrate`** finds every Run Steps node that reaches a machine directly and, with
   `--apply`, switches it to the same machine through RPA Control. You name each runner credential's machine with
   `--machine "<credential>=<machine>"`; the command checks the name against the machines RPA Control lists, never
@@ -137,7 +144,9 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   once), **Complete Queue Item** (**Done**, **Business Failure** or **System Failure**), **Extend Queue Item Lock**,
   **Defer Queue Item** (the attempt is given back) and **List Review Items**. **Lock Time (Seconds)** is 30 to 3,600,
   900 by default. An add or a defer whose answer was lost, and a complete or an extend after 3 tries, fail
-  `outcome_unknown`; an item RPA Control no longer holds for the workflow fails `lock_lost`
+  `outcome_unknown`; a complete or an extend answered with a server error, as during a database restart, is sent again
+  for up to 15 seconds; an item RPA Control no longer holds for the workflow fails `lock_lost`, and a complete sent
+  again that is answered so fails `outcome_unknown`, because its first send may have recorded the outcome
   ([Work queues](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operations.md#work-queues)).
 - **The RPA Queue Trigger**, a new trigger node: it starts the workflow once for each item of a queue, with **Items at
   Once** (1 to 100, 1 by default) at the same time, and waits for items by asking RPA Control, each request waiting up
@@ -156,6 +165,13 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   id, reference, attempt and reason and the two ways to decide it, and RPA Control writes the audit event
   `queue.item.review` with `alert: true`. RPA Control also records `queue.item.failed` and `queue.peek`, and counts
   items by queue and status in `rpa_control_queue_items`.
+- **Measured under load and failure**: on one GitHub-hosted runner, RPA Control took 5,316 items a second in adds of
+  100, 50 claimers drained 777 items a second, and a claim took 15 ms at the median with a million items waiting. A
+  restarted PostgreSQL lost no item; after the leader was killed the other replica led after 8.2 s, and 10 of 30,000
+  items in flight went to review, none lost and none handed out twice. One measured run, not a bound; the page says
+  what the test does not cover and what to watch
+  ([Capacity](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/capacity.md#work-queues)). The workflow `queue-load` (repository only)
+  runs the test weekly and on demand.
 - **Workflow patterns** `queue-add-items` (adds one item per row of a table, with the row's reference) and
   `queue-work-items` (the RPA Queue Trigger, Run Steps through RPA Control, and Complete Queue Item for every item) for
   `workflow new`.
@@ -275,11 +291,14 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   list whole (at most 5,000 rows) and acts on the one row whose cell holds exactly `equals`: no row fails `not_found`,
   several fail `incomplete` with their count and act on none, and a password or credential-like column fails
   `policy_violation` before any row is read. `equals` may be a `{{var.name}}`, whose value is in no message and no
-  log. AI repair never changes a row step
+  log. The review page, the step editor and the approval emails name the grid, the column, the value or variable and
+  the cell of such a step; a secret variable's value, and a value in a credential-like column, read "a secret value".
+  AI repair never changes a row step
   ([Rows and grids](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/desktop-support.md#rows-and-grids)).
 - **Both need the Windows package 0.3.0.** On an older runner a step set with a `readTable` step or a row target fails
   `runner_unavailable` before the run starts, so no step of it runs: "these steps hold a readTable step, which needs the
-  Windows package 0.3.0 or later on the runner's machine" (or "a row target"). The 0.3 runner refuses a condition key it
+  Windows package 0.3.0 or later on the runner's machine" (or "a row target"); through RPA Control the message names
+  the machine RPA Control gave the run. The 0.3 runner refuses a condition key it
   does not know as `invalid params` (`target.path[i] has the unknown key "…"`), where a 0.2 runner ignored it.
 - **One Session for All Items** on Run Steps, for desktop steps: every input item runs in one session on one machine,
   with one sign-in and one start of the app, then the steps once per item with that item's **Options → Variables**.
@@ -343,7 +362,9 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 - **The step editor**: the review page and the change page of the import form link each step list to a page where the
   reviewer corrects, removes or moves steps and sees at once whether they are valid. It is a static page that holds no
   data, credential or key and signs nothing; the steps travel in the link's fragment. Edited steps come back only as a
-  new import: **Edited steps (JSON)** on the review page checks and tries them again.
+  new import: **Edited steps (JSON)** on the review page checks and tries them again, then shows the review page for
+  them; checking them signs nothing. A check that Sign Steps refuses ends on the page **Not checked**, which says why
+  and that nothing was signed.
 
 #### Instance policy
 
@@ -465,6 +486,14 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 
 ### Changed
 
+- **The README and the docs are rewritten around RPA Control**: the README, the
+  [architecture page](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/architecture.md) with its diagrams and the
+  [desktop bot guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/desktop-bot.md) walk Windows machines that dial out to RPA Control; the direct
+  connection is one section
+  ([One machine on n8n's network](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/desktop-bot.md#one-machine-on-n8ns-network-the-direct-connection)).
+  The operator page is now the
+  [n8n operator reference](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md), with the setup command's options, and the earlier security
+  review is part of the [threat model](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/threat-model.md#earlier-review). No page moved.
 - **The workflows that ship with the package have names that say what they do, and no numbers.** Required workflows keep
   `RPA:`, examples start with `RPA example:`. Their files in `templates/` are renamed to match.
 

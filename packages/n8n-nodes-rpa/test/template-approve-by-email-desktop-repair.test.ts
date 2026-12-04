@@ -161,4 +161,44 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
     expect(message).not.toMatch(/\]\n/);
     expect(message).toContain('(none is ticked for you)');
   });
+
+  it('a row target: the Repaired steps item, the email\'s steps and its change list name the grid, the column, the value or variable and the cell; a secret never', () => {
+    const GRID = { controlType: 'DataGrid', automationId: 'gridResults' };
+    const row = (column: string, equals: string, cell?: string) => ({ uia: { path: [GRID, { row: { column, equals, ...(cell ? { cell } : {}) } }] } });
+    const steps = engine.parseDesktopScript({
+      surface: 'desktop', name: 'erp-1', version: 2, app: { exe: 'ErpDemo.exe' },
+      steps: [
+        { intent: 'Open the document', doubleClick: row('Document', '{{var.document}}') },
+        { intent: 'Pick the first document', click: row('Document', '1000-0007') },
+        { intent: 'Read its status', read: { target: row('Document', '{{var.document}}', 'Status'), as: 'status' } },
+        { intent: 'Pick by PIN', click: row('Customer', '{{var.pin}}') },
+      ],
+    });
+    const proposal = {
+      name: 'erp-1', baseVersion: 1, version: 2, steps, hash: engine.scriptHash(steps), changes: engine.desktopProposal(steps).changes, safetyFlags: engine.desktopSafetyFlags(steps),
+      evidence: { count: 0, total: null, diff: { missing: [], extra: [] }, proof: { replayed: 0, stoppedAt: 1, stoppedBecause: 'declared write', changedSteps: [1], addedSteps: [] } }, screenshots: {},
+    };
+    const item = desktopRepairedStepsJson(engine, proposal as never, undefined, ['pin']);
+    const where = 'the row of "gridResults" where';
+    // The Repaired steps item (what the review page and Sign Steps read).
+    expect((item.reviewSteps as { text: string }[]).map((r) => r.text)).toEqual([
+      `Double-click ${where} "Document" is the variable document`,
+      `Click ${where} "Document" is "1000-0007"`,
+      `Read the "Status" cell of ${where} "Document" is the variable document`,
+      `Click ${where} "Customer" is a secret value`,
+    ]);
+    // The email's numbered steps.
+    const message = render(String(ask.message), scope(item, 'none'));
+    expect(stepLine(message, 1)).toMatch(new RegExp(`^1\\. Double-click ${where} "Document" is the variable document `));
+    expect(stepLine(message, 2)).toMatch(new RegExp(`^2\\. Click ${where} "Document" is "1000-0007" `));
+    expect(stepLine(message, 3)).toMatch(new RegExp(`^3\\. Read the "Status" cell of ${where} "Document" is the variable document `));
+    expect(stepLine(message, 4)).toMatch(new RegExp(`^4\\. Click ${where} "Customer" is a secret value `));
+    // Its change list (the details of every step): the grid, the row's condition as the signed steps hold it, the cell.
+    // As the email shows text: ">" as "›", and a zero-width space after each dot, so that nothing in it becomes a link.
+    const mailed = (text: string) => text.split('>').join('›').split('.').join('.\u200b');
+    expect(message).toContain(mailed('Step 1: Open the document (double-click "DataGrid" id "gridResults" > row where "Document" is "{{var.document}}")'));
+    expect(message).toContain(mailed('Step 2: Pick the first document (click "DataGrid" id "gridResults" > row where "Document" is "1000-0007")'));
+    expect(message).toContain(mailed('Step 3: Read its status (read "DataGrid" id "gridResults" > row where "Document" is "{{var.document}}", its "Status" cell as "status")'));
+    expect(message).not.toContain('without a name');
+  });
 });

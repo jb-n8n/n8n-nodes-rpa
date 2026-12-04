@@ -435,18 +435,21 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
 
 describe('credentials', () => {
   const shown = (operation: string) => (d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation }, c, null, d)).map((c) => c.name);
-  it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps only; Step Verification on Run Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner on Run Steps, and on Import Steps only to pass on; RPA Control and Secret Variables only on Run Steps', () => {
+  it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps only; Step Verification on Run Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner and RPA Control on Run Steps, and on Import Steps only to pass on; Secret Variables only on Run Steps', () => {
     expect(shown('runSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'playwrightRedisApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'rpaSecretVariablesApi', 'rpaStepVerifyApi']);
     // Sign Steps: Check Only checks a stored approval with RPA Step Verification, as a run does.
     expect(shown('signSteps')).toEqual(['playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'rpaStepVerifyApi']);
-    // Step Verification and Desktop Runner only to pass on to the workflow file; Step Signing never: the workflow that
-    // runs the bot checks its approval and cannot make one.
-    expect(shown('importSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'rpaStepVerifyApi', 'rpaDesktopRunnerApi']);
+    // Step Verification, Desktop Runner and RPA Control only to pass on to the workflow file; Step Signing never: the
+    // workflow that runs the bot checks its approval and cannot make one.
+    expect(shown('importSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'rpaStepVerifyApi', 'rpaDesktopRunnerApi', 'rpaControlApi']);
     const passOn = (d.credentials ?? []).filter((c) => c.displayOptions?.show?.operation?.includes('importSteps') && !c.displayOptions.show.operation.includes('runSteps'));
-    expect(passOn.map((c) => c.displayName)).toEqual(['RPA Step Verification (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)']);
-    // n8n reads a credential through the first entry of its type: for Step Verification and Desktop Runner that entry is
-    // not shown on Import Steps, so a read there fails instead of handing the import a credential it never uses.
-    for (const type of ['rpaStepVerifyApi', 'rpaDesktopRunnerApi', 'playwrightScriptSigningApi']) {
+    expect(passOn.map((c) => c.displayName)).toEqual([
+      'RPA Step Verification (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)', 'RPA Control (only passed on to the workflow file)',
+    ]);
+    // n8n reads a credential through the first entry of its type: for Step Verification, Desktop Runner and RPA Control
+    // that entry is not shown on Import Steps, so a read there fails instead of handing the import a credential it never
+    // uses: Import Steps cannot reach a Windows machine or RPA Control with what it passes on.
+    for (const type of ['rpaStepVerifyApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'playwrightScriptSigningApi']) {
       const first = (d.credentials ?? []).find((c) => c.name === type)!;
       expect(NodeHelpers.displayParameter({ operation: 'importSteps' }, first, null, d), type).toBe(false);
     }
@@ -458,6 +461,7 @@ describe('credentials', () => {
     expect((d.credentials ?? []).map((c) => [c.name, c.required])).toEqual([
       ['playwrightBrowserApi', false], ['playwrightSiteLoginApi', false], ['playwrightScriptSigningApi', false], ['playwrightRedisApi', false],
       ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaSecretVariablesApi', false], ['rpaStepVerifyApi', false], ['rpaStepVerifyApi', false], ['rpaDesktopRunnerApi', false],
+      ['rpaControlApi', false],
     ]);
   });
 });

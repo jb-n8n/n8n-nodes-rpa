@@ -1,5 +1,7 @@
 # Domain bot users and new passwords
 
+**For:** the Windows administrator whose bot user is a domain user. **What:** what the installer grants and takes back for a domain user, what the domain must allow, and how `rpa set-password` brings a new password.
+
 The bot user can be a user of your Active Directory domain instead of a local user of the machine. This page says what
 the installer grants such a user and takes back, what the domain must allow, and how a new password of the bot user,
 local or domain, reaches the machine with `rpa set-password`. The rest of the install is the same as in the
@@ -13,12 +15,15 @@ through a domain group. Then install with the domain's short (NetBIOS) name and 
 
 ```powershell
 $pw = Read-Host 'Password of CORP\rpa-bot' -AsSecureString
-.\Get-Rpa.ps1 -User 'CORP\rpa-bot' -Unattended -UserPassword $pw -AllowFrom <n8n's IP address>
+.\Get-Rpa.ps1 -User 'CORP\rpa-bot' -Unattended -UserPassword $pw -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt
 ```
 
-- **Windows Server**: `-Unattended`. The RPA Supervisor signs `CORP\rpa-bot` in for each run, with the password stored
-  for it. Through RPA Control, add `-ControlUrl` as in the Windows guide.
-- **Windows 10 and 11**: `-AutoSignIn` instead of `-Unattended`. Windows signs `CORP\rpa-bot` in at every start and
+- **Windows Server, through RPA Control** (the way above): `-Unattended`. The RPA Supervisor signs `CORP\rpa-bot` in for
+  each run, with the password stored for it. The machine dials out, so it takes no `-AllowFrom`. The token and the
+  address: [Windows guide](windows.md#through-rpa-control).
+- **Windows Server, directly** (one machine on n8n's network): leave out `-ControlUrl` and the token, and add
+  `-AllowFrom <n8n's IP address>`.
+- **Windows 10 and 11** (directly only, with no RPA Control): `-AutoSignIn` instead of `-Unattended`. Windows signs `CORP\rpa-bot` in at every start and
   keeps the desktop unlocked. A logon message your domain's policy shows before sign-in stops automatic sign-in.
 
 The installer checks the password once with Windows before it stores it, and refuses a user that does not exist or is

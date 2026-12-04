@@ -1,21 +1,23 @@
 # Threat model
 
-For whoever reviews or runs n8n with the RPA node, the browser service, RPA Control and the Windows machines: the
-parts, the boundaries between them, who acts at each, the main threats and the control that answers each, and what is
-deliberately not defended. It describes what the software does; it promises nothing beyond that. Where a page of this
-repository says more, this page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECURITY.md)
-describes.
+**For:** whoever reviews or runs n8n with the RPA node, the browser service, RPA Control and the Windows machines.
+**What:** the parts, the boundaries between them, who acts at each, the main threats and the control that answers
+each, and what is deliberately not defended.
+
+It describes what the software does; it promises nothing beyond that. Where a page of this repository says more, this
+page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECURITY.md) describes.
 
 **Contents:** [The parts](#the-parts) · [The actors](#the-actors) · [The boundaries](#the-boundaries) ·
-[The main threats](#the-main-threats) · [Accepted risks](#accepted-risks) · [Out of scope](#out-of-scope)
+[The main threats](#the-main-threats) · [Accepted risks](#accepted-risks) · [Out of scope](#out-of-scope) ·
+[Earlier review](#earlier-review)
 
 ## The parts
 
 | Part | What it is | What it holds |
 |---|---|---|
-| **n8n with the RPA node** | n8n runs the workflows; the RPA node checks approvals, the sites a run may open, what it may send, and masks secrets, in n8n's own process. The [instance policy](instance-policy.md), a file the n8n operator controls, tightens it. | The credentials, encrypted with `N8N_ENCRYPTION_KEY`; the Data Tables `playwright_steps` and `playwright_runs`; the workflows and their executions ([Backup and restore](backup-and-restore.md#n8n)) |
+| **n8n with the RPA node** | n8n runs the workflows; the RPA node checks approvals, the sites a run may open, what it may send, and masks secrets, in n8n's own process. The [instance policy](instance-policy.md), a file the n8n operator controls, tightens it. | The credentials, encrypted with `N8N_ENCRYPTION_KEY`; the Data Tables `playwright_steps` and `playwright_runs`; the workflows and their executions, among them **RPA: Operations** when it is set up, which deletes old run rows and rejected or superseded step rows (after 90 days by default) and mails alerts ([Backup and restore](backup-and-restore.md#n8n)) |
 | **The browser service** | A browser in a container of its own that n8n reaches over Playwright's Browser Server protocol, or a browser vendor's CDP endpoint (the **RPA Browser** credential). Development only: a local browser beside n8n. | The pages of the runs it serves |
-| **RPA Control** | A service between n8n and the Windows machines that dial out to it. A service listener for the machines, n8n's workers and enrollment; an admin listener for the admin API, the console and the metrics. Postgres behind it. | Machines and their public keys; tokens, client keys and console sessions as hashes; the audit outbox ([its database](backup-and-restore.md#rpa-controls-database)) |
+| **RPA Control** | A service between n8n and the Windows machines that dial out to it, which also keeps the work queues. A service listener for the machines, n8n's workers, the work queues, enrollment and the RPA node's audit events (`POST /v1/audit`); an admin listener for the admin API, the console and the metrics. Postgres behind it. | Machines and their public keys; tokens, client keys and console sessions as hashes; the work queues and their items, each with its payload and result as sent; the audit outbox, with the RPA node's events posted with an audit key ([its database](backup-and-restore.md#rpa-controls-database)) |
 | **The Windows machine** | The **RPA Supervisor**, a Windows service that runs as LocalSystem, holds the machine key and, through its connector, the connection to RPA Control; the **runner**, which runs as the bot user and carries out the steps; the bot user's Windows session. | The machine key, `connection.json`, the runner's policy and token, the bot user's password ([Windows machines](backup-and-restore.md#windows-machines)) |
 | **The identity provider** | OpenID Connect for RPA Control's console (Entra ID, Keycloak or another), and only for it. | Who may sign in to the console, and with which role |
 | **The SIEM** | The HTTPS receiver of the audit events of RPA Control and of the RPA node ([Audit events](audit-events.md)). | The record of truth of what was approved, run and changed |
@@ -28,11 +30,11 @@ describes.
 | **Workflow editor** | Build and change workflows, use the credentials shared with them, run unsigned steps, edit Data Tables of their project | The settings that must be typed on the node ([Settings you must type](security.md#settings-you-must-type)); a step list runs as approved only with a valid approval, and unsigned steps are held to narrower limits ([Browser runs](security.md#browser-runs)); the instance policy and the runner's policy are out of their reach |
 | **Approver** | Approve or reject a step list on the import form or through an approval email | The **Approver Allowlist** on Sign Steps; Sign Steps signs only the steps the review page showed ([Signing and approval](security.md#signing-and-approval)) |
 | **n8n admin** | Everything n8n can: every credential, the RPA Step Signing key among them, and the instance policy file and the environment of n8n's processes | Nothing in the RPA node. Not defended against ([Out of scope](#out-of-scope)) |
-| **RPA Control admin** | With the admin key or the console's `admin` role: make enrollment tokens and client keys, approve, release and revoke machines | Each such change is an audit event in the same transaction ([Events](audit-events.md#events)); the admin key always expires |
+| **RPA Control admin** | With the admin key or the console's `admin` role: make enrollment tokens and client keys, approve, release and revoke machines, make work queues and decide the items in review | Each such change is an audit event in the same transaction ([Events](audit-events.md#events)); the admin key always expires |
 | **A machine's local user** | Use the Windows machine | An ordinary user cannot read `connection.json` or the runner's token, or change the runner's policy. A local administrator can do all of it, and can use the machine key: not defended against |
 | **The bot user** | The Windows account the runner, and the apps it starts, run as | The runner starts only the apps its policy lists ([Desktop runs](security.md#desktop-runs)). Whatever Windows lets the bot user do, a run can |
 | **Someone on the network** | See and send traffic between the parts | TLS on every connection of a machine or of n8n to RPA Control, except to `localhost` (the admin listener is plain HTTP, on the loopback by default); the runner's and the browser's tokens and certificate fingerprints; `-AllowFrom` on a direct runner |
-| **Someone who can read a database** | Read n8n's or RPA Control's database, or a backup of either | n8n's credentials are encrypted; RPA Control keeps tokens, client keys and sessions only as SHA-256 hashes, but the key its replicas share is there as it is ([Accepted risks](#accepted-risks)). The Data Tables, the run log and the audit outbox are readable as they are ([Who may read a backup](backup-and-restore.md#the-stores)) |
+| **Someone who can read a database** | Read n8n's or RPA Control's database, or a backup of either | n8n's credentials are encrypted; RPA Control keeps tokens, client keys and sessions only as SHA-256 hashes, but the key its replicas share is there as it is ([Accepted risks](#accepted-risks)). The Data Tables, the run log, the work queue items and the audit outbox are readable as they are ([Who may read a backup](backup-and-restore.md#the-stores)) |
 
 ## The boundaries
 
@@ -61,14 +63,20 @@ describes.
 
 ### n8n and RPA Control
 
-- **Crosses:** desktop runs, from n8n's worker to a machine and back; the machine list.
+- **Crosses:** desktop runs, from n8n's worker to a machine and back; the machine list; work queue items (added,
+  claimed, completed, extended, deferred) and the list of items in review; with an audit key, the RPA node's audit
+  events (`POST /v1/audit`).
 - **Authenticated by:** a client key (`rpa_ck_…`), over HTTPS and WSS (plain HTTP only to `localhost`). The credential sends the key only to the
   address it is bound to ([TLS and the one address](../../images/control/README.md#tls-and-the-one-address)), and
   trusts RPA Control's certificate through public CAs or its **CA Certificate**.
-- **Checked:** the key's pools: a key reaches no machine of another pool. Every data channel gets two `bot.run` records
-  that RPA Control writes itself.
+- **Checked:** the key's pools and queues: a key reaches no machine of another pool and no queue it does not name, and
+  an item of a queue it does not name is answered as an unknown item is. An audit key reaches no pool or queue and only
+  posts audit events; a key for pools or queues is refused on `/v1/audit`. Every data channel gets two `bot.run`
+  records that RPA Control writes itself. A queue item whose lock runs out goes to review, never back to `new`
+  ([Work queues](rpa-control-protocol.md#work-queues)).
 - **Not defended:** the run metadata a worker declares is recorded as sent, not verified
-  ([Events](audit-events.md#events)).
+  ([Events](audit-events.md#events)). A queue item's payload is what the workflow that added it sent: RPA Control checks
+  its size, not what it says.
 
 ### RPA Control and a machine
 
@@ -113,14 +121,21 @@ describes.
 
 ### RPA Control, the RPA node and the SIEM
 
-- **Crosses:** audit events, as JSON lines over HTTPS.
+- **Crosses:** audit events, as JSON lines over HTTPS: RPA Control's own, and the RPA node's, which the node sends to
+  the receiver itself (`audit.hmacKeyFile`) or posts to RPA Control (`audit.clientKeyFile`, `POST /v1/audit`), which
+  stores them in its outbox and delivers them with its own
+  ([Through RPA Control](audit-events.md#through-rpa-control)).
 - **Authenticated by:** `X-RPA-Signature`, an HMAC-SHA256 of the body with a key the sender and the receiver share; the
-  receiver's certificate ([Checking the signature](audit-events.md#checking-the-signature)).
+  receiver's certificate ([Checking the signature](audit-events.md#checking-the-signature)). Into RPA Control, the
+  node's audit key: RPA Control stores a key's events under a source of that key's own and names the key in each, so
+  one key cannot take another's numbers.
 - **Checked:** no event holds a secret; RPA Control replaces anything of the shape of its own secrets with
-  `[redacted]`; the outbox's trigger refuses to change or drop an undelivered event.
+  `[redacted]`; the outbox's trigger refuses to change or drop an undelivered event. RPA Control takes no more events
+  from an audit key while 100,000 of them wait for delivery (`429`).
 - **Not defended:** the database's owner role or a superuser can remove that trigger
-  ([Delivery](audit-events.md#delivery)); the RPA node's events wait only in the memory of the n8n process
-  ([Events of the RPA node](audit-events.md#events-of-the-rpa-node)).
+  ([Delivery](audit-events.md#delivery)); the RPA node's events wait only in the memory of the n8n process until the
+  receiver, or RPA Control, has taken them ([Events of the RPA node](audit-events.md#events-of-the-rpa-node)); an event
+  posted with an audit key is stored as the node sent it.
 
 ### n8n and the chat model provider
 
@@ -164,7 +179,8 @@ describes.
 | Threat | The control that answers it | Where it is tested or documented |
 |---|---|---|
 | **A bot changed after approval** | The approval signs the steps, their name, version and start site, the Site Login and the n8n instance; Run Steps checks it before any step runs (`script_untrusted`, with a reason such as `bind_mismatch`), checks **Expected Version** when set, and refuses versions below **Revoked Versions** | [Signing and approval](security.md#signing-and-approval); `packages/engine/test/sign3.test.ts`, `packages/n8n-nodes-rpa/test/run-steps.test.ts` |
-| **A stolen client key** | Revoke the key or one of its values: refused at once, its connections ended; the key reaches only its pools; it is sent only to the address it is bound to; every run names the key and value in `bot.run` | [Admin API](../../images/control/README.md#admin-api); `images/control/test/admin.test.js`, `packages/n8n-nodes-rpa/test/desktop.test.ts` |
+| **A stolen client key** | Revoke the key or one of its values: refused at once, its connections ended; the key reaches only its pools and queues, and an audit key only `POST /v1/audit`; it is sent only to the address it is bound to; every run names the key and value in `bot.run` | [Admin API](../../images/control/README.md#admin-api); `images/control/test/admin.test.js`, `images/control/test/queues.test.js`, `images/control/test/audit-intake.test.js`, `packages/n8n-nodes-rpa/test/desktop.test.ts` |
+| **A work queue item run twice** | A lock that runs out puts the item in review, never back to `new`, and so does a **System Failure** sent with **A Write May Have Gone Out** on; an item in review leaves it only by a person's decision (`control item resolve`, or the console's **Queues** page with the `admin` role), recorded as `queue.item.resolve`, or by a late complete from the bot that held it. `queue.item.review` is an alert, and **RPA: Operations** mails each item in review. A **System Failure** without that switch runs the item again while it has attempts left: the workflow that completes the item decides it | [Work queues](operations.md#work-queues); `images/control/test/queues.test.js`, `packages/n8n-nodes-rpa/test/queues.test.ts` |
 | **A stolen enrollment token** | Stored as a hash, for one pool; one use and 24 hours unless it was made wider (500 uses and 168 hours at most); `control token revoke` ends it; every enrollment is an alert `machine.enroll`. With approval of new machines off (the default), the machine is `active` at once and is given its pool's runs, with the values those runs send it; `RPA_CONTROL_APPROVE_NEW_MACHINES=1` holds it as `pending` until an admin approves it, as the fleet guide sets up ([Enrollment tokens](../install/windows-fleet.md#4-enrollment-tokens)) | [Enrollment](../../images/control/README.md#enrollment); `images/control/test/enroll.test.js` |
 | **A hostile machine** | It reaches only its pool's runs; `control revoke` refuses it and its key for good; a clone of an enrolled machine is refused while the original answers (`machine.duplicate`); its claims about a run are its own, and an approval is decided in n8n, not on the machine | [Desktop runs](security.md#desktop-runs), [Errors](rpa-control-protocol.md#errors); `images/control/test/machine-leg.test.js` |
 | **A hostile page or desktop app steering AI repair** | Nothing a repair makes runs as approved before a person approves it; until then every browser write is blocked and a desktop repair runs only in the runner's repair and probe modes; during a repair and its proof, an address that names a destructive action ends the run | [Approval](security.md#signing-and-approval), [Desktop runs](security.md#desktop-runs); `packages/engine/test/run-writes.test.ts`, `packages/engine/test/prove.test.ts`, `packages/engine/test/desktop-repair-marks.test.ts` |
@@ -176,7 +192,7 @@ describes.
 ## Accepted risks
 
 The risks the project accepts are written where they apply. This page does not restate them. The findings of an
-earlier review and the risks it left are in [Security review (October 2026)](../security-review.md).
+earlier review and the risks it left are in [Earlier review](#earlier-review).
 
 - [Accepted risks](security.md#accepted-risks) in the security reference: a 0.2 shared key while it is kept; an agent
   connected as the owner can sign; the test-run and MCP refusals are tripwires, not walls; GET side effects; DNS
@@ -197,6 +213,9 @@ earlier review and the risks it left are in [Security review (October 2026)](../
 - [Run metadata is declared, not verified](audit-events.md#events).
 - [Events of the RPA node](audit-events.md#events-of-the-rpa-node), under "What sends no event": changes a workflow
   editor makes in n8n itself are not events of the RPA node.
+- [RPA: Operations](templates.md#rpa-operations): once its daily pass deletes a `rejected` or `superseded` row of
+  `playwright_steps`, who decided that version is recorded only at the audit receiver, and only when the instance policy
+  has `audit`.
 
 ## Out of scope
 
@@ -207,3 +226,49 @@ earlier review and the risks it left are in [Security review (October 2026)](../
 - **The Windows machine's administrators** and Windows itself.
 - **The identity provider, the SIEM and the chat model provider:** how they keep what they receive.
 - **The sites and apps the bots use:** what they do with what a bot sends them.
+
+## Earlier review
+
+**October 2026, scope 0.1, superseded by the key-pair approvals in 0.3.** This is the security review of October 2026,
+kept as a record. Its scope was the browser engine, the node and its credentials, the templates and the compose stack
+with its browser image, as they were then. What came later is not in it: in 0.2.0 the desktop runner, the policy tool,
+the Windows installer (automatic sign-in, firewall rules), the browser host and the certificate fingerprint check; in
+0.3.0 RPA Control, the work queues and the key-pair approvals. The HMAC signing it names was replaced by the key-pair
+approvals ([Signing and approval](security.md#signing-and-approval)). Where this record and the sections above differ,
+the sections above describe the current version.
+
+Three independent reviews, one per boundary: network egress, secrets and step integrity, and the AI agent plus
+infrastructure and supply chain. Each finding was fixed test first: a new test failed on the old code and passes on the
+fix. An automated review then re-checked every fix, and its findings were fixed the same way.
+
+No reviewer found a way to run steps nobody approved. The signing chain of that version (canonical JSON, HMAC binding,
+timing-safe compare, Expected Version, Sign Steps' rechecks) held.
+
+### Findings and fixes
+
+| ID | Severity | Finding | Fix |
+|---|---|---|---|
+| N-H1 | High | Shared workers, and WebSockets opened from any worker, never reached `context.route` or `routeWebSocket`: no allowlist, no private-address block, no write block, no log. Reproduced against a Playwright server. `WebSocketStream` and `WebTransport` bypassed the same way. | An init script in every frame (`browser/harden.ts`) removes `SharedWorker`, `WebSocketStream`, `WebTransport` and WebRTC, and starts each `Worker` through a `blob:` loader that deletes `WebSocket` in the worker before loading the original script. Page script cannot restore them. |
+| N-M1 | Medium | WebRTC TURN over TCP reached any host and port. | Covered by the same init script. |
+| A1 | Medium | Prompt injection could steer the AI repair agent into GET side effects: a link with `?action=cancel`, a GET form to `/admin/purge`, `formaction`. The denylist only saw names and the href path. | The click check runs the denylist on the full decoded address and on form targets, with a wider word list matched as whole words. In agent and proof sessions, a navigation to a destructive address ends the run. Lenient percent-decoding, login-page queries checked, over-long targets refused. |
+| A2 | Medium | The review message compared step intent text only, so a step that kept its intent but targeted another element showed as unchanged, and new pop-up handlers were not shown. | Changes come from the canonical steps. Every candidate a locator may match is listed, names JSON-quoted, and new handlers are flagged. Sign Steps refuses an item whose change list or flags do not match its steps. |
+| A3 | Medium | With a Site Login, any credential-listed form could be posted at any moment of a run, not only by a declared `submit` step. | A run may post only the forms its steps declare, each only while its own step runs and at most 3 times. |
+| C1 | Medium | Login Breaker Reset Key accepted expressions and was read per item, so `{{$json.id}}` reset the breaker on every item (5 items gave 5 login attempts). | The key is literal-only and read once per execution; a breaker tripped in an execution stays open for the rest of it. |
+| C2 | Low to Medium | The masker missed form, path and double percent-encoding, partial HTML escaping (Chromium never escapes `'`), entity variants, `\x` escapes, full-width forms and unaligned base64. | All added; checks that refuse a secret decode first. |
+| C3 | Low | The typed TOTP code was kept in traces. | The current and neighbouring codes are added to the run's masker before typing, matched as whole numbers even after an escaped non-digit. |
+| H2 | Low | The approval email interpolated run values unescaped. | HTML-escaped like the review email. |
+| B1 | Medium | The engine was a separate, unpublished package (dependency confusion if its name were taken on npm). | The engine is bundled inside `n8n-nodes-rpa`; the package's only runtime dependencies are `playwright-core`, `fflate` and `redis`, pinned, and releases are published from CI with npm provenance. |
+| B2 | Medium (needs a renderer exploit) | The browser shared a network with Mailpit and n8n, so a compromised renderer could read approval links. | Compose networks are split: the browser and the sandbox are on `browser`, Mailpit on `mail`, n8n on both. Since 0.2.0 the sandbox and Mailpit also share `sample-mail`, for the sample site's code mails: the sample site can reach Mailpit, so it is a test-only part of the stack; the browser is on neither mail network. |
+| Infra | Hardening | No capability limits, images pinned by tag, install scripts allowed, run-server stderr could expose its secret path, encryption key stored only in the volume, the run-server downloaded at start. | `cap_drop: ALL`, `no-new-privileges`, memory and process limits for the browser, images pinned by digest, `--ignore-scripts`, run-server output discarded, `N8N_ENCRYPTION_KEY` from `.env`, unverified installs off, the run-server installed at build time from a lockfile with integrity hashes. |
+| Repo | Hygiene | No CI, secret scan, Dependabot, CODEOWNERS or SECURITY.md; demo passwords hard-coded. | CI (build, typecheck, tests, offline acceptance, `pnpm audit --prod`, gitleaks) with actions pinned by SHA, Dependabot, CODEOWNERS, SECURITY.md; sandbox passwords are synthetic defaults, overridable by environment. |
+| Agent | Low | Provider token counts were trusted; a negative count kept the token budget from running out. | Counts are clamped to finite non-negative integers. |
+
+### Residual risk
+
+- **Redirect hops in AI repair.** Fixed since this review: every redirect hop, in every session, is now checked before the browser sends it (`browser/redirects.ts`). The check intercepts each hop in the browser through a browser-level DevTools session instead of fetching it with `route.fetch`, so the browser keeps its pinned addresses and the DNS-rebinding check still applies.
+- **GET side effects behind ordinary addresses** are not detected, and the accepted risk for signed steps is unchanged.
+- **Network layer.** The engine's checks run on what Playwright exposes. The browser can still reach `n8n:5678` on the compose network, and a page can make the browser look up a host name in DNS. For production, put the browser behind an egress firewall or proxy that blocks private addresses and pins each connection to a checked address.
+- **CSP and Trusted Types.** Sites that forbid `blob:` workers can no longer start dedicated workers (fails closed).
+- **Masking.** Values typed by `fill` are not masked (documented). Line-wrapped base64 and secrets shorter than about 5 bytes inside longer base64 are not matched.
+- **Sign Steps** has no base steps, so a crafted item can omit a step change from its change list. Flags and handlers cannot be hidden.
+- **Single process.** The breaker and the lock hold within one n8n process. (Since then, an RPA Redis credential shares them between workers in queue mode.)

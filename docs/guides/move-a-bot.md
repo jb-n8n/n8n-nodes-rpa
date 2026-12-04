@@ -1,5 +1,7 @@
 # Move a bot you already have
 
+**For:** someone building a bot. **What:** how to bring a bot over from UiPath, a recording, Playwright code or steps you wrote, and what has no importer.
+
 You can bring a bot over from a UiPath project, a recording of a website, Playwright code, a recording of a Windows
 app, or steps you wrote. Each becomes a draft step list that a person reviews and approves on n8n's **Import a bot**
 form before it runs. An import is a head start, not a full translation: the form and the import's report say what
@@ -11,35 +13,22 @@ to n8n.
 ## The import form
 
 Template **RPA: Import and approve a bot** (`packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json`) is a form
-in front of the node's **Import Steps** operation. Set it up once, with one command, run where n8n runs, as n8n's user.
-In the compose stack:
+in front of the node's **Import Steps** operation. The setup command sets it up once, with a key pair (**RPA Step
+Signing** holds its private key, **RPA Step Verification** its public key), and prints its address. Its options, and
+the way with an API key where you cannot run a command on n8n's machine:
+[The setup command](../reference/operator.md#the-setup-command) ([with an API key](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)).
+The [browser bot guide](browser-bot.md#2-set-up-the-import-form-with-one-command) and the
+[desktop bot guide](desktop-bot.md#2-set-up-n8n-with-one-command) run it, and
+[Templates](../reference/templates.md#set-it-up-by-hand) has the way by hand.
 
-```sh
-docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup
-```
-
-There it works through n8n's own command line and needs no API key. Where you cannot run a command on n8n's machine,
-`npx n8n-nodes-rpa@<version> setup --url <n8n address>` (Node.js 22.12 or later, `<version>` the RPA node's version in
-your n8n) asks for an API key instead
-([how](desktop-bot.md#no-shell-on-n8ns-machine-with-an-api-key)).
-
-It creates a key pair (**RPA Step Signing** holds its private key, **RPA Step Verification** its public key) and the
-workflow, and publishes it. The form opens with your n8n sign-in: it
-has no password of its own. An email address goes on **Sign steps → Approver Allowlist**: the n8n owner's (with an API
-key, the key's owner's), or `--approver`. It prints the form's address. For approvers with no n8n account, `--form-login basic` gives the form a
-user name and password instead, printed once. For browser bots, add
-`--browser-url <ws-url>` with the browser service's token in `RPA_BROWSER_TOKEN`: it creates **RPA Browser** and
-picks it on **Import steps**. With a Connection Line it creates **RPA Desktop Runner**. It puts **RPA Step Verification** and
-the desktop runner on **Import steps** too, in two slots marked "only passed on to the workflow file": the import never
-reads them, it writes their name and id into the workflow it hands over. A bot that signs in also needs an
-**RPA Site Login** on **Import steps** and **Sign steps**. Make it in n8n first, then add `--site-login "<its name>"`:
-the command picks that one of your project by its name, and never makes one or reads its values. For a site on this
-computer or your own network, `--allow-private-network` turns on **Allow Private Network** on **Import steps**. On a
-workflow there already, the command sets these, and the RPA Browser, only where the form has none, and says so: one
-that is set is never replaced, and the command says what to set on it in n8n. With `--browser-url`, an RPA Browser you
-have keeps its address and token unless, with an API key, you answer `y` at a terminal, after the new ones pass the node's own test (where it cannot run, after a second `y`); only those two change. After an upgrade, it offers to bring a form it made, or RPA 0.1.0 made, up to date in place, keeping what you set on it. A bot that signs in with many accounts needs only one Site Login: see [One bot, many accounts](many-accounts.md). The
-[desktop bot guide](desktop-bot.md#2-set-up-n8n-with-one-command) shows the output, and
-[Templates](../reference/templates.md#set-it-up-by-hand) the way by hand.
+The form opens with your n8n sign-in, and only the n8n users on **Sign steps → Approver Allowlist** may approve.
+**Import steps** holds the credentials the import uses: the **RPA Browser** for browser bots, and for a bot that signs
+in an **RPA Site Login** (on **Sign steps** too). It also holds **RPA Step Verification**, the **RPA Desktop Runner** and **RPA Control** in slots
+marked "only passed on to the workflow file": the import never reads them, it writes their name and id into the
+workflow it hands over. With RPA Control there (`setup --control`, and `--control-pool` for its pool), that workflow
+runs a desktop bot through RPA Control; otherwise it reaches a Windows machine directly
+([desktop bot guide, step 5](desktop-bot.md#5-run-it)). A bot that signs in with
+many accounts needs only one Site Login: see [One bot, many accounts](many-accounts.md).
 
 <img src="../images/import-form.png" alt="The Import a bot form: a file, an optional source and a name for the steps" width="360">
 

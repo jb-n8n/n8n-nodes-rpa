@@ -1,5 +1,7 @@
 # Your first browser bot
 
+**For:** someone building a bot. **What:** a first browser bot, from an empty computer to an approved bot that runs on a schedule.
+
 This guide starts n8n with the RPA node, a browser and a sample site on your computer. Then it gives n8n a first bot:
 one that signs in to the sample site, runs a report and returns it as a CSV file. You read its steps and approve them
 on a form, and n8n runs them. The first bot needs no AI model and no email server. It takes about 15 minutes. You need
@@ -114,31 +116,12 @@ hands over calls for the approved steps. `--sample-site` also turns on **Allow P
 network: a bot opens private addresses only with this on. For your own site, see **Your own site** below. `--verbose`
 prints every step the command takes.
 
-Run the command again at any time: it reuses what is there. It uses your project's **RPA Step
-Signing** and **RPA Browser** credentials whatever their names, such as `RPA Step Signing account`; with several, it
-asks which, or takes `--signing-key "<its name>"`. It never changes the address and token of an **RPA Browser** you
-have on its own: with `--browser-url` it says that it kept them. With an API key (`--api-key`), at a terminal, it
-says that only the **Endpoint URL** and **Token** would change and that its mode, Connection Line, certificate
-fingerprint and other settings stay, then asks
-`Replace its address and token with <address> and the token in RPA_BROWSER_TOKEN? (y/N)`. `y` tests the new ones
-first with the RPA node's own test and replaces those two fields when it passes; a failed test keeps the old ones, and
-where the test cannot run it asks once more. It never changes the mode: in Local Browser mode, or with a Connection
-Line filled in, the credential does not use those two fields, so change it in n8n. Through n8n's command line, as in
-step 2, it replaces nothing (the command line can only replace all of a credential's settings): change the credential
-in n8n. The token is never shown. On a form
-there already, such as the one the [desktop bot guide](desktop-bot.md) made, it puts the RPA Browser, the Site Login
-and **Allow Private Network** where the form has none, and says what it set: it never replaces one that is set, and
-names what to set by hand instead. If **RPA: Import and approve a bot** differs from this version's template, for
-example after an upgrade, it lists what differs and asks `Update this form to this version? (y/N)`. `y` updates it in
-place and keeps its address, approvers and credentials. Anything else changed by hand in it is lost, and the question
-names what. A form RPA 0.1.0 made gets the same question: the command says so, and lists only what was changed by hand
-since. Its sign-in becomes n8n's sign-in; add `--form-login basic` to keep its Basic Auth login. An archived workflow is
-not counted. There is no copy of the private key to keep: it is only in RPA Step Signing, the setup command never
-prints it, and the file `keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database
-with `N8N_ENCRYPTION_KEY` kept apart from it: without that backup, a lost n8n means a new key pair and every bot
-approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)). The command's
-other options are in step 2 of the [desktop bot guide](desktop-bot.md#2-set-up-n8n-with-one-command), with the way for
-an n8n where you cannot run a command (an API key).
+Run the command again at any time: it reuses what is there. Through n8n's command line, as here, it changes nothing in
+an **RPA Browser** you have: change its address and token in n8n. On a form there already, such as one the
+[desktop bot guide](desktop-bot.md) made, it sets the RPA Browser, the Site Login and **Allow Private Network** only
+where the form has none. After an upgrade it lists what differs from this version's form and asks
+`Update this form to this version? (y/N)`. Its other options, the way with an API key, and why n8n's backup is the only
+copy of the signing key: [The setup command](../reference/operator.md#the-setup-command).
 
 ## 3. Import the sample bot and approve it
 
@@ -237,15 +220,10 @@ before you upload it, because the bot's browser runs inside the stack, where the
 [Move a bot](move-a-bot.md) covers recordings, Playwright code, UiPath projects and step documents.
 
 **Where else the browser can run.** For your own n8n, install the node from **Settings → Community nodes → Install**
-(package `n8n-nodes-rpa`) and give the setup command the address of one of these with `--browser-url`:
-
-| Browser | When | How |
-|---|---|---|
-| The compose stack's browser | Trying it out | This guide |
-| The `rpa-browser` image | One server next to n8n | [Operator guide](../reference/operator.md#where-the-browser-runs) |
-| Kubernetes or Amazon ECS | Many runs, n8n in queue mode | [Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md) |
-| A Windows machine | Bots that also drive Windows apps | [Windows guide](../install/windows.md) |
-| A hosted browser such as Browserless | No browser to run yourself | [Operator guide](../reference/operator.md#where-the-browser-runs) |
+(package `n8n-nodes-rpa`) and give the setup command the browser's address with `--browser-url`. The browser runs from
+the `rpa-browser` image, on Kubernetes or Amazon ECS, as a hosted service, or on a Windows machine n8n connects to
+directly (`-WithBrowser`), not on one that dials out to RPA Control:
+[Where the browser runs](../reference/operator.md#where-the-browser-runs).
 
 To check the browser on its own, import `packages/n8n-nodes-rpa/templates/example-hello-world.json`, pick the RPA
 Browser on both RPA nodes and click **Execute workflow**: **Screenshot example.com** returns a PNG, and **Extract the

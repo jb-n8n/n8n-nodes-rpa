@@ -20,7 +20,10 @@
 #      projects, so `setup --profile enterprise` (which makes them) is not run here;
 #   6. the step editor of RPA: Import and approve a bot on two copies of the form, the one setup made and a second
 #      made as setup makes another: both publish, and each copy's editor address answers 200 with the shipped page in
-#      n8n's sandbox (docker/test/n8n-compat-editor.mjs, inside the container, last: the second copy is left in place).
+#      n8n's sandbox (docker/test/n8n-compat-editor.mjs, inside the container: the second copy is left in place);
+#   7. last, `setup --control` on n8n's command line way tests the RPA Control credential with the installed node's own
+#      test, loaded outside n8n's process, against a stand-in on the container's loopback that answers as RPA Control
+#      does (the stack has no RPA Control): it says connected, never "not known" (docker/test/n8n-compat-control.mjs).
 # Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
 # Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
 # COMPAT_SANDBOX_PORT and COMPAT_MAILPIT_PORT, the ports published on 127.0.0.1 (default 51078, 51080, 51025);
@@ -174,5 +177,8 @@ MEMBER_ID="$member_id" PHASE=after compose exec -T -e MEMBER_ID -e PHASE n8n nod
 
 echo "== n8n $version: the step editor on two copies of the import form"
 compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-editor.mjs
+
+echo "== n8n $version: setup --control tests RPA Control with the installed node's own test"
+compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-control.mjs
 
 echo "== n8n $version: passed"

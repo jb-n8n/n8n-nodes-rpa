@@ -1,5 +1,8 @@
 # Templates reference
 
+**For:** whoever builds bots or sets up n8n for them. **What:** every workflow the package ships, what each node does,
+and the two Data Tables they use.
+
 The package ships workflow templates in `packages/n8n-nodes-rpa/templates/` (also in the npm package's `templates/`
 folder). Import one with **⋯ → Import → From File** in a new workflow. In some n8n versions the **⋯** menu says
 **Import from File**. A green note lists what to pick, in order: **Set once**, or, on the two first examples, **Before
@@ -122,7 +125,9 @@ nothing.
   approved one and never unchanged, and the warning shows; a list whose row the check did not reach says to read
   every step.
 - Before the review page, **Sign steps** runs with **Check Only** on (on the change path it has already run so once,
-  before the change page): it signs nothing. It gives the name of the
+  before the change page, and it runs so again after edited steps from the review page are imported): it signs
+  nothing; it signs only the step lists the review page decided, which reach it through **Step lists to sign**. A
+  check it refuses ends on **Not checked**, which says why and that nothing was signed. It gives the name of the
   RPA Site Login it signs for, and after **Change or sign again** it checks the approved version's signature with its
   own signing key and Site Login, and that the row's name and version are the ones its steps were signed with, as a run
   checks them. **Checked?** and **Change page next?** send that to the review page. The page's opening
@@ -140,6 +145,17 @@ nothing.
   `Import a bot for`, as the setup command makes it) its **Options → Hand Over a Place for Accounts** is on: the file
   has **Get accounts**, off until a table is picked, and the last page says that a password change's new password
   comes from each account's data, not from an RPA Secret Variables credential.
+- **A desktop bot, through RPA Control or direct.** With **RPA Control** picked on **Import steps** in its slot "only
+  passed on to the workflow file" (`setup --control` picks it), each desktop **Run steps** of the workflow file goes
+  **Through RPA Control** to **A Pool**, with that credential and no RPA Desktop Runner. The pool is **Options → Pool
+  Name for the Workflow File** (`setup --control-pool`); left empty, **Pool Name** is yours to fill in on **Run
+  steps**, and the note there says so. The work queue nodes of the file get the same credential. **Wait for a Free
+  Machine (Seconds)** is 300 to start ([Through RPA Control](operations.md#through-rpa-control)). Without RPA Control
+  there, the workflow file runs desktop steps the direct way: **Desktop Connection** is left at **Direct**, its
+  default, and **Run steps** gets the **RPA Desktop Runner** picked on **Import steps**, or names `RPA Desktop Runner`
+  for you to pick. For workflows that use a
+  direct runner already, `npx n8n-nodes-rpa machines migrate` switches them to **One Machine** by name
+  ([Moving from a direct runner](operations.md#moving-from-a-direct-runner)).
 - **Review and approve** shows each step list: what it opens, whether it signs in, forms it submits, files it returns,
   what the replay proved, the steps it left out, and the numbered steps. For desktop steps it asks "Which of these steps
   save, send or submit?". The boxes are the rule's candidates and the steps the steps given mark as writes (on the
@@ -238,9 +254,11 @@ By hand:
    approve. With Basic Auth, type your own address once: it is recorded as the approver.
 5. Browser bots only: pick **RPA Browser** on **Import steps**, and the same **RPA Site Login** on **Import steps** and
    **Sign steps** when the bot signs in.
-6. On **Import steps**, pick that **RPA Step Verification**, and your **RPA Desktop Runner** for desktop bots, in the
-   two slots marked "only passed on to the workflow file". The import never reads them. The workflow it hands over then
-   has them picked. Left empty, you pick them on that workflow's **Run steps**.
+6. On **Import steps**, pick that **RPA Step Verification**, and for desktop bots your **RPA Desktop Runner** or,
+   through RPA Control, your **RPA Control** (then type its pool in **Options → Pool Name for the Workflow File**), in
+   the slots marked "only passed on to the workflow file". The import never reads them. The workflow it hands over then
+   has them picked. Left empty, you pick them on that workflow's **Run steps**. With RPA Control picked, the workflow's
+   desktop **Run steps** go **Through RPA Control** and carry no RPA Desktop Runner.
 7. Import `approved-steps.json` and publish it. On **Import steps**, add **Options → Approved Steps Workflow** and
    pick **RPA: Approved steps** from the list. The workflow the form hands over calls it for the approved steps. Left
    empty, you pick it on that workflow's **Get active steps** nodes.

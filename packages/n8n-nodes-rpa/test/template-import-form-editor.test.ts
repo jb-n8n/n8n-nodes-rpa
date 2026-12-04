@@ -1,13 +1,17 @@
 // RPA: Import and approve a bot and the step editor: the two nodes that serve the page (the same bytes for every visit,
 // no expression, no credential, no Data Table), the address the setup command gives each copy, the link on the review
 // page and on the change page (the steps in its fragment), and the way edited steps come back from the review page of a
-// new import: through Import steps again, never straight to Sign steps. The page itself is in step-editor.test.ts.
+// new import: through Import steps again, never straight to Sign steps, then Sign steps' check (which signs nothing)
+// and the review page again; a check Sign steps refuses ends on a page that says why. The page itself is in
+// step-editor.test.ts.
 import type { IDataObject, INodeExecutionData } from 'n8n-workflow';
 import { describe, expect, it } from 'vitest';
 import { buildEditorPage } from '../scripts/build-editor.mjs';
 import { EDITOR_PAGE, withEditorPage } from '../scripts/build-templates.mjs';
 import { EDITOR_NODE, templateNodes, updatedNodes } from '../setup/template.mjs';
-import { template5 as t, NOT_ADOPTABLE, REVIEW, byName, changePath, escapeHtml, evaluate, jsonFormFields, load, nodesRan, resolved, runImport, settingsJson, targets } from './template-harness.js';
+import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
+import { harness } from './harness.js';
+import { template5 as t, NOT_ADOPTABLE, REVIEW, byName, changePath, completion, escapeHtml, evaluate, importEngine, jsonFormFields, load, nodesRan, render, resolved, runImport, settingsJson, targets } from './template-harness.js';
 
 const PAGE_NODE = 'Step editor page';
 const PATH = '0d5f0b6e-3c8a-4c55-9a3e-2f1f9c1d7a10';
@@ -204,5 +208,89 @@ describe('import-and-approve-a-bot.json: the step editor', () => {
     const [data] = await runImport(upload, () => NOT_ADOPTABLE, edits);
     expect(data[0].json.error).toBeUndefined();
     expect(data[0].json.report).toMatchObject({ source: 'steps', steps: 1 });
+  });
+  /**
+   * Sign steps as n8n runs it after `ran`: its parameters resolved per item as n8n resolves them, on the items Rows to
+   * check gives it (The approved version's rows), with an HMAC signing key and no Site Login. `over`: parameters to set.
+   * A parameter that reads the review page before it ran is left out (a check never reads it).
+   */
+  async function signStepsAfter(ran: Record<string, INodeExecutionData[][]>, rows: IDataObject[], over: IDataObject = {}) {
+    const $ = nodesRan(ran);
+    const sign = { ...byName(t, 'Sign steps').parameters, ...over };
+    const params = (i: number) => Object.fromEntries(Object.entries(sign).flatMap(([k, v]) => {
+      if (typeof v !== 'string' || !v.startsWith('=')) return [[k, v]];
+      try {
+        return [[k, evaluate(v, { $, $itemIndex: i })]];
+      } catch {
+        return [];
+      }
+    }));
+    const out = await executeSignSteps(harness({
+      params, rawParameters: sign, items: rows.map((json) => ({ json })), continueOnFail: true, credentials: { playwrightScriptSigningApi: { secretKey: 'k'.repeat(32) } },
+      evaluateExpression: (expression, i) => evaluate(expression, { $, $itemIndex: i }),
+    }), importEngine(() => NOT_ADOPTABLE));
+    return { params, out: out[0].map((i) => i.json) };
+  }
+  const cond = (name: string) => (byName(t, name).parameters as { conditions: { conditions: { leftValue: string }[] } }).conditions.conditions[0].leftValue;
+
+  it('edited steps checked on a new import: Sign steps only checks (it signs and records nothing), and the run ends on the review page again, with the edited steps', async () => {
+    const edited = { ...DOC, steps: [DOC.steps[0]] };
+    // The review page answered: check the edited steps instead.
+    const answered = { ...fresh([list(DOC)]), [REVIEW]: [[{ json: { decision_0: EDIT, editedSteps: JSON.stringify(edited) } }]] };
+    // Import steps again, on the edited document (every later node reads its last run), then the check before the page:
+    // The approved version (a new import: nothing runs under the name, one empty row) and Rows to check.
+    const reimported: Record<string, INodeExecutionData[][]> = { ...answered, 'The edited steps': [[{ json: { steps: JSON.stringify(edited) } }]], 'Import steps': [[{ json: {} }], [list(edited)]] };
+    const approved = evaluate(String(byName(t, 'The approved version').parameters.jsonOutput), { $: nodesRan(reimported) }) as IDataObject;
+    expect(approved.rows).toEqual([{}]);
+    const rows = approved.rows as IDataObject[];
+    const ran = { ...reimported, 'The approved version': [[{ json: approved }]], 'Rows to check': [rows.map((json) => ({ json }))] };
+    expect(targets(t, 'Rows to check')).toEqual([['Sign steps']]);
+    // The review page has run, and Sign steps still only checks: Step lists to sign has not run. Approved is false.
+    const { params, out } = await signStepsAfter(ran, rows);
+    expect(params(0)).toMatchObject({ checkOnly: true, approved: false });
+    expect(out).toEqual([{ checkOnly: true, siteLogin: null, approvedVersion: null }]);
+    const after = { ...ran, 'Sign steps': [out.map((json) => ({ json })), []] };
+    // Checked? (the check's item), then Change page next? (Import steps has run: the review page), never Signed?.
+    expect(evaluate(cond('Checked?'), { $json: out[0] })).toBe(true);
+    expect(targets(t, 'Checked?')).toEqual([['Change page next?'], ['Signed?']]);
+    expect(evaluate(cond('Change page next?'), { $: nodesRan(after) })).toBe(false);
+    expect(targets(t, 'Change page next?')[1]).toEqual([REVIEW]);
+    // The review page again: the page of the edited steps, as a first import of them shows it after the same check, not
+    // the page of the steps before.
+    const again = reviewOf(after);
+    const checked = { 'The approved version': after['The approved version'], 'Rows to check': after['Rows to check'], 'Sign steps': after['Sign steps'] };
+    expect(again).toEqual(reviewOf({ ...fresh([list(edited)]), ...checked }));
+    expect(again).not.toEqual(reviewOf({ ...fresh([list(DOC)]), ...checked }));
+    expect(again.find((f) => f.fieldName === 'decision_0')?.fieldOptions?.values.map((v) => v.option)).toEqual(['Approve and sign', 'Reject', EDIT]);
+    // Then Approve and sign on that page signs the edited steps through Step lists to sign: Check Only off only there.
+    const signing = { ...after, [REVIEW]: [[{ json: { decision_0: 'Approve and sign' } }]], 'Step lists': [[{ json: { lists: [] } }]], 'Step lists to sign': [[]] };
+    expect(evaluate(String(byName(t, 'Sign steps').parameters.checkOnly), { $: nodesRan(signing) })).toBe(false);
+  });
+
+  it('a check Sign steps refuses ends on Not checked, which says why and that nothing was signed, never on a bare Form Submitted; a refused signing is left to the last page', async () => {
+    expect(targets(t, 'Sign steps')).toEqual([['Checked?'], ['Check refused?']]);
+    expect(targets(t, 'Check refused?')).toEqual([['Not checked'], []]);
+    expect(byName(t, 'Check refused?')).toMatchObject({ type: 'n8n-nodes-base.if', typeVersion: 2.2 });
+    expect(byName(t, 'Not checked')).toMatchObject({ type: 'n8n-nodes-base.form', parameters: { operation: 'completion', respondWith: 'text', completionTitle: 'Nothing was signed' } });
+    // The check refused (Step lists to sign has not run) and nothing passed it: the page. A signing's refusals, or a
+    // check that passed for another row, go on as before (the last page lists a signing's refusals).
+    const refusedAt = (listsToSign: boolean, passed: number) => evaluate(cond('Check refused?'), {
+      $: (n: string) => (n === 'Step lists to sign' ? { isExecuted: listsToSign } : n === 'Sign steps' ? { isExecuted: true, all: (branch = 0) => (branch === 0 ? Array.from({ length: passed }, () => ({ json: {} })) : []) } : { isExecuted: true }),
+    });
+    expect([refusedAt(false, 0), refusedAt(false, 1), refusedAt(true, 0)]).toEqual([true, false, false]);
+    // A real refusal: more rows to check than Sign steps' Max Items (as with more running versions than that), so the
+    // check refuses every row.
+    const ran = fresh([list(DOC)]);
+    const rows: IDataObject[] = [{}, { name: 'line-item-export-1', version: 1, steps: JSON.stringify(DOC), signature: '' }];
+    const { params, out } = await signStepsAfter({ ...ran, 'Rows to check': [rows.map((json) => ({ json }))] }, rows, { options: { maxItems: 1 } });
+    expect(params(0).checkOnly).toBe(true);
+    expect(out).toHaveLength(2);
+    for (const j of out) expect(typeof j.error).toBe('string');
+    const page = render(completion('Not checked').completionMessage, { $json: out[0], $: nodesRan(ran) });
+    expect(page).toBe(`${escapeHtml(String(out[0].error))}\nNothing was signed.\nDetails are in the error output of Sign steps in this execution.`);
+    // A reason is escaped; on a change, the version that runs is named and keeps running.
+    const HOSTILE = '<img src=x onerror=alert(1)>';
+    const changed = render(completion('Not checked').completionMessage, { $json: { error: HOSTILE }, $: nodesRan({ 'The bot to change': [[{ json: { found: true, name: 'feed <b>', version: 3 } }]] }) });
+    expect(changed).toBe(`${escapeHtml(HOSTILE)}\nNothing was signed or changed: ${escapeHtml('feed <b>')} version 3 keeps running.\nDetails are in the error output of Sign steps in this execution.`);
   });
 });

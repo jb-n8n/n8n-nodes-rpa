@@ -6,8 +6,10 @@ import type { NodeContext } from './context.js';
 import { nodeOutputs } from './description/io.js';
 import { errorJson } from './errors.js';
 import {
-  checkBrowserEndpoint, checkControlAddress, checkDirectRunner, POLICY_INVALID, PolicyInvalidError, readInstancePolicy, requirePolicy, withPolicyHash, type PolicyState,
+  checkBrowserEndpoint, checkControlAddress, checkDirectRunner, POLICY_INVALID, PolicyInvalidError, readInstancePolicy, REQUIRE_POLICY_FIELD, requirePolicy, withPolicyHash, type PolicyState,
 } from './policy.js';
+
+export { REQUIRE_POLICY_FIELD };
 
 /**
  * The instance policy (policy.ts) in a node run: read once per node execution, before its first item, and the same for
@@ -97,8 +99,6 @@ export async function allowedBrowser(ctx: object, data: CredentialData): Promise
 /** The credentials that hold secrets, each with the name a refusal gives it. Both carry Require Instance Policy. */
 export const SECRET_CREDENTIALS = { [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.secretVariables]: 'RPA Secret Variables' } as const;
 export type SecretCredential = keyof typeof SECRET_CREDENTIALS;
-/** The switch's field on both credentials: "Require Instance Policy". Stored in credentials: never rename it. */
-export const REQUIRE_POLICY_FIELD = 'requireInstancePolicy';
 
 /**
  * The only way the node reads a credential that holds secrets (RPA Site Login, RPA Secret Variables): every operation,

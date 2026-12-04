@@ -234,7 +234,7 @@ function reviewStepsProblem(engine: Engine, p: ParsedProposal, json: IDataObject
   try {
     const secretVariables = Array.isArray(json.secretVariables) ? json.secretVariables.filter((v): v is string => typeof v === 'string') : [];
     built = engine.isDesktopDocument(p.steps)
-      ? reviewSteps(steps, { desktop: true, secretVariables, added: importAddedSteps(steps as never) })
+      ? reviewSteps(steps, { desktop: true, secretVariables, added: importAddedSteps(steps as never), rowWords: engine.rowTargetWords })
       : reviewSteps(steps, {
         desktop: false, shownUrl: engine.shownUrl, startUrl: isObject(p.steps) && typeof p.steps.startUrl === 'string' ? p.steps.startUrl : undefined,
         byAi: modelSteps(engine, steps, p.changes.map((c) => ({ was: typeof c.was === 'string' ? c.was : null, now: typeof c.now === 'string' ? c.now : null }))),

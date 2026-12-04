@@ -83,12 +83,14 @@ export class Playwright implements INodeType {
       // Public keys that check pw-steps/3 approvals (step-credentials.ts STEP_VERIFY_CREDENTIAL); it holds no private key.
       // On Sign Steps, Check Only checks a stored approval with it as a run does.
       { name: 'rpaStepVerifyApi', displayName: 'RPA Step Verification', required: false, testedBy: 'stepVerifyTest', displayOptions: { show: { operation: ['runSteps', 'signSteps'] } } },
-      // Import Steps never reads these two: it copies their id and name into the Run steps of the workflow file it makes,
+      // Import Steps never reads these three: it copies their id and name into the Run steps of the workflow file it makes,
       // so that file needs nothing picked. It passes on RPA Step Verification, never RPA Step Signing: a workflow that runs
       // bots checks approvals and cannot make them. They come after the entries above on purpose: n8n reads a credential
       // through the first entry of its type, which Import Steps does not show, so a read here would fail ("Credentials not found").
+      // With RPA Control passed on, the workflow file's desktop Run steps go Through RPA Control (import/workflow.ts).
       { name: 'rpaStepVerifyApi', displayName: 'RPA Step Verification (only passed on to the workflow file)', required: false, testedBy: 'stepVerifyTest', displayOptions: { show: { operation: ['importSteps'] } } },
       { name: 'rpaDesktopRunnerApi', displayName: 'RPA Desktop Runner (only passed on to the workflow file)', required: false, testedBy: 'desktopRunnerTest', displayOptions: { show: { operation: ['importSteps'] }, hide: { runsOn: ['browser'] } } },
+      { name: 'rpaControlApi', displayName: 'RPA Control (only passed on to the workflow file)', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['importSteps'] }, hide: { runsOn: ['browser'] } } },
     ],
     properties,
   };

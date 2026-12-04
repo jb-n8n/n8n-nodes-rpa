@@ -1,10 +1,11 @@
-# Operator guide
+# n8n operator reference
 
-For whoever runs n8n and the browser: installing the node, where the browser runs and how it is guarded, queue mode,
-and the n8n settings that matter.
+**For:** whoever runs n8n with the RPA node. **What:** installing and upgrading the node, the setup command, where the
+browser runs and how it is guarded, queue mode, and the n8n settings that matter.
 
-**Contents:** [Install the node](#install-the-node) · [Upgrade the node](#upgrade-the-node) · [Where the browser runs](#where-the-browser-runs) ·
-[Queue mode](#queue-mode) · [Login breaker and run lock](#login-breaker-and-run-lock) · [Other settings](#other-settings)
+**Contents:** [Install the node](#install-the-node) · [The setup command](#the-setup-command) · [Upgrade the node](#upgrade-the-node) ·
+[Where the browser runs](#where-the-browser-runs) · [Queue mode](#queue-mode) · [Login breaker and run lock](#login-breaker-and-run-lock) ·
+[Other settings](#other-settings)
 
 ## Install the node
 
@@ -36,6 +37,84 @@ and the n8n settings that matter.
   signatures and counts the verified attestations of what is installed). The package's only runtime dependencies are
   `playwright-core`, `fflate` and `redis`, at exact versions.
 
+## The setup command
+
+`npx n8n-nodes-rpa setup` sets up n8n for importing a bot, in one project. It makes and publishes the import form
+**RPA: Import and approve a bot**, which opens with your n8n sign-in, and makes a key pair: **RPA Step Signing** holds
+its private key and is on **Sign steps** only; **RPA Step Verification** holds its public key, which the workflows the
+form hands over check approvals with and which cannot approve. It also makes **RPA: Approved steps** and **RPA: Coding
+agent access** when the project has none. The approver goes on **Sign steps → Approver Allowlist**: the n8n owner (with
+an API key, the key's owner), or `--approver <email>`. `--form-login basic` gives the form a user name and password,
+printed once, for approvers with no n8n account. The command prints what it made, what to do next, and the form's
+address last; `--verbose` prints every step, and `npx n8n-nodes-rpa setup --help` lists every option.
+
+**Where it runs.** Where n8n runs, as n8n's user, it uses n8n's own command line and needs no API key. In the compose
+stack: `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`. Anywhere
+else, or with `--api-key`, it uses n8n's public API and an API key ([below](#no-shell-on-n8ns-machine-with-an-api-key)).
+
+**Run it again at any time.** It reuses what your project owns, fills only what is empty on the form it finds (a
+credential slot, **Allow Private Network**) and never replaces what is set: it says what to set by hand instead. After an
+upgrade it offers to bring the form up to date (`Update this form to this version? (y/N)`). It uses your project's
+RPA Step Signing and RPA Browser whatever their names; with several, it asks at a terminal, or takes `--signing-key
+"<its name>"`. A signing key it finds is kept, an HMAC key (0.2) too; `--replace-signing-key` makes a key pair in its
+place ([From 0.2 to key-pair approvals](security.md#from-02-to-key-pair-approvals)). There is no copy of the private key
+to keep: n8n's own backup protects it ([Backup and restore](backup-and-restore.md#the-signing-key-pair-and-the-instance-policy)).
+
+**Browser bots.** `--browser-url <ws-url>`, with the browser service's token in `RPA_BROWSER_TOKEN`, makes **RPA
+Browser** and picks it on **Import steps** ([Where the browser runs](#where-the-browser-runs)). An RPA Browser your
+project has keeps its address and token (with an API key, at a terminal, it asks whether to replace those two, and
+tests the new ones first). `--sample-site` makes the compose stack's sample Site Login. For your own site,
+make its **RPA Site Login** in n8n first and add `--site-login "<its name>"`, with `--new-workflow` for a form of its
+own beside the first. `--allow-private-network` turns on **Allow Private Network** on **Import steps**.
+
+**Windows machines through RPA Control: `--control`.** `setup --control <url> --control-key-file <file>` makes the
+**RPA Control** credential from RPA Control's address and the client key in the file (`control key create` made it:
+[RPA Control install](../install/rpa-control.md)); `--control-ca-file <file>` adds the
+certificate of the authority that made RPA Control's certificate, when n8n does not trust it already. The key never
+goes in a flag: one there is refused before anything is sent. The credential stores the key with that address
+(`rpa_ck_…@host`) and sends it nowhere else. Then it tests the credential and says
+`RPA Control is connected (credential "RPA Control" (id …)). The test said: …`, or that it is not connected yet, with
+the reason. A credential your project has is kept as it is, and the command says so: `Your project has the RPA Control
+credential "<its name>" (id …): it was kept as it is, so <address> and the key in --control-key-file were not used. To
+use them, change its RPA Control URL and Client Key in n8n.` It puts
+RPA Control on **Import steps** of the import form, in the slot "only passed on to the workflow file", where that slot
+is empty: the workflow the form hands over then runs each desktop bot **Through RPA Control**, with no RPA Desktop
+Runner. `--control-pool <name>` gives the pool your client key was made for: it goes in **Options → Pool Name for the
+Workflow File**, only where that is empty, and the handed-over bots run on a free machine of that pool. Without it,
+**Pool Name** is left for you to fill in on that workflow's **Run steps**. The closing lines say which of these the
+form does ([Templates](templates.md#rpa-import-and-approve-a-bot)).
+
+**One Windows machine n8n connects to: `--windows`.** At a terminal it asks for that machine's **Connection Line**
+(`Paste the Connection Line, which starts with rpa-runner:// (not shown), or press Enter to skip:`), makes **RPA Desktop
+Runner**, picks it on **Import steps** and tests the machine. The last lines say `The Windows machine is connected.`, or
+`The Windows machine is not connected yet.` with the reason and what to do. A line for another machine asks
+`Is the line for <address>:8765 another Windows machine (a), or a new line for "RPA Desktop Runner" (s)? Enter changes
+nothing:`; `a` makes a credential of its own, `RPA Desktop Runner (<address>)`. Without `--windows` it picks your
+project's only RPA Desktop Runner, or the one `--desktop-runner "<its name>"` names
+([Windows guide, Connect n8n](../install/windows.md#6-connect-n8n)).
+
+**Alerts.** `setup --alerts <address>` runs on its own and sets up only **RPA: Operations**
+([RPA: Operations](templates.md#rpa-operations)).
+
+### No shell on n8n's machine: with an API key
+
+Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-nodes-rpa@<version> setup --url <n8n address>`
+(Node.js 22.12 or later) anywhere, with the version of the RPA node in your n8n (**Settings → Community nodes**) in place
+of `<version>`: without one, npx runs whatever version npm has as the latest. It uses n8n's public API and asks for an
+API key. `--api-key` takes this way also
+where the other would work, and `--no-api-key` refuses it. Away from n8n's machine, such as on a Mac, it always takes
+this way.
+
+1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set
+   **Expiration** to **7 days**, the shortest in its list. The stricter way: under **Scopes**, choose **Custom** and
+   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list`, `user:read`, `dataTable:list`, `dataTableRow:read` (the last two only check a 0.2 signing key against the stored approvals when `--replace-signing-key` replaces it).
+2. Run the command and paste the key when it asks `n8n API key (not shown):`.
+3. Revoke the key when the command is done: **Settings → n8n API**, the key's **⋯**, **Revoke**. Its last lines say so.
+
+This way, n8n tests the RPA Desktop Runner, and the last lines say whether the Windows machine is connected, as above.
+A new line for a credential you have is tested first, in a credential of its own that the command deletes again: it
+replaces the old line only when n8n's test reaches the machine.
+
 ## Upgrade the node
 
 Install the new version as above, then run `npx n8n-nodes-rpa setup` once with the options you set it up with, but
@@ -60,8 +139,8 @@ node's (1.63).
 |---|---|---|
 | Compose stack (`docker-compose.yml`) | Trying it out, and the reference setup | `ws://browser:3000/` (Private Network Endpoint on, token required) |
 | The `rpa-browser` image with `docker run` | One machine without compose | `ws://127.0.0.1:3000/` and the token |
-| A Windows machine with the [Windows package](../install/windows.md), installed with `-WithBrowser` | Bots that run on that machine | the browser's **Connection Line** |
-| Kubernetes or Amazon ECS (`deploy/`) | Production at scale, next to n8n in queue mode | `ws://rpa-browser.<namespace>.svc.cluster.local:3000/` or `ws://<internal load balancer>:3000/` |
+| A Windows machine n8n connects to directly, with the [Windows package](../install/windows.md) installed with `-WithBrowser` | Bots that run on that machine. Not on a machine that dials out to RPA Control: the installer refuses `-WithBrowser` there, as n8n reaches only the runner through RPA Control | the browser's **Connection Line** |
+| Kubernetes or Amazon ECS (`deploy/`: [Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)) | Production at scale, next to n8n in queue mode | `ws://rpa-browser.<namespace>.svc.cluster.local:3000/` or `ws://<internal load balancer>:3000/` |
 | A hosted Playwright endpoint such as Browserless | Production without running a browser | `wss://...`, token in the Token field |
 | A browser server with its own certificate | A server on another machine over TLS | `wss://<host>:<port>/`, token, and **Certificate Fingerprint (SHA-256)** |
 | Local Browser | Development only | none. Run `npx playwright install chromium` |

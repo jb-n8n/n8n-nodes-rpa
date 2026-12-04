@@ -117,9 +117,12 @@ const SETTINGS_NODES: Record<string, string[]> = {
   'import-and-approve-a-bot': ['Settings'], 'approve-by-email': ['Settings'], 'one-time-sign-in-code': ['Settings'], 'example-scheduled-bot': ['Settings'],
   'example-connection-check': ['Site to check'], operations: ['Retention days'], 'coding-agent-access': ['Set by setup'],
 };
-/** On an RPA node, what a person sets: who approves, the switch for queue mode, and the options for their own network and one-time codes. */
+/**
+ * On an RPA node, what a person sets: who approves, the switch for queue mode, and the options for their own network,
+ * one-time codes, the approved steps and the pool the handed-over workflow goes to Through RPA Control.
+ */
 const RPA_KEPT = ['approverAllowlist', 'shareAcrossWorkers'];
-const RPA_KEPT_OPTIONS = ['allowPrivateNetwork', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId'];
+const RPA_KEPT_OPTIONS = ['allowPrivateNetwork', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId', 'handOverPool'];
 
 /**
  * The nodes of `template` (a shipped version of the workflow with stamp id `id`) with what a person sets kept from `old`
@@ -127,7 +130,7 @@ const RPA_KEPT_OPTIONS = ['allowPrivateNetwork', 'codeWorkflowId', 'codeTimeout'
  * - its credentials, its webhook id (a form's or webhook's address) and n8n's id for it;
  * - the values of the workflow's settings node (SETTINGS_NODES), field by field;
  * - on an RPA node, the Approver Allowlist, Share Login Breaker Across Workers, and Options → Allow Private Network,
- *   One-Time Code Workflow and its timeout, and Approved Steps Workflow;
+ *   One-Time Code Workflow and its timeout, Approved Steps Workflow, and Pool Name for the Workflow File;
  * - on a mail node, From Email, and To Email where the template has no expression there;
  * - on an Execute Workflow node, the workflow picked; on a schedule, when it runs;
  * - for a node the template ships turned off, whether it is on.

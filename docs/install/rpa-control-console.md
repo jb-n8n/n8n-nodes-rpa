@@ -1,5 +1,7 @@
 # The RPA Control console with single sign-on
 
+**For:** the platform operator and the identity administrator. **What:** how administrators sign in to the RPA Control console with your identity provider, what each role may do and how to set it up.
+
 RPA Control has a web console for administrators on its admin listener. People sign in with your company's identity
 provider (OpenID Connect); RPA Control has no users or passwords of its own. What a person may do comes from a role
 the identity provider gives them: `admin`, `operator` or `viewer`. Someone with none of the three gets "no access".

@@ -27,6 +27,7 @@ import {
 import {
   acceptKey, encodeFrame, FrameReader, MAX_FRAGMENTS, MAX_PINGS_WHILE_UNSENT, MAX_UNSENT_BYTES, OPCODE, PingAnswers, WS_CLOSE, WsProtocolError,
 } from '../src/desktop/ws.js';
+import { runnerTooOldFor } from '../src/messages.js';
 import { scriptHash, signScript } from '../src/sign.js';
 import type { DesktopLocator } from '../src/types.js';
 import { FakeControl, type FakeControlMachine } from './fake-control.js';
@@ -279,6 +280,18 @@ describe('a desktop run through RPA Control', () => {
     expect(req.policyHash).toBe(POLICY);
     expect(req.waitMs).toBeLessThanOrEqual(30_000);
     expect(req.run).toEqual({ workflowId: 'wf-7', executionId: '1234', mode: 'run', bot: 'erp-orders', version: 3, hash: scriptHash(SIGN_IN), keyFingerprint: FINGERPRINT });
+  });
+
+  it('refuses steps a 0.2 Windows package does not do on the machine RPA Control gave the run, naming that machine and no credential; nothing runs', async () => {
+    const runner = track(await FakeRunner.start({ version: '0.2.0' }));
+    const control = track(await FakeControl.start({ machines: [{ name: 'win-01', pool: 'erp', runner }], heartbeatMs: 60_000 }));
+    const doc = { ...SIGN_IN, steps: [...SIGN_IN.steps, { intent: 'Open the order', doubleClick: { uia: { path: [{ controlType: 'DataGrid', automationId: 'gridResults' }, { row: { column: 'Order', equals: '{{var.order}}' } }] } } }] };
+    const r = failed(await runDesktopTask({ script: doc, trust: signed(doc), vars: { user: DEMO_USER, password: DEMO_PASSWORD, order: 'ORD-1001' }, defaultStepTimeoutMs: 2000, control: endpoint(control) }));
+    expect(r).toMatchObject({ code: 'runner_unavailable', machine: 'win-01' });
+    expect(r.message).toBe(runnerTooOldFor("a row target (a grid row named by a column's value)", '0.3.0', 'win-01'));
+    expect(r.message).toContain('machine "win-01" (the machine RPA Control gave this run)');
+    expect(r.message).not.toMatch(/credential|on that machine/);
+    expect(runner.requests.map((q) => q.method)).not.toContain('run.begin');
   });
 
   it('runs over the direct connection when the run names the runner, and names no machine', async () => {

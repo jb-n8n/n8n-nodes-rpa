@@ -1,5 +1,7 @@
 # Installing RPA on many Windows machines (the MSI)
 
+**For:** the Windows administrator who installs many machines with a management tool. **What:** the MSI, its properties, and how to push it with Intune or Configuration Manager.
+
 This page is for the administrator who installs RPA on many Windows machines with a management tool: Microsoft Intune,
 Configuration Manager, or a script that runs `msiexec` as SYSTEM. The MSI makes each machine dial out to RPA Control
 and enrolls it there, with no question asked and no `YES` typed. For one machine by hand, and for what the install

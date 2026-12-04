@@ -2,7 +2,7 @@
 // page where a reader looks for them, and every relative link working.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CONTROL_ERRORS, DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
+import { CONTROL_ERRORS, CONTROL_QUEUE_ITEM_STATUSES, DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
   BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, browserPolicyRequired, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
   IMPORT_EMPTY, IMPORT_NEEDS_SITE_LOGIN, IMPORT_NOT_ADOPTABLE, IMPORT_PROOF_FAILED, IMPORT_REFUSES_WRITES, IMPORT_UNSUPPORTED_TARGET,
@@ -88,7 +88,35 @@ describe('the README', () => {
     for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have', '### With a coding agent']) expect(doc.readme).toContain(way);
     expect(doc.readme).toContain('(AGENTS.md)');
     for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot', 'long-work']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
-    expect(doc.readme).toContain('Power Automate Desktop has no importer');
+    // The front pages name no other RPA product and no agent product: the move-a-bot guide maps Power Automate Desktop.
+    for (const [name, text] of [['readme', doc.readme], ['npm', doc.npm], ['architecture', read('docs/architecture.md')]] as const) {
+      expect(text.match(/Power Automate|Claude Code|Codex/g) ?? [], name).toEqual([]);
+    }
+  });
+
+  it('walks the desktop way through RPA Control, with the field names n8n shows', () => {
+    const way = section(doc.readme, '### A Windows desktop bot');
+    expect(way).toContain('Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile');
+    const names = desktopConnectionProperties.flatMap((p) => [p.displayName, ...((p.options ?? []) as { name: string }[]).map((o) => o.name)]);
+    for (const text of ['Desktop Connection', 'Through RPA Control', 'Machine or Pool', 'A Pool', 'Pool Name']) {
+      expect(names, text).toContain(text);
+      expect(way, text).toContain(`**${text}**`);
+    }
+  });
+
+  it('the npm README lists every operation and credential the node has, the trigger, and the fields of Through RPA Control', () => {
+    const operations = section(doc.npm, '## Operations');
+    for (const o of OPERATION_OPTIONS) expect(operations, o.name).toContain(`| **${o.name}** |`);
+    expect(operations).toContain('**RPA Queue Trigger**');
+    const credentials = readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))
+      .map((f) => /displayName = '([^']+)';/.exec(read(`packages/n8n-nodes-rpa/credentials/${f}`))?.[1] ?? f);
+    expect(credentials).toHaveLength(8);
+    for (const c of credentials) expect(section(doc.npm, '## Credentials'), c).toContain(`| **${c}** |`);
+    const control = section(doc.npm, '## Through RPA Control');
+    for (const p of desktopConnectionProperties.filter((x) => x.name !== 'oneSessionForAllItems')) {
+      expect(control, p.displayName).toContain(`**${p.displayName}**`);
+      for (const o of (p.options ?? []) as { name: string }[]) expect(control, o.name).toContain(`**${o.name}**`);
+    }
   });
 
   it('keeps "Where the browser runs", which the node\'s messages name', () => {
@@ -99,7 +127,8 @@ describe('the README', () => {
   it('names the release of each part, and the setup command at the node\'s version', () => {
     const install = section(doc.readme, '## Install');
     for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
-      'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`', "Get-Rpa.ps1 -AllowFrom <n8n's IP address>", 'gh attestation verify']) expect(install, text).toContain(text);
+      'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
+      'ghcr.io/jb-n8n/rpa-control:0.3.0', 'docker compose --profile desktop up --build -d', '(docs/install/windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
     for (const text of ['npx n8n-nodes-rpa@0.3.0', 'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`']) expect(doc.npm, text).toContain(text);
     expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
@@ -196,10 +225,12 @@ describe('the browser bot guide', () => {
     ]) expect(doc.browserBot, text).toContain(text);
   });
 
-  it('runs the setup command with no API key; the API key way is one section of the desktop guide', () => {
+  it('runs the setup command with no API key; the API key way is one section of the operator reference', () => {
     expect(doc.browserBot).not.toContain('Settings → n8n API');
     expect(doc.browserBot).not.toContain('n8n API key (not shown)');
-    expect(section(doc.desktopBot, '### No shell on n8n\'s machine: with an API key')).toContain('**Settings → n8n API → Create API key**');
+    // Under "## The setup command", which the guides and the deploy runbooks link (#no-shell-on-n8ns-machine-with-an-api-key).
+    expect(section(doc.operator, '## The setup command')).toContain('### No shell on n8n\'s machine: with an API key');
+    expect(section(doc.operator, '### No shell on n8n\'s machine: with an API key')).toContain('**Settings → n8n API → Create API key**');
     expect(read('README.md')).not.toContain('It asks for an n8n API key');
   });
 
@@ -389,7 +420,7 @@ describe('the RPA Control install page', () => {
     // Any other bold name the page sets is a field, an option, the sample's node, or n8n's own words.
     const sample = JSON.parse(read('docs/install/samples/erp-demo.workflow.json')) as { nodes: { name: string }[] };
     const known = new Set([...desktopConnectionProperties.flatMap((p) => [p.displayName, ...((p.options ?? []) as { name: string }[]).map((o) => o.name)]),
-      ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
+      ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', 'Approve and sign', 'Import steps', 'For:', 'What:', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
     const inline = [...prose(page).matchAll(/(?<!^\s*(?:-|\d+\.) )\*\*([^*\n]+)\*\*/gm)].map((m) => m[1]).filter((b) => !b.endsWith('.'));
     for (const b of inline) expect(known, b).toContain(b);
   });
@@ -826,6 +857,21 @@ describe('the security reference', () => {
     for (const text of ['`script_untrusted`', '**Step document**', '`active`', 'tick them again']) expect(key, text).toContain(text);
   });
 
+  it('names every key that reaches a Windows machine, with what the code limits it to', () => {
+    const s = section(doc.security, '## Desktop runs').replace(/\s+/g, ' ');
+    for (const text of ['**The RPA Desktop Runner credential**', "**The RPA Control credential's client key** (`rpa_ck_…`)", '**The machine key**', '**The enrollment token** (`rpa_et_…`)',
+      'a key with queues only reaches no machine', 'only posts the RPA node\'s audit events (`POST /v1/audit`)', 'not exportable and usable by SYSTEM only',
+      'It has 1 to 500 uses (1 by default) and lasts 1 to 168 hours (24 by default)', '`RPA_CONTROL_APPROVE_NEW_MACHINES=1`']) expect(s, text).toContain(text);
+    // The code behind each: an audit key is alone (migration 0010), a pool or queue key is refused on /v1/audit, the
+    // machines route gives a queues-only key no machine, the token's limits, and the machine key's export policy.
+    expect(read('images/control/migrations/0010_audit_keys.sql')).toContain('CHECK (NOT audit OR (cardinality(pools) = 0 AND cardinality(queues) = 0))');
+    expect(read('images/control/src/audit-intake.mjs')).toMatch(/if \(!key\.audit\) return ctx\.error\(403, 'forbidden'/);
+    expect(read('images/control/src/machines-route.mjs').replace(/\s*\n\/\/ /g, ' ')).toContain('a key with queues alone gets an empty list');
+    expect(read('images/control/src/tokens.mjs')).toContain('TOKEN_DEFAULTS = Object.freeze({ uses: 1, hours: 24 })');
+    expect(read('images/control/protocol/limits.mjs')).toMatch(/enrollmentTokenMaxUses: 500,\s+enrollmentTokenMaxHours: 168,/);
+    expect(read('desktop/runner/src/Rpa.Supervisor/MachineKey.cs')).toContain('ExportPolicy = CngExportPolicies.None,');
+  });
+
   it('the onboarding runbook keeps its sign-in facts', () => {
     const runbook = read('docs/onboarding/sap-lookalike.md');
     for (const text of ['may also POST the username in the background when Next is clicked', '`GetCredentialType`', 'The dev compose file passes `IDP_KMSI`',
@@ -834,6 +880,18 @@ describe('the security reference', () => {
       'an inline error on the same page times out as drift (and AI repair is not attempted once the username was typed)']) expect(runbook, text).toContain(text);
     expect(runbook).not.toContain('the username may have been rejected');
     expect(read('docker-compose.dev.yml')).toContain('IDP_KMSI: ${IDP_KMSI:-on}');
+  });
+
+  it('the onboarding runbook is a contributor rehearsal of web pages, not SAP GUI for Windows, and names the tests that run it', () => {
+    const runbook = read('docs/onboarding/sap-lookalike.md');
+    expect(runbook.split('\n')[0]).toBe("# Contributor rehearsal: the sample site's SAP-style web pages");
+    expect(runbook).toContain('This is not SAP GUI for Windows, which 0.3.0 does not support.');
+    for (const test of ['e2e-sap-realistic', 'e2e-sap-sso', 'e2e-sap-sso2', 'e2e-sap-ui5']) {
+      const path = `packages/engine/test/${test}.test.ts`;
+      expect(runbook, path).toContain(`\`${path}\``);
+      expect(existsSync(new URL(path, root)), path).toBe(true);
+    }
+    expect(runbook).not.toMatch(/Microsoft Entra|RPA Corp|data feed templates/);
   });
 });
 
@@ -876,6 +934,28 @@ describe('the compatibility page', () => {
     expect(doc.compatibility).toContain(`| ${version} | \`desktop-v${version}\` | ${protocol} |`);
     expect(doc.compatibility).toContain('Node.js 22.12 or later');
     expect(node.engines.node).toBe('>=22.12');
+  });
+
+  it('says what CI tests of RPA Control, and marks the rest untested', () => {
+    const s = section(doc.compatibility, '## RPA Control').replace(/\s+/g, ' ');
+    const ci = read('.github/workflows/ci.yml');
+    const majors = [...ci.matchAll(/^ {10}- postgres: (\d+)$/gm)].map((m) => Number(m[1])).sort((a, b) => a - b);
+    expect(majors).toEqual([16, 17, 18]);
+    expect(s).toContain(`${majors.slice(0, -1).join(', ')} and ${majors.at(-1)}: the job \`control-db\``);
+    expect(read('images/control/migrations/0001_init.sql')).toContain('PostgreSQL 13 or later; no extension is needed');
+    expect(s).toContain('| 13 to 15. The schema needs PostgreSQL 13 or later and no extension');
+    const desktop = read('.github/workflows/desktop.yml');
+    expect(desktop).toMatch(/\n {2}msi:\n(?: {4}.*\n)*? {4}runs-on: windows-latest\n/);
+    expect(s).toContain("on GitHub's `windows-latest` runner image");
+    // Unattended (Windows Server only) and no browser for a machine that dials out: the installer's own refusals.
+    const plan = read('desktop/installer/RpaInstall.Plan.ps1');
+    expect(plan).toContain("A machine that dials out to RPA Control runs unattended (-Unattended, Windows Server 2019 or later)");
+    expect(plan).toContain('-WithBrowser is for a machine n8n connects to');
+    // At most two replicas, in the chart and in the ECS module.
+    expect(read('deploy/helm/rpa-browser/values.schema.json')).toMatch(/"replicas": \{ "type": "integer", "minimum": 1, "maximum": 2,/);
+    expect(read('deploy/terraform/modules/aws-ecs-control/variables.tf')).toContain('contains([1, 2], var.desired_count)');
+    expect(s).toContain('More than two is refused');
+    expect(s).not.toMatch(/CNSA|conform/i);
   });
 });
 
@@ -923,6 +1003,22 @@ describe('the operator guide', () => {
       'copy of **RPA: Approve by email**']) expect(flat('## Other settings'), text).toContain(text);
     expect(section(doc.operator, '## Install the node')).toContain('docker/n8n.Dockerfile');
   });
+
+  it('explains the setup command once: its three ways, with the lines the command prints', () => {
+    const s = section(doc.operator, '## The setup command').replace(/\s+/g, ' ');
+    const control = read('packages/n8n-nodes-rpa/setup/control.mts');
+    for (const said of ['RPA Control is connected (credential ', ': it was kept as it is, so ', ' and the key in --control-key-file were not used. To use them, change its RPA Control URL and Client Key in n8n.']) {
+      expect(control, said).toContain(said);
+      expect(s, said).toContain(said.trim());
+    }
+    for (const text of ['`setup --control <url> --control-key-file <file>`', '`--control-ca-file <file>`', 'The Windows machine is connected.', '`RPA Desktop Runner (<address>)`',
+      '`--browser-url <ws-url>`', 'RPA_BROWSER_TOKEN', '(templates.md#rpa-import-and-approve-a-bot)',
+      // The import form passes RPA Control on: the slot and the option by the names the node shows, and the flag.
+      '`--control-pool <name>`', 'only passed on to the workflow file', '**Options → Pool Name for the Workflow File**', '**Through RPA Control**']) expect(s, text).toContain(text);
+    // The setup command takes each flag named there.
+    expect(readOptions(['setup', '--control', 'https://rpa.example.com', '--control-key-file', 'key.txt', '--control-ca-file', 'ca.pem', '--control-pool', 'erp', '--windows']))
+      .toMatchObject({ windows: true, controlCaFile: 'ca.pem', controlPool: 'erp' });
+  });
 });
 
 describe('the templates reference', () => {
@@ -942,6 +1038,26 @@ describe('the templates reference', () => {
     for (const text of ['Showing \\d+-\\d+ of (\\d+)', 'every host, form submission, download and pop-up handler', 'not their intents', 'look-alikes for `<`, `>` and `&`', 'an invisible space in each address', 'safety flags first',
       'Rejected Repaired steps can come back unchanged if the next repair produces the same steps as the same version. They reuse their row.']) expect(flat, text).toContain(text);
   });
+
+  it('says the import form hands over a desktop bot through RPA Control when it passes RPA Control on, and on the direct connection otherwise', () => {
+    const flat = doc.templates.replace(/\s+/g, ' ');
+    const start = flat.indexOf('**A desktop bot, through RPA Control or direct.**');
+    expect(start).toBeGreaterThan(0);
+    const bullet = flat.slice(start, flat.indexOf('**Review and approve**', start));
+    // With RPA Control passed on, the workflow file sets a desktop Run steps to a pool Through RPA Control; without it
+    // the file sets no Desktop Connection, whose default is Direct.
+    const builder = read('packages/n8n-nodes-rpa/nodes/Playwright/import/workflow.ts');
+    expect(builder).toContain("this.viaControl ? { desktopConnection: 'control', controlTarget: 'pool', pool: this.controlPool ?? '' } : {}");
+    expect(desktopConnectionProperties.find((p) => p.name === 'desktopConnection')?.default).toBe('direct');
+    for (const name of ['desktopConnection', 'pool', 'waitForMachine']) {
+      const field = desktopConnectionProperties.find((p) => p.name === name);
+      expect(bullet, name).toContain(`**${field?.displayName}**`);
+    }
+    // The option by the name Import Steps shows.
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/description/options.ts')).toContain("displayName: 'Pool Name for the Workflow File'");
+    for (const text of ['**Through RPA Control**', '**A Pool**', '**Options → Pool Name for the Workflow File**', '"only passed on to the workflow file"', 'no RPA Desktop Runner',
+      '**Direct**', '**One Machine**', 'is 300 to start', 'machines migrate']) expect(bullet, text).toContain(text);
+  });
 });
 
 describe('the architecture page', () => {
@@ -954,5 +1070,12 @@ describe('the architecture page', () => {
     expect(architecture).toContain(`token check, up to ${sessions} sessions`);
     expect(architecture).not.toMatch(/one session at a time|signed package/);
     expect(architecture).toContain('The Windows package is not code-signed');
+  });
+
+  it('draws every work queue status the protocol has, and no other', () => {
+    const architecture = read('docs/architecture.md');
+    const diagram = /^```mermaid\nstateDiagram-v2\n([\s\S]*?)^```/m.exec(architecture)?.[1] ?? '';
+    const states = new Set([...diagram.matchAll(/^ *(\S+) --> (\S+?):/gm)].flatMap((m) => [m[1], m[2]]).filter((s) => s !== '[*]'));
+    expect([...states].sort()).toEqual([...CONTROL_QUEUE_ITEM_STATUSES].sort());
   });
 });

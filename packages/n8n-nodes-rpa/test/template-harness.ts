@@ -255,9 +255,12 @@ export async function signAfterReview(ran: Record<string, INodeExecutionData[][]
   const after = { ...ran, [REVIEW]: [[{ json: { ...answer, submittedAt: '2026-11-11T10:00:00.000Z', formMode: 'production', ...(user ? { user } : {}) } }]] };
   // The form's Authentication as the user set it (the template's own when not given).
   const ran_ = nodesRan(after);
-  const $ = (name: string) => (name === 'Import a bot' && formAuthentication ? { ...ran_(name), params: { ...form.parameters, authentication: formAuthentication } } : ran_(name));
-  const { lists } = evaluate(String(byName(t, 'Step lists').parameters.jsonOutput), { $ }) as { lists: IDataObject[] };
+  const $after = (name: string) => (name === 'Import a bot' && formAuthentication ? { ...ran_(name), params: { ...form.parameters, authentication: formAuthentication } } : ran_(name));
+  const { lists } = evaluate(String(byName(t, 'Step lists').parameters.jsonOutput), { $: $after }) as { lists: IDataObject[] };
   expect(byName(t, 'Step lists to sign').parameters).toEqual({ fieldToSplitOut: 'lists', options: {} });
+  // Sign steps' parameters as n8n resolves them once Step lists and Step lists to sign have run.
+  const ranSign = nodesRan({ ...after, 'Step lists': [[{ json: { lists } }]], 'Step lists to sign': [lists.map((json) => ({ json }))] });
+  const $ = (name: string) => (name === 'Import a bot' && formAuthentication ? { ...ranSign(name), params: { ...form.parameters, authentication: formAuthentication } } : ranSign(name));
   const sign = { ...byName(t, 'Sign steps').parameters, ...over };
   const params = (i: number) => Object.fromEntries(Object.entries(sign).map(([k, v]) => [k, typeof v === 'string' && v.startsWith('=') ? evaluate(v, { $, $itemIndex: i }) : v]));
   const ctx = harness({

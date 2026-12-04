@@ -10,7 +10,7 @@ import { zip } from '../../engine/test/zip-fixtures.js';
 import type { Engine } from '../nodes/Playwright/engine.js';
 import type { WorkflowJson } from '../nodes/Playwright/import/workflow.js';
 import { approvedStepsCall } from '../nodes/Playwright/rows.js';
-import { executeImportSteps, SOURCE_NOT_DETECTED } from '../nodes/Playwright/operations/importSteps.js';
+import { executeImportSteps, HAND_OVER_POOL_INVALID, SOURCE_NOT_DETECTED } from '../nodes/Playwright/operations/importSteps.js';
 import { fakeEngine } from './fake-engine.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
 import { WORKFLOW_NODE_TYPES } from './fixtures.js';
@@ -43,7 +43,7 @@ function engine(): Engine {
     },
   });
 }
-/** Import Steps' two slots that are only passed on: their data is never read, so it is not even valid here. */
+/** Import Steps' slots that are only passed on: their data is never read, so it is not even valid here. */
 const PASS_ON = { rpaStepVerifyApi: { legacySecretKey: 'never-read' }, rpaDesktopRunnerApi: { connectionLine: 'never-read' } };
 /** RPA Step Signing on Import Steps, as forms made before key pairs have it: never passed on, never read. */
 const OLD_SIGNING = { playwrightScriptSigningApi: { secretKey: 'never-read' } };
@@ -290,6 +290,29 @@ describe('the workflow file arrives with the credentials the import was given, b
     const doc = await importFile(desktop, 'desktop.json', {}, PASS_ON);
     const [run] = runNodes(workflowOf(doc.item));
     expect(run.credentials).toEqual(DESKTOP_RUN);
+  });
+
+  it('RPA Control on Import Steps is only passed on: the import never reads it, so it reaches no RPA Control and no machine with it; the desktop Run steps go Through RPA Control to Options → Pool Name for the Workflow File, without the runner', async () => {
+    const WITH_CONTROL = { ...PASS_ON, rpaControlApi: { url: 'https://rpa.example.com', clientKey: 'never-read' } };
+    const rec = fixture('recording-erp/erp.rpa-recording.json').toString('utf8');
+    const { item, read } = await importFile(rec, 'erp.rpa-recording.json', { handOverPool: 'erp' }, WITH_CONTROL);
+    expect(item.json.error).toBeUndefined();
+    expect(read).not.toContain('rpaControlApi');
+    expect(read).not.toContain('rpaDesktopRunnerApi');
+    const wf = workflowOf(item);
+    onlyRefs(wf);
+    const [run] = runNodes(wf);
+    expect(run.parameters).toMatchObject({ runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', requireSignedSteps: true });
+    expect(run.credentials).toEqual({ rpaControlApi: ref('rpaControlApi'), rpaStepVerifyApi: ref('rpaStepVerifyApi'), rpaSecretVariablesApi: { id: null, name: 'RPA Secret Variables account' } });
+    expect(JSON.stringify(wf)).not.toContain('rpaDesktopRunnerApi');
+    // A pool RPA Control would not take, or an expression: refused by name before anything is imported.
+    for (const pool of ['erp pool', '={{ $json.pool }}']) {
+      const bad = await importFile(rec, 'erp.rpa-recording.json', { handOverPool: pool }, WITH_CONTROL);
+      if (pool.startsWith('=')) expect(String(bad.item.json.error), pool).toMatch(/Pool Name for the Workflow File/);
+      else expect(bad.item.json.error, pool).toBe(HAND_OVER_POOL_INVALID);
+      expect(bad.item.binary).toBeUndefined();
+      expect(bad.read).not.toContain('rpaControlApi');
+    }
   });
 
   it('without the passed-on slots: the import\'s own Browser and Site Login are still picked, Step Verification is left to pick, the runner is named by name', async () => {
