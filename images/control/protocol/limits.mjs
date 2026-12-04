@@ -5,7 +5,8 @@
 // (packages/engine/src/desktop/control-protocol.ts: the engine is packaged and published alone, so it cannot import
 // this file) and the RPA Supervisor's (desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs: C#). Each
 // checks itself against constants.json and the fixtures. A change goes to the document, the fixtures and all three
-// copies together. Zero dependencies.
+// copies together. ENROLL_LIMITS, at the end, is the one exception: a limit on what RPA Control reads, which no peer
+// checks, so it is in this copy and the document only. Zero dependencies.
 
 export const CONTROL_PROTOCOL = 'rpa-control/1';
 
@@ -328,3 +329,12 @@ export const QUEUE_LIMITS = Object.freeze({
  * any of them: 413 too_large.
  */
 export const AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536, maxEvents: 100, maxBodyBytes: 1_048_576 });
+/**
+ * POST /v1/enroll: the most of a request's body RPA Control reads, in bytes; a larger one is refused 413 too_large
+ * before more of it is read. Enrollment is the one request a caller makes before it has any identity, so it gets a
+ * limit sized for it, not the control message's 1 MiB. The largest enrollment request the protocol allows is 476 bytes
+ * in compact JSON (the token, a name of 63 characters, the public key, the proof and the optional currentKeyProof);
+ * 16 KiB leaves more than 30 times that for whitespace and for fields a later version adds. RPA Control's own limit
+ * on what it reads, not a value peers share: it is not in constants.json, and no peer checks it.
+ */
+export const ENROLL_LIMITS = Object.freeze({ maxBodyBytes: 16_384 });

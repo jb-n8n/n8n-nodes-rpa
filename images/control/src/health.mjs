@@ -6,13 +6,18 @@
 // answering cannot hold the pool's connections once it answers again. /healthz is on the service listener too, which
 // machines reach over the internet, so the answer says nothing about why it failed, and a flood of probes is one query
 // at a time whose answer is reused for cacheMs.
+//
+// The pool it is given is its own (server.mjs start: one connection, the same URL, TLS and time limits as the work
+// pool's), never the pool the service's work uses: with every work connection busy, the wait for a free one would
+// count against the time limit, and a healthy replica that is busy would answer 503 and be taken out of service.
 import { sendJson } from './http.mjs';
 
 /** The probe's time limit and how long its answer is reused. */
 export const HEALTH_DEFAULTS = Object.freeze({ timeoutMs: 2_000, cacheMs: 1_000 });
 
 /**
- * @param {{ pool: { query(text: string): Promise<unknown> }, timeoutMs?: number, cacheMs?: number }} options
+ * @param {{ pool: { query(text: string): Promise<unknown> }, timeoutMs?: number, cacheMs?: number }} options pool: the
+ *   health check's own pool
  * @returns {{ check(): Promise<{ ok: boolean, database: boolean, stopping: boolean }>, stopping(): void }}
  */
 export function createHealth({ pool, timeoutMs = HEALTH_DEFAULTS.timeoutMs, cacheMs = HEALTH_DEFAULTS.cacheMs }) {

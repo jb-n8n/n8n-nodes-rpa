@@ -7,7 +7,9 @@ import { HEALTH_DEFAULTS } from '../src/health.mjs';
 import { createListener, DEFAULT_LIMITS, proxyList } from '../src/http.mjs';
 import { createLogger } from '../src/log.mjs';
 import { METRICS_DEFAULTS } from '../src/metrics.mjs';
+import { ADD_TURNS } from '../src/queues.mjs';
 import { DATABASE_TIMEOUTS, STOP_LIMITS } from '../src/server.mjs';
+import { ENROLL_LIMITS } from '../protocol/limits.mjs';
 
 test('default limits and timeouts', () => {
   const table = [
@@ -32,6 +34,8 @@ test('default limits and timeouts', () => {
     ['stop: connections left get', STOP_LIMITS.remainingMs, 1_000],
     ['stop: the whole stop within', STOP_LIMITS.deadlineMs, 20_000],
     ['stop: log lines flushed within', STOP_LIMITS.flushMs, 1_000],
+    ['enrollment: body read at most (bytes)', ENROLL_LIMITS.maxBodyBytes, 16_384],
+    ['queues: adds read and worked at once', ADD_TURNS, 2],
   ];
   for (const [name, actual, expected] of table) assert.equal(actual, expected, name);
 

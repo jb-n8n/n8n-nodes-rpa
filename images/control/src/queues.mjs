@@ -37,6 +37,10 @@
 // waiting at once (429 rate_limited); a peek answers at once and is not one of them. A replica that stops leading
 // answers every waiting claim 503 not_leader; a stop answers them [] at once.
 //
+// Adds take turns (ADD_TURNS): at most that many adds are read and worked at once, the others wait in the order they
+// came, before their body is read and holding no database connection. An add may be 16 MiB, and reading, decoding and
+// parsing it takes several times that in memory, so the turns, not the number of callers, bound what adds hold.
+//
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
 // queue.item.review (reason submitted or lock_expired), queue.item.resolve, and queue.peek (written on its own). Events
 // and log lines name the queue, the item's id and reference, its status and attempt: never a payload, a result or an
@@ -59,6 +63,15 @@ import { foldName, foldSql } from './names.mjs';
 export const SWEEP = Object.freeze({ intervalMs: 5_000, batch: 500, batchesPerRound: 20, msPerJob: 2_000 });
 /** The admin API's list: items per page at most. */
 export const ADMIN_PAGE = 100;
+/**
+ * Adds read and worked at once; the next waits for a turn before its body is read. An add's body is at most
+ * QUEUE_LIMITS.maxAddBytes (16 MiB), and at its largest one add holds about 110 MiB at its peak: the body as it
+ * arrives (16 MiB) and joined into one buffer (16 MiB), the text (16 MiB, 32 MiB when a character needs two bytes in
+ * memory), and the parsed JSON (up to about 48 MiB for ordinary payloads). The leader with 1,000 machines connected
+ * holds about 165 MiB, so two turns come to about 165 + 2 x 110 = 385 MiB, well under the container's 512 MiB, where
+ * three (495 MiB) would not be. A small add takes the same turns: it waits only while two adds are in progress.
+ */
+export const ADD_TURNS = 2;
 
 export const QUEUE_MESSAGES = Object.freeze({
   unauthorized: 'The client key is not valid.',
@@ -147,6 +160,66 @@ function refusedBody(err) {
   return new Refused(CONTROL_ERRORS[err.code].http, err.code, `The request is not valid: ${where}.`);
 }
 
+/**
+ * Turns of a fixed count, given in the order asked (first come, first served). take(req, res) resolves to the turn's
+ * release once one is free, or to undefined when the request's connection closed while it waited: it then holds no
+ * place. A turn that comes free while its next taker's connection has closed goes to the one after.
+ */
+function createTurns(count) {
+  let free = count;
+  /** Those waiting, oldest first: each a function that hands it a turn, or false when its connection has closed. */
+  const waiting = [];
+  function release() {
+    while (waiting.length > 0) if (waiting.shift()()) return;
+    free++;
+  }
+  /** release, callable once (a second call would hand out a turn nobody gave back). */
+  function releaser() {
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      release();
+    };
+  }
+  const gone = (req) => req.destroyed || req.socket?.destroyed === true;
+  return {
+    /** Turns in use. */
+    get busy() {
+      return count - free;
+    },
+    /** Requests waiting for a turn. */
+    get waiting() {
+      return waiting.length;
+    },
+    take(req, res) {
+      if (gone(req)) return Promise.resolve(undefined);
+      if (free > 0) {
+        free--;
+        return Promise.resolve(releaser());
+      }
+      return new Promise((resolve) => {
+        const hand = () => {
+          res.off('close', left);
+          if (gone(req)) {
+            resolve(undefined);
+            return false;
+          }
+          resolve(releaser());
+          return true;
+        };
+        const left = () => {
+          const at = waiting.indexOf(hand);
+          if (at !== -1) waiting.splice(at, 1);
+          resolve(undefined);
+        };
+        waiting.push(hand);
+        res.once('close', left);
+      });
+    },
+  };
+}
+
 /** Reads and parses a body of at most maxBytes, or throws Refused. */
 async function parsedBody(req, maxBytes, parse) {
   const bytes = await readBody(req, maxBytes);
@@ -186,6 +259,8 @@ export function createQueues({
   const waiters = new Set();
   /** Waiting claims per client key id. */
   const waitingByKey = new Map();
+  /** The adds' turns (ADD_TURNS). */
+  const addTurns = createTurns(ADD_TURNS);
   let closed = false;
 
   /** Wakes the claims waiting on a queue (its stored or folded name): an item may be ready, or a slot free. */
@@ -508,8 +583,17 @@ export function createQueues({
     }
     const queue = await queueOf(client, path.queue);
     if (path.action === 'items') {
-      const request = await parsedBody(req, QUEUE_LIMITS.maxAddBytes, parseQueueAdd);
-      return ctx.json(200, await add(client, queue, request));
+      // The key and the queue are checked first; then the add waits for its turn with its body unread (TCP holds the
+      // sender back) and no database connection. One that waits past the listener's request time limit is ended by
+      // the listener; one whose caller goes away leaves the line.
+      const release = await addTurns.take(req, res);
+      if (release === undefined) return undefined;
+      try {
+        const request = await parsedBody(req, QUEUE_LIMITS.maxAddBytes, parseQueueAdd);
+        return ctx.json(200, await add(client, queue, request));
+      } finally {
+        release();
+      }
     }
     const request = await parsedBody(req, CONTROL_LIMITS.maxControlMessageBytes, parseQueueClaim);
     if (request.peek === true) return ctx.json(200, { items: await peek(client, queue, request) });
@@ -743,6 +827,10 @@ export function createQueues({
     /** Claims waiting now (all keys). */
     get waiting() {
       return waiters.size;
+    },
+    /** The adds: those read and worked now (at most ADD_TURNS), and those waiting for their turn. */
+    get adds() {
+      return { busy: addTurns.busy, waiting: addTurns.waiting };
     },
     /** A replica that stops leading: every waiting claim is answered 503 not_leader. */
     endAll() {

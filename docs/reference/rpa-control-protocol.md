@@ -1238,6 +1238,10 @@ this section's tables with `constants.json`.
 | Review list: items in one answer | 100 | `queueLimits` |
 | Audit intake: event; events, body of one request | 65,536 bytes; 100, 1 MiB | `auditLimits` |
 
+RPA Control reads at most 16 KiB of an enrollment request's body and refuses a larger one with 413 too_large before it
+reads more of it. The largest enrollment request this version allows is 476 bytes. This limit is RPA Control's own and
+is not in `constants.json`: no peer has to check it.
+
 ## Versions
 
 The protocol's name, `rpa-control/1`, is in the machine leg's challenge and in every heartbeat, and the path prefix
