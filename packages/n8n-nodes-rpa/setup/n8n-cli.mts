@@ -1,7 +1,9 @@
 // The setup command's other way in: n8n's own command line, run where n8n runs (inside its container), with no API key.
 // n8n 2.45's commands used: export:credentials and export:workflow (lists, never --decrypted), import:credentials and
 // import:workflow (from a file this module writes and removes), publish:workflow. Each call starts a whole n8n (about
-// 1 to 2 seconds) that works on n8n's database directly; the running n8n picks a publish up by itself within seconds.
+// 1 to 2 seconds) that works on n8n's database directly. The running n8n takes a publish up on its own cycle, up to
+// about 20 s later, and serves the version published before until then; so the setup command waits PUBLISH_TAKE_UP_MS
+// after its last publish before it says the form is ready (waitForTakeUp).
 //
 // What n8n's command line does not check, and this module does before any write:
 // - The database. Run as another user, or with another HOME or N8N_USER_FOLDER, n8n's command line quietly makes and
@@ -18,7 +20,7 @@
 // setup command's own secrets (the API key, a Connection Line, the browser token).
 import { spawn } from 'node:child_process';
 import { createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { accessSync, closeSync, constants, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeSync } from 'node:fs';
+import { accessSync, closeSync, constants, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { unzipSync } from 'fflate';
@@ -28,6 +30,53 @@ const OWN_SECRETS = ['N8N_API_KEY', 'RPA_CONNECTION_LINE', 'RPA_BROWSER_TOKEN'];
 /** Settings that choose n8n's database, its encryption key and its folder: the command line must see the running n8n's. */
 const SAME_SETTINGS = /^(DB_[A-Z0-9_]+|N8N_ENCRYPTION_KEY(_FILE)?|N8N_USER_FOLDER(_FILE)?|HOME|N8N_CONFIG_FILES|EXECUTIONS_MODE|N8N_MULTI_MAIN_SETUP_ENABLED)$/;
 const CALL_TIMEOUT_MS = 180_000;
+/**
+ * How long the running n8n may take to serve what its command line published: n8n 2.45 polls its publication outbox
+ * every 15 s by default and reconciles every 10 s, up to about 20 s were measured on a real n8n, and 30 s leaves a
+ * margin.
+ */
+export const PUBLISH_TAKE_UP_MS = 30_000;
+
+/** The time, and a wait: the system's, or a made-up one for tests (fileClock). */
+export interface Clock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+export const systemClock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise((done) => setTimeout(done, ms)) };
+/**
+ * A made-up clock for the tests, in a file: {"now": ms, "slept": [ms, ...]}. now() reads the time there; sleep(ms) does
+ * not sleep, it adds ms to the time and to the list. The tests' fake n8n command line moves the time on for each call.
+ */
+export function fileClock(file: string): Clock {
+  const read = (): { now: number; slept: number[] } => {
+    try {
+      const c = JSON.parse(readFileSync(file, 'utf8'));
+      return { now: Number(c?.now) || 0, slept: Array.isArray(c?.slept) ? c.slept : [] };
+    } catch {
+      return { now: 0, slept: [] };
+    }
+  };
+  return {
+    now: () => read().now,
+    async sleep(ms) {
+      const c = read();
+      writeFileSync(file, JSON.stringify({ now: c.now + ms, slept: [...c.slept, ms] }));
+    },
+  };
+}
+
+/**
+ * Before a run through n8n's command line says what it did: when it published anything, it waits until
+ * PUBLISH_TAKE_UP_MS have passed since its last publish, and says so in one line first. Nothing when that time has passed.
+ */
+export async function waitForTakeUp(cli: { lastPublish(): number | undefined; clock: Clock } | undefined, say: (line: string) => void) {
+  const last = cli?.lastPublish();
+  if (!cli || last === undefined) return;
+  const left = PUBLISH_TAKE_UP_MS - (cli.clock.now() - last);
+  if (left <= 0) return;
+  say(`Waiting ${PUBLISH_TAKE_UP_MS / 1000} s: the running n8n takes up what its command line published on its own cycle (up to about 20 s).`);
+  await cli.clock.sleep(left);
+}
 
 /** The n8n command on PATH: the first executable file named n8n, or undefined. */
 export function findN8n(env: NodeJS.ProcessEnv): string | undefined {
@@ -411,13 +460,16 @@ const asApi = (w: any) => (w ? { ...w, active: w.activeVersionId != null || w.ac
  *   never a change of some fields only (isPartialData), which the import cannot do without taking the others away.
  * - PUT /workflows/{id}: only for one that exists (the setup command does this for a workflow it made in this run, or
  *   one the person agreed to bring up to date), imported over it; n8n's import unpublishes it until it is published again.
- * - POST /workflows/{id}/activate: publish:workflow.
+ * - POST /workflows/{id}/activate: publish:workflow, the one way this command publishes through n8n's command line; the
+ *   time of the last one is kept (lastPublish), for waitForTakeUp.
  */
-export function cliClient(cli: Cli, own: Ownership, redact: (text: unknown) => string, clean: (text: unknown, fallback?: unknown) => string) {
+export function cliClient(cli: Cli, own: Ownership, redact: (text: unknown) => string, clean: (text: unknown, fallback?: unknown) => string, now: () => number = systemClock.now) {
   /** Credential items, with their projects and roles there from n8n's tables, as n8n's public API lists them (shared[]). */
   let credentials: { id: string; name: string; type: string; shared?: unknown[] }[] | undefined;
   const sharedOf = (id: string) => (own.credentials.get(id) ?? []).map((s) => ({ id: s.projectId, role: s.role }));
   const failed = (err: unknown) => answer(500, { message: err instanceof CliError ? err.message : `n8n's command line failed (${clean(redact((err as Error)?.message))})` });
+  /** When publish:workflow last published a workflow in this run, by the clock given; undefined before the first. */
+  let lastPublish: number | undefined;
 
   async function api(method: string, path: string, body?: any): Promise<Answer> {
     const route = `${method} ${path.replace(/\?.*$/, '')}`;
@@ -464,6 +516,7 @@ export function cliClient(cli: Cli, own: Ownership, redact: (text: unknown) => s
       if ((m = /^POST \/workflows\/([^/]+)\/activate$/.exec(route))) {
         const id = decodeURIComponent(m[1]);
         await cli.publish(id);
+        lastPublish = now();
         const w = await cli.workflow(id);
         return w && w.activeVersionId === w.versionId ? answer(200, asApi(w)) : answer(500, { message: "n8n's command line did not publish it" });
       }
@@ -494,5 +547,5 @@ export function cliClient(cli: Cli, own: Ownership, redact: (text: unknown) => s
     }
   }
 
-  return { api, reason, listAll };
+  return { api, reason, listAll, lastPublish: () => lastPublish };
 }

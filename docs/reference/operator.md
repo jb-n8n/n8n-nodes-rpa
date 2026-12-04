@@ -49,8 +49,10 @@ printed once, for approvers with no n8n account. The command prints what it made
 address last; `--verbose` prints every step, and `npx n8n-nodes-rpa setup --help` lists every option.
 
 **Where it runs.** Where n8n runs, as n8n's user, it uses n8n's own command line and needs no API key. In the compose
-stack: `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`. Anywhere
-else, or with `--api-key`, it uses n8n's public API and an API key ([below](#no-shell-on-n8ns-machine-with-an-api-key)).
+stack: `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`. On this way
+the command waits about 30 s at its end when it published something, because a running n8n takes up what its command
+line published on its own cycle. Anywhere else, or with `--api-key`, it uses n8n's public API and an API key
+([below](#no-shell-on-n8ns-machine-with-an-api-key)).
 
 **Run it again at any time.** It reuses what your project owns, fills only what is empty on the form it finds (a
 credential slot, **Allow Private Network**) and never replaces what is set: it says what to set by hand instead. After an

@@ -181,8 +181,8 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   happens next (before, such a run ended green). `AGENTS.md` tells coding agents to branch on the bot's outcome (done,
   stopped and waiting for an approval, failed), to never answer that the work is being done or is done before the
   outcome is known, and to put work that must not be lost in a work queue. In both repair patterns, a run that fails
-  while a repaired version waits for approval says first which version waits. Under the instance policy's
-  `signing.required` a desktop bot does not repair itself, and the pattern says so.
+  while a repaired version waits for approval says which version waits, right after the outcome and before the step's
+  error. Under the instance policy's `signing.required` a desktop bot does not repair itself, and the pattern says so.
 - **UiPath imports bring queue activities over**: Add Queue Item and Bulk Add Queue Items become Add Queue Items, Get
   Transaction Item Get Next Queue Item, Set Transaction Status Complete Queue Item, Postpone Transaction Item Defer
   Queue Item. A status set by an expression becomes a System Failure with A Write May Have Gone Out on; activities
@@ -603,6 +603,10 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 
 - **The setup command run again names the approvers.** Its `Approvers:` line showed no address on a run after the
   first; it now shows the addresses on **Sign steps** → Approver Allowlist, and leaves the line out when there are none.
+- **The setup command says "ready" when n8n is.** On the way through n8n's command line it now waits 30 s after its
+  last publish before it prints its result: a running n8n takes up such a publish on its own cycle, up to about 20 s
+  later, and serves the earlier version until then, so a coding agent's `doctor` called right after setup could still
+  answer that approval by email was not set up.
 - **Two runs at once with a corrected Site Login password try one login between them, also without RPA Redis.** After
   the corrected password failed too, a run that had started before that failure could still read the older breaker
   from its own copy of the workflow's static data, put it back in place of the newer one and try the same password a

@@ -1656,7 +1656,9 @@ afterEach(() => {
 
 /**
  * n8n with its command line on PATH: a running n8n (/healthz, its forms, from the same state), seen in a made-up /proc as
- * one process "n8n" of this user, with HOME and its database file open, unless the options say otherwise.
+ * one process "n8n" of this user, with HOME and its database file open, unless the options say otherwise. The run gets a
+ * made-up clock (N8N_RPA_SETUP_TEST_CLOCK): it never sleeps for real, each call of the fake command line moves the clock
+ * on by a second, and clock().slept lists what the run waited, in ms.
  */
 async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; workflows?: any[]; environ?: Record<string, string>; uid?: number; dbOpen?: boolean; noPackage?: boolean; noRunnerTest?: boolean; fail?: string; processes?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'r16-cli-'));
@@ -1732,16 +1734,26 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   open.push({ close: () => new Promise<void>((resolve) => server.close(() => resolve())) });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const env = { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, FAKE_N8N_STATE: stateFile, N8N_RPA_SETUP_TEST_PROC: proc };
+  const clockFile = join(root, 'clock.json');
+  const env = { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, FAKE_N8N_STATE: stateFile, N8N_RPA_SETUP_TEST_PROC: proc, N8N_RPA_SETUP_TEST_CLOCK: clockFile };
+  /** The made-up clock: its time, and each wait of the runs so far, in ms. */
+  const clock = (): { now: number; slept: number[] } => (existsSync(clockFile) ? JSON.parse(readFileSync(clockFile, 'utf8')) : { now: 0, slept: [] });
   /** The machines the installed node's runner test was asked about, by host. */
   const probes = () => (existsSync(join(root, 'probes.log')) ? readFileSync(join(root, 'probes.log'), 'utf8').split('\n').filter(Boolean) : []);
   /** What the installed node's RPA Control test was asked about: the address, and SHA-256 of the Client Key and the CA Certificate. */
   const controls = (): { url: string; clientKey: string | null; ca: string | null }[] =>
     (existsSync(join(root, 'controls.log')) ? readFileSync(join(root, 'controls.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
-  return { url, home, env, state, stateFile, probes, controls };
+  return { url, home, env, state, stateFile, probes, controls, clock };
 }
 type CliFake = Awaited<ReturnType<typeof cliN8n>>;
 const imports = (f: CliFake) => f.state().calls.filter((c) => c.command.startsWith('import:') || c.command.startsWith('publish:'));
+/** What a run through n8n's command line says before it waits for the running n8n to take up its publishes. */
+const WAIT_LINE = 'Waiting 30 s: the running n8n takes up what its command line published on its own cycle (up to about 20 s).';
+/** The calls of n8n's command line since the last publish: each moved the made-up clock on by a second. */
+const callsSinceLastPublish = (f: CliFake) => {
+  const calls = f.state().calls.map((c) => c.command);
+  return calls.length - 1 - calls.lastIndexOf('publish:workflow');
+};
 /** Every file n8n's command line imported from: 0600, in a directory of 0700, and gone afterwards. */
 function expectFilesGone(f: CliFake) {
   for (const i of f.state().inputs) {
@@ -1794,16 +1806,70 @@ describe("setup through n8n's own command line, with no API key", () => {
     expectNoSecrets(r.out, [signing.data.secretKey, 'made-up-site-pw']);
   });
 
-  it('a form changed on a second run says its changes reach the running n8n within about half a minute; a run with no change does not', async () => {
+  it('a run that publishes waits once, until 30 s after its last publish, before its closing lines; a run that publishes nothing does not wait', async () => {
     const f = await cliN8n({ credentials: [SITE] });
-    expect((await run(guide(f), f.env)).code).toBe(0);
+    const first = await run(guide(f), f.env);
+    expect(first.code, first.out).toBe(0);
+    // Counted from the last publish: each call of n8n's command line since then took a second of the 30.
+    const since = callsSinceLastPublish(f);
+    expect(since).toBeGreaterThan(0);
+    expect(since).toBeLessThan(30);
+    expect(f.clock().slept).toEqual([30_000 - since * 1000]);
+    expect(count(first.stdout, WAIT_LINE)).toBe(1);
+    const shown = lines(first.stdout);
+    const at = shown.indexOf(WAIT_LINE);
+    expect(shown.slice(at, at + 3)).toEqual([WAIT_LINE, expect.stringMatching(/^Made /), 'The import form is ready.']);
+    // A form changed on a second run: published again, and waited for again. Its changes are live when it says ready.
     const changed = await run(guide(f, '--site-login', 'RPA Site Login account'), f.env);
     expect(changed.code, changed.out).toBe(0);
     expect(changed.stdout).toContain('where it was empty');
-    expect(changed.stdout).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.\n');
+    const sinceChanged = callsSinceLastPublish(f);
+    expect(sinceChanged).toBeGreaterThan(0);
+    expect(f.clock().slept).toEqual([30_000 - since * 1000, 30_000 - sinceChanged * 1000]);
+    const shownChanged = lines(changed.stdout);
+    const atChanged = shownChanged.indexOf(WAIT_LINE);
+    expect(shownChanged.slice(atChanged, atChanged + 3)).toEqual([WAIT_LINE, expect.stringMatching(/^Changed the form /), 'The import form is ready.']);
+    expect(changed.stdout).not.toContain('so wait that long before you use it');
+    // Nothing to change: nothing published, so no wait and no line.
+    const before = imports(f).length;
     const same = await run(guide(f, '--site-login', 'RPA Site Login account'), f.env);
     expect(same.code, same.out).toBe(0);
+    expect(imports(f).length, 'nothing imported, nothing published').toBe(before);
+    expect(same.stdout).not.toContain(WAIT_LINE);
+    expect(f.clock().slept).toHaveLength(2);
     expect(same.stdout).toContain('The import form is ready.\n');
+    // 30 s gone by since the last publish (here each call of n8n's command line takes 35 s): no wait and no line.
+    const slow = await cliN8n();
+    const late = await run(guide(slow), { ...slow.env, FAKE_N8N_CALL_MS: '35000' });
+    expect(late.code, late.out).toBe(0);
+    expect(callsSinceLastPublish(slow)).toBeGreaterThan(0);
+    expect(late.stdout).not.toContain(WAIT_LINE);
+    expect(late.stdout).toContain('The import form is ready.\n');
+    expect(slow.clock().slept).toEqual([]);
+  });
+
+  it('a run that stops with an error does not wait, also after a publish', async () => {
+    // The second publish fails: RPA: Approved steps is published, the form is not, and the run stops.
+    const f = await cliN8n({ fail: 'publish:workflow#2' });
+    const r = await run(guide(f), f.env);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('is in n8n but not published');
+    expect(f.state().workflows.filter((w) => w.activeVersionId), 'one workflow published before the stop').toHaveLength(1);
+    expect(r.out).not.toContain(WAIT_LINE);
+    expect(f.clock().slept).toEqual([]);
+  });
+
+  it('the API key way never waits: n8n serves what its public API publishes at once', async () => {
+    const fake = await n8n();
+    const dir = mkdtempSync(join(tmpdir(), 'r16-clock-'));
+    cliRoots.push(dir);
+    const clockFile = join(dir, 'clock.json');
+    const r = await run(setup(fake.url), { ...ENV, N8N_RPA_SETUP_TEST_CLOCK: clockFile });
+    expect(r.code, r.out).toBe(0);
+    expect(formsOf(fake)[0].active).toBe(true);
+    expect(r.out).not.toContain(WAIT_LINE);
+    expect(r.stdout).toContain('The import form is ready.\n');
+    expect(existsSync(clockFile), 'nothing waited on the clock').toBe(false);
   });
 
   it("again: nothing imported or replaced, no question: its project is n8n's owner's, named by n8n's own tables", async () => {
@@ -1963,7 +2029,8 @@ describe("setup through n8n's own command line, with no API key", () => {
     expect(after.id).toBe(wf.id);
     expect(after.nodes.some((n: any) => n.name === 'Sticky Note')).toBe(false);
     expect(after.activeVersionId).toBe(after.versionId);
-    expect(yes.out).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.');
+    expect(yes.out).toContain(`${WAIT_LINE}\n`);
+    expect(yes.out).toContain('The import form is ready.\n');
     expect(cliForms(f)).toHaveLength(1);
   });
 });
@@ -2424,7 +2491,7 @@ describe('--sample-site: the sample site\'s Site Login', () => {
     for (const page of SAMPLE_SITE.data.login.split('\n')) expect(guide).toContain(`\`${page}\``);
   });
 
-  it("the guide's command, no API key: makes the Site Login once, picks it on both nodes, private network on, ten lines, no Windows", async () => {
+  it("the guide's command, no API key: makes the Site Login once, picks it on both nodes, private network on, eleven lines, no Windows", async () => {
     const f = await cliN8n();
     const args = ['setup', '--url', f.url, '--browser-url', 'ws://browser:3000/', '--sample-site'];
     const r = await runAtTerminal(args, { ...f.env, RPA_BROWSER_TOKEN: BROWSER_TOKEN }, []);
@@ -2439,10 +2506,11 @@ describe('--sample-site: the sample site\'s Site Login', () => {
     expect(node('Import steps').parameters.options.allowPrivateNetwork).toBe(true);
     const shown = lines(r.out);
     expect(shown[0]).toBe("Setting up n8n for RPA through n8n's own command line: no API key is needed.");
-    expect(shown[1]).toBe('Made "RPA Step Signing", "RPA Step Verification", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".');
+    expect(shown[1]).toBe(WAIT_LINE);
+    expect(shown[2]).toBe('Made "RPA Step Signing", "RPA Step Verification", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".');
     expect(shown).toContain('  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.');
     expect(shown.at(-1)).toBe(`  Address:    ${f.url}/form/rpa-import`);
-    expect(shown.length, r.out).toBeLessThanOrEqual(10);
+    expect(shown.length, r.out).toBeLessThanOrEqual(11);
     expect(r.out).not.toMatch(/Windows|Desktop Runner/);
     // Never printed, also as sample data.
     expectNoSecrets(r.out, ['demo-password', 'JBSWY3DPEHPK3PXP']);
@@ -2677,7 +2745,11 @@ describe('an existing form: an empty RPA Desktop Runner slot on Import steps is 
     expect(cliForms(f)).toHaveLength(1);
     expect(wf.nodes.find((n: any) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi).toEqual({ id: 'c-hand', name: 'RPA Desktop Runner account' });
     expect(wf.activeVersionId).toBe(wf.versionId);
-    expect(r.stdout).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.');
+    // It waits for the running n8n to take up the publish, then says what changed and that the form is ready.
+    const shown = lines(r.stdout);
+    const at = shown.indexOf(WAIT_LINE);
+    expect(shown.slice(at, at + 3)).toEqual([WAIT_LINE, 'Changed the form "RPA: Import and approve a bot" (it now hands over "RPA Desktop Runner account").', 'The import form is ready.']);
+    expect(f.clock().slept).toHaveLength(2);
   });
 });
 

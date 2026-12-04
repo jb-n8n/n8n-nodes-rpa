@@ -250,12 +250,10 @@ Details of every step (how each one finds its control):{{
       + (LOOKALIKE)($('Repaired steps received').item.json.leftOutList, true)
     : ''
 }}
-Evidence: {{
-  (LOOKALIKE)(
-    (DESKTOP_PROOF)($('Repaired steps received').item.json) && (DESKTOP_REPAIR_BASE)($('Repaired steps received').item.json)
-      ? (PROOF_PART)($('Repaired steps received').item.json.evidenceLine)
-      : $('Repaired steps received').item.json.evidenceLine
-  )
+Evidence{{
+  (DESKTOP_PROOF)($('Repaired steps received').item.json) && (DESKTOP_REPAIR_BASE)($('Repaired steps received').item.json)
+    ? ' (as reported by the run): ' + (LOOKALIKE)((PROOF_PART)($('Repaired steps received').item.json.evidenceLine))
+    : ': ' + (LOOKALIKE)($('Repaired steps received').item.json.evidenceLine)
 }}
 Safety flags: {{ (LOOKALIKE)($('Repaired steps received').item.json.safetyLine) }}
 {{ (LOOKALIKE)($('Repaired steps received').item.json.changeList, true) }}

@@ -409,7 +409,7 @@ for that user, run `Install-Rpa.ps1` from `C:\Program Files\RPA package\<version
 that version stops, because the folder is there). After an unattended install it stops and says the ways out (section
 11). To remove the data too, sign the bot user out (`quser`, then `logoff <ID>`), and run it again from the package:
 `powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\RPA package\<version>\rpa-windows-x64\Uninstall-Rpa.ps1" -RemoveData`.
-Remove the user with `Remove-LocalUser rpa-runner` when you no longer need it.
+Remove the user with `Remove-LocalUser rpa-runner` when you no longer need it; its folder `C:\Users\rpa-runner` stays.
 Through RPA Control the machine stops connecting. `connection.json` stays with the data (`-RemoveData` removes it) and
 the machine key in the Windows key store, unused. On RPA Control's side, `control revoke <name>` refuses the machine
 for good and keeps its name taken; to install it again under the same name, run `control release <name>` instead.

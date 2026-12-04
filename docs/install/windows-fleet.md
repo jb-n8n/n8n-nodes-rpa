@@ -267,3 +267,5 @@ local drive into a folder only administrators can change, and run in an administ
 `powershell.exe -ExecutionPolicy Bypass -File <folder>\rpa-windows-x64\Uninstall-Rpa.ps1 -RemoveData`. It removes
 `C:\ProgramData\RPA Runner` with `connection.json`, and keeps the bot user and the machine key; remove a local bot user
 with `Remove-LocalUser <name>`.
+Windows keeps the removed user's profile folder (`C:\Users\<name>`), with whatever the bot saved there, until an
+administrator deletes it; a later install that makes the user again gets a new folder beside it.
