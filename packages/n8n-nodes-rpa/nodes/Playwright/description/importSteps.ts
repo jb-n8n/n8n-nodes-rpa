@@ -20,7 +20,7 @@ export const importStepsProperties: INodeProperties[] = [
       {
         name: 'Work It Out From the File',
         value: 'auto',
-        description: 'By the file name (.rpa-recording.json, .zip, .xaml, .js, .ts; .py, .java and .cs are refused as Playwright code in another language), else by what the JSON holds: an RPA recording, a Chrome Recorder export or a step document',
+        description: 'By the file name (.rpa-recording.json, .zip, .xaml, .js, .ts; .py, .java and .cs are refused at once), else by what the JSON holds: an RPA recording, a Chrome Recorder export or a step document',
       },
       { name: 'Chrome Recorder (JSON)', value: 'chrome', description: 'A recording exported from the Recorder panel of Chrome DevTools as JSON' },
       { name: 'Playwright Code (JavaScript or TypeScript)', value: 'playwright', description: 'Code from the codegen recorder, for JavaScript or TypeScript' },

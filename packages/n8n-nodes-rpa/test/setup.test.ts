@@ -1757,6 +1757,8 @@ async function cliN8n(o: {
     credentials: (o.credentials ?? []).map((c) => ({ projectId: 'P-owner', ...c })), workflows: (o.workflows ?? []).map((w) => ({ projectId: 'P-owner', ...w })),
   }));
   const proc = join(root, 'proc');
+  // There even with no process in it: this command can see the processes, and there are none of n8n.
+  mkdirSync(proc, { recursive: true });
   for (let i = 0; i < (o.processes ?? 1); i++) {
     const pdir = join(proc, String(4242 + i));
     mkdirSync(join(pdir, 'fd'), { recursive: true });
