@@ -247,6 +247,8 @@ No browser opens. Template **RPA: Import and approve a bot** and template **RPA:
 - **Check Only**: signs and records nothing. It gives the name of the RPA Site Login on the node and whether an approved
   version's signature fits the node's key and Site Login, as a run checks it (for a key-pair approval also this n8n
   instance and the instance policy's trusted keys). `signatureFits` is null when the node's key is of the other kind.
+  Only when it fits, `approvedVersion.stepTexts` gives each of that version's steps in the step list's words (400
+  characters at most each), which **RPA: Approve by email** shows as what a changed step was.
   Template **RPA: Import and approve a bot** runs it before its review page.
 - **The kind of approval** follows the RPA Step Signing credential: with Key Type **Ed25519** a key-pair approval
   (`pw-steps/3`, a value that starts with `pw3.`), bound to this n8n instance and valid for the instance policy's

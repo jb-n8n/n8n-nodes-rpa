@@ -214,7 +214,7 @@ const OUTPUT: Record<string, string[]> = {
   status: ['state', 'version', 'signatureFits', 'waitingVersion'],
   list: ['name', 'version', 'state'],
   steps: ['steps'],
-  doctor: ['item', 'ok', 'fix', 'decidedBy', 'version'],
+  doctor: ['item', 'ok', 'fix', 'decidedBy', 'neededFor', 'version'],
 };
 /** Every error code the entry answers with: its result nodes', and Try steps' refusals (Import Steps' Try Only). */
 const ENTRY_CODES = [

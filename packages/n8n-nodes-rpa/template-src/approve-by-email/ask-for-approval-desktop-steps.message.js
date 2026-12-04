@@ -6,8 +6,10 @@
 // ticking a step and approving do, how each step finds its control, the evidence, safety flags, change list, hash and
 // review digest. Every value from the run goes through LOOKALIKE (snippets.js). For a desktop AI repair (DESKTOP_PROOF)
 // the opening lines give the proof's evidence line, the comparison with the approved version it started from (only one
-// whose signature fits: DESKTOP_REPAIR_BASE) and that version's writes; each step says whether it is as approved,
-// retargeted or added, and whether the proof ran it. An import's email reads as before.
+// whose signature fits: DESKTOP_REPAIR_BASE), each step it names as it was in that version and as it is now, in the
+// words of the details of every step (STEPS_BEFORE_AND_NOW: before, from Check the approved version's words for that
+// row; now, from the item's change list, which Sign Steps checks), and that version's writes; each step says whether it
+// is as approved, retargeted or added, and whether the proof ran it. An import's email reads as before.
 
 =Desktop steps version {{ (LOOKALIKE)($('Repaired steps received').item.json.version) }} for {{ (LOOKALIKE)($('Repaired steps received').item.json.name) }}, for your approval.
 {{
@@ -48,13 +50,23 @@
               + ': read the steps marked below.'
             : '',
           base
-            ? e(
+            ? (
+              (c, j) => e(c.compared)
+                + ' (which steps are writes is not compared: you tick them again)'
+                + (STEPS_BEFORE_AND_NOW)(
+                  c.pairs,
+                  base.texts,
+                  Array.isArray(j.changes) && j.changes.length === steps.length
+                    ? j.changes.map((x) => (x !== null && typeof x === 'object' ? x.now : undefined))
+                    : null
+                ).map((l) => '\n' + e(l)).join('')
+            )(
               (COMPARE_STEPS)(
                 { found: true, name: $('Repaired steps received').item.json.name, version: base.version, steps: base.bare(base.was) },
                 base.bare($('Repaired steps received').item.json.steps)
-              ).compared
+              ),
+              $('Repaired steps received').item.json
             )
-              + ' (which steps are writes is not compared: you tick them again)'
             : e($('Repaired steps received').item.json.name)
               + ': could not be compared with an approved version '
               + e($('Repaired steps received').item.json.baseVersion)

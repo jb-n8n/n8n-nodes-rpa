@@ -5,7 +5,7 @@ import { NodeOperationError, type ICredentialDataDecryptedObject, type IDataObje
 import {
   describeInterrupt, describeStep, keyFingerprintOf, MAX_ENVELOPE_LENGTH, proposalDigest, scriptHash, verifyScript, verifySignedSteps, type Proposal, type Script,
 } from 'n8n-rpa-engine';
-import { changeList, evidenceLine, fullSafetyFlags, safetyLine } from '../nodes/Playwright/format.js';
+import { approvedStepTexts, changeList, evidenceLine, fullSafetyFlags, MAX_STEP_TEXT, safetyLine } from '../nodes/Playwright/format.js';
 import {
   APPROVER_NOT_ALLOWED, CHANGE_LIST_MISMATCH, executeSignSteps, parseRepairedSteps, READ_POSTS_NOT_LISTED, RESIGN_DOES_NOT_VERIFY, RESIGN_NEEDS_KEY_PAIR, RESIGN_NEEDS_VERIFY, RESIGNED_AI,
   RESIGN_NOT_ACTIVE, RESIGN_NOT_CONFIRMED, RESIGN_NOT_ELSEWHERE, resignOtherKey,
@@ -29,6 +29,8 @@ const STEPS: Script = {
     { intent: 'Read the items', extract: { scope: { css: 'main' }, idPattern: 'SKU-\\d{4}' } },
   ],
 };
+/** STEPS as the approval emails word each step (format.ts approvedStepTexts): Check Only gives them for a row that fits. */
+const STEP_TEXTS = ['Open example.com/list', 'Read the items'];
 const NOT_REPAIRED = 'The input item is not a Repaired steps item from Run Steps or Import Steps (it has no digest). Only Repaired steps items can be signed.';
 
 const engine = fakeEngine(() => {
@@ -990,7 +992,7 @@ describe('Sign Steps: Check Only (what the review page names before anything is 
 
   it('the approved version signed with this key and this Site Login fits: the page says nothing more', async () => {
     const row = await approvedRow(STEPS, SITE_A);
-    expect(await check(row, SITE_A)).toEqual({ checkOnly: true, siteLogin: 'Shop login', approvedVersion: { version: 2, desktop: false, signatureFits: true } });
+    expect(await check(row, SITE_A)).toEqual({ checkOnly: true, siteLogin: 'Shop login', approvedVersion: { version: 2, desktop: false, signatureFits: true, stepTexts: STEP_TEXTS } });
     // The steps as the table holds them (text) or parsed: the same answer.
     expect(await check({ ...row, steps: JSON.parse(String(row.steps)) as IDataObject }, SITE_A)).toMatchObject({ approvedVersion: { signatureFits: true } });
   });
@@ -1009,6 +1011,32 @@ describe('Sign Steps: Check Only (what the review page names before anything is 
     expect(await check({ ...row, steps: String(row.steps).replace('Open the list', 'Open the lists') }, SITE_A)).toMatchObject({ approvedVersion: { signatureFits: false } });
   });
 
+  it('the words of the row\'s steps only when its signature fits: never for a row that does not fit, or that nothing could check', async () => {
+    const row = await approvedRow(STEPS, SITE_A);
+    expect((await check(row, SITE_A)).approvedVersion).toMatchObject({ signatureFits: true, stepTexts: STEP_TEXTS });
+    // Edited in the table, another Site Login, another key, no key: no words, so no email can show them as approved.
+    for (const json of [
+      await check({ ...row, steps: String(row.steps).replace('Open the list', 'Open the lists') }, SITE_A), await check(row, 'site-b'),
+      await check(row, SITE_A, 'another-signing-key-0123456789abcdef'), await check(row, SITE_A, null),
+    ]) expect(json.approvedVersion).not.toHaveProperty('stepTexts');
+    // Each text one line, at most 400 characters, then an ellipsis: a desktop step with long names and several fallbacks
+    // cannot make the check, or an email, unbounded.
+    expect(MAX_STEP_TEXT).toBe(400);
+    const target = (name: string) => ({ uia: { window: { exe: 'erpdemo.exe', title: 'ERP Demo' }, path: [{ controlType: 'Button', name }] } });
+    const desktop = {
+      surface: 'desktop', name: 'orders', version: 1, app: { exe: 'ErpDemo.exe' },
+      steps: [{ intent: 'Click Save\nnow', click: { ...target('S'.repeat(150)), fallbacks: [target('T'.repeat(150)), target('U'.repeat(150))] } }],
+    };
+    const [text] = approvedStepTexts(engine, desktop);
+    expect(Array.from(text)).toHaveLength(401);
+    expect(text.startsWith('Click Save\\nnow (click "Button" name "SSS')).toBe(true);
+    expect(text.endsWith('…')).toBe(true);
+    expect(text).not.toMatch(/[\r\n]/);
+    // A document without steps, or one the functions cannot read: no words.
+    expect(approvedStepTexts(engine, { name: 'x' })).toEqual([]);
+    expect(approvedStepTexts(engine, { surface: 'desktop', steps: [null] })).toEqual([]);
+  });
+
   it('a new bot (no approved version on the item): only the Site Login\'s name, no check', async () => {
     for (const json of [{}, { name: 'items', found: false }, { signature: '' }, repairedItem(STEPS)]) {
       expect(await check(json, SITE_A)).toEqual({ checkOnly: true, siteLogin: 'Shop login', approvedVersion: null });
@@ -1019,7 +1047,9 @@ describe('Sign Steps: Check Only (what the review page names before anything is 
   it('desktop steps bind no Site Login (they bind the app they start): a Site Login on the node changes nothing', async () => {
     const doc = { surface: 'desktop', name: 'orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click Save', click: { uia: { path: [{ controlType: 'Button', automationId: 'btnSave' }] } } }] };
     const row = await approvedRow(doc, SITE_A);
-    expect(await check(row, SITE_A)).toEqual({ checkOnly: true, siteLogin: 'Shop login', approvedVersion: { version: 1, desktop: true, signatureFits: true } });
+    // A desktop step in the words of the details of every step: the change list's own (describeDesktopStep).
+    expect(await check(row, SITE_A)).toEqual({ checkOnly: true, siteLogin: 'Shop login', approvedVersion: { version: 1, desktop: true, signatureFits: true, stepTexts: [engine.describeDesktopStep(doc.steps[0] as never)] } });
+    expect(engine.describeDesktopStep(doc.steps[0] as never)).toMatch(/^Click Save \(click "Button" id "btnSave"/);
     expect(await check(row, undefined)).toMatchObject({ siteLogin: null, approvedVersion: { desktop: true, signatureFits: true } });
     expect(await check(row, SITE_A, 'another-signing-key-0123456789abcdef')).toMatchObject({ approvedVersion: { desktop: true, signatureFits: false } });
   });
@@ -1268,7 +1298,7 @@ describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step S
     const row: IDataObject = { id: 7, ...only(await sign(repairedItem(STEPS), { credentials: ED })).json };
     const check = async (credentials: Record<string, ICredentialDataDecryptedObject>, instanceId = 'instance-1') =>
       (await executeSignSteps(harness({ params: params({ checkOnly: true }), items: [{ json: row }], credentials, continueOnFail: true, instanceId }), engine, () => NOW))[0][0].json;
-    expect(await check(ED)).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: { version: 2, desktop: false, signatureFits: true } });
+    expect(await check(ED)).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: { version: 2, desktop: false, signatureFits: true, stepTexts: STEP_TEXTS } });
     expect(await check(ED, 'n8n-prod-7')).toMatchObject({ approvedVersion: { signatureFits: false } });
     expect(await check(SIGNING)).toMatchObject({ approvedVersion: { signatureFits: null } });
     // A policy whose trusted keys do not list this key: a run refuses it, so it does not fit.
@@ -1290,7 +1320,7 @@ describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step S
         params: params({ checkOnly: true }), items: [{ json }], credentials, credentialIds: { rpaStepVerifyApi: 'verify-1' }, continueOnFail: true,
       }), engine, () => NOW))[0][0].json;
     // The verify credential alone, as on the agent entry's Check the active version.
-    expect(await check(row, { rpaStepVerifyApi: VERIFY })).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: { version: 2, desktop: false, signatureFits: true } });
+    expect(await check(row, { rpaStepVerifyApi: VERIFY })).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: { version: 2, desktop: false, signatureFits: true, stepTexts: STEP_TEXTS } });
     // Another public key: a run refuses the row, so it does not fit, whatever the signing key on the node.
     const OTHER = { keys: { values: [{ keyId: 'approvals-2026', publicKey: other, use: 'instance' }] } };
     expect(await check(row, { rpaStepVerifyApi: OTHER, ...ED })).toMatchObject({ approvedVersion: { signatureFits: false } });

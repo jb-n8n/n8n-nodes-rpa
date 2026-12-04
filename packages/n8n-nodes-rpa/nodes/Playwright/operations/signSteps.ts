@@ -6,7 +6,7 @@ import { auditNotAccepted, emitAudit, requiresAudit, workflowActor } from '../au
 import type { Engine } from '../engine.js';
 import { configNodeError, errorJson } from '../errors.js';
 import {
-  allowLine, changeList, DESKTOP_EVIDENCE_LINES, groupLine, desktopRepairProof, evidenceLine, fullSafetyFlags, hasDownloadStep, importAddedSteps, isDesktopProposal, isFileDocument, leftOutList,
+  allowLine, approvedStepTexts, changeList, DESKTOP_EVIDENCE_LINES, groupLine, desktopRepairProof, evidenceLine, fullSafetyFlags, hasDownloadStep, importAddedSteps, isDesktopProposal, isFileDocument, leftOutList,
   modelSteps, NOT_REPLAYED_EVIDENCE_LINE, POSITION_MARKS, reviewChanges, reviewSteps, safetyLine, type ReviewStep,
 } from '../format.js';
 import { configErrorItem } from '../output.js';
@@ -948,7 +948,10 @@ export function desktopWriteLine(writes: { step: number; intent: string }[]): st
   return `Signed as writes: ${writes.map((w) => `step ${w.step} (${w.intent.replace(/\s+/g, ' ').trim()})`).join(', ')}`;
 }
 
-/** What Check Only gives for one item. Names and yes or no only: never a key, a signature or a credential's data. */
+/**
+ * What Check Only gives for one item. Names, yes or no, and the words of the row's own steps: never a key, a signature
+ * or a credential's data.
+ */
 export interface SigningCheck {
   checkOnly: true;
   /** The name of the RPA Site Login on this node, or null when it has none. Desktop steps are signed without it. */
@@ -964,6 +967,12 @@ export interface SigningCheck {
     version: number | null; desktop: boolean; signatureFits: boolean | null;
     /** Present (true) only for a key-pair approval made on another n8n instance that fits here but for its instance. */
     otherInstance?: true;
+    /**
+     * Present only when the signature fits: each step of the row's steps in the words the approval emails use for a step
+     * (format.ts approvedStepTexts). RPA: Approve by email shows them as what a step was in the approved version, so the
+     * "before" an approver reads comes from the stored row this check accepted, never from the item being approved.
+     */
+    stepTexts?: string[];
   } | null;
 }
 
@@ -999,7 +1008,8 @@ async function ownKeyFingerprint(ctx: NodeContext, engine: Engine, i: number): P
  * binds none (signDesktop), and the row's name and version must be those its steps were signed with, as a run checks
  * them. The Site Login's data is never read. Never an error: a missing key gives null. otherInstance needs this
  * node's RPA Step Signing (Key Type Ed25519), whose public key fingerprint the source approval must have
- * (ownKeyFingerprint): without one, no row is offered for re-signing.
+ * (ownKeyFingerprint): without one, no row is offered for re-signing. A row whose signature fits also gets its steps'
+ * words (stepTexts), built here from the steps this check verified.
  */
 async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<SigningCheck> {
   const siteLogin = credentialName(ctx, CREDENTIALS.siteLogin);
@@ -1032,7 +1042,13 @@ async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IData
   // RPA Step Signing: Re-Sign an Approval takes it (and refuses one of another key, so it is not offered).
   const elsewhere = signatureFits === false && sameRow && trust !== undefined ? engine.approvalFromElsewhere(steps, trust, at) : undefined;
   const otherInstance = elsewhere !== undefined && elsewhere.fingerprint === (await ownKeyFingerprint(ctx, engine, i));
-  return { checkOnly: true, siteLogin, approvedVersion: { version: wholeNumber(json.version), desktop, signatureFits, ...(otherInstance ? { otherInstance: true } : {}) } };
+  return {
+    checkOnly: true, siteLogin,
+    approvedVersion: {
+      version: wholeNumber(json.version), desktop, signatureFits, ...(otherInstance ? { otherInstance: true } : {}),
+      ...(signatureFits === true ? { stepTexts: approvedStepTexts(engine, steps) } : {}),
+    },
+  };
 }
 
 /**
