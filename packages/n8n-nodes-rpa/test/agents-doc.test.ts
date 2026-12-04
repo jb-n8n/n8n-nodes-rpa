@@ -415,6 +415,26 @@ describe('AGENTS.md: the recipe after the entry', () => {
     for (const re of [/explain/, /`steps`/, /`try`/, /`approve`/, /bot-with-repair/, /never change the active row/i]) expect(r, String(re)).toMatch(re);
   });
 
+  it('desktop: both connections, and the four fields that move desktop-bot to RPA Control', () => {
+    const d = oneLine(section(AGENTS, 'Desktop bots'));
+    const pattern = (name: string) => read(`packages/n8n-nodes-rpa/template-src/patterns/${name}/workflow.js`);
+    const display = read('packages/n8n-nodes-rpa/nodes/Playwright/description/runSteps.ts');
+    expect(d).toMatch(/`n8n-nodes-rpa setup --windows` and the \*\*RPA Desktop Runner\*\* credential, or through RPA Control, with `n8n-nodes-rpa setup --control <url> --control-key-file <file>` and the \*\*RPA Control\*\* credential/);
+    // desktop-bot binds RPA Desktop Runner and leaves Desktop Connection at its default, direct; queue-work-items goes through RPA Control.
+    expect(pattern('desktop-bot')).toContain("rpaDesktopRunnerApi: newCredential('RPA Desktop Runner')");
+    expect(pattern('desktop-bot')).not.toMatch(/desktopConnection/);
+    expect(pattern('queue-work-items')).toContain("desktopConnection: 'control'");
+    expect(d).toMatch(/`desktop-bot` runs on the direct connection, and so does the workflow the import form hands over/);
+    expect(d).toMatch(/`queue-work-items` runs through RPA Control already/);
+    // The four fields, by the names the node shows.
+    for (const name of ["displayName: 'Desktop Connection'", "name: 'Through RPA Control'", "displayName: 'Machine or Pool'", "name: 'A Pool'", "name: 'One Machine'", "displayName: 'Pool Name'", "displayName: 'Machine Name'"]) {
+      expect(display, name).toContain(name);
+    }
+    expect(d).toMatch(/\*\*Desktop Connection\*\* to \*\*Through RPA Control\*\*, the \*\*RPA Control\*\* credential \(`rpaControlApi`, bound by id\), \*\*Machine or Pool\*\* \(\*\*A Pool\*\*, or \*\*One Machine\*\* for one named machine\), and \*\*Pool Name\*\* or \*\*Machine Name\*\*/);
+    expect(read('packages/n8n-nodes-rpa/credentials/RpaControlApi.credentials.ts')).toContain("name = 'rpaControlApi';");
+    expect(section(AGENTS, 'Working through the n8n MCP')).toContain('`rpaControlApi` (RPA Control');
+  });
+
   it('desktop: the TOTP Secret first, desktop steps through the import form', () => {
     const d = oneLine(section(AGENTS, 'Desktop bots'));
     const totp = d.search(/\*\*TOTP Secret\*\*/);
