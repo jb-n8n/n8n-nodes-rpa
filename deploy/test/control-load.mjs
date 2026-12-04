@@ -33,7 +33,8 @@
 // listener (RPA_CONTROL_SERVICE_MAX_CONNECTIONS, 8192 by default, which the stack keeps): as many more machines as the
 // cap leaves room for and CAP_EXTRA past it, what the leader holds, its health check on the service listener and on the
 // admin listener, how the new machines were refused, and whether a run could open; then those machines leave again.
-// The leader's death (its container stopped or started again) ends the sweep and is reported with docker's events. A
+// The leader's death (its container stopped or started again) ends the sweep at that memory limit and is reported with
+// docker's events. A
 // leader that stops leading and lives on is reported with what both replicas logged about it, and the sweep goes on
 // with the replica that leads next.
 // Last, a straight line through the leader's memory against machines: the memory a machine costs, and how many fit the
@@ -572,7 +573,7 @@ const HOLD_MS = 100_000;
 const DISPATCH_WINDOW_MS = 30_000;
 /** Many runs on each connection: runs of one short step, CHURN_WORKERS at once, for CHURN_MS. */
 const CHURN_WORKERS = 100;
-const CHURN_MS = 60_000;
+const CHURN_MS = 120_000;
 /** The second memory limit the largest count is measured with, after the stack's own (docker update, swap off). */
 const SECOND_LIMIT_MIB = 1_024;
 
@@ -598,7 +599,7 @@ async function memoryOf(i) {
 /** CPU time of a replica's container since it started, in microseconds (cpu.stat of its cgroup), or null. */
 async function cpuUsec(i) {
   try {
-    const m = /^usage_usec (\d+)$/m.exec(await docker('exec', replica(i), 'cat', '/sys/fs/cgroup/cpu.stat'));
+    const m = /^usage_usec (\d+)$/m.exec(await docker('exec', typeof i === 'number' ? replica(i) : i, 'cat', '/sys/fs/cgroup/cpu.stat'));
     return m ? Number(m[1]) : null;
   } catch {
     return null;
@@ -704,16 +705,38 @@ async function adminWhileLeading(lead, ...args) {
   }
 }
 
-/** The leader's CPU (cores) and memory over ms, and the runs waiting it counts in the middle. */
+/** The host's CPU ticks from /proc/stat (this process runs on the host): busy and all, or null. */
+function hostTicks() {
+  try {
+    const f = readFileSync('/proc/stat', 'utf8').split('\n')[0].trim().split(/\s+/).slice(1).map(Number);
+    const all = f.reduce((a, b) => a + b, 0);
+    return { busy: all - f[3] - (f[4] ?? 0), all };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The leader's and the database's CPU (cores), the host's busy share and this load process's own event loop delay
+ * over ms (the load runs on the same host, so a stall there is the host's, not RPA Control's), the leader's memory,
+ * and the runs waiting it counts in the middle.
+ */
 async function cpuWindow(lead, ms) {
-  const c0 = await cpuUsec(lead);
+  const own = monitorEventLoopDelay({ resolution: 20 });
+  own.enable();
+  const [c0, d0, h0] = [await cpuUsec(lead), await cpuUsec(DB), hostTicks()];
   const t0 = performance.now();
   await sleep(ms / 2);
   const waiting = await metric(lead, 'rpa_control_runs_waiting').catch(() => null);
   await sleep(ms / 2);
-  const c1 = await cpuUsec(lead);
+  const [c1, d1, h1] = [await cpuUsec(lead), await cpuUsec(DB), hostTicks()];
+  own.disable();
   const wallUs = (performance.now() - t0) * 1000;
-  return { cpuCores: c0 === null || c1 === null ? null : Math.round(((c1 - c0) / wallUs) * 100) / 100, runsWaiting: waiting, memory: await memoryOf(lead) };
+  const cores = (a, b) => (a === null || b === null ? null : Math.round(((b - a) / wallUs) * 100) / 100);
+  return {
+    cpuCores: cores(c0, c1), databaseCpuCores: cores(d0, d1), hostBusyShare: h0 && h1 ? Math.round(((h1.busy - h0.busy) / (h1.all - h0.all)) * 100) / 100 : null,
+    loadProcessLoopDelayMs: { p99: Math.round(own.percentile(99) / 1e6), max: Math.round(own.max / 1e6) }, runsWaiting: waiting, memory: await memoryOf(lead),
+  };
 }
 
 function tallyRuns(runs, steps) {
@@ -753,6 +776,9 @@ async function runsAt(lead) {
 /** Every one of the machines busy with a run of one long step, and W runs waiting: the leader's CPU and memory. */
 async function dispatchAt(lead, machinesBusy, waitingRuns) {
   const idle = await cpuWindow(lead, DISPATCH_WINDOW_MS);
+  const own = monitorEventLoopDelay({ resolution: 20 });
+  own.enable();
+  const since = Date.now();
   const busyKeys = Math.ceil(machinesBusy / RUNS_PER_KEY);
   const held = Array.from({ length: machinesBusy }, () => ({}));
   // A run whose client key could not be made ends with that as its outcome, so no promise here is left rejected.
@@ -773,8 +799,10 @@ async function dispatchAt(lead, machinesBusy, waitingRuns) {
   await sleep(5_000);
   const saturated = await cpuWindow(lead, DISPATCH_WINDOW_MS);
   await Promise.allSettled([...holding, ...waits]);
+  own.disable();
   return {
     machines: machinesBusy, runsWaiting: waitingRuns, busyRunsBegun: begun, idle, saturated,
+    loadProcessLoopDelayMs: { p99: Math.round(own.percentile(99) / 1e6), max: Math.round(own.max / 1e6) }, log: await logSummary(since),
     busyOutcomes: tallyRuns(held, 1), waitingOutcomes: tallyRuns(waiting, 1),
   };
 }
@@ -799,13 +827,8 @@ async function sweep() {
   const since0 = new Date().toISOString();
   let state0 = await stateOf(lead);
   const idle0 = await memoryOf(lead);
-  const most = Math.max(SWEEP.at(-1), SERVICE_MAX_CONNECTIONS + CAP_EXTRA) + CONTROL_LIMITS.enrollmentTokenMaxUses;
+  /** Enrollment tokens of enrollmentTokenMaxUses uses each, made as grow needs them. */
   const tokens = [];
-  for (let left = most; left > 0; left -= CONTROL_LIMITS.enrollmentTokenMaxUses) {
-    const t = await admin(lead, 'token', '--pool', POOL, '--uses', String(Math.min(left, CONTROL_LIMITS.enrollmentTokenMaxUses)), '--hours', '3');
-    mask(t.token);
-    tokens.push(t.token);
-  }
   let enrolled = 0;
   /** More machines up to target: enrolled, then started START_PER_SECOND a second; or the ones there started again. */
   const grow = async (target) => {
@@ -814,6 +837,12 @@ async function sweep() {
       const m = makeMachine(`load-${String(machines.length + 1).padStart(5, '0')}`);
       machines.push(m);
       fresh.push(m);
+    }
+    // Tokens for every enrollment to come, made as needed.
+    while (tokens.length * CONTROL_LIMITS.enrollmentTokenMaxUses < enrolled + fresh.length) {
+      const t = await adminWhileLeading(lead, 'token', '--pool', POOL, '--uses', String(CONTROL_LIMITS.enrollmentTokenMaxUses), '--hours', '3');
+      mask(t.token);
+      tokens.push(t.token);
     }
     const t = Date.now();
     await pool(fresh, ENROLL_AT_ONCE, async (m) => enroll(m, tokens[Math.floor(enrolled++ / CONTROL_LIMITS.enrollmentTokenMaxUses)]));
@@ -871,23 +900,25 @@ async function sweep() {
       say(`dispatch: ${target} machines busy, ${w} runs waiting: leader CPU ${d.saturated.cpuCores} cores (idle ${d.idle.cpuCores}), runs waiting counted ${d.saturated.runsWaiting}`);
       alive = !(await died(state0.startedAt));
     }
+    // Many runs on each machine's connection, where the machines are fewest: the memory before and after.
+    if (alive && !churned) {
+      churned = true;
+      step.churn = await churn(lead);
+      await sleep(SETTLE_MS);
+      step.afterChurn = await idleAt();
+      step.churn.runsPerMachine = Math.round((step.churn.runs / target) * 10) / 10;
+      alive = !(await died(state0.startedAt));
+    }
     if (alive && SWEEP.includes(target)) {
       step.runs = await runsAt(lead);
       alive = !(await died(state0.startedAt));
-      if (alive && !churned) {
-        churned = true;
-        step.churn = await churn(lead);
-        await sleep(SETTLE_MS);
-        step.afterChurn = await idleAt();
-        step.churn.runsPerMachine = Math.round((step.churn.runs / target) * 10) / 10;
-        alive = !(await died(state0.startedAt));
-      }
     }
     if (!alive) step.leaderStopped = await stopped(since0, state0.startedAt);
     result.sweep.steps.push(step);
     say(`sweep: ${target} machines, ${step.connected} connected; leader ${step.idle?.memory?.rss} MiB idle${step.runs ? `, ${step.runs.leaderRssPeakMiB} MiB with ${M} runs` : ''}${alive ? '' : `; THE LEADER STOPPED (${step.leaderStopped.log.leadership.slice(-3).join(' / ')}); next: ${step.leaderStopped.nextLeader}`}`);
-    // The sweep goes on with the replica that leads next, twice at most.
-    if (!alive && typeof step.leaderStopped.nextLeader === 'number' && ++leaderChanges <= 2) {
+    // A leader that stopped leading and lived on: the sweep goes on with the replica that leads next, twice at most. A
+    // leader that died (killed for memory) ends the sweep at this limit.
+    if (!alive && step.leaderStopped.containerLivedOn && typeof step.leaderStopped.nextLeader === 'number' && ++leaderChanges <= 2) {
       lead = step.leaderStopped.nextLeader;
       state0 = await stateOf(lead);
       alive = true;
@@ -1085,7 +1116,7 @@ function sweepTable() {
     if (s.leaderStopped) rows.push([`${fmtN(s.machines)} machines: THE LEADER STOPPED`, stoppedText(s.leaderStopped)]);
   }
   for (const d of sw.dispatch ?? []) {
-    rows.push([`Dispatch: ${fmtN(d.machines)} machines all busy, ${d.runsWaiting} runs waiting`, `leader CPU ${d.saturated.cpuCores} cores (${d.idle.cpuCores} with the machines idle and none waiting); runs waiting counted ${d.saturated.runsWaiting}; RSS ${d.saturated.memory?.rss} MiB; ${d.busyRunsBegun} busy runs began; waiting runs: ${Object.entries(d.waitingOutcomes).map(([k, v]) => `${v} ${k}`).join(', ')}`]);
+    rows.push([`Dispatch: ${fmtN(d.machines)} machines all busy, ${d.runsWaiting} runs waiting`, `leader CPU ${d.saturated.cpuCores} cores (${d.idle.cpuCores} with the machines idle and none waiting); runs waiting counted ${d.saturated.runsWaiting}; database ${d.saturated.databaseCpuCores} cores; host ${Math.round((d.saturated.hostBusyShare ?? 0) * 100)} % busy; RSS ${d.saturated.memory?.rss} MiB; ${d.busyRunsBegun} busy runs began; busy runs: ${Object.entries(d.busyOutcomes).map(([k, v]) => `${v} ${k}`).join(', ')}; waiting runs: ${Object.entries(d.waitingOutcomes).map(([k, v]) => `${v} ${k}`).join(', ')}; load process loop delay p99 ${d.loadProcessLoopDelayMs?.p99} ms, max ${d.loadProcessLoopDelayMs?.max} ms (${d.saturated.loadProcessLoopDelayMs?.max} ms in the window)${d.log?.leadership?.length ? `; leadership meanwhile: ${d.log.leadership.join(', ')}` : ''}${d.log && Object.keys(d.log.leaseRenewalFailures).length ? `; lease renewals that failed: ${Object.entries(d.log.leaseRenewalFailures).map(([k, v]) => `${v} × ${k}`).join(', ')}` : ''}`]);
   }
   const cap = (c, label) => {
     if (!c) return;
