@@ -541,7 +541,9 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   EKS example's default n8n image is 2.45.3.
 - **Show the Model Screenshots is off by default** (it was on): desktop AI repair reads the text view of the app's
   controls only, unless the node's **Options → Show the Model Screenshots** is on, the instance policy's `ai` is not
-  `"text"` or `"off"` and, for a key-pair approval, the approver allowed **Pictures**.
+  `"text"` or `"off"` and the steps have a key-pair approval whose approver allowed **Pictures**. Steps that still run
+  on an HMAC (0.2) approval send no screenshot: such an approval allows AI repair and never pictures, as the same
+  approval re-signed with a key pair does.
 - **A desktop step succeeds only when the control shows the change**: `check`, `fill` and `select` read the control
   back and otherwise fail `drift_detected` with a sentence that says what the control shows, and a password field must
   show as many characters as were typed. A step that reported a success it did not have now fails. `read` returns
@@ -603,6 +605,20 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 
 - **The setup command run again names the approvers.** Its `Approvers:` line showed no address on a run after the
   first; it now shows the addresses on **Sign steps** → Approver Allowlist, and leaves the line out when there are none.
+- **The docs say what the code does.** Every page was checked against the code, statement by statement, and about a
+  hundred statements were corrected. The ones a reviewer relies on: with a Site Login, a POST to a page under **Pages
+  Where the Password May Be Typed** and requests between sites under **Sites Allowed in Embedded Frames** pass at any
+  moment of a run (the field's description now says so); while the Legacy HMAC Key of RPA Step Verification is filled,
+  a workflow that runs bots holds a key that can make 0.2 approvals; the compose stack runs RPA Control's migration
+  and service as one database role, so there the audit guard stops mistakes, not a compromised service; fifteen
+  settings, not thirteen, take no expression. Three deploy instructions that failed as written are corrected: the
+  browser chart's install needs `n8n.namespaceSelector`, the browser module's `authentication_ref` is an object, and
+  the EKS example has no `n8n_license_key_secret_ref` variable.
+- **The compose stack passes RPA Control's approval switches.** `RPA_CONTROL_APPROVE_NEW_MACHINES`,
+  `RPA_CONTROL_REQUIRE_POLICY` and `RPA_CONTROL_TRUSTED_PROXIES` set in `.env` now reach RPA Control; before, setting
+  them there did nothing, and machines enrolled with a shared token did not wait for approval.
+- **The ECS module's first install.** The migration task now depends on the role passwords, so the targeted first
+  apply the module's README gives writes them and the migration can start.
 - **The setup command says "ready" when n8n is.** On the way through n8n's command line it now waits 30 s after its
   last publish before it prints its result: a running n8n takes up such a publish on its own cycle, up to about 20 s
   later, and serves the earlier version until then, so a coding agent's `doctor` called right after setup could still
@@ -711,9 +727,10 @@ at version 2. In this order:
 5. **Bots handed over by the 0.2.0 import form read `playwright_steps` themselves.** In one project, where the setup
    command puts everything, that keeps working. Hand a bot over again from the import form (or pick **RPA: Approved
    steps** on a copy of the new workflow's **Get active steps**) before you move it to another project.
-6. **Desktop bots**: steps that reported a success they did not have now fail, a `read` of a check box returns `on`, `off`
-   or `indeterminate`, more controls count as writes, and desktop AI repair sends no screenshot unless you turn on **Show the Model
-   Screenshots** (see [Changed](#changed)). Run the desktop bots once after the upgrade, and import or repair again a
+6. **Desktop bots**: steps that reported a success they did not have now fail, a `read` of a check box returns `on`,
+   `off` or `indeterminate`, more controls count as writes, and desktop AI repair sends no screenshot unless you turn
+   on **Show the Model Screenshots** and the steps are approved with a key pair and **Pictures** (see
+   [Changed](#changed)). Run the desktop bots once after the upgrade, and import or repair again a
    desktop import or repair that was waiting for approval. A browser bot with AI Repair on a German, French, Spanish
    or Japanese site may now stop at a control it clicked before, because its name reads as destructive: approve a step
    that clicks it. A bot whose name or start holds a control character no longer runs: import it again under a plain

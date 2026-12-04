@@ -104,7 +104,7 @@ repair goes on with the text view.
 |---|---|---|
 | **AI Repair** and the **Model** input | The workflow's editor, on the node. Off by default in Run Steps, on in Import Steps | Off, or no model connected: no call. |
 | **Show the Model Screenshots** | The workflow's editor, Run Steps options, desktop steps only. Off by default | Off: no screenshot. |
-| **AI Repair** and **Pictures** of the approval | The approver, on the review page. Signed with the steps in a key-pair approval | No repair, or no screenshot, for that version. An HMAC (0.2) approval, and unsigned steps, carry no AI choice and limit nothing. A re-signed 0.2 approval allows AI Repair and never Pictures. |
+| **AI Repair** and **Pictures** of the approval | The approver, on the review page. Signed with the steps in a key-pair approval | No repair, or no screenshot, for that version. An HMAC (0.2) approval allows AI Repair and never Pictures, and so does the same approval re-signed with a key pair. Unsigned steps carry no AI choice and limit nothing. |
 | `ai` in the [instance policy](instance-policy.md#the-keys) | Whoever keeps the policy file | `"off"`, `"text"` or `"on"`; left out, `"on"`. |
 
 **The strictest wins.** A repair runs only when all three allow it, and a screenshot goes only when all three allow

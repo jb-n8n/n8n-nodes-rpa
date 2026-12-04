@@ -275,8 +275,9 @@ with no model call.
   option, the run log and the alerts use it.
 - **Get active steps**: the newest `active` row of that name, as **RPA: Approved steps** returns it (pick that workflow
   on **Get active steps** and **Get pending**). **Run steps** runs it with **Require Signed Steps** on,
-  **Expected Version** from the row, the Site Login, **ID Pattern** `N26-\d{4}` and **Stated Total Pattern**
-  `Showing \d+-\d+ of (\d+)` (the sandbox's "Showing <first>-<last> of <total>" line). Change both for your site.
+  **Expected Version** from the row, the Site Login, **ID Pattern (Regex)** `N26-\d{4}` and **Stated Total Pattern
+  (Regex)** `Showing \d+-\d+ of (\d+)` (the sandbox's "Showing <first>-<last> of <total>" line). Change both for your
+  site.
 - **AI Repair** is on only when no unexpired `pending` row exists, so a waiting approval is not repaired again, and
   no `failed` row newer than the version in use: an approval that **RPA: Approve by email** could not sign, which a new
   repair would meet again. **Get pending** gets both from **RPA: Approved steps**.

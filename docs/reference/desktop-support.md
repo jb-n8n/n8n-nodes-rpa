@@ -89,8 +89,8 @@ that says what the control shows, and AI repair does not try it (the control was
   `the field's value and its parts disagree, so the value was not returned`, and a snapshot leaves the value out;
 - a label, a cell, a button: its text. A control that shows nothing to read fails the step.
 
-Bots made before 0.3 that read a check box got its label, and a WPF combo box an empty text: they now get `on` or `off`
-and the selected item, and a step that reported a success it did not have now fails.
+Bots made before 0.3 that read a check box got its label, and a WPF combo box an empty text: they now get `on`, `off`
+or `indeterminate` and the selected item, and a step that reported a success it did not have now fails.
 
 ## WPF
 
