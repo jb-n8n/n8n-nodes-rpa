@@ -675,6 +675,7 @@ test('a payload or a result PostgreSQL cannot store (a NUL, a lone surrogate) is
     assert.equal(failed.status, 400, failed.text);
     assert.equal(failed.json.message, 'The request is not valid: the field error is missing or not valid.');
     const { rows: [row] } = await pool.query('SELECT status, result FROM items WHERE id = $1', [item.id]);
-    assert.deepEqual(row, { status: 'in_progress', result: null }, 'the item is still claimed, with no result');
+    assert.equal(row.status, 'in_progress', 'the item is still claimed');
+    assert.equal(row.result, null, 'with no result');
   });
 });
