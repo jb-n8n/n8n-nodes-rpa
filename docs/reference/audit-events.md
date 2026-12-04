@@ -146,9 +146,10 @@ sends the outbox to that address:
   of that). The events of the same lane behind them wait too, so the receiver gets each instance's events in the order
   of `seq`.
 - **Too large (`413`).** A receiver that answers `413 Payload Too Large` gets the same events again at once, in a batch
-  of half as many events and half the bytes, halved again on each `413` down to one event. The smaller size is kept
-  for that lane until RPA Control restarts or the lane has nothing waiting; it is not grown back. One event that is still refused alone is too large by itself: it is
-  retried with the backoff above and given up after 7 days, its own days only, while the batch size comes back. The
+  of half as many events and half the bytes, halved again on each `413` down to one event. A size the receiver accepts
+  is kept for that lane until the lane has nothing waiting or RPA Control restarts; it does not grow step by step.
+  One event that is still refused alone is too large by itself: the lane's batches go back to the size they had before
+  the halving, and that event is retried with the backoff above and given up after 7 days, its own days only. The
   events behind it wait that long at most, then are delivered as usual.
 - **Given up after 7 days.** When a lane's delivery has failed for 7 days in a row (no request of it accepted since),
   the events of that lane that waited all that time are marked abandoned (RPA Control looks for them once a minute).
