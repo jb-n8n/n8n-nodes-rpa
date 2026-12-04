@@ -31,7 +31,7 @@ graph LR
   WIN -- "dial out on 443, machine key" --> CTRL
   CTRL --> PG
   CTRL -- "signed audit events" --> SIEM
-  SIEM ~~~~ PAD[" "]
+  SIEM ~~~~~~~ PAD[" "]
   style PAD fill:none,stroke:none
 ```
 
@@ -76,7 +76,7 @@ graph LR
   ADMIN -- "console sign-in" --> IDP
   RC --> PG
   RC -- "signed audit events" --> SIEM
-  SIEM ~~~~ PAD[" "]
+  SIEM ~~~~~~~ PAD[" "]
   style PAD fill:none,stroke:none
 ```
 
