@@ -1119,10 +1119,15 @@ const DESKTOP_REPAIR_BASE =
 
 // The proof part of a desktop AI repair's evidence line (nodes/Playwright/format.ts desktopRepairEvidenceLine): what ran
 // in a fresh start of the app and where it stopped, without the run's own list of the steps AI repair retargeted and
-// added (from " The run reports that AI repair" on). For the desktop approval email when it says what changed from the
-// verified approved version (DESKTOP_REPAIR_BASE) instead: then no sentence of the run's report stands beside it.
+// added (from " The run reports that AI repair" on), which is replaced by the instruction to check every step and mark
+// its writes. For the desktop approval email when it says what changed from the verified approved version
+// (DESKTOP_REPAIR_BASE) instead: then no sentence of the run's report stands beside it. A test builds the line with
+// desktopRepairEvidenceLine and checks this cut, so a reworded line fails it.
 const PROOF_PART =
-  (line) => String(line ?? '').replace(/ The run reports that AI repair [\s\S]*$/, '');
+  (line) => String(line ?? '').replace(
+    / The run reports that AI repair [\s\S]*$/,
+    ' Check every step, and mark each step that saves, posts or submits as a write.'
+  );
 
 // A desktop Repaired steps item's proof (an AI repair's evidence.proof, the run's own report of it), or null for an
 // import's item. The approval-by-email workflow, the desktop approval email and form.

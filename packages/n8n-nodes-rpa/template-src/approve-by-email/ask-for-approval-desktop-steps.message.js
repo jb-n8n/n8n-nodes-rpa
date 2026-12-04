@@ -11,8 +11,9 @@
 // row; now, from the item's change list, which Sign Steps checks), and that version's writes; each step says whether the
 // proof ran it. With that comparison, what changed comes from it only: the evidence line without the run's own list of
 // the steps it changed (PROOF_PART), each step labelled from the comparison (as approved, changed from that version, or
-// not in it), and a warning when the run's list of the steps it retargeted and added, and that it took none out, does
-// not match the comparison. Without one, each step is labelled as the run reports it. An import's email reads as before.
+// not in it), and a warning when the steps the run says it retargeted or added are not the steps now that the
+// comparison finds changed or added. Without one, each step is labelled as the run reports it. An import's email reads
+// as before.
 
 =Desktop steps version {{ (LOOKALIKE)($('Repaired steps received').item.json.version) }} for {{ (LOOKALIKE)($('Repaired steps received').item.json.name) }}, for your approval.
 {{
@@ -43,20 +44,18 @@
                 : ''
             )
           )(DESKTOP_IN_USE),
-          // The run's list (steps retargeted, steps added, and none taken out) against the comparison, kind by kind.
+          // The steps the run says it touched (retargeted or added) against the steps now that the comparison finds
+          // changed or added, as sets: a step taken out is not in it (the comparison shows it; the run cannot report it).
           cmp
             && (
-              (kinds) => kinds.some((k) => k[0].some((x) => !k[1].includes(x)) || k[1].some((x) => !k[0].includes(x)))
+              (run, found) => run.some((x) => !found.includes(x)) || found.some((x) => !run.includes(x))
             )(
-              [
-                [cmp.pairs.filter((p) => p[0] === null).map((p) => p[1] + 1), [].concat(proof.addedSteps ?? [])],
-                [cmp.pairs.filter((p) => p[0] !== null && p[1] !== null).map((p) => p[1] + 1), [].concat(proof.changedSteps ?? [])],
-                [cmp.pairs.filter((p) => p[1] === null).map((p) => p[0] + 1), []]
-              ]
+              [].concat(proof.changedSteps ?? [], proof.addedSteps ?? []).map(Number),
+              cmp.pairs.filter((p) => p[1] !== null).map((p) => p[1] + 1)
             )
-            ? '⚠ The run\'s own report of the steps AI repair changed does not match this comparison with version '
+            ? '⚠ The run did not report every step that differs from version '
               + e(base.version)
-              + ', which is what changed: read every step it names.'
+              + ', or reported a step that does not differ: what changed is the comparison below. Read every step.'
             : '',
           cmp
             ? (

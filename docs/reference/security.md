@@ -298,7 +298,8 @@ with every browser write blocked, and on the desktop only in the runner's repair
   marked a write, and the approver ticks the writes again. In the approval email each step says what changed and
   whether the proof ran it (as the run reported it). What changed comes only from the comparison with that version's
   row in `playwright_steps` when it is the active row and Sign Steps' check says its signature fits: as approved,
-  changed or not in that version, and a warning when the run's own list differs; so do the starting ticks. Otherwise
+  changed or not in that version, and a warning when the steps the run says it retargeted or added are not the steps
+  that comparison finds changed or added; so do the starting ticks. Otherwise
   the email says the steps could not be compared, labels the steps the run reports it retargeted or added, as the run
   reported them, and no box starts ticked. Sign Steps signs only a version higher than its base (a
   number) with a well-formed proof, refuses a proof that claims to have run past the first step that is a write or looks

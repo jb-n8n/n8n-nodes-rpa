@@ -160,8 +160,9 @@ const PROOF_STOP_WORDS: Record<string, string> = {
  * rebuilds the line from the same numbers): what ran in a fresh start of the app, where the proof stopped and why, and
  * which steps the repair says it retargeted and added. The proof names no step the repair took out (a fix may fold a
  * step into the steps it adds), so the line claims nothing about the other steps: every step must be read. The desktop
- * approval email cuts the line before "The run reports that AI repair" when it shows what changed from the verified
- * approved version instead (template-src snippets.js PROOF_PART).
+ * approval email replaces the line from "The run reports that AI repair" on with the instruction to check every step and
+ * mark its writes when it shows what changed from the verified approved version instead (template-src snippets.js
+ * PROOF_PART; a test checks that the two stay in step).
  */
 export function desktopRepairEvidenceLine(p: DesktopProposal): string {
   const proof = desktopRepairProof(p);

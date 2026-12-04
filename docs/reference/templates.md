@@ -356,9 +356,10 @@ that expires after `approvalTimeoutHours` (72), then:
   was in version N and as it is now, in the order of the steps now (the words of the details of every step, the same
   10 steps and 400 characters at most), on the review page too; and, on each step, whether the proof ran it, only
   found it, or did not reach it. With that comparison, what changed comes from it alone: each step says whether it is
-  as approved in version N, changed from version N or not in version N, the evidence line leaves out the run's own
-  list of the steps it retargeted and added, and a line warns when that list (which names no step taken out) does not
-  match the comparison. Without it, each step says whether the repair retargeted or added it, as the run reported it,
+  as approved in version N, changed from version N or not in version N, the evidence line keeps the proof and says to
+  check every step and mark its writes, without the run's own list of the steps it retargeted and added, and a line
+  warns when the steps that list names are not the steps the comparison finds changed or added (a step taken out is not
+  part of that check: the run cannot report it, the comparison shows it). Without it, each step says whether the repair retargeted or added it, as the run reported it,
   and the evidence line says that the run does not report steps taken out, so every step must be read. The steps the
   repair did not change start ticked as
   version N marked them (a candidate write as a tick, another write by its number), only from that row; when version N
