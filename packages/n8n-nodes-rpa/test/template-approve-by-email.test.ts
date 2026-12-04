@@ -188,12 +188,21 @@ describe('approve-by-email.json', () => {
       $: (name: string) => { expect(['Sign steps', 'Repaired steps received']).toContain(name); return { item: { json: name === 'Sign steps' ? json : received } }; },
     });
     expect(render(p.subject, scope(signed))).toBe('Signed: steps version 1 for erp are active');
-    // A step marked as a write changes the hash: one sentence says so.
+    // A step marked as a write changes the hash: one sentence names both, the request's last.
     expect(render(p.text, scope(signed))).toBe(
-      `Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\nSigned as writes: step 16 (Click Save). The hash changed because step 16 was marked as a write.\n\nReference: hash h1, review digest d0.`,
+      `Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\nSigned as writes: step 16 (Click Save). The hash is now h1, not h0 as in the request, because step 16 was marked as a write.\n\nReference: hash h1, review digest d0.`,
     );
     const two = { ...signed, writeSteps: [{ step: 4, intent: 'Press Enter' }, { step: 16, intent: 'Click Save' }], writeLine: 'Signed as writes: step 4 (Press Enter), step 16 (Click Save)' };
-    expect(render(p.text, scope(two)).split('\n')[1]).toBe('Signed as writes: step 4 (Press Enter), step 16 (Click Save). The hash changed because steps 4 and 16 were marked as writes.');
+    expect(render(p.text, scope(two)).split('\n')[1]).toBe('Signed as writes: step 4 (Press Enter), step 16 (Click Save). The hash is now h1, not h0 as in the request, because steps 4 and 16 were marked as writes.');
+    // Every subject of one approval names the hash the request named: the steps the approver reviewed, also when
+    // ticking writes changed the hash of the steps signed (the body names both, short as in the subjects).
+    const asked = { name: 'erp', version: 1, hash: 'ee5a6ee4c0ffee00ee5a6ee4c0ffee00', digest: 'd0' };
+    const ask = String((byName(t, 'Ask for approval (desktop steps)').parameters as { subject: string }).subject);
+    expect(render(ask, scope(signed, asked))).toBe('Approve desktop steps version 1 (ee5a6ee4) for erp?');
+    expect(render(p.subject, scope({ ...signed, hash: 'a06057f5aa00aa00a06057f5aa00aa00' }, asked))).toBe('Signed: steps version 1 (ee5a6ee4) for erp are active');
+    expect(render(p.text, scope({ ...signed, hash: 'a06057f5aa00aa00a06057f5aa00aa00' }, asked)).split('\n')[1]).toBe('Signed as writes: step 16 (Click Save). The hash is now a06057f5, not ee5a6ee4 as in the request, because step 16 was marked as a write.');
+    expect(render(p.subject, scope({ ...signed, hash: asked.hash }, asked))).toBe('Signed: steps version 1 (ee5a6ee4) for erp are active');
+    expect(render(p.text, scope({ ...signed, hash: asked.hash, writeSteps: [], writeLine: 'Signed as writes: none' }, asked)).split('\n')[1]).toBe('Signed as writes: none.');
     const none = { ...signed, hash: 'h0', writeSteps: [], writeLine: 'Signed as writes: none' };
     expect(render(p.text, scope(none))).toBe(`Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\nSigned as writes: none.\n\nReference: hash h0, review digest d0.`);
     // Browser steps: no write line.
@@ -940,8 +949,13 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
     expect(out).toHaveLength(21);
     expect(out.slice(0, 2)).toEqual(['Step 1 was: old 1', 'Step 1 is now: new 1']);
     expect(out[20]).toBe('Before and after are shown for the first 10 of these 12 steps; the other 2 are not shown here: read every step.');
-    // Removed (numbered as in the approved version), added (as now), moved and changed.
-    expect(lines([[4, null], [null, 6], [2, 3]], was, now)).toEqual(['Step 5 (removed) was: old 5', 'Step 7 (added) is now: new 7', 'Step 3 was: old 3', 'Step 3 is now step 4: new 4']);
+    // Removed (numbered as in the approved version), added (as now), moved and changed: in the order of the steps now,
+    // a removed step at the place it had, before a step now at that place.
+    expect(lines([[4, null], [null, 6], [2, 3]], was, now)).toEqual(['Step 3 was: old 3', 'Step 3 is now step 4: new 4', 'Step 5 (removed) was: old 5', 'Step 7 (added) is now: new 7']);
+    expect(lines([[null, 10], [7, 7], [6, 6]], was, now)).toEqual(['Step 7 was: old 7', 'Step 7 is now: new 7', 'Step 8 was: old 8', 'Step 8 is now: new 8', 'Step 11 (added) is now: new 11']);
+    expect(lines([[null, 2], [2, null]], was, now)).toEqual(['Step 3 (removed) was: old 3', 'Step 3 (added) is now: new 3']);
+    // The first 10 in that order.
+    expect(lines([[null, 20], ...Array.from({ length: 11 }, (_, k) => [k, k])], was, now)[19]).toBe('Step 10 is now: new 10');
     // One line each, cut at 400 characters.
     const long = ['a\nb\u2028c  d', 'x'.repeat(1000)];
     expect(lines([[0, 1]], long, long)).toEqual(['Step 1 was: a b c d', `Step 1 is now step 2: ${'x'.repeat(400)}…`]);
@@ -1117,6 +1131,8 @@ describe('approve-by-email.json: what cannot be approved by email, a signature S
     expect(mail).toMatchObject({ type: 'n8n-nodes-base.emailSend', executeOnce: true, parameters: { toEmail: SETTINGS_APPROVER, emailFormat: 'text' } });
     const notOnList = scope(item(), { refused: 'Sign Steps refused: Approved By is not on the Approver Allowlist' });
     expect(render(String(mail.parameters.subject), notOnList)).toBe('Not signed: steps version 4 for orders');
+    // With a hash as the steps have it, the subject names it as the request's subject did.
+    expect(render(String(mail.parameters.subject), scope(item({ hash: 'ee5a6ee4c0ffee00ee5a6ee4c0ffee00' }), { refused: 'x' }))).toBe('Not signed: steps version 4 (ee5a6ee4) for orders');
     const text = render(String(mail.parameters.text), notOnList);
     // Text from the refusal and the approver's address as plain text: a zero-width space after each "." and ":".
     const plain = (x: string) => x.replace(/[.:]/g, (ch) => `${ch}\u200b`);

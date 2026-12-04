@@ -353,11 +353,15 @@ that expires after `approvalTimeoutHours` (72), then:
   proof's evidence line, as the run reported it; what changed from version N, only when **The approved version** finds
   its row, that row is the active one (**The active version**) and **Check the approved version** says its signature
   fits (otherwise that it could not be compared), with the same lines for each step it changed, added or removed as it
-  was in version N and as it is now (the words of the details of every step, the same 10 steps and 400 characters at
-  most), on the review page too; and, on each step, whether it is as approved in version N,
-  retargeted or added by the repair (as the run reported it), and whether the proof ran it, only found it, or did not
-  reach it. "As approved" comes from that verified active row, never from the item, and a line warns when the steps
-  the repair reports it changed are not the ones that differ. The steps the repair did not change start ticked as
+  was in version N and as it is now, in the order of the steps now (the words of the details of every step, the same
+  10 steps and 400 characters at most), on the review page too; and, on each step, whether the proof ran it, only
+  found it, or did not reach it. With that comparison, what changed comes from it alone: each step says whether it is
+  as approved in version N, changed from version N or not in version N, the evidence line keeps the proof and says to
+  check every step and mark its writes, without the run's own list of the steps it retargeted and added, and a line
+  warns when the steps that list names are not the steps the comparison finds changed or added (a step taken out is not
+  part of that check: the run cannot report it, the comparison shows it). Without it, each step says whether the repair retargeted or added it, as the run reported it,
+  and the evidence line says that the run does not report steps taken out, so every step must be read. The steps the
+  repair did not change start ticked as
   version N marked them (a candidate write as a tick, another write by its number), only from that row; when version N
   is no longer the one in use, a line says so and none starts ticked. Writes are always ticked again: Sign Steps signs
   only the ticked ones. A desktop AI repair that is not a higher version than the active one is not sent for approval:
@@ -368,7 +372,9 @@ that expires after `approvalTimeoutHours` (72), then:
   example), would never run: it is not signed, **Record failure** marks its row `failed` and **Email not signed** tells
   the approver. Otherwise **Sign steps** signs, the row becomes `active`, older `active` rows of the name become
   `superseded`, and **Email signed steps** tells the approver, for every signed version, the bot's name, the version,
-  who approved it and that it was approved by email. Reject: `rejected`. No answer in time: `expired`.
+  who approved it and that it was approved by email. Its subject, like the subject of **Email not signed**, names the
+  short hash the request's subject named; when ticking writes changed the hash of the steps signed, the email names
+  both. Reject: `rejected`. No answer in time: `expired`.
 - A signature **Sign steps** refuses after Approve is not a rejection: the approver not on its **Approver Allowlist**
   (when **Settings → approver** changed and the allowlist did not), a missing credential, steps changed after review.
   **Record failure** marks the row `failed`, and **Email not signed** tells the approver `could not be signed:` and

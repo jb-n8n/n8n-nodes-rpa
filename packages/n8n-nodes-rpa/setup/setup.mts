@@ -577,6 +577,17 @@ function madeLine(): string {
 }
 
 /**
+ * The addresses a form's Sign steps lists in its Approver Allowlist, as one line, or undefined when it lists none or the
+ * field is an expression.
+ */
+function allowlistOf(workflow: Record<string, any>): string | undefined {
+  const value = nodeOf(workflow, NODE.signSteps)?.parameters?.approverAllowlist;
+  if (typeof value !== 'string' || value.startsWith('=')) return undefined;
+  const listed = value.split(',').map((a) => a.trim()).filter((a) => a !== '');
+  return listed.length ? clean(listed.join(', ')) : undefined;
+}
+
+/**
  * The closing lines of a run that set the form up (exit 0), in the order a person acts: what was made (one line), that
  * the form is ready and how it signs people in, who approves, the signing key, the Windows machine, the API key, what to
  * do next, and last the form's address alone. Every line that warns is said here or above whatever --verbose says. They
@@ -603,7 +614,9 @@ function closingLines(inputs: Inputs, closing: Closing) {
   if (basic) {
     if (approver) say(`  Approver:   ${approver}, recorded as the approver of each bot.`);
   } else {
-    say(`  Approvers:  ${approver ? `${approver}. ` : ''}Only the n8n users on "${NODE.signSteps}" → Approver Allowlist may approve: add others there in n8n.`);
+    // A form this run kept: who approves is on its Sign steps. No line when it lists nobody (or is an expression).
+    const approvers = approver ?? allowlistOf(workflow);
+    if (approvers) say(`  Approvers:  ${approvers}. Only the n8n users on "${NODE.signSteps}" → Approver Allowlist may approve: add others there in n8n.`);
   }
   const privateOn = nodeOf(workflow, NODE.importSteps)?.parameters?.options?.allowPrivateNetwork === true;
   if (options.allowPrivateNetwork && privateOn) say('  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.');

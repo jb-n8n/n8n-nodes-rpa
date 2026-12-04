@@ -468,7 +468,8 @@ Repair**, no repair runs. With the instance policy's `signing.required`, no desk
   its first locator.
 - The result is version N+1 on **Repaired Steps**, with every step listed and no write marks: the approver ticks the
   writes again (see [RPA: Approve by email](templates.md#rpa-approve-by-email)). Its evidence line says which steps
-  ran in the proof, where it stopped and why, and which steps the repair retargeted or added. Data gets the run's
+  ran in the proof, where it stopped and why, and which steps the repair retargeted or added; it names no step the repair
+  took out, so the approval email says what changed from the approved version where it can compare. Data gets the run's
   values and file only when the proof ran every step. The Repaired Steps item always says what the repair used:
   `llmCalls`, `llmTokens` and `costLine` (`It used 4 chat model calls and 27,321 tokens.`, with screenshots
   `It used 4 chat model calls and 31,040 tokens, about 5,464 of them for 4 screenshots.`: the provider counts

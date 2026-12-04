@@ -5741,6 +5741,18 @@ Describe 'Show-RpaConnection.ps1' {
         $where = 'RPA Control: https://rpa.example.com/, machine id 6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b. Its connection errors are in ' + (Join-Path $script:SupervisorDir 'supervisor.log')
         $output | Should -Contain $where
         $output.IndexOf("Connection to RPA Control: $connected.") | Should -Be ($output.IndexOf($where) + 1)
+        # n8n never connects to a machine that dials out: the mode line says who sends the run, by install.json's connection.
+        $output | Should -Contain 'Mode: unattended. The RPA Supervisor signs rpa-runner in when n8n connects, and out 15 s after the last connection.'
+        $installFile = Join-Path $script:MadeUpInstall 'install.json'
+        $before = Get-Content -LiteralPath $installFile -Raw
+        try {
+          $outbound = $before | ConvertFrom-Json
+          $outbound | Add-Member -NotePropertyName connection -NotePropertyValue 'outbound' -Force
+          Set-Content -LiteralPath $installFile -Value ($outbound | ConvertTo-Json) -Encoding UTF8
+          $dialsOut = @(& $script:ShowScript -Status)
+          $dialsOut | Should -Contain 'Mode: unattended. The RPA Supervisor signs rpa-runner in for each run RPA Control sends, and out 15 s after the run.'
+          ($dialsOut -join "`n") | Should -Not -Match 'when n8n connects'
+        } finally { Set-Content -LiteralPath $installFile -Value $before -Encoding UTF8 -NoNewline }
         Set-Content -LiteralPath $script:StateFile -Value (@{ lastFailure = $null; control = $ended } | ConvertTo-Json)
         @(& $script:ShowScript -Status) | Should -Contain "Connection to RPA Control: $ended."
         Set-Content -LiteralPath $script:StateFile -Value (@{ lastFailure = $null } | ConvertTo-Json)

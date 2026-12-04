@@ -8,7 +8,8 @@
 // its control, the chat model repairs the run, and a fresh start of the app proves the repaired steps. They come out on
 // Repaired Steps and never run until a person approves them: Approve steps hands them to RPA: Approve by email, which
 // the person set up, and does not wait. This workflow signs nothing. While a repaired version waits for a decision (Get
-// pending), AI Repair stays off, so each run does not repair again and send another approval mail.
+// pending), AI Repair stays off, so each run does not repair again and send another approval mail; a run that fails
+// meanwhile says first, in its message and its run log row, which version waits (Waiting version first).
 //
 // A desktop repair runs no step that is a declared write or looks like one: it stops before the first such step, or
 // before a changed command it may not click before approval, and the Repaired Steps item says where (stopReason,
@@ -192,6 +193,24 @@ const stoppedBeforeTheEnd = node({
 const NOT_DONE = `((r) => 'Not done: the app changed, and ' + (r.name || 'the bot') + ' stopped before step ' + r.stoppedAtStep + ', so the work of this run was not done. AI repair made version ' + r.version + ' of the steps, which waits for approval by email and does not run before. This run is not tried again: while version ' + r.version + ' waits, a run meets the same change and fails; once it is approved, the next run uses it, on the schedule or when someone runs the bot.')($('Stopped before the end?').first().json)`;
 const LOG_STOPPED_ROW = expr(`{{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: '', message: (${NOT_DONE}).slice(0, 1000), guidance: 'Approve or reject version ' + $json.version + ' from the approval email. Once it is approved, run the bot again if the work of this run cannot wait for the schedule.', file: '', account: '', lane: 'agent', version: $json.baseVersion ?? null, hash: $('Get active steps').first().json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: $json.llmTokens ?? null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}`);
 
+// While a repaired version waits for approval (an unexpired row of Get pending, as Run steps' AI Repair reads it), a
+// failure says so first, in its message: which version waits and, for drift_detected, that this run met the same change
+// and nothing is tried again until that version is approved. Log failed run writes the message to the run log, and Stop
+// and Error ends the run with it. Without one, the item goes on as it is.
+const waitingFirst = node({
+  type: 'n8n-nodes-base.set',
+  version: 3.4,
+  config: {
+    name: 'Waiting version first',
+    parameters: {
+      mode: 'raw',
+      jsonOutput: expr(`{{ ((w) => Object.assign({}, $json, { message: (w.length ? 'Version ' + Math.max(...w) + ' of the steps waits for approval by email' + ($json.details?.code === 'drift_detected' ? ': this run met the same change and failed, and nothing is tried again until version ' + Math.max(...w) + ' is approved. ' : ', so AI repair was off in this run. ') : '') + String($json.message ?? '') }))($('Get pending').all().filter((i) => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).map((i) => Number(i.json.version)).filter((v) => Number.isInteger(v))) }}`),
+      options: {},
+    },
+    notes: 'While a repaired version waits for approval, the failure\'s message says so first: the run log row and Stop and Error say it. Otherwise the item goes on as it is.',
+  },
+});
+
 // [shared: run log]
 // The run log's rows: only the columns the table has (a table made by an earlier version has fewer).
 const LOG_RUN_ROW = expr(`{{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: '', message: '', guidance: '', file: [].concat($json.files ?? []).map((f) => f?.fileName).filter((n) => n).join(', '), account: $json.account ?? '', lane: $json.lane ?? null, version: $json.version ?? null, hash: $json.hash ?? '', confirmed: Array.isArray($json.rows) ? $json.confirmed === true : null, rowCount: Array.isArray($json.rows) ? $json.rows.length : null, durationMs: $json.durationMs ?? null, llmTokens: $json.llmTokens ?? null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}`);
@@ -274,7 +293,7 @@ Under the instance policy's signing.required a desktop bot does not repair itsel
 const whatAPersonSees = sticky(`### What a person sees
 - **Done** (Data): a run log row. Connect what uses the values the steps read here.
 - **Stopped, waiting for approval** (Repaired Steps, then **Stopped before the end?** true): the repair stopped before a step that writes, so the work of this run was not done. A run log row, and the run ends as failed: **Not done, waits for approval** says why. The approval does not run the bot; the next run after it uses the approved version.
-- **Failed** (error): a run log row, and **Stop and Error**.
+- **Failed** (error): a run log row, and **Stop and Error**. While a repaired version waits for approval, the message says so first.
 With a Form Trigger in place of the schedule, answer at the end of each branch, never before the run: for stopped, say the work was NOT done, that repaired steps wait for approval by email, and to send it again once they are approved.`, [], { name: 'What a person sees', color: 7, width: 560, height: 400, position: [520, -480] });
 
 export default workflow('rpa-pattern-desktop-bot-with-repair', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
@@ -290,4 +309,4 @@ export default workflow('rpa-pattern-desktop-bot-with-repair', `RPA bot: ${BOT}`
   .add(runSteps.output(0).to(logRun.to(writeRunRow)))
   .add(runSteps.output(1).to(approveSteps.to(stoppedBeforeTheEnd)))
   .add(stoppedBeforeTheEnd.output(0).to(logStoppedRun.to(writeStoppedRunRow).to(notDone)))
-  .add(runSteps.output(2).to(logFailedRun.to(writeFailedRunRow).to(stopAndError)));
+  .add(runSteps.output(2).to(waitingFirst.to(logFailedRun.to(writeFailedRunRow).to(stopAndError))));

@@ -6,7 +6,8 @@
 // Require Signed Steps stays on). When the page no longer matches, the chat model repairs the run and a fresh browser proves the repaired steps.
 // They come out on Repaired Steps and never run until a person approves them: Approve steps hands them to RPA:
 // Approve by email, which the person set up, and does not wait. This workflow signs nothing. While a repaired version
-// waits for a decision (Get pending), AI Repair stays off, so each run does not repair again.
+// waits for a decision (Get pending), AI Repair stays off, so each run does not repair again; a run that fails meanwhile
+// says first, in its message and its run log row, which version waits (Waiting version first).
 //
 // AI repair repairs a download only in steps with exactly one download step, outside paginate, and no extract step
 // (steps check warns otherwise). Steps with several downloads still run here, but without repair: each result says why
@@ -159,6 +160,24 @@ const approveSteps = node({
   },
 });
 
+// While a repaired version waits for approval (an unexpired row of Get pending, as Run steps' AI Repair reads it), a
+// failure says so first, in its message: which version waits and, for drift_detected, that this run met the same change
+// and nothing is tried again until that version is approved. Log failed run writes the message to the run log, and Stop
+// and Error ends the run with it. Without one, the item goes on as it is.
+const waitingFirst = node({
+  type: 'n8n-nodes-base.set',
+  version: 3.4,
+  config: {
+    name: 'Waiting version first',
+    parameters: {
+      mode: 'raw',
+      jsonOutput: expr(`{{ ((w) => Object.assign({}, $json, { message: (w.length ? 'Version ' + Math.max(...w) + ' of the steps waits for approval by email' + ($json.details?.code === 'drift_detected' ? ': this run met the same change and failed, and nothing is tried again until version ' + Math.max(...w) + ' is approved. ' : ', so AI repair was off in this run. ') : '') + String($json.message ?? '') }))($('Get pending').all().filter((i) => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).map((i) => Number(i.json.version)).filter((v) => Number.isInteger(v))) }}`),
+      options: {},
+    },
+    notes: 'While a repaired version waits for approval, the failure\'s message says so first: the run log row and Stop and Error say it. Otherwise the item goes on as it is.',
+  },
+});
+
 // [shared: run log]
 // The run log's rows: only the columns the table has (a table made by an earlier version has fewer).
 const LOG_RUN_ROW = expr(`{{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: '', message: '', guidance: '', file: [].concat($json.files ?? []).map((f) => f?.fileName).filter((n) => n).join(', '), account: $json.account ?? '', lane: $json.lane ?? null, version: $json.version ?? null, hash: $json.hash ?? '', confirmed: Array.isArray($json.rows) ? $json.confirmed === true : null, rowCount: Array.isArray($json.rows) ? $json.rows.length : null, durationMs: $json.durationMs ?? null, llmTokens: $json.llmTokens ?? null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}`);
@@ -228,4 +247,4 @@ export default workflow('rpa-pattern-bot-with-repair', `RPA bot: ${BOT}`, { exec
   .to(createRunLogTable)
   .add(runSteps.output(0).to(logRun.to(writeRunRow)))
   .add(runSteps.output(1).to(approveSteps))
-  .add(runSteps.output(2).to(logFailedRun.to(writeFailedRunRow).to(stopAndError)));
+  .add(runSteps.output(2).to(waitingFirst.to(logFailedRun.to(writeFailedRunRow).to(stopAndError))));

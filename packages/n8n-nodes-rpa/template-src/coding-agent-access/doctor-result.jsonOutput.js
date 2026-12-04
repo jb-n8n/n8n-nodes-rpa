@@ -7,7 +7,9 @@
 // so; 'browser and desktop bots' for the rest). An agent that builds a desktop bot leaves the browser items as they
 // are; one that builds a browser bot fixes them. Nothing here guesses which bots the person wants. The browser, the Site Login and the One-Time
 // Code Workflow are what Try steps has (by name, never their values), and so is the package version of the RPA node; approval by email, its approver and the mail to
-// the approvers for every signed version are what the setup command found when it last ran (Set by setup). The id of
+// the approvers for every signed version are what the setup command found when it last ran (Set by setup), so approve
+// acts on them too: one the person set up after that stays not ok until the setup command runs again, and its fix says
+// first that running it again is then all it takes, with the command. The id of
 // RPA: Approved steps is the one the setup command picked on Rows of the bot: an agent's bot calls it by that id, and
 // the n8n MCP may not list it (it is not available in MCP, and may be in a project the agent's user is not in).
 
@@ -56,21 +58,21 @@
         {
           item: 'approval by email',
           ok: f.emailApproval === true && wf !== '',
-          fix: f.emailApproval === true && wf !== '' ? '' : 'Ask the person to set up approval by email: import RPA: Approve by email, follow its Set once note (a mail account on its email nodes), publish it, then run npx n8n-nodes-rpa setup again. Until then approve answers needsForm, and the person approves on the import form. With the approvals in a project of their own (setup --profile enterprise), you do not see that workflow: the person imports it there, does what the setup command lists for it under Left for you, and wires approval by email into each bot.',
+          fix: f.emailApproval === true && wf !== '' ? '' : 'When npx n8n-nodes-rpa setup last ran, it found no RPA: Approve by email that was published with a mail account on its email nodes and an approver, and approve answers needsForm until it finds one. If the person set it up after that, ask them to run npx n8n-nodes-rpa setup again: nothing else. Otherwise ask them to import RPA: Approve by email, follow its Set once note (a mail account on its email nodes, the approver), publish it, then run npx n8n-nodes-rpa setup again; until then the person approves on the import form. With the approvals in a project of their own (setup --profile enterprise), you do not see that workflow: the person imports it there, does what the setup command lists for it under Left for you, and wires approval by email into each bot.',
           decidedBy: 'person',
           neededFor: 'browser and desktop bots'
         },
         {
           item: 'approver',
           ok: String(f.approver ?? '') !== '',
-          fix: String(f.approver ?? '') !== '' ? '' : 'Ask the person to put the approver\'s address in the Settings node of RPA: Approve by email, publish it, then run npx n8n-nodes-rpa setup again.',
+          fix: String(f.approver ?? '') !== '' ? '' : 'When npx n8n-nodes-rpa setup last ran, it found no approver\'s address in the Settings node of RPA: Approve by email. If the person put one there after that, ask them to run npx n8n-nodes-rpa setup again: nothing else. Otherwise ask them to put the approver\'s address there, publish the workflow, then run npx n8n-nodes-rpa setup again.',
           decidedBy: 'person',
           neededFor: 'browser and desktop bots'
         },
         {
           item: 'mail to the approvers for every signed version',
           ok: f.notifyApprovers === true,
-          fix: f.notifyApprovers === true ? '' : 'Ask the person to pick a mail account on Notify approvers in RPA: Import and approve a bot, turn that node on, publish it, then run npx n8n-nodes-rpa setup again.',
+          fix: f.notifyApprovers === true ? '' : 'When npx n8n-nodes-rpa setup last ran, Notify approvers in RPA: Import and approve a bot was off or had no mail account. If the person set it up after that, ask them to run npx n8n-nodes-rpa setup again: nothing else. Otherwise ask them to pick a mail account on Notify approvers, turn that node on, publish the workflow, then run npx n8n-nodes-rpa setup again.',
           decidedBy: 'person',
           neededFor: 'browser and desktop bots'
         }

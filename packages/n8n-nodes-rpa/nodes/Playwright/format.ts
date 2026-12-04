@@ -158,18 +158,21 @@ const PROOF_STOP_WORDS: Record<string, string> = {
 /**
  * The evidence line of a desktop AI repair, from its proof (the run's report of it, and the line says so; Sign Steps
  * rebuilds the line from the same numbers): what ran in a fresh start of the app, where the proof stopped and why, and
- * which steps the repair says it retargeted and added.
+ * which steps the repair says it retargeted and added. The proof names no step the repair took out (a fix may fold a
+ * step into the steps it adds), so the line claims nothing about the other steps: every step must be read. The desktop
+ * approval email replaces the line from "The run reports that AI repair" on with the instruction to check every step and
+ * mark its writes when it shows what changed from the verified approved version instead (template-src snippets.js
+ * PROOF_PART; a test checks that the two stay in step).
  */
 export function desktopRepairEvidenceLine(p: DesktopProposal): string {
   const proof = desktopRepairProof(p);
   if (!proof) return DESKTOP_EVIDENCE_LINE;
   const ran = proof.replayed === 0 ? 'no step ran' : proof.replayed === 1 ? 'step 1 ran' : `steps 1 to ${proof.replayed} ran`;
   const stop = proof.stoppedAt === null ? ' (every step)' : `; step ${proof.stoppedAt} was found and not run (${PROOF_STOP_WORDS[String(proof.stoppedBecause)] ?? String(proof.stoppedBecause)})`;
-  const base = p.baseVersion === null ? '' : ` ${p.baseVersion}`;
   return oneLine(
     `Proven in a fresh start of ${String(p.steps.app?.exe ?? '')} (as reported by the run): ${ran}${stop}. The run reports that AI repair retargeted `
-    + `${stepNumbers(proof.changedSteps)} and added ${stepNumbers(proof.addedSteps)}, and that every other step is as in version${base}. `
-    + 'Check every step, and mark each step that saves, posts or submits as a write.',
+    + `${stepNumbers(proof.changedSteps)} and added ${stepNumbers(proof.addedSteps)}. It does not report steps taken out: `
+    + 'check every step, and mark each step that saves, posts or submits as a write.',
   );
 }
 

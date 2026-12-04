@@ -2367,6 +2367,13 @@ describe('the setup command says less, with the address last', () => {
     const again = await run(plain(fake.url), ENV);
     expect(lines(again.stdout)).toContain('Nothing new was made: your project has the form and its credentials.');
     expect(lines(again.stdout).at(-1)).toBe(`  Address:    ${fake.url}/form/rpa-import`);
+    // Who approves, as the kept form's Sign steps lists them; no line at all when it lists nobody.
+    expect(lines(again.stdout)).toContain('  Approvers:  ops@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.');
+    formsOf(fake)[0].nodes.find((n) => n.name === 'Sign steps').parameters.approverAllowlist = '';
+    const nobody = await run(plain(fake.url), ENV);
+    expect(nobody.code, nobody.out).toBe(0);
+    expect(nobody.stdout).not.toContain('Approvers:');
+    expect(lines(nobody.stdout).at(-1)).toBe(`  Address:    ${fake.url}/form/rpa-import`);
     // --verbose: every line, as before.
     const v = await run(plain(fake.url, '--verbose'), ENV);
     expect(v.stdout).toMatch(/reused +credential "RPA Step Signing"/);

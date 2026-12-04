@@ -234,7 +234,7 @@ an older node, ask the person to upgrade it.
 | `n8n-nodes-rpa control` | RPA Control's admin commands (enrollment tokens, machines, client keys): the person runs them with the admin key, never you |
 | `n8n-nodes-rpa machines migrate` | switches the nodes that use a direct RPA Desktop Runner to RPA Control; the person runs it (`--apply` makes the change) |
 | `n8n-nodes-rpa keys` | the approval keys: makes a key pair (`rotate`), and trusts, retires or revokes a key in the instance policy file; the person runs it, never you |
-| `n8n-nodes-rpa check layout` | says whether the people who edit bots can approve them in this n8n, and whether each bot can get its approved steps; the person runs it (`--fix` changes Run Steps nodes and who may call RPA: Approved steps), never you |
+| `n8n-nodes-rpa check layout` | says whether the people who edit bots can approve them in this n8n, and whether each bot can get its approved steps; the person runs it, never you, with an n8n API key in `N8N_API_KEY` ([Check your layout](docs/reference/security.md#check-your-layout)); `--fix` changes Run Steps nodes and who may call RPA: Approved steps |
 
 Only `setup`, `machines migrate` and `check layout` reach n8n; `control` reaches RPA Control, `keys` sends an audit
 event when the policy names a receiver, and the others work offline. With `--json`, every command but `setup` prints
@@ -310,7 +310,8 @@ n8n fills an empty credential slot of a node you create with a credential of tha
 **RPA Step Signing**, the key that approves steps. You cannot take a credential off a node, and a node you delete and
 add again gets it again. So read the Run Steps node's `credentials` in `get_workflow_details` every time: when it holds
 `playwrightScriptSigningApi`, do not publish, and ask the person to remove RPA Step Signing from that node (in n8n, on
-the node, or with `n8n-nodes-rpa check layout --fix`, which the person runs). A run never reads that credential for a
+the node, or with `n8n-nodes-rpa check layout --fix`, which the person runs with an n8n API key in `N8N_API_KEY`:
+[Check your layout](docs/reference/security.md#check-your-layout)). A run never reads that credential for a
 key-pair approval: it comes off so that no Run Steps node holds a key that can approve steps.
 
 Use `try` for the bot, and `test_workflow` only for the wiring around it, with the RPA node pinned on purpose (an
@@ -476,7 +477,8 @@ not list that workflow: take the id from here), the browser service, the
 Site Login, the One-Time Code Workflow, approval by email, the approver, and the mail to the approvers for every signed
 version. The version, the browser, the Site Login and the One-Time Code Workflow it reads from **Try steps** (the
 credentials by name, never their values), the id from the entry's own reads; the rest are what the setup command found
-when it last ran. `neededFor` is `browser bots` for the browser service, the Site Login and the One-Time Code Workflow,
+when it last ran, so their `fix` says first that if the person set it up after that, running `npx n8n-nodes-rpa setup`
+again is all it takes. `neededFor` is `browser bots` for the browser service, the Site Login and the One-Time Code Workflow,
 and `browser and desktop bots` for the rest; their `fix` starts with `Only for browser bots`. Give the person
 the `fix` of each item that is not `ok`, in the order of [What the person sets up](#what-the-person-sets-up), and leave
 out the items for browser bots when the person builds desktop bots only.
@@ -707,7 +709,8 @@ Each branch ends in something a person sees; `desktop-bot-with-repair` shows whe
   Without that branch the run ends green, and nobody learns that the work was not done.
 - **Failed**: the error output. A run log row, then **Stop and Error**. The error item says `details.nothingWritten:
   true` only when nothing was written; otherwise a write may have gone out, and someone checks the app before the work
-  is sent again.
+  is sent again. While a repaired version waits for approval, **Waiting version first** puts that first in the
+  failure's message, so the run log row, **Stop and Error** and your answer say which version waits.
 
 A browser repair (`bot-with-repair`) does not stop this way: the run that repairs reads the data, and **Data** has it
 once the repaired steps passed their proof; otherwise the run fails, unless **Deliver Unconfirmed Rows** is on.

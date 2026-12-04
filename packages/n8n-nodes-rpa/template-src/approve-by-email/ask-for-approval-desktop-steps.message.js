@@ -8,13 +8,18 @@
 // the opening lines give the proof's evidence line, the comparison with the approved version it started from (only one
 // whose signature fits: DESKTOP_REPAIR_BASE), each step it names as it was in that version and as it is now, in the
 // words of the details of every step (STEPS_BEFORE_AND_NOW: before, from Check the approved version's words for that
-// row; now, from the item's change list, which Sign Steps checks), and that version's writes; each step says whether it
-// is as approved, retargeted or added, and whether the proof ran it. An import's email reads as before.
+// row; now, from the item's change list, which Sign Steps checks), and that version's writes; each step says whether the
+// proof ran it. With that comparison, what changed comes from it only: the evidence line without the run's own list of
+// the steps it changed (PROOF_PART), each step labelled from the comparison (as approved, changed from that version, or
+// not in it), and a warning when the steps the run says it retargeted or added are not the steps now that the
+// comparison finds changed or added. Without one, each step is labelled as the run reports it. An import's email reads
+// as before.
 
 =Desktop steps version {{ (LOOKALIKE)($('Repaired steps received').item.json.version) }} for {{ (LOOKALIKE)($('Repaired steps received').item.json.name) }}, for your approval.
 {{
   (
     (proof, base) => (
+    (cmp) => (
     (steps, e, tag) => [
       'Opens ' + e($('Repaired steps received').item.json.steps?.app?.exe) + ' on the desktop runner.'
     ].concat(
@@ -23,7 +28,8 @@
       ),
       proof
         ? [
-          'Repaired by AI (as reported by the run): ' + e($('Repaired steps received').item.json.evidenceLine),
+          'Repaired by AI (as reported by the run): '
+            + e(cmp ? (PROOF_PART)($('Repaired steps received').item.json.evidenceLine) : $('Repaired steps received').item.json.evidenceLine),
           typeof $('Repaired steps received').item.json.stopLine === 'string'
             && $('Repaired steps received').item.json.stopLine.trim() !== ''
             ? 'Where the repair stopped (as reported by the run): '
@@ -38,35 +44,31 @@
                 : ''
             )
           )(DESKTOP_IN_USE),
-          base
+          // The steps the run says it touched (retargeted or added) against the steps now that the comparison finds
+          // changed or added, as sets: a step taken out is not in it (the comparison shows it; the run cannot report it).
+          cmp
             && (
-              (mine, theirs) => mine.length !== theirs.length || mine.some((k) => !theirs.includes(k))
+              (run, found) => run.some((x) => !found.includes(x)) || found.some((x) => !run.includes(x))
             )(
-              base.at.map((k, i) => (k < 0 ? i + 1 : 0)).filter((k) => k),
-              [].concat(proof.changedSteps ?? [], proof.addedSteps ?? [])
+              [].concat(proof.changedSteps ?? [], proof.addedSteps ?? []).map(Number),
+              cmp.pairs.filter((p) => p[1] !== null).map((p) => p[1] + 1)
             )
-            ? '⚠ The steps the repair reports it changed or added are not the steps that differ from version '
+            ? '⚠ The run did not report every step that differs from version '
               + e(base.version)
-              + ': read the steps marked below.'
+              + ', or reported a step that does not differ: what changed is the comparison below. Read every step.'
             : '',
-          base
+          cmp
             ? (
-              (c, j) => e(c.compared)
+              (j) => e(cmp.compared)
                 + ' (which steps are writes is not compared: you tick them again)'
                 + (STEPS_BEFORE_AND_NOW)(
-                  c.pairs,
+                  cmp.pairs,
                   base.texts,
                   Array.isArray(j.changes) && j.changes.length === steps.length
                     ? j.changes.map((x) => (x !== null && typeof x === 'object' ? x.now : undefined))
                     : null
                 ).map((l) => '\n' + e(l)).join('')
-            )(
-              (COMPARE_STEPS)(
-                { found: true, name: $('Repaired steps received').item.json.name, version: base.version, steps: base.bare(base.was) },
-                base.bare($('Repaired steps received').item.json.steps)
-              ),
-              $('Repaired steps received').item.json
-            )
+            )($('Repaired steps received').item.json)
             : e($('Repaired steps received').item.json.name)
               + ': could not be compared with an approved version '
               + e($('Repaired steps received').item.json.baseVersion)
@@ -192,14 +194,20 @@
       proof
         ? ' ['
           + (
-            base && base.at[i] >= 0
-              ? 'as approved in version ' + base.version
+            cmp
+              ? (
+                (p) => (
+                  p === undefined
+                    ? 'as approved in version ' + base.version
+                    : p[0] === null
+                    ? 'not in version ' + base.version
+                    : 'changed from ' + (p[0] === i ? '' : 'step ' + (p[0] + 1) + ' of ') + 'version ' + base.version
+                )
+              )(cmp.pairs.find((p) => p[1] === i))
               : [].concat(proof.addedSteps ?? []).includes(i + 1)
               ? 'added by AI repair (as reported by the run)'
               : [].concat(proof.changedSteps ?? []).includes(i + 1)
               ? 'retargeted by AI repair (as reported by the run)'
-              : base
-              ? '⚠ not in the approved version'
               : 'unchanged, as the repair reports it'
           )
           + '; '
@@ -213,6 +221,14 @@
           + ']'
         : ''
     )
+  )
+  )(
+    proof && base
+      ? (COMPARE_STEPS)(
+        { found: true, name: $('Repaired steps received').item.json.name, version: base.version, steps: base.bare(base.was) },
+        base.bare($('Repaired steps received').item.json.steps)
+      )
+      : null
   )
   )(
     (DESKTOP_PROOF)($('Repaired steps received').item.json),
@@ -234,7 +250,13 @@ Details of every step (how each one finds its control):{{
       + (LOOKALIKE)($('Repaired steps received').item.json.leftOutList, true)
     : ''
 }}
-Evidence: {{ (LOOKALIKE)($('Repaired steps received').item.json.evidenceLine) }}
+Evidence: {{
+  (LOOKALIKE)(
+    (DESKTOP_PROOF)($('Repaired steps received').item.json) && (DESKTOP_REPAIR_BASE)($('Repaired steps received').item.json)
+      ? (PROOF_PART)($('Repaired steps received').item.json.evidenceLine)
+      : $('Repaired steps received').item.json.evidenceLine
+  )
+}}
 Safety flags: {{ (LOOKALIKE)($('Repaired steps received').item.json.safetyLine) }}
 {{ (LOOKALIKE)($('Repaired steps received').item.json.changeList, true) }}
 The two values below identify what you are approving; you do not need to compare them by hand.

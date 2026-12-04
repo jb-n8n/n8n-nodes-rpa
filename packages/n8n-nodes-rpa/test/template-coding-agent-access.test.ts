@@ -402,6 +402,12 @@ describe('list and doctor', () => {
       expect(i.decidedBy).toBe('person');
       expect(String(i.fix)).not.toBe('');
     }
+    // What the setup command found when it last ran: set up after that, running it again is all it takes, and the fix
+    // says so first, with the command; then what to do when it was never set up.
+    const byItem = (name: string) => String(items.find((i) => i.item === name)!.fix);
+    expect(byItem('approval by email')).toMatch(/^When npx n8n-nodes-rpa setup last ran, it found no RPA: Approve by email that was published with a mail account on its email nodes and an approver, and approve answers needsForm until it finds one\. If the person set it up after that, ask them to run npx n8n-nodes-rpa setup again: nothing else\. Otherwise ask them to import RPA: Approve by email, /);
+    expect(byItem('approver')).toBe('When npx n8n-nodes-rpa setup last ran, it found no approver\'s address in the Settings node of RPA: Approve by email. If the person put one there after that, ask them to run npx n8n-nodes-rpa setup again: nothing else. Otherwise ask them to put the approver\'s address there, publish the workflow, then run npx n8n-nodes-rpa setup again.');
+    expect(byItem('mail to the approvers for every signed version')).toBe('When npx n8n-nodes-rpa setup last ran, Notify approvers in RPA: Import and approve a bot was off or had no mail account. If the person set it up after that, ask them to run npx n8n-nodes-rpa setup again: nothing else. Otherwise ask them to pick a mail account on Notify approvers, turn that node on, publish the workflow, then run npx n8n-nodes-rpa setup again.');
     const restore = withTemplate3();
     try {
       const all = envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true, version: '0.3.0' } }, { 'Set by setup': [SET_UP] }).data as IDataObject[];
