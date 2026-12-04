@@ -652,7 +652,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(one.applied.changed).toEqual([4]);
     const doc = JSON.parse(one.applied.steps) as typeof LINE_ITEMS;
     expect(doc).toEqual({ ...LINE_ITEMS, steps: LINE_ITEMS.steps.map((s, i) => (i === 3 ? { intent: 'Type into To: "2026-09-30"', fill: { field: { label: 'To' }, value: '2026-09-30' } } : s)) });
-    expect(one.line).toEqual({ steps: one.applied.steps, changed: true, unchanged: false, compared: 'line-items: changed from the approved version 1: step 4: description "Type into To: "2026-09-15"" → "Type into To: "2026-09-30"", typed value "2026-09-15" → "2026-09-30".' });
+    expect(one.line).toEqual({ steps: one.applied.steps, changed: true, unchanged: false, compared: 'line-items: changed from the approved version 1: step 4: description "Type into To: "2026-09-15"" → "Type into To: "2026-09-30"", typed value "2026-09-15" → "2026-09-30".', pairs: [[3, 3]] });
     // The old value in another step's description, or in a locator, stays: only the step's own description changes.
     const shared = { ...LINE_ITEMS, steps: [
       { intent: 'Type "2026-09-15" into From', fill: { field: { label: 'From 2026-09-15' }, value: '2026-09-15' } },
@@ -1026,7 +1026,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // line break in a box as CR LF (multipart form data); n8n hands on the rest as typed (Form utils.ts
     // addFormResponseDataToReturnItem: a textarea is neither trimmed nor escaped).
     const pasted = JSON.stringify({ ...doc, steps: [{ ...doc.steps[0], fill: { ...doc.steps[0].fill, value: '<i>2000</i> & $1' } }] }, null, 2).replace(/\n/g, '\r\n');
-    expect(compared(ran, pasted)).toEqual({ steps: pasted, changed: true, unchanged: false, compared: 'erp: changed from the approved version 3: step 1: typed value "<b>Tom & Jerry</b> café $5 $HOME $& \\ "q"" → "<i>2000</i> & $1".' });
+    expect(compared(ran, pasted)).toEqual({ steps: pasted, changed: true, unchanged: false, compared: 'erp: changed from the approved version 3: step 1: typed value "<b>Tom & Jerry</b> café $5 $HOME $& \\ "q"" → "<i>2000</i> & $1".', pairs: [[0, 0]] });
     expect(compared(ran, JSON.stringify(doc))).toMatchObject({ changed: true, unchanged: true, compared: 'erp: unchanged from the approved version 3.' });
     const [changed, changedOut] = await runImport(changedUpload(ran, pasted), never, ran);
     expect(changed[0].json.error).toBeUndefined();
