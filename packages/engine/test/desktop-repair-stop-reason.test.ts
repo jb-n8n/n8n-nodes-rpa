@@ -12,7 +12,7 @@ import { call, on, V2_TURNS } from './erp-v2-turns.js';
 import { fakeModel, type FakeTurn } from './fake-model.js';
 import { ERP_PASSWORD, ERP_POLICY, FakeRunner, type ErpChange, type FakePolicy } from './fake-runner.js';
 import { EXPECTED, VARS } from './fixtures/erp-steps.js';
-import { noWriteControlRefusal } from './runner-text.js';
+import { namelessCommandRefusal, noWriteControlRefusal } from './runner-text.js';
 
 const KEY = 'desktop-signing-key-0123456789abcdef';
 const OWNER = 'owner@example.com';
@@ -107,6 +107,17 @@ describe('the engine parses the runner\'s own words', () => {
     expect(NO_WRITE_CONTROL_REFUSAL.test(other)).toBe(false);
     expect(refusedStop(0, other, { mask: (t) => t, appExe: 'A.exe', didNot: 'run' }).why).toMatch(/^the runner did not run it before approval \(/);
     expect(refusedStop(0, other, { mask: (t) => t, appExe: 'A.exe', didNot: 'click' }).why).toMatch(/^the runner did not click it before approval \(/);
+  });
+
+  it('a command whose name has no letter is held for approval, and the stop line carries the runner\'s whole sentence', () => {
+    // The runner's text is cut at 200 characters in the stop: this one fits, so its way out (writeControls, or an
+    // approved step) reaches the approver.
+    const refusal = namelessCommandRefusal();
+    expect(NO_WRITE_CONTROL_REFUSAL.test(refusal)).toBe(false);
+    const stop = refusedStop(5, refusal, { mask: (t) => t, appExe: 'A.exe', didNot: 'click' });
+    expect(stop).toMatchObject({ index: 5, reason: 'held_for_approval' });
+    expect(repairStopSentence(stop)).toBe(`The repair stopped at step 6 because the runner did not click it before approval (${refusal}); the steps after it are repaired once this version is approved and the bot runs again.`);
+    expect(refusal).toContain('list it under writeControls if it writes, or give the repair an approved step that clicks it');
   });
 });
 
