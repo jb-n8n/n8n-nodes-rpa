@@ -226,7 +226,8 @@ control:
     caConfigMap:
       name: ""
       key: ca.crt
-    # Database connections at most (RPA_CONTROL_DATABASE_POOL_MAX, 1-100).
+    # Database connections of the work pool at most (RPA_CONTROL_DATABASE_POOL_MAX, 1-100). A replica opens two more:
+    # one for its lease and one for /healthz.
     poolMax: 10
     # true only to run the previous release on a database the next one migrated (a rollback by one release;
     # RPA_CONTROL_ALLOW_NEWER_SCHEMA). Turn it off again after you roll forward.
