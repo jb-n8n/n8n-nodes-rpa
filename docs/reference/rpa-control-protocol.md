@@ -1,7 +1,7 @@
 # RPA Control protocol (`rpa-control/1`)
 
-RPA Control is the service that knows your Windows machines. Machines dial out to it, n8n workers ask it for a machine,
-and it joins the two. This page describes what goes over the wire between the three, exactly enough that the three
+RPA Control is the control service: it holds the work queues and connects the Windows machines. Machines dial out to
+it, n8n workers ask it for a machine, and it joins the two. This page describes what goes over the wire between the three, exactly enough that the three
 implementations (RPA Control, the n8n node's engine, and the RPA Supervisor, the Windows service on each machine) can
 be checked against each other. You need it to debug a connection, write a test double, or review the security of the
 design. You do not need it to install or use RPA Control.

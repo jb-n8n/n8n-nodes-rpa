@@ -161,7 +161,7 @@ the one step 2 printed. Sign in to n8n in the browser that opens, and choose **A
 may offer to save the password. Click **Bot file**, paste the path in the window that opens, and Enter.
 
 With the compose stack, set two lines in `.env` on n8n's computer, with that computer's IP address on the network the
-Windows machine is on, then run `docker compose up -d` (`docker compose --profile desktop up -d` with RPA Control), and
+Windows machine is on, then run `docker compose up -d` (`docker compose --profile control up -d` with RPA Control), and
 `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`, which prints
 the new address:
 
