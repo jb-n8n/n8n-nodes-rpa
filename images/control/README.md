@@ -389,7 +389,8 @@ image: `new` runs it again, so a write that went out may be made twice; `done` a
 browser service (`--feeds browser`) or one Windows pool (`--feeds pool:<name>`, the pool's name in RPA Control). Each
 thing fed has a limit on runs at once that a person sets, shared by every queue that feeds it: the first queue that
 feeds it gives the limit (`--limit <n>`, 1 to 10,000), and after that `control feeds set <browser|pool:name> --limit <n>`
-(POST `/v1/admin/feeds`), or the console's Queues page, changes it, with the audit event `queue.feeds.limit`. `control
+(POST `/v1/admin/feeds`), or the console's Queues page, changes it. The first limit and every change write the audit
+event `queue.feeds.limit`. `control
 feeds list` (GET `/v1/admin/feeds`) shows each with its limit, its items in progress and its items ready. A claim
 hands out an item only while the items in progress across those queues are fewer than the limit, and never more than
 its own Items at Once. When places are scarce, a free place goes to the queue whose next item has been ready longest,

@@ -37,6 +37,8 @@
 //   start), under the row lock of that instance's audit_sequences row; there is no hash chain; delivery takes each
 //   source's events by the outbox's identity column. Every replica and every restart already writes as an instance of
 //   its own; this process is one more, numbered from 0.
+// - What it writes to the audit outbox: queue.feeds.limit when it named a thing fed for the first time (its first
+//   limit, actor container-command), then client-key.create, the last statement, in that order of their numbers.
 // - The queues are inserted one by one in a fixed order (by name without ASCII case) with ON CONFLICT DO NOTHING, which
 //   covers the unique index on that name: two commands at once for the same new queue make one row and both keys
 //   reach it, and two commands never wait for each other in a circle. What they feed is made first, the same way
@@ -54,7 +56,7 @@ import { createLogger } from './log.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { IMAGE_ROLE, QUEUES_MOVED } from './role.mjs';
 import { createPool } from './server.mjs';
-import { ensureTarget, FEEDS_FORMS, FeedsRefusal, parseFeeds, parseLimit } from './targets.mjs';
+import { ensureTarget, FEEDS_FORMS, FeedsRefusal, parseFeeds, parseLimit, recordFirstLimit } from './targets.mjs';
 
 /** The actor of the audit event and the created_by of the key: a command run inside the service's container. */
 export const QUEUE_KEY_ACTOR = 'container-command';
@@ -150,6 +152,10 @@ async function makeQueues(client, { queues: names, feeds, limit }, { made, kept,
     if (found.rows[0].target !== target.name) throw new QueueKeyRefusal(QUEUE_KEY_TEXTS.feedsDiffer(found.rows[0].name, found.rows[0].target, feeds.name));
     kept.push(found.rows[0].name);
   }
+  // The first limit's event, after every change of the guard: what follows in the transaction is the key's row (a new
+  // row with a random hash, which waits for no other writer) and its client-key.create event, the last statement. The
+  // two events get consecutive numbers in the outbox, this one first.
+  if (feedsMade.length > 0) await recordFirstLimit(client, target, { fields: { actor: QUEUE_KEY_ACTOR } });
 }
 
 /**

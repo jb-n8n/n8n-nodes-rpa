@@ -72,8 +72,8 @@
 // sets no limit of its own, and a defer without it defers as before.
 //
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
-// queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve, queue.feeds.limit (a changed limit
-// on runs at once, targets.mjs), and queue.peek (written on its own). Events
+// queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve, queue.feeds.limit (a limit on runs
+// at once changed; the first is written where the queue is made, targets.mjs), and queue.peek (written on its own). Events
 // and log lines name the queue, the item's id and reference, its status and attempt: never a payload, a result or an
 // error text, which are kept only in the item's own fields.
 import { timingSafeEqual } from 'node:crypto';

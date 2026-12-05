@@ -426,7 +426,9 @@ test('a limit lowered below what is in progress cancels nothing; claims wait unt
     const same = await adminCall('POST', '/v1/admin/feeds', { feeds: 'browser', limit: 5 });
     assert.deepEqual([same.status, same.json.changed], [200, false]);
     const events = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.feeds.limit' ORDER BY seq")).rows.map((r) => r.event);
-    assert.deepEqual(events.map((e) => [e.actor, e.feeds, e.from, e.to]), [['admin-key', 'browser', 4, 2], ['admin-key', 'browser', 2, 5]]);
+    // The first limit (with the queue that made browser: no from), then the two changes.
+    assert.deepEqual(events.map((e) => [e.actor, e.feeds, e.from, e.to]), [['admin-key', 'browser', undefined, 4], ['admin-key', 'browser', 4, 2], ['admin-key', 'browser', 2, 5]]);
+    assert.equal('from' in events[0], false);
     // Refused: what nothing feeds, a feeds or limit that is not one.
     const unknown = await adminCall('POST', '/v1/admin/feeds', { feeds: 'pool:hr', limit: 2 });
     assert.deepEqual([unknown.status, unknown.json.error, unknown.json.message], [404, 'not_found', TARGET_TEXTS.notFound('pool:hr')]);
@@ -506,8 +508,8 @@ test('two replicas: a limit raised through the one that does not lead wakes the 
   });
 });
 
-test('queue create in RPA Queue: what it feeds, and its refusals in one sentence', { skip: dbSkip, timeout: 60_000 }, async () => {
-  await withQueues([], async ({ adminCall }) => {
+test('queue create in RPA Queue: what it feeds, and its refusals in one sentence; the first limit of each thing fed writes queue.feeds.limit', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withQueues([], async ({ adminCall, pool }) => {
     const make = (body) => adminCall('POST', '/v1/admin/queues', body);
     for (const [body, status, error, message] of [
       [{ name: 'x' }, 400, 'invalid_message', TARGET_TEXTS.feeds('RPA Queue')],
@@ -534,6 +536,10 @@ test('queue create in RPA Queue: what it feeds, and its refusals in one sentence
     const p2 = await make({ name: 'p2', feeds: 'pool:finance' });
     assert.deepEqual([p2.status, p2.json.feeds, p2.json.limit], [201, 'pool:Finance', 2]);
     assert.deepEqual((await adminCall('GET', '/v1/admin/feeds')).json.feeds.map((f) => [f.feeds, f.limit, f.queues]), [['browser', 3, ['x', 'y']], ['pool:Finance', 2, ['p1', 'p2']]]);
+    // One event for each first limit, written by the queue that made the thing fed; the second queue of each, and every
+    // refused request, wrote none.
+    const firsts = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.feeds.limit' ORDER BY seq")).rows.map((r) => r.event);
+    assert.deepEqual(firsts.map((e) => [e.actor, e.feeds, e.to, 'from' in e]), [['admin-key', 'browser', 3, false], ['admin-key', 'pool:Finance', 2, false]]);
   });
 });
 
@@ -630,9 +636,12 @@ test('the console\'s Queues page in RPA Queue: what each queue feeds, and an adm
     for (const [s, path, fields] of [[viewer, '/console/queues', { name: 'web', feeds: 'browser' }], [operator, '/console/queues', { name: 'web', feeds: 'browser' }], [operator, '/console/queues/feeds', { feeds: 'browser', limit: '5' }]]) {
       assert.equal((await post(path, s, fields)).status, 403, path);
     }
+    const firstLimits = async () => (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.feeds.limit' AND NOT event ? 'from' ORDER BY seq")).rows.map((r) => r.event);
+    assert.deepEqual((await firstLimits()).map((e) => [e.actor, e.feeds, e.to]), [['admin-key', 'browser', 3]], 'invoices, made with the admin key');
     const made = await post('/console/queues', chief, { name: 'web', feeds: 'browser', limit: '' });
     assert.equal(made.status, 201, made.body);
     assert.match(made.body, /Work queue web is made\. It feeds browser, which takes 3 runs at once\./);
+    assert.equal((await firstLimits()).length, 1, 'a second queue for browser writes none');
     const taken = await post('/console/queues', chief, { name: 'WEB', feeds: 'browser', limit: '' });
     assert.equal(taken.status, 409);
     assert.match(taken.body, /A queue of this name exists\. Nothing was made\./);
@@ -641,10 +650,15 @@ test('the console\'s Queues page in RPA Queue: what each queue feeds, and an adm
     assert.match(needed.body, /Nothing feeds pool:hr yet, so Runs at once must come with it: the most runs at once, a whole number from 1 to 10000\. Nothing was made\./);
     assert.match(needed.body, /<input id="name" name="name"[^>]* value="hr"/, 'the form again, with what was sent');
     assert.equal((await post('/console/queues', chief, { name: 'hr', feeds: 'pool', limit: '' })).status, 400);
+    const hr = await post('/console/queues', chief, { name: 'hr', feeds: 'pool:hr', limit: '2' });
+    assert.equal(hr.status, 201, hr.body);
+    assert.match(hr.body, /It feeds pool:hr, which takes 2 runs at once, set now\./);
+    const [, byPerson] = await firstLimits();
+    assert.deepEqual([byPerson.actor, byPerson.via, byPerson.user.role, byPerson.feeds, byPerson.to], ['user:admin-1', 'console', 'admin', 'pool:hr', 2]);
     const set = await post('/console/queues/feeds', chief, { feeds: 'browser', limit: '5' });
     assert.equal(set.status, 200, set.body);
     assert.match(set.body, /browser takes 5 runs at once now \(it was 3\)\./);
-    const [event] = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.feeds.limit'")).rows.map((r) => r.event);
+    const [event] = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.feeds.limit' AND event ? 'from'")).rows.map((r) => r.event);
     assert.deepEqual([event.actor, event.via, event.user.role, event.feeds, event.from, event.to], ['user:admin-1', 'console', 'admin', 'browser', 3, 5]);
     assert.equal((await post('/console/queues/feeds', chief, { feeds: 'pool:none', limit: '2' })).status, 404);
   });

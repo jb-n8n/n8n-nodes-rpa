@@ -193,11 +193,13 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
     assert.equal(rows[0].hash, secretHash(key), 'only the hash is stored');
     assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name')).rows.map((q) => q.name), ['invoices', 'orders']);
 
-    // One audit event: client-key.create with the actor of its own (the limit set with the first queue writes none);
-    // never the key or its hash.
+    // Two audit events, in this order of their numbers: the first limit of browser (to, no from), then client-key.create
+    // with the actor of its own, the last statement; never the key or its hash.
     const written = await events(pool);
-    assert.equal(written.length, 1);
-    const [event] = written;
+    assert.equal(written.length, 2);
+    const [limit, event] = written;
+    assert.deepEqual([limit.event, limit.actor, limit.feeds, limit.to, 'from' in limit], ['queue.feeds.limit', QUEUE_KEY_ACTOR, 'browser', 3, false]);
+    assert.ok(limit.seq < event.seq, 'the key\'s event last');
     assert.equal(event.event, 'client-key.create');
     assert.equal(event.actor, QUEUE_KEY_ACTOR);
     assert.deepEqual(event.queuesMade, ['invoices']);
@@ -356,9 +358,10 @@ test('two commands at once for the same new queue: one queue, two keys that both
     assert.equal(await count(pool, 'queue_targets'), 1, 'one thing fed, made by one of them');
     assert.equal([...a.err, ...b.err].filter((l) => l === 'browser takes 2 runs at once: named here for the first time').length, 1);
     assert.equal(await count(pool, 'client_keys'), 2);
-    const made = (await events(pool)).map((e) => e.queuesMade);
+    const made = (await events(pool)).filter((e) => e.event === 'client-key.create').map((e) => e.queuesMade);
     assert.deepEqual(made.flat(), ['shared'], 'exactly one of them made it');
     assert.equal(made.length, 2, 'one event each');
+    assert.deepEqual((await events(pool)).filter((e) => e.event === 'queue.feeds.limit').map((e) => [e.feeds, e.to]), [['browser', 2]], 'one first limit: the other found it made');
     assert.deepEqual([...a.err, ...b.err].filter((l) => /^(made|kept) work queue/.test(l)).sort(), ['kept work queue shared: it existed', 'made work queue shared, which feeds browser']);
 
     const [c, d] = await Promise.all([queueKey(['left,right', ...feeds], { url }), queueKey(['right,left', ...feeds], { url })]);
