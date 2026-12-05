@@ -5,12 +5,15 @@
 // else, with no proxy, no redirect followed and TLS verified. Every body is checked with RPA Control's own parsers before
 // it is sent, and every answer with them after. What a failure says holds the queue, the item's id and RPA Control's
 // code, never a payload, a result, an error text, the client key or any other text of an answer.
+//
+// RPA Queue speaks the same queue protocol: with an RPA Queue credential (node version 2.1, trigger version 1.1) the
+// client is the same and only its texts say RPA Queue (serviceOf: the service the endpoint's credential names).
 import { lookup as dnsLookup } from 'node:dns/promises';
 import type { IDataObject } from 'n8n-workflow';
 import { ConfigError } from './config.js';
 import {
-  attempt, codeOf, controlKeyRefused, getWhileNotLeader, pinnedLookup, RPA_CONTROL_LEADER_WAIT_MS, rpaControlReplicasChanging, send, unreachable,
-  type Answer, type ControlProtocol, type QueueAddItem, type QueueItem, type QueueItemState, type RpaControlCheckOptions, type RpaControlEndpoint,
+  attempt, codeOf, controlKeyRefused, getWhileNotLeader, pinnedLookup, RPA_CONTROL, RPA_CONTROL_LEADER_WAIT_MS, rpaControlReplicasChanging, send, serviceOf, unreachable,
+  type Answer, type ControlProtocol, type QueueAddItem, type QueueItem, type QueueItemState, type RpaControlCheckOptions, type RpaControlEndpoint, type RpaService,
 } from './control.js';
 
 export type { QueueAddItem, QueueItem, QueueItemState } from './control.js';
@@ -48,19 +51,20 @@ export class QueueError extends Error {
 /** The operations that send an item's lock token, as the node names them. */
 export type LockOperation = 'Complete Queue Item' | 'Extend Queue Item Lock' | 'Defer Queue Item';
 /** What a lock_lost means and what to do, as the node says it (a person reads it). `op` is the operation that got it. */
-export const lockLost = (id: string, op: LockOperation) =>
-  `RPA Control no longer holds queue item ${id} for this workflow (lock_lost): the lock token is not the item's, the item was completed with another outcome, claimed again or decided by a person, or its lock ran out before this ${op} reached RPA Control. Do not run its work again from this execution: check the item in RPA Control, where a person decides an item in review.`;
-export const LOCK_LOST_QUEUE_GUIDANCE =
-  "Do not run this item's work again: RPA Control may have handed it to a person (review) or to another claimer. Check it in RPA Control. If it happens often, choose a longer Lock Time, or extend the lock while the bot runs (Extend Queue Item Lock).";
+export const lockLost = (id: string, op: LockOperation, s: RpaService = RPA_CONTROL) =>
+  `${s.name} no longer holds queue item ${id} for this workflow (lock_lost): the lock token is not the item's, the item was completed with another outcome, claimed again or decided by a person, or its lock ran out before this ${op} reached ${s.name}. Do not run its work again from this execution: check the item in ${s.name}, where a person decides an item in review.`;
+export const lockLostQueueGuidance = (s: RpaService) =>
+  `Do not run this item's work again: ${s.name} may have handed it to a person (review) or to another claimer. Check it in ${s.name}. If it happens often, choose a longer Lock Time, or extend the lock while the bot runs (Extend Queue Item Lock).`;
+export const LOCK_LOST_QUEUE_GUIDANCE = lockLostQueueGuidance(RPA_CONTROL);
 
-const queueForbidden = (at: string, queue: string) =>
-  `RPA Control at ${at} refused queue ${queue} (forbidden): the client key does not name this queue, or the queue does not exist. Ask an RPA Control administrator to add the queue to the key's list of queues.`;
-const noQueues = (at: string) =>
-  `RPA Control at ${at} has no work queues (not_found): it is older than this node. Update RPA Control to the version of this node's package.`;
-const notControlAnswer = (at: string) =>
-  `The service at ${at} did not answer as RPA Control (no redirect is followed): is the RPA Control URL of the credential RPA Control's own address?`;
-const mismatch = (at: string, code: string) =>
-  `RPA Control at ${at} did not take the request (${code}): this node and RPA Control may be versions that do not match. Update them to the same version.`;
+const queueForbidden = (at: string, queue: string, s: RpaService) =>
+  `${s.name} at ${at} refused queue ${queue} (forbidden): the client key does not name this queue, or the queue does not exist. Ask an ${s.name} administrator to add the queue to the key's list of queues.`;
+const noQueues = (at: string, s: RpaService) =>
+  `${s.name} at ${at} has no work queues (not_found): it is older than this node. Update ${s.name} to the version of this node's package.`;
+const notControlAnswer = (at: string, s: RpaService) =>
+  `The service at ${at} did not answer as ${s.name} (no redirect is followed): is the ${s.name} URL of the credential ${s.name}'s own address?`;
+const mismatch = (at: string, code: string, s: RpaService) =>
+  `${s.name} at ${at} did not take the request (${code}): this node and ${s.name} may be versions that do not match. Update them to the same version.`;
 
 /** Where to send and with what: the endpoint (its key bound to its address), the protocol module, and the test seams. */
 export interface QueueClient {
@@ -153,21 +157,22 @@ function retryAfterOf(answer: Answer, protocol: ControlProtocol): number | undef
 /** A refusal (any answer but 200) as a QueueError: RPA Control's code when it sent one, else the status's class. */
 function refusal(answer: Answer, code: string | undefined, c: QueueClient, what: { queue?: string; id?: string; op?: LockOperation }): QueueError {
   const at = c.endpoint.origin;
+  const s = serviceOf(c.endpoint);
   const status = answer.status;
   const retry = retryAfterOf(answer, c.protocol);
-  if (code === 'lock_lost') return new QueueError(code, lockLost(what.id ?? '', what.op ?? 'Complete Queue Item'), false, undefined, status);
-  if (code === 'forbidden') return new QueueError(code, queueForbidden(at, what.queue ?? ''), false, undefined, status);
-  if (code === 'unauthorized') return new QueueError(code, controlKeyRefused(at), false, undefined, status);
-  if (code === 'not_leader') return new QueueError(code, rpaControlReplicasChanging(at), true, retry, status);
-  if (code === 'rate_limited') return new QueueError(code, `RPA Control at ${at} holds as many claims of this client key as it allows (rate_limited): one key serves about 100 published queue triggers. Try again shortly, or give some workflows another client key.`, true, retry, status);
-  if (code === 'internal_error') return new QueueError(code, `RPA Control at ${at} failed inside (internal_error): try again; if it stays, RPA Control's log says why.`, true, retry, status);
-  if (code === 'invalid_message' || code === 'too_large') return new QueueError(code, mismatch(at, code), false, undefined, status);
-  if (code) return new QueueError(code, `RPA Control at ${at} answered ${code}: try again, and if it stays, RPA Control's log says why.`, status >= 500 || status === 429, retry, status);
+  if (code === 'lock_lost') return new QueueError(code, lockLost(what.id ?? '', what.op ?? 'Complete Queue Item', s), false, undefined, status);
+  if (code === 'forbidden') return new QueueError(code, queueForbidden(at, what.queue ?? '', s), false, undefined, status);
+  if (code === 'unauthorized') return new QueueError(code, controlKeyRefused(at, s), false, undefined, status);
+  if (code === 'not_leader') return new QueueError(code, rpaControlReplicasChanging(at, s), true, retry, status);
+  if (code === 'rate_limited') return new QueueError(code, `${s.name} at ${at} holds as many claims of this client key as it allows (rate_limited): one key serves about 100 published queue triggers. Try again shortly, or give some workflows another client key.`, true, retry, status);
+  if (code === 'internal_error') return new QueueError(code, `${s.name} at ${at} failed inside (internal_error): try again; if it stays, ${s.name}'s log says why.`, true, retry, status);
+  if (code === 'invalid_message' || code === 'too_large') return new QueueError(code, mismatch(at, code, s), false, undefined, status);
+  if (code) return new QueueError(code, `${s.name} at ${at} answered ${code}: try again, and if it stays, ${s.name}'s log says why.`, status >= 500 || status === 429, retry, status);
   // The listener's own 404 for a path it does not serve: an RPA Control without work queues.
-  if (status === 404 && attempt(() => (JSON.parse(answer.body) as { error?: unknown }).error) === 'not_found') return new QueueError('not_found', noQueues(at), false, undefined, status);
+  if (status === 404 && attempt(() => (JSON.parse(answer.body) as { error?: unknown }).error) === 'not_found') return new QueueError('not_found', noQueues(at, s), false, undefined, status);
   // Not one of RPA Control's answers (a proxy's page, a redirect): by the status's class; a 3xx is never followed.
   const transient = status >= 500 || status === 429;
-  return new QueueError(QUEUE_NODE_CODES.notRpaControl, transient ? `${notControlAnswer(at)} It answered with a server error; trying again.` : notControlAnswer(at), transient, retry, status);
+  return new QueueError(QUEUE_NODE_CODES.notRpaControl, transient ? `${notControlAnswer(at, s)} It answered with a server error; trying again.` : notControlAnswer(at, s), transient, retry, status);
 }
 
 /** A request answered 200, or a QueueError. 503 not_leader is asked again within control.ts's wait for a leader. */
@@ -177,7 +182,7 @@ async function post(c: QueueClient, path: string, body: string, o: { timeoutMs: 
   const once = () => send(c.endpoint, { method: 'POST', path, headers, body, timeoutMs: o.timeoutMs, lookup, maxBytes: o.maxBytes, ...(o.signal ? { signal: o.signal } : {}) });
   // A trigger polls again by itself: one try. Every other request waits for a leader as List Machines does.
   const waited = await settle(async () => (o.signal ? { answer: await once(), leaderless: false } : await getWhileNotLeader(once, c.protocol, c.options ?? {})));
-  if (!waited.ok) throw new QueueError(QUEUE_NODE_CODES.unreachable, unreachable(waited.error, c.endpoint.origin), true);
+  if (!waited.ok) throw new QueueError(QUEUE_NODE_CODES.unreachable, unreachable(waited.error, c.endpoint.origin, serviceOf(c.endpoint)), true);
   const { answer } = waited.value;
   if (answer.status === 200) return answer.body;
   throw refusal(answer, codeOf(answer.body, c.protocol), c, o.what);
@@ -186,7 +191,7 @@ async function post(c: QueueClient, path: string, body: string, o: { timeoutMs: 
 /** An answer of 200 read with the protocol's parser, or a QueueError (not RPA Control's answer). */
 function parsed<T extends object>(c: QueueClient, parse: (text: string) => T, body: string): T {
   const value = attempt(() => parse(body));
-  if (value === undefined) throw new QueueError(QUEUE_NODE_CODES.notRpaControl, notControlAnswer(c.endpoint.origin), false, undefined, 200);
+  if (value === undefined) throw new QueueError(QUEUE_NODE_CODES.notRpaControl, notControlAnswer(c.endpoint.origin, serviceOf(c.endpoint)), false, undefined, 200);
   return value;
 }
 
@@ -270,8 +275,9 @@ async function resent(c: QueueClient, id: string, op: LockOperation, path: strin
 export async function completeQueueItem(c: QueueClient, id: string, complete: QueueComplete): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'complete'));
   const body = checked(c.protocol.queue.parseComplete, complete);
-  const unknown = `RPA Control did not answer ${QUEUE_RESEND_TRIES} tries to complete queue item ${id}, so it may or may not have recorded the outcome. Do not run the item's work again: if nothing was recorded, the item goes to review when its lock runs out.`;
-  const repeatLockLost = `RPA Control answered lock_lost when the complete of queue item ${id} was sent again after its first answer was lost or a server error: the first send may have recorded the outcome, and the item may since have gone on to another attempt or another claimer. Do not run the item's work again: the item's state in RPA Control says which (the Queues page of RPA Control's console, or List Review Items when it is in review).`;
+  const n = serviceOf(c.endpoint).name;
+  const unknown = `${n} did not answer ${QUEUE_RESEND_TRIES} tries to complete queue item ${id}, so it may or may not have recorded the outcome. Do not run the item's work again: if nothing was recorded, the item goes to review when its lock runs out.`;
+  const repeatLockLost = `${n} answered lock_lost when the complete of queue item ${id} was sent again after its first answer was lost or a server error: the first send may have recorded the outcome, and the item may since have gone on to another attempt or another claimer. Do not run the item's work again: the item's state in ${n} says which (the Queues page of ${n}'s console, or List Review Items when it is in review).`;
   return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Complete Queue Item', path, body, unknown, repeatLockLost));
 }
 
@@ -282,19 +288,20 @@ export async function completeQueueItem(c: QueueClient, id: string, complete: Qu
 export async function extendQueueItem(c: QueueClient, id: string, lockToken: string, lockSeconds: number): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'extend'));
   const body = checked(c.protocol.queue.parseExtend, { lockToken, lockSeconds });
-  const unknown = `RPA Control did not answer ${QUEUE_RESEND_TRIES} tries to extend the lock of queue item ${id}: its lock may run out at the time the item says.`;
+  const unknown = `${serviceOf(c.endpoint).name} did not answer ${QUEUE_RESEND_TRIES} tries to extend the lock of queue item ${id}: its lock may run out at the time the item says.`;
   return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Extend Queue Item Lock', path, body, unknown));
 }
 
 /**
  * Gives an item back, not to be claimed before `until`; with maxDeferrals, RPA Control puts it in review instead once it
  * was deferred that often (the answer's status says which). Sent once: a defer sent again after it was applied is
- * lock_lost.
+ * lock_lost. `signal`, when given, ends the request at once and makes it one try, with no wait for a leader (a trigger
+ * that gives items back as it stops).
  */
-export async function deferQueueItem(c: QueueClient, id: string, lockToken: string, until: string, maxDeferrals?: number): Promise<QueueItemState> {
+export async function deferQueueItem(c: QueueClient, id: string, lockToken: string, until: string, maxDeferrals?: number, signal?: AbortSignal): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'defer'));
   const body = checked(c.protocol.queue.parseDefer, { lockToken, until, ...(maxDeferrals !== undefined ? { maxDeferrals } : {}) });
-  const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id, op: 'Defer Queue Item' } }));
+  const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, ...(signal ? { signal } : {}), what: { id, op: 'Defer Queue Item' } }));
   if (!sent.ok) throw lostAnswer(sent.error, `Queue item ${id} may have been deferred or not; if not, it goes to review when its lock runs out.`);
   return parsed(c, c.protocol.queue.parseItemAnswer, sent.value);
 }

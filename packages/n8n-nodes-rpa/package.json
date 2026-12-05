@@ -53,7 +53,8 @@
       "dist/credentials/RpaDesktopRunnerApi.credentials.js",
       "dist/credentials/RpaStepVerifyApi.credentials.js",
       "dist/credentials/RpaSecretVariablesApi.credentials.js",
-      "dist/credentials/RpaControlApi.credentials.js"
+      "dist/credentials/RpaControlApi.credentials.js",
+      "dist/credentials/RpaQueueApi.credentials.js"
     ],
     "nodes": [
       "dist/nodes/Playwright/Playwright.node.js",

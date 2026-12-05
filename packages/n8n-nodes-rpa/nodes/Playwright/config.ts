@@ -12,11 +12,18 @@ export const CREDENTIALS = {
 /**
  * The node's versions. A stored node keeps its version; a new node gets the last. Version 2 shows less: Runs On starts
  * at A browser, RPA Redis shows only with Share Login Breaker Across Workers on, and Signature and Approved By are on the
- * node's Settings tab. Every parameter and credential keeps its name.
+ * node's Settings tab. Every parameter and credential keeps its name. Version 2.1 differs from 2 only in the credential
+ * of the work queue operations and List Review Items: RPA Queue (QUEUE_CREDENTIAL_VERSION).
  */
-export const NODE_VERSIONS = [1, 2];
+export const NODE_VERSIONS = [1, 2, 2.1];
 /** The version the import's workflow file and the templates give an RPA node. */
 export const NODE_VERSION = 2;
+/**
+ * The first node version whose work queue operations and List Review Items read the RPA Queue credential (rpaQueueApi).
+ * Earlier versions read RPA Control's on every operation, as a workflow saved on 0.3.0 does. Run Steps and List Machines
+ * read RPA Control on every version, and Import Steps passes it on.
+ */
+export const QUEUE_CREDENTIAL_VERSION = 2.1;
 
 /**
  * Runs On (Run Steps and Import Steps): which credential slots the node shows. It never decides where steps run: the
