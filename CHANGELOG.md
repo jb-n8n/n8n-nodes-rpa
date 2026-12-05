@@ -46,6 +46,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   30 deferrals. The RPA: Operations mail names the reason `deferred`.
 - The setup command's help starts with the options most installs use, with example lines, then one-off tasks, then the
   rest. No option changed.
+- A signing key made by the setup command or by `keys rotate` gets a Key ID of its own:
+  `approvals-<date>-<first 6 characters of the fingerprint>`. Before, it was the date alone, so two keys made on one day
+  had the same Key ID and Run Steps stopped with a configuration error until one was renamed. Existing keys keep their
+  Key IDs.
 - Docs: rotating the signing key is described once, as numbered steps with the `keys` commands, under "Rotate the
   signing key" in the security reference. `setup --replace-signing-key` is for an HMAC key made by 0.2 or a lost key,
   and the setup command's messages about a new signing key are now correct for key pairs as well as HMAC keys.
