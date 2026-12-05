@@ -93,8 +93,9 @@ Every allowed CIDR that contains one of these ranges gets it as an `except`. A C
 
 ## RPA Control
 
-The same chart also installs RPA Control, the service the Windows machines dial out to, with `control.enabled` (off by
-default, so a release without it upgrades in place). It adds:
+The same chart also installs RPA Control, the control service: it holds the work queues of browser and desktop bots,
+and connects the Windows machines. Turn it on with `control.enabled` (off by default, so a release without it upgrades
+in place). It adds:
 
 - a Deployment of the `rpa-control` image with one replica, or two of which one leads (`control.replicas: 2`, behind
   `networkPolicy.enabled`; more are refused, as one replica serves at a time): with two, a rolling update one pod at a

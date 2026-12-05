@@ -1,4 +1,5 @@
-// --control: the RPA Control credential (rpaControlApi), so the RPA node reaches the Windows machines through RPA Control.
+// --control: the RPA Control credential (rpaControlApi), so the RPA node reaches RPA Control: its work queues and the
+// Windows machines.
 // The address comes from --control, the client key from the file --control-key-file names (never from a flag; it is
 // stored with the address it belongs to, rpa_ck_…@host:port), the optional CA certificate from --control-ca-file. They
 // are checked as the node checks them (control.ts, with RPA Control's own address rule) before anything is sent to n8n. The credential is made in this run's project, or the one

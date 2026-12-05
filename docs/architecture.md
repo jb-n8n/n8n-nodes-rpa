@@ -16,7 +16,7 @@ graph LR
   end
   MODEL["Chat model"]
   BROWSER["Browser service"]
-  CTRL["RPA Control"]
+  CTRL["RPA Control: work queues, Windows machines"]
   SITES["Websites"]
   WIN["Windows Server machines"]
   PG[("PostgreSQL")]
@@ -59,7 +59,8 @@ steps call it ([What the AI sees](#what-the-ai-sees)). The repaired steps go to 
 **The browser service** runs Chromium behind a gate that checks a token. n8n opens a WebSocket to it with the address
 and token of the **RPA Browser** credential ([Browser bots](#browser-bots)).
 
-**RPA Control** is the service the Windows machines dial out to. It has two listeners:
+**RPA Control** is the control service: it holds the work queues and connects the Windows machines. It has two
+listeners:
 
 ```mermaid
 graph LR
@@ -73,7 +74,7 @@ graph LR
   PG[("PostgreSQL")]
   SIEM["Your SIEM"]
   IDP["Identity provider, OIDC"]
-  W -- "client key" --> SVC
+  W -- "client key: queue items, desktop runs" --> SVC
   ADM -- "admin key, or a console sign-in" --> ADMIN
   SVC ~~~ M
   M -- "dial out on 443, machine key" --> SVC

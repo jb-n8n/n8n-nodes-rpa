@@ -6,7 +6,7 @@ The service that holds machine enrollment, pools, work queues and the audit outb
 Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`): two
 listeners with `/healthz` and `/metrics`, enrollment, the machine leg, the worker leg (n8n's runs on a machine or a
 pool), the work queues and the admin API. To install it with the compose stack and run
-a first bot through it: [Desktop bots through RPA Control](../../docs/install/rpa-control.md).
+a first bot through it: [RPA Control: install](../../docs/install/rpa-control.md).
 
 ## Running the service
 
@@ -165,7 +165,7 @@ TLS is served one of two ways:
   health check validates it (and so do the machines and n8n). Start fails with one line when one of the two is set without the other, a file
   cannot be read or holds no PEM certificate or key, the key is encrypted, or the key is not the first certificate's.
   A host of `RPA_CONTROL_PUBLIC_HOSTS` the certificate does not name is logged at error level at start (machines and n8n
-  would refuse the connection). The Compose stack's `desktop` profile works this way: `RPA_CONTROL_HOST`, optionally
+  would refuse the connection). The Compose stack's `control` profile works this way: `RPA_CONTROL_HOST`, optionally
   `RPA_CONTROL_PORT`, and `tls_cert.pem` and `tls_key.pem` in the secrets folder (`.env.example`).
 - **By a TLS proxy or load balancer in front**: leave both unset; the service listener serves plain HTTP to the proxy,
   and `RPA_CONTROL_PUBLIC_HOSTS` is the proxy's host and port, not the listener's. List the proxy's own addresses in
@@ -347,7 +347,7 @@ the same, and the first writes an audit event `token.revoke`.
 
 If the admin key has expired, the command line says so before it sends anything, and the service logs one warning at
 start: set `RPA_CONTROL_ADMIN_KEY_EXPIRES` to a future time and start RPA Control again with the new value. The
-setting is read when RPA Control's container is made, so on the compose stack that is `docker compose --profile desktop
+setting is read when RPA Control's container is made, so on the compose stack that is `docker compose --profile control
 up -d`, not `docker compose restart`. A caller of the API always gets the same 401.
 
 To turn off a client key that leaked, revoke it by its id (`control key list` shows the ids, never a key): `control key

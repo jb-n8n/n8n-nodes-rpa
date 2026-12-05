@@ -158,8 +158,8 @@ topologySpreadConstraints: []
 spreadAcrossNodes: true
 priorityClassName: ""
 
-# RPA Control: the service the Windows machines dial out to (the rpa-control image, images/control), installed by this
-# same release beside the browser service. Off by default, so a release that runs only the browser service upgrades in
+# RPA Control: the control service, which holds the work queues and connects the Windows machines (the rpa-control
+# image, images/control), installed by this same release beside the browser service. Off by default, so a release that runs only the browser service upgrades in
 # place. Its objects are named <release>-control (the service listener's Service), <release>-control-admin (the admin
 # listener's Service) and <release>-control-migrate (the migration Job). Operator guide:
 # docs/install/rpa-control-kubernetes.md. The chart never creates a Secret and never takes a secret as a value: every

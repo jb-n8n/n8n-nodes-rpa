@@ -90,9 +90,10 @@ Add `--project-id <id>` to create the credential and the workflows in that n8n p
 
 ## RPA Control
 
-The `control` input installs RPA Control, the service the Windows machines dial out to, in the same release (the
-chart's `control` section). It is `null` by default: not installed. Every secret is named by an existing Secret or
-ConfigMap and its key, never given, so none enters Terraform state:
+The `control` input installs RPA Control in the same release (the chart's `control` section). RPA Control is the control
+service: it holds the work queues of browser and desktop bots, and connects the Windows machines. It is `null` by
+default: not installed. Every secret is named by an existing Secret or ConfigMap and its key, never given, so none
+enters Terraform state:
 
 ```hcl
   control = {
