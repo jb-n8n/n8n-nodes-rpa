@@ -271,3 +271,97 @@ Started by hand it takes `phases`: empty for the weekly phases, `knee,multi,defe
 `images/control/test/load/queue-load.sh` runs it on a host with Docker, Node.js 22 and OpenSSL. `RPA_QLOAD_FILL`,
 `RPA_QLOAD_DEEP`, `RPA_QLOAD_DEAD`, `RPA_QLOAD_FAILURE_ITEMS` and `RPA_QLOAD_RETENTION_S` set the sizes,
 `RPA_QLOAD_PHASES` which phases run. It prints the tables above and writes them with a JSON file of every number.
+
+## Browser service
+
+How much memory and CPU one replica of the browser service (the `rpa-browser` image) used for each session, how fast
+it gave a freed session to a run that waited, what one more connection got when it was full, and what a stop with
+sessions open did. These are measurements on one runner with a light test page, not promises: real sites take more
+memory and CPU than this page.
+
+### The browser test
+
+The workflow `browser-load` (`.github/workflows/browser-load.yml`, which runs
+`images/browser/test/load/browser-load.sh`) on commit `3ea51655` ([run 47500495156](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47500495156)).
+
+- **Hardware.** One GitHub-hosted `ubuntu-latest` runner (4 CPUs, 16 GB of memory). Everything ran on it: one replica
+  at a time, built from the checkout, and the clients.
+- **Replicas.** Each one hardened like the compose stack, with no swap. The sweep replica took up to 8 sessions
+  (`BROWSER_GATE_MAX_SESSIONS=8`) with 8 GiB and 2 CPUs, so that its memory limit could not stop it. The default
+  replica had the product's defaults: 4 sessions, a memory limit of 4 GiB (the compose stack's and the chart's) and
+  2 CPUs (the chart's request).
+- **Sessions.** Through the gate with the engine's own client library and connect options, as the RPA node connects.
+  Each session did the same work again and again, with half a second between: open a form page that the test served
+  itself, fill five fields, submit, read a table of 50 rows and check it, take a full-page screenshot. That is more
+  work without pause than a real run does, on a much lighter page.
+- **What it checks.** No replica held more sessions than its limit, by the clients' count and by its own gauge. No
+  connection was accepted while a replica drained, and no session open at the stop was cut. The drained replica
+  exited with 0. The gate's counters (sessions, and refusals by reason) equal what the clients were answered. A broken
+  invariant fails the run. Memory, CPU and times are reported, not judged.
+
+### The browser numbers
+
+| Measure | Measured |
+|---|---|
+| Replica idle | 122 MiB, no CPU, 17 processes and threads |
+| 1, 2, 4, 6, 8 sessions working (sweep replica, 2 CPUs) | memory 318, 545, 966, 1,433, 2,002 MiB; CPU 0.35, 0.73, 1.42, 1.80, 2.01 cores |
+| Memory per session above idle | 196 to 235 MiB |
+| CPU per session, until the 2 CPUs were used up | 0.35 to 0.37 cores |
+| Highest memory, 8 sessions | 2,114 MiB (2,204 MiB by the container's own count) |
+| Processes and threads | 74 with 1 session, 485 with 8: about 60 a session |
+| One piece of work with 1, 4, 6, 8 sessions working | p50 350, 413, 713, 997 ms |
+| Pieces of work a minute, all sessions together, with 4, 6, 8 | 258, 304, 326 |
+| Default replica, 4 sessions working | memory 788 MiB, at most 911 MiB of its 4 GiB; CPU 1.43 cores, at most 1.96 |
+| After all sessions closed (20 s and 90 s later) | 306 MiB both times, against 122 MiB before the sessions |
+| Connect to a usable page, alone; as the last session of a full replica | p50 106 ms, at most 209 ms; p50 199 ms, at most 284 ms |
+| One more connection to a full replica | `503` with `X-RPA-Browser: busy` in 1 ms (p50), at most 5 ms |
+| A run that waits, when a session closes: from the close to its session; to a usable page | p50 0.47 s, at most 0.89 s; p50 0.56 s, at most 0.97 s |
+| 8 clients for 2 free sessions, 20 s | 62 sessions and 122 busy answers; never more than 4 sessions open |
+| SIGTERM with 4 sessions working | new connections answered `503` with `X-RPA-Browser: draining` from 33 ms after it, none accepted; `/healthz` `503 draining`; the 4 sessions went on working, none cut |
+| Exit after the drain | 0, 0.35 s after the last session closed |
+| A new replica started on the same port | answered `/healthz` 0.7 s after `docker run` |
+| The gate's counters against the clients' | equal: 73 sessions; refused 163 busy, 40 draining, 3 each without a token, with a launch option it does not allow, and not a WebSocket upgrade |
+| Invariants (no session above the limit, none accepted while draining, none cut, counters that add up) | all held |
+
+### What the browser numbers mean for sizing
+
+- **Memory: about a quarter of a GiB a session on a light page, plus 0.1 to 0.3 GiB for the replica itself.**
+  The replica used 122 MiB with no session, and each session added 200 to 240 MiB. Real sites take more, and how much
+  more depends on the site. Keep the default 1 GiB of memory limit a session: 4 sessions used at most 911 MiB of
+  their 4 GiB, and the rest is room for heavier pages. Past its limit the container is stopped, and every session in
+  it ends. Measure your own sites before you give a session less.
+- **CPU: about 0.4 of a CPU a session that works without pause.** On 2 CPUs, 4 sessions used 1.4 CPUs and their work
+  took about as long as one session's. With 6 sessions the 2 CPUs were used up: each piece of work took 1.7 times
+  as long as with 4, and with 8 sessions 2.4 times as long. Together they did hardly more (304 and 326 pieces of
+  work a minute, against 258 with 4). Request half a CPU for each session.
+- **Sessions per replica.** 2 CPUs and 4 GiB (the chart's and the ECS module's defaults) fit the default 4 sessions.
+  For 8 sessions on one replica give it 4 CPUs and 8 GiB. CPU, not memory, set the limit on this page.
+- **Processes.** Each session's browser runs about 60 processes and threads. The compose stack's `pids_limit: 1024`
+  fits the default 4 sessions with plenty of room. Raise it with the sessions, at about 60 for each.
+- **Memory after the sessions close.** The browsers end with their sessions, but the replica stayed at 306 MiB
+  instead of the 122 MiB it started with, 90 s later too. The rest was held by the replica's two Node.js processes,
+  most of it by the larger one. Leave room for it in the limit: it was not given back while the replica ran.
+- **A freed session goes to a waiting run within about a second.** The RPA node asks again about every second when
+  the gate answers busy. The waiting run got its session 0.5 s after the close at the median, 0.9 s at the most.
+  A full replica answers one more connection at once, so a run that waits costs the replica next to nothing.
+- **A stop with sessions open.** On SIGTERM the gate refused every new connection with `503 draining`, `/healthz`
+  failed at once, and the open sessions went on until they closed. Then the replica exited. Set the drain time to
+  your longest run.
+- **One replica alone has a gap at a restart.** Between the old replica's exit and the new replica's start, a
+  connection gets no answer at all. The RPA node waits only on the gate's busy or draining answer, so a run that starts
+  in that gap fails at once. In this test, with the new replica started as soon as the old one was gone, the gap was
+  about a second. With more than one replica behind a load balancer, the others can take new runs while one
+  restarts (not measured here).
+
+### What the browser test does not cover
+
+Real sites, file downloads and long sessions (memory over hours); the RPA node's own checks on each request; TLS at
+the gate; two or more replicas behind a load balancer; and the time Kubernetes takes to add a replica. The measured
+replica had 2 CPUs on a shared runner. Other hardware gives other numbers.
+
+### Run the browser test
+
+Run the workflow `browser-load` from the Actions tab; it also runs once a week and on a push to a branch `load/**`.
+`images/browser/test/load/browser-load.sh` runs it on a host with Docker, Node.js 22 and OpenSSL, after
+`pnpm install`. `RPA_BLOAD_STEP_S` sets how long each number of sessions works (30 s), `RPA_BLOAD_IMAGE` a prebuilt
+image to measure. It prints the table and writes it with a JSON file of every number.
