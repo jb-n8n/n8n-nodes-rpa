@@ -1,12 +1,13 @@
 import { NodeOperationError, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import type { BrowserEndpoint } from 'n8n-rpa-engine';
 import { browserConfig, CREDENTIALS, type CredentialData } from './config.js';
-import { controlAddress, type RpaControlEndpoint } from './control.js';
+import { controlAddress, RPA_QUEUE, serviceOf, type RpaControlEndpoint } from './control.js';
 import type { NodeContext } from './context.js';
 import { nodeOutputs } from './description/io.js';
 import { errorJson } from './errors.js';
 import {
-  checkBrowserEndpoint, checkControlAddress, checkDirectRunner, POLICY_INVALID, PolicyInvalidError, readInstancePolicy, REQUIRE_POLICY_FIELD, requirePolicy, withPolicyHash, type PolicyState,
+  checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkQueueAddress, POLICY_INVALID, PolicyInvalidError, readInstancePolicy, REQUIRE_POLICY_FIELD, requirePolicy, withPolicyHash,
+  type PolicyState,
 } from './policy.js';
 
 export { REQUIRE_POLICY_FIELD };
@@ -124,7 +125,16 @@ export async function allowedDirectRunner(ctx: object): Promise<void> {
   checkDirectRunner(await executionPolicy(ctx));
 }
 
-/** Refuses an RPA Control address the policy's services.control does not list (InstancePolicyError), before anything connects. */
+/**
+ * Refuses an address the policy does not list (InstancePolicyError), before anything connects: services.control for an
+ * RPA Control credential, services.queue for an RPA Queue credential (the endpoint says whose it is: serviceOf).
+ */
 export async function allowedControl(ctx: object, data: CredentialData, endpoint: RpaControlEndpoint): Promise<void> {
-  checkControlAddress(await executionPolicy(ctx), controlAddress(data, endpoint));
+  checkServiceAddress(await executionPolicy(ctx), data, endpoint);
+}
+
+/** The policy's check of the endpoint's service: checkQueueAddress for RPA Queue, checkControlAddress for RPA Control. */
+export function checkServiceAddress(policy: PolicyState, data: CredentialData, endpoint: RpaControlEndpoint): void {
+  const check = serviceOf(endpoint) === RPA_QUEUE ? checkQueueAddress : checkControlAddress;
+  check(policy, controlAddress(data, endpoint));
 }

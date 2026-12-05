@@ -1,47 +1,60 @@
 import { NodeOperationError, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
-import { ConfigError } from '../config.js';
+import { ConfigError, QUEUE_CREDENTIAL_VERSION } from '../config.js';
 import type { NodeContext } from '../context.js';
-import { attempt, loadControlProtocol, RPA_CONTROL_CREDENTIAL, rpaControlConfig } from '../control.js';
+import { attempt, loadControlProtocol, RPA_CONTROL, RPA_QUEUE, rpaControlConfig, serviceOf, type RpaService } from '../control.js';
 import { DEFAULT_LOCK_SECONDS, type QueueOperation } from '../description/queues.js';
 import { configNodeError, errorJson } from '../errors.js';
 import { configErrorItem } from '../output.js';
 import { allowedControl } from '../policy-gate.js';
 import {
-  addQueueItems, checkQueueAddItem, claimQueueItems, completeQueueItem, deferQueueItem, extendQueueItem, LOCK_LOST_QUEUE_GUIDANCE, QUEUE_NODE_CODES, QueueError,
-  queueItemJson, watcherOf, type QueueAddItem, type QueueClient, type QueueComplete,
+  addQueueItems, checkQueueAddItem, claimQueueItems, completeQueueItem, deferQueueItem, extendQueueItem, lockLostQueueGuidance, QUEUE_NODE_CODES,
+  QueueError, queueItemJson, watcherOf, type QueueAddItem, type QueueClient, type QueueComplete,
 } from '../queue-client.js';
 import { asBoolean, asNumber, asString, credentialId, errorMessage, isObject } from './common.js';
 
 // The work queue operations of the RPA node (Add Queue Items, Get Next Queue Item, Complete Queue Item, Extend Queue
-// Item Lock, Defer Queue Item): RPA Control's work queue API with the RPA Control credential, after the instance
-// policy's services.control allowed its address, as for List Machines and a run through RPA Control. Nothing of a
-// payload, a result or an error text is logged; a failure names the queue, the item's id and RPA Control's code.
+// Item Lock, Defer Queue Item): the work queue API of the service the node's version names (queueServiceOf): RPA Queue
+// with the RPA Queue credential from version 2.1 on, RPA Control with the RPA Control credential before, after the
+// instance policy allowed its address (services.queue, services.control). One code path for both: the same client, and
+// only the texts name the service. Nothing of a payload, a result or an error text is logged; a failure names the
+// queue, the item's id and the service's code.
 
-export const QUEUES_NEED_CONTROL_CREDENTIAL = 'Work queues live in RPA Control: attach an RPA Control credential.';
+/** The service whose credential the work queue operations and List Review Items of an RPA node of this version read. */
+export const queueServiceOf = (typeVersion: number | undefined): RpaService => ((typeVersion ?? 1) >= QUEUE_CREDENTIAL_VERSION ? RPA_QUEUE : RPA_CONTROL);
+
+export const queuesNeedCredential = (s: RpaService) => `Work queues live in ${s.name}: attach an ${s.name} credential.`;
+export const QUEUES_NEED_CONTROL_CREDENTIAL = queuesNeedCredential(RPA_CONTROL);
 /** Complete, Extend or Defer of an item without a lock token: a test run's item, or a field mapped from the wrong place. */
 export const NO_LOCK_TOKEN =
   "This item has no lock token, so it cannot be completed, extended or deferred: a test run of the RPA Queue Trigger only shows the next item and claims nothing. Publish the workflow to claim items, or map Lock Token from the item's lockToken.";
 export const NO_ITEM_ID = "Item ID is empty: map it from the claimed item's id (the RPA Queue Trigger's or Get Next Queue Item's).";
-export const NO_QUEUE = 'Queue is empty: give the name of the work queue in RPA Control.';
+export const noQueue = (s: RpaService) => `Queue is empty: give the name of the work queue in ${s.name}.`;
+export const NO_QUEUE = noQueue(RPA_CONTROL);
 /**
  * A Defer with Send to Review After answered by an RPA Control older than the field: it ignores a field it does not
  * know, so it deferred the item and will defer it however often. Such an RPA Control is also older than the deferral
  * count, which its answer lacks: that is how the node knows.
  */
-export const MAX_DEFERRALS_IGNORED = (id: string) =>
-  `RPA Control deferred queue item ${id} but does not know Send to Review After (Deferrals): it is older than this node, so it will defer the item however often it is refused and never send it to review. Update RPA Control to the version of this node's package to use this field, or set the field to 0.`;
+export const MAX_DEFERRALS_IGNORED = (id: string, s: RpaService = RPA_CONTROL) =>
+  `${s.name} deferred queue item ${id} but does not know Send to Review After (Deferrals): it is older than this node, so it will defer the item however often it is refused and never send it to review. Update ${s.name} to the version of this node's package to use this field, or set the field to 0.`;
 /** What to do when the outcome of a request is not known. */
-export const OUTCOME_UNKNOWN_QUEUE_GUIDANCE =
-  "Do not run this item's work again from this execution: check the item in RPA Control. An item whose outcome was not recorded goes to review when its lock runs out, and a person decides it.";
+export const outcomeUnknownQueueGuidance = (s: RpaService) =>
+  `Do not run this item's work again from this execution: check the item in ${s.name}. An item whose outcome was not recorded goes to review when its lock runs out, and a person decides it.`;
+export const OUTCOME_UNKNOWN_QUEUE_GUIDANCE = outcomeUnknownQueueGuidance(RPA_CONTROL);
 
-const GUIDANCE: Record<string, string> = { lock_lost: LOCK_LOST_QUEUE_GUIDANCE, [QUEUE_NODE_CODES.outcomeUnknown]: OUTCOME_UNKNOWN_QUEUE_GUIDANCE };
+const guidanceOf = (code: string, s: RpaService): string =>
+  code === 'lock_lost' ? lockLostQueueGuidance(s) : code === QUEUE_NODE_CODES.outcomeUnknown ? outcomeUnknownQueueGuidance(s) : '';
 
-/** The RPA Control credential as a queue client, after the instance policy allowed its address (before anything connects). */
-async function queueClient(ctx: NodeContext): Promise<QueueClient> {
-  if (credentialId(ctx, RPA_CONTROL_CREDENTIAL) === undefined) throw new ConfigError(QUEUES_NEED_CONTROL_CREDENTIAL);
-  const data = await ctx.getCredentials(RPA_CONTROL_CREDENTIAL, 0);
+/**
+ * The credential the node's version names (queueServiceOf) as a queue client, after the instance policy allowed its
+ * address (before anything connects). The same for every operation of the work queues and for List Review Items.
+ */
+export async function queueClient(ctx: NodeContext): Promise<QueueClient> {
+  const service = queueServiceOf(ctx.getNode().typeVersion);
+  if (credentialId(ctx, service.credential) === undefined) throw new ConfigError(queuesNeedCredential(service));
+  const data = await ctx.getCredentials(service.credential, 0);
   const protocol = await loadControlProtocol();
-  const endpoint = rpaControlConfig(data, protocol);
+  const endpoint = rpaControlConfig(data, protocol, service);
   await allowedControl(ctx, data, endpoint);
   return { endpoint, protocol };
 }
@@ -50,7 +63,7 @@ async function queueClient(ctx: NodeContext): Promise<QueueClient> {
 function failureOf(ctx: NodeContext, error: unknown, i: number, about: { queue?: string; itemId?: string }): { error: NodeOperationError; item: INodeExecutionData } {
   if (error instanceof QueueError) {
     const message = error.message;
-    const guidance = GUIDANCE[error.code] ?? '';
+    const guidance = guidanceOf(error.code, queueServiceOf(ctx.getNode().typeVersion));
     const full = `${error.code}: ${message}`;
     const thrown = new NodeOperationError(ctx.getNode(), full, { itemIndex: i, ...(guidance ? { description: guidance } : {}) });
     thrown.message = full;
@@ -112,7 +125,7 @@ async function addItems(ctx: NodeContext, c: QueueClient): Promise<INodeExecutio
     let queue: string | undefined;
     try {
       queue = text(ctx, 'queue', i);
-      if (!queue) throw new ConfigError(NO_QUEUE);
+      if (!queue) throw new ConfigError(noQueue(serviceOf(c.endpoint)));
       const reference = text(ctx, 'reference', i);
       const options = ctx.getNodeParameter('queueOptions', i, {}) as IDataObject;
       const item: QueueAddItem = {
@@ -168,7 +181,7 @@ async function addItems(ctx: NodeContext, c: QueueClient): Promise<INodeExecutio
 /** Get Next Queue Item: claims up to Max Items for this node (its watcher), each one item out; an empty queue gives none. */
 async function getNext(ctx: NodeContext, c: QueueClient, i: number): Promise<INodeExecutionData[]> {
   const queue = text(ctx, 'queue', i);
-  if (!queue) throw new ConfigError(NO_QUEUE);
+  if (!queue) throw new ConfigError(noQueue(serviceOf(c.endpoint)));
   const claim = {
     max: wholeNumber(ctx, 'maxItems', i, 1),
     waitMs: 0,
@@ -222,7 +235,7 @@ async function defer(ctx: NodeContext, c: QueueClient, i: number, id: string, lo
     throw new ConfigError(`Send to Review After (Deferrals) must be a whole number from 0 (never) to ${most.toLocaleString('en-US')}.`);
   }
   const state = await deferQueueItem(c, id, lockToken, until, limit > 0 ? limit : undefined);
-  if (limit > 0 && state.deferrals === undefined) throw new ConfigError(MAX_DEFERRALS_IGNORED(id));
+  if (limit > 0 && state.deferrals === undefined) throw new ConfigError(MAX_DEFERRALS_IGNORED(id, serviceOf(c.endpoint)));
   return { ...state };
 }
 

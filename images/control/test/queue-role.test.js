@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseQueueClaimAnswer } from '../protocol/messages.mjs';
-import { ADMIN_KEY_ACTOR, ADMIN_MESSAGES, adminRoutes } from '../src/admin.mjs';
+import { ADMIN_KEY_ACTOR, ADMIN_MESSAGES, adminMessages, adminRoutes } from '../src/admin.mjs';
 import { createAudit } from '../src/audit.mjs';
 import { CLIENT_KEY_ERRORS, createClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -22,7 +22,8 @@ import { keysBody } from '../src/console/pages/keys.mjs';
 import { consolePages } from '../src/console/pages/pages.mjs';
 import { createSession, SESSION_COOKIE } from '../src/console/session.mjs';
 import { migrate } from '../src/db.mjs';
-import { createListener, proxyList } from '../src/http.mjs';
+import { createListener, httpMessages, proxyList } from '../src/http.mjs';
+import { queueMessages } from '../src/queues.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
@@ -241,12 +242,14 @@ test('RPA Queue: a client key for pools, or a read-only key, is refused 409 mach
       { name: 'n8n', pools: ['finance'], queues: ['invoices'] },
       { name: 'n8n', pools: ['finance'], queues: [] },
       { name: 'scaler', pools: ['finance'], queues: [], readOnly: true },
-      { name: 'scaler', pools: [], queues: [], readOnly: true },
     ]) {
       const r = await call(admin, 'POST', '/v1/admin/client-keys', { auth: ADMIN_KEY, body });
       assert.equal(r.status, 409, JSON.stringify(body));
       assert.deepEqual(r.json, { error: 'machines_off', message: CLIENT_KEY_ERRORS.machines_off.message }, JSON.stringify(body));
     }
+    // A request wrong in itself is 400, as in RPA Control, before the role's refusal: a read-only key with no pool.
+    const wrong = await call(admin, 'POST', '/v1/admin/client-keys', { auth: ADMIN_KEY, body: { name: 'scaler', pools: [], queues: [], readOnly: true } });
+    assert.deepEqual([wrong.status, wrong.json.error], [400, 'invalid_message']);
     assert.deepEqual(pool.events.map((e) => e.action), Array(4).fill('client-keys.create'));
     assert.deepEqual(pool.others, [], 'no transaction: nothing was made');
   }, pool);
@@ -254,12 +257,15 @@ test('RPA Queue: a client key for pools, or a read-only key, is refused 409 mach
 
 test('createClientKey: with machines false a key for queues or an audit key is checked as before; pools or read-only are machines_off', async () => {
   const noDatabase = { connect: () => assert.fail('the database was asked') };
-  for (const request of [{ pools: ['finance'] }, { pools: ['finance'], queues: ['invoices'] }, { pools: ['finance'], readOnly: true }, { readOnly: true }]) {
+  for (const request of [{ pools: ['finance'] }, { pools: ['finance'], queues: ['invoices'] }, { pools: ['finance'], readOnly: true }]) {
     await assert.rejects(createClientKey(noDatabase, { name: 'k', ...request, by: ADMIN_KEY_ACTOR, machines: false }), (err) => err.code === 'machines_off' && err.status === 409, JSON.stringify(request));
   }
   // The other rules still speak first for what they are about: a wrong name, no scope at all.
   await assert.rejects(createClientKey(noDatabase, { name: '-bad', queues: ['invoices'], by: ADMIN_KEY_ACTOR, machines: false }), (err) => err.code === 'invalid_message' && err.field === 'name');
   await assert.rejects(createClientKey(noDatabase, { name: 'k', by: ADMIN_KEY_ACTOR, machines: false }), (err) => err.code === 'invalid_message' && err.field === 'pools');
+  // A read-only key with no pool, or an audit key with pools, is wrong in itself: 400 before the role's refusal.
+  await assert.rejects(createClientKey(noDatabase, { name: 'k', readOnly: true, by: ADMIN_KEY_ACTOR, machines: false }), (err) => err.code === 'invalid_message' && err.field === 'pools');
+  await assert.rejects(createClientKey(noDatabase, { name: 'k', audit: true, pools: ['finance'], by: ADMIN_KEY_ACTOR, machines: false }), (err) => err.code === 'invalid_message' && err.field === 'audit');
 });
 
 // ---- The console and /metrics
@@ -305,7 +311,28 @@ test('RPA Queue: /metrics has rpa_queue_ names and no series of the machine side
     }
     assert.match(text, /^rpa_queue_leader 1$/m);
     assert.match(text, /^rpa_queue_database_up 0$/m, 'the stand-in database does not answer');
-    assert.match(text, /^# HELP rpa_queue_items /m, 'queue_items without the word twice');
+    // The database's numbers (queue items, the outbox) are left out while it does not answer: the test with a
+    // database below shows rpa_queue_items.
+    assert.doesNotMatch(text, /_items[ {]/, 'no stale or made-up database numbers');
+  });
+});
+
+test('RPA Queue: what a request renders names the role of the config it was started with, not the image\'s (a checkout is RPA Control)', async () => {
+  const q = ROLES.queue;
+  assert.equal(httpMessages(q).internal_error, 'RPA Queue could not answer this request.');
+  assert.match(httpMessages(q).too_many_connections, /^RPA Queue keeps its last connections \(RPA_QUEUE_SERVICE_MAX_CONNECTIONS\)/);
+  assert.match(queueMessages(q).crowded, /RPA Queue keeps its last connections/);
+  assert.match(adminMessages(q).unauthorized, /unless RPA Queue is configured/);
+  for (const texts of [httpMessages(q), queueMessages(q), adminMessages(q)]) {
+    for (const [code, text] of Object.entries(texts)) {
+      if (code !== 'machines_off' && code !== 'queues_moved') assert.ok(!text.includes('RPA Control'), `${code}: ${text}`);
+    }
+  }
+  assert.match(renderPage('Client keys', '', { product: q.product }), /<title>Client keys - RPA Queue<\/title>[\s\S]*<a class="home" href="\/console">RPA Queue<\/a>/);
+  await withControl(queue(), async ({ admin }) => {
+    const r = await call(admin, 'GET', '/v1/admin/client-keys');
+    assert.deepEqual([r.status, r.json.error], [401, 'unauthorized']);
+    assert.equal(r.json.message, adminMessages(q).unauthorized);
   });
 });
 
@@ -329,6 +356,12 @@ test('RPA Queue: the queue path works: queue create, add, peek, claim, extend, c
       const added = await post('/v1/queues/invoices/items', { items: [{ reference: 'A-1', payload: { n: 1 } }, { payload: { n: 2 } }, { payload: { n: 3 } }] });
       assert.equal(added.status, 200, added.text);
       assert.equal(added.json.added.length, 3);
+      // RPA Control's rpa_control_queue_items is rpa_queue_items here: the prefix's own word is not repeated.
+      const metrics = (await get(admin, '/metrics')).body;
+      assert.match(metrics, /^rpa_queue_database_up 1$/m, metrics);
+      assert.match(metrics, /^# HELP rpa_queue_items /m);
+      assert.match(metrics, /^rpa_queue_items\{queue="invoices",status="new"\} 3$/m, metrics);
+      assert.doesNotMatch(metrics, /rpa_queue_queue_items|rpa_control_/);
       const peeked = await post('/v1/queues/invoices/next', { max: 5, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 5, peek: true });
       assert.equal(parseQueueClaimAnswer(peeked.text).items.length, 3, 'peek');
       // The key made earlier keeps its queue rights.

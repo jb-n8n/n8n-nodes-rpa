@@ -68,7 +68,7 @@ import {
 import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { foldName, foldSql } from './names.mjs';
-import { PRODUCT } from './role.mjs';
+import { IMAGE_ROLE } from './role.mjs';
 
 /**
  * The sweeper: how often a round runs on the replica that leads, and how much each of its three jobs (locks that ran
@@ -89,19 +89,24 @@ export const ADMIN_PAGE = 100;
  */
 export const ADD_TURNS = 2;
 
-export const QUEUE_MESSAGES = Object.freeze({
-  unauthorized: 'The client key is not valid.',
-  forbidden: 'The client key does not reach this queue, or there is no such queue.',
-  audit_key: 'This client key is an audit key: it only posts audit events.',
-  read_only_key: 'This client key is read-only: it only reads the machines and capacity of its pools.',
-  lock_lost: 'The lock token is not this item\'s, there is no such item, or its lock ran out.',
-  rate_limited: `This client key has ${QUEUE_NEXT.maxWaitingClaims} claims waiting already.`,
-  crowded: `No item is ready, and ${PRODUCT} keeps its last connections for short requests, so this claim does not wait; try again.`,
-  too_large: 'The request body is larger than this route accepts.',
-  internal_error: `${PRODUCT} could not answer this request.`,
-  defer_window: `until must be ${QUEUE_LIMITS.minDeferSeconds} seconds to ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of ${PRODUCT}'s clock.`,
-  add_window: `deferUntil must be at most ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of ${PRODUCT}'s clock.`,
-});
+/** The queue routes' messages for a role (role.mjs): those that name the service name the role's. */
+export function queueMessages(role) {
+  return Object.freeze({
+    unauthorized: 'The client key is not valid.',
+    forbidden: 'The client key does not reach this queue, or there is no such queue.',
+    audit_key: 'This client key is an audit key: it only posts audit events.',
+    read_only_key: 'This client key is read-only: it only reads the machines and capacity of its pools.',
+    lock_lost: 'The lock token is not this item\'s, there is no such item, or its lock ran out.',
+    rate_limited: `This client key has ${QUEUE_NEXT.maxWaitingClaims} claims waiting already.`,
+    crowded: `No item is ready, and ${role.product} keeps its last connections for short requests, so this claim does not wait; try again.`,
+    too_large: 'The request body is larger than this route accepts.',
+    internal_error: `${role.product} could not answer this request.`,
+    defer_window: `until must be ${QUEUE_LIMITS.minDeferSeconds} seconds to ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of ${role.product}'s clock.`,
+    add_window: `deferUntil must be at most ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of ${role.product}'s clock.`,
+  });
+}
+/** The image's (createQueues uses those of the role it is given). */
+export const QUEUE_MESSAGES = queueMessages(IMAGE_ROLE);
 
 /**
  * Why an item is in review, from its row (status review): `submitted` when its claimer reported a system failure after
@@ -284,7 +289,8 @@ function sizeRefusal(err, field) {
  *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[] } | undefined>,
  *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
  *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number,
- *   crowded?: () => Promise<boolean> }} options pool: reads;
+ *   crowded?: () => Promise<boolean>, role?: typeof IMAGE_ROLE }} options role: the service's (config.role), whose name
+ *   the messages give (the image's unless given); pool: reads;
  *   writes: the leader's checked writes (leader.mjs fenced); actor: who the sweeper's events name (the replica); now:
  *   the wall clock the defer window is checked against; sweepMs: how often the sweeper runs (0: only when sweep() is
  *   called); sweepLimits: a round's batch, batches and time per job (tests make them small); clock: the monotonic
@@ -293,8 +299,9 @@ function sizeRefusal(err, field) {
  */
 export function createQueues({
   pool, writes, log, lookupClientKey, audit, leading = () => true, actor = () => 'replica:unknown', now = Date.now, sweepMs = SWEEP.intervalMs,
-  sweepLimits = SWEEP, clock = () => performance.now(), crowded = async () => false,
+  sweepLimits = SWEEP, clock = () => performance.now(), crowded = async () => false, role = IMAGE_ROLE,
 }) {
+  const texts = queueMessages(role);
   /** Waiting claims: { queue (folded name), wake(reason) }. */
   const waiters = new Set();
   /** Waiting claims per client key id. */
@@ -315,19 +322,19 @@ export function createQueues({
     try {
       key = parseClientKey(requestHeaders(req));
     } catch {
-      throw new Refused(401, 'unauthorized', QUEUE_MESSAGES.unauthorized);
+      throw new Refused(401, 'unauthorized', texts.unauthorized);
     }
     let client;
     try {
       client = await lookupClientKey(key);
     } catch (err) {
       log.error('could not look up a client key', { error: err });
-      throw new Refused(500, 'internal_error', QUEUE_MESSAGES.internal_error);
+      throw new Refused(500, 'internal_error', texts.internal_error);
     }
-    if (!client) throw new Refused(401, 'unauthorized', QUEUE_MESSAGES.unauthorized);
+    if (!client) throw new Refused(401, 'unauthorized', texts.unauthorized);
     // Refused by name, not left to an empty queue list (false where the database has no audit keys).
-    if (client.audit === true) throw new Refused(403, 'forbidden', QUEUE_MESSAGES.audit_key);
-    if (client.readOnly === true) throw new Refused(403, 'forbidden', QUEUE_MESSAGES.read_only_key);
+    if (client.audit === true) throw new Refused(403, 'forbidden', texts.audit_key);
+    if (client.readOnly === true) throw new Refused(403, 'forbidden', texts.read_only_key);
     return client;
   }
 
@@ -335,9 +342,9 @@ export function createQueues({
 
   /** The queue a path names, when the key reaches it: { name, max_attempts, visibility_s }, or throws 403. */
   async function queueOf(client, name) {
-    if (!reaches(client, name)) throw new Refused(403, 'forbidden', QUEUE_MESSAGES.forbidden);
+    if (!reaches(client, name)) throw new Refused(403, 'forbidden', texts.forbidden);
     const { rows } = await pool.query(`SELECT name, max_attempts, visibility_s FROM queues WHERE ${foldSql('name')} = $1`, [foldName(name)]);
-    if (rows.length === 0) throw new Refused(403, 'forbidden', QUEUE_MESSAGES.forbidden);
+    if (rows.length === 0) throw new Refused(403, 'forbidden', texts.forbidden);
     return rows[0];
   }
 
@@ -362,7 +369,7 @@ export function createQueues({
     const items = request.items.map((item, index) => {
       const time = item.deferUntil === undefined ? undefined : Date.parse(item.deferUntil);
       if (time !== undefined && time - at > QUEUE_LIMITS.maxDeferSeconds * 1000) {
-        throw new Refused(400, 'invalid_message', `The request is not valid: items.${index}.deferUntil: ${QUEUE_MESSAGES.add_window}`);
+        throw new Refused(400, 'invalid_message', `The request is not valid: items.${index}.deferUntil: ${texts.add_window}`);
       }
       const deferred = time !== undefined && time > at;
       return { ...item, index, status: deferred ? 'deferred' : 'new', deferUntil: deferred ? item.deferUntil : null };
@@ -453,7 +460,7 @@ export function createQueues({
   /** A claim that waits: tries, and while nothing came and time is left, waits to be woken and tries again. */
   async function claim(req, res, client, queue, request) {
     const count = waitingByKey.get(client.id) ?? 0;
-    if (count >= QUEUE_NEXT.maxWaitingClaims) throw new Refused(429, 'rate_limited', QUEUE_MESSAGES.rate_limited);
+    if (count >= QUEUE_NEXT.maxWaitingClaims) throw new Refused(429, 'rate_limited', texts.rate_limited);
     waitingByKey.set(client.id, count + 1);
     const granted = Math.min(request.lockSeconds, queue.visibility_s);
     const deadline = performance.now() + request.waitMs;
@@ -494,7 +501,7 @@ export function createQueues({
         // requests. A wake meanwhile is kept in `signalled`.
         if (!waited) {
           waited = true;
-          if (await crowded()) throw new Refused(429, 'rate_limited', QUEUE_MESSAGES.crowded);
+          if (await crowded()) throw new Refused(429, 'rate_limited', texts.crowded);
         }
         if (!signalled) {
           await new Promise((resolve) => {
@@ -532,7 +539,7 @@ export function createQueues({
     return row;
   }
 
-  const lockLost = () => new Refused(409, 'lock_lost', QUEUE_MESSAGES.lock_lost);
+  const lockLost = () => new Refused(409, 'lock_lost', texts.lock_lost);
   /** Whether the claimer still holds the item: in progress under this token, its lock not run out. */
   const holds = (row, token) => row !== undefined && row.status === 'in_progress' && !row.expired && sameToken(row.lock_token, token);
 
@@ -605,7 +612,7 @@ export function createQueues({
   async function defer(client, id, request) {
     const ahead = Date.parse(request.until) - now();
     if (ahead < QUEUE_LIMITS.minDeferSeconds * 1000 || ahead > QUEUE_LIMITS.maxDeferSeconds * 1000) {
-      throw new Refused(400, 'invalid_message', `The request is not valid: until: ${QUEUE_MESSAGES.defer_window}`);
+      throw new Refused(400, 'invalid_message', `The request is not valid: until: ${texts.defer_window}`);
     }
     let freed;
     const answer = await inTransaction(writes, async (c) => {

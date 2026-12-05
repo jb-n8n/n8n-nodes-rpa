@@ -6,6 +6,21 @@ const runSteps = { show: { operation: ['runSteps'] } };
 export const VERSION_1 = { '@version': [1] };
 export const VERSION_2_ON = { '@version': [{ _cnd: { gte: 2 } }] };
 
+type Show = NonNullable<NonNullable<INodeProperties['displayOptions']>['show']>;
+/** Before version 2 and from it on: every version is in exactly one of the two. */
+export const SPLIT_AT_VERSION_2: [Show, Show] = [{ '@version': [{ _cnd: { lt: 2 } }] }, { '@version': [{ _cnd: { gte: 2 } }] }];
+
+/**
+ * A field that a credential slot's displayOptions name, as two definitions that never show together (each adds one of
+ * `apart` to the field's `show`, and together they show exactly where the field did). n8n's rule for which credentials a
+ * node uses (getActiveCredentialTypes) fills in the default of a field defined once even where it does not show, but a
+ * field defined more than once only where one of its definitions shows, as a run sees it; so with two definitions n8n's
+ * rule for which credentials a node uses agrees with what the node reads, and merging them into one would undo that.
+ */
+export function definedTwice(field: INodeProperties, apart: [Show, Show]): INodeProperties[] {
+  return apart.map((show) => ({ ...field, displayOptions: { ...field.displayOptions, show: { ...field.displayOptions?.show, ...show } } }));
+}
+
 export const UNSIGNED_NOTICE = 'Unsigned steps run as written. Only turn this off for steps you typed here.';
 /** What n8n's workflow builders read instead of the notice for people: an agent never turns signing off (AGENTS.md). */
 export const SIGNED_STEPS_BUILDER_HINT =
@@ -165,7 +180,8 @@ const FROM_INPUT = { hide: { stepsFrom: ['approved'] } };
 const fromApprovedBot = { show: { operation: ['runSteps'], stepsFrom: ['approved'] } };
 /** Steps From and the two fields An Approved Bot shows. Typed, never an expression: item data never picks the bot. */
 const stepsFromProperties: INodeProperties[] = [
-  {
+  // The RPA Step Signing slot hides on it (Playwright.node.ts).
+  ...definedTwice({
     displayName: 'Steps From',
     name: 'stepsFrom',
     type: 'options',
@@ -185,7 +201,7 @@ const stepsFromProperties: INodeProperties[] = [
     ],
     description: 'Where the steps this node runs come from',
     displayOptions: runSteps,
-  },
+  }, SPLIT_AT_VERSION_2),
   {
     displayName: 'Bot Name',
     name: 'botName',
@@ -225,7 +241,8 @@ export const ONE_SESSION = 'oneSessionForAllItems';
  */
 const desktopConnection = (show: Record<string, string[]> = {}): INodeProperties['displayOptions'] => ({ show: { operation: ['runSteps'], ...show }, hide: { runsOn: ['browser'] } });
 export const desktopConnectionProperties: INodeProperties[] = [
-  {
+  // The RPA Desktop Runner and RPA Control slots hide on it (Playwright.node.ts).
+  ...definedTwice({
     displayName: 'Desktop Connection',
     name: 'desktopConnection',
     type: 'options',
@@ -237,7 +254,7 @@ export const desktopConnectionProperties: INodeProperties[] = [
     ],
     description: 'How desktop steps reach a Windows machine. Browser steps do not use it.',
     displayOptions: desktopConnection(),
-  },
+  }, SPLIT_AT_VERSION_2),
   {
     displayName: 'Machine or Pool',
     name: 'controlTarget',

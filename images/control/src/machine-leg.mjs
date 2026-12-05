@@ -34,7 +34,11 @@ import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { closeFor, message, newNonce, parseMachineMessage, publicKeyObject, signedText, verifySignature } from '../protocol/messages.mjs';
 import { acceptUpgrade, isWebSocketKey } from '../protocol/ws.mjs';
 import { addressBucket, refuseUpgrade } from './http.mjs';
-import { PRODUCT, setting } from './role.mjs';
+import { ROLES } from './role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
+const setting = (suffix) => `${ROLES.control.settingsPrefix}${suffix}`;
 
 /** The limits of the machine leg: the protocol's constants. Tests pass shorter times. */
 export const MACHINE_LEG_LIMITS = Object.freeze({

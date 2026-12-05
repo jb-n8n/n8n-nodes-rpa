@@ -113,7 +113,8 @@ first look on one machine on n8n's network ([The direct connection](#the-direct-
 | Browser token | The **RPA Browser** credential, and the gate's setting (`BROWSER_GATE_TOKEN_FILE` or `BROWSER_GATE_TOKEN`) | Open browser sessions |
 | Signing key (Ed25519 private key) | The **RPA Step Signing** credential, in the project that holds the approvals | Approve steps |
 | Public keys | The **RPA Step Verification** credential, on every workflow that runs bots | Check a key-pair approval, never make one. While its Legacy HMAC Key is filled, whoever can use it can also make 0.2 approvals |
-| Client key (`rpa_ck_…`) | The **RPA Control** credential | Runs on its pools and items of its queues, sent only to the address it is bound to |
+| Client key (`rpa_ck_…`) | The **RPA Control** credential | Runs on its pools, and items of its queues for a workflow saved on 0.3.0, sent only to the address it is bound to |
+| Queue client key (`rpa_ck_…`, from `queue-key`) | The **RPA Queue** credential, on the work queue nodes and the RPA Queue Trigger of new workflows | Items of its queues, sent only to the address it is bound to |
 | Audit key | A file the instance policy names (`audit.clientKeyFile`) | Post the node's audit events to RPA Control, nothing else |
 | Enrollment token | A file the installer reads once | Enroll machines into one pool, as many as its uses (1 by default, 500 at most) |
 | Machine key (ECDSA P-256) | The Windows machine key store, not exportable | Prove the machine to RPA Control |

@@ -128,7 +128,7 @@ describe('the README', () => {
     expect(operations).toContain('**RPA Queue Trigger**');
     const credentials = readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))
       .map((f) => /displayName = '([^']+)';/.exec(read(`packages/n8n-nodes-rpa/credentials/${f}`))?.[1] ?? f);
-    expect(credentials).toHaveLength(8);
+    expect(credentials).toHaveLength(9);
     for (const c of credentials) expect(section(doc.npm, '## Credentials'), c).toContain(`| **${c}** |`);
     const control = section(doc.npm, '## Through RPA Control');
     for (const p of desktopConnectionProperties.filter((x) => x.name !== 'oneSessionForAllItems')) {
@@ -161,12 +161,12 @@ describe('the README', () => {
 
   it('counts the operations the node has, as the operations reference does', () => {
     expect(OPERATION_OPTIONS).toHaveLength(16);
-    expect(doc.readme).toContain('eight credentials, sixteen operations and the RPA Queue Trigger');
+    expect(doc.readme).toContain('nine credentials, sixteen operations and the RPA Queue Trigger');
     expect(doc.operations).toContain('The **RPA** node has sixteen operations.');
   });
-  it('counts eight credentials', () => {
-    expect(doc.readme).toContain('eight credentials');
-    expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(8);
+  it('counts nine credentials', () => {
+    expect(doc.readme).toContain('nine credentials');
+    expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(9);
   });
 
   it('says that approval is a default and what makes it a rule, and until when approvals made with a shared key run', () => {
@@ -759,7 +759,7 @@ describe('the work queues in the docs', () => {
     expect(at.every((i) => i > -1)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     for (const o of QUEUE_OPERATION_OPTIONS) {
-      expect(doc.operations, o.name).toContain(`| **${o.name}** | ${o.action} | RPA Control |`);
+      expect(doc.operations, o.name).toContain(`| **${o.name}** | ${o.action} | RPA Queue |`);
       expect(doc.operations, o.name).toMatch(new RegExp(`^### ${o.name}$`, 'm'));
     }
     expect(doc.operations).toMatch(/^## RPA Queue Trigger$/m);

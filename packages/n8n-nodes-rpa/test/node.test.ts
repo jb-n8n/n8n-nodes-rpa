@@ -9,7 +9,7 @@ import type { ICredentialTestFunctions, IExecuteFunctions } from 'n8n-workflow';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import { redisTestResult, rpaControlTestResult, scriptSigningResult, siteLoginTestResult, stepVerifyResult } from '../nodes/Playwright/credential-tests.js';
-import { loadControlProtocol, RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
+import { loadControlProtocol, RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { loadEngine } from '../nodes/Playwright/engine.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
@@ -25,8 +25,8 @@ const testContext = {} as ICredentialTestFunctions;
 const exec = (ctx: NodeContext) => node.execute.call(ctx as unknown as IExecuteFunctions);
 
 describe('RPA node', () => {
-  it('is the generic RPA node: versions 1 and 2, RPA icon, self-hosted only, not an AI tool', () => {
-    expect(d).toMatchObject({ displayName: 'RPA', name: 'playwright', version: [1, 2], icon: { light: 'file:rpa.svg', dark: 'file:rpa.svg' } });
+  it('is the generic RPA node: versions 1, 2 and 2.1, RPA icon, self-hosted only, not an AI tool', () => {
+    expect(d).toMatchObject({ displayName: 'RPA', name: 'playwright', version: [1, 2, 2.1], icon: { light: 'file:rpa.svg', dark: 'file:rpa.svg' } });
     // No defaultVersion: a new node gets the last version.
     expect(d.defaultVersion).toBeUndefined();
     expect(d.description).toMatch(/Self-hosted only\.$/);
@@ -34,14 +34,14 @@ describe('RPA node', () => {
   });
   it('names its credentials with literals equal to CREDENTIALS, each tested by a method the node implements', () => {
     expect(d.credentials?.map((c) => c.name)).toEqual([
-      CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, RPA_CONTROL_CREDENTIAL, CREDENTIALS.secretVariables,
+      CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL, CREDENTIALS.secretVariables,
       STEP_VERIFY_CREDENTIAL,
       // Import Steps' three slots it only passes on to the workflow file: after the entries Run Steps reads through.
       STEP_VERIFY_CREDENTIAL, CREDENTIALS.desktopRunner, RPA_CONTROL_CREDENTIAL,
     ]);
     expect(d.credentials?.map((c) => [c.name, c.testedBy])).toEqual([
       [CREDENTIALS.browser, 'browserTest'], [CREDENTIALS.siteLogin, 'siteLoginTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.redis, 'guardRedisTest'],
-      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'],
+      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'], [RPA_QUEUE_CREDENTIAL, 'rpaQueueTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'],
       [STEP_VERIFY_CREDENTIAL, 'stepVerifyTest'], [STEP_VERIFY_CREDENTIAL, 'stepVerifyTest'], [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
       [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'],
     ]);
@@ -109,7 +109,7 @@ describe('RPA node', () => {
   it('the RPA Control slot shows on Run Steps Through RPA Control unless Runs On is A browser; the RPA Desktop Runner slot when Direct', () => {
     expect(d.credentials?.find((c) => c.name === RPA_CONTROL_CREDENTIAL)).toEqual({
       name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest',
-      displayOptions: { show: { operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } },
+      displayOptions: { show: { operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'], queueCredential: ['rpaQueueApi'] } },
     });
     expect(d.credentials?.find((c) => c.name === CREDENTIALS.desktopRunner)?.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } });
   });
@@ -160,7 +160,7 @@ describe('RPA node', () => {
 describe('RPA node credential labels', () => {
   it('names every credential slot with its credential type name (the "RPA" prefix)', () => {
     expect(new Playwright().description.credentials?.map((c) => c.displayName)).toEqual([
-      'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification',
+      'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Control', 'RPA Queue', 'RPA Secret Variables', 'RPA Step Verification',
       'RPA Step Verification (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)', 'RPA Control (only passed on to the workflow file)',
     ]);
   });

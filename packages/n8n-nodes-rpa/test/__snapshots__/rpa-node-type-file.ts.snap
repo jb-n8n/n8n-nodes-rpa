@@ -5,7 +5,7 @@
  */
 
 
-export interface PlaywrightV2Params {
+export interface PlaywrightV21Params {
   operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps' | 'listMachines' | 'addQueueItems' | 'getNextQueueItem' | 'completeQueueItem' | 'extendQueueItem' | 'deferQueueItem' | 'listReviewItems';
 /**
  * This only chooses which credentials and fields the node asks for, and the steps themselves decide where they run
@@ -1065,21 +1065,22 @@ export interface PlaywrightV2Params {
   };
 }
 
-export interface PlaywrightV2Credentials {
+export interface PlaywrightV21Credentials {
   playwrightBrowserApi?: CredentialReference;
   playwrightSiteLoginApi?: CredentialReference;
   playwrightScriptSigningApi?: CredentialReference;
   playwrightRedisApi?: CredentialReference;
   rpaDesktopRunnerApi?: CredentialReference;
   rpaControlApi?: CredentialReference;
+  rpaQueueApi?: CredentialReference;
   rpaSecretVariablesApi?: CredentialReference;
   rpaStepVerifyApi?: CredentialReference;
 }
 
-export type PlaywrightV2Node = {
+export type PlaywrightV21Node = {
   type: 'playwright';
-  version: 1 | 2;
-  config: NodeConfig<PlaywrightV2Params> & { credentials?: PlaywrightV2Credentials };
+  version: 1 | 2 | 2.1;
+  config: NodeConfig<PlaywrightV21Params> & { credentials?: PlaywrightV21Credentials };
 };
 
-export type PlaywrightNode = PlaywrightV2Node;
+export type PlaywrightNode = PlaywrightV21Node;

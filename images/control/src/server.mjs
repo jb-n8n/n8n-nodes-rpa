@@ -270,10 +270,10 @@ export function createControl({
   // events of what this process saw (audit.mjs) use the pool.
   const writes = leader.fenced;
   const proxies = proxyList(config.trustedProxies);
-  const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls, leading: leader.isLeader });
+  const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls, leading: leader.isLeader, role: config.role });
   // A replica that does not lead passes admin requests on to the one that leads (admin-forward.mjs).
-  const forwarding = createAdminForwarding({ pool, writes, log, leader, maxBodyBytes: MAX_ADMIN_BODY_BYTES, ...forward });
-  const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding });
+  const forwarding = createAdminForwarding({ pool, writes, log, leader, maxBodyBytes: MAX_ADMIN_BODY_BYTES, role: config.role, ...forward });
+  const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding, role: config.role });
   forwarding.attach(admin);
   const health = createHealth({ pool: healthPool, ...healthOptions });
   // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read. Without the
@@ -295,17 +295,17 @@ export function createControl({
   // pools' capacity. In RPA Queue none of it is made: its paths are not registered, so the service listener answers them
   // as a path that never existed (http.mjs), and nothing of it runs in the background.
   const machineSide = !config.role.machines ? undefined : createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers });
-  service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
+  service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
   const adminApi = adminRoutes(admin, { pool: writes, config, log, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, audit });
   // Work queues (queues.mjs): the routes, the long poll and the sweeper on the replica that leads, the review routes.
   // queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
   const queues = createQueues({
     pool, writes, log, audit, leading: leader.isLeader, actor: () => `replica:${leader.holder ?? replicaName()}`,
-    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, crowded: service.crowded, ...queueOptions,
+    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, crowded: service.crowded, role: config.role, ...queueOptions,
   });
   service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
   service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
-  service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
+  service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
   queues.adminRoutes(admin, { ...adminApi, db: writes });
   closers.push(() => queues.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.

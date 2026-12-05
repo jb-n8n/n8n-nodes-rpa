@@ -18,7 +18,10 @@ import { TOKEN_DEFAULTS, TOKEN_ENDED_SQL, TokenRequestError } from '../../tokens
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole, newFormId, spendFormId } from '../session.mjs';
 import { PAGE_SIZE, counted, empty, filters, listQuery, notice, pager, postButton, problem, time } from './ui.mjs';
-import { PRODUCT } from '../../role.mjs';
+import { ROLES } from '../../role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
 
 const BASE = '/console/tokens';
 export const TOKEN_STATES = Object.freeze([

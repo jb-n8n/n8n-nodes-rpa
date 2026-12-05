@@ -11,30 +11,33 @@
 import { QUEUE_LIMITS } from '../protocol/limits.mjs';
 import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { foldName, foldSql } from './names.mjs';
-import { QUEUE_MESSAGES, reviewReason } from './queues.mjs';
+import { queueMessages, reviewReason } from './queues.mjs';
+import { IMAGE_ROLE } from './role.mjs';
 
 /**
- * @param {{ pool: { query: Function }, lookupClientKey: (key: string) => Promise<{ id: string, queues: string[], audit?: boolean, readOnly?: boolean } | undefined>, log: any }} options
+ * @param {{ pool: { query: Function }, lookupClientKey: (key: string) => Promise<{ id: string, queues: string[], audit?: boolean, readOnly?: boolean } | undefined>, log: any,
+ *   role?: typeof IMAGE_ROLE }} options role: the service's (config.role), whose name the messages give (the image's unless given)
  * @returns the route handler (req, res, ctx)
  */
-export function reviewRoute({ pool, lookupClientKey, log }) {
+export function reviewRoute({ pool, lookupClientKey, log, role = IMAGE_ROLE }) {
+  const texts = queueMessages(role);
   return async (req, res, ctx) => {
     let key;
     try {
       key = parseClientKey(requestHeaders(req));
     } catch {
-      return ctx.error(401, 'unauthorized', QUEUE_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
+      return ctx.error(401, 'unauthorized', texts.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     }
     let client;
     try {
       client = await lookupClientKey(key);
     } catch (err) {
       log.error('could not look up a client key', { error: err });
-      return ctx.error(500, 'internal_error', QUEUE_MESSAGES.internal_error);
+      return ctx.error(500, 'internal_error', texts.internal_error);
     }
-    if (!client) return ctx.error(401, 'unauthorized', QUEUE_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
-    if (client.audit === true) return ctx.error(403, 'forbidden', QUEUE_MESSAGES.audit_key);
-    if (client.readOnly === true) return ctx.error(403, 'forbidden', QUEUE_MESSAGES.read_only_key);
+    if (!client) return ctx.error(401, 'unauthorized', texts.unauthorized, { 'WWW-Authenticate': 'Bearer' });
+    if (client.audit === true) return ctx.error(403, 'forbidden', texts.audit_key);
+    if (client.readOnly === true) return ctx.error(403, 'forbidden', texts.read_only_key);
     const named = [...new Set((client.queues ?? []).map(foldName))];
     if (named.length === 0) return ctx.json(200, { items: [], total: 0 });
     // The queues the key names, as stored: the index on (queue, status, id) serves both reads.

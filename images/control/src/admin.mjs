@@ -70,7 +70,7 @@ import {
   boundClientKey, CLIENT_KEY_ERRORS, ClientKeyError, ClientKeyRequestError, createClientKey, listClientKeys, revokeClientKey, revokeClientKeyValue, rotateClientKey,
 } from './client-keys.mjs';
 import { foldName, foldSql } from './names.mjs';
-import { IMAGE_ROLE, NO_MACHINES, PRODUCT, QUEUES_MOVED, setting } from './role.mjs';
+import { IMAGE_ROLE, NO_MACHINES, QUEUES_MOVED } from './role.mjs';
 import { isSecret, sameHash } from './secrets.mjs';
 import { createToken, endToken, listTokens, TokenRequestError } from './tokens.mjs';
 
@@ -78,13 +78,18 @@ import { createToken, endToken, listTokens, TokenRequestError } from './tokens.m
 export const MAX_ADMIN_BODY_BYTES = 64 * 1024;
 export { MAX_KEY_SCOPE } from './client-keys.mjs';
 
-export const ADMIN_MESSAGES = Object.freeze({
-  unauthorized: `The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless ${PRODUCT} is configured with one, and it expires.`,
-  name_taken: 'A queue of this name exists.',
-  too_large: 'The request body is larger than the admin API accepts.',
-  machines_off: NO_MACHINES,
-  queues_moved: QUEUES_MOVED,
-});
+/** The admin API's messages for a role (role.mjs): the one that names the service names the role's. */
+export function adminMessages(role) {
+  return Object.freeze({
+    unauthorized: `The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless ${role.product} is configured with one, and it expires.`,
+    name_taken: 'A queue of this name exists.',
+    too_large: 'The request body is larger than the admin API accepts.',
+    machines_off: NO_MACHINES,
+    queues_moved: QUEUES_MOVED,
+  });
+}
+/** The image's (adminRoutes uses those of the role of its config). */
+export const ADMIN_MESSAGES = adminMessages(IMAGE_ROLE);
 
 /** The 404 not_found of each admin route, naming what was not found. */
 export const NOT_FOUND_MESSAGES = Object.freeze({
@@ -337,9 +342,10 @@ export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
 export function adminRoutes(admin, { pool, config, log, registry, workerLeg, audit, now = Date.now }) {
   const keyConfig = config.adminKey;
   const role = config.role ?? IMAGE_ROLE;
+  const texts = adminMessages(role);
   const machinesOff = !role.machines;
   if (keyConfig !== undefined && now() >= Date.parse(keyConfig.expiresAt)) {
-    log.warn(`the admin key expired: every admin request is refused until ${PRODUCT} is started again with ${setting('ADMIN_KEY_EXPIRES')} set to a future time`, { expiredAt: keyConfig.expiresAt });
+    log.warn(`the admin key expired: every admin request is refused until ${role.product} is started again with ${role.settingsPrefix}ADMIN_KEY_EXPIRES set to a future time`, { expiredAt: keyConfig.expiresAt });
   }
 
   /** The fingerprint of the key line the request used (adminKeyFingerprint), or undefined when it is not authorized. */
@@ -363,7 +369,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     const fingerprint = authorized(req);
     if (fingerprint === undefined) {
       audit?.refusedAdmin(ctx.address);
-      return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
+      return ctx.error(401, 'unauthorized', texts.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     }
     const used = await recordEvent(pool, 'key.use', {
       actor: 'admin-key', key: 'admin', fingerprint, action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok',
@@ -380,7 +386,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   };
   const withBody = (handler) => async (req, res, ctx) => {
     const body = await jsonBody(req);
-    if (body === undefined) return ctx.error(413, 'too_large', ADMIN_MESSAGES.too_large);
+    if (body === undefined) return ctx.error(413, 'too_large', texts.too_large);
     return handler(body, ctx);
   };
 
@@ -388,7 +394,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   const refusedRoute = (code, action) => guarded(action, async (req, res, ctx) => {
     // The body is not read: the connection is closed after the answer.
     res.shouldKeepAlive = false;
-    return ctx.error(409, code, ADMIN_MESSAGES[code]);
+    return ctx.error(409, code, texts[code]);
   });
 
   if (machinesOff) {
@@ -520,7 +526,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
         const { rows } = await pool.query('INSERT INTO queues (name) VALUES ($1) RETURNING name, created_at', [body.name]);
         return ctx.json(201, { name: rows[0].name, createdAt: iso(rows[0].created_at) });
       } catch (err) {
-        if (err?.code === '23505') return ctx.error(409, 'name_taken', ADMIN_MESSAGES.name_taken);
+        if (err?.code === '23505') return ctx.error(409, 'name_taken', texts.name_taken);
         throw err;
       }
     })),

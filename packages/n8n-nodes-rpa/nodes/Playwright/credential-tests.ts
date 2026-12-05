@@ -1,11 +1,13 @@
 import type { INodeCredentialTestResult } from 'n8n-workflow';
 import type { PortalPolicy } from 'n8n-rpa-engine';
 import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, siteLoginConfig, type CredentialData } from './config.js';
-import { checkRpaControl, controlAddress, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
+import {
+  checkRpaControl, checkRpaQueue, controlAddress, type ControlProtocol, RPA_QUEUE, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint,
+} from './control.js';
 import type { Engine } from './engine.js';
 // No module that needs n8n-workflow at run time (policy-gate.ts, errors.ts): the setup command loads these tests from the
 // installed node outside n8n, where it does not resolve (test/setup-bundle.test.ts checks).
-import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, REQUIRE_POLICY_FIELD, withPolicyHash, type PolicyState } from './policy.js';
+import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkQueueAddress, PolicyInvalidError, readInstancePolicy, REQUIRE_POLICY_FIELD, withPolicyHash, type PolicyState } from './policy.js';
 import { pingRedis, REDIS_TEST_OK } from './redis-store.js';
 import { shownName, stepSigningConfig, stepVerifyConfig, type StepKeyEngine } from './step-credentials.js';
 
@@ -189,4 +191,23 @@ export async function rpaControlTestResult(
     return { status: 'Error', message: reason(error) };
   }
   return await checkRpaControl(endpoint, protocol, options);
+}
+
+/**
+ * The RPA Queue test: the credential's fields read by the same code as RPA Control's (rpaControlConfig with RPA_QUEUE:
+ * the same address rule, and the key must belong to the RPA Queue URL's address), then /healthz and GET /v1/review with
+ * the key at that address only (control.ts checkRpaQueue). No message holds the client key. An invalid instance policy,
+ * or one whose services.queue does not list the address, refuses the test before any connection.
+ */
+export async function rpaQueueTestResult(
+  data: CredentialData, protocol: ControlProtocol, options: RpaControlCheckOptions = {}, policy: () => Promise<PolicyState> = () => readInstancePolicy(),
+): Promise<INodeCredentialTestResult> {
+  let endpoint: RpaControlEndpoint;
+  try {
+    endpoint = rpaControlConfig(data, protocol, RPA_QUEUE);
+    checkQueueAddress(await policy(), controlAddress(data, endpoint));
+  } catch (error) {
+    return { status: 'Error', message: reason(error) };
+  }
+  return await checkRpaQueue(endpoint, protocol, options);
 }

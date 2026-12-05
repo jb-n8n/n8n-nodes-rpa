@@ -4,7 +4,8 @@ import {
 } from 'n8n-workflow';
 import type { NodeContext } from './context.js';
 import {
-  browserTestResult, desktopRunnerTestResult, redisTestResult, rpaControlTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult, stepVerifyResult,
+  browserTestResult, desktopRunnerTestResult, redisTestResult, rpaControlTestResult, rpaQueueTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult,
+  stepVerifyResult,
 } from './credential-tests.js';
 import { loadControlProtocol } from './control.js';
 import { properties, SUBTITLE } from './description/index.js';
@@ -48,8 +49,10 @@ export class Playwright implements INodeType {
     name: 'playwright',
     icon: { light: 'file:rpa.svg', dark: 'file:rpa.svg' },
     group: ['transform'],
-    // Version 2 shows less (config.ts NODE_VERSIONS); a stored version 1 node shows, keeps and runs what it did.
-    version: [1, 2],
+    // Version 2 shows less (config.ts NODE_VERSIONS); a stored version 1 node shows, keeps and runs what it did. Version
+    // 2.1 is version 2 with the RPA Queue credential on the work queue operations and List Review Items; a stored version
+    // 2 node keeps RPA Control there. A new node gets the last version.
+    version: [1, 2, 2.1],
     // Built from OPERATIONS (description/index.ts), so a new operation needs no edit here.
     subtitle: SUBTITLE,
     description: 'Robotic process automation for n8n: screenshots, page text, PDFs, tables, forms and downloads, plus signed step lists that repair themselves with AI. Self-hosted only.',
@@ -81,7 +84,16 @@ export class Playwright implements INodeType {
       // directly: shown when Desktop Connection is Through RPA Control, hidden by A browser. Only `hide` narrows it; the
       // operations that only talk to RPA Control (List Machines, the work queues) join `show` (Desktop Connection is a Run
       // Steps field, so it hides nothing there). Literal lists: the lint rules read only string literals.
-      { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } } },
+      // From version 2.1 the work queue operations and List Review Items take RPA Queue instead (the next entry): the
+      // hidden field queueCredential holds rpaQueueApi exactly there (description/queues.ts QUEUE_CREDENTIAL_PROPERTIES),
+      // and hides this slot. Before 2.1 that field is absent, so a node saved on 0.3.0 shows and reads RPA Control as it did.
+      // Every field this slot hides on is defined twice (description/runSteps.ts definedTwice), so that n8n's rule for
+      // which credentials a node uses agrees with what the node reads (test/credential-slots.test.ts).
+      { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'], queueCredential: ['rpaQueueApi'] } } },
+      // RPA Queue, the work queue service: version 2.1 and later, on the work queue operations and List Review Items only
+      // (config.ts QUEUE_CREDENTIAL_VERSION). Never beside RPA Control: the entry above hides there. n8n's type for a
+      // credential's '@version' takes exact versions only: a later version joins this list (test/queue-credential.test.ts).
+      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest', displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'], '@version': [2.1] } } },
       // Secret run variables, browser and desktop runs alike (operations/runSteps.ts withSecretVariables).
       { name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables', required: false, testedBy: 'secretVariablesTest', displayOptions: { show: { operation: ['runSteps'] } } },
       // Public keys that check pw-steps/3 approvals (step-credentials.ts STEP_VERIFY_CREDENTIAL); it holds no private key.
@@ -121,6 +133,9 @@ export class Playwright implements INodeType {
       },
       async rpaControlTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
         return await rpaControlTestResult(credential.data ?? {}, await loadControlProtocol());
+      },
+      async rpaQueueTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
+        return await rpaQueueTestResult(credential.data ?? {}, await loadControlProtocol());
       },
       async secretVariablesTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
         return secretVariablesTestResult(credential.data ?? {});
