@@ -46,7 +46,8 @@ export const SETTINGS = Object.freeze({
   RPA_CONTROL_DATABASE_POOL_MAX: 'database connections of the work pool at most (1 to 100, default 10); a replica opens two more, for its lease and for /healthz',
   RPA_CONTROL_ALLOW_NEWER_SCHEMA: '1 to start on a database migrated by the next release (a rollback by one release); default 0',
   RPA_CONTROL_SERVICE_LISTEN: '[host:]port of the service listener (machines and workers); default 8080 on every address',
-  RPA_CONTROL_SERVICE_MAX_CONNECTIONS: 'connections the service listener holds at most, 64 to 65536 (default 8192)',
+  RPA_CONTROL_SERVICE_MAX_CONNECTIONS:
+    'connections the service listener holds at most, 64 to 65536 (default 8192); machines hold at most three quarters of them, and the last 64 (an eighth when that is less) are kept for short requests such as /healthz',
   RPA_CONTROL_ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081',
   RPA_CONTROL_TLS_CERT_FILE:
     "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_CONTROL_TLS_KEY_FILE the service listener serves HTTPS and WSS itself (TLS 1.2 or later)",

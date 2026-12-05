@@ -1,10 +1,16 @@
 // The machine leg of rpa-control/1: GET /v1/machine on the service listener, upgraded to a WebSocket.
 //
-// Before anything else of a connection is looked at, the per-address limit (the address the listener counts: the
-// connection's, or the one a trusted proxy reports; IPv6 by /64) and the total of unauthenticated connections are
-// checked: over either, 429 too_many_connections with Retry-After. Then the service sends one challenge with a nonce of
-// this connection, and the machine has authTimeoutMs to answer one `auth`; any other message before the welcome, of a
-// known type or not, closes the leg with invalid_message, and nothing over maxPreAuthMessageBytes is read.
+// Before anything else of a connection is looked at, the machine connections are counted: the leg holds at most
+// maxMachines (three quarters of the service listener's connections, http.mjs connectionShares), so that runs, work
+// queue claims and short requests always have room. Every connection of this leg that is open counts, signed in or
+// not, until its socket has closed: a machine that connects again while the service still holds its earlier leg is
+// refused at the limit until that leg has closed (as soon as the machine's own close or the end of its TCP connection
+// arrives; for a leg whose connection went silent, once no heartbeat came for offlineAfterMs). Then the per-address
+// limit (the address the listener counts: the connection's, or the one a trusted proxy reports; IPv6 by /64) and the
+// total of unauthenticated connections are checked. Over any of the three: 429 too_many_connections with Retry-After,
+// each with its own message. Then the service sends one challenge with a nonce of this connection, and the machine has
+// authTimeoutMs to answer one `auth`; any other message before the welcome, of a known type or not, closes the leg
+// with invalid_message, and nothing over maxPreAuthMessageBytes is read.
 //
 // The auth: the machine id's stored row and the signature over the machine text (protocol, purpose, audience, machine
 // id, this connection's nonce), where the audience is one of the configured public host names (never the request's
@@ -45,6 +51,8 @@ export const MACHINE_LEG_LIMITS = Object.freeze({
 
 const MESSAGES = Object.freeze({
   too_many_connections: 'Too many connections from this address have not authenticated yet.',
+  too_many_machines:
+    'RPA Control holds as many machines as its connection limit allows (three quarters of RPA_CONTROL_SERVICE_MAX_CONNECTIONS, so that runs keep room); try again later.',
   invalid_message: 'The machine leg takes a WebSocket upgrade.',
 });
 
@@ -57,12 +65,13 @@ export const audienceOfHost = (host) => (/:[0-9]+$/.test(host) ? host : `${host}
 /**
  * @param {{ registry: ReturnType<import('./registry.mjs').createRegistry>, log: ReturnType<import('./log.mjs').createLogger>,
  *   publicHosts: readonly string[], limits?: Partial<typeof MACHINE_LEG_LIMITS>, now?: () => number,
- *   records?: ReturnType<import('./channel-records.mjs').createChannelRecords> }} options
+ *   records?: ReturnType<import('./channel-records.mjs').createChannelRecords>, maxMachines?: number }} options
  *   publicHosts: config.publicHosts, read at each auth; now: the monotonic clock in ms; records: the records of
- *   resumable channels (without them only the channels opened on the leg count)
- * @returns {{ upgrade: Function, close: () => Promise<void>, readonly unauthenticated: number }}
+ *   resumable channels (without them only the channels opened on the leg count); maxMachines: the connections this leg
+ *   holds at most (the service listener's shares.machines; none when absent)
+ * @returns {{ upgrade: Function, close: () => Promise<void>, readonly unauthenticated: number, readonly open: number }}
  */
-export function createMachineLeg({ registry, log, publicHosts, limits = {}, now = () => performance.now(), records }) {
+export function createMachineLeg({ registry, log, publicHosts, limits = {}, now = () => performance.now(), records, maxMachines = Infinity }) {
   const L = { ...MACHINE_LEG_LIMITS, ...limits };
   /** Unauthenticated connections by address bucket, and in all. */
   const perAddress = new Map();
@@ -85,12 +94,17 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
     });
   }
 
+  const tooMany = (socket, ctx, text) => {
+    log.info('upgrade refused', { listener: 'service', path: ctx.path, status: 429, error: 'too_many_connections' });
+    refuseUpgrade(socket, 429, 'too_many_connections', text, { 'Retry-After': String(CONTROL_LIMITS.retryAfterSeconds) });
+  };
+
   function upgrade(req, socket, head, ctx) {
+    // Machines never take the room runs, claims and short requests need.
+    if (conns.size >= maxMachines) return tooMany(socket, ctx, MESSAGES.too_many_machines);
     const bucket = addressBucket(ctx.address);
     if ((perAddress.get(bucket) ?? 0) >= L.maxUnauthenticatedPerAddress || unauthenticated >= L.maxUnauthenticatedTotal) {
-      log.info('upgrade refused', { listener: 'service', path: ctx.path, status: 429, error: 'too_many_connections' });
-      refuseUpgrade(socket, 429, 'too_many_connections', MESSAGES.too_many_connections, { 'Retry-After': String(CONTROL_LIMITS.retryAfterSeconds) });
-      return;
+      return tooMany(socket, ctx, MESSAGES.too_many_connections);
     }
     if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || !isWebSocketKey(req.headers['sec-websocket-key'])) {
       refuseUpgrade(socket, 400, 'invalid_message', MESSAGES.invalid_message);
@@ -326,6 +340,10 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
     upgrade,
     get unauthenticated() {
       return unauthenticated;
+    },
+    /** The connections of this leg that are open, signed in or not (the count maxMachines holds). */
+    get open() {
+      return conns.size;
     },
     /**
      * The stop, or this replica stopped leading: every leg is closed with not_leader's close (the machines connect again,

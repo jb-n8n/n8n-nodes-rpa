@@ -34,8 +34,11 @@
 // database connection while it waits: a waiting claim is a promise in memory, woken when an item of its queue may have
 // become ready or one of its items left in_progress (an add, a complete, a defer, the sweeper, an admin's resolve), and
 // tried again; it answers [] when waitMs runs out. A client key holds at most QUEUE_NEXT.maxWaitingClaims claims
-// waiting at once (429 rate_limited); a peek answers at once and is not one of them. A replica that stops leading
-// answers every waiting claim 503 not_leader; a stop answers them [] at once.
+// waiting at once (429 rate_limited); a peek answers at once and is not one of them. A waiting claim holds its
+// connection, so a claim that found nothing does not start to wait while the service listener keeps its last
+// connections for short requests (the option crowded, http.mjs): it is answered 429 rate_limited with Retry-After at
+// once instead; a claim that finds items is answered with them as always. A replica that stops leading answers every
+// waiting claim 503 not_leader; a stop answers them [] at once.
 //
 // Adds take turns (ADD_TURNS): at most that many adds are read and worked at once, shared fairly between client keys
 // (one key holds at most one of the two), the others wait in the order they came, before their body is read and
@@ -82,6 +85,7 @@ export const QUEUE_MESSAGES = Object.freeze({
   audit_key: 'This client key is an audit key: it only posts audit events.',
   lock_lost: 'The lock token is not this item\'s, there is no such item, or its lock ran out.',
   rate_limited: `This client key has ${QUEUE_NEXT.maxWaitingClaims} claims waiting already.`,
+  crowded: 'No item is ready, and RPA Control keeps its last connections for short requests, so this claim does not wait; try again.',
   too_large: 'The request body is larger than this route accepts.',
   internal_error: 'RPA Control could not answer this request.',
   defer_window: `until must be ${QUEUE_LIMITS.minDeferSeconds} seconds to ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of RPA Control's clock.`,
@@ -267,15 +271,17 @@ function sizeRefusal(err, field) {
  * @param {{ pool: { query: Function }, writes: { query: Function, connect: Function }, log: any,
  *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[] } | undefined>,
  *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
- *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number }} options pool: reads;
+ *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number,
+ *   crowded?: () => Promise<boolean> }} options pool: reads;
  *   writes: the leader's checked writes (leader.mjs fenced); actor: who the sweeper's events name (the replica); now:
  *   the wall clock the defer window is checked against; sweepMs: how often the sweeper runs (0: only when sweep() is
  *   called); sweepLimits: a round's batch, batches and time per job (tests make them small); clock: the monotonic
- *   clock a job's time is measured on
+ *   clock a job's time is measured on; crowded: whether the service listener keeps its last connections for short
+ *   requests now (http.mjs createListener's crowded; never, when absent)
  */
 export function createQueues({
   pool, writes, log, lookupClientKey, audit, leading = () => true, actor = () => 'replica:unknown', now = Date.now, sweepMs = SWEEP.intervalMs,
-  sweepLimits = SWEEP, clock = () => performance.now(),
+  sweepLimits = SWEEP, clock = () => performance.now(), crowded = async () => false,
 }) {
   /** Waiting claims: { queue (folded name), wake(reason) }. */
   const waiters = new Set();
@@ -438,6 +444,7 @@ export function createQueues({
     const granted = Math.min(request.lockSeconds, queue.visibility_s);
     const deadline = performance.now() + request.waitMs;
     let signalled = false;
+    let waited = false;
     let ended;
     let wakeUp = () => {};
     const waiter = {
@@ -466,6 +473,12 @@ export function createQueues({
         }
         const left = deadline - performance.now();
         if (items.length > 0 || left <= 0 || ended !== undefined || closed) return items;
+        // Before the first wait: a waiting claim holds its connection, and the listener's last ones are kept for short
+        // requests. A wake meanwhile is kept in `signalled`.
+        if (!waited) {
+          waited = true;
+          if (await crowded()) throw new Refused(429, 'rate_limited', QUEUE_MESSAGES.crowded);
+        }
         if (!signalled) {
           await new Promise((resolve) => {
             const timer = setTimeout(resolve, left);

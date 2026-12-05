@@ -248,7 +248,8 @@ export function createControl({
   // The records of resumable data channels (the channels table): read by both legs, written by the leader.
   const records = createChannelRecords({ store: createChannelStore(pool, writes), log });
   closers.push(() => records.close());
-  const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts, records });
+  // Machines hold at most three quarters of the service listener's connections (http.mjs connectionShares).
+  const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts, records, maxMachines: service.shares?.machines });
   service.upgrade('/v1/machine', machineLeg.upgrade);
   metrics.provide({ machinesConnected: () => registry.size });
   closers.push(() => registry.close(), () => machineLeg.close());
@@ -264,7 +265,7 @@ export function createControl({
   // queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
   const queues = createQueues({
     pool, writes, log, audit, leading: leader.isLeader, actor: () => `replica:${leader.holder ?? replicaName()}`,
-    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, ...queueOptions,
+    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, crowded: service.crowded, ...queueOptions,
   });
   service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
   service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
