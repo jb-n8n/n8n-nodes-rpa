@@ -801,7 +801,8 @@ export function loadAdminCliConfig(env = process.env, { readFile = readSecretFil
 }
 
 /**
- * The switch 0.3.0 had to turn RPA Control's machine side off. Any value refuses the start: RPA Control must not start
+ * A switch that builds between 0.3.0 and this version had to turn RPA Control's machine side off (never in a release).
+ * Any value refuses the start: RPA Control must not start
  * with its machine side on when someone asked for it off, and a warning in a log is easily missed.
  */
 const REMOVED_MACHINES = `${ROLES.control.settingsPrefix}MACHINES`;

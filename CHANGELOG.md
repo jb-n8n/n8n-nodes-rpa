@@ -8,20 +8,23 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Added
 
-- RPA Control: `RPA_CONTROL_MACHINES=off` runs it for work queues only, for example for browser bots with no Windows
-  machine. It then takes no enrollment and no machine or worker connection, and has no data channels, machine list
-  or pool capacity. A request to one of those paths gets the answer of a path that does not exist. The admin API, the
-  `control` commands and the console refuse enrollment tokens, machines, pools, and client keys for pools or
-  read-only keys. The machine metrics are left out. Nothing is deleted, and the default, `on`, changes nothing.
-- RPA Control: `entrypoint.sh init` makes the first-run files of a single-host stack: a database password, and a
-  private certificate authority with one server certificate (default name `rpa-control`, or each `--host`). The
-  authority's private key is never written, so nothing can sign a second certificate under it. A second run changes
-  nothing, a half-made set is refused with what to do, and `init --new-certificate` renews.
-- RPA Control: `entrypoint.sh queue-key <queue>[,<queue>…]`, run inside the container, makes the work queues that do
+- **RPA Queue**, a second image built from the code of RPA Control (`docker build --target queue images/control`).
+  It holds the work queues and nothing else. It takes no enrollment and no machine or worker connection, and has no
+  data channels, machine list or pool capacity. A request to one of those paths gets the answer of a path that does
+  not exist, and the admin API, the `control` commands and the console refuse enrollment tokens, machines, pools, and
+  client keys for pools or read-only keys. Its settings are `RPA_QUEUE_*`, its metrics `rpa_queue_*`, its audit
+  events have the source `rpa-queue`, and its files are under `/opt/rpa-queue` and `/var/lib/rpa-queue`. No setting
+  turns one image into the other, and each refuses a setting of the other by name.
+- RPA Queue and RPA Control: `entrypoint.sh init` makes the first-run files of a single-host stack: a database
+  password, and a private certificate authority with one server certificate (default name `rpa-queue` or
+  `rpa-control`, or each `--host`). The authority's private key is never written, so nothing can sign a second
+  certificate under it. A second run changes nothing, a half-made set is refused with what to do, and
+  `init --new-certificate` renews.
+- RPA Queue: `entrypoint.sh queue-key <queue>[,<queue>…]`, run inside the container, makes the work queues that do
   not exist yet and one client key that reaches those queues and nothing else, with the admin key off. It prints the
   key alone on stdout and writes a `client-key.create` audit event with the actor `container-command`. Whoever can run
-  a command in the container can already read the database password, so this is no new right. Pools, read-only keys,
-  audit keys, tokens and machines stay with the admin key and the console.
+  a command in the container can already read the database password, so this is no new right. Read-only keys and
+  audit keys stay with the admin key and the console.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
   Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
@@ -68,6 +71,14 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Changed
 
+- Work queues live in RPA Queue, and RPA Control connects the Windows machines. RPA Control keeps serving the queues
+  it has for this release, the last that does: add, claim, complete, extend, defer, review and the client keys made
+  for them work as before, and its console says so on the Queues page. It makes no new queue and no new client key
+  for a queue (`409 queues_moved` on the admin API, and the same sentence from the `control` commands, the console and
+  `entrypoint.sh queue-key`).
+- RPA Queue and RPA Control each need a database of their own. A database records the service that migrated it first,
+  a database from 0.3.0 is RPA Control's, and the other service refuses to migrate it or to start on it (migration
+  0016).
 - The workflow file Import Steps writes and every `workflow new` pattern run the bot with Run Steps' **Steps From**
   set to **An Approved Bot**. A bot has one node less (no **Get active steps**) and no mapped Signature, Approved By
   or Expected Version. Workflows made before keep running as they are. What changes with it:
