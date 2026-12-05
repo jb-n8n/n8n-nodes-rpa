@@ -772,6 +772,20 @@ fairness rule between workflows. This is plain HTTP long polling: there is no qu
 last connections for short requests ([Connections RPA Control accepts](#connections-rpa-control-accepts)) gets the same
 answer at once instead of waiting.
 
+**Runs at once (RPA Queue).** In RPA Queue every queue feeds one thing, named when the queue is made: the browser
+service (`browser`) or one Windows pool (`pool:<name>`). Each thing fed has a limit on runs at once that a person sets
+(`POST /v1/admin/queues` `{name, feeds, limit?}` with the first queue that feeds it, then `POST /v1/admin/feeds`
+`{feeds, limit}`, `control feeds set`; `GET /v1/admin/feeds` lists them), shared by every queue that feeds it. A claim
+of such a queue hands out at most that limit minus the items in progress across those queues, and at most its own
+`limit` minus what its watcher holds; at the limit it waits, or answers `200 {"items": []}` when `waitMs` runs out, as
+when nothing is ready. A free place goes to the queue whose next item (by priority, then the oldest) has been ready
+longest: since it was added, since the time it was deferred to, or since it became `new` again. Only queues with a
+claim waiting that has room take part, and a queue keeps its turn for 3 seconds after its last claim ended, for the
+trigger's next poll, so a workflow that is switched off holds no place back. Whatever frees a place (a complete, a
+defer, a lock that runs out, a resolve, a raised limit) wakes the waiting claims of every queue of that thing. A lower
+limit cancels nothing: claims hand out nothing until fewer are in progress. The queues RPA Control made on 0.3.0 feed
+nothing and have no such limit.
+
 **The lock.** A queue's lock setting is the most one claim or extend is granted: **3,600 seconds** (one hour) unless
 set otherwise, the most a lock can be. This version has no admin option to change it. A claim asks for the lock it
 needs (`lockSeconds`), and a worker that asks for more holds an item longer when it crashes. An item whose work

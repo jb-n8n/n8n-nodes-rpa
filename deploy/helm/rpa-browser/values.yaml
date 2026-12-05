@@ -386,3 +386,131 @@ control:
   affinity: {}
   priorityClassName: ""
   serviceAccountName: ""
+
+# RPA Queue: the work queues of browser and desktop bots (the rpa-queue image, images/control), installed by this same
+# release beside the browser service. Off by default, so a release without it renders as before. Only n8n's pods
+# connect to it, from inside the cluster: its service listener is a ClusterIP Service on 443 with TLS in the pod, and
+# no load balancer, Ingress or proxy is in front. Its objects are named <release>-queue (the service listener's Service),
+# <release>-queue-admin (the admin listener's Service) and <release>-queue-migrate (the migration Job). Operator guide:
+# docs/install/rpa-queue-kubernetes.md. As for RPA Control, the chart never creates a Secret and never takes a secret as a
+# value: every secret comes from an existing Secret in the release namespace, mounted as a file (RPA Queue's *_FILE
+# settings). RPA Queue needs a database, a certificate and an admin key of its own: with control.enabled the chart
+# refuses RPA Control's. The values below mean what control's of the same name mean; what only the machines use is not
+# here.
+queue:
+  enabled: false
+  image:
+    # The published image, released with rpa-browser under the same version; set it for a mirror of your own.
+    repository: ghcr.io/jb-n8n/rpa-queue
+    # Empty tag and digest (the default): the tag is image.tag, the browser service's. A change of image.tag then also
+    # upgrades RPA Queue and runs its migration Job. Set tag or digest to pin RPA Queue on its own; set, it wins.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # 1 or 2, of which one leads and the other takes over (needs networkPolicy.enabled), as control.replicas.
+  replicas: 1
+  # The host names n8n dials (RPA_QUEUE_PUBLIC_HOSTS), lowercase, each with :port only when it is not 443. The first is
+  # the address client keys are bound to and the RPA Queue credential's URL in n8n, https://<first>. Empty (the
+  # default): the service listener's Service in the cluster, <release>-queue.<namespace>.svc.cluster.local, which the
+  # certificate must name. A cluster whose domain is not cluster.local, or a name of your own, goes here.
+  publicHosts: []
+  tls:
+    # Required: a Secret of type kubernetes.io/tls with the certificate chain for the first public host (the server's
+    # certificate first) and its unencrypted key: kubectl create secret tls rpa-queue-tls --cert=chain.pem --key=key.pem.
+    # Not control.tls.existingSecret. RPA Queue reads it at start: restart the Deployment after renewing it.
+    existingSecret: ""
+    certKey: tls.crt
+    keyKey: tls.key
+    # prefer or require (RPA_QUEUE_TLS_POST_QUANTUM), as control.tls.postQuantum.
+    postQuantum: prefer
+  database:
+    # Required: an existing Secret whose key holds the runtime role's postgres:// URL of RPA Queue's own database
+    # (RPA_QUEUE_DATABASE_URL_FILE), for example
+    # postgres://rpa_queue_app:<password>@db.example.com:5432/rpa_queue?sslmode=verify-full&sslrootcert=/etc/rpa-queue/database-ca/ca.crt
+    # Never RPA Control's database: each service needs a database of its own, and each refuses the other's.
+    urlSecret:
+      name: ""
+      key: url
+    # A ConfigMap holding the database server's CA certificate, mounted at /etc/rpa-queue/database-ca/ca.crt.
+    caConfigMap:
+      name: ""
+      key: ca.crt
+    poolMax: 10
+    allowNewerSchema: false
+    migrate:
+      enabled: true
+      # Required while enabled: an existing Secret whose key holds the owner role's postgres:// URL. Only the Job mounts it.
+      urlSecret:
+        name: ""
+        key: url
+  adminKey:
+    # The break-glass admin key for the `control` commands (RPA_QUEUE_ADMIN_KEY_FILE), as control.adminKey. Empty: the
+    # admin key is off. queue-key (the command that makes a queue and its client key) needs none.
+    existingSecret: ""
+    key: admin-key
+    expires: ""
+  # Audit delivery to your SIEM, as control.audit (source rpa-queue). Empty url: events stay in RPA Queue's database.
+  audit:
+    url: ""
+    hmacKeySecret:
+      name: ""
+      key: hmac-key
+    authorizationSecret:
+      name: ""
+      key: authorization
+    caConfigMap:
+      name: ""
+      key: ca.crt
+  # The admin console with single sign-on, as control.console, with its own client at the identity provider.
+  console:
+    issuer: ""
+    clientId: ""
+    clientSecret:
+      existingSecret: ""
+      key: client-secret
+    url: ""
+    rolesClaim: ""
+    roleMap: ""
+    caConfigMap:
+      name: ""
+      key: ca.crt
+    identityProviderTo: []
+  networkPolicy:
+    service:
+      # The service listener (8080) admits n8n's pods (n8n.podSelector, n8n.namespaceSelector) and nothing else. List here
+      # other n8n pods by their labels: the RPA Queue Trigger runs on n8n's main instance, so add it when n8n.podSelector
+      # names the workers only. Named namespaces and pods only (no ipBlock, no empty selector).
+      from: []
+    admin:
+      # Who may reach the admin listener (8081: admin API, /metrics), as control.networkPolicy.admin.from.
+      from: []
+    database:
+      # Required while networkPolicy.enabled: where RPA Queue's database is (egress on port).
+      to: []
+      port: 5432
+    audit:
+      # Required with queue.audit.url: where the collector is.
+      to: []
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  podDisruptionBudget:
+    enabled: true
+    maxUnavailable: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    # 1 GiB holds every connection the service listener allows (8192 by default) with room for two large queue adds.
+    limits:
+      memory: 1Gi
+  tmpVolume:
+    sizeLimit: 64Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  serviceAccountName: ""

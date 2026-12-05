@@ -91,7 +91,7 @@ Add `--project-id <id>` to work in that n8n project instead of your personal one
 ## RPA Control
 
 The `control` input installs RPA Control in the same release (the chart's `control` section). RPA Control is the control
-service: it holds the work queues of browser and desktop bots, and connects the Windows machines. It is `null` by
+service that connects the Windows machines. The work queues are in RPA Queue ([below](#rpa-queue)). It is `null` by
 default: not installed. Every secret is named by an existing Secret or ConfigMap and its key, never given, so none
 enters Terraform state:
 
@@ -149,6 +149,35 @@ Two replicas, of which one leads and the other takes over, are `replicas = 2` in
 The variable's description lists every field. What to create first, the TLS choices, audit delivery, the admin commands and upgrades:
 [RPA Control on Kubernetes and Amazon ECS](../../../../docs/install/rpa-control-kubernetes.md).
 
+## RPA Queue
+
+The `queue` input installs RPA Queue in the same release (the chart's `queue` section). RPA Queue holds the work queues
+of browser and desktop bots. Only n8n's pods reach it, inside the cluster. It is `null` by default: not installed. Its
+fields have the names of `control`'s, without those only the machines use. Every secret is named by an existing Secret
+or ConfigMap and its key, never given:
+
+```hcl
+  queue = {
+    tls_secret_name = "rpa-queue-tls"
+    database_url    = { secret_name = "rpa-queue-database" }
+    migrate_url     = { secret_name = "rpa-queue-database-owner" }
+    database_to     = [{ cidr = "10.0.21.0/24" }]
+  }
+```
+
+RPA Queue needs a database, a certificate and an admin key of its own. With `control` set, the module refuses
+RPA Control's. Without `public_hosts`, n8n reaches RPA Queue at its Service in the cluster,
+`https://<release_name>-queue.<namespace>.svc.cluster.local`, and the certificate must name that host. Its service
+listener admits the pods of `n8n_pod_selector`. List other n8n pods in `service_from`, for example the main instance
+when `n8n_pod_selector` names the workers only:
+
+```hcl
+    service_from = [{ pod_selector = { "app.kubernetes.io/component" = "main" } }]
+```
+
+The variable's description lists every field. What to create first, the queue key and how n8n connects:
+[RPA Queue on Kubernetes](../../../../docs/install/rpa-queue-kubernetes.md).
+
 ## Inputs
 
 | Name | Type | Default | Description |
@@ -176,8 +205,9 @@ The variable's description lists every field. What to create first, the TLS choi
 | `egress_fqdns` | `list(string)` | `[]` | Domain names the browser may reach (Cilium only). Lower case, one leading `*.` at most; never `*`, `*.*` or `*.<tld>`. |
 | `dns_ip_blocks` | `list(string)` | `[]` | More DNS servers by CIDR, allowed on port 53 next to kube-dns. With NodeLocal DNSCache, list `169.254.20.10/32`; it is the only address inside a metadata range the chart accepts, and only here. |
 | `resources` | `any` | `null` | Container resources. `null` keeps the chart's defaults (2 CPU / 4Gi). |
-| `extra_values` | `list(string)` | `[]` | More chart values as YAML maps, merged after the module's own (for example `nodeSelector`, `tolerations` or `podDisruptionBudget`). They may not set `fullnameOverride`, `nameOverride`, `token`, `n8n`, `networkPolicy`, `egress` or `control`. Those are module inputs, and the endpoint output depends on the names. |
+| `extra_values` | `list(string)` | `[]` | More chart values as YAML maps, merged after the module's own (for example `nodeSelector`, `tolerations` or `podDisruptionBudget`). They may not set `fullnameOverride`, `nameOverride`, `token`, `n8n`, `networkPolicy`, `egress`, `control` or `queue`. Those are module inputs, and the endpoint output depends on the names. |
 | `control` | `object` | `null` | RPA Control in the same release; see [RPA Control](#rpa-control). |
+| `queue` | `object` | `null` | RPA Queue in the same release; see [RPA Queue](#rpa-queue). |
 | `timeout_seconds` | `number` | `600` | How long Helm waits for the rollout. |
 | `node_package_name` | `string` | `"n8n-nodes-rpa"` | The RPA node package, for `n8n_settings` and `configure_command`. |
 | `n8n_url` | `string` | `null` | n8n's base URL for `configure_command`. If it is `null`, the command has a placeholder. |
@@ -191,6 +221,8 @@ The variable's description lists every field. What to create first, the TLS choi
 | `configure_command` | The setup command, `npx '<node_package_name>@<version>' setup` with `--url` and `--browser-url`: put the version of the RPA node in your n8n in place of `<version>`. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment, so export them first; it never carries them, not even as placeholders. |
 | `autoscaling_mode` | The scaling mode the chart uses: `keda`, `hpa-cpu` or `none`. |
 | `control_address` | With `control`: the one address, `https://<first public host>`, for the machines and the RPA Control credential. `null` without it. |
+| `queue_address` | With `queue`: the address n8n reaches RPA Queue at, `https://<first public host>` or its Service in the cluster, for the RPA Queue credential. `null` without it. |
+| `queue_service` | With `queue`: the name of RPA Queue's Service and Deployment, `<release_name>-queue`. `null` without it. |
 
 The `n8n_settings` fields:
 - `executions_mode`: `"queue"`.

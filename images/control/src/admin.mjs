@@ -22,7 +22,9 @@
 //   POST /v1/admin/client-keys/<id>/values/<value id>/revoke
 //                                                  ends one value at once and the connections it opened here
 //   POST /v1/admin/client-keys/<id>/revoke        sets revoked_at once; ends the key's waiting connects and open channels here
-//   GET  /v1/admin/queues, POST /v1/admin/queues   the work queues; { name } makes one
+//   GET  /v1/admin/queues, POST /v1/admin/queues   the work queues, each with what it feeds when it feeds something;
+//                                                  { name, feeds, limit? } makes one that feeds feeds (browser or
+//                                                  pool:<name>), with limit when nothing feeds that yet (targets.mjs)
 //   GET  /v1/admin/audit                           the audit outbox: where events go (host only), the backlog, the
 //                                                  oldest undelivered event, the abandoned ones, the last delivery and error
 //
@@ -72,6 +74,7 @@ import {
 import { foldName, foldSql } from './names.mjs';
 import { IMAGE_ROLE, NO_MACHINES, QUEUES_MOVED } from './role.mjs';
 import { isSecret, sameHash } from './secrets.mjs';
+import { FeedsRefusal, makeQueue, parseFeeds, parseLimit, QUEUE_NAME_TAKEN, TARGET_TEXTS } from './targets.mjs';
 import { createToken, endToken, listTokens, TokenRequestError } from './tokens.mjs';
 
 /** The largest admin request body. */
@@ -82,7 +85,7 @@ export { MAX_KEY_SCOPE } from './client-keys.mjs';
 export function adminMessages(role) {
   return Object.freeze({
     unauthorized: `The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless ${role.product} is configured with one, and it expires.`,
-    name_taken: 'A queue of this name exists.',
+    name_taken: QUEUE_NAME_TAKEN,
     too_large: 'The request body is larger than the admin API accepts.',
     machines_off: NO_MACHINES,
     queues_moved: QUEUES_MOVED,
@@ -513,20 +516,26 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   admin.route('GET', '/v1/admin/audit', guarded('audit.status', async (req, res, ctx, used) => ctx.json(200, await auditStatus(pool, config.audit, { except: used.id }))));
 
   // ---- queues
+  // A queue that feeds nothing (RPA Control's) is listed as before, without feeds.
   admin.route('GET', '/v1/admin/queues', guarded('queues.list', async (req, res, ctx) => {
-    const { rows } = await pool.query(`SELECT name, created_at FROM queues ORDER BY ${foldSql('name')}`);
-    return ctx.json(200, { queues: rows.map((r) => ({ name: r.name, createdAt: iso(r.created_at) })) });
+    const { rows } = await pool.query(`SELECT name, created_at, target FROM queues ORDER BY ${foldSql('name')}`);
+    return ctx.json(200, { queues: rows.map((r) => ({ name: r.name, createdAt: iso(r.created_at), ...(r.target == null ? {} : { feeds: r.target }) })) });
   }));
   admin.route(
     'POST',
     '/v1/admin/queues',
     !role.newQueues ? refusedRoute('queues_moved', 'queues.create') : guarded('queues.create', withBody(async (body, ctx) => {
       if (!matchesFormat('name', body.name)) throw new BadRequest('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
+      const feeds = parseFeeds(body.feeds);
+      if (feeds === undefined) throw new BadRequest('feeds', TARGET_TEXTS.feeds(role.product));
+      const limit = body.limit === undefined ? undefined : typeof body.limit === 'number' ? parseLimit(body.limit) : undefined;
+      if (body.limit !== undefined && limit === undefined) throw new BadRequest('limit', TARGET_TEXTS.limit);
       try {
-        const { rows } = await pool.query('INSERT INTO queues (name) VALUES ($1) RETURNING name, created_at', [body.name]);
-        return ctx.json(201, { name: rows[0].name, createdAt: iso(rows[0].created_at) });
+        const made = await makeQueue(pool, { name: body.name, feeds, limit, by: ADMIN_KEY_ACTOR });
+        log.info('work queue made', { queue: made.name, feeds: made.feeds, limit: made.limit, feedsMade: made.feedsMade });
+        return ctx.json(201, { name: made.name, createdAt: made.createdAt, feeds: made.feeds, limit: made.limit });
       } catch (err) {
-        if (err?.code === '23505') return ctx.error(409, 'name_taken', texts.name_taken);
+        if (err instanceof FeedsRefusal) return ctx.error(err.status, err.code, err.message);
         throw err;
       }
     })),

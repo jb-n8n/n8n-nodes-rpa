@@ -191,7 +191,8 @@ in `rpa-queue-secrets` needs no backup either: it always has an end, and a new o
 | `revoked_keys` | The public keys of revoked machines: never accepted again |
 | `tokens` | Enrollment tokens as SHA-256 hashes, with their pool, uses left and expiry (168 hours at most) |
 | `client_keys` | Client keys: the SHA-256 hash of each value (one, or two while a key is rotated), the pools and queues it reaches or that it is an audit key, the pools a read-only key reads, expiry, when it was revoked |
-| `queues` | Each work queue: its name, how many attempts an item gets, the longest lock a claim gets, how many days finished items are kept |
+| `queues` | Each work queue: its name, how many attempts an item gets, the longest lock a claim gets, how many days finished items are kept, and in RPA Queue what it feeds |
+| `queue_targets` | In RPA Queue, what the work queues feed (the browser service or a Windows pool), each with its limit on runs at once and who set it. Empty in RPA Control |
 | `items` | The items of each work queue: reference, payload, priority, status (`new`, `deferred`, `in_progress`, `done`, `failed`, `review`), attempts, the lock and the client key that holds it, the result or error |
 | `audit_outbox`, `audit_sequences` | Audit events until they are delivered (the RPA node's events posted with an audit key among them), and the numbering of the events RPA Control writes |
 | `leader`, `forward_key` | The lease that decides which replica leads, and the key the replicas share to pass admin requests on ([Two replicas](../../images/control/README.md#two-replicas)) |

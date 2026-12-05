@@ -288,7 +288,7 @@ variable "resources" {
 }
 
 variable "extra_values" {
-  description = "More chart values as YAML maps, merged after the module's own (for example nodeSelector, tolerations or podDisruptionBudget). They may not set fullnameOverride, nameOverride, token, n8n, networkPolicy, egress or control: those are module inputs, and the endpoint output depends on the names."
+  description = "More chart values as YAML maps, merged after the module's own (for example nodeSelector, tolerations or podDisruptionBudget). They may not set fullnameOverride, nameOverride, token, n8n, networkPolicy, egress, control or queue: those are module inputs, and the endpoint output depends on the names."
   type        = list(string)
   default     = []
 
@@ -300,10 +300,10 @@ variable "extra_values" {
     condition = alltrue([
       for v in var.extra_values : length(setintersection(
         toset(try(keys(yamldecode(v)), [])),
-        toset(["fullnameOverride", "nameOverride", "token", "n8n", "networkPolicy", "egress", "control"]),
+        toset(["fullnameOverride", "nameOverride", "token", "n8n", "networkPolicy", "egress", "control", "queue"]),
       )) == 0
     ])
-    error_message = "extra_values may not set fullnameOverride, nameOverride, token, n8n, networkPolicy, egress or control: use the module's inputs (the endpoint output and the NetworkPolicy follow them)."
+    error_message = "extra_values may not set fullnameOverride, nameOverride, token, n8n, networkPolicy, egress, control or queue: use the module's inputs (the endpoint output and the NetworkPolicy follow them)."
   }
 }
 
@@ -332,8 +332,7 @@ variable "n8n_url" {
 
 variable "control" {
   description = <<-EOT
-    RPA Control, the control service that holds the work queues and connects the Windows machines, installed by the
-    same release (the chart's control section; docs/install/rpa-control-kubernetes.md). Null: not installed. Every secret is named by an existing Secret
+    RPA Control, the control service that connects the Windows machines, installed by the same release (the chart's control section; docs/install/rpa-control-kubernetes.md). Null: not installed. Every secret is named by an existing Secret
     (or ConfigMap) and key, never given: the chart mounts it as a file.
     replicas: 1 (the default), or 2 of which one leads and the other takes over when it stops or is lost (needs
     network_policy_enabled: the admin hop between them runs behind it). More than 2 is refused: one replica serves at a
@@ -556,5 +555,220 @@ variable "control" {
       )
     )
     error_message = "control.audit needs url, the collector's https:// address (no query, user name or #fragment), hmac_key.secret_name (the Secret with the key that signs every delivery), authorization.secret_name when authorization is given, and to (where the collector is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled."
+  }
+}
+
+variable "queue" {
+  description = <<-EOT
+    RPA Queue, the service that holds the work queues of browser and desktop bots, installed by the same release (the
+    chart's queue section; docs/install/rpa-queue-kubernetes.md). Null: not installed. The inputs mean what control's of
+    the same name mean, without those only the machines use. Every secret is named by an existing Secret (or ConfigMap)
+    and key, never given: the chart mounts it as a file. RPA Queue needs a database, a certificate and an admin key of
+    its own: with control set, the module refuses RPA Control's.
+    replicas: 1 (the default), or 2 of which one leads (needs network_policy_enabled).
+    image: the rpa-queue image: repository defaults to ghcr.io/jb-n8n/rpa-queue; without a tag or digest the tag is
+    image.tag, the browser's.
+    public_hosts: the host names n8n dials. Empty (the default): the Service in the cluster,
+    <release_name>-queue.<namespace>.svc.cluster.local. The first is the queue_address output.
+    tls_secret_name: the kubernetes.io/tls Secret whose certificate names the first public host. RPA Queue serves TLS
+    itself, inside the cluster only.
+    database_url, database_ca, migrate and migrate_url: as control's, for RPA Queue's own database.
+    admin_key: the Secret holding the break-glass admin key, and when it expires (RFC 3339). Null: the admin key is off.
+    The queue-key command, which makes a queue and its client key, needs none.
+    service_from: other n8n pods that may reach the service listener besides n8n_pod_selector's (the main instance,
+    which runs the RPA Queue Trigger, when n8n_pod_selector names the workers only), each { pod_selector } with an
+    optional namespace_selector. admin_from: named namespaces and pods that may reach the admin listener. database_to:
+    where the database is, { cidr } or { pod_selector and/or namespace_selector }.
+    service_monitor, audit and console: as control's.
+  EOT
+  type = object({
+    replicas = optional(number, 1)
+    image = optional(object({
+      repository = optional(string, "ghcr.io/jb-n8n/rpa-queue")
+      tag        = optional(string, "")
+      digest     = optional(string, "")
+    }), {})
+    public_hosts    = optional(list(string), [])
+    tls_secret_name = string
+    database_url = object({
+      secret_name = string
+      key         = optional(string, "url")
+    })
+    database_ca = optional(object({
+      config_map_name = string
+      key             = optional(string, "ca.crt")
+    }))
+    database_pool_max  = optional(number, 10)
+    allow_newer_schema = optional(bool, false)
+    migrate            = optional(bool, true)
+    migrate_url = optional(object({
+      secret_name = string
+      key         = optional(string, "url")
+    }))
+    admin_key = optional(object({
+      secret_name = string
+      key         = optional(string, "admin-key")
+      expires     = optional(string, "")
+    }))
+    service_from = optional(list(object({
+      pod_selector       = map(string)
+      namespace_selector = optional(map(string))
+    })), [])
+    admin_from = optional(list(object({
+      pod_selector       = optional(map(string))
+      namespace_selector = optional(map(string))
+    })), [])
+    database_to = optional(list(object({
+      pod_selector       = optional(map(string))
+      namespace_selector = optional(map(string))
+      cidr               = optional(string)
+    })), [])
+    database_port = optional(number, 5432)
+    service_monitor = optional(object({
+      enabled  = optional(bool, false)
+      interval = optional(string, "30s")
+      labels   = optional(map(string), {})
+    }), {})
+    audit = optional(object({
+      url = string
+      hmac_key = object({
+        secret_name = string
+        key         = optional(string, "hmac-key")
+      })
+      authorization = optional(object({
+        secret_name = string
+        key         = optional(string, "authorization")
+      }))
+      ca = optional(object({
+        config_map_name = string
+        key             = optional(string, "ca.crt")
+      }))
+      to = optional(list(object({
+        pod_selector       = optional(map(string))
+        namespace_selector = optional(map(string))
+        cidr               = optional(string)
+      })), [])
+    }))
+    console = optional(object({
+      issuer    = string
+      client_id = string
+      client_secret = object({
+        secret_name = string
+        key         = optional(string, "client-secret")
+      })
+      url         = string
+      roles_claim = optional(string, "")
+      role_map    = optional(string, "")
+      ca = optional(object({
+        config_map_name = string
+        key             = optional(string, "ca.crt")
+      }))
+      identity_provider_to = optional(list(object({
+        pod_selector       = optional(map(string))
+        namespace_selector = optional(map(string))
+        cidr               = optional(string)
+      })), [])
+    }))
+    resources = optional(any)
+  })
+  default = null
+
+  # Terraform 1.11 evaluates both sides of || and &&, so each rule starts with a null check in a conditional.
+  validation {
+    condition = var.queue == null ? true : (
+      contains([1, 2], var.queue.replicas) && (var.queue.replicas == 1 || var.network_policy_enabled)
+    )
+    error_message = "queue.replicas must be 1 or 2 (one replica leads at a time, so a third adds no capacity), and 2 needs network_policy_enabled: the replica that does not lead passes admin requests on to the leader's admin listener, which is on the pod's address only behind the NetworkPolicy."
+  }
+  validation {
+    condition = var.queue == null ? true : (
+      length(var.queue.image.repository) > 0 && (length(var.queue.image.tag) > 0 || length(var.queue.image.digest) > 0 || length(var.image.tag) > 0) &&
+      (var.queue.image.digest == "" || can(regex("^sha256:[a-f0-9]{64}$", var.queue.image.digest)))
+    )
+    error_message = "queue.image needs a repository, and a tag or a digest (sha256:<64 hex characters>) unless image has a tag, which it then takes."
+  }
+  validation {
+    condition = var.queue == null ? true : (
+      length(var.queue.public_hosts) <= 32 &&
+      alltrue([for h in var.queue.public_hosts : can(regex("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$", h))])
+    )
+    error_message = "queue.public_hosts takes up to 32 lowercase host names, each with an optional :port, no scheme or path (rpa-queue.example.com), or none for the Service's name in the cluster."
+  }
+  validation {
+    condition     = var.queue == null ? true : var.queue.tls_secret_name != ""
+    error_message = "queue.tls_secret_name is required: set it to a kubernetes.io/tls Secret whose certificate names the host n8n dials (by default <release_name>-queue.<namespace>.svc.cluster.local)."
+  }
+  validation {
+    condition = var.queue == null ? true : (
+      var.queue.database_url.secret_name != "" && (!var.queue.migrate || try(var.queue.migrate_url.secret_name, "") != "") &&
+      floor(var.queue.database_pool_max) == var.queue.database_pool_max && var.queue.database_pool_max >= 1 && var.queue.database_pool_max <= 100
+    )
+    error_message = "queue needs database_url.secret_name, migrate_url.secret_name while migrate is true (the owner role, for the migration Job), and database_pool_max from 1 to 100."
+  }
+  validation {
+    condition = var.queue == null ? true : (
+      var.queue.admin_key == null ? true :
+      can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$", var.queue.admin_key.expires))
+    )
+    error_message = "queue.admin_key needs expires, an RFC 3339 time when the admin key stops working (2027-01-31T00:00:00Z)."
+  }
+  # Each service needs its own: a database belongs to one of the two, and a key or certificate works at one only.
+  validation {
+    condition = var.queue == null || var.control == null ? true : length(setintersection(
+      toset([for u in [var.queue.database_url, var.queue.migrate_url] : "${u.secret_name}/${u.key}" if u != null]),
+      toset([for u in [var.control.database_url, var.control.migrate_url] : "${u.secret_name}/${u.key}" if u != null]),
+    )) == 0
+    error_message = "queue.database_url or queue.migrate_url names the Secret and key of control's database: RPA Queue and RPA Control each need a database of their own, so make a database and its two roles for RPA Queue and point queue.database_url and queue.migrate_url at their URLs."
+  }
+  validation {
+    condition     = var.queue == null || var.control == null ? true : var.queue.tls_secret_name != var.control.tls_secret_name
+    error_message = "queue.tls_secret_name is control's certificate: RPA Queue needs a certificate of its own, so make a kubernetes.io/tls Secret for the host n8n dials and set queue.tls_secret_name to it."
+  }
+  validation {
+    condition = var.queue == null || var.control == null ? true : (
+      var.queue.admin_key == null || var.control.admin_key == null ? true : var.queue.admin_key.secret_name != var.control.admin_key.secret_name
+    )
+    error_message = "queue.admin_key names control's admin key Secret: RPA Queue needs an admin key of its own, so make a new key in its own Secret and set queue.admin_key.secret_name to it."
+  }
+  validation {
+    condition = var.queue == null ? true : alltrue([
+      for p in var.queue.service_from : length(p.pod_selector) > 0 && (p.namespace_selector == null ? true : length(p.namespace_selector) > 0)
+    ])
+    error_message = "queue.service_from admits other n8n pods by their labels only: each entry needs a pod_selector, and no selector may be empty."
+  }
+  validation {
+    condition = var.queue == null ? true : alltrue([
+      for p in var.queue.admin_from : (p.pod_selector != null || p.namespace_selector != null) &&
+      (p.pod_selector == null ? true : length(p.pod_selector) > 0) && (p.namespace_selector == null ? true : length(p.namespace_selector) > 0)
+    ])
+    error_message = "queue.admin_from admits named namespaces and pods only: no empty selector."
+  }
+  validation {
+    condition = var.queue == null ? true : alltrue([
+      for p in concat(var.queue.database_to, try(var.queue.console.identity_provider_to, [])) :
+      (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))
+    ])
+    error_message = "Each queue.database_to and queue.console.identity_provider_to entry is either { cidr } or { pod_selector and/or namespace_selector }."
+  }
+  validation {
+    condition     = var.queue == null ? true : (!var.network_policy_enabled || length(var.queue.database_to) > 0)
+    error_message = "queue needs database_to (where its database is) while network_policy_enabled."
+  }
+  validation {
+    condition = var.queue == null ? true : (
+      !var.queue.service_monitor.enabled || (var.network_policy_enabled && length(var.queue.admin_from) > 0)
+    )
+    error_message = "queue.service_monitor needs network_policy_enabled and admin_from (your Prometheus pods): otherwise /metrics is on the loopback or blocked."
+  }
+  validation {
+    condition = var.queue == null ? true : (
+      var.queue.audit == null ? true : (
+        can(regex("^https://[A-Za-z0-9.-]+(:[1-9][0-9]{0,4})?(/[^\\s?#]*)?$", var.queue.audit.url)) &&
+        var.queue.audit.hmac_key.secret_name != "" && try(var.queue.audit.authorization.secret_name, "-") != "" &&
+        alltrue([for p in var.queue.audit.to : (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))]) &&
+        (!var.network_policy_enabled || length(var.queue.audit.to) > 0)
+      )
+    )
+    error_message = "queue.audit needs url, the collector's https:// address (no query, user name or #fragment), hmac_key.secret_name (the Secret with the key that signs every delivery), authorization.secret_name when authorization is given, and to (where the collector is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled."
   }
 }

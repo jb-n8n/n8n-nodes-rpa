@@ -79,9 +79,10 @@ const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete
 export const WITH_QUEUE_ONLY = ['queue', 'queue-key-file', 'queue-ca-file', 'url', 'api-key', 'no-api-key', 'allow-http', 'project-id', 'reuse-project-credentials', 'verbose'];
 /**
  * The help's line for browser bots that work a queue, in the compose stack to come: the key queue-key prints goes into
- * RPA_QUEUE_KEY of this command's process, as the README's quick start passes RPA_BROWSER_TOKEN.
+ * RPA_QUEUE_KEY of this command's process, as the README's quick start passes RPA_BROWSER_TOKEN. The queue feeds the
+ * browser service, with the stack's four browser sessions at once as its limit on runs at once.
  */
-export const QUEUE_EXAMPLE = 'RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem';
+export const QUEUE_EXAMPLE = 'RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 4)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem';
 export const USAGE = [
   'Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]',
   '',
@@ -294,7 +295,8 @@ export const WORKFLOW_COPY_ENTRY_USAGE = [
 export const CONTROL_USAGE = [
   'Usage: npx n8n-nodes-rpa control <command> [--admin-url <url>] (--admin-key-file <file> | --admin-key-stdin) [--json]',
   '',
-  "An RPA Control admin's commands, through its admin API. A person runs them, with RPA Control's admin key.",
+  "An admin's commands, through the admin API of RPA Control, or of RPA Queue for work queues. A person runs them, with",
+  "that service's admin key. Each service refuses the other's commands in one sentence.",
   '',
   '  control token --pool <pool> [--uses <n>] [--hours <n>]',
   '                         makes an enrollment token for a pool: 1 to 500 uses (default 1), valid 1 to 168 hours',
@@ -331,8 +333,10 @@ export const CONTROL_USAGE = [
   '                         turns a client key off at once (the id is in control key list): workers that use it are',
   '                         refused, and its connections on the replica that answers are ended. With --value, only that',
   '                         value (as control key rotate and control key list show it) and the connections it opened.',
-  '  control queue create <name>',
-  '                         makes a work queue. A client key reaches it once it names it (control key create --queues).',
+  '  control queue create <name> --feeds browser|pool:<name> [--limit <n>]',
+  '                         makes a work queue in RPA Queue (--admin-url: its admin listener). It feeds the browser',
+  '                         service or one Windows pool; the first queue that feeds a thing gives its --limit, the most',
+  '                         runs at once (1 to 10000). A client key reaches it once it names it: control key create --queues.',
   '  control item resolve <id> --to new|done|failed',
   '                         decides an item in review (the id is in the review mail and List Review Items): new runs it',
   '                         again, so a write that went out may be made twice; done and failed end it.',

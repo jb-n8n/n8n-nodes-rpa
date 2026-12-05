@@ -2,8 +2,9 @@
 
 **For:** the platform operator who runs RPA Control on a cluster or on Amazon ECS. **What:** RPA Control with the Helm chart or the ECS module, from the database and the secrets to two replicas.
 
-RPA Control is the control service: it holds the work queues, which browser bots and desktop bots both use, and
-connects the Windows machines that run desktop bots. [The compose install](rpa-control.md) runs it on one Docker host.
+RPA Control is the control service that connects the Windows machines that run desktop bots. The work queues are in
+RPA Queue, which the same chart installs ([RPA Queue on Kubernetes](rpa-queue-kubernetes.md)).
+[The compose install](rpa-control.md) runs RPA Control on one Docker host.
 This page runs it the way a cluster runs other services: with the `rpa-browser` Helm chart (or the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, which installs that chart) on
 Kubernetes, and with the `aws-ecs-control` Terraform module on Amazon ECS ([Amazon ECS](#amazon-ecs), at the end).
 
@@ -320,24 +321,12 @@ control:
   the last delivery error, with the admin key on. Without it, the `rpa_control_audit_*` metrics show the backlog and
   the failures ([Audit events](../reference/audit-events.md)).
 
-### Work queues only
+### Work queues
 
-RPA Control with no Windows machine holds the work queues of browser bots (pattern `queue-work-items-browser`). n8n is
-then its only client, so nothing outside the cluster needs to reach it:
-
-- Keep TLS in the pod with `control.service.type` at `ClusterIP`, the default, and no `loadBalancerSourceRanges`. Make
-  the one address resolve to the Service inside the cluster, as [TLS in the pod](#tls-in-the-pod) says for n8n. The
-  certificate must still be for that name, because n8n checks it.
-- The chart needs a peer in `control.networkPolicy.service.from` while `networkPolicy.enabled`. List n8n's pods there,
-  with the labels of `n8n.podSelector`.
-- The database may be on the PostgreSQL server n8n uses: make RPA Control's own database and roles there as in
-  [2. The database](#2-the-database), never n8n's database or its role, and point `control.database.urlSecret` and
-  `control.database.migrate.urlSecret` at their URLs (section 3). `control.networkPolicy.database.to` is that server.
-- Make queues and client keys with `control queue create <name>` and `control key create --queues <name>`
-  ([6. Admin commands](#6-admin-commands)). No enrollment token.
-
-On Amazon ECS the same install sets `load_balancer.allowed_cidrs` to an empty list and keeps `internal = true`, the
-default: only `n8n_security_group_ids` reach the load balancer.
+Work queues are not RPA Control's on Kubernetes. Install RPA Queue with `queue.enabled` in the same release, as
+[RPA Queue on Kubernetes](rpa-queue-kubernetes.md) shows. RPA Control on 0.3.0 still serves the queues made in it
+before, for this release only. To move them:
+[Move the work queues from RPA Control](rpa-queue-kubernetes.md#move-the-work-queues-from-rpa-control).
 
 ## 5. Install
 
@@ -554,6 +543,9 @@ database owner's password (**The owner's credential**, below). The tasks sit beh
 load balancer on 443 ([module README](../../deploy/terraform/modules/aws-ecs-control/README.md),
 [example](../../deploy/terraform/examples/ecs-control)). The one address rule is the same; the module's
 `control_address` output is that address, and its `notes` output lists what is left after `terraform apply`.
+
+The work queues on ECS are in RPA Queue, which the `aws-ecs-queue` module runs with this module's resources, behind an
+internal load balancer that only n8n reaches: [RPA Queue on Amazon ECS](rpa-queue-ecs.md).
 
 ```hcl
 module "rpa_control" {

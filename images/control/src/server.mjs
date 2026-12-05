@@ -277,8 +277,11 @@ export function createControl({
   forwarding.attach(admin);
   const health = createHealth({ pool: healthPool, ...healthOptions });
   // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read. Without the
-  // machine side its series are left out (metrics.mjs). The names have the role's prefix.
-  const metrics = createMetrics({ pool, audit: config.audit, machines: config.role.machines, prefix: config.role.metricsPrefix, ...metricsOptions });
+  // machine side its series are left out (metrics.mjs); RPA Queue adds its series per thing its queues feed. The names
+  // have the role's prefix.
+  const metrics = createMetrics({
+    pool, audit: config.audit, machines: config.role.machines, feeds: config.role.newQueues, prefix: config.role.metricsPrefix, ...metricsOptions,
+  });
   // On every replica: the service listener's open connections, read at each scrape (SERVICE_MAX_CONNECTIONS).
   metrics.provide({ leader: () => leader.isLeader(), serviceConnections: () => service.connections() });
 

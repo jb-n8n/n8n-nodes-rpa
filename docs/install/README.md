@@ -36,7 +36,9 @@ Windows package for desktop bots.
 3. **A browser**, for browser bots: the image `ghcr.io/jb-n8n/rpa-browser:0.3.0` (from the `browser-v0.3.0` tag, with a
    build attestation), the compose stack, or a hosted one ([Where the browser runs](#where-the-browser-runs)).
 4. **RPA Queue**, for work queues: the compose stack starts it and its PostgreSQL, and one command connects n8n
-   ([RPA Queue: install](rpa-queue.md)). Its image is `ghcr.io/jb-n8n/rpa-queue`, built from `images/control`.
+   ([RPA Queue: install](rpa-queue.md)). Its image is `ghcr.io/jb-n8n/rpa-queue`, built from `images/control`. With
+   the Helm chart: [RPA Queue on Kubernetes](rpa-queue-kubernetes.md). On Amazon ECS:
+   [RPA Queue on Amazon ECS](rpa-queue-ecs.md), with a module of its own.
 5. **RPA Control**, for desktop bots: the image `ghcr.io/jb-n8n/rpa-control:0.3.0`. In the compose
    stack, once its secret files and certificate are made, `docker compose --profile control up --build -d` adds it and
    its PostgreSQL ([RPA Control: install](rpa-control.md)); with the Helm chart or on Amazon ECS:

@@ -411,7 +411,7 @@ const commands = (/^export const USAGE = `([^`]*)`/m.exec(adminCli)?.[1] ?? '').
 const flags = [...(/const FLAGS = new Set\(\[([^\]]*)\]\)/.exec(adminCli)?.[1] ?? '').matchAll(/'(--[a-z]+)'/g)].map((m) => m[1]);
 /** Every `control <command> --option ...` a page runs is one the image has. */
 function expectControlCommands(page: string, atLeast: number) {
-  const used = [...page.matchAll(/(?:entrypoint\.sh |`)control ((?:key |token |queue |item )?[a-z]+)((?: --[a-z]+ [^ `]+)*)/g)];
+  const used = [...page.matchAll(/(?:entrypoint\.sh |`)control ((?:key |token |queue |item |feeds )?[a-z]+)((?: --[a-z]+ [^ `]+)*)/g)];
   expect(used.length).toBeGreaterThanOrEqual(atLeast);
   for (const [text, command, options] of used) {
     expect(commands, text).toContain(command);

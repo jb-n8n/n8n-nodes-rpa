@@ -50,3 +50,13 @@ output "control_address" {
   description = "RPA Control's one address, https://<first public host>: the machines' -ControlUrl and the RPA Control credential's URL in n8n. Null without control."
   value       = var.control == null ? null : "https://${var.control.public_hosts[0]}"
 }
+
+output "queue_address" {
+  description = "The address n8n reaches RPA Queue at, https://<first public host>: the RPA Queue credential's URL in n8n. Without queue.public_hosts, the Service in the cluster. Null without queue."
+  value       = var.queue == null ? null : "https://${try(var.queue.public_hosts[0], "${var.release_name}-queue.${var.namespace}.svc.cluster.local")}"
+}
+
+output "queue_service" {
+  description = "The name of RPA Queue's Service (443, inside the cluster), in the release namespace. The queue-key command runs in its Deployment of the same name. Null without queue."
+  value       = var.queue == null ? null : "${var.release_name}-queue"
+}

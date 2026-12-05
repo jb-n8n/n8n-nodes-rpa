@@ -46,6 +46,8 @@ export const CONSOLE_RIGHTS = Object.freeze({
   'client-keys.rotate': 'admin',
   'client-keys.revoke-value': 'admin',
   'queues.create': 'admin',
+  // The most runs at once of what work queues feed: how hard RPA drives the browser service or a pool.
+  'feeds.set': 'admin',
   'sessions.end': 'admin',
 });
 

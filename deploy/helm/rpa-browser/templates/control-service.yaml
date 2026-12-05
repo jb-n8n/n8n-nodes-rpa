@@ -12,7 +12,7 @@ metadata:
   name: {{ include "rpa-browser.controlName" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
+    {{- include "rpa-browser.componentLabels" (dict "root" . "key" "control" "component" "control") | nindent 4 }}
   {{- with $c.service.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -27,7 +27,7 @@ spec:
   {{- end }}
   {{- end }}
   selector:
-    {{- include "rpa-browser.controlSelectorLabels" . | nindent 4 }}
+    {{- include "rpa-browser.componentSelectorLabels" (dict "root" . "key" "control") | nindent 4 }}
   ports:
     - name: service
       port: {{ ternary 443 80 (eq $c.tls.mode "pod") }}
@@ -35,23 +35,6 @@ spec:
       protocol: TCP
 {{- if .Values.networkPolicy.enabled }}
 ---
-# The admin listener (admin API, /metrics), inside the cluster only and behind its own NetworkPolicy. Never on a load
-# balancer or an Ingress.
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ include "rpa-browser.controlName" . }}-admin
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control-admin") | nindent 4 }}
-spec:
-  type: ClusterIP
-  selector:
-    {{- include "rpa-browser.controlSelectorLabels" . | nindent 4 }}
-  ports:
-    - name: admin
-      port: 8081
-      targetPort: admin
-      protocol: TCP
+{{- include "rpa-browser.componentAdminService" (dict "root" . "key" "control") }}
 {{- end }}
 {{- end }}

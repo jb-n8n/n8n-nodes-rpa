@@ -3,7 +3,10 @@
 # pod that stays Terminating until its session ends; then helm upgrade of the same release with the chart's control:
 # section (RPA Control built from images/control, a Postgres in the cluster): a fake machine enrolls through the
 # Service, an admin call answers, and an HTTPS receiver in the cluster verifies the signed audit events (the job fails
-# unless the enrollment's arrives and verifies). One job: the RPA Control part adds a few minutes to a short run. Runs on
+# unless the enrollment's arrives and verifies); then the chart's queue: section beside it (RPA Queue built from
+# images/control with --target queue, on a second Postgres, behind the NetworkPolicies): its migration Job, one leader of
+# two pods, queue-key, and a pod with n8n's labels that adds, claims and completes an item. One job: the RPA Control and
+# RPA Queue parts add a few minutes each to a short run. Runs on
 # pull requests that touch either image, deploy/ or this file, nightly on main, and on demand. Uses no repository
 # secrets: every key, password and certificate is made at run time and never printed.
 # Actions are pinned by full commit SHA (the same ones as ci.yml); downloaded tools by version and SHA-256 (the

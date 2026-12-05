@@ -128,7 +128,7 @@ Set the image's repository to your registry and pin the digest from section 3:
 | --- | --- |
 | The chart `deploy/helm/rpa-browser` | `image.repository` and `image.digest`; with RPA Control, `control.image.repository` and `control.image.digest` |
 | The Terraform module `k8s-browser` | `image = { repository, digest }`; with RPA Control, `control.image` the same way |
-| Amazon ECS (`aws-ecs-browser`, `aws-ecs-control`) | `image = "<registry>/<name>@sha256:<digest>"` |
+| Amazon ECS (`aws-ecs-browser`, `aws-ecs-control`, `aws-ecs-queue`) | `image = "<registry>/<name>@sha256:<digest>"` |
 | Docker by hand | `docker run ... registry.example.com/rpa/rpa-browser@sha256:<digest>` ([n8n operator reference](../reference/operator.md#where-the-browser-runs)) |
 
 The chart and the Terraform modules are folders of this repository, not files of the release: take them from the tag
