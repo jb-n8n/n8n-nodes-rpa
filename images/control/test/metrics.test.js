@@ -138,6 +138,32 @@ test('without an audit address nothing waits for delivery: pending and lag are 0
   assert.match(text, /^# HELP rpa_control_audit_outbox_lag_seconds .*0 when none waits, or when no audit address is set/m);
 });
 
+test('with the machine side off (RPA_CONTROL_MACHINES=off) its series are absent, not 0, and the machines table is not read', async () => {
+  const pool = fakePool({ machines: [{ status: 'active', n: '4' }], queues: [{ queue: 'invoices', status: 'new', n: '7' }] });
+  const metrics = createMetrics({ pool, cacheMs: 0, machines: false });
+  metrics.provide({ leader: () => true, auditDelivered: () => 2 });
+  const text = await metrics.render();
+  const s = parse(text);
+  for (const name of ['rpa_control_machines_connected', 'rpa_control_channels_open', 'rpa_control_runs_waiting', 'rpa_control_data_channel_open_timeouts_total', 'rpa_control_machines']) {
+    assert.equal(s.filter((x) => x.name === name).length, 0, `${name}: no sample`);
+    assert.doesNotMatch(text, new RegExp(`^# (?:HELP|TYPE) ${name} `, 'm'), `${name}: no HELP or TYPE line`);
+  }
+  assert.equal(pool.statements.filter((t) => /FROM machines/.test(t)).length, 0, 'no read of the machines table');
+  assert.equal(value(s, 'rpa_control_database_up'), 1);
+  assert.equal(value(s, 'rpa_control_leader'), 1);
+  assert.equal(value(s, 'rpa_control_audit_delivered_total'), 2);
+  assert.equal(value(s, 'rpa_control_queue_items', 'queue="invoices",status="new"'), 7, 'the queues as with on');
+  assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 0);
+  // A source given anyway changes nothing.
+  metrics.provide({ machinesConnected: () => 3, runsWaiting: () => 5 });
+  const again = parse(await metrics.render());
+  assert.equal(again.filter((x) => x.name === 'rpa_control_machines_connected' || x.name === 'rpa_control_runs_waiting').length, 0);
+  // On, the default, they are there.
+  const on = parse(await createMetrics({ pool: fakePool(), cacheMs: 0 }).render());
+  assert.equal(value(on, 'rpa_control_runs_waiting'), 0);
+  assert.equal(value(on, 'rpa_control_machines', 'status="active"'), 0);
+});
+
 test('a database that fails: database_up 0, the live numbers shown, no error text', async () => {
   const metrics = createMetrics({ pool: fakePool({ fail: true }), cacheMs: 0 });
   metrics.provide({ machinesConnected: () => 2 });

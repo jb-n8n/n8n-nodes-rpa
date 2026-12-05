@@ -18,6 +18,10 @@
 // outbox keeps every event and is the record): the pending and lag gauges are then 0 and not read at all, so the
 // events stored over the years cost the scrape nothing, and an alert on the lag does not fire for an install that
 // delivers nowhere.
+//
+// With the machine side off (RPA_CONTROL_MACHINES=off) its series are not in a scrape at all, not even as 0:
+// rpa_control_machines_connected, rpa_control_channels_open, rpa_control_runs_waiting,
+// rpa_control_data_channel_open_timeouts_total and rpa_control_machines, whose read of the machines table is not made.
 import { sendError } from './http.mjs';
 
 const MACHINE_STATUSES = ['pending', 'active', 'revoked', 'released'];
@@ -55,6 +59,11 @@ const SOURCES = {
   auditFailures: 'rpa_control_audit_delivery_failures_total',
   leader: 'rpa_control_leader',
 };
+/**
+ * The series of the machine side: left out, not shown as 0, with RPA_CONTROL_MACHINES=off, so that a queues-only install
+ * shows no machine offline and no run waiting, and no alert on them fires.
+ */
+const MACHINE_SOURCES = new Set(['machinesConnected', 'channelsOpen', 'runsWaiting', 'openTimeouts']);
 /** The sources whose sample is left out, not shown as 0, when they give no number: a wrong count would mislead. */
 const LEFT_OUT_WHEN_UNREAD = new Set(['serviceConnections']);
 
@@ -95,13 +104,15 @@ export const METRICS_DEFAULTS = Object.freeze({ cacheMs: 5_000, timeoutMs: 3_000
 
 /**
  * @param {{ pool: { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> }, audit?: { endpoint?: object },
- *   cacheMs?: number, timeoutMs?: number }} options audit: config.audit; with no endpoint (no audit address) nothing
- *   waits for delivery, so the pending and lag gauges are 0 and not read. Without the option the outbox is read as with
- *   an audit address.
+ *   machines?: boolean, cacheMs?: number, timeoutMs?: number }} options audit: config.audit; with no endpoint (no audit
+ *   address) nothing waits for delivery, so the pending and lag gauges are 0 and not read. Without the option the
+ *   outbox is read as with an audit address. machines: false with RPA_CONTROL_MACHINES=off, which leaves the machine
+ *   side's series out (default true).
  */
-export function createMetrics({ pool, audit, cacheMs = METRICS_DEFAULTS.cacheMs, timeoutMs = METRICS_DEFAULTS.timeoutMs }) {
+export function createMetrics({ pool, audit, machines: machineSide = true, cacheMs = METRICS_DEFAULTS.cacheMs, timeoutMs = METRICS_DEFAULTS.timeoutMs }) {
   const delivers = audit === undefined || audit.endpoint !== undefined;
   const live = Object.fromEntries(Object.keys(SOURCES).map((k) => [k, () => 0]));
+  const sources = Object.entries(SOURCES).filter(([key]) => machineSide || !MACHINE_SOURCES.has(key));
   let last; // { at, db }
   let inFlight;
 
@@ -112,7 +123,7 @@ export function createMetrics({ pool, audit, cacheMs = METRICS_DEFAULTS.cacheMs,
     try {
       await q('BEGIN READ ONLY');
       await q(`SET LOCAL statement_timeout = ${Math.trunc(timeoutMs)}`);
-      const machines = await q(QUERIES.machines);
+      const machines = machineSide ? (await q(QUERIES.machines)).rows : undefined;
       const queues = await q(QUERIES.queues, [QUEUE_STATUSES]);
       const outbox = { pending: 0, abandoned: (await q(OUTBOX_QUERIES.abandoned)).rows[0]?.abandoned, lag: 0 };
       if (delivers) {
@@ -121,7 +132,7 @@ export function createMetrics({ pool, audit, cacheMs = METRICS_DEFAULTS.cacheMs,
         outbox.lag = (await q(OUTBOX_QUERIES.lag)).rows[0]?.lag ?? 0;
       }
       await q('COMMIT');
-      return { machines: machines.rows, queues: queues.rows, outbox };
+      return { machines, queues: queues.rows, outbox };
     } catch (err) {
       failed = true;
       throw err;
@@ -181,7 +192,7 @@ export function createMetrics({ pool, audit, cacheMs = METRICS_DEFAULTS.cacheMs,
       };
       const db = await database();
       gauge('rpa_control_database_up', [['', db ? 1 : 0]]);
-      for (const [key, name] of Object.entries(SOURCES)) {
+      for (const [key, name] of sources) {
         let v;
         try {
           v = await live[key]();
@@ -192,8 +203,10 @@ export function createMetrics({ pool, audit, cacheMs = METRICS_DEFAULTS.cacheMs,
         else gauge(name, [['', v ?? 0]]);
       }
       if (db) {
-        const byStatus = new Map(db.machines.map((r) => [r.status, r.n]));
-        gauge('rpa_control_machines', MACHINE_STATUSES.map((s) => [`{status="${s}"}`, byStatus.get(s) ?? 0]));
+        if (db.machines) {
+          const byStatus = new Map(db.machines.map((r) => [r.status, r.n]));
+          gauge('rpa_control_machines', MACHINE_STATUSES.map((s) => [`{status="${s}"}`, byStatus.get(s) ?? 0]));
+        }
         gauge(
           'rpa_control_queue_items',
           db.queues.filter((r) => QUEUE_STATUSES.includes(r.status)).map((r) => [`{queue="${label(r.queue)}",status="${r.status}"}`, r.n]),

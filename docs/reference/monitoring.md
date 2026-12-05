@@ -67,6 +67,11 @@ and `rpa_control_database_up` is `0`.
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries of this replica that failed since it started |
 
+An RPA Control for work queues only (`RPA_CONTROL_MACHINES=off`) has no `rpa_control_machines_connected`,
+`rpa_control_channels_open`, `rpa_control_runs_waiting`, `rpa_control_data_channel_open_timeouts_total` or
+`rpa_control_machines`. The series are absent, not `0`, so no alert below fires for them, and the dashboard's machine
+panels show no data.
+
 ## Load the files
 
 ### The alert rules

@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs';
 import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { adminOrigin, NOT_LEADER_TEXT, runAdminCli, USAGE } from '../src/admin-cli.mjs';
+import { ADMIN_MESSAGES } from '../src/admin.mjs';
+import { CLIENT_KEY_ERRORS } from '../src/client-keys.mjs';
 import { TEST_PASSWORD } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
@@ -235,6 +237,31 @@ test('when no replica leads (a takeover, or no database) or the leader cannot be
   // Another 503 is still said as it came.
   const busy = await cli(['machines'], { answer: () => ({ status: 503, body: { error: 'unavailable', message: 'The database does not answer.' } }) });
   assert.match(busy.err, /^RPA Control refused: unavailable/);
+});
+
+test('with the machine side off (RPA_CONTROL_MACHINES=off), every command about tokens, machines and pools prints the service\'s one sentence that names the setting, exit 2', async () => {
+  for (const [argv, message] of [
+    [['token', '--pool', 'finance'], ADMIN_MESSAGES.machines_off],
+    [['token', 'list'], ADMIN_MESSAGES.machines_off],
+    [['token', 'revoke', '00000000-0000-0000-0000-000000000001'], ADMIN_MESSAGES.machines_off],
+    [['machines'], ADMIN_MESSAGES.machines_off],
+    [['pools'], ADMIN_MESSAGES.machines_off],
+    [['approve', 'PC-01'], ADMIN_MESSAGES.machines_off],
+    [['release', 'PC-01'], ADMIN_MESSAGES.machines_off],
+    [['revoke', 'PC-01'], ADMIN_MESSAGES.machines_off],
+    [['key', 'create', '--pools', 'finance', '--queues', 'invoices'], CLIENT_KEY_ERRORS.machines_off.message],
+    [['key', 'create', '--read-only', '--pools', 'finance'], CLIENT_KEY_ERRORS.machines_off.message],
+  ]) {
+    const r = await cli(argv, { answer: () => ({ status: 409, body: { error: 'machines_off', message } }) });
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.equal(r.out, '', argv.join(' '));
+    assert.equal(r.err, `${message}\n`, argv.join(' '));
+    assert.match(r.err, /RPA_CONTROL_MACHINES=off/, 'it names the setting');
+    assert.equal(r.sent.length, 1, 'sent once: the service decides, not the command line');
+  }
+  for (const message of [ADMIN_MESSAGES.machines_off, CLIENT_KEY_ERRORS.machines_off.message]) {
+    assert.equal(message.split('. ').length, 1, `one sentence: ${message}`);
+  }
 });
 
 test('the admin listener is reached on the loopback when it listens on every address, and as configured otherwise', async () => {

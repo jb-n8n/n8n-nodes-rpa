@@ -326,6 +326,25 @@ test('Kubernetes service links (a Service named rpa-control) are neither warned 
   assert.deepEqual(c.service, { host: undefined, port: 8080, maxConnections: 8192 }, 'not taken for a setting');
 });
 
+test('RPA_CONTROL_MACHINES: on by default and with on, off with off; any other value is refused at start', () => {
+  assert.equal(load(base).machines, 'on', 'every install that does not set it keeps the machine side');
+  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: 'on' }).machines, 'on');
+  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: 'off' }).machines, 'off');
+  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: ' off ' }).machines, 'off', 'spaces at either end are ignored, as for every setting');
+  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: '' }).machines, 'on', 'empty is unset');
+  for (const wrong of ['0', '1', 'OFF', 'On', 'false', 'no', 'disabled', `off${PASSWORD}`]) {
+    refused(() => load({ ...base, RPA_CONTROL_MACHINES: wrong }), /^RPA_CONTROL_MACHINES must be on or off$/);
+  }
+  assert.deepEqual(load({ ...base, RPA_CONTROL_MACHINES: 'off' }).warnings, [], 'a setting of this version');
+});
+
+test('RPA_CONTROL_MACHINES: a misspelling is refused naming it, and it is close to no other setting', () => {
+  for (const name of ['RPA_CONTROL_MACHINE', 'RPA_CONTROL_MACHNES', 'rpa_control_machines']) {
+    refused(() => load({ ...base, [name]: 'off' }), new RegExp(`^${name} is not a setting; did you mean RPA_CONTROL_MACHINES\\?`));
+  }
+  assert.equal(closeSetting('RPA_CONTROL_APPROVE_NEW_MACHINE'), 'RPA_CONTROL_APPROVE_NEW_MACHINES', 'the switch of approval keeps its own misspellings');
+});
+
 test('no setting of ours can be mistaken for a Kubernetes service link', () => {
   for (const name of Object.keys(SETTINGS)) {
     assert.ok(name.startsWith('RPA_CONTROL_'), name);

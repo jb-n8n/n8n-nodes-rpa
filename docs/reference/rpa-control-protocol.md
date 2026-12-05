@@ -958,6 +958,14 @@ while it handles a request answers `not_leader` too, possibly after it read the 
 nothing. On the admin listener (the admin API) the replica that does not lead passes the request on to the leader and returns its
 answer; it answers `503` `not_leader` only when no replica leads or the leader's admin listener cannot be reached.
 
+## Without the machine side
+
+An RPA Control started with `RPA_CONTROL_MACHINES=off` holds work queues only. It has no machine leg, worker leg, data
+channel, enrollment, machine list or pool capacity: a request to any of their paths, plain or upgraded, is answered as
+a path that does not exist, `404` with the error `not_found`, before anything of the request is read. A machine takes
+it as any other 4xx (P: it waits and asks again), and a worker as well (S: it stops). The work queues, the review list
+and the audit intake are the same as with the machine side on.
+
 ## Resumable data channel
 
 A data channel as described above lives as long as its two connections: when the worker's connection or the machine's

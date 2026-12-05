@@ -100,6 +100,25 @@ test('start: with a database at the schema of this build, both listeners serve /
     assert.equal(started.leader, false, 'another replica holds the lease: this one follows, and /healthz is still true');
     assert.equal(started.requirePolicy, false, 'the switches in force: requirePolicy');
     assert.equal(started.approveNewMachines, true, 'the switches in force: approveNewMachines (RPA_CONTROL_APPROVE_NEW_MACHINES=1)');
+    assert.equal(started.machines, 'on', 'the mode that runs: the machine side, by default');
+  } finally {
+    await control?.close(100);
+    await stub.close();
+  }
+});
+
+test('start: with RPA_CONTROL_MACHINES=off the start line says so, /healthz is served, and enrollment is a path that does not exist', { timeout: 10_000 }, async () => {
+  const stub = await startPgStub();
+  const { log, entries } = memoryLog();
+  let control;
+  try {
+    control = await start(testConfig({ RPA_CONTROL_MACHINES: 'off' }, stub.url()), { log, listen: LOOPBACK });
+    const started = entries().find((e) => e.msg === 'started');
+    assert.equal(started.machines, 'off', 'the mode that runs');
+    for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
+    assert.equal(control.registry, undefined, 'no machine registry');
+    const enroll = await get(control.address('service'), '/v1/enroll', { method: 'POST', body: '{}' });
+    assert.deepEqual([enroll.status, JSON.parse(enroll.body).error], [404, 'not_found']);
   } finally {
     await control?.close(100);
     await stub.close();
