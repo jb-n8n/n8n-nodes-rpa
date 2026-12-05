@@ -998,7 +998,7 @@ describe('Run Steps: Wait for a Free Browser Session', () => {
     expect(d).toMatchObject({ code: 'busy', cause: 'no_free_session', nothingWritten: true, submitted: false, message: NO_SESSION, guidance: NO_FREE_SESSION_GUIDANCE });
     expect(d.controlError).toBeUndefined();
     expect(NO_FREE_SESSION_GUIDANCE).toBe(
-      'Every session of the browser service was in use for the whole wait, so nothing ran: the browser service is at its limit. Run it later; if it keeps happening, raise Options → Wait for a Free Browser Session (at most 600 seconds), add browser capacity (more replicas or more sessions per replica), or start fewer runs at once.',
+      'No session of the browser service was free for the whole wait, so nothing ran: every session was in use, or the browser service was shutting down. Run it later; if it keeps happening, raise Options → Wait for a Free Browser Session (at most 600 seconds), add browser capacity (more replicas or more sessions per replica), or start fewer runs at once.',
     );
     expect(NO_FREE_SESSION_GUIDANCE).not.toMatch(/credential|token/i);
     const err = await executeRunSteps(ctx({}), engine).catch((e: unknown) => e);
@@ -1008,7 +1008,7 @@ describe('Run Steps: Wait for a Free Browser Session', () => {
   });
   it('the other ways a browser is not there keep browser_unavailable and its guidance, with no cause', async () => {
     for (const message of [
-      'The browser service at wss://browser.example.net/pw was shutting down and took no new browser session within the wait of 300 s. Run again once it is back, or run more than one replica of it.',
+      'The browser server at wss://browser.example.net/pw refused the token. Check the Token in the RPA Browser credential.',
       'Could not connect to the browser server at wss://browser.example.net/pw.',
     ]) {
       const [data] = await executeRunSteps(ctx({ continueOnFail: true }), fakeEngine(() => taskFail('browser_unavailable', message)));

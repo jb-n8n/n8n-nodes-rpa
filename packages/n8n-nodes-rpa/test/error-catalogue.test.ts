@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { blockedActionAddress, type ErrorCode } from 'n8n-rpa-engine';
 import { CONTROL_OUTCOME_UNKNOWN, controlOutcomeUnknown } from '../../engine/src/desktop/control-client.js';
-import { browserDraining, CONTROL_MACHINE_GAVE, noFreeBrowserSession, runnerTooOldFor } from '../../engine/src/messages.js';
+import { CONTROL_MACHINE_GAVE, noFreeBrowserSession, runnerTooOldFor } from '../../engine/src/messages.js';
 import {
   CAUSES, CHECKED_NOT_RUN, CODE_REFUSED_GUIDANCE, CONFIG_GUIDANCE, DECIDED_BY, decidedByFor, decisionFor, ERRORS_DOCS, errorCatalogue, GUIDANCE, guidanceFor,
   CONTROL_MACHINE_GAVE_WORDS, CONTROL_MACHINE_TOO_OLD_GUIDANCE, LOCK_LOST_GUIDANCE, LOGIN_PAGE_GUIDANCE, MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, NO_FREE_SESSION_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE, OUTCOME_UNKNOWN_WORDS, VALUE_NOT_TAKEN_GUIDANCE,
@@ -164,8 +164,8 @@ describe('the error catalogue', () => {
     expect(catalogue.codes.find((c) => c.code === 'busy')!.causes).toContainEqual(expect.objectContaining({ fix: NO_FREE_SESSION_GUIDANCE, decidedBy: 'agent' }));
     expect(NO_FREE_SESSION_GUIDANCE).toContain('Wait for a Free Browser Session');
     expect(NO_FREE_SESSION_GUIDANCE).not.toMatch(/credential|token/i);
-    // A draining replica that never freed up, and every other browser failure, keep the code's own fix.
-    expect(guidanceFor('browser_unavailable', browserDraining('ws://browser:3000/', 300))).toBe(GUIDANCE.browser_unavailable);
+    // Every other browser failure (unreachable, a refused token) keeps the code's own fix.
+    expect(guidanceFor('browser_unavailable', 'The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.')).toBe(GUIDANCE.browser_unavailable);
     // The Site Login's lock keeps the busy code's own fix.
     expect(guidanceFor('busy', 'another run using this Site Login is in progress')).toBe(GUIDANCE.busy);
   });
