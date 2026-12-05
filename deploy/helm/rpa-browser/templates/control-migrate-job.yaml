@@ -57,7 +57,7 @@ spec:
                 - ALL
           env:
             - name: RPA_CONTROL_PUBLIC_HOSTS
-              value: {{ join "," $c.publicHosts | quote }}
+              value: {{ include "rpa-browser.controlPublicHosts" . | quote }}
             - name: RPA_CONTROL_DATABASE_URL_FILE
               value: /run/secrets/rpa-control/database/url
             - name: RPA_CONTROL_ALLOW_NEWER_SCHEMA

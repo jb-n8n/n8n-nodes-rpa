@@ -143,6 +143,22 @@ the client secret named by its Secret; the chart checks them, and it needs `netw
     }
 ```
 
+For work queues only, with no Windows machine, set `machines = false` in `control` (`RPA_CONTROL_MACHINES=off`). Only
+n8n's pods connect then, from inside the cluster: `public_hosts` and `service_from` may stay empty, the one address is
+the service listener's Service (`https://<release_name>-control.<namespace>.svc.cluster.local`, which the certificate
+must name), and the module refuses what only machines use (`tls_mode = "proxy"`, `ingress`, a `LoadBalancer`,
+`load_balancer_source_ranges`, `approve_new_machines`, `require_policy`):
+
+```hcl
+  control = {
+    machines        = false
+    tls_secret_name = "rpa-control-tls"
+    database_url    = { secret_name = "rpa-control-database" }
+    migrate_url     = { secret_name = "rpa-control-database-owner" }
+    database_to     = [{ cidr = "10.0.20.0/24" }]
+  }
+```
+
 Two replicas, of which one leads and the other takes over, are `replicas = 2` in `control` (1 by default; 2 needs
 `network_policy_enabled`; more are refused): [Two replicas](../../../../docs/install/rpa-control-kubernetes.md#8-two-replicas).
 
@@ -190,7 +206,7 @@ The variable's description lists every field. What to create first, the TLS choi
 | `n8n_settings` | An object with four fields; see the list below this table. |
 | `configure_command` | The setup command, `npx '<node_package_name>@<version>' setup` with `--url` and `--browser-url`: put the version of the RPA node in your n8n in place of `<version>`. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment, so export them first; it never carries them, not even as placeholders. |
 | `autoscaling_mode` | The scaling mode the chart uses: `keda`, `hpa-cpu` or `none`. |
-| `control_address` | With `control`: the one address, `https://<first public host>`, for the machines and the RPA Control credential. `null` without it. |
+| `control_address` | With `control`: the one address, `https://<first public host>`, for the machines and the RPA Control credential (with `machines = false` and no public host, the service listener's Service in the cluster). `null` without it. |
 
 The `n8n_settings` fields:
 - `executions_mode`: `"queue"`.

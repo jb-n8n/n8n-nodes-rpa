@@ -1,0 +1,15 @@
+# On top of control-pod.yaml: work queues only. The machine side off, no public host (the one address is then the
+# service listener's Service in the cluster), a ClusterIP Service without source ranges, nothing listed in the service
+# listener's peers (n8n's pods are its only peer), and no approval of machines. The rest of control-pod.yaml (two
+# replicas, the admin key, audit delivery, the console, the ServiceMonitor) stays as it is.
+control:
+  machines:
+    enabled: false
+  publicHosts: []
+  approveNewMachines: false
+  service:
+    type: ClusterIP
+    loadBalancerSourceRanges: []
+  networkPolicy:
+    service:
+      from: []
