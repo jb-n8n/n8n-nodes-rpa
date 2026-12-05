@@ -1783,7 +1783,7 @@ describe('Run Steps: key-pair approvals (pw-steps/3) need only the RPA Step Veri
       expect('key' in engine.calls[0].trust).toBe(false);
     }
   });
-  it('with RPA Step Signing attached, one hint per execution says Run Steps does not use it and to take it off; the credential is still not read', async () => {
+  it('with RPA Step Signing attached, one hint per execution says this run did not use it and to take it off; the credential is still not read', async () => {
     const UNUSED = { message: SIGNING_NOT_USED, type: 'warning', location: 'outputPane' };
     for (const signing of [{ keyType: 'ed25519', keyId: 'approvals-2026', privateKey: 'not read' }, { secretKey: KEY }] as Cred[]) {
       const { data, reads, hints } = await pw3Run(pw3Of(STEPS), { credentials: { [SIGNING_TYPE]: signing }, items: 2 });
@@ -1792,7 +1792,7 @@ describe('Run Steps: key-pair approvals (pw-steps/3) need only the RPA Step Veri
       expect(hints).toEqual([UNUSED]);
     }
     expect(SIGNING_NOT_USED).toBe(
-      'Run Steps does not use the RPA Step Signing credential attached to it: it checks approvals with RPA Step Verification. Take that credential off this node, so that the workflow that runs a bot does not hold the key that approves it.',
+      'This run did not use the RPA Step Signing credential attached to Run Steps: approvals are checked with RPA Step Verification. Take the credential off this node, so that the workflow that runs a bot does not hold a key that approves steps. If steps approved with an HMAC (0.2) key still run here, first put that Signing Key in the Legacy HMAC Key of an RPA Step Verification credential and attach that one.',
     );
   });
   it('without the verify credential a pw3 row refuses, and an HMAC key on the node is no fallback', async () => {
@@ -1872,7 +1872,7 @@ describe('Run Steps: HMAC approvals (pw-steps/2) until acceptHmacUntil', () => {
     const [data] = await executeRunSteps(h, engine);
     expect('key' in engine.calls[0].trust).toBe(false);
     expect(errorOf(data[0])).toMatch(/^script_untrusted: an HMAC signature \(pw-steps\/2\) is present but no key to check it is attached/);
-    // Run Steps does not use it: the same hint as beside a key-pair approval.
+    // This run did not use it: the same hint as beside a key-pair approval.
     expect(h.hints.map((x) => x.message)).toEqual([HINT.message, SIGNING_NOT_USED]);
   });
   it("refuse from the day after the policy's acceptHmacUntil, whatever the key, and the policy may not move the day later", async () => {

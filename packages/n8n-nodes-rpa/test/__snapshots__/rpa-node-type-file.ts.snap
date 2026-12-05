@@ -859,9 +859,8 @@ export interface PlaywrightV2Params {
      */
     waitForSession?: number | Expression<number>;
     /** Browser window size in pixels
-     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps"] }
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
      * @displayOptions.hide { /runsOn: ["desktop"] }
-     * @displayOptions.show { /operation: ["importSteps"] }
      * @default {"size":{"width":1280,"height":800}}
      */
     viewport?: {
@@ -879,15 +878,11 @@ export interface PlaywrightV2Params {
     };
   };
     /** Extra sites the browser may open or load files from, separated by commas. Exact hosts only, no wildcards. Leave empty when a Site Login is attached: the credential sets the allowed sites.
-     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps"] }
-     * @displayOptions.hide { /runsOn: ["desktop"] }
-     * @displayOptions.show { /operation: ["importSteps"] }
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
      */
     allowedHosts?: string | Expression<string>;
     /** Whether the allowed sites may be on a private network address, such as 10.x, 192.168.x or localhost. Must be set directly, not with an expression.
-     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps"] }
-     * @displayOptions.hide { /runsOn: ["desktop"] }
-     * @displayOptions.show { /operation: ["importSteps"] }
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
      * @default false
      */
     allowPrivateNetwork?: boolean;
@@ -970,15 +965,11 @@ export interface PlaywrightV2Params {
      */
     repairResetKey?: string;
     /** The workflow that returns the sign-in's one-time code when the sign-in takes it from a workflow ("source": "workflow"). It starts with an Execute Workflow Trigger, gets requestedAt and returns one item whose code field holds 6 to 10 digits; publish it first. In Import Steps, a recorded sign-in then takes its code from it (a step document sets "source" itself); give Run Steps the same workflow. Must be set directly, not with an expression.
-     * @displayOptions.show { /operation: ["runSteps"] }
-     * @displayOptions.hide { /runsOn: ["desktop"] }
-     * @displayOptions.show { /operation: ["importSteps"] }
+     * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
      */
     codeWorkflowId?: { __rl: true; mode: 'list' | 'id'; value: string | number; cachedResultName?: string; cachedResultUrl?: string };
     /** How long the sign-in waits for the One-Time Code Workflow. Max Seconds still bounds the whole run.
-     * @displayOptions.show { /operation: ["runSteps"] }
-     * @displayOptions.hide { /runsOn: ["desktop"] }
-     * @displayOptions.show { /operation: ["importSteps"] }
+     * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
      * @default 120
      */
     codeTimeout?: number | Expression<number>;
@@ -1024,15 +1015,13 @@ export interface PlaywrightV2Params {
      */
     handOverPool?: string;
     /** With a Site Login, a failed login stops further logins until its username, password or TOTP Secret is changed, which gets one try. If the login was right, or the account is unlocked now, change this value (for example to today's date) to allow the next login. Type it, not an expression: a login that fails stays blocked for the rest of the execution.
-     * @displayOptions.show { /operation: ["runSteps"] }
+     * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
      * @displayOptions.hide { /runsOn: ["desktop"] }
-     * @displayOptions.show { /operation: ["importSteps"] }
      */
     breakerResetKey?: string;
     /** When to attach a scrubbed browser trace as binary "trace"
-     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps"] }
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
      * @displayOptions.hide { /runsOn: ["desktop"] }
-     * @displayOptions.show { /operation: ["importSteps"] }
      * @default onFailure
      */
     saveTrace?: 'onFailure' | 'always' | 'never' | Expression<string>;

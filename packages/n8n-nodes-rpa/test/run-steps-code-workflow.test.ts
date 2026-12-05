@@ -47,23 +47,19 @@ function ctx(sub: Sub, over: Partial<HarnessOptions> = {}) {
 }
 
 describe('One-Time Code Workflow options', () => {
-  it('are Run Steps and Import Steps options with the documented names and defaults; a desktop Run Steps node does not offer them', () => {
+  it('are Run Steps and Import Steps options with the documented names and defaults', () => {
     const opts = optionsProperty.options as { name: string; displayName: string; default: unknown; type: string; displayOptions?: unknown }[];
     const wf = opts.find((o) => o.name === 'codeWorkflowId');
     const timeout = opts.find((o) => o.name === 'codeTimeout');
-    // One entry for Run Steps, hidden when Runs On is A Windows desktop app, and one for Import Steps, whatever its Runs On.
-    const RUN = { show: { '/operation': ['runSteps'] }, hide: { '/runsOn': ['desktop'] } };
-    const IMPORT = { show: { '/operation': ['importSteps'] } };
-    for (const name of ['codeWorkflowId', 'codeTimeout']) expect(opts.filter((o) => o.name === name).map((o) => o.displayOptions), name).toEqual([RUN, IMPORT]);
     // n8n's workflow selector, as its Execute Workflow node uses: by list or by ID, never an expression.
     expect(wf).toMatchObject({
-      displayName: 'One-Time Code Workflow', type: 'workflowSelector', default: '', noDataExpression: true, displayOptions: RUN,
+      displayName: 'One-Time Code Workflow', type: 'workflowSelector', default: '', noDataExpression: true, displayOptions: { show: { '/operation': ['runSteps', 'importSteps'] } },
     });
     expect(wf).not.toHaveProperty('placeholder');
     expect(wf).toMatchObject({
       description: 'The workflow that returns the sign-in\'s one-time code when the sign-in takes it from a workflow ("source": "workflow"). It starts with an Execute Workflow Trigger, gets requestedAt and returns one item whose code field holds 6 to 10 digits; publish it first. In Import Steps, a recorded sign-in then takes its code from it (a step document sets "source" itself); give Run Steps the same workflow. Must be set directly, not with an expression.',
     });
-    expect(timeout).toMatchObject({ displayName: 'Code Timeout (Seconds)', type: 'number', default: 120, displayOptions: RUN });
+    expect(timeout).toMatchObject({ displayName: 'Code Timeout (Seconds)', type: 'number', default: 120, displayOptions: { show: { '/operation': ['runSteps', 'importSteps'] } } });
   });
 
   it('are read with their defaults: no workflow, 120 s', () => {

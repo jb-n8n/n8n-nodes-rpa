@@ -135,14 +135,15 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
 | **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
-| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. When Runs On is **A Windows desktop app**, only the options a desktop run reads show: Name, Expected Version, Variables, Allow Unsigned Writes, Timeout, Max Seconds and Max Items, and with AI Repair also Max Agent Actions, Max LLM Tokens, Show the Model Screenshots and AI Repair Reset Key ([Runs On](#runs-on)). |
+| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. When Runs On is **A Windows desktop app**, the options shown are Name, Expected Version, Variables, Allow Unsigned Writes, One-Time Code Workflow, Code Timeout, Timeout, Max Seconds, Also Allow These Sites, Allow Private Network and Max Items, and with AI Repair also Max Agent Actions, Max LLM Tokens, Show the Model Screenshots and AI Repair Reset Key ([Runs On](#runs-on)). |
 
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
 **Desktop Connection** is **Through RPA Control**), **RPA Site Login** (optional,
 with it every allowed site comes from the credential), **RPA Step Verification** (when Require Signed Steps is on or a
 Signature is set: its public keys check key-pair approvals, and its Legacy HMAC Key checks HMAC ones), **RPA Step
 Signing** (only for HMAC approvals when the verify credential has no Legacy HMAC Key, with a hint to move the key
-there; never read for a key-pair approval, and when a run does not use it, a hint says to take it off the node), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
+there; never read for a key-pair approval, and when a run did not use it, a hint says to take it off the node, after
+moving any HMAC (0.2) key that older rows still need to the Legacy HMAC Key), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
 sites its values go to, see [Security](security.md#secret-variables)), and
 **RPA Redis** (optional, needed in queue mode with a Site Login). In version 2 its slot shows once **Share Login
 Breaker Across Workers (RPA Redis)** is on.
@@ -159,12 +160,16 @@ to check them against says `false` and succeeds. A count that does not match fai
 Run Steps and Import Steps have **Runs On**. It only chooses which credential slots and fields the node shows: on Run
 Steps, **A Windows desktop app** also hides **Start URL**, **Expected File (First Version)** and **Share Login Breaker
 Across Workers**, which a desktop run never reads, and **A browser** hides the desktop fields (**Desktop Connection**,
-**One Session for All Items**, **Show the Model Screenshots**). **A Windows desktop app** also hides the options a
-desktop run never reads (Viewport, Also Allow These Sites, Allow Private Network, One-Time Code Workflow, Code Timeout,
-Login Breaker Reset Key, Debug Trace) and those it refuses (ID Pattern, Stated Total Pattern, Required Fields, Text That
-Means No Results, Deliver Unconfirmed Rows). n8n leaves out the value of a field it hides, also when the node runs, so a
-desktop node saved with one of these options runs without it. With **Browser and desktop apps**, they all show, and
-desktop steps still refuse the ones they refused before. The steps
+**One Session for All Items**, **Show the Model Screenshots**). On Run Steps, **A Windows desktop app** also hides the
+options a desktop run never reads (Viewport, Login Breaker Reset Key, Debug Trace) and those it refuses (ID Pattern,
+Stated Total Pattern, Required Fields, Text That Means No Results, Deliver Unconfirmed Rows). On Import Steps it hides
+Viewport, Login Breaker Reset Key and Debug Trace too: with no browser and no Site Login, a desktop import tries and
+replays nothing, and the workflow file it writes does not carry them. Also Allow These Sites, Allow Private Network,
+One-Time Code Workflow and Code Timeout still show on both: a desktop run does not read them, but a desktop import
+writes them into the browser **Run steps** of its workflow file. n8n leaves out the value of a field it hides, also
+when the node runs, so a desktop node saved with one of these options runs without it, and a refused option no longer
+stops it. With **Browser and desktop apps**, they all show, and desktop steps still refuse the ones they refused
+before. The steps
 themselves decide where they run: desktop steps run on the desktop runner and browser steps in a browser, whatever it
 says. Type it. An expression shows every slot.
 
@@ -341,7 +346,8 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
   rows is checked with the `idPattern` its steps state ([ID Pattern](steps.md#id-pattern)).
 - **Options**: **Variables**, **One-Time Code Workflow**, **Code Timeout (Seconds)** (120) and **Login Breaker Reset Key**, as in
   Run Steps, and the quick operations' **Timeout (Seconds)**, **Max Seconds**, **Viewport**, **Also Allow These
-  Sites**, **Allow Private Network**, **Debug Trace** and **Max Items**. It has no **Wait for a Free Browser
+  Sites**, **Allow Private Network**, **Debug Trace** and **Max Items**. **A Windows desktop app** hides Viewport, Login
+  Breaker Reset Key and Debug Trace, which a desktop import never uses ([Runs On](#runs-on)). It has no **Wait for a Free Browser
   Session**: someone waits at the import form, so an import waits up to 60 seconds for a browser session, before its
   **Max Seconds**. **Approved Steps Workflow**: **RPA: Approved
   steps**, which the workflow file's **Get active steps** calls for the approved steps ([Templates](templates.md#rpa-approved-steps)); the setup

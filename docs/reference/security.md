@@ -150,7 +150,8 @@ either:
   policy's `maxApprovalDays`, or 3,660 days without one. Run Steps checks it with the public keys of the **RPA Step
   Verification** credential (its This Instance keys), only those listed in `signing.trustedKeys` of the
   [instance policy](instance-policy.md) when it lists any, and n8n's instance id. Run Steps needs no RPA Step Signing
-  for it and never reads one. When one is attached and a run does not use it, the run shows a hint to take it off.
+  for it and never reads one. When one is attached and a run did not use it, the run shows a hint to take it off,
+  after moving any HMAC key that older rows still need to the Legacy HMAC Key of RPA Step Verification.
 - **An HMAC approval** (`pw-steps/2`, the 0.2 kind), made with an HMAC RPA Step Signing key over the steps, their
   name, version and start site, the RPA Site Login's credential ID, and the approver. Run Steps checks it with the
   Legacy HMAC Key of the RPA Step Verification credential, or else with an HMAC RPA Step Signing credential on the
