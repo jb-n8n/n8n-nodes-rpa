@@ -1,6 +1,6 @@
-// `npx n8n-nodes-rpa setup`: --browser-url, --control and --replace-signing-key.
+// `npx n8n-nodes-rpa setup`: --browser-url, --control, --queue and --replace-signing-key.
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,7 +12,9 @@ import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { APPROVER } from './fixtures.js';
 import { harness } from './harness.js';
-import { BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, CONTROL_CONNECTED, CONTROL_REFUSED, Cred, Wf, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
+import { QUEUE_EXAMPLE, readOptions, USAGE, WITH_QUEUE_ONLY } from '../setup/options.mjs';
+import { QUEUE_NO_PROJECT } from '../setup/queue.mjs';
+import { BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, CONTROL_CONNECTED, CONTROL_REFUSED, QUEUE_CONNECTED, QUEUE_REFUSED, Cred, Wf, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
 import { ENV, setup, Fake, formsOf, credsOf, cliCreds, credOf, keyParts, publicOf, keyIdOf, KEY_ID_TODAY, count, expectNoSecrets, cliRoots, cleanCliRoots, cliN8n, imports, expectFilesGone, plain, lines } from './setup-helpers.js';
 
 afterEach(cleanCliRoots);
@@ -333,6 +335,224 @@ describe('--control: the RPA Control credential from a key file, stored with its
     expect(f.controls()).toHaveLength(1);
     expectFilesGone(f);
     expectNoSecrets(r.out + again.out, [key]);
+  });
+});
+
+describe('--queue: the RPA Queue credential from RPA_QUEUE_KEY or a key file, stored with its address, tested as the node tests it', () => {
+  // The client key is made at test time; it reaches the command only through its environment or a file only this user can read.
+  const keyFile = (text: string, mode = 0o600) => {
+    const dir = mkdtempSync(join(tmpdir(), 'rpa-queue-key-'));
+    cliRoots.push(dir);
+    const file = join(dir, 'client.key');
+    writeFileSync(file, text, { mode });
+    chmodSync(file, mode);
+    return file;
+  };
+  const newKey = (prefix = 'rpa_ck_') => `${prefix}${randomBytes(32).toString('base64url')}`;
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  const QUEUE_URL = 'https://queue.example.com';
+  /** --queue alone: nothing of the form's options beside it, so the run does only the RPA Queue credential. */
+  const queueOnly = (url: string, ...more: string[]) => ['setup', '--verbose', '--url', url, '--queue', QUEUE_URL, ...more];
+  const queueOf = (fake: Fake) => fake.state.credentials.filter((c) => c.type === 'rpaQueueApi');
+  const withKey = (key: string) => ({ ...ENV, RPA_QUEUE_KEY: key });
+  const posts = (fake: Fake, path: string) => fake.state.requests.filter((q) => q.method === 'POST' && q.path === path);
+
+  it('the option parser: --queue alone, with only the options that keep it alone, does only the credential; any other option runs the whole setup', () => {
+    const only = (...args: string[]) => (readOptions(['setup', ...args]) as { queueOnly: boolean }).queueOnly;
+    expect(only('--queue', QUEUE_URL)).toBe(true);
+    expect(only('--queue', QUEUE_URL, '--queue-key-file', 'k', '--queue-ca-file', 'ca.pem', '--url', 'https://n8n.example.com', '--project-id', 'P-team', '--reuse-project-credentials', '--verbose', '--no-api-key')).toBe(true);
+    expect(only('--queue', QUEUE_URL, '--control', 'https://rpa.example.com', '--control-key-file', 'k')).toBe(false);
+    expect(only('--queue', QUEUE_URL, '--approver', 'ops@example.com')).toBe(false);
+    expect(only('--queue', QUEUE_URL, '--browser-url', 'ws://browser:3000/')).toBe(false);
+    expect(only('--control', 'https://rpa.example.com', '--control-key-file', 'k')).toBe(false);
+    expect(only()).toBe(false);
+    expect(WITH_QUEUE_ONLY).toEqual(['queue', 'queue-key-file', 'queue-ca-file', 'url', 'api-key', 'no-api-key', 'allow-http', 'project-id', 'reuse-project-credentials', 'verbose']);
+  });
+
+  it('--queue alone: makes the credential from RPA_QUEUE_KEY with the key stored for the address, n8n tests it, nothing else is made; a second run keeps it', async () => {
+    const fake = await n8n();
+    // A first run makes the form, so that n8n's API tells which project is the API key owner's.
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const workflows = JSON.stringify(fake.state.workflows);
+    const before = credsOf(fake).length;
+    const seen = fake.state.requests.length;
+    const key = newKey();
+    const { cert } = selfSignedCert('queue.example.com');
+    const ca = keyFile(cert);
+    const r = await run(queueOnly(fake.url, '--queue-ca-file', ca), withKey(key));
+    expect(r.code, r.out).toBe(0);
+    const [queue] = queueOf(fake);
+    expect(queue).toMatchObject({ name: 'RPA Queue', projectId: HOME, data: { url: QUEUE_URL, clientKey: `${key}@queue.example.com:443`, ca: cert.trim() } });
+    // Only that credential: no form, no key pair, no workflow, no RPA Control.
+    expect(credsOf(fake)).toHaveLength(before + 1);
+    expect(JSON.stringify(fake.state.workflows)).toBe(workflows);
+    expect(fake.state.requests.slice(seen).filter((q) => q.method !== 'GET' && q.path.startsWith('/api/v1/workflows'))).toEqual([]);
+    expect(fake.state.credentials.filter((c) => c.type === 'rpaControlApi')).toEqual([]);
+    expect(posts(fake, `/api/v1/credentials/${queue.id}/test`)).toHaveLength(1);
+    expect(r.out).toContain(`testing  credential "RPA Queue" (id ${queue.id}): n8n connects to RPA Queue`);
+    expect(lines(r.stdout)).toContain('Made "RPA Queue".');
+    expect(r.stdout).toContain(`RPA Queue is connected (credential "RPA Queue" (id ${queue.id})). The test said: ${QUEUE_CONNECTED}\n`);
+    expect(lines(r.stdout)).toContain(`Next: pick "RPA Queue" (id ${queue.id}) on the RPA Queue Trigger and the work queue nodes of your new workflows. Workflows saved on 0.3.0 keep RPA Control on theirs.`);
+    expect(r.out).not.toContain('The import form is ready');
+    expectNoSecrets(r.out, [key, `${key}@queue.example.com:443`]);
+
+    // Again, with the key in a file: kept as it is, said, and tested again.
+    const again = await run(queueOnly(fake.url, '--queue-key-file', keyFile(`${newKey()}\n`)), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(queueOf(fake)).toEqual([queue]);
+    expect(again.stdout).toContain(`Your project has the RPA Queue credential "RPA Queue" (id ${queue.id}): it was kept as it is, so https://queue.example.com:443 and the key in --queue-key-file were not used. To use them, change its RPA Queue URL and Client Key in n8n.`);
+    expect(again.out).not.toContain('Made "RPA Queue".');
+    expectNoSecrets(again.out, [key]);
+  });
+
+  it('--queue alone: a key RPA Queue refuses is said with its reason, and the run ends with 0', async () => {
+    const fake = await n8n({ queueTest: 'error' });
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const key = newKey();
+    const r = await run(queueOnly(fake.url), withKey(key));
+    expect(r.code, r.out).toBe(0);
+    const [queue] = queueOf(fake);
+    expect(r.stdout).toContain(`RPA Queue is not connected yet (credential "RPA Queue" (id ${queue.id})).\n  Reason:     ${QUEUE_REFUSED}\n  What to do: correct the address or the client key, delete that credential in n8n, and run this again; or change the credential in n8n.\n`);
+    expectNoSecrets(r.out, [key]);
+  });
+
+  it('--queue alone, when n8n does not tell which project is yours: stops before anything is made, and says how to go on', async () => {
+    const fake = await n8n();
+    const key = newKey();
+    const r = await run(queueOnly(fake.url), withKey(key));
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain(QUEUE_NO_PROJECT);
+    expect(fake.state.credentials).toEqual([]);
+    expect(fake.state.requests.filter((q) => q.method !== 'GET')).toEqual([]);
+    expectNoSecrets(r.out, [key]);
+  });
+
+  it('--queue alone in a project with several RPA Queue credentials: none is picked by guess, nothing is made', async () => {
+    const A: Cred = { id: 'c-q1', name: 'RPA Queue', type: 'rpaQueueApi', data: { url: QUEUE_URL, clientKey: 'a' }, projectId: HOME };
+    const B: Cred = { ...A, id: 'c-q2', name: 'RPA Queue (finance)' };
+    const fake = await n8n({ credentials: [A, B] });
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const r = await run(queueOnly(fake.url), withKey(newKey()));
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain('Your project has several RPA Queue credentials, "RPA Queue" (id c-q1), "RPA Queue (finance)" (id c-q2), and this command does not pick one by guess.');
+    expect(queueOf(fake).map((c) => c.id)).toEqual(['c-q1', 'c-q2']);
+  });
+
+  it('an n8n that echoes the credential it was sent shows neither the key from RPA_QUEUE_KEY nor the value stored with its address', async () => {
+    const fake = await n8n({ echo: 'rpaQueueApi' });
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const key = newKey();
+    const r = await run(queueOnly(fake.url), withKey(key));
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).toContain('invalid clientKey: ');
+    expectNoSecrets(r.out, [key, `${key}@queue.example.com:443`, key.slice(0, 24)]);
+  });
+
+  it('refuses before anything is sent: the key in both places or in neither, a queue flag alone, the key in a flag, what the node would refuse; never shows the key', async () => {
+    const fake = await n8n();
+    const key = newKey();
+    const queueKeyInFlag = /An RPA Queue secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Queue, revoke this one, and give the new one in RPA_QUEUE_KEY or in a file for --queue-key-file\. Nothing was sent to n8n\./;
+    const cases: [string, string[], Record<string, string>, RegExp, string[]][] = [
+      ['both', queueOnly(fake.url, '--queue-key-file', keyFile(key)), withKey(key), /^Give the RPA Queue client key once: in RPA_QUEUE_KEY or in --queue-key-file, not both\.$/m, [key]],
+      ['neither', queueOnly(fake.url), ENV, /^--queue needs the client key RPA Queue made for this n8n: put it in RPA_QUEUE_KEY, or in a file for --queue-key-file\.$/m, []],
+      ['an empty RPA_QUEUE_KEY', queueOnly(fake.url), withKey(''), /^--queue needs the client key RPA Queue made for this n8n/m, []],
+      ['key file alone', ['setup', '--verbose', '--url', fake.url, '--queue-key-file', keyFile(key)], ENV, /--queue-key-file applies only with --queue, RPA Queue's address\./, [key]],
+      ['CA file alone', ['setup', '--verbose', '--url', fake.url, '--queue-ca-file', keyFile('x')], ENV, /--queue-ca-file applies only with --queue, RPA Queue's address\./, []],
+      ['key as the key file', queueOnly(fake.url, '--queue-key-file', key), ENV, queueKeyInFlag, [key]],
+      ['key after =', ['setup', '--url', fake.url, '--queue', QUEUE_URL, `--queue-key-file=${key}`], ENV, queueKeyInFlag, [key]],
+      ['key in the address', ['setup', '--url', fake.url, '--queue', `${QUEUE_URL}/?key=${key}`], withKey(newKey()), queueKeyInFlag, [key]],
+      ['key as the CA file', queueOnly(fake.url, '--queue-ca-file', key), withKey(newKey()), queueKeyInFlag, [key]],
+      ['key as the address of the only flag', ['setup', '--url', fake.url, '--queue', key], ENV, queueKeyInFlag, [key]],
+      ['no such file', queueOnly(fake.url, '--queue-key-file', '/nonexistent/rpa-secret-path/client.key'), ENV, /--queue-key-file: the file could not be read \(ENOENT\)\. Nothing was sent to n8n\./, ['rpa-secret-path']],
+      ['a key for another address', queueOnly(fake.url), withKey(`${key}@other.example.com`), /This client key belongs to other\.example\.com:443, not to queue\.example\.com:443 \(the RPA Queue URL\)/, [key]],
+      ['http to another host', ['setup', '--url', fake.url, '--queue', 'http://queue.example.com'], withKey(key), /The RPA Queue URL in the RPA Queue credential is refused/, [key]],
+      ['an admin key', queueOnly(fake.url), withKey(newKey('rpa_ak_')), /admin key, which never goes into n8n/, []],
+    ];
+    for (const [name, args, env, message, secrets] of cases) {
+      const r = await run(args, env);
+      expect(r.code, `${name}: ${r.out}`).toBe(2);
+      expect(r.out, name).toMatch(message);
+      expectNoSecrets(r.out, secrets);
+    }
+    // With --control beside it, a key in an RPA Control flag is RPA Control's to revoke; in an RPA Queue flag, RPA Queue's.
+    const both = await run(['setup', '--url', fake.url, '--control', 'https://rpa.example.com', '--control-key-file', key, '--queue', QUEUE_URL], withKey(newKey()));
+    expect(both.out).toMatch(/An RPA Control secret was given in a flag/);
+    const queueSide = await run(['setup', '--url', fake.url, '--control', 'https://rpa.example.com', '--control-key-file', keyFile(newKey()), '--queue-key-file', key, '--queue', QUEUE_URL], ENV);
+    expect(queueSide.out).toMatch(queueKeyInFlag);
+    expectNoSecrets(both.out + queueSide.out, [key]);
+    expect(fake.state.requests).toEqual([]);
+  });
+
+  it('--queue with --control and the form\'s options: the whole setup runs and makes both credentials, each tested, with the form', async () => {
+    const fake = await n8n();
+    const queueKey = newKey();
+    const controlKey = newKey();
+    const r = await run(setup(fake.url, '--control', 'https://rpa.example.com', '--control-key-file', keyFile(controlKey), '--queue', QUEUE_URL), withKey(queueKey));
+    expect(r.code, r.out).toBe(0);
+    const [queue] = queueOf(fake);
+    const [control] = fake.state.credentials.filter((c) => c.type === 'rpaControlApi');
+    expect(queue).toMatchObject({ name: 'RPA Queue', projectId: HOME, data: { url: QUEUE_URL, clientKey: `${queueKey}@queue.example.com:443` } });
+    expect(control).toMatchObject({ name: 'RPA Control', projectId: HOME, data: { url: 'https://rpa.example.com', clientKey: `${controlKey}@rpa.example.com:443` } });
+    expect(formsOf(fake)).toHaveLength(1);
+    for (const c of [queue, control]) expect(posts(fake, `/api/v1/credentials/${c.id}/test`), c.name).toHaveLength(1);
+    expect(r.stdout).toContain(`RPA Control is connected (credential "RPA Control" (id ${control.id})). The test said: ${CONTROL_CONNECTED}\n`);
+    expect(r.stdout).toContain(`RPA Queue is connected (credential "RPA Queue" (id ${queue.id})). The test said: ${QUEUE_CONNECTED}\n`);
+    // The form passes RPA Control on, never RPA Queue: the queue nodes are not on it.
+    for (const n of formsOf(fake)[0].nodes) expect(n.credentials ?? {}, n.name).not.toHaveProperty('rpaQueueApi');
+    expectNoSecrets(r.out, [queueKey, controlKey]);
+
+    // --queue beside the form's options alone (no --control): the whole setup runs, and keeps the queue's credential.
+    const again = await run(setup(fake.url, '--queue', QUEUE_URL), withKey(newKey()));
+    expect(again.code, again.out).toBe(0);
+    expect(queueOf(fake)).toEqual([queue]);
+    expect(again.stdout).toContain(`Your project has the RPA Queue credential "RPA Queue" (id ${queue.id}): it was kept as it is`);
+  });
+
+  it("through n8n's command line: --queue alone makes the credential, tested here with the installed node's own test; RPA_QUEUE_KEY never reaches n8n's command line", async () => {
+    const f = await cliN8n();
+    const key = newKey();
+    const { cert } = selfSignedCert('queue.example.com');
+    const ca = keyFile(cert);
+    const args = ['setup', '--verbose', '--url', f.url, '--queue', QUEUE_URL, '--queue-ca-file', ca];
+    const r = await run(args, { ...f.env, RPA_QUEUE_KEY: key });
+    expect(r.code, r.out).toBe(0);
+    const queue = cliCreds(f).find((c) => c.type === 'rpaQueueApi')!;
+    expect(queue).toMatchObject({ name: 'RPA Queue', projectId: 'P-owner' });
+    expect(queue.data).toEqual({ url: QUEUE_URL, clientKey: `${key}@queue.example.com:443`, ca: cert.trim() });
+    expect(cliCreds(f).map((c) => c.type)).toEqual(['rpaQueueApi']);
+    expect(f.state().workflows).toEqual([]);
+    expect(r.out).toContain(`testing  credential "RPA Queue" (id ${queue.id}): this computer connects to RPA Queue with the RPA node's own test`);
+    expect(r.stdout).toContain(`RPA Queue is connected (credential "RPA Queue" (id ${queue.id})). The test said: ${QUEUE_CONNECTED}\n`);
+    expect(f.queues()).toEqual([{ url: QUEUE_URL, clientKey: sha(`${key}@queue.example.com:443`), ca: sha(cert.trim()) }]);
+    expect(f.controls()).toEqual([]);
+    for (const c of f.state().calls) expect(c.secretsInEnv).toEqual([]);
+    // Kept on a second run, and not tested: n8n's command line cannot read it back.
+    const again = await run(args, { ...f.env, RPA_QUEUE_KEY: newKey() });
+    expect(again.code, again.out).toBe(0);
+    expect(again.stdout).toContain('Whether RPA Queue is connected is not known: the credential "RPA Queue" (id ');
+    expect(f.queues()).toHaveLength(1);
+    for (const c of f.state().calls) expect(c.secretsInEnv).toEqual([]);
+    expectFilesGone(f);
+    expectNoSecrets(r.out + again.out, [key]);
+  });
+
+  it('the help: --queue next to --control, RPA_QUEUE_KEY with the secrets, and the compose-stack example in the form of the README\'s RPA_BROWSER_TOKEN line', () => {
+    expect(USAGE).toContain(`    ${QUEUE_EXAMPLE}\n`);
+    expect(USAGE).toContain('  RPA_QUEUE_KEY          the client key RPA Queue made for this n8n, with --queue (or --queue-key-file, not both).');
+    expect(USAGE).toContain('  --control <url>        RPA Control, the control service that connects the Windows machines:');
+    expect(USAGE).not.toMatch(/RPA Control, the control service that holds the work queues/);
+    expect(USAGE.indexOf('  --queue <url>')).toBeGreaterThan(USAGE.indexOf('  --control-pool'));
+    // The key queue-key prints goes straight into this command's environment: never a file, never a flag.
+    const made = /^RPA_QUEUE_KEY="\$\(docker compose exec -T rpa-queue \/opt\/rpa-queue\/entrypoint\.sh queue-key invoices\)" /;
+    expect(QUEUE_EXAMPLE).toMatch(made);
+    const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
+    const browserLine = /^RPA_BROWSER_TOKEN="\$\(sed -n 's\/\^BROWSER_TOKEN=\/\/p' \.env\)" (docker compose exec -e RPA_BROWSER_TOKEN n8n .+)$/m.exec(readme);
+    expect(browserLine).not.toBeNull();
+    const theirs = browserLine![1].split(' ');
+    const ours = QUEUE_EXAMPLE.replace(made, '').split(' ');
+    // Word by word, the same command up to its flags: the same container, node and path to setup.mjs.
+    expect(ours.slice(0, 9)).toEqual(theirs.slice(0, 9).map((w) => (w === 'RPA_BROWSER_TOKEN' ? 'RPA_QUEUE_KEY' : w)));
+    expect(ours.slice(9)).toEqual(['--queue', 'https://rpa-queue', '--queue-ca-file', '/run/rpa-queue/ca.pem']);
   });
 });
 

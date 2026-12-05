@@ -635,6 +635,27 @@ describe('npx n8n-nodes-rpa setup --alerts <address>', () => {
     expect(r.stdout).toContain('List machines and List review items have no RPA Control credential, so the machine and review checks are off: pick one on List machines and List review items in n8n, or run setup --control first.');
   });
 
+  it('a List review items of node version 2.1 reads RPA Queue: an empty slot gets the project\'s only RPA Queue credential, else the review checks are said to be off', async () => {
+    const QUEUE_CRED: Cred = { id: 'c-queue', name: 'RPA Queue', type: 'rpaQueueApi', data: {} };
+    const fake = await n8n({ credentials: [SMTP, CONTROL_CRED], workflows: [approval()] });
+    expect((await alerts(fake.url, '--alerts', 'ops-team@example.com')).code).toBe(0);
+    // A List review items moved to version 2.1, its credential slot empty: RPA Control no longer counts for it.
+    const review = () => nodeOf(operationsOf(fake)[0], 'List review items');
+    Object.assign(review(), { typeVersion: 2.1, credentials: undefined });
+    const off = await alerts(fake.url, '--alerts', 'ops-team@example.com');
+    expect(off.code, off.out).toBe(0);
+    expect(review().credentials).toBeUndefined();
+    expect(off.stdout).toContain('List review items has no RPA Queue credential, so the review checks are off: pick one on List review items in n8n, or run setup --queue first.');
+    expect(off.stdout).not.toContain('no RPA Control credential');
+    expect(nodeOf(operationsOf(fake)[0], 'List machines').credentials).toEqual({ rpaControlApi: { id: 'c-control', name: 'RPA Control' } });
+    // With one RPA Queue credential in the project, the slot gets it.
+    fake.state.credentials.push({ ...QUEUE_CRED, projectId: 'P-owner' });
+    const r = await alerts(fake.url, '--alerts', 'ops-team@example.com');
+    expect(r.code, r.out).toBe(0);
+    expect(review().credentials).toEqual({ rpaQueueApi: { id: 'c-queue', name: 'RPA Queue' } });
+    expect(r.stdout).not.toContain('review checks are off');
+  });
+
   it('a Send alert an operator replaced with another node is left as it is: the workflow is published, and the address not set', async () => {
     const fake = await n8n({ credentials: [SMTP, CONTROL_CRED], workflows: [approval()] });
     expect((await alerts(fake.url, '--alerts', 'ops-team@example.com')).code).toBe(0);
