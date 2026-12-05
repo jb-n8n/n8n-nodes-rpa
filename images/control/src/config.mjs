@@ -801,6 +801,14 @@ export function loadAdminCliConfig(env = process.env, { readFile = readSecretFil
 }
 
 /**
+ * The switch 0.3.0 had to turn RPA Control's machine side off. Any value refuses the start: RPA Control must not start
+ * with its machine side on when someone asked for it off, and a warning in a log is easily missed.
+ */
+const REMOVED_MACHINES = `${ROLES.control.settingsPrefix}MACHINES`;
+export const MACHINES_REMOVED =
+  `${REMOVED_MACHINES} is not a setting of this version: ${ROLES.control.product} always runs its machine side, and work queues without machines are the ${ROLES.queue.product} image, so remove the setting or run ${ROLES.queue.product} instead`;
+
+/**
  * The refusal of a name with another role's prefix, or undefined for any other name. It names this role's setting of the
  * same meaning when there is one (the value read from a file names its _FILE setting), else says to remove the name.
  */
@@ -841,6 +849,7 @@ export function loadConfig(env = process.env, { readFile = readSecretFile, postQ
     if (other !== undefined) throw new ConfigError(other);
     const upper = name.toUpperCase();
     if (!upper.startsWith(P) || serviceLink.test(name)) continue;
+    if (role.machines && upper === REMOVED_MACHINES) throw new ConfigError(MACHINES_REMOVED);
     if (SECRET_NAME.test(upper) && (env[name] ?? '') !== '') {
       throw new ConfigError(`${name} is a secret in the environment, and secrets are read from files only: put the value in a file and set ${name}_FILE to its path`);
     }

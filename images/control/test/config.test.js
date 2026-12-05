@@ -386,14 +386,18 @@ test('RPA Queue does not know the settings of the machine side: RPA_CONTROL_ nam
   assert.equal(Object.keys(settingsOf(ROLES.queue)).some((n) => /MACHINES|POLICY/.test(n)), false);
 });
 
-test('RPA Control refuses every RPA_QUEUE_ name the same way, and RPA_CONTROL_MACHINES is gone', () => {
+test('RPA Control refuses every RPA_QUEUE_ name the same way', () => {
   refused(
     () => load({ ...base, RPA_QUEUE_PUBLIC_HOSTS: 'rpa-queue.example.com' }),
     /^RPA_QUEUE_PUBLIC_HOSTS has the prefix of RPA Queue's settings, and this is RPA Control, which reads RPA_CONTROL_ names only: set RPA_CONTROL_PUBLIC_HOSTS instead$/,
   );
+});
+
+test('RPA Control refuses to start with RPA_CONTROL_MACHINES set, whatever its value, so it never runs its machine side when someone asked for it off', () => {
   assert.equal(Object.hasOwn(SETTINGS, 'RPA_CONTROL_MACHINES'), false);
-  assert.deepEqual(load({ ...base, RPA_CONTROL_MACHINES: 'off' }).warnings, ['RPA_CONTROL_MACHINES is not a setting of this version and is ignored'], 'the machine side always runs in RPA Control');
-  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: 'off' }).role.machines, true);
+  const sentence = /^RPA_CONTROL_MACHINES is not a setting of this version: RPA Control always runs its machine side, and work queues without machines are the RPA Queue image, so remove the setting or run RPA Queue instead$/;
+  for (const value of ['off', 'on', '0', '1', '']) refused(() => load({ ...base, RPA_CONTROL_MACHINES: value }), sentence);
+  refused(() => load({ ...base, rpa_control_machines: 'off' }), sentence); // nor in another case
 });
 
 test('RPA Queue: a misspelt RPA_QUEUE_ name is refused naming the setting, a far one is reported and the start goes on', () => {

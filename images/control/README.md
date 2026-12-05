@@ -36,6 +36,8 @@ names the setting to use (`RPA_CONTROL_PUBLIC_HOSTS has the prefix of RPA Contro
 which reads RPA_QUEUE_ names only: set RPA_QUEUE_PUBLIC_HOSTS instead`). RPA Control refuses `RPA_QUEUE_` names the
 same way. There is no alias. The settings are those of the table under [Settings](#settings) with the image's
 prefix. RPA Queue has no `REQUIRE_POLICY` and no `APPROVE_NEW_MACHINES`, which belong to the machine side.
+RPA Control refuses to start with `RPA_CONTROL_MACHINES` set, whatever its value: the switch of 0.3.0 is gone, RPA
+Control always runs its machine side, and work queues without machines are the RPA Queue image.
 
 **What RPA Queue refuses:** every path and command of the machine side ([Machine side off](#machine-side-off)).
 
