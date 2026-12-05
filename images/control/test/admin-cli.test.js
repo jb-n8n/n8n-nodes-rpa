@@ -9,6 +9,7 @@ import { issueSecret } from '../src/secrets.mjs';
 import { adminOrigin, NOT_LEADER_TEXT, runAdminCli, USAGE } from '../src/admin-cli.mjs';
 import { ADMIN_MESSAGES } from '../src/admin.mjs';
 import { CLIENT_KEY_ERRORS } from '../src/client-keys.mjs';
+import { STATE_TEXTS } from '../src/pool-read.mjs';
 import { TARGET_TEXTS } from '../src/targets.mjs';
 import { TEST_PASSWORD } from './service-helpers.js';
 
@@ -162,13 +163,25 @@ test('queue create: the queue name and what it feeds, on the admin API, and how 
 
 test('feeds list and feeds set: what the queues feed, the most runs at once, in progress and ready, on the admin API', async () => {
   const listed = { feeds: [
-    { feeds: 'browser', limit: 4, inProgress: 3, ready: 12, queues: ['invoices', 'orders'], setAt: '2026-12-05T09:00:00.000Z', setBy: 'admin-key' },
-    { feeds: 'pool:finance', limit: 2, inProgress: 0, ready: 0, queues: [], setAt: '2026-12-05T09:00:00.000Z', setBy: 'admin-key' },
+    { feeds: 'browser', limit: 4, inProgress: 3, ready: 12, queues: ['invoices', 'orders'], setAt: '2026-12-05T09:00:00.000Z', setBy: 'admin-key', followed: false, machinesOnline: null, mayRunNow: 4 },
+    { feeds: 'pool:finance', limit: 2, inProgress: 0, ready: 0, queues: [], setAt: '2026-12-05T09:00:00.000Z', setBy: 'admin-key', followed: true, machinesOnline: 1, mayRunNow: 1, state: 'answered' },
+    { feeds: 'pool:hr', limit: 3, inProgress: 1, ready: 5, queues: ['payroll'], setAt: '2026-12-05T09:00:00.000Z', setBy: 'admin-key', followed: true, machinesOnline: null, mayRunNow: 0, state: 'refused', stateText: STATE_TEXTS.refused },
   ] };
   const list = await cli(['feeds', 'list'], { answer: () => ({ status: 200, body: listed }) });
   assert.equal(list.code, 0);
   assert.deepEqual(list.sent.map((q) => [q.method, q.url]), [['GET', 'http://127.0.0.1:8081/v1/admin/feeds']]);
-  assert.equal(list.out, 'FEEDS  RUNS AT ONCE  IN PROGRESS  READY  QUEUES\nbrowser  4  3  12  invoices,orders\npool:finance  2  0  0  -\n');
+  assert.equal(list.out, [
+    'FEEDS  RUNS AT ONCE  IN PROGRESS  READY  QUEUES  MAY RUN NOW  MACHINES ONLINE',
+    'browser  4  3  12  invoices,orders  4  -',
+    'pool:finance  2  0  0  -  1  1',
+    'pool:hr  3  1  5  payroll  0  -',
+    '',
+    `pool:hr: ${STATE_TEXTS.refused}`,
+  ].join('\n') + '\n');
+  assert.match(list.out, /pool:hr: RPA Control refused the key in RPA_QUEUE_CONTROL_KEY_FILE: nothing is handed out to this pool/);
+  // An answer without the fields of what may run now (an older service): a dash, and no line of states.
+  const older = { feeds: [{ feeds: 'browser', limit: 4, inProgress: 3, ready: 12, queues: ['invoices', 'orders'] }] };
+  assert.equal((await cli(['feeds', 'list'], { answer: () => ({ status: 200, body: older }) })).out, 'FEEDS  RUNS AT ONCE  IN PROGRESS  READY  QUEUES  MAY RUN NOW  MACHINES ONLINE\nbrowser  4  3  12  invoices,orders  -  -\n');
   assert.match((await cli(['feeds', 'list'], { answer: () => ({ status: 200, body: { feeds: [] } }) })).out, /^No queue feeds anything yet/);
 
   const answer = (q) => ({ status: 200, body: { feeds: q.body.feeds, limit: q.body.limit, from: 4, changed: q.body.limit !== 4, setAt: 'x', setBy: 'admin-key' } });

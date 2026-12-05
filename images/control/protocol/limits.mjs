@@ -338,6 +338,14 @@ export const QUEUE_LIMITS = Object.freeze({
  */
 export const QUEUE_TARGETS = Object.freeze({ maxRunsAtOnce: 10_000, claimGraceMs: 3_000 });
 /**
+ * How RPA Queue follows the machines of the Windows pools its queues feed (src/pool-read.mjs), when it has RPA Control's
+ * address: the replica that leads asks GET /v1/pools every intervalMs, one request at a time, each ended after
+ * requestTimeoutMs (its answer read in full by then), and reads at most maxAnswerBytes of an answer. An answer is used
+ * for freshMs from when it was asked for: with none newer, a followed pool takes no run. The service's own rules, not
+ * part of the wire protocol (constants.json does not hold them).
+ */
+export const QUEUE_POOL_READ = Object.freeze({ intervalMs: 3_000, requestTimeoutMs: 5_000, freshMs: 15_000, maxAnswerBytes: 65_536 });
+/**
  * POST /v1/audit: one event as JSON text, in bytes of UTF-8; events in one request; the request's body, in bytes. Over
  * any of them: 413 too_large.
  */

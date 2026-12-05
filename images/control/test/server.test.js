@@ -142,6 +142,8 @@ test('start: RPA Queue says its role in the start line, serves /healthz, and enr
     assert.equal(started.role, 'queue', 'the role that runs');
     assert.equal('requirePolicy' in started, false, 'no switch of the machine side');
     assert.equal('approveNewMachines' in started, false);
+    assert.equal(started.controlUrl, null, 'no RPA_QUEUE_CONTROL_URL: no pool\'s machines followed');
+    assert.equal(control.poolRead.following, false);
     assert.equal(entries().some((e) => e.msg === QUEUES_DEPRECATED), false, 'RPA Queue makes queues: nothing deprecated');
     for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
     assert.equal(control.registry, undefined, 'no machine registry');

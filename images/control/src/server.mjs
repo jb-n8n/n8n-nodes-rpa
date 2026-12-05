@@ -65,6 +65,7 @@ import { machinesRoute, poolsRoute } from './machines-route.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
 import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
+import { createPoolRead } from './pool-read.mjs';
 import { createQueues, SWEEP } from './queues.mjs';
 import { QUEUES_DEPRECATED, setting } from './role.mjs';
 import { reviewRoute } from './review-route.mjs';
@@ -248,7 +249,8 @@ function createMachineSide({ config, pool, writes, log, audit, leader, service, 
  *   leader: this replica's leadership (leader.mjs createLeader, which start passes; started by its owner). Without one
  *   the control is a replica on its own that always leads (soleReplica), as the tests of single parts run it;
  *   forward: options of the admin forwarding (admin-forward.mjs: now, timeoutMs, acceptTarget; tests on one host pass
- *   their own)
+ *   their own); poolRead: options of RPA Queue's read of the pools' machines (pool-read.mjs: now, times, request; tests
+ *   make the interval short)
  */
 export function createControl({
   config,
@@ -265,6 +267,7 @@ export function createControl({
   leader = soleReplica(pool),
   forward = {},
   queues: queueOptions = {},
+  poolRead: poolReadOptions = {},
 }) {
   // Every write the service makes goes through the leader's check (leader.mjs); reads, health, metrics and the
   // events of what this process saw (audit.mjs) use the pool.
@@ -276,11 +279,14 @@ export function createControl({
   const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding, role: config.role });
   forwarding.attach(admin);
   const health = createHealth({ pool: healthPool, ...healthOptions });
+  // RPA Queue follows the machines of the Windows pools its queues feed, when it has RPA Control's address
+  // (config.poolRead): the replica that leads reads them (pool-read.mjs), the claims and the views read its memory.
+  const poolRead = config.role.newQueues ? createPoolRead({ settings: config.poolRead, db: pool, log, leader, ...poolReadOptions }) : undefined;
   // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read. Without the
   // machine side its series are left out (metrics.mjs); RPA Queue adds its series per thing its queues feed. The names
   // have the role's prefix.
   const metrics = createMetrics({
-    pool, audit: config.audit, machines: config.role.machines, feeds: config.role.newQueues, prefix: config.role.metricsPrefix, ...metricsOptions,
+    pool, audit: config.audit, machines: config.role.machines, feeds: config.role.newQueues, prefix: config.role.metricsPrefix, follow: poolRead, ...metricsOptions,
   });
   // On every replica: the service listener's open connections, read at each scrape (SERVICE_MAX_CONNECTIONS).
   metrics.provide({ leader: () => leader.isLeader(), serviceConnections: () => service.connections() });
@@ -304,13 +310,14 @@ export function createControl({
   // queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
   const queues = createQueues({
     pool, writes, log, audit, leading: leader.isLeader, actor: () => `replica:${leader.holder ?? replicaName()}`,
-    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, crowded: service.crowded, role: config.role, ...queueOptions,
+    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, crowded: service.crowded, role: config.role, follow: poolRead, ...queueOptions,
   });
   service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
   service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
   service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
   queues.adminRoutes(admin, { ...adminApi, db: writes });
   closers.push(() => queues.close());
+  if (poolRead) closers.push(() => poolRead.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
   const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, queues });
   if (consoleUi) closers.push(() => consoleUi.close());
@@ -382,6 +389,8 @@ export function createControl({
     audit,
     leader,
     queues,
+    /** RPA Queue's read of the pools' machines (pool-read.mjs); undefined in RPA Control. */
+    poolRead,
     /**
      * Starts both listeners (config.service and config.admin unless given). If one cannot listen, neither does, and the
      * error names the setting. The leader is started by its owner (start), after the listeners.
@@ -465,7 +474,9 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       role: config.role.name,
       publicHosts: config.publicHosts,
       trustedProxies: config.trustedProxies.length,
-      ...(config.role.machines ? { requirePolicy: config.requirePolicy, approveNewMachines: config.approveNewMachines } : {}),
+      ...(config.role.machines
+        ? { requirePolicy: config.requirePolicy, approveNewMachines: config.approveNewMachines }
+        : { controlUrl: config.poolRead?.url ?? null }),
       auditEndpoint: config.audit.endpoint?.host ?? null,
       schema: schema.current,
       leader: leader.isLeader(),

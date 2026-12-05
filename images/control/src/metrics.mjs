@@ -30,7 +30,11 @@
 // or pool:<name>), read with the queue items: rpa_queue_feeds_limit (the limit on runs at once), rpa_queue_feeds_in_progress
 // (the items in progress across the queues that feed it) and rpa_queue_feeds_demand (those plus the items ready now;
 // deferred items and items in review are left out). What a browser autoscaler or a tool that powers machines on reads.
-// RPA Control, whose queues feed nothing, has none of them.
+// RPA Control, whose queues feed nothing, has none of them. Two more come from the replica's own memory (pool-read.mjs):
+// rpa_queue_feeds_may_run (the most runs at once now: the limit, or for a Windows pool whose machines are followed the
+// smaller of the limit and what they can take now) and rpa_queue_feeds_read_up (for a followed pool only: 1 when its
+// last read is good, else 0). Only the replica that leads reads the pools: on the other both have no sample, so an
+// alert on read_up 0 fires for the replica that leads alone.
 //
 // A name is the prefix and the series' own part: rpa_control_leader, rpa_queue_leader. A part that starts with the
 // prefix's own word does not repeat it: queue_items is rpa_control_queue_items in RPA Control and rpa_queue_items in RPA
@@ -80,6 +84,8 @@ const FEEDS_HELP = {
   feeds_limit: 'The limit on runs at once of what work queues feed (the browser service or a Windows pool), by feeds.',
   feeds_in_progress: 'Work queue items in progress across the queues that feed it, by feeds.',
   feeds_demand: 'Work queue items ready now plus those in progress across the queues that feed it, by feeds (deferred items and items in review left out).',
+  feeds_may_run: 'The most runs at once now, by feeds: the limit, or for a Windows pool whose machines are followed the smaller of the limit and what they can take now (on the replica that leads).',
+  feeds_read_up: '1 when the last read of a followed Windows pool from RPA Control is good, else 0, by feeds (on the replica that leads).',
 };
 /** Every series' name with a prefix (RPA Queue's has its own feeds series too). */
 export const metricNames = (prefix) => Object.freeze([
@@ -147,16 +153,18 @@ export const METRICS_DEFAULTS = Object.freeze({ cacheMs: 5_000, timeoutMs: 3_000
 
 /**
  * @param {{ pool: { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> }, audit?: { endpoint?: object },
- *   machines?: boolean, feeds?: boolean, prefix?: string, cacheMs?: number, timeoutMs?: number }} options audit: config.audit; with no
+ *   machines?: boolean, feeds?: boolean, prefix?: string, cacheMs?: number, timeoutMs?: number,
+ *   follow?: { knows: boolean, view: Function } }} options audit: config.audit; with no
  *   endpoint (no audit address) nothing waits for delivery, so the pending and lag gauges are 0 and not read. Without
  *   the option the outbox is read as with an audit address. machines: false in RPA Queue (config.role.machines), which
  *   leaves the machine side's series out (default true). feeds: true in RPA Queue (config.role.newQueues), which reads and
  *   shows the series per thing its queues feed (default false). prefix: the names' (config.role.metricsPrefix; default
- *   this image's).
+ *   this image's). follow: RPA Queue's read of the pools' machines (pool-read.mjs), for what may run now and whether a
+ *   followed pool's read is good (without it: the limit, and no followed pool).
  */
 export function createMetrics({
   pool, audit, machines: machineSide = true, feeds: feedsSide = false, prefix = IMAGE_ROLE.metricsPrefix, cacheMs = METRICS_DEFAULTS.cacheMs,
-  timeoutMs = METRICS_DEFAULTS.timeoutMs,
+  timeoutMs = METRICS_DEFAULTS.timeoutMs, follow,
 }) {
   const named = (written) => renamed(prefix, written);
   const delivers = audit === undefined || audit.endpoint !== undefined;
@@ -274,6 +282,11 @@ export function createMetrics({
           feedsGauge('feeds_limit', db.feeds.map((r) => [of(r), r.run_limit]));
           feedsGauge('feeds_in_progress', db.feeds.map((r) => [of(r), r.in_progress]));
           feedsGauge('feeds_demand', db.feeds.map((r) => [of(r), num(r.in_progress) + num(r.ready)]));
+          // From this replica's memory: none on a replica that does not lead while pools are followed.
+          const known = follow === undefined || follow.knows;
+          const views = known ? db.feeds.map((r) => [of(r), follow === undefined ? { followed: false, mayRunNow: r.run_limit } : follow.view(r.name, num(r.run_limit), num(r.in_progress))]) : [];
+          feedsGauge('feeds_may_run', views.map(([l, v]) => [l, v.mayRunNow]));
+          feedsGauge('feeds_read_up', views.filter(([, v]) => v.followed).map(([l, v]) => [l, v.state === 'answered' ? 1 : 0]));
         }
         gauge('rpa_control_audit_outbox_pending', [['', db.outbox.pending]]);
         gauge('rpa_control_audit_outbox_abandoned', [['', db.outbox.abandoned]]);
