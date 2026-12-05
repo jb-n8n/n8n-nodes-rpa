@@ -27,7 +27,7 @@ openssl rand -hex 32 | tr -d '\n' \
   | kubectl -n <namespace> create secret generic rpa-browser-token --from-file=token=/dev/stdin
 ```
 
-Then pass its name as `token_secret_name`. Don't add a `kubernetes_secret` data source to look the token up: that copies it into state. the RPA Browser credential in n8n gets the same token; [Configure n8n](#configure-n8n) shows how to pass it without Terraform.
+Then pass its name as `token_secret_name`. Don't add a `kubernetes_secret` data source to look the token up: that copies it into state. The RPA Browser credential in n8n gets the same token; [Configure n8n](#configure-n8n) shows how to pass it without Terraform.
 
 ## Example
 
