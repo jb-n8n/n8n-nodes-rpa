@@ -211,9 +211,9 @@ changes: n8n stays on `127.0.0.1`.
 
    **Wait for a Free Machine (Seconds)** is how long a run waits when every machine of the pool is busy: 300 by
    default, at most 3,600. A run lasts at most 10 minutes, the wait included.
-3. Its **RPA Step Verification** credential is already picked too, the same way. Its **Runs On** is **A Windows desktop app**, so the node shows only the four slots a desktop bot
-   uses, and no **Start URL**. **RPA Step Signing** stays empty. **Signature** and **Approved By**, which the import
-   sets, are on the node's **Settings** tab.
+3. Its **RPA Step Verification** credential is already picked too, the same way. Its **Runs On** is **A Windows desktop app**, so the node shows only the three slots a desktop bot
+   uses, and no **Start URL**. Its **Steps From** is **An Approved Bot**: on each run it gets the approved version of
+   the bot from **RPA: Approved steps**, already picked in **Approved Steps Workflow**.
 4. The last slot is yours: the password. On that node, create an **RPA Secret Variables** credential and copy into it
    the three values the last page and the gold note give: one variable named `password`, with the value `demo1234`,
    and `ErpDemo.exe` in its **May Be Typed Into**, which keeps the password to this app. **Options → Variables** already holds

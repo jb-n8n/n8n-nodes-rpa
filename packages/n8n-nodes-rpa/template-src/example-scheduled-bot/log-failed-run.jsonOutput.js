@@ -13,7 +13,7 @@
   )(
     (
       (j) => ({
-        name: $('Settings').item.json.name,
+        name: $('Run steps').params.botName,
         code: j.details?.code || 'config_error',
         message: ((m) => (m.length > 1000 ? m.slice(0, 999).join('') + '…' : m.join('')))(Array.from(String(j.message ?? ''))),
         guidance: j.details?.guidance ?? '',

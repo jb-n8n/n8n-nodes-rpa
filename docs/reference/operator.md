@@ -129,7 +129,13 @@ Install the new version as above, then run `npx n8n-nodes-rpa setup` once with t
 Coding agent access**, **RPA: Approved steps**, **RPA: Approve by email**, **RPA: One-time sign-in code**, **RPA:
 Operations** and the examples (with `--profile enterprise`, those of both its projects). It finds each one by the
 version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keeps each workflow's name, id, settings and
-credentials, and what its **Set once** note has you set. A copy nobody changed is updated without a question. For a
+credentials, and what its **Set once** note has you set. When the update gives a **Run steps** the setting **Steps
+From** → **An Approved Bot**, as in the scheduled bot example and **RPA: One-time sign-in code**, it keeps the workflow
+picked and the bot's name, and takes an **RPA Step Signing** credential off that node, which no longer reads it. It
+says so in a `Note:` line. A bot approved with a key pair needs nothing more. A bot approved in 0.2 (an HMAC approval)
+runs only once the **Legacy HMAC Key** of the **RPA Step Verification** credential on that **Run steps** holds its
+Signing Key, or once it is approved again with a key pair. The update copies no key. Whatever else it could not keep,
+it names in a `Note:` line too. A copy nobody changed is updated without a question. For a
 copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
 keeps that copy as it is. It makes the import form, **RPA: Coding agent access** and **RPA: Approved steps** when the
 project has none (an upgrade from 0.2 gets **RPA: Approved steps** this way, made and published:

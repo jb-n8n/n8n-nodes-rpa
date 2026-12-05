@@ -298,7 +298,9 @@ describe('the templates\' RPA nodes are version 2, and that changes nothing they
       expect(slotsNow, what).toEqual(slots(node.parameters, 1).filter((s) => s !== 'RPA Redis'));
       const now = fields(node.parameters, 2);
       const then = fields(node.parameters, 1);
-      const moved = op === 'runSteps' ? ['signature', 'approvedBy'] : [];
+      // Signature and Approved By are fields of This Node's Input only: with An Approved Bot (the scheduled bot example,
+      // the one-time sign-in code workflow) Run Steps fetches both itself, so there is nothing to move.
+      const moved = op === 'runSteps' && node.parameters.stepsFrom !== 'approved' ? ['signature', 'approvedBy'] : [];
       expect(names(now.params).filter((n) => n !== SHARE_ACROSS_WORKERS), what).toEqual(names(then.params).filter((n) => !moved.includes(n)));
       // A Windows desktop app hides the switch, as it hides RPA Redis (the one-time sign-in code workflow's Read the
       // code from the app).

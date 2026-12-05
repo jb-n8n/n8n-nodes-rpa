@@ -50,12 +50,6 @@
               "type": "string"
             },
             {
-              "id": "3d6f1a20-7b4c-4e8a-9c11-0000000006a5",
-              "name": "appSteps",
-              "value": "authenticator-code",
-              "type": "string"
-            },
-            {
               "id": "3d6f1a20-7b4c-4e8a-9c11-0000000006a6",
               "name": "appEntry",
               "value": "={{ $json.account ?? '' }}",
@@ -334,73 +328,18 @@
     },
     {
       "parameters": {
-        "source": "database",
-        "workflowId": {
+        "operation": "runSteps",
+        "runsOn": "desktop",
+        "stepsFrom": "approved",
+        "botName": "authenticator-code",
+        "approvedStepsWorkflow": {
           "__rl": true,
           "mode": "list",
           "value": "",
           "cachedResultName": "RPA: Approved steps"
         },
-        "workflowInputs": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "name": "={{ $('Settings').first().json.appSteps }}",
-            "want": "active"
-          },
-          "matchingColumns": [],
-          "schema": [
-            {
-              "id": "name",
-              "displayName": "name",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string",
-              "removed": false
-            },
-            {
-              "id": "want",
-              "displayName": "want",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string",
-              "removed": false
-            }
-          ],
-          "attemptToConvertTypes": false,
-          "convertFieldsToString": true
-        },
-        "mode": "once",
-        "options": {
-          "waitForSubWorkflow": true
-        }
-      },
-      "id": "3d6f1a20-7b4c-4e8a-9c11-00000000060b",
-      "name": "Get app steps",
-      "type": "n8n-nodes-base.executeWorkflow",
-      "typeVersion": 1.2,
-      "position": [
-        880,
-        0
-      ],
-      "executeOnce": true,
-      "notes": "The approved desktop steps named appSteps in Settings, newest version, from RPA: Approved steps (pick it in Workflow; the setup command picks it). One empty item until a version is approved."
-    },
-    {
-      "parameters": {
-        "operation": "runSteps",
-        "runsOn": "desktop",
-        "steps": "={{ $json.steps ?? '' }}",
-        "requireSignedSteps": true,
-        "signature": "={{ $json.signature }}",
-        "approvedBy": "={{ $json.approvedBy }}",
         "aiRepair": false,
         "options": {
-          "name": "={{ $('Settings').first().json.appSteps }}",
-          "expectedVersion": "={{ $json.version }}",
           "variables": {
             "values": [
               {
@@ -424,7 +363,8 @@
         1100,
         0
       ],
-      "notes": "Pick RPA Desktop Runner here. The steps open the authenticator app on the Windows machine, find the entry appEntry, copy its code and read it from the clipboard."
+      "executeOnce": true,
+      "notes": "Pick RPA Desktop Runner here, and RPA: Approved steps in Approved Steps Workflow. It gets the newest approved version of the desktop steps named in Bot Name from that workflow itself. The steps open the authenticator app on the Windows machine, find the entry appEntry, copy its code and read it from the clipboard."
     },
     {
       "parameters": {
@@ -752,8 +692,8 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\n1. In **Settings**, set `source`: `email`, `app` or `typed`. Whatever the source, pick the workflow **RPA: Approved steps** on **Get app steps** (the setup command makes it): n8n checks every node before it publishes, also one the source does not use.\n2. Email: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to the site's mail address, and `subjectHas`. Check `mailFor`: what ties a code mail to its login (see Per account).\n3. App: upload `docs/samples/authenticator-code.steps.json` on your import form and approve it. Pick **RPA Desktop Runner** on **Read the code from the app**.\n4. Typed: nothing to set. While the bot waits, open the **Type a code** form and type the code.\n5. In **⋯ → Settings**, set **Save successful production executions** to **Do not save**. Publish this workflow.\n6. On the bot's RPA node, choose this workflow in **Options → One-Time Code Workflow**.",
-        "height": 340,
+        "content": "### Set once (green)\n1. In **Settings**, set `source`: `email`, `app` or `typed`. Whatever the source, pick the workflow **RPA: Approved steps** in **Approved Steps Workflow** on **Read the code from the app** (the setup command makes it): n8n checks every node before it publishes, also one the source does not use.\n2. Email: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to the site's mail address, and `subjectHas`. Check `mailFor`: what ties a code mail to its login (see Per account).\n3. App: upload `docs/samples/authenticator-code.steps.json` on your import form and approve it as `authenticator-code`, the name in **Bot Name** on **Read the code from the app**. Pick **RPA Desktop Runner** there.\n4. Typed: nothing to set. While the bot waits, open the **Type a code** form and type the code.\n5. In **⋯ → Settings**, set **Save successful production executions** to **Do not save**. Publish this workflow.\n6. On the bot's RPA node, choose this workflow in **Options → One-Time Code Workflow**.",
+        "height": 380,
         "width": 520,
         "color": 4
       },
@@ -833,7 +773,7 @@
         ],
         [
           {
-            "node": "Get app steps",
+            "node": "Read the code from the app",
             "type": "main",
             "index": 0
           }
@@ -899,17 +839,6 @@
         [
           {
             "node": "Read new mail",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Get app steps": {
-      "main": [
-        [
-          {
-            "node": "Read the code from the app",
             "type": "main",
             "index": 0
           }

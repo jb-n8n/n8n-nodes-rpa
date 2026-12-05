@@ -7,7 +7,7 @@ import { type INodeProperties } from 'n8n-workflow';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { tablesNotMadeFirst, used } from './tables-made-first.js';
-import { COLOUR, DATA_TABLE, FILES, TYPED_CODES_COLUMNS, TYPED_CODES_TABLE, NODE_TYPE, SETTINGS_NAME, STICKY, type Template, byName, load, table } from './template-harness.js';
+import { BOT_NAME, COLOUR, DATA_TABLE, FILES, TYPED_CODES_COLUMNS, TYPED_CODES_TABLE, NODE_TYPE, SETTINGS_NAME, STICKY, type Template, byName, load, table } from './template-harness.js';
 
 const rowNodes = (t: Template) => t.nodes.filter((n) => n.type === DATA_TABLE && n.parameters.resource === 'row');
 const columnsOf: Record<string, string[]> = {
@@ -126,8 +126,8 @@ describe('every Data Table is made before anything reads or writes it, on every 
   });
 });
 
-describe('every Data Table read and write uses the Settings name', () => {
-  it.each(['example-scheduled-bot.json', 'approve-by-email.json'])('%s', (file) => {
+describe("every Data Table read and write uses the bot's name: Run steps → Bot Name in the example, the Settings name in RPA: Approve by email", () => {
+  it.each([['example-scheduled-bot.json', BOT_NAME], ['approve-by-email.json', SETTINGS_NAME]])('%s', (file, botName) => {
     const t = load(file);
     expect(rowNodes(t).length).toBeGreaterThan(0);
     // The re-sign page of approve-by-email works on every bot's active rows, not on one name: it reads them all, and
@@ -140,7 +140,7 @@ describe('every Data Table read and write uses the Settings name', () => {
       const shaped = table(n).columns?.mappingMode === 'autoMapInputData'
         ? Object.entries(t.connections).filter(([, o]) => o.main?.some((out) => out.some((c) => c.node === n.name))).map(([from]) => JSON.stringify(byName(t, from).parameters)).join('')
         : JSON.stringify({ filters: table(n).filters, values: table(n).columns?.value });
-      expect(shaped, n.name).toContain(SETTINGS_NAME);
+      expect(shaped, n.name).toContain(botName);
     }
   });
 });

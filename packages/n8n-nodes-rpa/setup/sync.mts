@@ -117,15 +117,98 @@ export function differences(have: Pick<Workflow, 'nodes' | 'connections'>, want:
  * so, or in RPA: Operations its Change if you need note.
  */
 const SETTINGS_NODES: Record<string, string[]> = {
-  'import-and-approve-a-bot': ['Settings'], 'approve-by-email': ['Settings'], 'one-time-sign-in-code': ['Settings'], 'example-scheduled-bot': ['Settings'],
+  'import-and-approve-a-bot': ['Settings'], 'approve-by-email': ['Settings'], 'one-time-sign-in-code': ['Settings'],
   'example-connection-check': ['Site to check'], operations: ['Retention days', 'Pools that follow demand'], 'coding-agent-access': ['Set by setup'],
 };
+/**
+ * Settings nodes an earlier version of a workflow had and this one has not, by stamp id: Bot Name still takes the bot's
+ * name from them (nameBefore). The scheduled bot example held it in Settings → name before Run Steps → Bot Name.
+ */
+const SETTINGS_NODES_BEFORE: Record<string, string[]> = { 'example-scheduled-bot': ['Settings'] };
 /**
  * On an RPA node, what a person sets: who approves, the switch for queue mode, and the options for their own network,
  * one-time codes, the approved steps and the pool the handed-over workflow goes to Through RPA Control.
  */
 const RPA_KEPT = ['approverAllowlist', 'shareAcrossWorkers'];
 const RPA_KEPT_OPTIONS = ['allowPrivateNetwork', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId', 'handOverPool'];
+
+/** Run Steps' Steps From → An Approved Bot (nodes/Playwright/operations/approvedBot.ts): the node gets the bot itself. */
+const FROM_APPROVED_BOT = 'approved';
+/** The credential type of RPA Step Signing, whose slot Run Steps hides with An Approved Bot (and never reads there). */
+const STEP_SIGNING = 'playwrightScriptSigningApi';
+/** Text n8n reads as an expression (operations/common.ts isExpressionText): Bot Name and Approved Steps Workflow refuse one. */
+const isExpression = (v: unknown): boolean => typeof v === 'string' && (v.startsWith('=') || v.includes('{{'));
+/** A node's name as a sentence of sync names it. */
+const nodeName = (n: Record<string, any>) => `"${clean(n.name)}"`;
+
+/**
+ * A workflow picked as a value, to put in Approved Steps Workflow: a picker (from the list or by ID) with its ID and, if
+ * present, its cached name, or an ID. `expression` when the value was set by an expression; undefined when nothing is
+ * picked or the value is not one of these.
+ */
+function pickedWorkflow(v: unknown): Record<string, unknown> | string | 'expression' | undefined {
+  if (isExpression(v)) return 'expression';
+  if (typeof v === 'string') return v.trim() ? v : undefined;
+  if (v === null || typeof v !== 'object' || (v as Record<string, unknown>).__rl !== true) return undefined;
+  const { mode, value, cachedResultName } = v as Record<string, unknown>;
+  if (isExpression(value)) return 'expression';
+  if (typeof value !== 'string' || !value.trim() || (mode !== 'list' && mode !== 'id')) return undefined;
+  return { __rl: true, mode, value, ...(typeof cachedResultName === 'string' ? { cachedResultName } : {}) };
+}
+
+/**
+ * The bot's name as the node before Steps From named it, in Options → Name: as typed, or the value of the settings
+ * node field it read (`={{ $('Settings').item.json.name }}`), in a settings node of this version or an earlier one
+ * (SETTINGS_NODES_BEFORE). `expression` when that is set by an expression, or read some other way; undefined when
+ * nothing is set.
+ */
+function nameBefore(raw: unknown, olds: Map<string, Record<string, any>>, settings: string[]): string | 'expression' | undefined {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) return undefined;
+  if (typeof raw !== 'string') return 'expression';
+  if (!isExpression(raw)) return raw.trim();
+  const read = /^=\{\{\s*\$\('([^'\\]+)'\)\.(?:item|first\(\))\.json\.([A-Za-z_$][\w$]*)\s*\}\}$/.exec(raw);
+  const node = read && settings.includes(read[1]) ? olds.get(read[1]) : undefined;
+  const field = node?.parameters?.assignments?.assignments?.find?.((a: any) => a?.name === read![2]);
+  if (!field || typeof field.value !== 'string' || isExpression(field.value)) return 'expression';
+  return field.value.trim() || undefined;
+}
+
+/**
+ * On a Run Steps node the template ships with Steps From → An Approved Bot (`n`, a copy of the template's), what a
+ * person set on the old node `o` of that name, or on the shape before Steps From (an Execute Workflow node that got the
+ * active row from RPA: Approved steps, its row mapped into Steps, Signature, Approved By and Options → Name and
+ * Expected Version):
+ * - Approved Steps Workflow: as picked on `o` when it runs an approved bot already, else the workflow picked on that
+ *   Execute Workflow node (its want is active, and the template has no node of its name); never an expression;
+ * - Bot Name: as typed on `o`, else the name Options → Name gave (nameBefore); never an expression;
+ * - RPA Step Signing: not carried, the slot is hidden there and never read. No key is copied anywhere: `notes` says
+ *   what a bot approved with an HMAC (0.2) key then needs (the Legacy HMAC Key of RPA Step Verification, or a new
+ *   approval with a key pair), and that one approved with a key pair needs nothing.
+ * What cannot be carried stays as the template has it, and `notes` says so, for the run's output.
+ */
+function keepApprovedBot(n: Record<string, any>, o: Record<string, any>, olds: Map<string, Record<string, any>>, settings: string[], templateNames: Set<string>, notes: string[]): void {
+  const p = n.parameters;
+  const op: Record<string, any> = o.parameters ?? {};
+  const already = op.stepsFrom === FROM_APPROVED_BOT;
+  const getter = already ? undefined : [...olds.values()].find((x) => /\.executeWorkflow$/.test(String(x?.type)) && !templateNames.has(String(x?.name)) && x?.parameters?.workflowInputs?.value?.want === 'active');
+  const picked = pickedWorkflow(already ? op.approvedStepsWorkflow : getter?.parameters?.workflowId);
+  if (picked === 'expression') {
+    notes.push(already
+      ? `pick RPA: Approved steps in ${nodeName(n)} → Approved Steps Workflow: it held an expression, which that field does not take, so it is empty now.`
+      : `pick RPA: Approved steps in ${nodeName(n)} → Approved Steps Workflow: ${nodeName(getter!)} chose its workflow with an expression, which that field does not take, so it is empty now.`);
+  } else if (picked !== undefined) p.approvedStepsWorkflow = picked;
+  const name = already ? (isExpression(op.botName) ? 'expression' : typeof op.botName === 'string' && op.botName.trim() ? op.botName.trim() : undefined) : nameBefore(op.options?.name, olds, settings);
+  if (name === 'expression') {
+    notes.push(`${nodeName(n)} → Bot Name is "${clean(p.botName)}", as shipped: the bot's name was set with an expression, which Bot Name does not take. Type the bot's name there.`);
+  } else if (name !== undefined) p.botName = name;
+  const signing = n.credentials?.[STEP_SIGNING];
+  if (signing !== undefined) {
+    delete n.credentials[STEP_SIGNING];
+    if (!Object.keys(n.credentials).length) delete n.credentials;
+    const held = clean(signing?.name ?? signing?.id);
+    notes.push(`${nodeName(n)} no longer holds the RPA Step Signing credential "${held}": with Steps From on An Approved Bot, Run Steps does not read it. A bot approved with a key pair needs nothing more. A bot approved in RPA 0.2 (an HMAC approval) runs only once the Legacy HMAC Key of the RPA Step Verification credential on ${nodeName(n)} holds the Signing Key of "${held}", or once it is approved again with a key pair.`);
+  }
+}
 
 /**
  * The nodes of `template` (a shipped version of the workflow with stamp id `id`) with what a person sets kept from `old`
@@ -134,13 +217,18 @@ const RPA_KEPT_OPTIONS = ['allowPrivateNetwork', 'codeWorkflowId', 'codeTimeout'
  * - the values of the workflow's settings node (SETTINGS_NODES), field by field;
  * - on an RPA node, the Approver Allowlist, Share Login Breaker Across Workers, and Options → Allow Private Network,
  *   One-Time Code Workflow and its timeout, Approved Steps Workflow, and Pool Name for the Workflow File;
+ * - on a Run Steps node the template ships with Steps From → An Approved Bot, its Approved Steps Workflow and Bot Name,
+ *   from the shape before Steps From too, and no RPA Step Signing (keepApprovedBot);
  * - on a mail node, From Email, and To Email where the template has no expression there;
  * - on an Execute Workflow node, the workflow picked; on a schedule, when it runs;
  * - for a node the template ships turned off, whether it is on.
+ * `notes` gets a sentence for each value a person set that could not be kept (keepApprovedBot).
  */
-export function keptNodes(template: Pick<Workflow, 'nodes'>, old: Pick<Workflow, 'nodes'>, id: string): Record<string, any>[] {
+export function keptNodes(template: Pick<Workflow, 'nodes'>, old: Pick<Workflow, 'nodes'>, id: string, notes: string[] = []): Record<string, any>[] {
   const olds = new Map<string, Record<string, any>>((Array.isArray(old.nodes) ? old.nodes : []).map((n) => [String(n?.name), n]));
   const settings = SETTINGS_NODES[id] ?? [];
+  const settingsBefore = [...settings, ...(SETTINGS_NODES_BEFORE[id] ?? [])];
+  const templateNames = new Set(template.nodes.map((n) => String(n?.name)));
   return template.nodes.map((node) => {
     const n: Record<string, any> = structuredClone(node);
     delete n.credentials;
@@ -160,6 +248,7 @@ export function keptNodes(template: Pick<Workflow, 'nodes'>, old: Pick<Workflow,
     if (n.type === RPA) {
       for (const key of RPA_KEPT) if (op[key] !== undefined) p[key] = structuredClone(op[key]);
       for (const key of RPA_KEPT_OPTIONS) if (op.options?.[key] !== undefined) p.options = { ...p.options, [key]: structuredClone(op.options[key]) };
+      if (p.operation === 'runSteps' && p.stepsFrom === FROM_APPROVED_BOT) keepApprovedBot(n, o, olds, settingsBefore, templateNames, notes);
     }
     if (/\.emailSend$/.test(n.type)) {
       if (op.fromEmail !== undefined) p.fromEmail = op.fromEmail;
@@ -246,7 +335,7 @@ export async function askToUpdate(workflow: Workflow, verdict: Extract<Verdict, 
 }
 
 /** What an update of a workflow keeps (keptNodes), in words. */
-export const KEPT = "its name, id and settings, the credentials on its nodes, and what its notes have you set (the values of its settings nodes, approvers, mail addresses, the workflow picked on an Execute Workflow node, the schedule, a node you turned on)";
+export const KEPT = "its name, id and settings, the credentials on its nodes, and what its notes have you set (the values of its settings nodes, approvers, mail addresses, the workflow picked on an Execute Workflow node or in Approved Steps Workflow, the bot's name in Bot Name, the schedule, a node you turned on)";
 
 /** A name as an exact pattern, with anything in brackets after it (a copy's or a dated name). */
 const exactly = (name: string) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `\\${c}`);
@@ -339,6 +428,10 @@ export async function syncShipped(c: { client: Client; workflows: any[]; home: s
         if (published) detail(line);
         else say(line);
         record.changed.push(`${nameAndId(w)} (brought up to version ${PACKAGE_VERSION})`);
+        // What a person set that the update could not keep: said at once, with what to do.
+        const notes: string[] = [];
+        keptNodes(template, w, id, notes);
+        for (const n of notes) say(`Note: in ${nameAndId(w)}, ${n}`);
       } catch (err) {
         say(`Note: ${(err as Error).message}. It stays as it is.`);
       }

@@ -4,7 +4,7 @@
 // executions not saved. Its Code nodes are run here as n8n runs them, on mail in the shapes n8n's mail nodes give.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { approvedStepsCall, STEPS_TABLE } from '../nodes/Playwright/rows.js';
+import { approvedStepsPicker, STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { NODE_TYPE, STICKY, TYPED_CODES_COLUMNS, TYPED_CODES_TABLE, byName, evaluate, expectChecklist, load, sticky, table, targets, type Template } from './template-harness.js';
 
 const t: Template = load('one-time-sign-in-code.json');
@@ -77,7 +77,7 @@ describe('one-time-sign-in-code.json: the contract of a One-Time Code Workflow',
       ['email', '={{ $json.source }}', 'equals', 'email'], ['app', '={{ $json.source }}', 'equals', 'app'], ['typed', '={{ $json.source }}', 'equals', 'typed'],
     ]);
     expect(sw.parameters.options).toMatchObject({ fallbackOutput: 'extra' });
-    expect(targets(t, 'Which source?')).toEqual([['Read new mail'], ['Get app steps'], ['Create typed codes table'], ['Unknown source']]);
+    expect(targets(t, 'Which source?')).toEqual([['Read new mail'], ['Read the code from the app'], ['Create typed codes table'], ['Unknown source']]);
     expect(byName(t, 'Unknown source').parameters.errorMessage).toBe('In Settings, source must be email, app or typed.');
   });
 
@@ -92,7 +92,9 @@ describe('one-time-sign-in-code.json: the contract of a One-Time Code Workflow',
 
   it('Settings takes requestedAt and account from the request, and the app entry is the account until changed', () => {
     const s = settings({ requestedAt: REQUESTED, account: 'user-a' });
-    expect(s).toMatchObject({ requestedAt: REQUESTED, account: 'user-a', appEntry: 'user-a', mailFor: 'user-a', appSteps: 'authenticator-code', clockSkewSeconds: 5, giveUpSeconds: 100 });
+    expect(s).toMatchObject({ requestedAt: REQUESTED, account: 'user-a', appEntry: 'user-a', mailFor: 'user-a', clockSkewSeconds: 5, giveUpSeconds: 100 });
+    // The app's steps are named in Read the code from the app → Bot Name, typed: Settings holds no name for them.
+    expect(s).not.toHaveProperty('appSteps');
     // Executed by hand in the editor, the trigger has no item: the request is now, and there is no account.
     expect(settings({})).toMatchObject({ requestedAt: REQUESTED, account: '', appEntry: '', mailFor: '' });
   });
@@ -328,28 +330,29 @@ describe('one-time-sign-in-code.json: one mailbox for many logins', () => {
 });
 
 describe('one-time-sign-in-code.json: a code from an authenticator app on the Windows machine', () => {
-  it('runs the approved desktop steps named appSteps, signed steps required, with the entry for this account', () => {
-    // The approved steps come from RPA: Approved steps (the newest active row of appSteps), never from a table here: this
-    // workflow makes and reads no playwright_steps (only its own rpa_typed_codes).
-    const get = byName(t, 'Get app steps');
-    expect(get).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
-    expect(get.parameters).toEqual(approvedStepsCall(undefined, "={{ $('Settings').first().json.appSteps }}", 'active'));
+  it('runs the approved desktop steps named in Bot Name, as an approved bot, with the entry for this account', () => {
+    // Run Steps gets the approved steps itself from RPA: Approved steps (Steps From: An Approved Bot, the newest active row
+    // of Bot Name), never from a table here: this workflow makes and reads no playwright_steps (only its own rpa_typed_codes).
+    expect(t.nodes.map((n) => n.name)).not.toContain('Get app steps');
+    expect(t.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toEqual([]);
     expect(JSON.stringify(t.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable'))).not.toContain(STEPS_TABLE);
-    expect(targets(t, 'Get app steps')).toEqual([['Read the code from the app']]);
     const run = byName(t, 'Read the code from the app');
-    expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2 });
+    expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2, executeOnce: true });
     expect(run).not.toHaveProperty('credentials');
     expect(run.parameters).toMatchObject({
-      operation: 'runSteps', runsOn: 'desktop', requireSignedSteps: true, aiRepair: false,
-      options: { name: "={{ $('Settings').first().json.appSteps }}", expectedVersion: '={{ $json.version }}', variables: { values: [{ name: 'entryName', value: "={{ $('Settings').first().json.appEntry }}" }] } },
+      operation: 'runSteps', runsOn: 'desktop', stepsFrom: 'approved', botName: 'authenticator-code', approvedStepsWorkflow: approvedStepsPicker(undefined), aiRepair: false,
+      options: { variables: { values: [{ name: 'entryName', value: "={{ $('Settings').first().json.appEntry }}" }] } },
     });
+    // Nothing An Approved Bot hides: no Steps, Signature, Approved By, Name or Expected Version mapped from a row.
+    for (const key of ['steps', 'requireSignedSteps', 'signature', 'approvedBy']) expect(run.parameters).not.toHaveProperty(key);
+    for (const key of ['name', 'expectedVersion']) expect(run.parameters.options).not.toHaveProperty(key);
     expect(assignments('Return the app code')[0].value).toBe("={{ $json.values?.code ?? '' }}");
   });
 
   it('the sample steps it names open the app, find the entry, copy its code and read the clipboard as code', () => {
     const doc = JSON.parse(readFileSync(new URL('../../../docs/samples/authenticator-code.steps.json', import.meta.url), 'utf8')) as { surface: string; name: string; steps: Record<string, unknown>[] };
     expect(doc.surface).toBe('desktop');
-    expect(doc.name).toBe(settings({}).appSteps);
+    expect(doc.name).toBe(byName(t, 'Read the code from the app').parameters.botName);
     expect(JSON.stringify(doc)).toContain('{{var.entryName}}');
     expect(doc.steps.at(-1)).toMatchObject({ read: { clipboard: true, as: 'code' } });
   });
@@ -403,16 +406,17 @@ describe('one-time-sign-in-code.json: what a person reads', () => {
   it('a Set once checklist, in the order a person acts', () => {
     const set = sticky(t, 'Set once').content;
     expectChecklist(set);
-    for (const text of ['`source`', '**Read new mail**', 'docs/samples/authenticator-code.steps.json', '**Type a code**', 'Publish this workflow', '**Options → One-Time Code Workflow**', 'the workflow **RPA: Approved steps** on **Get app steps** (the setup command makes it)']) expect(set).toContain(text);
+    for (const text of ['`source`', '**Read new mail**', 'docs/samples/authenticator-code.steps.json', '**Type a code**', 'Publish this workflow', '**Options → One-Time Code Workflow**', 'the workflow **RPA: Approved steps** in **Approved Steps Workflow** on **Read the code from the app** (the setup command makes it)']) expect(set).toContain(text);
     // n8n's Import from File drops a workflow's own settings (n8n 2.45, seen live): the note asks for the one that matters.
     expect(set).toContain('set **Save successful production executions** to **Do not save**');
     expect(set.indexOf('Publish this workflow')).toBeLessThan(set.indexOf('One-Time Code Workflow'));
-    // n8n checks every node before it publishes, also Get app steps when the source is email or typed (seen live:
-    // "Missing or invalid required parameters: workflowId"): the reader is picked in the first step, for every source.
+    // n8n checks every node before it publishes, also Read the code from the app when the source is email or typed (seen
+    // live on the Execute Workflow node it had before: "Missing or invalid required parameters: workflowId"): the reader
+    // is picked in the first step, for every source.
     const first = set.split('\n')[1];
     expect(first).toMatch(/^1\. /);
-    expect(first).toContain('Whatever the source, pick the workflow **RPA: Approved steps** on **Get app steps** (the setup command makes it): n8n checks every node before it publishes');
-    expect(set.split('\n').find((l) => l.includes('App:'))).not.toContain('Get app steps');
+    expect(first).toContain('Whatever the source, pick the workflow **RPA: Approved steps** in **Approved Steps Workflow** on **Read the code from the app** (the setup command makes it): n8n checks every node before it publishes');
+    expect(set.split('\n').find((l) => l.includes('App:'))).toContain('approve it as `authenticator-code`, the name in **Bot Name** on **Read the code from the app**');
   });
 
   it('promises nothing', () => {

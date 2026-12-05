@@ -373,7 +373,7 @@ describe('check layout: RPA: Approved steps, who may call it, and who reads play
       { id: 'w-own-table', name: 'Bot with its own table', shared: owned('p-bots'), active: true, isArchived: false, settings: {}, connections: {}, nodes: [node('Get active steps', TABLE, { resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } })] },
       { id: 'w-ops', name: 'RPA: Operations', shared: owned('p-bots'), active: true, isArchived: false, settings: {}, connections: {}, nodes: [node('Delete old rows', TABLE, { resource: 'row', operation: 'deleteRows', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } })] },
     );
-    expect(await sentences()).toEqual(['Workflow "Bot with its own table" in project "RPA bots" uses playwright_steps itself, so it gets that project\'s own table, which no approval writes, in place of the approved steps. Fix: in n8n, replace its Data Table node with an Execute Workflow node that calls RPA: Approved steps.']);
+    expect(await sentences()).toEqual(['Workflow "Bot with its own table" in project "RPA bots" uses playwright_steps itself, so it gets that project\'s own table, which no approval writes, in place of the approved steps. Fix: in n8n, delete its Data Table node and set Steps From on its Run Steps node to An Approved Bot, with the bot\'s name in Bot Name and RPA: Approved steps in Approved Steps Workflow.']);
   });
 
   it('an Import Steps node of the import form or the agent entry that hands a bot over with no reader picked (Try Only hands none over)', async () => {

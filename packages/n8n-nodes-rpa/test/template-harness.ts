@@ -60,6 +60,8 @@ export const DATA_TABLE = 'n8n-nodes-base.dataTable';
 /** n8n sticky colours (design-system tokens --sticky--color--background--variant-N): 4 green, 2 gold (n8n's nearest to orange), 7 grey. */
 export const COLOUR = { green: 4, gold: 2, grey: 7 } as const;
 export const SETTINGS_NAME = "$('Settings').item.json.name";
+/** The bot's name in the scheduled bot example: Run steps → Bot Name, its one place (n8n reads a node's parameters unrun). */
+export const BOT_NAME = "$('Run steps').params.botName";
 
 export function byName(t: Template, name: string): TemplateNode {
   const n = t.nodes.find((x) => x.name === name);

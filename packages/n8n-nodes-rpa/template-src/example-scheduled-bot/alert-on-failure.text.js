@@ -5,7 +5,7 @@
 // The failure alert email: the error code, the bot, the steps version and lane, the message, which version waits for
 // approval and how to approve it (REPAIR_WAITING), what to do, the execution and where the errors are explained.
 
-={{ $json.details?.code || 'config_error' }} on {{ $('Settings').item.json.name }} (steps v{{ $json.details?.version ?? 'none' }}, {{ $json.details?.lane ?? 'n/a' }} lane)
+={{ $json.details?.code || 'config_error' }} on {{ $('Run steps').params.botName }} (steps v{{ $json.details?.version ?? 'none' }}, {{ $json.details?.lane ?? 'n/a' }} lane)
 
 {{ $json.message ?? $json.error }}{{
   ((w) => (w ? '\n' + w : ''))(REPAIR_WAITING)
