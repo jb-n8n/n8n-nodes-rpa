@@ -590,7 +590,8 @@ and publish it.
 It reads `playwright_steps` and `playwright_runs`, deletes rows of both, and calls three lists: RPA Control's machine
 list through **List machines**, RPA Queue's review list through **List review items**, and RPA Control's review list
 through **List review items (RPA Control)**. Each client key lists only the machines of its own pools or the items of
-its own queues. It uses no n8n API and no other credential. It does not save successful executions: a check every 5 minutes would fill n8n's database with the steps
+its own queues, which for RPA Control are the queues it made on 0.3.0. It uses no n8n API and no other credential. It
+does not save successful executions: a check every 5 minutes would fill n8n's database with the steps
 table. Its state lives in the workflow's static data, which n8n keeps between production runs (not between runs by
 hand in the editor).
 
@@ -637,7 +638,7 @@ hand in the editor).
   mailed as the oldest are decided. An item whose claimer reports late, after it went to review, can leave the oldest
   100 and is mailed once more, with its new reason, when it comes back. When a review list cannot read its service,
   that is one state of its own, and no item of that list is mailed until it reads it again. Without its credential, a
-  review list is off and sends nothing. RPA Control also writes `queue.item.review`, marked
+  review list is off and sends nothing. RPA Queue and RPA Control also write `queue.item.review`, marked
   `alert: true`, for your audit receiver ([Audit events](audit-events.md)).
 - **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
   workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at

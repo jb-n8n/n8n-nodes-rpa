@@ -324,8 +324,8 @@ control:
 ### Work queues
 
 Work queues are not RPA Control's on Kubernetes. Install RPA Queue with `queue.enabled` in the same release, as
-[RPA Queue on Kubernetes](rpa-queue-kubernetes.md) shows. RPA Control on 0.3.0 still serves the queues made in it
-before, for this release only. To move them:
+[RPA Queue on Kubernetes](rpa-queue-kubernetes.md) shows. RPA Control still serves the queues it made on 0.3.0, for
+this release only. To move them:
 [Move the work queues from RPA Control](rpa-queue-kubernetes.md#move-the-work-queues-from-rpa-control).
 
 ## 5. Install

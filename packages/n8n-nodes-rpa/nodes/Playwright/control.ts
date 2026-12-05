@@ -100,8 +100,8 @@ export interface QueueItemState {
 export interface QueueAddItem { reference?: string; payload: Record<string, unknown>; priority?: number; deferUntil?: string }
 
 /**
- * RPA Control's work queue messages, from its protocol module: the path builders, a parser for every body the node
- * sends (checked before it is sent, so a refusal names the field here and not in RPA Control) and for every answer, and
+ * The work queue messages, from the protocol module of RPA Queue and RPA Control: the path builders, a parser for every
+ * body the node sends (checked before it is sent, so a refusal names the field here and not in the service) and for every answer, and
  * the limits. Each parser throws a ControlProtocolError ({ code, field }) whose message never holds a value.
  */
 export interface QueueProtocol {
@@ -399,7 +399,7 @@ export interface ControlRequest {
  * One request to the endpoint's own address (the one its client key is bound to: rpaControlConfig): no proxy, no
  * redirect followed (an answer 3xx is an answer like any other, and its Location is never read), TLS verified (with the
  * credential's CA Certificate alone when it is filled), at most maxBytes of body read. Every request the node and the
- * RPA Queue Trigger make to RPA Control goes through here.
+ * RPA Queue Trigger make to RPA Control or RPA Queue goes through here.
  */
 export function send(endpoint: RpaControlEndpoint, r: ControlRequest): Promise<Answer> {
   return new Promise((resolve, reject) => {
@@ -485,7 +485,7 @@ export function unreachable(error: unknown, at: string, s: RpaService = RPA_CONT
 export const controlKeyRefused = (at: string, s: RpaService = RPA_CONTROL) => `${s.name} at ${at} refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another ${s.name}.`;
 /** What the credential test says of a key that RPA Control knows and that opens no run and claims no item. */
 export const controlKeyOtherKind = (at: string) =>
-  `RPA Control at ${at} knows this client key, but it is an audit key or a read-only key, and this credential needs a key for pools or queues. Make one with: control key create --pools <pool> or --queues <queue>.`;
+  `RPA Control at ${at} knows this client key, but it is an audit key or a read-only key, and this credential needs a key for pools or queues. Make one with: control key create --pools <pool>. A key for work queues is made in RPA Queue.`;
 
 /** What the RPA Queue credential test says of a key RPA Queue knows and that claims no item. */
 export const queueKeyOtherKind = (at: string) =>

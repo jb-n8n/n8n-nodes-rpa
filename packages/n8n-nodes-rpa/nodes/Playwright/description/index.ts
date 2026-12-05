@@ -49,7 +49,8 @@ export const QUICK_PROPERTIES: INodeProperties[] = [
 
 /**
  * Operations in menu order: the quick operations first (QUICK_OPERATION_OPTIONS), then the expert operations, then
- * those that talk only to RPA Control: List Machines and the work queue operations.
+ * those that talk only to a service of their own: List Machines (RPA Control), then the work queue operations and List
+ * Review Items (RPA Queue).
  * The order is logical on purpose. @n8n/eslint-plugin-community-nodes 0.37.0 has no option-sorting rule, so there is
  * nothing to disable here.
  */

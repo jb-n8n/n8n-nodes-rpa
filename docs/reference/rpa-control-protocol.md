@@ -1,7 +1,8 @@
 # RPA Control protocol (`rpa-control/1`)
 
-RPA Control is the control service: it holds the work queues and connects the Windows machines. Machines dial out to
-it, n8n workers ask it for a machine, and it joins the two. This page describes what goes over the wire between the three, exactly enough that the three
+RPA Control connects the Windows machines. Machines dial out to it, n8n workers ask it for a machine, and it joins the
+two. RPA Queue holds the work queues, and speaks the queue part of this protocol
+([Without the machine side](#without-the-machine-side)). This page describes what goes over the wire between the three, exactly enough that the three
 implementations (RPA Control, the n8n node's engine, and the RPA Supervisor, the Windows service on each machine) can
 be checked against each other. You need it to debug a connection, write a test double, or review the security of the
 design. You do not need it to install or use RPA Control.
@@ -688,7 +689,9 @@ The answer is `200`:
 ## Work queues
 
 A workflow adds items to a named queue; a claimer (the RPA Queue Trigger, or any client with a client key) claims
-items, each under a lock that runs out, and completes each one as done or as a failure. Five routes, each a `POST` with
+items, each under a lock that runs out, and completes each one as done or as a failure. RPA Queue serves these routes
+and the review list. RPA Control serves them only for the queues it made on 0.3.0, for this release. In this section,
+"the service" is the one that holds the queue. Five routes, each a `POST` with
 `Authorization: Bearer rpa_ck_…` and a JSON body, all served by the replica that leads (the other answers `503`
 `not_leader`):
 
@@ -708,7 +711,7 @@ list of pools names; there is no key for "all queues". A queue the key does not 
 get the same answer, `403` `forbidden`. On the three item routes, an item of a queue the key does not name gets
 `409` `lock_lost`, as an unknown id does.
 
-**Never put a secret in a payload.** RPA Control stores a payload as given, hands it to every claimer and shows it to
+**Never put a secret in a payload.** The service stores a payload as given, hands it to every claimer and shows it to
 an admin who reads the item. Put the name of an n8n credential in it, never the secret.
 
 **What is never recorded.** No audit event, log line or metric holds a payload, a result or an error text. The error
@@ -725,7 +728,7 @@ reference and its status.
 | `reference` | Optional: the item's own key, such as an invoice number: 1 to 256 characters (counted in code points), with no control character (U+0000 to U+001F, U+007F to U+009F) and no U+2028 or U+2029. Unique in the queue and compared exactly. |
 | `payload` | A JSON object, at most 262,144 bytes of UTF-8 as compact JSON text (as `JSON.stringify` writes it, without spaces), with no U+0000 in any string or name (PostgreSQL stores none). |
 | `priority` | Optional: 0 (the default) to 100. A higher priority is claimed sooner; within a priority, the oldest first. |
-| `deferUntil` | Optional: a time before which the item is not claimed, at most 30 days ahead of RPA Control's clock (a later one is `400` `invalid_message` at `items.<index>.deferUntil`). A time that has passed adds the item as ready. |
+| `deferUntil` | Optional: a time before which the item is not claimed, at most 30 days ahead of the service's clock (a later one is `400` `invalid_message` at `items.<index>.deferUntil`). A time that has passed adds the item as ready. |
 
 One add is one transaction: every item is added or skipped, or, on a refusal, none. An item whose `reference` the
 queue holds already, or an earlier item of the same add holds, is **skipped** and reported, never added twice. The
@@ -740,11 +743,11 @@ answer is `200`:
 connection) can add its items a second time: nothing tells the two adds apart. With a reference, the second add skips
 the items the first one added and reports their ids.
 
-**A reference is not private.** It is shown to everyone who may sign in to the RPA Control console, whatever their
+**A reference is not private.** It is shown to everyone who may sign in to the service's console, whatever their
 role, and written to audit events and log lines. Use a business id such as an invoice or order number: never a secret,
 and never personal data such as a person's name or email address.
 
-A reference stays taken as long as its item is kept: RPA Control deletes items that are `done` or `failed` after the
+A reference stays taken as long as its item is kept: the service deletes items that are `done` or `failed` after the
 queue's retention time (30 days by default), and keeps items in `review` until an admin resolves them.
 
 ### Claiming items
@@ -755,12 +758,12 @@ queue's retention time (30 days by default), and keeps items in `review` until a
 |---|---|
 | `max` | How many items to claim at most, 1 to 50. |
 | `waitMs` | How long to wait for an item, 0 to 25,000. |
-| `lockSeconds` | How long the worker asks each claimed item to stay locked, 30 to 3,600. RPA Control grants at most the queue's own lock setting, so a granted value always parses. |
+| `lockSeconds` | How long the worker asks each claimed item to stay locked, 30 to 3,600. The service grants at most the queue's own lock setting, so a granted value always parses. |
 | `watcher` | A stable id of the claimer, 1 to 128 of `A-Z a-z 0-9 _ . : -`, for example the workflow id and the trigger node's id. |
 | `limit` | How many items this client key and `watcher` may have in progress together, 1 to 100: the queue trigger node's setting for how many items run at once. |
 | `peek` | Optional: `true` reads items without claiming them (a manual test in the editor); see **Peek** below. |
 
-RPA Control answers at once when items are ready; otherwise it holds the request for up to `waitMs` and then answers
+The service answers at once when items are ready; otherwise it holds the request for up to `waitMs` and then answers
 `200 {"items": []}`. It counts the items of this client key and `watcher` that are `in_progress` and hands out at most
 `limit` minus that count, so the caller keeps no count of its own; two claims of one watcher at the same time are
 counted one after the other, so together they never pass `limit`. `limit` caps the caller's own items; it is not a
@@ -768,7 +771,7 @@ fairness rule between workflows. This is plain HTTP long polling: there is no qu
 
 **Claims waiting per key.** A client key holds at most **100** claims waiting at once; the next gets `429`
 `rate_limited` with `Retry-After: 1`. A published queue trigger keeps one claim waiting, so one client key serves about
-100 published queue triggers; give more triggers another key. A claim that finds no item while RPA Control keeps its
+100 published queue triggers; give more triggers another key. A claim that finds no item while the service keeps its
 last connections for short requests ([Connections RPA Control accepts](#connections-rpa-control-accepts)) gets the same
 answer at once instead of waiting.
 
@@ -810,7 +813,7 @@ The answer is `200` with `items`, a list of at most 50 (checked before any item)
 | `deferrals` | How often the item was deferred, a whole number from 0 to 2,147,483,647. Optional for a client: an RPA Control older than the count does not send it. Checked after `attempt` and before `lockToken`. |
 | `lockToken` | 1 to 128 of `A-Z a-z 0-9 _ -`. The claimer sends it back to complete, extend or defer the item. |
 | `lockedUntil` | A time. |
-| `lockSeconds` | The lock's length RPA Control granted (30 to 3,600). Clients act on this duration, never on their own clock. |
+| `lockSeconds` | The lock's length the service granted (30 to 3,600). Clients act on this duration, never on their own clock. |
 
 A claimed item has all three of `lockToken`, `lockedUntil` and `lockSeconds`; a peeked one has none of them. A
 refusal inside the list names the field as `items.<index>.<field>`.
@@ -821,7 +824,7 @@ Each body starts with the `lockToken` the claim gave. `409` `lock_lost` answers 
 unknown id, and an item whose lock ran out, with two exceptions for a complete: a repeat (below), and a complete after
 the lock ran out ([Statuses](#statuses)).
 
-**The token is kept.** RPA Control keeps an item's lock token after the item is completed, until the item is claimed
+**The token is kept.** The service keeps an item's lock token after the item is completed, until the item is claimed
 again (a new token) or deleted at the end of the queue's retention time.
 
 **A complete can be sent again.** A complete whose answer was lost can be sent again: a repeat with the item's lock
@@ -829,7 +832,7 @@ token and the same `outcome`, after the first was applied, answers `200` with th
 (its `result`, `error` and `submitted` are not compared, and not stored again). A repeat with another `outcome` is `409`
 `lock_lost`. So a `200` means the outcome was applied, once. A repeat also gets `lock_lost` once the item was claimed
 again (only a system failure with nothing submitted is tried again, so that item is retried either way) or deleted.
-Extend and defer have no such repeat: an extend sent again sets the lock from RPA Control's clock again, and a defer
+Extend and defer have no such repeat: an extend sent again sets the lock from the service's clock again, and a defer
 sent again after it was applied gets `lock_lost`.
 
 `POST /v1/items/<id>/complete`:
@@ -845,18 +848,18 @@ sent again after it was applied gets `lock_lost`.
 `POST /v1/items/<id>/extend`: `lockToken`, and `lockSeconds` (30 to 3,600): the lock now runs that long from RPA
 Control's clock, at most the queue's own lock setting.
 
-`POST /v1/items/<id>/defer`: `lockToken`, and `until`, a time 30 seconds to 30 days ahead of RPA Control's clock
+`POST /v1/items/<id>/defer`: `lockToken`, and `until`, a time 30 seconds to 30 days ahead of the service's clock
 (else `400` `invalid_message` at `until`). The item is not claimed before then, and the attempt is given back: its
 next claim has the same `attempt` number. Each defer raises the item's `deferrals` by one. A claim, a complete, an
 extend and the sweeper keep that count; a resolve to `new` sets it back to 0, so an item a person runs again gets its
 whole number of deferrals again (`done` and `failed` keep it).
 
 `maxDeferrals`, optional: a whole number from 1 to 10,000 (`queueLimits.maxDeferrals`; else `400` `invalid_message` at
-`maxDeferrals`, checked after `until`). When the item's `deferrals` has reached it already, RPA Control does not defer
+`maxDeferrals`, checked after `until`). When the item's `deferrals` has reached it already, the service does not defer
 the item: it puts it in `review` with the reason `deferred` (nothing ran on its last try), gives the attempt back as a
 defer does, keeps the count as it is, and records the audit event `queue.item.review` with `reason: "deferred"` and
 `alert: true`, all in one transaction. The answer is the item with `status` `review`. A complete, extend or defer with
-the item's lock token is then `lock_lost`. Without `maxDeferrals` a defer always defers. RPA Control has no limit or
+the item's lock token is then `lock_lost`. Without `maxDeferrals` a defer always defers. The service has no limit or
 setting of its own: the caller names the number. An RPA Control older than this field ignores it, as it ignores any
 field it does not know, and defers; its answer has no `deferrals` either, which is how a client can tell.
 
@@ -899,7 +902,7 @@ one exception to `lock_lost`: a complete with the item's lock token is accepted 
 lock ran out (the token shows it is the claimer, and nobody else was handed the item meanwhile). An extend or a defer
 of such an item stays `lock_lost`. Only "system failure, nothing submitted" is tried again by itself.
 
-RPA Control records an audit event when an item fails and when it goes to `review`.
+The service records an audit event when an item fails and when it goes to `review`.
 
 ### The review list
 
@@ -907,7 +910,7 @@ RPA Control records an audit event when an item fails and when it goes to `revie
 key). It answers `200` with the items in `review` of the queues the key names, and no others; a key that names no queue
 gets an empty list. A key names a queue with one right, to add and to claim, and this asks for that right. The replica
 that leads answers it; another answers `503` `not_leader`, and the node asks again. It is how the RPA node's List Review
-Items reads RPA Control.
+Items reads RPA Queue, or RPA Control on a node saved on 0.3.0.
 
 ```json
 { "items": [ { "queue": "invoices", "id": "42", "reference": "INV-1001", "attempt": 2, "deferrals": 0,
@@ -980,7 +983,7 @@ upgraded, is answered as a path that does not exist, `404` with the error `not_f
 is read. A machine takes it as any other 4xx (P: it waits and asks again), and a worker as well (S: it stops). The work
 queues, the review list and the audit intake are the same as in RPA Control.
 
-RPA Control serves the work queues made before, for this release only, and makes no new one: the routes of
+RPA Control serves the queues it made on 0.3.0, for this release only, and makes no new one: the routes of
 [Work queues](#work-queues) and the review list keep working for them, while its admin API refuses a new queue and a
 client key that reaches one with `409` and the error `queues_moved`. A client points its queue credential at RPA Queue
 for new queues.
