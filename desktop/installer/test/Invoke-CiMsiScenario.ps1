@@ -372,7 +372,7 @@ try {
 
   # The name -MachineName is free again on RPA Control (control release <name>).
   function Invoke-CiRelease([string]$MachineName) {
-    Invoke-RestMethod -Method Post -Uri "$($control.Admin)/v1/admin/machines/$MachineName/release" -Headers $control.Headers | Out-Null
+    Invoke-CiAdmin $control "/v1/admin/machines/$MachineName/release" -Method Post | Out-Null
     Write-Host "  released $MachineName on RPA Control"
   }
   # What an uninstall keeps, as text to compare: each entry of the data directory (path, size, time, owner and access
