@@ -690,8 +690,8 @@ credential's address: the policy is checked when the trigger starts, before any
 request, and again before each request. A refusal by the policy is recorded as `policy.refuse`
 ([Audit events](audit-events.md)).
 
-**Items claimed as it stops go back.** When the trigger stops (the workflow is unpublished, or n8n shuts down) just as
-a claim is answered, the items of that answer start no execution. The trigger gives each one back with Defer Queue
+**Items claimed as it stops go back.** When the trigger stops (the workflow is unpublished, or n8n shuts down) while
+a claim is being answered, the items of that answer start no execution. The trigger gives each one back with Defer Queue
 Item, to be claimed again 45 seconds later: its attempt is kept and its deferrals count one more. This is best effort
 and never holds up the stop: it sends one request per item and gives up after 5 seconds. An item it could not give
 back stays in progress until its lock runs out and then goes to review, as before. The log line names the item ids
