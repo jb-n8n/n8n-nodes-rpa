@@ -51,16 +51,54 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
-Session utilisation for this release, without the draining pods: a pod shutting down counts neither its sessions nor
-its capacity (rpa_browser_draining is 1 there). The three gauges come from the same scrape target, so they carry the
-same labels and match one to one. The labels are the ones the PodMonitor writes (namespace and
-app_kubernetes_io_instance); a scrape config of your own must write the same. If every pod is draining the denominator
-is 0 and the result NaN: KEDA reports an error and the replica count holds.
+The waiting term's rate window: five scrape intervals (metrics.podMonitor.interval, 15s by default, so 75s). rate()
+needs two samples; five intervals hold five on a regular schedule, and still four when one scrape fails or its sample is
+not stored yet (a Prometheus fed by remote write, such as Amazon Managed Prometheus, stores samples late). A longer
+window would only answer later. A scrape config of your own sets metrics.podMonitor.interval to its interval too.
+Hours, minutes and seconds only: 15s, 30s, 1m, 1m30s.
 */}}
-{{- define "rpa-browser.utilisationQuery" -}}
-{{- $sel := printf "{namespace=%q,app_kubernetes_io_instance=%q}" .Release.Namespace .Release.Name -}}
-{{- $serving := printf "(1 - rpa_browser_draining%s)" $sel -}}
-{{- printf "sum(rpa_browser_sessions_active%s * %s) / sum(rpa_browser_sessions_capacity%s * %s)" $sel $serving $sel $serving -}}
+{{- define "rpa-browser.rateWindow" -}}
+{{- $interval := toString .Values.metrics.podMonitor.interval -}}
+{{- $rule := printf "metrics.podMonitor.interval must be a scrape interval of 1s or more in hours, minutes and seconds, such as 15s, 1m or 1m30s (got %q): the KEDA query's rate window is five of them" $interval -}}
+{{- if not (regexMatch "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$" $interval) -}}
+{{- fail $rule -}}
+{{- end -}}
+{{- $h := regexFind "[0-9]+h" $interval | trimSuffix "h" | default "0" | atoi -}}
+{{- $m := regexFind "[0-9]+m" $interval | trimSuffix "m" | default "0" | atoi -}}
+{{- $s := regexFind "[0-9]+s" $interval | trimSuffix "s" | default "0" | atoi -}}
+{{- $seconds := add (mul $h 3600) (mul $m 60) $s -}}
+{{- if lt (int $seconds) 1 -}}
+{{- fail $rule -}}
+{{- end -}}
+{{- printf "%ds" (mul $seconds 5) -}}
+{{- end -}}
+
+{{/*
+Demand for this release: (sessions in use + runs waiting) / capacity, without the draining pods' sessions and capacity
+(rpa_browser_draining is 1 on a pod shutting down). The gauges come from the same scrape target, so they carry the same
+labels and match one to one. The labels are the ones the PodMonitor writes (namespace and app_kubernetes_io_instance);
+a scrape config of your own must write the same.
+
+Runs waiting: a run that finds every session in use asks again about once a second, and each ask is a refusal the gate
+counts as rpa_browser_refused_total{reason="capacity"} (after the token and request checks), so the summed per-second
+rate of that counter is about the number of runs waiting. rate() per series, then sum: a pod that restarts starts its
+counter at 0 again, which rate() reads as a reset, not as a fall; a new pod adds its rate from its second sample on.
+Every pod's refusals count, draining or not: each ask is counted once, by the pod that refused it, and a draining pod
+answers "draining" instead (another reason), so its rate falls to 0 within one window. No refusals is a rate of 0. "or
+vector(0)" covers the waiting term alone when it has no result at all (fewer than two samples per series, as after
+the first scrape), so the service then reads its sessions in use instead of no data.
+
+No sessions or capacity samples gives no data, and capacity 0 (every pod draining) is filtered out by "> 0": either way
+the result is empty, KEDA (ignoreNullValues false) reports an error and the replica count holds, never a 0 that scales
+in.
+*/}}
+{{- define "rpa-browser.demandQuery" -}}
+{{- $labels := printf "namespace=%q,app_kubernetes_io_instance=%q" .Release.Namespace .Release.Name -}}
+{{- $serving := printf "(1 - rpa_browser_draining{%s})" $labels -}}
+{{- $inUse := printf "sum(rpa_browser_sessions_active{%s} * %s)" $labels $serving -}}
+{{- $waiting := printf "(sum(rate(rpa_browser_refused_total{%s,reason=\"capacity\"}[%s])) or vector(0))" $labels (include "rpa-browser.rateWindow" .) -}}
+{{- $capacity := printf "(sum(rpa_browser_sessions_capacity{%s} * %s) > 0)" $labels $serving -}}
+{{- printf "(%s + %s) / %s" $inUse $waiting $capacity -}}
 {{- end -}}
 
 {{/* One hex group (1-4 digits, lower case) as an integer. */}}

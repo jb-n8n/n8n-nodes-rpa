@@ -190,7 +190,7 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 | [The RPA Control console](docs/install/rpa-control-console.md) | The admin console, single sign-on and roles |
 | [n8n operator reference](docs/reference/operator.md) | Install and upgrade the node, the setup command, queue mode and n8n settings |
 | [Backup and restore](docs/reference/backup-and-restore.md) | What each store holds, and how to back it up and restore it |
-| [Capacity](docs/reference/capacity.md) | Measured load numbers for sizing RPA Control and work queues |
+| [Capacity](docs/reference/capacity.md) | Measured load numbers for sizing RPA Control, work queues and the browser service |
 | [Compatibility](docs/reference/compatibility.md) | Supported n8n, browser, PostgreSQL and Windows versions |
 
 ### Review security

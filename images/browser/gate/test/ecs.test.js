@@ -381,8 +381,8 @@ test('taskProtection refuses a bad agent URI or drain time without echoing the U
   }
 });
 
-test('the EMF line has the namespace, dimension and both metrics', () => {
-  const line = emfLine({ serviceName: 'rpa-browser', active: 3, capacity: 4, now: 1_760_000_000_123 });
+test('the EMF line has the namespace, the one dimension and the three metrics', () => {
+  const line = emfLine({ serviceName: 'rpa-browser', active: 3, capacity: 4, refused: 7, now: 1_760_000_000_123 });
   assert.equal(typeof line, 'string');
   assert.ok(!line.includes('\n'), 'one line');
   assert.deepEqual(JSON.parse(line), {
@@ -391,13 +391,15 @@ test('the EMF line has the namespace, dimension and both metrics', () => {
       CloudWatchMetrics: [{
         Namespace: 'RPA/Browser',
         Dimensions: [['ServiceName']],
-        Metrics: [{ Name: 'SessionsActive', Unit: 'Count' }, { Name: 'SessionsCapacity', Unit: 'Count' }],
+        Metrics: [{ Name: 'SessionsActive', Unit: 'Count' }, { Name: 'SessionsCapacity', Unit: 'Count' }, { Name: 'CapacityRefusals', Unit: 'Count' }],
       }],
     },
     ServiceName: 'rpa-browser',
     SessionsActive: 3,
     SessionsCapacity: 4,
+    CapacityRefusals: 7,
   });
+  assert.equal(JSON.parse(emfLine({ serviceName: 's', active: 0, capacity: 1, now: 1 })).CapacityRefusals, 0, 'no refusals given is 0');
   assert.equal(JSON.parse(emfLine({ namespace: 'Other', serviceName: 's', active: 0, capacity: 1, now: 1 }))._aws.CloudWatchMetrics[0].Namespace, 'Other');
   for (const serviceName of ['', '   ', 'tab\there', 'ü', 'x'.repeat(1025), undefined]) {
     assert.throws(() => emfLine({ serviceName, active: 0, capacity: 1, now: 1 }), /BROWSER_GATE_SERVICE_NAME/);
@@ -439,6 +441,93 @@ test('while the gate drains, the EMF line reports 0 sessions and 0 capacity (the
   clock.advance(60_000);
   assert.deepEqual([JSON.parse(lines[1]).SessionsActive, JSON.parse(lines[1]).SessionsCapacity], [0, 0]);
   stop();
+});
+
+test('each EMF line carries the busy refusals since the previous line, and only those', () => {
+  const clock = fakeClock();
+  const lines = [];
+  const refused = { capacity: 0, draining: 0, unauthorized: 0, forbidden: 0, bad_request: 0 };
+  const stop = startEmf({
+    serviceName: 'svc', stats: () => ({ active: 4, capacity: 4, draining: false, refused: { ...refused } }), write: (s) => lines.push(s),
+    now: clock.now, timers: clock.timers,
+  });
+  const last = () => JSON.parse(lines.at(-1));
+  assert.equal(last().CapacityRefusals, 0, 'the first line: nothing refused since start');
+  refused.capacity = 90;
+  refused.unauthorized = 5; // other reasons are not demand: a wrong token, a bad request
+  clock.advance(60_000);
+  assert.equal(last().CapacityRefusals, 90);
+  clock.advance(60_000);
+  assert.equal(last().CapacityRefusals, 0, 'the count starts again at every line');
+  refused.capacity = 150;
+  clock.advance(60_000);
+  assert.equal(last().CapacityRefusals, 60);
+  assert.deepEqual(lines.map((l) => JSON.parse(l).CapacityRefusals), [0, 90, 0, 60], 'the lines add up to the gate\'s counter');
+  stop();
+});
+
+test('stats without a refusal count write 0 refusals', () => {
+  const clock = fakeClock();
+  const lines = [];
+  const stop = startEmf({ serviceName: 'svc', stats: () => ({ active: 1, capacity: 4 }), write: (s) => lines.push(s), now: clock.now, timers: clock.timers });
+  clock.advance(60_000);
+  assert.deepEqual(lines.map((l) => JSON.parse(l).CapacityRefusals), [0, 0]);
+  stop();
+});
+
+test('while the gate drains, the EMF line reports 0 refusals, and the count is not carried past the drain', () => {
+  const clock = fakeClock();
+  const lines = [];
+  let stats = { active: 4, capacity: 4, draining: false, refused: { capacity: 30 } };
+  const stop = startEmf({ serviceName: 'svc', stats: () => stats, write: (s) => lines.push(s), now: clock.now, timers: clock.timers });
+  assert.equal(JSON.parse(lines[0]).CapacityRefusals, 30);
+  stats = { active: 4, capacity: 4, draining: true, refused: { capacity: 45 } };
+  clock.advance(60_000);
+  assert.deepEqual([JSON.parse(lines[1]).SessionsActive, JSON.parse(lines[1]).SessionsCapacity, JSON.parse(lines[1]).CapacityRefusals], [0, 0, 0]);
+  clock.advance(60_000);
+  assert.equal(JSON.parse(lines[2]).CapacityRefusals, 0);
+  stop();
+});
+
+test('the gate stats feed the EMF line: a busy refusal is counted in the next line', async (t) => {
+  // A run-server stand-in that answers every upgrade with 101. Upgraded sockets are not closed by closeAllConnections,
+  // so the one cleanup below ends every connection itself before it closes the servers.
+  const upstream = createServer((_q, s) => { s.writeHead(500); s.end(); });
+  upstream.on('upgrade', (_req, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    socket.pipe(socket);
+  });
+  const g = createGate({ token: TOKEN, upstreamPort: await listen(upstream), upstreamPath: UPSTREAM_PATH, maxSessions: 1 });
+  const sockets = new Set();
+  for (const server of [upstream, g.server]) server.on('connection', (c) => sockets.add(c));
+  const port = await listen(g.server);
+  t.after(async () => {
+    for (const c of sockets) c.destroy();
+    await close(g.server);
+    await close(upstream);
+  });
+  const lines = [];
+  const clock = fakeClock();
+  const stop = startEmf({ serviceName: 'svc', stats: g.stats, write: (s) => lines.push(s), now: clock.now, timers: clock.timers });
+  t.after(stop);
+  const session = await openSession(port);
+  sockets.add(session);
+  await assert.rejects(openSession(port), /status 503/, 'the second session is refused busy');
+  await assert.rejects(openSession(port), /status 503/);
+  // Not demand: a wrong token is refused before the capacity check and counted as unauthorized.
+  await assert.rejects(new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path: '/', headers: { Connection: 'Upgrade', Upgrade: 'websocket', Authorization: `Bearer ${'x'.repeat(64)}` } });
+    req.on('upgrade', (_res, socket) => { socket.destroy(); resolve(); });
+    req.on('response', (res) => reject(new Error(`status ${res.statusCode}`)));
+    req.on('error', reject);
+    req.end();
+  }), /status 401/);
+  assert.equal(g.stats().refused.capacity, 2);
+  clock.advance(60_000);
+  const line = JSON.parse(lines[1]);
+  assert.deepEqual([line.SessionsActive, line.SessionsCapacity, line.CapacityRefusals], [1, 1, 2]);
+  clock.advance(60_000);
+  assert.equal(JSON.parse(lines[2]).CapacityRefusals, 0);
 });
 
 test('the gate stats feed the EMF line: 0 and 0 once drain() starts, while Prometheus stays truthful', async (t) => {
@@ -554,6 +643,7 @@ test('the main module: protection follows the sessions, EMF lines go to stdout, 
   const emf = JSON.parse(g.out().split('\n').find((l) => l.startsWith('{')));
   assert.equal(emf.ServiceName, 'rpa-browser-test');
   assert.equal(emf.SessionsCapacity, 4);
+  assert.equal(emf.CapacityRefusals, 0, 'the first line, at start: nothing refused yet');
   assert.equal(emf._aws.CloudWatchMetrics[0].Namespace, 'RPA/Browser');
 
   const socket = await openSession(g.port);

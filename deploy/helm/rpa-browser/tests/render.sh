@@ -5,9 +5,10 @@
 #      KEDA ScaledObject, CiliumNetworkPolicy and PodMonitor)
 #   3. renders that must fail, each with its message (no token secret, a token value, bad selectors or CIDRs, RPA Control's
 #      secrets, replicas (1 or 2, and 2 only behind the NetworkPolicy), TLS mode and NetworkPolicy peers, ...)
-#   4. assert.mjs: policy facts on the rendered objects (metadata address, ingress, drain, scalers, token, ports, and with
-#      control.enabled RPA Control's secrets as files, one and two replicas (rollout, anti-affinity, budget), probes
-#      (the image's health check with control.tls.postQuantum require), Services, NetworkPolicies, migration Job)
+#   4. assert.mjs: policy facts on the rendered objects (metadata address, ingress, drain, scalers and the KEDA demand
+#      query, token, ports, and with control.enabled RPA Control's secrets as files, one and two replicas (rollout,
+#      anti-affinity, budget), probes (the image's health check with control.tls.postQuantum require), Services,
+#      NetworkPolicies, migration Job)
 # Needs helm (3.x or 4.x), kubeconform and node; kubeconform downloads schemas, so it needs the network (cached after).
 set -euo pipefail
 
@@ -117,6 +118,13 @@ must_fail 'drainSeconds 0 (the gate takes 1-86400)' 'drainSeconds' "${BASE[@]}" 
 must_fail 'autoscaling.min above autoscaling.max' 'autoscaling.min .* above autoscaling.max' "${BASE[@]}" \
   --set autoscaling.min=5 --set autoscaling.max=3
 must_fail 'KEDA with the metrics port closed by the NetworkPolicy' 'metrics.from' "${BASE[@]}" --set metrics.from=null
+# The rate window of runs waiting is five scrape intervals, so the interval must read as hours, minutes and seconds.
+must_fail 'KEDA with a scrape interval in milliseconds' 'metrics.podMonitor.interval must be a scrape interval' "${BASE[@]}" \
+  --set-string metrics.podMonitor.interval=500ms
+must_fail 'KEDA with a scrape interval of 0s' 'metrics.podMonitor.interval must be a scrape interval' "${BASE[@]}" \
+  --set-string metrics.podMonitor.interval=0s
+must_fail 'KEDA with a scrape interval without a unit' 'metrics.podMonitor.interval must be a scrape interval' "${BASE[@]}" \
+  --set-string metrics.podMonitor.interval=15
 
 # RPA Control (control.enabled): the same rule for every secret (an existing Secret, mounted as a file), one or two
 # replicas, the one address, and a NetworkPolicy per listener.

@@ -8,7 +8,7 @@ RPA Browser credential in n8n (Browser Server mode):
 
 Sessions per pod: {{ .Values.sessionsPerReplica }}. Drain on scale-in: {{ .Values.drainSeconds }} s; a pod may take {{ add (int .Values.drainSeconds) 30 }} s to stop.
 Allow that in cluster-autoscaler (--max-graceful-termination-sec, default 600) and anything else that evicts pods.
-Scaling: {{ $mode }}{{ if eq $mode "keda" }} (session utilisation target {{ .Values.autoscaling.targetUtilization }}, {{ .Values.autoscaling.min }}-{{ .Values.autoscaling.max }} pods){{ else if eq $mode "hpa-cpu" }} (CPU {{ .Values.autoscaling.cpuTargetPercent }} %, {{ .Values.autoscaling.min }}-{{ .Values.autoscaling.max }} pods){{ else }} (replicas: {{ .Values.replicas }}){{ end }}.
+Scaling: {{ $mode }}{{ if eq $mode "keda" }} (sessions in use plus runs waiting over capacity, target {{ .Values.autoscaling.targetUtilization }}, {{ .Values.autoscaling.min }}-{{ .Values.autoscaling.max }} pods){{ else if eq $mode "hpa-cpu" }} (CPU {{ .Values.autoscaling.cpuTargetPercent }} %, {{ .Values.autoscaling.min }}-{{ .Values.autoscaling.max }} pods){{ else }} (replicas: {{ .Values.replicas }}){{ end }}.
 {{- if .Values.networkPolicy.enabled }}
 {{- if empty .Values.egress.allowedCIDRs }}{{ if empty .Values.egress.fqdns }}
 

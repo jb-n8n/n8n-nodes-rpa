@@ -98,6 +98,13 @@ const SETS = [
   },
 ];
 
+// The keda set again with a scrape interval of 1m30s: values/keda-window.yaml on top of values/keda.yaml. The rate window
+// of the waiting term is five intervals: 75s at the default 15s, 450s here.
+const KEDA = SETS.find((s) => s.name === 'keda');
+KEDA.interval = '15s';
+KEDA.rateWindow = '75s';
+SETS.push({ ...KEDA, name: 'keda-window', values: ['keda', 'keda-window'], interval: '1m30s', rateWindow: '450s' });
+
 // The control-pod set again with control.tls.postQuantum require: values/control-pq.yaml on top of values/control-pod.yaml.
 const CONTROL_POD = SETS.find((s) => s.name === 'control-pod');
 SETS.push({ ...CONTROL_POD, name: 'control-pq', values: ['control-pod', 'control-pq'], control: { ...CONTROL_POD.control, postQuantum: 'require' } });
@@ -349,10 +356,16 @@ for (const set of SETS) {
       assert.equal(trigger.metadata.serverAddress, 'http://prometheus-operated.monitoring.svc:9090');
       // An empty result is an error that holds the replica count, never a silent 0 that scales in.
       assert.equal(trigger.metadata.ignoreNullValues, 'false');
-      // Draining pods count neither their sessions nor their capacity: they are leaving.
-      const sel = `{namespace="${set.namespace}",app_kubernetes_io_instance="${set.release}"}`;
+      // Demand: (sessions in use + runs waiting) / capacity. Draining pods count neither their sessions nor their
+      // capacity: they are leaving. Runs waiting are the capacity refusals per second over every pod of the release.
+      const labels = `namespace="${set.namespace}",app_kubernetes_io_instance="${set.release}"`;
+      const sel = `{${labels}}`;
       const serving = `(1 - rpa_browser_draining${sel})`;
-      assert.equal(trigger.metadata.query, `sum(rpa_browser_sessions_active${sel} * ${serving}) / sum(rpa_browser_sessions_capacity${sel} * ${serving})`);
+      const inUse = `sum(rpa_browser_sessions_active${sel} * ${serving})`;
+      const waiting = `(sum(rate(rpa_browser_refused_total{${labels},reason="capacity"}[${set.rateWindow}])) or vector(0))`;
+      const capacity = `(sum(rpa_browser_sessions_capacity${sel} * ${serving}) > 0)`;
+      const query = trigger.metadata.query;
+      assert.equal(query, `(${inUse} + ${waiting}) / ${capacity}`);
       assert.deepEqual(trigger.authenticationRef, { name: 'keda-prometheus', kind: 'ClusterTriggerAuthentication' });
     } else {
       assert.equal(scaled.length, 0);
@@ -445,6 +458,7 @@ for (const set of SETS) {
     const [ep] = pm.spec.podMetricsEndpoints;
     assert.equal(ep.port, 'metrics');
     assert.equal(ep.path, '/metrics');
+    assert.equal(ep.interval, set.interval, 'metrics.podMonitor.interval, the interval the rate window is five of');
     assert.ok(gateContainer(deployment).ports.some((p) => p.name === 'metrics' && p.containerPort === METRICS_PORT));
 
     // What each relabeling writes, as the value it takes for this pod.
@@ -461,10 +475,60 @@ for (const set of SETS) {
     }
     const query = one(items, 'ScaledObject').spec.triggers[0].metadata.query;
     const matchers = [...query.matchAll(/([a-zA-Z_][a-zA-Z0-9_]*)="([^"]*)"/g)];
-    assert.ok(matchers.length >= 4, 'both metrics carry label matchers');
-    for (const [, label, value] of matchers) {
+    assert.ok(matchers.length >= 10, 'every metric carries label matchers');
+    // reason is the gate's own label in its exposition (rpa_browser_refused_total{reason="capacity"}), not a target label.
+    const own = matchers.filter(([, label]) => label === 'reason');
+    assert.deepEqual(own.map(([m]) => m), ['reason="capacity"'], 'one reason matcher: the busy refusals');
+    for (const [, label, value] of matchers.filter(([, l]) => l !== 'reason')) {
       assert.equal(labelValues[label], value, `the query's ${label}="${value}" is what the PodMonitor writes for these pods`);
     }
+  });
+
+  t('the demand query keeps its guarantees through restarts, drains and quiet times', () => {
+    if (set.mode !== 'keda') return;
+    const query = one(items, 'ScaledObject').spec.triggers[0].metadata.query;
+    // The numerator and denominator, split at the one top-level " / ".
+    let depth = 0;
+    const tops = [];
+    for (let i = 0; i < query.length; i += 1) {
+      if (query[i] === '(') depth += 1;
+      else if (query[i] === ')') depth -= 1;
+      else if (depth === 0 && query.startsWith(' / ', i)) tops.push(i);
+      assert.ok(depth >= 0, 'balanced parentheses');
+    }
+    assert.equal(depth, 0, 'balanced parentheses');
+    assert.equal(tops.length, 1, 'one division at the top: demand over capacity');
+    const numerator = query.slice(0, tops[0]);
+    const denominator = query.slice(tops[0] + 3);
+    const counter = (text) => [...text.matchAll(/rpa_browser_refused_total\{[^}]*\}/g)].map(([m]) => m);
+
+    // A pod restart resets its counter to 0: rate() per series reads a fall as a reset, and the sum comes after the rate
+    // (a rate of a sum would read a restart as a fall). Never increase() over the window, delta() or irate().
+    assert.equal(counter(query).length, 1, 'the refusal counter appears once');
+    assert.match(numerator, /sum\(rate\(rpa_browser_refused_total\{[^}]*\}\[\d+s\]\)\)/, 'sum(rate(counter[window]))');
+    assert.doesNotMatch(query, /\b(?:increase|delta|irate|idelta|resets)\(/);
+    assert.equal(query.match(/\[(\d+s)\]/g).length, 1, 'one range, the rate window');
+    assert.equal(query.match(/\[(\d+s)\]/)[1], set.rateWindow, 'five scrape intervals');
+
+    // A draining pod: its sessions and capacity leave both sides (times 1 - draining); its refusals stay in, since each
+    // ask was counted once by the pod that refused it, and a draining gate counts "draining", not "capacity".
+    for (const [side, text, metric] of [['numerator', numerator, 'rpa_browser_sessions_active'], ['denominator', denominator, 'rpa_browser_sessions_capacity']]) {
+      assert.match(text, new RegExp(`${metric}\\{[^}]*\\} \\* \\(1 - rpa_browser_draining\\{[^}]*\\}\\)`), `the ${side} leaves the draining pods out`);
+    }
+    assert.doesNotMatch(query, /rpa_browser_refused_total\{[^}]*\}\[\d+s\]\)\s*\*/, 'the refusals are not multiplied by the serving pods');
+    assert.ok(!denominator.includes('rpa_browser_refused_total'), 'runs waiting add to demand, never to capacity');
+
+    // No refusals is a rate of 0. No refusal series at all (the first scrape) must not turn the whole query into no data:
+    // the waiting term alone falls back to vector(0).
+    assert.equal(query.match(/\bor\b/g).length, 1, 'one fallback in the query');
+    assert.match(numerator, /\(sum\(rate\([^()]*\)\) or vector\(0\)\)/, 'the waiting term falls back to 0');
+
+    // No sessions or capacity samples stays no data (no fallback on those terms), and capacity 0 (every pod draining) is
+    // filtered out: an empty result, which KEDA with ignoreNullValues false reports as an error that holds the count.
+    assert.ok(!denominator.includes(' or '), 'no fallback on capacity');
+    assert.match(denominator, /^\(sum\(rpa_browser_sessions_capacity\{[^}]*\} \* \(1 - rpa_browser_draining\{[^}]*\}\)\) > 0\)$/, 'capacity 0 gives no data');
+    assert.match(numerator, /^\(sum\(rpa_browser_sessions_active\{[^}]*\} \* \(1 - rpa_browser_draining\{[^}]*\}\)\) \+ \(/, 'sessions in use, no fallback');
+    assert.equal(one(items, 'ScaledObject').spec.triggers[0].metadata.ignoreNullValues, 'false');
   });
 
   if (set.control) controlChecks(set, all, t);

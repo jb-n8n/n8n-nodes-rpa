@@ -379,7 +379,7 @@ run "short_runs_keep_the_idle_timeout_minimum" {
   }
 }
 
-run "scaling_tracks_session_utilisation_at_the_target" {
+run "scaling_tracks_demand_at_the_target" {
   command = plan
 
   variables {
@@ -405,9 +405,9 @@ run "scaling_tracks_session_utilisation_at_the_target" {
       for m in aws_appautoscaling_policy.sessions.target_tracking_scaling_policy_configuration[0].customized_metric_specification[0].metrics :
       m.id => m.expression if m.expression != null && m.expression != ""
       } == {
-      utilisation = "100 * active / capacity"
+      demand = "100 * (active + refused / 60) / capacity"
     }
-    error_message = "One expression: 100 * active / capacity (both Sum over every task, so 100*SUM(active)/SUM(capacity))."
+    error_message = "One expression: 100 * (active + refused / 60) / capacity, sessions in use plus runs waiting (refusals per second) over capacity, each a Sum over every task."
   }
   assert {
     condition = {
@@ -422,13 +422,14 @@ run "scaling_tracks_session_utilisation_at_the_target" {
       } == {
       active   = { name = "SessionsActive", namespace = "RPA/Browser", dims = { ServiceName = "automation/rpa-browser" }, stat = "Sum", returned = false }
       capacity = { name = "SessionsCapacity", namespace = "RPA/Browser", dims = { ServiceName = "automation/rpa-browser" }, stat = "Sum", returned = false }
+      refused  = { name = "CapacityRefusals", namespace = "RPA/Browser", dims = { ServiceName = "automation/rpa-browser" }, stat = "Sum", returned = false }
     }
-    error_message = "active and capacity are SessionsActive and SessionsCapacity in RPA/Browser by ServiceName, stat Sum, not returned."
+    error_message = "active, capacity and refused are SessionsActive, SessionsCapacity and CapacityRefusals in RPA/Browser by ServiceName, stat Sum, not returned."
   }
   assert {
     condition = alltrue([
       for m in aws_appautoscaling_policy.sessions.target_tracking_scaling_policy_configuration[0].customized_metric_specification[0].metrics :
-      m.return_data == (m.id == "utilisation")
+      m.return_data == (m.id == "demand")
     ])
     error_message = "Only the expression returns data."
   }

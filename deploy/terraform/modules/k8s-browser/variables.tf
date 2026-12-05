@@ -120,9 +120,11 @@ variable "require_policy" {
 variable "autoscaling" {
   description = <<-EOT
     How the browser service scales.
-    mode: keda (session utilisation from Prometheus), hpa-cpu, none, or "" (keda when prometheus_server is set, else hpa-cpu).
+    mode: keda (sessions in use plus runs waiting, over capacity, from Prometheus), hpa-cpu, none, or "" (keda when
+    prometheus_server is set, else hpa-cpu).
     min / max: pod range; with mode none, min is the fixed pod count.
-    target: session utilisation KEDA holds (0-1). cpu_target_percent: the hpa-cpu target.
+    target: the demand KEDA holds (0-1), sessions in use plus runs waiting over capacity. cpu_target_percent: the hpa-cpu
+    target.
     prometheus_server: the Prometheus KEDA queries. authentication_ref: a KEDA TriggerAuthentication or
     ClusterTriggerAuthentication ({name, kind}), for example for Amazon Managed Prometheus.
     prometheus_extra_metadata: more KEDA Prometheus scaler metadata, for example awsRegion.

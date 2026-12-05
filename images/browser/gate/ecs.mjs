@@ -7,7 +7,9 @@
 // https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-scale-in-protection-endpoint.html
 //
 // EMF metrics (BROWSER_GATE_EMF=on): every 60 s one CloudWatch embedded-metric-format JSON line on stdout, which the
-// awslogs driver ships and CloudWatch Logs turns into the RPA/Browser metrics the service's target tracking reads.
+// awslogs driver ships and CloudWatch Logs turns into the RPA/Browser metrics the service's target tracking reads:
+// the sessions open, the session capacity, and the sessions refused as busy since the previous line (a run that waits
+// for a free session asks again about once a second, so the refusals in a minute over 60 are about the runs waiting).
 // https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format_Specification.html
 
 export const PROTECTION_PATH = '/task-protection/v1/state';
@@ -177,8 +179,11 @@ export function taskProtection({
 export const validServiceName = (v) => typeof v === 'string' && /^[\x20-\x7e]{1,1024}$/.test(v) && /\S/.test(v);
 export const SERVICE_NAME_RULE = 'BROWSER_GATE_SERVICE_NAME must be 1 to 1024 printable ASCII characters, not only spaces';
 
-/** One CloudWatch EMF document as a single JSON line (no newline): SessionsActive and SessionsCapacity by ServiceName. */
-export function emfLine({ namespace = EMF_NAMESPACE, serviceName, active, capacity, now = Date.now() }) {
+/**
+ * One CloudWatch EMF document as a single JSON line (no newline): SessionsActive, SessionsCapacity and CapacityRefusals
+ * (sessions refused as busy since the previous line) by ServiceName.
+ */
+export function emfLine({ namespace = EMF_NAMESPACE, serviceName, active, capacity, refused = 0, now = Date.now() }) {
   if (!validServiceName(serviceName)) throw new Error(SERVICE_NAME_RULE);
   return JSON.stringify({
     _aws: {
@@ -186,18 +191,23 @@ export function emfLine({ namespace = EMF_NAMESPACE, serviceName, active, capaci
       CloudWatchMetrics: [{
         Namespace: namespace,
         Dimensions: [['ServiceName']],
-        Metrics: [{ Name: 'SessionsActive', Unit: 'Count' }, { Name: 'SessionsCapacity', Unit: 'Count' }],
+        Metrics: [
+          { Name: 'SessionsActive', Unit: 'Count' }, { Name: 'SessionsCapacity', Unit: 'Count' }, { Name: 'CapacityRefusals', Unit: 'Count' },
+        ],
       }],
     },
     ServiceName: serviceName,
     SessionsActive: active,
     SessionsCapacity: capacity,
+    CapacityRefusals: refused,
   });
 }
 
 /**
- * Writes an EMF line now and every intervalMs (0 and 0 while stats().draining), each as one whole write (the line plus its newline), so no other output
- * lands inside it. The timer is unref()ed: it never keeps the process alive. Returns stop().
+ * Writes an EMF line now and every intervalMs, each as one whole write (the line plus its newline), so no other output
+ * lands inside it. CapacityRefusals is what stats().refused.capacity grew by since the previous line (the first line:
+ * since the gate started), so each refusal is in exactly one line. While stats().draining all three are 0. The timer is
+ * unref()ed: it never keeps the process alive. Returns stop().
  */
 export function startEmf({
   serviceName, stats, namespace = EMF_NAMESPACE, write = (s) => process.stdout.write(s), intervalMs = EMF_INTERVAL_MS,
@@ -206,12 +216,19 @@ export function startEmf({
   if (!validServiceName(serviceName)) throw new Error(SERVICE_NAME_RULE);
   let timer;
   let stopped = false;
+  let refusedBefore = 0;
   const tick = () => {
     if (stopped) return;
     // A draining task is leaving: it reports no sessions and no capacity, so target tracking sizes the service on the
     // tasks that stay (the Kubernetes query leaves draining pods out the same way). Prometheus keeps the true numbers.
-    const { active, capacity, draining } = stats();
-    write(`${emfLine({ namespace, serviceName, active: draining ? 0 : active, capacity: draining ? 0 : capacity, now: now() })}\n`);
+    // A draining gate answers "draining", not "busy", so its count stops growing anyway; the 0 makes that explicit.
+    const { active, capacity, draining, refused } = stats();
+    const refusedNow = refused?.capacity ?? 0;
+    const refusedSince = refusedNow - refusedBefore;
+    refusedBefore = refusedNow;
+    write(`${emfLine({
+      namespace, serviceName, active: draining ? 0 : active, capacity: draining ? 0 : capacity, refused: draining ? 0 : refusedSince, now: now(),
+    })}\n`);
     timer = timers.setTimeout(tick, intervalMs);
     timer?.unref?.();
   };

@@ -33,25 +33,28 @@ requirePolicy: false
 replicas: 2
 
 autoscaling:
-  # keda: KEDA ScaledObject on session utilisation, sum(active) / sum(capacity) over this release's pods that are not
-  # draining, from Prometheus. Needs metrics.from while networkPolicy.enabled (the template refuses otherwise).
+  # keda: KEDA ScaledObject on demand, (sessions in use + runs waiting) / capacity over this release's pods, from
+  # Prometheus: sessions and capacity of the pods that are not draining, runs waiting from the gates' busy refusals per
+  # second (a waiting run asks again about once a second). Needs metrics.from while networkPolicy.enabled (the template
+  # refuses otherwise).
   # hpa-cpu: a HorizontalPodAutoscaler on CPU (needs resources.requests.cpu).
   # none: a fixed replica count (replicas).
   # Empty (the default): keda when prometheus.serverAddress is set, hpa-cpu otherwise.
   mode: ""
   min: 2
   max: 10
-  # Session utilisation the KEDA trigger holds (0-1). The trigger is metricType Value, so KEDA scales to
-  # ceil(replicas * utilisation / targetUtilization). Activation is 0. ignoreNullValues is false: no samples, or every
-  # pod draining (0 / 0), is an error and KEDA keeps the replica count.
+  # The demand the KEDA trigger holds (0-1): sessions in use plus runs waiting, over capacity. Demand goes above 1 while
+  # runs wait. The trigger is metricType Value, so KEDA scales to ceil(replicas * demand / targetUtilization).
+  # Activation is 0. ignoreNullValues is false: no samples, or every pod draining (capacity 0), is an error and KEDA
+  # keeps the replica count.
   targetUtilization: 0.7
   # CPU utilisation (percent of the request) for hpa-cpu.
   cpuTargetPercent: 70
   prometheus:
     # The Prometheus KEDA queries, for example http://prometheus-operated.monitoring.svc:9090 or an Amazon Managed
     # Prometheus workspace URL. The query selects namespace="<namespace>" and app_kubernetes_io_instance="<release>" on
-    # rpa_browser_sessions_active, rpa_browser_sessions_capacity and rpa_browser_draining: metrics.podMonitor writes
-    # both labels; a scrape config of your own must write the same two.
+    # rpa_browser_sessions_active, rpa_browser_sessions_capacity, rpa_browser_draining and rpa_browser_refused_total:
+    # metrics.podMonitor writes both labels; a scrape config of your own must write the same two.
     serverAddress: ""
     # A KEDA TriggerAuthentication or ClusterTriggerAuthentication, for example {name: keda-amp, kind:
     # ClusterTriggerAuthentication} for Amazon Managed Prometheus with pod identity. Empty: none.
@@ -83,6 +86,8 @@ metrics:
     # A Prometheus Operator PodMonitor for port 9464 that writes the namespace and app_kubernetes_io_instance labels the
     # KEDA query selects.
     enabled: false
+    # The scrape interval, in hours, minutes and seconds (15s, 1m, 1m30s). The KEDA query's rate window for runs waiting
+    # is five of them (75s at 15s). Scraping another way? Set this to your scrape interval all the same.
     interval: 15s
     # Labels your Prometheus selects PodMonitors by, for example {release: kube-prometheus-stack}.
     labels: {}
