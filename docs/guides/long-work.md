@@ -11,7 +11,7 @@ setting raises it ([n8n operator reference](../reference/operator.md)).
 |---|---|---|
 | A few items, each a short run, browser or desktop steps | A plain loop: **Run Steps** with one input item per piece of work | Each item is its own run: its own sign-in, its own start of the app, its own time limit and result. |
 | Many items in one Windows app that fit in 10 minutes together, where signing in and starting the app takes long | **One Session for All Items** on **Run Steps** | One sign-in and one start of the app for all items. It stops at the first failed item. No steps that return a file, no AI Repair. |
-| More work than one execution fits, work that arrives over time, or work where a failed item must not run again blind | A work queue in RPA Control | Each item is claimed under a lock and tried again by failure kind. An item that failed after a write may have gone out goes to review and is never tried again by itself. An item whose lock runs out goes to review too. |
+| More work than one execution fits, work that arrives over time, or work where a failed item must not run again blind | A work queue in RPA Queue | Each item is claimed under a lock and tried again by failure kind. An item that failed after a write may have gone out goes to review and is never tried again by itself. An item whose lock runs out goes to review too. |
 
 ## A plain loop of items
 
@@ -84,29 +84,32 @@ The session does not start the app again and go on. To finish the work:
 
 ## Work queues
 
-RPA Control keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item
+RPA Queue keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item
 under a lock that runs out. One workflow adds items. Another starts once per item from the **RPA Queue Trigger**,
 runs its bot and completes the item. Every field is in the
-[operations reference](../reference/operations.md#work-queues); what RPA Control does with an item is in the
+[operations reference](../reference/operations.md#work-queues); what happens to an item is in the
 [protocol](../reference/rpa-control-protocol.md#work-queues).
 
 Three workflow patterns build this for you (`npx n8n-nodes-rpa workflow new --pattern <name> --bot <bot>`):
 `queue-add-items` adds the work, `queue-work-items` works it with desktop steps through RPA Control, and
-`queue-work-items-browser` works it with browser steps and a Site Login.
+`queue-work-items-browser` works it with browser steps and a Site Login. Their RPA Queue Trigger (version 1.1) and
+work queue nodes (version 2.1) use the **RPA Queue** credential. Only **Run steps** of `queue-work-items` uses RPA
+Control, for its pool of Windows machines: `queue-add-items` and `queue-work-items-browser` need no RPA Control.
 
 ### Before you start
 
-An RPA Control administrator:
+1. In the RPA Queue container, `entrypoint.sh queue-key invoices` makes the queue when it is not there, and a client
+   key that names it, printed alone (`rpa_ck_…@host`). A key reaches only the queues it names. A queue it does not
+   name, and a queue that does not exist, both fail `forbidden`.
+2. The setup command makes the **RPA Queue** credential from it and tests it: `setup --queue <url>`, with the key in
+   the environment variable `RPA_QUEUE_KEY` or in a file for `--queue-key-file`, never in a flag
+   ([The setup command](../reference/operator.md#the-setup-command)). Run alone, it makes nothing else. Or make the
+   credential in n8n yourself.
+3. If n8n has an instance policy with `services.queue`, or with `services.control` and no `services.queue`, add the RPA
+   Queue URL to `services.queue` ([RPA Queue addresses](../reference/instance-policy.md#rpa-queue-addresses)).
 
-1. Makes the queue: `control queue create invoices`, or with the admin API (`POST /v1/admin/queues` with
-   `{"name": "invoices"}`, [Admin API](../../images/control/README.md#admin-api)).
-2. Makes a client key that names the queue: `control key create --queues invoices`. A key reaches only the queues it
-   names. A queue it does not name, and a queue that does not exist, both fail `forbidden`.
-3. If n8n has an instance policy with `services.control`, adds the RPA Control URL to it
-   ([Instance policy](../reference/instance-policy.md#the-keys)).
-
-The builder puts the client key in an **RPA Control** credential. The queue operations and the trigger use it, and no
-browser.
+The queue operations and the trigger use the RPA Queue credential, and no browser. A workflow saved on 0.3.0 keeps its
+RPA Control credential on these nodes, with a key from `control key create --queues invoices`, and works as before.
 
 ### Add the work
 
@@ -115,7 +118,7 @@ add whose answer was lost is not sent again by the node, and its items fail `out
 items the queue holds already are skipped by their reference, and come out with `added: false`. Without a reference,
 an item can be added twice.
 
-Never put a secret in a payload. RPA Control stores it as given, hands it to every claimer and shows it to its
+Never put a secret in a payload. RPA Queue stores it as given, hands it to every claimer and shows it to its
 admins. Put the name of an n8n credential in it instead.
 
 ### Work each item
@@ -139,8 +142,8 @@ Set **Items at Once** to at most the smallest of these:
 
 Above one of the first three, a run that finds nothing free is refused `busy`, and nothing runs for its item. Desktop
 steps wait up to **Wait for a Free Machine** first, browser steps up to **Wait for a Free Browser Session (Seconds)**
-(300 by default, at most 600). The work queue patterns defer a `busy` refusal, and after 30 of them RPA Control sends
-the item to a person ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)). Above the fourth, an
+(300 by default, at most 600). The work queue patterns defer a `busy` refusal (`queue-work-items` waits at most 30
+seconds for a free machine first), and after 30 of them RPA Queue sends the item to a person ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)). Above the fourth, an
 item waits in n8n's own queue before its execution starts. Its lock runs from the claim, so an item that waits there past its
 **Lock Time** goes to `review`, although nothing ran.
 
@@ -241,7 +244,7 @@ machine before the workflow that works the queue is published.
 Treat one queue item as one piece of work that ends in under an hour: claimed, worked and completed.
 
 - **Lock Time (Seconds)** on the trigger (or on Get Next Queue Item) is how long the item stays locked: 900 by
-  default, up to 3,600. Set it for the longest item you expect, the wait for a free machine included. RPA Control
+  default, up to 3,600. Set it for the longest item you expect, the wait for a free machine included. RPA Queue
   grants at most its queue's lock, 3,600 seconds, and the item says what was granted in `lockSeconds`
   ([Claiming items](../reference/rpa-control-protocol.md#claiming-items)).
 - **Extend Queue Item Lock** sets the lock again from now, up to 3,600 seconds: for example between two runs of
@@ -255,6 +258,14 @@ Treat one queue item as one piece of work that ends in under an hour: claimed, w
 An item whose work outlasts its lock goes to `review`, whatever its attempts. Nobody reported a result, so a write may
 have gone out, and the item may still be at work on a slow machine. Work that takes longer than an hour belongs in
 several queue items.
+
+The patterns set the lock to fit their own run. In `queue-work-items`, **Extend lock** asks for 900 seconds and **Run
+steps** waits at most 30 seconds for a free machine: the wait and the run together last at most 600 seconds, and an
+execution that is lost holds its item, and so a machine's place, for 15 minutes at most. A run that finds no free
+machine in those 30 seconds defers the item ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)).
+A workflow with a second Run Steps extends the lock again before it. In `queue-work-items-browser`, **Extend lock**
+asks for an hour: the wait for a free browser session (300 seconds unless you change it) comes before the run's 600
+seconds, and Complete Queue Item needs time after them.
 
 ### Review: who decides
 

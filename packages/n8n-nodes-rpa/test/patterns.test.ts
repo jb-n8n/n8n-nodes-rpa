@@ -10,7 +10,7 @@ import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { Workflow, type INodeParameters, type INodeProperties, type INodeTypes } from 'n8n-workflow';
 import { afterAll, describe, expect, it } from 'vitest';
 import { LOG_FAILED_ROW, LOG_RUN_ROW, STOP_MESSAGE } from '../nodes/Playwright/import/workflow.js';
-import { PAYLOAD_HINT, SUBMITTED_DEFAULT } from '../nodes/Playwright/description/queues.js';
+import { PAYLOAD_HINT_QUEUE, SUBMITTED_DEFAULT } from '../nodes/Playwright/description/queues.js';
 import { loadControlProtocol } from '../nodes/Playwright/control.js';
 import { causeOf, GUIDANCE, NO_FREE_MACHINE_GUIDANCE } from '../nodes/Playwright/guidance.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
@@ -476,8 +476,18 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
   };
   const QUEUE_DEFERS =
     'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; '
-    + 'after 30 deferrals (MAX_DEFERRALS in the code, Send to Review After on Defer a minute or two) RPA Control puts it in review, with the reason that it was deferred too often and nothing ran, where a person runs it again. '
-    + 'That needs RPA Control of this version or later: an older one defers it however often, and Defer a minute or two fails saying so.';
+    + 'after 30 deferrals (MAX_DEFERRALS in the code, Send to Review After on Defer a minute or two) RPA Queue puts it in review, with the reason that it was deferred too often and nothing ran, where a person runs it again.';
+  /** The RPA nodes of a queue pattern that talk to RPA Queue: version 2.1, which reads the RPA Queue credential. */
+  const QUEUE_NODE_NAMES = ['Add queue items', 'Extend lock', 'Defer a minute or two', 'Complete done', 'Complete business failure', 'Complete system failure'];
+  /** A pattern's SDK code for one node, from its `node({` to the next one. */
+  const nodeCode = (name: string, nodeName: string) => {
+    const { code } = built.find((p) => p.name === name)!;
+    const at = code.indexOf(`name: '${nodeName}'`);
+    expect(at, `${name}: ${nodeName}`).toBeGreaterThan(-1);
+    const start = Math.max(code.lastIndexOf('node({', at), code.lastIndexOf('trigger({', at));
+    const end = code.slice(at).search(/\n(?:const |\/\/ \[)/);
+    return code.slice(start, end < 0 ? undefined : at + end);
+  };
 
   it('queue-add-items: on a schedule or by hand, Get work (the person\'s, off until picked) gives one queue item per row, each with its reference', () => {
     const w = flowOf('queue-add-items');
@@ -492,7 +502,47 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(add.parameters).not.toHaveProperty('queueOptions');
     // It runs no steps and reads no approved steps.
     expect(w.nodes.some((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toBe(false);
-    expect(PATTERNS.find((p) => p.name === 'queue-add-items')!.summary).toContain('queue-work-items or queue-work-items-browser works the queue.');
+    expect(PATTERNS.find((p) => p.name === 'queue-add-items')!.summary).toContain('adds one RPA Queue item per row, never twice for the same reference; queue-work-items or queue-work-items-browser works the queue.');
+  });
+
+  it('every queue pattern reads RPA Queue: the trigger at version 1.1 and the work queue nodes at 2.1, each with the RPA Queue credential; RPA Control only where machines run', () => {
+    for (const name of ['queue-add-items', ...WORKERS]) {
+      const w = flowOf(name);
+      for (const n of rpaNodes(w).filter((x) => QUEUE_NODE_NAMES.includes(x.name))) {
+        expect(n.typeVersion, `${name}: ${n.name}`).toBe(2.1);
+        expect(nodeCode(name, n.name), `${name}: ${n.name}`).toContain("rpaQueueApi: newCredential('RPA Queue')");
+        expect(nodeCode(name, n.name), `${name}: ${n.name}`).not.toContain('rpaControlApi');
+        // The hidden field that says which credential a queue node reads keeps its default: it is never written out.
+        expect(n.parameters, `${name}: ${n.name}`).not.toHaveProperty('queueCredential');
+      }
+      const code = built.find((p) => p.name === name)!.code;
+      const json = PATTERNS.find((p) => p.name === name)!.json;
+      expect(json, name).not.toContain('queueCredential');
+      expect(code, name).not.toContain('queueCredential');
+      // The fill names the RPA Queue credential by its id, on the trigger or on Add queue items.
+      const fill = PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.field === 'credentials.rpaQueueApi')!;
+      expect(fill, name).toMatchObject({ node: name === 'queue-add-items' ? 'Add queue items' : 'RPA Queue Trigger', decidedBy: 'agent' });
+      expect(fill.why, name).toMatch(/^The RPA Queue credential whose client key names the queue\./);
+    }
+    for (const name of WORKERS) {
+      expect(byName(flowOf(name), 'RPA Queue Trigger').typeVersion, name).toBe(1.1);
+      expect(nodeCode(name, 'RPA Queue Trigger'), name).toContain("rpaQueueApi: newCredential('RPA Queue')");
+      expect(nodeCode(name, 'RPA Queue Trigger'), name).not.toContain('rpaControlApi');
+      // Run steps stays on version 2.
+      expect(byName(flowOf(name), 'Run steps').typeVersion, name).toBe(2);
+    }
+    // queue-add-items and the browser worker hold no RPA Control at all; the desktop worker only on Run steps.
+    for (const name of ['queue-add-items', 'queue-work-items-browser']) {
+      const p = built.find((x) => x.name === name)!;
+      expect(p.code, name).not.toContain('rpaControlApi');
+      expect(PATTERNS.find((x) => x.name === name)!.fill.map((f) => f.field), name).not.toContain('credentials.rpaControlApi');
+    }
+    const desktop = built.find((x) => x.name === 'queue-work-items')!.code;
+    expect(desktop.match(/rpaControlApi: newCredential\('RPA Control'\)/g)).toHaveLength(1);
+    expect(nodeCode('queue-work-items', 'Run steps')).toContain("rpaControlApi: newCredential('RPA Control')");
+    const control = PATTERNS.find((x) => x.name === 'queue-work-items')!.fill.filter((f) => f.field === 'credentials.rpaControlApi');
+    expect(control.map((f) => f.node)).toEqual(['Run steps']);
+    expect(control[0].why).toContain('The RPA Control credential whose client key names the pool');
   });
 
   it('queue-add-items: a row whose reference the queue holds is skipped, never added twice; a refused add stops the run as failed', () => {
@@ -507,22 +557,29 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { error: 'queue_not_found: no queue named work.' }, $input: { all: () => [{}, {}] } });
     expect(message).toBe('Add queue items did not add 2 of the rows. The first: queue_not_found: no queue named work. Running the workflow again is safe: a row whose reference the queue holds already is skipped, not added twice.');
     // The payload fill warns of secrets as the node does.
-    expect(PATTERNS.find((p) => p.name === 'queue-add-items')!.fill.find((f) => f.field === 'payload')!.why).toContain(PAYLOAD_HINT);
+    expect(PATTERNS.find((p) => p.name === 'queue-add-items')!.fill.find((f) => f.field === 'payload')!.why).toContain(PAYLOAD_HINT_QUEUE);
   });
 
   it.each(WORKERS)('%s: the RPA Queue Trigger claims one item per execution; Extend lock, then Run steps with the approved steps', (name) => {
     const w = flowOf(name);
     const trigger = byName(w, 'RPA Queue Trigger');
-    expect(trigger).toMatchObject({ type: TRIGGER, typeVersion: 1, parameters: { queue: '', itemsAtOnce: 1 } });
+    expect(trigger).toMatchObject({ type: TRIGGER, typeVersion: 1.1, parameters: { queue: '', itemsAtOnce: 1 } });
     expect(trigger.notes).toBe('Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item.');
     // No other trigger: an item comes only from a claim.
     expect(w.nodes.filter((n) => /trigger/i.test(n.type)).map((n) => n.name)).toEqual(['RPA Queue Trigger']);
     expect(targets(w, 'RPA Queue Trigger')).toEqual(['Extend lock']);
     expect(targets(w, 'Extend lock', 0)).toEqual(['Run steps']);
-    // One item is one transaction of under an hour: the lock starts again, for an hour, right before the run.
+    // The lock starts again right before the run: 900 seconds on the desktop, whose run with its wait for a machine
+    // lasts at most 600; an hour in the browser, whose wait for a session (300) comes before its 600 seconds of steps.
     const extend = byName(w, 'Extend lock') as Node & { notesInFlow?: boolean };
-    expect(extend.parameters).toEqual(expect.objectContaining({ operation: 'extendQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, lockSeconds: 3600 }));
-    expect(extend).toMatchObject({ notesInFlow: true, notes: 'One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.' });
+    const lock = name === 'queue-work-items' ? 900 : 3600;
+    expect(extend.parameters).toEqual(expect.objectContaining({ operation: 'extendQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, lockSeconds: lock }));
+    expect(extend).toMatchObject({
+      notesInFlow: true,
+      notes: name === 'queue-work-items'
+        ? "900 seconds: a run lasts at most 600, and an execution that is lost holds its item, and so a machine's place, until the lock ends. A workflow with a second Run Steps extends the lock again before it."
+        : 'One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.',
+    });
     // Run steps fetches the approved version of the bot itself (Steps From → An Approved Bot).
     expect(byName(w, 'Run steps').parameters).toMatchObject({ ...APPROVED_RUN, aiRepair: false });
     for (const key of HIDDEN_FIELDS) expect(byName(w, 'Run steps').parameters, key).not.toHaveProperty(key);
@@ -538,7 +595,11 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
       const { code } = built.find((p) => p.name === name)!;
       return code.slice(code.indexOf('const runSteps = node({'), code.indexOf('// [shared: queue outcomes]'));
     };
-    expect(runOf('queue-work-items').parameters).toMatchObject({ runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: '' });
+    expect(runOf('queue-work-items').parameters).toMatchObject({ runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: '', waitForMachine: 30 });
+    // The desktop run waits at most 30 seconds for a free machine: a run refused busy is deferred, and comes back.
+    expect(runOf('queue-work-items').notes).toContain('waiting at most 30 seconds for one');
+    // The browser keeps the node's own wait for a free session.
+    expect(runOf('queue-work-items-browser').parameters).not.toHaveProperty('waitForMachine');
     expect(runCode('queue-work-items')).toContain("rpaControlApi: newCredential('RPA Control')");
     expect(built.find((p) => p.name === 'queue-work-items')!.code).not.toMatch(/playwrightBrowserApi|playwrightSiteLoginApi/);
     const browser = runOf('queue-work-items-browser');
@@ -550,9 +611,9 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(runCode('queue-work-items-browser')).not.toContain('rpaControlApi');
     // What each leaves to fill.
     const fills = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.map((f) => `${f.node} ${f.field}`);
-    const QUEUE_FILLS = ['RPA Queue Trigger queue', 'RPA Queue Trigger credentials.rpaControlApi', 'RPA Queue Trigger itemsAtOnce', 'Run steps approvedStepsWorkflow'];
+    const QUEUE_FILLS = ['RPA Queue Trigger queue', 'RPA Queue Trigger credentials.rpaQueueApi', 'RPA Queue Trigger itemsAtOnce', 'Run steps approvedStepsWorkflow'];
     const END_FILLS = ['Run steps options.variables', 'Refused by a business rule? conditions', 'Complete system failure submitted'];
-    expect(fills('queue-work-items')).toEqual([...QUEUE_FILLS, 'Run steps pool', 'Run steps credentials.rpaStepVerifyApi', ...END_FILLS]);
+    expect(fills('queue-work-items')).toEqual([...QUEUE_FILLS, 'Run steps pool', 'Run steps credentials.rpaControlApi', 'Run steps credentials.rpaStepVerifyApi', ...END_FILLS]);
     expect(fills('queue-work-items-browser')).toEqual([
       ...QUEUE_FILLS, 'Run steps credentials.playwrightBrowserApi', 'Run steps credentials.playwrightSiteLoginApi', 'Run steps credentials.rpaStepVerifyApi',
       'Run steps options.codeWorkflowId', ...END_FILLS,
@@ -560,9 +621,9 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     const atOnce = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.field === 'itemsAtOnce')!.why;
     expect(atOnce('queue-work-items')).toContain('At most the number of machines in the pool and the executions n8n runs at once for this workflow');
     expect(atOnce('queue-work-items-browser')).toContain('At most the browser sessions of the browser service, the Site Login accounts the items use (a second run of one account at the same time is refused busy, and the item deferred)');
-    const control = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.field === 'credentials.rpaControlApi')!.why;
-    expect(control('queue-work-items')).toContain('Bind the same one on Run steps, Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure.');
-    expect(control('queue-work-items-browser')).toContain('Run steps runs on the browser service and does not use it.');
+    const queue = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.field === 'credentials.rpaQueueApi')!.why;
+    expect(queue('queue-work-items')).toContain('Bind the same one on Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure. Run steps reads RPA Control instead.');
+    expect(queue('queue-work-items-browser')).toContain('Bind the same one on Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure. Run steps runs on the browser service and does not use it.');
   });
 
   it.each(WORKERS)('%s: every claimed item reaches Complete Queue Item (done, a business failure, a system failure) or Defer a minute or two', (name) => {
@@ -620,17 +681,17 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(system.notesInFlow).toBe(true);
     expect(system.notes).toBe('Nothing written: the item runs again. Any other failure goes to review (A Write May Have Gone Out is on by default). If your steps can write without Run Steps knowing it, set it to true.');
     const sticky = String(byName(w, 'Every item reaches Complete').parameters.content);
-    expect(sticky).toContain('**Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.');
+    expect(sticky).toContain('**Extend lock** gives the item its whole lock again before the run (its note says how long); an item whose work outlasts its lock goes to review.');
     expect(sticky).toContain('A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice.');
     expect(sticky).toContain('If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.');
     expect(sticky).toContain('**If Extend lock fails**, the item goes to review although nothing ran');
-    expect(sticky).toContain('**If this workflow fails before the item is completed** (Complete done cannot reach RPA Control, say), the execution fails and the item goes to review when its lock runs out.');
+    expect(sticky).toContain('**If this workflow fails before the item is completed** (Complete done cannot reach RPA Queue, say), the execution fails and the item goes to review when its lock runs out.');
     const fill = PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.node === 'Complete system failure')!;
     expect(fill).toMatchObject({ field: 'submitted', decidedBy: 'person' });
-    expect(fill.why).toContain('A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and RPA Control puts it in review after too many deferrals.');
-    // The execution ends as failed, with the item and what RPA Control made of it.
+    expect(fill.why).toContain('A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and RPA Queue puts it in review after too many deferrals.');
+    // The execution ends as failed, with the item and what RPA Queue made of it.
     const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { id: 'qi-7', status: 'new', attempt: 1 } });
-    expect(message).toBe('Queue item qi-7 failed. RPA Control recorded a system failure and set it to new (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Control.');
+    expect(message).toBe('Queue item qi-7 failed. RPA Queue recorded a system failure and set it to new (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Queue.');
   });
 
   it.each(WORKERS)('%s: a run refused for lack of capacity, with nothing written, is deferred 60 to 120 seconds with its attempt, and RPA Control sends it to review after 30 deferrals; nothing else is deferred', async (name) => {
@@ -677,7 +738,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(ahead(0)).toBeGreaterThanOrEqual(2 * minDeferSeconds * 1000);
     expect(defer).toMatchObject({
       notesInFlow: true,
-      notes: 'Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After 30 deferrals (Send to Review After), RPA Control puts it in review instead, where a person runs it again.',
+      notes: 'Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After 30 deferrals (Send to Review After), RPA Queue puts it in review instead, where a person runs it again.',
     });
     // Send to Review After: RPA Control takes the defer as the node sends it, with maxDeferrals 30 (in its range), and
     // decides there: deferred below it, review at it, with the reason deferred. The node's own field takes the number.
@@ -693,8 +754,8 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(p.summary).toContain(QUEUE_DEFERS);
     const sticky = String(byName(w, 'Every item reaches Complete').parameters.content);
     expect(sticky).toContain('**Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.');
-    expect(sticky).toContain('After 30 deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.');
-    expect(p.fill.find((f) => f.field === 'credentials.rpaControlApi')!.why).toContain('Defer a minute or two');
+    expect(sticky).toContain('After 30 deferrals (**Send to Review After** on **Defer a minute or two**), RPA Queue puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.');
+    expect(p.fill.find((f) => f.field === 'credentials.rpaQueueApi')!.why).toContain('Defer a minute or two');
     // No node writes the review's words itself: no error text of its own, and no Complete Queue Item that sends an item
     // to review although nothing ran.
     expect(JSON.stringify(w)).not.toMatch(/tries over more than|Complete to review|Deferred too often/);

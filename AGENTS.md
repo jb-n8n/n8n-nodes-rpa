@@ -326,7 +326,7 @@ rows: the RPA workflows make them. Reading them is fine.
 | To | Use |
 |---|---|
 | Learn the RPA node's fields | `get_node_types` for `n8n-nodes-rpa.playwright` |
-| Pick credentials | `list_credentials` filtered by type: `playwrightBrowserApi` (RPA Browser), `playwrightSiteLoginApi` (RPA Site Login), `rpaDesktopRunnerApi` (RPA Desktop Runner), `rpaControlApi` (RPA Control, for desktop runs through RPA Control and the work queue nodes), `rpaSecretVariablesApi` (RPA Secret Variables), and on Run Steps nodes `rpaStepVerifyApi` (RPA Step Verification, which checks signatures and cannot approve; never `playwrightScriptSigningApi`). Bind each by its id. You cannot make credentials: the person does |
+| Pick credentials | `list_credentials` filtered by type: `playwrightBrowserApi` (RPA Browser), `playwrightSiteLoginApi` (RPA Site Login), `rpaDesktopRunnerApi` (RPA Desktop Runner), `rpaControlApi` (RPA Control, for desktop runs through RPA Control, and the work queue nodes of workflows saved on 0.3.0), `rpaQueueApi` (RPA Queue, for the work queue nodes of version 2.1 and the RPA Queue Trigger of version 1.1), `rpaSecretVariablesApi` (RPA Secret Variables), and on Run Steps nodes `rpaStepVerifyApi` (RPA Step Verification, which checks signatures and cannot approve; never `playwrightScriptSigningApi`). Bind each by its id. You cannot make credentials: the person does |
 | Build a workflow | `create_workflow_from_code`, `validate_workflow`, `get_workflow_details`, `publish_workflow` |
 | Change a workflow | `update_workflow`, never on the approval workflows or RPA: Coding agent access |
 | Test the wiring | `test_workflow`, with the RPA node pinned on purpose |
@@ -683,25 +683,31 @@ whose repair stopped before a step that writes ends as not done).
 bot runs only the approved row: its **Run steps** has **Steps From** set to **An Approved Bot** and gets the row from
 **RPA: Approved steps** itself. No pattern signs anything or holds a secret.
 
-Three patterns make the shape that RPA Control's work queues are for, one workflow each, on the same queue:
+Three patterns make the shape that RPA Queue's work queues are for, one workflow each, on the same queue:
 `queue-add-items` reads the work from a table on a schedule and adds one queue item per row, with the row's reference.
 A row whose reference the queue holds already is skipped, never added twice (it comes out with `added: false` and the
 id of the item that holds it), so a second run adds nothing twice; a row without a reference is added every time.
 `queue-work-items` is the bot for desktop steps and `queue-work-items-browser` the same bot for browser steps; they
-differ only in **Run steps**. The **RPA Queue Trigger** starts one execution per item, **Extend lock** asks for an
-hour from the start of the run (one item is one transaction of under an hour; an item whose work outlasts its lock
-goes to review), **Run steps** runs the approved steps with the item's payload in its variables (desktop steps through
-RPA Control on a pool; browser steps with the RPA Site Login they were approved with), and every item reaches
+differ only in **Extend lock** and **Run steps**. The **RPA Queue Trigger** starts one execution per item, **Extend
+lock** gives the item its lock again before the run (900 seconds for desktop steps, whose run waits at most 30 seconds
+for a free machine and lasts at most 600 with that wait; an hour for browser steps, whose wait for a free browser
+session comes before their 600 seconds; an item whose work outlasts its lock goes to review), **Run steps** runs the
+approved steps with the item's payload in its variables (desktop steps through RPA Control on a pool; browser steps
+with the RPA Site Login they were approved with), and every item reaches
 **Complete Queue Item**: Done, a Business Failure when the person's rule on **Refused by a business rule?** says so, or
 a System Failure for every failure after the claim. The one exception is a run refused for lack of capacity (`busy`:
 no free machine or browser session took it, nothing written): it goes to **Defer a minute or two**, which gives the
 item back with its attempt, so a short lack of capacity never fails an item. After 30 deferrals (`MAX_DEFERRALS` in
-the code, **Send to Review After (Deferrals)** on that node), RPA Control puts the item in review instead, with the
+the code, **Send to Review After (Deferrals)** on that node), RPA Queue puts the item in review instead, with the
 reason `deferred`: nothing ran, so there is nothing to check before it runs again. `browser_unavailable` is not deferred: it is a System Failure that counts an
 attempt, so an outage shows. A System Failure runs the item again only when the run says nothing was written: **A
 Write May Have Gone Out** on **Complete system failure** is on by default for every other failure, which sends the item
 to review. Set it to true for steps that write without Run Steps knowing it. The queue's name, the pool (desktop) and
 the rule are the person's to give.
+The trigger (version 1.1) and the work queue nodes (version 2.1) of these patterns read the **RPA Queue** credential
+(`rpaQueueApi`), which `n8n-nodes-rpa setup --queue <url>` makes; bind the same one on each. Only **Run steps** of
+`queue-work-items` reads **RPA Control** (`rpaControlApi`), for the pool; `queue-add-items` and
+`queue-work-items-browser` hold no RPA Control credential.
 
 Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
 id after `list_credentials`, never by type alone. Then create it in the project the setup command worked in.

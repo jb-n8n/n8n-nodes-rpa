@@ -1130,8 +1130,17 @@ describe('the operator guide', () => {
   it('explains the setup command once: its three ways, with the lines the command prints', () => {
     const s = section(doc.operator, '## The setup command').replace(/\s+/g, ' ');
     const control = read('packages/n8n-nodes-rpa/setup/control.mts');
-    for (const said of ['RPA Control is connected (credential ', ': it was kept as it is, so ', ' and the key in --control-key-file were not used. To use them, change its RPA Control URL and Client Key in n8n.']) {
-      expect(control, said).toContain(said);
+    // One function says these lines for RPA Control and for RPA Queue, with the service's name filled in: each pair is
+    // the text in the source and the line on the page. setup-credentials.test.ts runs the command and pins what it prints.
+    for (const [source, said] of [
+      [' is connected (credential ', 'RPA Control is connected (credential "RPA Control" (id …)). The test said: …'],
+      [' is connected (credential ', 'RPA Queue is connected (credential "RPA Queue" (id …)). The test said: …'],
+      [': it was kept as it is, so ', 'credential "<its name>" (id …): it was kept as it is, so <address> and '],
+      ["'the key in --control-key-file'", ' and the key in --control-key-file were not used. To use them, change its RPA Control URL and Client Key in n8n.'],
+      [' were not used. To use them, change its ', 'A credential your project has is kept as it is, and the command says so, as for RPA Control.'],
+      [' URL and Client Key in n8n.', 'change its RPA Control URL and Client Key in n8n.'],
+    ]) {
+      expect(control, source).toContain(source);
       expect(s, said).toContain(said.trim());
     }
     for (const text of ['`setup --control <url> --control-key-file <file>`', '`--control-ca-file <file>`', 'The Windows machine is connected.', '`RPA Desktop Runner (<address>)`',

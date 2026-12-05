@@ -47,7 +47,9 @@ export interface RpaService {
 export const RPA_CONTROL: RpaService = Object.freeze({
   credential: RPA_CONTROL_CREDENTIAL, name: 'RPA Control', policy: 'control', example: 'rpa.example.com', setupWrites: ', or let npx n8n-nodes-rpa setup --control write it', webSocket: true,
 });
-export const RPA_QUEUE: RpaService = Object.freeze({ credential: RPA_QUEUE_CREDENTIAL, name: 'RPA Queue', policy: 'queue', example: 'queue.example.com', setupWrites: '', webSocket: false });
+export const RPA_QUEUE: RpaService = Object.freeze({
+  credential: RPA_QUEUE_CREDENTIAL, name: 'RPA Queue', policy: 'queue', example: 'queue.example.com', setupWrites: ', or let npx n8n-nodes-rpa setup --queue write it', webSocket: false,
+});
 /** The service of an endpoint (rpaControlConfig names it); one made without it is RPA Control's. */
 export const serviceOf = (endpoint: { readonly service?: RpaService }): RpaService => endpoint.service ?? RPA_CONTROL;
 

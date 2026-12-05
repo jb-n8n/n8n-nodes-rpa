@@ -2,7 +2,7 @@
 // given (Inputs).
 import { parseArgs } from 'node:util';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
-import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
+import { RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import type { Client } from './n8n-api.mjs';
@@ -10,11 +10,22 @@ import type { Clock, Ownership, StartWait } from './n8n-cli.mjs';
 import { redactor, Stop } from './io.mjs';
 
 /**
- * Whether a command-line word holds an RPA Control secret (a type prefix such as rpa_ck_, then base64url): a key typed
- * where a file, an address or a name belongs.
+ * Whether a command-line word holds a secret of RPA Control or RPA Queue (a type prefix such as rpa_ck_, then
+ * base64url): a key typed where a file, an address or a name belongs.
  */
 const holdsSecret = (word: string) => /rpa_[a-z]{2}_[A-Za-z0-9_-]{16}/.test(word);
 const KEY_IN_FLAG = 'An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one, and put the new one in a file for --control-key-file. Nothing was sent to n8n.';
+const QUEUE_KEY_IN_FLAG = 'An RPA Queue secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Queue, revoke this one, and give the new one in RPA_QUEUE_KEY or in a file for --queue-key-file. Nothing was sent to n8n.';
+/** A flag of RPA Queue's, alone or with its value after =. */
+const queueFlag = (word: string | undefined) => word !== undefined && /^--queue(?:-key-file|-ca-file)?(?:=|$)/.test(word);
+/**
+ * The sentence for a secret in a flag: RPA Queue's when it is the value of an RPA Queue flag, or when the command line
+ * names RPA Queue and not RPA Control; else RPA Control's.
+ */
+function keyInFlag(argv: string[], at: number): string {
+  const ofQueue = queueFlag(argv[at]) || queueFlag(argv[at - 1]) || (argv.some(queueFlag) && !argv.some((w) => /^--control(?:-|=|$)/.test(w)));
+  return ofQueue ? QUEUE_KEY_IN_FLAG : KEY_IN_FLAG;
+}
 
 const DEFAULT_URL = 'http://localhost:5678';
 /** What a usage error ends with: where every option is described, instead of all of them. */
@@ -28,6 +39,8 @@ export const VERIFY = { name: 'RPA Step Verification', type: STEP_VERIFY_CREDENT
 export const RUNNER = { name: 'RPA Desktop Runner', type: CREDENTIALS.desktopRunner };
 export const BROWSER = { name: 'RPA Browser', type: CREDENTIALS.browser };
 export const CONTROL = { name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL };
+/** The RPA Queue credential: what the work queue nodes of version 2.1 and the RPA Queue Trigger 1.1 read. */
+export const QUEUE = { name: 'RPA Queue', type: RPA_QUEUE_CREDENTIAL };
 /** A pool's name as RPA Control takes it (its protocol's name format). */
 export const CONTROL_POOL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 /**
@@ -51,7 +64,7 @@ export const SAMPLE_SITE = {
   },
 };
 // The names of what this command makes: --site-login names a credential it only picks, never one of these.
-const OWN_NAMES = [FORM.name, SIGNING.name, VERIFY.name, RUNNER.name, BROWSER.name, CONTROL.name];
+const OWN_NAMES = [FORM.name, SIGNING.name, VERIFY.name, RUNNER.name, BROWSER.name, CONTROL.name, QUEUE.name];
 /** The prompt line that says where the Connection Line comes from (--windows at a terminal). */
 export const WHERE_LINE = 'The installer offers the Connection Line at its end. Or, on the Windows machine, in an administrator PowerShell: & "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens';
 
@@ -62,6 +75,13 @@ export const WHERE_KEYS = 'Make an API key in n8n: Settings → n8n API → Crea
  * GET /data-tables/{id}/rows); without them it says so and uses the key as pasted.
  */
 const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read';
+/** The options a run with --queue may have beside it and still do only the RPA Queue credential (setup.mts queueOnly). */
+export const WITH_QUEUE_ONLY = ['queue', 'queue-key-file', 'queue-ca-file', 'url', 'api-key', 'no-api-key', 'allow-http', 'project-id', 'reuse-project-credentials', 'verbose'];
+/**
+ * The help's line for browser bots that work a queue, in the compose stack to come: the key queue-key prints goes into
+ * RPA_QUEUE_KEY of this command's process, as the README's quick start passes RPA_BROWSER_TOKEN.
+ */
+export const QUEUE_EXAMPLE = 'RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem';
 export const USAGE = [
   'Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]',
   '',
@@ -79,6 +99,9 @@ export const USAGE = [
   '    setup --browser-url ws://browser:3000/ --sample-site          the sample site of the compose stack',
   '    setup --url <n8n address> --browser-url <ws-url> --site-login <name>          a site of your own',
   '    setup --control <url> --control-key-file <file> --control-pool <name>          desktop bots through RPA Control',
+  '  Browser bots that work a queue, in the compose stack: the key queue-key makes goes straight into the environment of',
+  '  this command, never into a file or a flag:',
+  `    ${QUEUE_EXAMPLE}`,
   '',
   `  --url <address>        n8n's address (default ${DEFAULT_URL}). http:// only on this machine.`,
   '  --browser-url <ws-url> the browser service for browser bots: creates the RPA Browser credential, with the token from',
@@ -93,10 +116,10 @@ export const USAGE = [
   '                         With --new-workflow: a form of its own for that Site Login, beside the first one, which is not',
   '                         touched. Its name and title name the Site Login, its address is /form/rpa-import-<its name>, and',
   '                         it signs with the same RPA Step Signing key.',
-  '  --control <url>        RPA Control, the control service that holds the work queues and connects the Windows machines:',
-  '                         creates the RPA Control credential with the client key from --control-key-file, and tests it.',
-  '                         With one your project has, it keeps that one as it is. https:// with a host name; http://',
-  '                         only for localhost and 127.0.0.1.',
+  '  --control <url>        RPA Control, the control service that connects the Windows machines: creates the RPA Control',
+  '                         credential with the client key from --control-key-file, and tests it. With one your project',
+  '                         has, it keeps that one as it is. https:// with a host name; http:// only for localhost and',
+  '                         127.0.0.1. Work queue nodes saved on 0.3.0 keep reaching their queues with it.',
   '  --control-key-file <file>  with --control: the file that holds the client key RPA Control made for this n8n',
   '                         (rpa_ck_…). The credential stores it with the --control address, and sends it nowhere else.',
   '                         The key itself never goes in a flag.',
@@ -106,6 +129,16 @@ export const USAGE = [
   '                         passes RPA Control on to the workflow it hands over, whose desktop bots then run on a free',
   '                         machine of this pool. Without it they still go through RPA Control, with Pool Name to fill',
   '                         in. A form that has a pool keeps it: this only fills an empty one.',
+  '  --queue <url>          RPA Queue, the service that holds the work queues: creates the RPA Queue credential with the',
+  '                         client key from RPA_QUEUE_KEY or --queue-key-file, and tests it. With one your project has, it',
+  '                         keeps that one as it is. https:// with a host name; http:// only for localhost and 127.0.0.1.',
+  '                         Beside only --url, --api-key, --no-api-key, --allow-http, --project-id, --reuse-project-credentials',
+  '                         and --verbose, it does only that; with --control, --browser-url or another option, the whole setup',
+  '                         runs and makes it too.',
+  '  --queue-key-file <file>  with --queue, instead of RPA_QUEUE_KEY: the file that holds the client key RPA Queue made for',
+  '                         this n8n (rpa_ck_…@host). The key itself never goes in a flag.',
+  "  --queue-ca-file <file>   with --queue: the PEM certificate of the certificate authority that made RPA Queue's",
+  '                         certificate, when n8n does not trust it already. Then only that authority is trusted for it.',
   '  --windows              connect a Windows machine: asks for its Connection Line at a terminal (not shown as you paste it),',
   '                         and tests the machine. A line for a machine your project has no credential for asks whether it',
   '                         is another machine (a credential of its own) or a new line for one it has.',
@@ -166,12 +199,13 @@ export const USAGE = [
   '  --verbose              print every step: what was found, reused, made, published and tested.',
   '',
   "Secrets never go in flags. The command asks for them, or reads them from the environment (RPA Control's client key: from",
-  'the file --control-key-file names):',
+  "the file --control-key-file names; RPA Queue's: from RPA_QUEUE_KEY or the file --queue-key-file names):",
   `  N8N_API_KEY            the n8n API key (the API key way only). ${WHERE_KEYS}`,
   `                         The stricter way, Scopes Custom with only: ${SCOPES}`,
   '  RPA_CONNECTION_LINE    the rpa-runner:// line of a Windows machine (optional, as --windows asks for it): creates the RPA',
   '                         Desktop Runner credential; with one your project has, it asks as --windows says.',
   '  RPA_BROWSER_TOKEN      the browser service token, with --browser-url.',
+  '  RPA_QUEUE_KEY          the client key RPA Queue made for this n8n, with --queue (or --queue-key-file, not both).',
 ].join('\n');
 
 /** The other commands' usage (setup's is USAGE above). None of them reaches n8n. */
@@ -231,7 +265,7 @@ export const WORKFLOW_NEW_USAGE = [
   '                           desktop-bot              one Windows desktop bot on a schedule',
   '                           bot-with-repair          one browser bot that repairs itself with AI, for approval',
   '                           desktop-bot-with-repair  one Windows desktop bot that repairs itself with AI, for approval',
-  '                           queue-add-items          adds one RPA Control queue item per row of work, never twice for',
+  '                           queue-add-items          adds one RPA Queue item per row of work, never twice for',
   '                                                    the same reference',
   '                           queue-work-items         one desktop bot that works the queue item by item and completes',
   '                                                    each one: done, a business failure or a system failure',
@@ -484,6 +518,14 @@ export interface Options {
   controlCaFile?: string;
   /** --control-pool: the pool the form's handed-over desktop bots go to Through RPA Control. */
   controlPool?: string;
+  /** --queue: RPA Queue's address, for the RPA Queue credential. */
+  queue?: string;
+  /** --queue-key-file: the file that holds RPA Queue's client key, when it is not in RPA_QUEUE_KEY (never the key itself). */
+  queueKeyFile?: string;
+  /** --queue-ca-file: the PEM certificate of the authority that made RPA Queue's certificate. */
+  queueCaFile?: string;
+  /** --queue with only the options of WITH_QUEUE_ONLY: the run makes only the RPA Queue credential and tests it (queue.mts). */
+  queueOnly: boolean;
   /** The name of an RPA Site Login of the project, picked on Import steps and Sign steps. */
   siteLogin?: string;
   /** --sample-site: the sample site's Site Login is made (or reused) and picked; Allow Private Network is on. */
@@ -515,10 +557,10 @@ const WITH_ALERTS = ['alerts', 'url', 'api-key', 'no-api-key', 'allow-http', 'pr
 
 export function readOptions(argv: string[]): Options | 'help' {
   // Every word, before parsing: a flag given twice keeps only its last value, and a positional is no flag at all.
-  const secret = argv.find(holdsSecret);
-  if (secret !== undefined) {
-    redactor.add(secret);
-    throw new Stop(KEY_IN_FLAG, 2);
+  const at = argv.findIndex(holdsSecret);
+  if (at >= 0) {
+    redactor.add(argv[at]);
+    throw new Stop(keyInFlag(argv, at), 2);
   }
   let parsed;
   try {
@@ -529,6 +571,7 @@ export function readOptions(argv: string[]): Options | 'help' {
         'replace-signing-key': { type: 'boolean' }, 'signing-key': { type: 'string' },
         'new-form-password': { type: 'boolean' }, 'browser-url': { type: 'string' },
         control: { type: 'string' }, 'control-key-file': { type: 'string' }, 'control-ca-file': { type: 'string' }, 'control-pool': { type: 'string' }, 'project-id': { type: 'string' },
+        queue: { type: 'string' }, 'queue-key-file': { type: 'string' }, 'queue-ca-file': { type: 'string' },
         'site-login': { type: 'string' }, 'desktop-runner': { type: 'string' }, 'allow-private-network': { type: 'boolean' }, 'code-workflow': { type: 'string' },
         'new-workflow': { type: 'boolean' }, 'reuse-project-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
         'api-key': { type: 'boolean' }, 'no-api-key': { type: 'boolean' }, 'sample-site': { type: 'boolean' }, windows: { type: 'boolean' }, verbose: { type: 'boolean' },
@@ -602,6 +645,11 @@ export function readOptions(argv: string[]): Options | 'help' {
   for (const flag of ['control-key-file', 'control-ca-file', 'control-pool'] as const) {
     if (values[flag] !== undefined && values.control === undefined) throw new Stop(`--${flag} applies only with --control, RPA Control's address.`, 2);
   }
+  // RPA Queue's key comes from RPA_QUEUE_KEY or from --queue-key-file: which one, and that it is there, is checked where the
+  // environment is read (control.mts readQueue).
+  for (const flag of ['queue-key-file', 'queue-ca-file'] as const) {
+    if (values[flag] !== undefined && values.queue === undefined) throw new Stop(`--${flag} applies only with --queue, RPA Queue's address.`, 2);
+  }
   const controlPool = values['control-pool']?.trim();
   // A pool's name as RPA Control takes it: typed into the form as it is, never an expression.
   if (controlPool !== undefined && !CONTROL_POOL.test(controlPool)) {
@@ -621,6 +669,11 @@ export function readOptions(argv: string[]): Options | 'help' {
     controlKeyFile: values['control-key-file'],
     controlCaFile: values['control-ca-file'],
     ...(controlPool !== undefined ? { controlPool } : {}),
+    ...(values.queue !== undefined ? { queue: values.queue } : {}),
+    ...(values['queue-key-file'] !== undefined ? { queueKeyFile: values['queue-key-file'] } : {}),
+    ...(values['queue-ca-file'] !== undefined ? { queueCaFile: values['queue-ca-file'] } : {}),
+    // Without an option of the form beside it, --queue does only the RPA Queue credential.
+    queueOnly: values.queue !== undefined && Object.keys(values).every((k) => WITH_QUEUE_ONLY.includes(k)),
     siteLogin,
     desktopRunner,
     // The sample site is on the stack's own network: --sample-site turns it on, as the guide's command did.
@@ -658,8 +711,13 @@ export interface Inputs {
   browser?: { href: string; token: string };
   /** --browser-url without RPA_BROWSER_TOKEN: the address given. The project's RPA Browser is then used as it is. */
   browserWithoutToken?: string;
-  /** --control: the RPA Control credential's fields, checked, and RPA Control's address as the closing lines name it. */
-  control?: { data: { url: string; clientKey: string; ca?: string }; origin: string };
+  /**
+   * --control: the RPA Control credential's fields, checked, RPA Control's address as the closing lines name it, and
+   * where the key came from (the words a kept credential's line says it was not used).
+   */
+  control?: { data: { url: string; clientKey: string; ca?: string }; origin: string; keyFrom: string };
+  /** --queue: the RPA Queue credential's fields, checked, and the same as control's. */
+  queue?: { data: { url: string; clientKey: string; ca?: string }; origin: string; keyFrom: string };
   /** n8n's own address for its forms, when n8n's environment gives it here (formBase); undefined otherwise. */
   formBase?: string;
   /**
