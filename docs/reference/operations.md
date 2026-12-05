@@ -466,7 +466,7 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   reads. With RPA Control in its slot, each desktop **Run steps** gets RPA Control and the RPA Step Verification
   instead, with **Desktop Connection** Through RPA Control, **Machine or Pool** A Pool and **Pool Name** from **Pool Name
   for the Workflow File** (left empty to fill in when that is empty), and no RPA Desktop Runner, even when that slot is
-  set too; each work queue node gets the same RPA Control. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
+  set too. The work queue nodes read the **RPA Queue** credential (node version 2.1), which is left to pick. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
   takes the only credential of that type with the same name, and otherwise asks for one on the node.
 - **Error output** (output 2): a configuration problem, nothing imported, or every step list failed.
   The first failed step list's trace and screenshot are binary `trace` and `screenshot`; each other failed list's

@@ -99,8 +99,8 @@ Zip the project folder (the one with `project.json`), or pick one `.xaml` workfl
   Outlook or SMTP mail, Delay and Invoke Workflow File become n8n nodes, with notes for what to fill in.
 - Retry Scope, Try Catch, Check App State, Element Exists, While, Flowchart and State Machine: the UI activities inside
   are imported in order, and the report says what the block did that the steps do not (a retry, a loop, a decision).
-- Orchestrator queue activities become the RPA node's work queue operations on RPA Control
-  ([Work queues](../reference/operations.md#work-queues)), wired in the flow with the **RPA Control** credential to
+- Orchestrator queue activities become the RPA node's work queue operations on RPA Queue
+  ([Work queues](../reference/operations.md#work-queues)), wired in the flow with the **RPA Queue** credential to
   pick. Values UiPath set with an expression go in the node's notes, to set by hand. The mapping follows the activity
   names and properties as they appear in exported XAML: an activity without the property that decides what its node
   does (the queue, the status, the time to defer to), or with a value UiPath does not offer, is reported as not
