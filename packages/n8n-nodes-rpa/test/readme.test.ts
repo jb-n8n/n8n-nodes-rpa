@@ -990,7 +990,7 @@ describe('the security reference', () => {
     expect(runbook.split('\n')[0]).toBe("# Contributor rehearsal: the sample site's SAP-style web pages");
     expect(runbook).toContain('This is not SAP GUI for Windows, which 0.3.0 does not support.');
     for (const test of ['e2e-sap-realistic', 'e2e-sap-sso', 'e2e-sap-sso2', 'e2e-sap-ui5']) {
-      const path = `packages/engine/test/${test}.test.ts`;
+      const path = `packages/engine/test/${test}.browser.test.ts`;
       expect(runbook, path).toContain(`\`${path}\``);
       expect(existsSync(new URL(path, root)), path).toBe(true);
     }
