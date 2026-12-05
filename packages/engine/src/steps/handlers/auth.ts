@@ -5,8 +5,8 @@ import {
 } from '../../types.js';
 import { build, candidatesOf, isVisibleNow, resolveUnique } from '../locator.js';
 import { poll, sleep } from '../poll.js';
-import { settle, type Handler, type StepContext } from '../run.js';
-import { registerHandlers } from './index.js';
+import type { Handler, StepContext } from '../run.js';
+import { settle } from '../settle.js';
 import { PolicyError } from '../errors.js';
 import { DETECTED_PREFIX } from '../../classify/classify.js';
 import {
@@ -1040,4 +1040,4 @@ const detect: Handler = async (ctx, step, state, timeout) => {
   if (d.require && hit !== d.require) throw new Error(`${DETECTED_PREFIX}${hit}`);
 };
 
-registerHandlers('browser', { signIn, detect });
+export const authHandlers = { signIn, detect };

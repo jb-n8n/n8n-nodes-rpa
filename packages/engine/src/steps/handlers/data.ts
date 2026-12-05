@@ -4,8 +4,9 @@ import { AS_DATA, type Masker } from '../../secrets/mask.js';
 import { MAX_ROWS, type FieldSpec, type Locator, type Row, type Step } from '../../types.js';
 import { build, firstPresent, resolveUnique } from '../locator.js';
 import { poll } from '../poll.js';
-import { runSteps, settle, type Handler } from '../run.js';
-import { registerHandlers } from './index.js';
+import { runSteps } from '../nested-run.js';
+import type { Handler } from '../run.js';
+import { settle } from '../settle.js';
 import { DETECTED_PREFIX } from '../../classify/classify.js';
 import { assertRowTextRoom, regexMatches, regexSubject } from '../limits.js';
 import { pageText } from '../page-evaluate.js';
@@ -195,4 +196,4 @@ const clickAll: Handler = async (ctx, step, _state, timeout) => {
   return found.candidate;
 };
 
-registerHandlers('browser', { extract, paginate, clickAll });
+export const dataHandlers = { extract, paginate, clickAll };

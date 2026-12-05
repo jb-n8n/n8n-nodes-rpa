@@ -7,10 +7,10 @@ import { AS_DATA } from '../../secrets/mask.js';
 import { MAX_RUN_BINARY_BYTES, runBinaryBytes } from '../limits.js';
 import { installInterrupts } from '../interrupts.js';
 import { resolveUnique } from '../locator.js';
-import { settle, type Handler, type StepContext } from '../run.js';
+import type { Handler, StepContext } from '../run.js';
+import { settle } from '../settle.js';
 import { isAllowedSubmit, submitKey, submitLabel, type AllowedSubmit } from '../../policy/submits.js';
 import { withWindow, type WindowGate } from './basic.js';
-import { registerHandlers } from './index.js';
 
 type S<K extends string> = Extract<Step, Record<K, unknown>>;
 
@@ -225,4 +225,4 @@ const popup: Handler = async (ctx, step, _state, timeout) => {
   return t.candidate;
 };
 
-registerHandlers('browser', { submit, download, popup });
+export const filesHandlers = { submit, download, popup };
