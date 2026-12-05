@@ -98,9 +98,12 @@ Control, for its pool of Windows machines: `queue-add-items` and `queue-work-ite
 
 ### Before you start
 
-1. In the RPA Queue container, `entrypoint.sh queue-key invoices` makes the queue when it is not there, and a client
-   key that names it, printed alone (`rpa_ck_…@host`). A key reaches only the queues it names. A queue it does not
-   name, and a queue that does not exist, both fail `forbidden`.
+1. In the RPA Queue container, `entrypoint.sh queue-key invoices --feeds browser --limit 4` makes the queue when it is
+   not there, and a client key that names it, printed alone (`rpa_ck_…@host`). A new queue names what it feeds: the
+   browser service (`browser`) or one Windows pool (`pool:<name>`). The first queue that feeds it gives `--limit`, the
+   most runs at once, which every queue that feeds it shares. RPA Queue hands out an item only while fewer are in
+   progress, so the rest waits in the queue and not on an n8n worker. A key reaches only the queues it names. A queue
+   it does not name, and a queue that does not exist, both fail `forbidden`.
 2. The setup command makes the **RPA Queue** credential from it and tests it: `setup --queue <url>`, with the key in
    the environment variable `RPA_QUEUE_KEY` or in a file for `--queue-key-file`, never in a flag
    ([The setup command](../reference/operator.md#the-setup-command)). Run alone, it makes nothing else. Or make the

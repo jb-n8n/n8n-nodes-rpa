@@ -78,9 +78,10 @@ which calls it) or through the console: with the admin key, `actor` is `admin-ke
 `user:<subject>` and the event also has `user` (`subject`, `name`, `role`) and `via: "console"`. A key made with
 `entrypoint.sh queue-key` inside the RPA Queue container has `actor: "container-command"`, with no `user`, and
 `queuesMade` ([`queue-key`](../../images/control/README.md#a-key-for-work-queues-without-the-admin-key-queue-key)). The
-admin API's own `queue create` writes only its `key.use`. RPA Control makes no new queue and no key that reaches one:
-it refuses them (`409` `queues_moved`) and writes no `client-key.create` for them; with the admin key, the `key.use`
-of the refused request is written first, as for every use of the key.
+admin API's own `queue create` writes its `key.use`, and `queue.feeds.limit` when the queue is the first that feeds a
+thing. RPA Control makes no new queue and no key that reaches one: it refuses them (`409` `queues_moved`) and writes
+no `client-key.create` for them; with the admin key, the `key.use` of the refused request is written first, as for
+every use of the key.
 
 **Which admin key.** While the admin key is changed, its file holds two keys, one per line
 ([Changing the admin key](../../images/control/README.md#changing-the-admin-key)). `fingerprint` in `key.use` says

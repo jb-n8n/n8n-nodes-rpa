@@ -79,9 +79,10 @@ const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete
 export const WITH_QUEUE_ONLY = ['queue', 'queue-key-file', 'queue-ca-file', 'url', 'api-key', 'no-api-key', 'allow-http', 'project-id', 'reuse-project-credentials', 'verbose'];
 /**
  * The help's line for browser bots that work a queue, in the compose stack to come: the key queue-key prints goes into
- * RPA_QUEUE_KEY of this command's process, as the README's quick start passes RPA_BROWSER_TOKEN.
+ * RPA_QUEUE_KEY of this command's process, as the README's quick start passes RPA_BROWSER_TOKEN. The queue feeds the
+ * browser service, with the stack's four browser sessions at once as its limit on runs at once.
  */
-export const QUEUE_EXAMPLE = 'RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem';
+export const QUEUE_EXAMPLE = 'RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 4)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem';
 export const USAGE = [
   'Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]',
   '',
