@@ -485,7 +485,7 @@ export const COMMANDS = [
   { name: 'workflow new', summary: 'writes a ready-to-fill workflow that runs an approved bot, as SDK code or JSON.', help: WORKFLOW_NEW_USAGE },
   { name: 'workflow copy-entry', summary: 'turns the agent entry into SDK code for a copy on another Site Login.', help: WORKFLOW_COPY_ENTRY_USAGE },
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
-  { name: 'control', summary: "RPA Control's admin commands: enrollment tokens (make, list, revoke), machines, pools, client keys (create, list, rotate, revoke), work queues (create) and their limits on runs at once (list, set), items in review (resolve), the audit outbox.", help: CONTROL_USAGE },
+  { name: 'control', summary: "The admin commands of RPA Control and RPA Queue: enrollment tokens (make, list, revoke), machines, pools, client keys (create, list, rotate, revoke), work queues (create, in RPA Queue) and their limits on runs at once (list, set), items in review (resolve), the audit outbox.", help: CONTROL_USAGE },
   { name: 'machines migrate', summary: 'switches the nodes that use a direct RPA Desktop Runner to RPA Control, by machine name (--apply).', help: MACHINES_USAGE },
   { name: 'keys', summary: 'approval keys: make a key pair (rotate), trust, retire or revoke a key in the instance policy.', help: KEYS_USAGE },
   { name: 'check layout', summary: 'says whether people who edit bots can approve them here and whether each bot can get its approved steps; --fix fixes what it can.', help: CHECK_LAYOUT_USAGE },

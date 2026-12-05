@@ -384,4 +384,5 @@ After a restore of RPA Control's database, see [What to do after the restore](#w
   Control is back within the run's lease (60 seconds by default); any other run ends with an unknown outcome, and n8n
   does not run it again by itself ([Two replicas](../../images/control/README.md#two-replicas)).
 - **What is lost in a restore** is what changed after the backup, or after the point you recover to: n8n's approvals and
-  run log, RPA Control's enrollments, keys, work queue items and undelivered events.
+  run log, RPA Queue's work queue items, keys and undelivered events, and RPA Control's enrollments, keys and
+  undelivered events.

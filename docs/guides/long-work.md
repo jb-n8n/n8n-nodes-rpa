@@ -165,7 +165,7 @@ Every item a workflow claims must reach **Complete Queue Item**, on success and 
 **Continue (using error output)** on the nodes after the trigger, and send that output to Complete Queue Item as a
 System Failure.
 
-| Outcome | When | What RPA Control does |
+| Outcome | When | What RPA Queue does |
 |---|---|---|
 | **Done** | The bot did the work. | The item is `done`. |
 | **Business Failure** | A rule of the business refuses the item, for example a check after Run Steps. | The item is `failed`. It is final and never tried again. |
@@ -183,7 +183,7 @@ unless the item that comes in says nothing was written. A second run of a write 
 sent twice. An item a person looks at costs less. So the node tries an item again only when it knows nothing was
 written. Turn it off by hand only when you know the same.
 
-A complete whose answer was lost is sent again, up to 3 times in all, and RPA Control applies it once; one answered
+A complete whose answer was lost is sent again, up to 3 times in all, and RPA Queue applies it once; one answered
 with a server error is sent again for up to 15 seconds. When none was answered, or a complete sent again is answered
 `lock_lost` (the first may have been recorded, and the item gone on since), the item fails `outcome_unknown`: do not
 run its work again from this execution ([Errors](../reference/errors.md#work-queues)).
@@ -199,7 +199,7 @@ Failure, it counts an attempt, so three such refusals make an item `failed` whos
 
 The `queue-work-items` and `queue-work-items-browser` patterns send it to **Defer Queue Item** instead, which gives
 the attempt back. Each deferral waits 60 seconds plus up to 60 more at random, so items refused together do not come
-back together. RPA Control takes a **Defer Until** 30 seconds ahead of its own clock at the least, so a minute leaves
+back together. RPA Queue takes a **Defer Until** 30 seconds ahead of its own clock at the least, so a minute leaves
 room for a clock that differs. Do the same in a workflow of your own, and send every other error to Complete Queue
 Item.
 
@@ -209,13 +209,13 @@ and an outage shows as items that run again and then fail.
 
 ### Past the limit: a person decides
 
-RPA Control counts each defer of an item in its `deferrals`, which every claim hands out with the item. A claim, a
+RPA Queue counts each defer of an item in its `deferrals`, which every claim hands out with the item. A claim, a
 complete and an extend keep the count. A person's **Run it again** (a resolve to `new`) sets it back to 0, so the item
 gets its whole number of deferrals again.
 
 **Defer Queue Item** has **Send to Review After (Deferrals)**: when the item was deferred that often already, RPA
 Control does not defer it again. It puts the item in `review` with its own reason, `deferred`, and gives the attempt
-back, because nothing ran. The node's output then has `status` `review`. RPA Control sets no limit of its own: the
+back, because nothing ran. The node's output then has `status` `review`. RPA Queue sets no limit of its own: the
 workflow names it, and 0 (as the field comes) means never.
 
 The patterns set it to 30 on **Defer a minute or two**. With the waits above, 30 deferrals are more than half an hour
@@ -235,12 +235,12 @@ place says what happened:
 
 Once a machine or browser session is free, resolve it to **new** to run it again.
 
-**An RPA Control older than this field** ignores it, as it ignores any field it does not know, and defers the item
-however often. The node notices from the answer, which lacks the deferral count, and fails with a message that says to
-update RPA Control or set the field to 0. The item was deferred all the same, so nothing is lost.
+**An RPA Control still on 0.3.0** is older than this field and ignores it, as it ignores any field it does not know,
+and defers the item however often. The node notices from the answer, which lacks the deferral count, and fails with a
+message that says to update RPA Control or set the field to 0. The item was deferred all the same, so nothing is lost.
 
 The console's **Queues** page also counts the queue's ready and deferred items and shows how long the oldest ready
-item has waited; RPA Control's metric `rpa_control_queue_items` counts items by status too. Counts of `new` and
+item has waited; RPA Queue's metric `rpa_queue_items` counts items by status too. Counts of `new` and
 `deferred` items that do not go down while no item becomes `done` mean that nothing is free. To see which pool is
 short, open the **Pools** table on the console's **Machines** page, or run `control pools`: for each pool it shows the
 active machines, how many are online and free now, how many runs wait for one of its machines and how long the longest
@@ -283,7 +283,7 @@ seconds, and Complete Queue Item needs time after them.
 
 An item is in `review` after a System Failure where a write may have gone out, after a defer that found it deferred as
 often as **Send to Review After** allows ([Past the limit](#past-the-limit-a-person-decides)), or when its lock ran
-out. RPA Control never moves it on by itself, with one exception: the workflow whose lock ran out can still complete it with its lock
+out. RPA Queue never moves it on by itself, with one exception: the workflow whose lock ran out can still complete it with its lock
 token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
 
 A person finds it in the mail **RPA: Operations** sends once for each item that goes to review, with **List Review
@@ -293,7 +293,7 @@ None of them shows the payload, the result or the error text. With the admin key
 three (`GET /v1/admin/items/<id>`), and its list of a queue's items shows the error text
 (`GET /v1/admin/queues/<queue>/items?status=review`).
 
-An RPA Control administrator then checks in the app or system whether the write went through, and decides: **done**
+An RPA Queue administrator then checks in the app or system whether the write went through, and decides: **done**
 when the work was done, **failed** when it must not be done, or **new** to run it again, so a write that went out may
 be made twice. There are three ways, each recorded as `queue.item.resolve`:
 
@@ -318,7 +318,7 @@ Complete Queue Item's default gives it back to the queue. The failed item has it
 and its outcome is known; after a write, or when the connection ended during it, it goes to review. An item refused
 before the session started (a configuration error) has it too, as a single run's refusal does: it goes back to the
 queue and fails once its attempts run out. A person sees it among the queue's failed items, and in the
-`queue.item.failed` event RPA Control records.
+`queue.item.failed` event RPA Queue records.
 
 ## What the audit trail records
 
@@ -331,7 +331,7 @@ See [Audit events](../reference/audit-events.md).
   it has, and the item's number. An item the session did not reach ends `failed` with `not_started`.
 - **Work queues**: the queue operations and the trigger record no event of their own. A refusal by the instance
   policy is `policy.refuse`. The Run Steps in the workflow records its runs as above. The queue events come from
-  RPA Control alone: `queue.item.failed` when an item fails, `queue.item.review` when it goes to review (an alert),
+  RPA Queue alone: `queue.item.failed` when an item fails, `queue.item.review` when it goes to review (an alert),
   `queue.item.resolve` when it leaves review, and `queue.peek` when a test in the editor reads a queue
   ([Events](../reference/audit-events.md#events)). No event holds a payload, a result or an error text.
 
@@ -346,5 +346,6 @@ See [Audit events](../reference/audit-events.md).
 ## What this guide rests on
 
 Each statement here comes from the node's code and the reference pages linked. The project's tests check the queue
-operations and the trigger against a stand-in for RPA Control, and RPA Control's queues with its own tests. No test
-runs the two together, or a real Windows app through a long session.
+operations and the trigger against a stand-in for the service, and RPA Queue's queues with its own tests. The
+compatibility check moves one item through RPA Queue with a real n8n. No test runs a real Windows app through a long
+session.

@@ -34,7 +34,7 @@ Run one test file with `pnpm --filter n8n-rpa-engine exec vitest run <file>` or
 | Node | `pnpm --filter n8n-nodes-rpa test` | Every operation through an n8n execution harness, the credentials, the templates' JSON, and the doc texts the docs quote (`test/readme.test.ts`). |
 | Eval | `pnpm --filter n8n-rpa-eval test` | The eval's fixtures and leak detectors. `pnpm --filter n8n-rpa-eval start` runs the live heal-rate eval (needs `ANTHROPIC_API_KEY`). |
 | Sandbox and gate | `pnpm --filter n8n-rpa-sandbox test`, `pnpm --filter n8n-rpa-gate test` | The sample site and the browser's token gate. |
-| RPA Control | `pnpm --filter n8n-rpa-control test` | RPA Control: its protocol, the console and the work queues. The database tests run when `RPA_CONTROL_TEST_DATABASE_URL` names a PostgreSQL (and `RPA_CONTROL_TEST_APP_DATABASE_URL` the runtime role); without it they are skipped. |
+| RPA Queue and RPA Control | `pnpm --filter n8n-rpa-control test` | The code of both images: the protocol, the console, the machine side and the work queues. The database tests run when `RPA_CONTROL_TEST_DATABASE_URL` names a PostgreSQL (and `RPA_CONTROL_TEST_APP_DATABASE_URL` the runtime role); without it they are skipped. |
 | Deploy script | `node --test "deploy/scripts/test/*.test.mjs"` | `deploy/scripts/desktop-testbed.sh` against fake terraform, aws and curl (one test needs `pwsh`). |
 | Acceptance | `pnpm acceptance` | The acceptance criteria through the templates. |
 | Desktop | see [`desktop/README.md`](desktop/README.md#building-and-testing) | The runner, the recorder and the installer (.NET and Pester). |

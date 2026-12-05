@@ -1,13 +1,13 @@
-// RPA Control's work queues as the RPA node and the RPA Queue Trigger use them (docs/reference/rpa-control-protocol.md,
-// "Work queues"): add, claim, complete, extend and defer, each a POST with the client key of the RPA Control credential.
+// The work queues as the RPA node and the RPA Queue Trigger use them (docs/reference/rpa-control-protocol.md,
+// "Work queues"): add, claim, complete, extend and defer, each a POST with the client key of the queue credential.
+// RPA Queue serves the work queues, with the RPA Queue credential (node version 2.1, trigger version 1.1). A node saved
+// on 0.3.0 keeps the RPA Control credential and reaches the queues RPA Control made on 0.3.0. The client is the same for
+// both, and only its texts name the service (serviceOf: the service the endpoint's credential names).
 //
 // Every request goes through control.ts send(): to the address the client key is bound to (rpaControlConfig) and nowhere
-// else, with no proxy, no redirect followed and TLS verified. Every body is checked with RPA Control's own parsers before
-// it is sent, and every answer with them after. What a failure says holds the queue, the item's id and RPA Control's
-// code, never a payload, a result, an error text, the client key or any other text of an answer.
-//
-// RPA Queue speaks the same queue protocol: with an RPA Queue credential (node version 2.1, trigger version 1.1) the
-// client is the same and only its texts say RPA Queue (serviceOf: the service the endpoint's credential names).
+// else, with no proxy, no redirect followed and TLS verified. Every body is checked with the protocol's own parsers
+// before it is sent, and every answer with them after. What a failure says holds the queue, the item's id and the
+// service's code, never a payload, a result, an error text, the client key or any other text of an answer.
 import { lookup as dnsLookup } from 'node:dns/promises';
 import type { IDataObject } from 'n8n-workflow';
 import { ConfigError } from './config.js';
@@ -31,7 +31,7 @@ const MAX_ITEM_ANSWER_BYTES = 1024 * 1024;
 export const QUEUE_NODE_CODES = Object.freeze({ unreachable: 'unreachable', notRpaControl: 'not_rpa_control', outcomeUnknown: 'outcome_unknown' });
 
 /**
- * A queue request that did not do what it asked. `code` is RPA Control's code (lock_lost, forbidden, rate_limited, …) or
+ * A queue request that did not do what it asked. `code` is the service's code (lock_lost, forbidden, rate_limited, …) or
  * one of QUEUE_NODE_CODES. `transient`: waiting and asking again may help (a 5xx, a 429, no answer); a trigger then
  * polls again, an operation reports it. The message holds no value of an answer.
  */
@@ -87,7 +87,7 @@ export function fieldProblem(field: string, code: string): string {
   const big = code === 'too_large';
   switch (name) {
     case 'queue': return 'Queue must be a queue name: 1 to 63 letters, digits, dots, underscores or hyphens, starting with a letter or digit.';
-    case 'item': return "Item ID must be RPA Control's id of a queue item (1 to 64 letters, digits, underscores or hyphens): map it from the item the RPA Queue Trigger or Get Next Queue Item gave.";
+    case 'item': return "Item ID must be the id of a queue item (1 to 64 letters, digits, underscores or hyphens): map it from the item the RPA Queue Trigger or Get Next Queue Item gave.";
     case 'lockToken': return 'Lock Token must be the lockToken of the item the RPA Queue Trigger or Get Next Queue Item gave (1 to 128 letters, digits, underscores or hyphens).';
     case 'payload': return big ? 'Payload is larger than 262,144 bytes as JSON text: keep large data elsewhere and put where to find it in the payload.' : 'Payload must be a JSON object, with no U+0000 character in it.';
     case 'result': return big ? 'Result is larger than 262,144 bytes as JSON text.' : 'Result must be a JSON object, with no U+0000 character in it.';
@@ -154,7 +154,7 @@ function retryAfterOf(answer: Answer, protocol: ControlProtocol): number | undef
   return answer.retryAfter === undefined ? undefined : protocol.retryAfterSeconds([answer.retryAfter]) ?? undefined;
 }
 
-/** A refusal (any answer but 200) as a QueueError: RPA Control's code when it sent one, else the status's class. */
+/** A refusal (any answer but 200) as a QueueError: the service's code when it sent one, else the status's class. */
 function refusal(answer: Answer, code: string | undefined, c: QueueClient, what: { queue?: string; id?: string; op?: LockOperation }): QueueError {
   const at = c.endpoint.origin;
   const s = serviceOf(c.endpoint);
@@ -168,7 +168,7 @@ function refusal(answer: Answer, code: string | undefined, c: QueueClient, what:
   if (code === 'internal_error') return new QueueError(code, `${s.name} at ${at} failed inside (internal_error): try again; if it stays, ${s.name}'s log says why.`, true, retry, status);
   if (code === 'invalid_message' || code === 'too_large') return new QueueError(code, mismatch(at, code, s), false, undefined, status);
   if (code) return new QueueError(code, `${s.name} at ${at} answered ${code}: try again, and if it stays, ${s.name}'s log says why.`, status >= 500 || status === 429, retry, status);
-  // The listener's own 404 for a path it does not serve: an RPA Control without work queues.
+  // The listener's own 404 for a path it does not serve: a service without work queues.
   if (status === 404 && attempt(() => (JSON.parse(answer.body) as { error?: unknown }).error) === 'not_found') return new QueueError('not_found', noQueues(at, s), false, undefined, status);
   // Not one of RPA Control's answers (a proxy's page, a redirect): by the status's class; a 3xx is never followed.
   const transient = status >= 500 || status === 429;
@@ -188,7 +188,7 @@ async function post(c: QueueClient, path: string, body: string, o: { timeoutMs: 
   throw refusal(answer, codeOf(answer.body, c.protocol), c, o.what);
 }
 
-/** An answer of 200 read with the protocol's parser, or a QueueError (not RPA Control's answer). */
+/** An answer of 200 read with the protocol's parser, or a QueueError (not the service's answer). */
 function parsed<T extends object>(c: QueueClient, parse: (text: string) => T, body: string): T {
   const value = attempt(() => parse(body));
   if (value === undefined) throw new QueueError(QUEUE_NODE_CODES.notRpaControl, notControlAnswer(c.endpoint.origin, serviceOf(c.endpoint)), false, undefined, 200);
@@ -202,7 +202,7 @@ export function checkQueueAddItem(c: QueueClient, queue: string, item: QueueAddI
 }
 
 /**
- * Adds 1 to 100 items to a queue in one request (one transaction in RPA Control). Never sent again after a lost answer:
+ * Adds 1 to 100 items to a queue in one request (one transaction in the service). Never sent again after a lost answer:
  * without references, a second add would add the items twice (with them, it would skip them, but the node cannot tell).
  */
 export async function addQueueItems(c: QueueClient, queue: string, items: QueueAddItem[]): Promise<{ added: { index: number; id: string }[]; skipped: { index: number; reference: string; id: string }[] }> {
@@ -282,7 +282,7 @@ export async function completeQueueItem(c: QueueClient, id: string, complete: Qu
 }
 
 /**
- * Lengthens an item's lock: it then runs lockSeconds from RPA Control's clock (at most the queue's lock setting). Sent
+ * Lengthens an item's lock: it then runs lockSeconds from the service's clock (at most the queue's lock setting). Sent
  * again as a complete is: a repeat only sets the lock again. A lock_lost, to a repeat as well, means the lock is gone.
  */
 export async function extendQueueItem(c: QueueClient, id: string, lockToken: string, lockSeconds: number): Promise<QueueItemState> {

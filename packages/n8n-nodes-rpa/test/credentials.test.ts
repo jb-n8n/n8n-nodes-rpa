@@ -709,7 +709,7 @@ describe('RPA Control credential', () => {
     const [about, ...fields] = c.properties;
     expect(about).toMatchObject({ name: 'about', type: 'notice', default: '' });
     expect(about.displayName).toBe(
-      'RPA Control is the control service: it holds the work queues and connects the Windows machines. The client key RPA Control made for this n8n is stored with the address it belongs to, and this credential sends it nowhere else. The setup command makes this credential from the file that holds the key, for example: npx n8n-nodes-rpa setup --control https://rpa.example.com --control-key-file client.key',
+      'RPA Control connects the Windows machines. Work queues are in RPA Queue, which has a credential of its own: a workflow saved on 0.3.0 keeps this credential for the queues RPA Control made on 0.3.0. The client key RPA Control made for this n8n is stored with the address it belongs to, and this credential sends it nowhere else. The setup command makes this credential from the file that holds the key, for example: npx n8n-nodes-rpa setup --control https://rpa.example.com --control-key-file client.key',
     );
     expect(fields).toEqual([
       {
@@ -901,7 +901,7 @@ describe('RPA Control credential test', () => {
       ['429 too_many_connections', { status: 429, body: { error: 'too_many_connections', message: said } }, (at) => `RPA Control at ${at} is busy (too_many_connections): test again in a minute. The client key was not checked.`],
       ['500 internal_error', { status: 500, body: { error: 'internal_error', message: said } }, (at) => `RPA Control at ${at} answered internal_error instead of checking the client key: test again, and if it stays, RPA Control's log says why.`],
       // An audit key or a read-only key: RPA Control refuses either on the worker leg by name, and the test says which key the credential needs.
-      ['403 forbidden', { status: 403, body: { error: 'forbidden', message: said } }, (at) => `RPA Control at ${at} knows this client key, but it is an audit key or a read-only key, and this credential needs a key for pools or queues. Make one with: control key create --pools <pool> or --queues <queue>.`],
+      ['403 forbidden', { status: 403, body: { error: 'forbidden', message: said } }, (at) => `RPA Control at ${at} knows this client key, but it is an audit key or a read-only key, and this credential needs a key for pools or queues. Make one with: control key create --pools <pool>. A key for work queues is made in RPA Queue.`],
       ['400 with another word', { status: 400, body: { error: 'bad_request', message: said } }, otherService],
       ['400 as a page', { status: 400, body: `<html>${said}</html>` }, otherService],
       ['400 without a code', { status: 400, body: {} }, otherService],

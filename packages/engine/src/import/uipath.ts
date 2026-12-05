@@ -537,7 +537,7 @@ const DROPPED: Record<string, string> = {
   CommentOut: 'the activities inside are commented out, so they were not imported',
   Assign: 'an assignment computes a value inside the bot: n8n expressions do that',
   MultipleAssign: 'an assignment computes a value inside the bot: n8n expressions do that',
-  SetTransactionProgress: 'RPA Control keeps no progress text for a queue item: its state and attempts show in RPA Control',
+  SetTransactionProgress: 'A work queue keeps no progress text for an item: its state and attempts show in the queue service',
 };
 /** DROPPED activities that are housekeeping (logging, comments): the bot does nothing on the site without them. An assignment may feed a later step, so it is not one. */
 const HOUSEKEEPING = new Set(['LogMessage', 'WriteLine', 'Comment', 'CommentOut', 'SetTransactionProgress']);
@@ -546,9 +546,9 @@ const HOUSEKEEPING = new Set(['LogMessage', 'WriteLine', 'Comment', 'CommentOut'
  * The rest map to one (queueActivity).
  */
 const QUEUE_REFUSED: Record<string, string> = {
-  AddTransactionItem: 'it adds an item and starts working it in one call, which RPA Control has no call for: add the item with Add Queue Items, then claim it with the RPA Queue Trigger or Get Next Queue Item',
-  GetQueueItems: 'it lists a queue\'s items for a report, which the RPA node does not do: see the items in RPA Control',
-  DeleteQueueItems: 'it deletes queue items, which only an RPA Control admin does, never a workflow',
+  AddTransactionItem: 'it adds an item and starts working it in one call, which the work queues have no call for: add the item with Add Queue Items, then claim it with the RPA Queue Trigger or Get Next Queue Item',
+  GetQueueItems: 'it lists a queue\'s items for a report, which the RPA node does not do: see the items in the queue service',
+  DeleteQueueItems: 'it deletes queue items, which only an admin of the queue service does, never a workflow',
   WaitQueueItem: 'it waits for the next item: start the workflow with the RPA Queue Trigger instead, which starts one execution per item',
 };
 /** The queue activities that become a work queue operation, and which. Get Transaction Item is saved as GetQueueItem. */
@@ -575,7 +575,7 @@ const QUEUE_READS: Record<string, string[]> = {
 const QUEUE_KNOWN_UNREAD = new Set(['FolderPath', 'TimeoutMS', 'ContinueOnError', 'Reference', 'FilterStrategy', 'Result', 'Analytics', 'Output', 'Details', 'Progress']);
 /** The RPA node's operation each queue activity becomes, by its name in the node. */
 const QUEUE_OPERATION_LABEL: Record<QueueFlowNode['operation'], string> = { add: 'Add Queue Items', getNext: 'Get Next Queue Item', complete: 'Complete Queue Item', defer: 'Defer Queue Item' };
-/** A queue item's priority: UiPath's three levels on RPA Control's 0 to 100. */
+/** A queue item's priority: UiPath's three levels on the work queues' 0 to 100. */
 const QUEUE_PRIORITY: Record<string, number> = { high: 100, normal: 50, low: 0 };
 /** The most item information names a payload takes from one activity. */
 const MAX_PAYLOAD_NAMES = 50;
@@ -905,7 +905,7 @@ class Walker {
   }
 
   /**
-   * A work queue activity as the RPA node's operation of the same meaning (RPA Control's work queues): Add Queue Item
+   * A work queue activity as the RPA node's operation of the same meaning (the work queues): Add Queue Item
    * and Bulk Add Queue Items add, Get Transaction Item claims, Set Transaction Status completes with its outcome, Postpone
    * Transaction Item defers. Literal values only: what UiPath set with an expression goes in the node's note. Studio saves
    * the queue's name as QueueType on Add Queue Item and Get Transaction Item; QueueName is read too.
@@ -946,7 +946,7 @@ class Walker {
     if (exprOf(queueVal)) notes.push(`UiPath named the queue with the expression ${exprOf(queueVal)}: type the queue's name in Queue`);
     const node: QueueFlowNode = { kind: 'queue', operation, activity: name, displayName, ...(queue && operation !== 'complete' && operation !== 'defer' ? { queue } : {}) };
     const dueDate = () => {
-      if (this.arg(el, 'DueDate', ctx)) this.add(at, 'dropped', displayName, `${name}: its due date was not imported: an RPA Control queue item has none, and the queue hands out the highest priority first, then the oldest`);
+      if (this.arg(el, 'DueDate', ctx)) this.add(at, 'dropped', displayName, `${name}: its due date was not imported: a work queue item has none, and the queue hands out the highest priority first, then the oldest`);
     };
     if (operation === 'add') {
       const reference = this.arg(el, 'Reference', ctx);
@@ -964,7 +964,7 @@ class Walker {
       if (name === 'BulkAddQueueItems') {
         const table = exprOf(this.arg(el, 'QueueItemsDataTable', ctx));
         notes.push(`UiPath added one item per row of ${table ?? 'a data table'}: give this node one input item per row, and set Reference and Payload from the row`);
-        if (this.lit(el, 'CommitType', ctx)?.toLowerCase() === 'allornothing') notes.push('UiPath added all rows or none: RPA Control adds up to 100 items per request, each request all or nothing');
+        if (this.lit(el, 'CommitType', ctx)?.toLowerCase() === 'allornothing') notes.push('UiPath added all rows or none: the queue service adds up to 100 items per request, each request all or nothing');
       }
       said.push(`it became Add Queue Items on ${queue ? `the work queue ${queue}` : 'the work queue named in the node'}: ${node.reference ? 'a reference the queue holds already is skipped, never added twice' : 'with Reference set, an item the queue holds already is skipped, never added twice'}`);
     } else if (operation === 'getNext') {

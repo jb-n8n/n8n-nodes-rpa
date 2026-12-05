@@ -234,7 +234,7 @@ an older node, ask the person to upgrade it.
 | `n8n-nodes-rpa guide` | prints this file; with `--skill` the skill, `--steps` the step reference, `--schema` the step schema |
 | `n8n-nodes-rpa help` | lists the commands, or prints the usage of one |
 | `n8n-nodes-rpa setup` | sets up n8n: the person runs it, never you |
-| `n8n-nodes-rpa control` | RPA Control's admin commands (enrollment tokens, machines, client keys): the person runs them with the admin key, never you |
+| `n8n-nodes-rpa control` | The admin commands of RPA Control and RPA Queue (enrollment tokens, machines, client keys, work queues): the person runs them with the admin key, never you |
 | `n8n-nodes-rpa machines migrate` | switches the nodes that use a direct RPA Desktop Runner to RPA Control; the person runs it (`--apply` makes the change) |
 | `n8n-nodes-rpa keys` | the approval keys: makes a key pair (`rotate`), and trusts, retires or revokes a key in the instance policy file; the person runs it, never you |
 | `n8n-nodes-rpa check layout` | says whether the people who edit bots can approve them in this n8n, and whether each bot can get its approved steps; the person runs it, never you, with an n8n API key in `N8N_API_KEY` ([Check your layout](docs/reference/security.md#check-your-layout)); `--fix` changes Run Steps nodes and who may call RPA: Approved steps |
@@ -745,7 +745,7 @@ written. Repaired steps wait for a person's approval by email. Once they are app
 When a piece of work must not depend on someone sending it again, such as one document number typed into a form, put
 it in a work queue: the form's workflow adds it with the RPA node's **Add Queue Items**, with the document number as
 its reference (as `queue-add-items` does from a table), and answers that it is in the queue, not that it is done.
-`queue-work-items` or `queue-work-items-browser` works it. RPA Control keeps the item until it is done or a person
+`queue-work-items` or `queue-work-items-browser` works it. RPA Queue keeps the item until it is done or a person
 decides: a run that fails with nothing written puts it back in the queue (3 attempts, then `failed`, where a person
 sees it among the queue's failed items), one refused because no machine or browser session was free is given back for
 a minute or two without counting an attempt (after 30 such deferrals it goes to review), and one where a write may have
