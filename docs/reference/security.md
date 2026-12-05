@@ -1142,7 +1142,12 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
   set, always expires, is taken only on the admin listener (the loopback by default), and every use is a `key.use`
   event that names the action, written before the action runs; every enrollment is a `machine.enroll` event with
   `alert: true` ([Audit events](audit-events.md#events)). Use the console with single sign-on, which names the person,
-  and leave the key off; when you turn it on, give it a short expiry and alert on `key.use`.
+  and leave the key off; when you turn it on, give it a short expiry and alert on `key.use`. A key that reaches work
+  queues only can also be made without the admin key, by a person who can run commands inside the RPA Control
+  container (`entrypoint.sh queue-key`). That is not a new right: such a person can already read the database password
+  file and write any row. The command makes queues and one key for them, nothing else, and writes a
+  `client-key.create` event with `actor: "container-command"`, where a row written by hand would leave none
+  ([`queue-key`](../../images/control/README.md#a-key-for-work-queues-without-the-admin-key-queue-key)).
 - **An audit receiver down for more than seven days.** RPA Control keeps every event in its outbox until the receiver
   accepts it, and runs go on meanwhile. After 7 days of failed delivery in a row, the events that waited that long are
   marked abandoned: they stay in the outbox for good and are not sent again, so the SIEM's copy has a gap in `seq`.
