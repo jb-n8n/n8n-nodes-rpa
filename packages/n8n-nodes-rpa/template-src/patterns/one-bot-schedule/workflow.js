@@ -2,14 +2,15 @@
 // Workflow SDK code for the n8n MCP's create_workflow_from_code (npx n8n-nodes-rpa workflow new --pattern
 // one-bot-schedule --bot <name> writes it with the bot's name in BOT). The SDK's functions are globals there.
 //
-// Run steps runs the approved version of the bot: its steps, Signature, Approved By and Expected Version come from the
-// active row of playwright_steps, which only a person's approval writes, as RPA: Approved steps returns it. Require Signed Steps stays on. Its Data output
+// Run steps runs the approved version of the bot: with Steps From set to An Approved Bot, it asks RPA: Approved steps
+// for the active row of playwright_steps, which only a person's approval writes, and runs its steps only once their
+// signature, approver and version check out. Bot Name is typed, never an expression. Its Data output
 // writes a row to the run log playwright_runs; its error output writes the failed run's row and ends the execution as
 // failed (Stop and Error), so an Error Workflow set in the workflow's settings hears of it.
 //
 // Fill in (workflow new lists these as data.fill): the time on On a schedule, the RPA credentials on Run steps, each
-// bound by its id from list_credentials, never by type alone, and RPA: Approved steps on Get active steps. Connect what
-// uses the rows or files to Run steps' Data output.
+// bound by its id from list_credentials, never by type alone, and RPA: Approved steps in Run steps' Approved Steps
+// Workflow. Connect what uses the rows or files to Run steps' Data output.
 
 const BOT = '__BOT_NAME__';
 
@@ -49,34 +50,12 @@ const createRunLogTable = node({
 });
 // [end shared: run log table]
 
-// [shared: active steps]
-// The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
-const APPROVED_STEPS_INPUTS = [
-  { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
-  { id: 'want', displayName: 'want', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
-];
-// The newest approved version of the bot, from RPA: Approved steps: one row with its signed steps, or one empty item
-// until a version is approved.
-const getActiveSteps = node({
-  type: 'n8n-nodes-base.executeWorkflow',
-  version: 1.2,
-  config: {
-    name: 'Get active steps',
-    parameters: {
-      source: 'database',
-      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
-      workflowInputs: {
-        mappingMode: 'defineBelow', value: { name: BOT, want: 'active' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
-        attemptToConvertTypes: false, convertFieldsToString: true,
-      },
-      mode: 'once',
-      options: { waitForSubWorkflow: true },
-    },
-    executeOnce: true,
-    notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
-  },
-});
-// [end shared: active steps]
+// [shared: approved steps]
+// RPA: Approved steps, the workflow the setup command made, picked by its id. Run steps (Steps From: An Approved Bot)
+// calls it itself, once per run, for the newest approved version of the bot named in Bot Name, and runs that version
+// only once its approval checks out. The bot never reads playwright_steps.
+const APPROVED_STEPS_WORKFLOW = { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' };
+// [end shared: approved steps]
 
 const runSteps = node({
   type: 'n8n-nodes-rpa.playwright',
@@ -86,12 +65,11 @@ const runSteps = node({
     parameters: {
       operation: 'runSteps',
       runsOn: 'browser',
-      steps: expr(`{{ $('Get active steps').first().json.steps ?? '' }}`),
-      requireSignedSteps: true,
-      signature: expr(`{{ $('Get active steps').first().json.signature }}`),
-      approvedBy: expr(`{{ $('Get active steps').first().json.approvedBy }}`),
+      stepsFrom: 'approved',
+      botName: BOT,
+      approvedStepsWorkflow: APPROVED_STEPS_WORKFLOW,
       aiRepair: false,
-      options: { name: BOT, expectedVersion: expr(`{{ $('Get active steps').first().json.version }}`) },
+      options: {},
     },
     // Bind each by its id (list_credentials), never by type alone: the signature binds the Site Login's id.
     credentials: {
@@ -156,15 +134,14 @@ const stopAndError = node({
 const fillIn = sticky(`### Fill in
 - **On a schedule**: the time the bot runs.
 - **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Verification.
-- **Get active steps**: RPA: Approved steps, picked from the list.
+- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.
 - Connect what uses the rows or files to the Data output of **Run steps**.
-Never turn off Require Signed Steps: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 460, height: 260, position: [0, -340] });
+Keep Steps From on An Approved Bot: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 460, height: 260, position: [0, -340] });
 
 export default workflow('rpa-pattern-one-bot-schedule', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
   .add(fillIn)
   .add(runNow)
   .to(createRunLogTable)
-  .to(getActiveSteps)
   .to(runSteps)
   .add(onASchedule)
   .to(createRunLogTable)

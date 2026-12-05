@@ -1,7 +1,7 @@
 // The workflow patterns (template-src/patterns/<name>/) and `npx n8n-nodes-rpa workflow new`: each pattern's Workflow
 // SDK code builds and validates offline with @n8n/workflow-sdk as the n8n MCP's create_workflow_from_code does, its JSON
 // is what the code builds and imports as a well-formed workflow, and it runs only approved steps: no Sign Steps, no
-// approver, Require Signed Steps on, every setting that must be typed literal at its default, no secret.
+// approver, Run steps with Steps From → An Approved Bot, every setting that must be typed literal at its default, no secret.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +16,7 @@ import { causeOf, GUIDANCE, NO_FREE_MACHINE_GUIDANCE } from '../nodes/Playwright
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { repairStopFields } from '../nodes/Playwright/operations/runDesktopSteps.js';
 import { SIGNING_REQUIRED_DESKTOP_REPAIR } from '../nodes/Playwright/policy.js';
-import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { approvedStepsCall, approvedStepsPicker, RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { builderOf, patternJson, readPatterns } from '../scripts/build-patterns.mjs';
 import { EXIT } from '../setup/envelope.mjs';
 import { BOT_NAME, BOT_TOKEN, codeFor, PATTERNS, workflowFor, workflowNew } from '../setup/patterns.mjs';
@@ -74,6 +74,16 @@ function strings(value: unknown, path = ''): [string, string][] {
   return [];
 }
 const options = (n: Node) => (n.parameters.options ?? {}) as Record<string, unknown>;
+/**
+ * Run steps as every pattern that runs steps sets it: Steps From → An Approved Bot, the bot's name typed in Bot Name, and
+ * RPA: Approved steps picked from the list in Approved Steps Workflow (setup fills its id).
+ */
+const APPROVED_RUN = { operation: 'runSteps', stepsFrom: 'approved', botName: BOT, approvedStepsWorkflow: approvedStepsPicker(undefined) };
+/** What Steps From → An Approved Bot hides on Run Steps, as the node's description says: no pattern sets any of it. */
+const hiddenWhenApproved = (props: INodeProperties[], key: string) =>
+  props.filter((p) => ((p.displayOptions?.hide?.[key] ?? []) as unknown[]).includes('approved')).map((p) => p.name);
+const HIDDEN_FIELDS = hiddenWhenApproved(description.properties, 'stepsFrom');
+const HIDDEN_OPTIONS = hiddenWhenApproved((description.properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[], '/stepsFrom');
 /** Text with its line breaks and comment marks as single spaces: a sentence may wrap. */
 const oneLine = (text: string) => text.replace(/\n(\/\/)?/g, ' ').replace(/\s+/g, ' ');
 
@@ -165,18 +175,14 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
     expect(byName(w, 'On a schedule')).toMatchObject({ type: 'n8n-nodes-base.scheduleTrigger' });
     expect(byName(w, 'On a schedule').disabled).toBeUndefined();
     for (const t of ['Run the bot', 'On a schedule']) expect(targets(w, t)).toEqual(['Create run log table']);
-    // The approved row: the newest active version of this bot, from RPA: Approved steps, asked once. The bot reads and
-    // makes no steps table.
-    expect(byName(w, 'Get active steps')).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
-    expect(byName(w, 'Get active steps').parameters).toEqual(approvedStepsCall(undefined, BOT, 'active'));
+    // The approved row: Run steps asks RPA: Approved steps for the newest active version of this bot itself (Steps From
+    // → An Approved Bot). No node reads it for Run steps, and the bot reads and makes no steps table.
+    expect(w.nodes.map((n) => n.name)).not.toContain('Get active steps');
+    expect(w.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow' && JSON.stringify(n.parameters).includes('"active"'))).toEqual([]);
     expect(JSON.stringify(w.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable'))).not.toContain(STEPS_TABLE);
-    expect(run.parameters).toMatchObject({
-      operation: 'runSteps',
-      steps: "={{ $('Get active steps').first().json.steps ?? '' }}",
-      signature: "={{ $('Get active steps').first().json.signature }}",
-      approvedBy: "={{ $('Get active steps').first().json.approvedBy }}",
-      options: { name: BOT, expectedVersion: "={{ $('Get active steps').first().json.version }}" },
-    });
+    expect(run.parameters).toMatchObject(APPROVED_RUN);
+    for (const key of HIDDEN_FIELDS) expect(run.parameters, key).not.toHaveProperty(key);
+    for (const key of HIDDEN_OPTIONS) expect(options(run), `options.${key}`).not.toHaveProperty(key);
     // The run log, as the workflow the import form hands over writes it. A bot that repairs itself says first, in a
     // failure's message, which repaired version waits for approval (Waiting version first, below).
     const errorOutput = REPAIRS.includes(name) ? 2 : 1;
@@ -215,7 +221,13 @@ describe('the patterns run only approved steps', () => {
     for (const n of rpaNodes(flowOf(name))) {
       // The work queue operations have no Options and no steps.
       if (n.parameters.operation === 'runSteps') {
-        expect(n.parameters.requireSignedSteps).toBe(true);
+        // The approved version of the bot, fetched by the node: the name and the workflow typed, never an expression. No
+        // Steps, Signature or Approved By mapped from a read of the steps (Steps From → An Approved Bot hides them).
+        expect(n.parameters).toMatchObject(APPROVED_RUN);
+        expect(HIDDEN_FIELDS).toEqual(expect.arrayContaining(['steps', 'requireSignedSteps', 'signature', 'approvedBy']));
+        expect(HIDDEN_OPTIONS).toEqual(expect.arrayContaining(['name', 'expectedVersion', 'allowUnsignedWrites']));
+        for (const key of HIDDEN_FIELDS) expect(n.parameters, `${n.name}: ${key}`).not.toHaveProperty(key);
+        for (const key of HIDDEN_OPTIONS) expect(options(n), `${n.name}: options.${key}`).not.toHaveProperty(key);
         expect(typeof n.parameters.options).toBe('object');
       } else expect(n.parameters, n.name).not.toHaveProperty('options');
       const o = options(n);
@@ -255,12 +267,13 @@ describe('many-logins-code-export', () => {
   const run = byName(w, 'Run steps');
 
   it('loops over the logins: Get accounts (the person\'s, off until picked) gives one item each, and Run steps runs every item', () => {
-    expect(targets(w, 'Get active steps')).toEqual(['Get accounts']);
+    expect(targets(w, 'Create run log table')).toEqual(['Get accounts']);
     expect(targets(w, 'Get accounts')).toEqual(['Run steps']);
     expect(byName(w, 'Get accounts')).toMatchObject({ disabled: true, parameters: { resource: 'row', operation: 'get', returnAll: true, dataTableId: { value: '' } } });
     expect(run.executeOnce).toBeUndefined();
-    // Every login runs the one approved row, read by node name, not from the login's item.
-    expect(run.parameters.steps).toBe("={{ $('Get active steps').first().json.steps ?? '' }}");
+    // Every login runs the one approved version of the bot, which Run steps fetches itself, not from the login's item.
+    expect(run.parameters).toMatchObject(APPROVED_RUN);
+    expect(run.parameters).not.toHaveProperty('steps');
   });
 
   it('takes the code from the One-Time Code Workflow and makes exports optional through Options → Variables', () => {
@@ -270,7 +283,7 @@ describe('many-logins-code-export', () => {
 
   it('writes each file to /home/node/.n8n-files, named after its login, and saves no execution data', () => {
     expect(targets(w, 'Run steps', 0)).toEqual(['Log run', 'One item per file']);
-    expect(byName(w, 'One item per file')).toMatchObject({ type: 'n8n-nodes-base.splitOut', parameters: { fieldToSplitOut: 'files', include: 'selectedOtherFields', fieldsToInclude: 'account', options: { includeBinary: true } } });
+    expect(byName(w, 'One item per file')).toMatchObject({ type: 'n8n-nodes-base.splitOut', parameters: { fieldToSplitOut: 'files', include: 'selectedOtherFields', fieldsToInclude: 'account, name, version, hash', options: { includeBinary: true } } });
     expect(targets(w, 'One item per file')).toEqual(['Write the export']);
     const write = byName(w, 'Write the export');
     expect(write).toMatchObject({ type: 'n8n-nodes-base.readWriteFile', parameters: { operation: 'write', dataPropertyName: '={{ $json.files.binaryProperty }}' } });
@@ -293,10 +306,11 @@ describe('many-logins-code-export', () => {
       onError: 'continueRegularOutput',
       parameters: { resource: 'row', operation: 'insert', dataTableId: { value: RUN_TABLE }, columns: { mappingMode: 'autoMapInputData' } },
     });
-    // The item n8n gives on the error output: the input item (the login and its file) with the error.
-    const item = { account: 'pine-ops', files: { fileName: 'sales.csv', binaryProperty: 'data' }, error: 'The file "/home/node/.n8n-files/portal-b/pine-ops_sales.csv" is not writable.' };
+    // The item n8n gives on the error output: the input item (the login, its file, and the name, version and hash of the
+    // steps that ran, which One item per file keeps from Run steps' Data) with the error.
+    const item = { account: 'pine-ops', name: BOT, version: 3, hash: 'h3', files: { fileName: 'sales.csv', binaryProperty: 'data' }, error: 'The file "/home/node/.n8n-files/portal-b/pine-ops_sales.csv" is not writable.' };
     const all = RUN_TABLE_COLUMNS.map((c) => ({ name: c.name }));
-    const ran: Record<string, Record<string, unknown>> = { 'Create run log table': { columns: all }, 'Get active steps': { name: BOT, version: 3, hash: 'h3' } };
+    const ran: Record<string, Record<string, unknown>> = { 'Create run log table': { columns: all } };
     const scope = (json: Record<string, unknown>, have = ran) => ({ $json: json, $execution: { id: '77' }, $: (name: string) => ({ first: () => ({ json: have[name] ?? {} }) }) });
     const row = evaluate(String(byName(w, 'Log failed export').parameters.jsonOutput), scope(item)) as Record<string, unknown>;
     expect(row).toMatchObject({ name: BOT, code: 'config_error', account: 'pine-ops', file: 'sales.csv', version: 3, hash: 'h3', executionId: '77' });
@@ -304,7 +318,7 @@ describe('many-logins-code-export', () => {
     expect(String(row.guidance)).toMatch(/Write the export.+File Path and Name.+\/home\/node\/\.n8n-files.+a folder that is there/);
     expect(Object.keys(row).sort()).toEqual(RUN_TABLE_COLUMNS.map((c) => c.name).sort());
     // Only the columns the table has (one made by an earlier version has fewer); an error given as an object.
-    const fewer = evaluate(String(byName(w, 'Log failed export').parameters.jsonOutput), scope({ account: 'pine-ops', error: { message: 'no access' } }, { ...ran, 'Create run log table': { columns: [{ name: 'name' }, { name: 'code' }, { name: 'message' }] } }));
+    const fewer = evaluate(String(byName(w, 'Log failed export').parameters.jsonOutput), scope({ account: 'pine-ops', name: BOT, error: { message: 'no access' } }, { ...ran, 'Create run log table': { columns: [{ name: 'name' }, { name: 'code' }, { name: 'message' }] } }));
     expect(fewer).toEqual({ name: BOT, code: 'config_error', message: 'Write the export did not write the file of pine-ops: no access' });
   });
 });
@@ -324,6 +338,8 @@ describe('desktop-bot, bot-with-repair and desktop-bot-with-repair', () => {
     expect(targets(w, 'Chat model', 0, 'ai_languageModel')).toEqual(['Run steps']);
     expect(byName(w, 'Run steps').parameters.aiRepair).toBe("={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}");
     expect(byName(w, 'Get pending').parameters).toEqual(approvedStepsCall(undefined, BOT, 'pending'));
+    // Get pending may give several rows: Run steps runs once for them all.
+    expect(byName(w, 'Run steps').executeOnce).toBe(true);
     expect(targets(w, 'Run steps', 1)).toEqual(['Approve steps']);
     expect(byName(w, 'Approve steps').parameters).toMatchObject({ workflowId: { value: '', cachedResultName: 'RPA: Approve by email' }, options: { waitForSubWorkflow: false } });
     // n8n gives Run steps three outputs here: Data, Repaired Steps and error.
@@ -340,8 +356,9 @@ describe('desktop-bot, bot-with-repair and desktop-bot-with-repair', () => {
     expect(byName(w, 'Get pending').parameters).toEqual(approvedStepsCall(undefined, BOT, 'pending'));
     expect(byName(w, 'Get pending').executeOnce).toBe(true);
     expect(targets(w, 'Create run log table')).toEqual(['Get pending']);
-    expect(targets(w, 'Get pending')).toEqual(['Get active steps']);
-    expect(targets(w, 'Get active steps')).toEqual(['Run steps']);
+    expect(targets(w, 'Get pending')).toEqual(['Run steps']);
+    // Get pending may give several rows: Run steps runs once for them all.
+    expect(run.executeOnce).toBe(true);
     expect(targets(w, 'Chat model', 0, 'ai_languageModel')).toEqual(['Run steps']);
     expect(byName(w, 'Chat model').type).toBe(byName(flowOf('bot-with-repair'), 'Chat model').type);
     expect(targets(w, 'Run steps', 1)).toEqual(['Approve steps']);
@@ -353,7 +370,7 @@ describe('desktop-bot, bot-with-repair and desktop-bot-with-repair', () => {
     // The fill list: the desktop runner, the Goal, the model and the approval workflow, and no browser credential.
     const fill = PATTERNS.find((p) => p.name === 'desktop-bot-with-repair')!.fill;
     expect(fill.map((f) => `${f.node} ${f.field}`)).toEqual([
-      'On a schedule rule', 'Get pending workflowId', 'Get active steps workflowId', 'Run steps credentials.rpaDesktopRunnerApi', 'Run steps credentials.rpaStepVerifyApi',
+      'On a schedule rule', 'Get pending workflowId', 'Run steps approvedStepsWorkflow', 'Run steps credentials.rpaDesktopRunnerApi', 'Run steps credentials.rpaStepVerifyApi',
       'Run steps options.variables', 'Run steps goal', 'Chat model credentials.anthropicApi', 'Approve steps workflowId',
     ]);
     expect(fill.find((f) => f.node === 'Approve steps')!.why).toContain('Desktop steps are signed without an RPA Site Login, so it signs them whichever Site Login its Sign steps holds.');
@@ -381,14 +398,15 @@ describe('desktop-bot, bot-with-repair and desktop-bot-with-repair', () => {
     expect(byName(w, 'Not done, waits for approval').type).toBe('n8n-nodes-base.stopAndError');
     // What the person reads: the work was NOT done, the repaired version waits for approval, and what becomes of this run.
     const item = { name: 'erp-post', baseVersion: 3, version: 4, stopReason: 'declared_write', stoppedAtStep: 9, llmTokens: 2100 };
-    const ran: Record<string, Record<string, unknown>> = { 'Create run log table': { columns: RUN_TABLE_COLUMNS.map((c) => ({ name: c.name })) }, 'Get active steps': { name: 'erp-post', version: 3, hash: 'h3' }, 'Stopped before the end?': item };
+    const ran: Record<string, Record<string, unknown>> = { 'Create run log table': { columns: RUN_TABLE_COLUMNS.map((c) => ({ name: c.name })) }, 'Stopped before the end?': item };
     const scope = { $json: item, $execution: { id: '91' }, $: (name: string) => ({ first: () => ({ json: ran[name] ?? {} }) }) };
     const said = 'Not done: the app changed, and erp-post stopped before step 9, so the work of this run was not done. AI repair made version 4 of the steps, which waits for approval by email and does not run before. This run is not tried again: while version 4 waits, a run meets the same change and fails; once it is approved, the next run uses it, on the schedule or when someone runs the bot.';
     expect(evaluate(String(byName(w, 'Not done, waits for approval').parameters.errorMessage), scope)).toBe(said);
     const row = evaluate(String(byName(w, 'Log stopped run').parameters.jsonOutput), scope) as Record<string, unknown>;
     expect(row).toEqual({
       name: 'erp-post', code: '', message: said, guidance: 'Approve or reject version 4 from the approval email. Once it is approved, run the bot again if the work of this run cannot wait for the schedule.',
-      file: '', account: '', lane: 'agent', version: 3, hash: 'h3', confirmed: null, rowCount: null, durationMs: null, llmTokens: 2100, executionId: '91',
+      // The hash of version 3 is not on Repaired Steps' item (its hash is version 4's): the row leaves it empty.
+      file: '', account: '', lane: 'agent', version: 3, hash: '', confirmed: null, rowCount: null, durationMs: null, llmTokens: 2100, executionId: '91',
     });
     // Only the columns the table has, as every run log row.
     const fewer = evaluate(String(byName(w, 'Log stopped run').parameters.jsonOutput), { ...scope, $: (name: string) => ({ first: () => ({ json: name === 'Create run log table' ? { columns: [{ name: 'name' }, { name: 'message' }] } : ran[name] ?? {} }) }) });
@@ -492,28 +510,22 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(PATTERNS.find((p) => p.name === 'queue-add-items')!.fill.find((f) => f.field === 'payload')!.why).toContain(PAYLOAD_HINT);
   });
 
-  it.each(WORKERS)('%s: the RPA Queue Trigger claims one item per execution; the approved steps, then Extend lock, then Run steps', (name) => {
+  it.each(WORKERS)('%s: the RPA Queue Trigger claims one item per execution; Extend lock, then Run steps with the approved steps', (name) => {
     const w = flowOf(name);
     const trigger = byName(w, 'RPA Queue Trigger');
     expect(trigger).toMatchObject({ type: TRIGGER, typeVersion: 1, parameters: { queue: '', itemsAtOnce: 1 } });
     expect(trigger.notes).toBe('Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item.');
     // No other trigger: an item comes only from a claim.
     expect(w.nodes.filter((n) => /trigger/i.test(n.type)).map((n) => n.name)).toEqual(['RPA Queue Trigger']);
-    expect(targets(w, 'RPA Queue Trigger')).toEqual(['Get active steps']);
-    expect(byName(w, 'Get active steps').parameters).toEqual(approvedStepsCall(undefined, BOT, 'active'));
-    expect(targets(w, 'Get active steps')).toEqual(['Extend lock']);
+    expect(targets(w, 'RPA Queue Trigger')).toEqual(['Extend lock']);
     expect(targets(w, 'Extend lock', 0)).toEqual(['Run steps']);
     // One item is one transaction of under an hour: the lock starts again, for an hour, right before the run.
     const extend = byName(w, 'Extend lock') as Node & { notesInFlow?: boolean };
     expect(extend.parameters).toEqual(expect.objectContaining({ operation: 'extendQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, lockSeconds: 3600 }));
     expect(extend).toMatchObject({ notesInFlow: true, notes: 'One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.' });
-    expect(byName(w, 'Run steps').parameters).toMatchObject({
-      operation: 'runSteps', requireSignedSteps: true, aiRepair: false,
-      steps: "={{ $('Get active steps').first().json.steps ?? '' }}",
-      signature: "={{ $('Get active steps').first().json.signature }}",
-      approvedBy: "={{ $('Get active steps').first().json.approvedBy }}",
-      options: { name: BOT, expectedVersion: "={{ $('Get active steps').first().json.version }}" },
-    });
+    // Run steps fetches the approved version of the bot itself (Steps From → An Approved Bot).
+    expect(byName(w, 'Run steps').parameters).toMatchObject({ ...APPROVED_RUN, aiRepair: false });
+    for (const key of HIDDEN_FIELDS) expect(byName(w, 'Run steps').parameters, key).not.toHaveProperty(key);
     expect(built.find((p) => p.name === name)!.code).not.toMatch(/rpaDesktopRunnerApi/);
     // It keeps no run log of its own: RPA Control keeps each item's outcome, error, attempts and deferrals.
     expect(JSON.stringify(w)).not.toContain(RUN_TABLE);
@@ -538,7 +550,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(runCode('queue-work-items-browser')).not.toContain('rpaControlApi');
     // What each leaves to fill.
     const fills = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.map((f) => `${f.node} ${f.field}`);
-    const QUEUE_FILLS = ['RPA Queue Trigger queue', 'RPA Queue Trigger credentials.rpaControlApi', 'RPA Queue Trigger itemsAtOnce', 'Get active steps workflowId'];
+    const QUEUE_FILLS = ['RPA Queue Trigger queue', 'RPA Queue Trigger credentials.rpaControlApi', 'RPA Queue Trigger itemsAtOnce', 'Run steps approvedStepsWorkflow'];
     const END_FILLS = ['Run steps options.variables', 'Refused by a business rule? conditions', 'Complete system failure submitted'];
     expect(fills('queue-work-items')).toEqual([...QUEUE_FILLS, 'Run steps pool', 'Run steps credentials.rpaStepVerifyApi', ...END_FILLS]);
     expect(fills('queue-work-items-browser')).toEqual([
@@ -559,9 +571,9 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(completes.map((n) => [n.name, n.parameters.outcome]).sort()).toEqual([
       ['Complete business failure', 'business'], ['Complete done', 'done'], ['Complete system failure', 'system'],
     ]);
-    // Eleven nodes and the two stickies: nothing but the queue, the steps and the outcomes.
+    // Ten nodes and the two stickies: nothing but the queue, the steps and the outcomes.
     expect(w.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort()).toEqual([
-      'Complete business failure', 'Complete done', 'Complete system failure', 'Defer a minute or two', 'Extend lock', 'Get active steps', 'RPA Queue Trigger',
+      'Complete business failure', 'Complete done', 'Complete system failure', 'Defer a minute or two', 'Extend lock', 'RPA Queue Trigger',
       'Refused by a business rule?', 'Refused for lack of capacity?', 'Run steps', 'Stop and Error',
     ]);
     // Each finds the item by the trigger's, with .first(): one execution holds one item.
@@ -612,7 +624,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(sticky).toContain('A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice.');
     expect(sticky).toContain('If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.');
     expect(sticky).toContain('**If Extend lock fails**, the item goes to review although nothing ran');
-    expect(sticky).toContain('**If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.');
+    expect(sticky).toContain('**If this workflow fails before the item is completed** (Complete done cannot reach RPA Control, say), the execution fails and the item goes to review when its lock runs out.');
     const fill = PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.node === 'Complete system failure')!;
     expect(fill).toMatchObject({ field: 'submitted', decidedBy: 'person' });
     expect(fill.why).toContain('A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and RPA Control puts it in review after too many deferrals.');
@@ -784,11 +796,21 @@ describe('npx n8n-nodes-rpa workflow new', () => {
 
   it('every pattern that runs steps lists RPA: Approved steps to pick on each of its calls, by its id: the bot never reads playwright_steps', () => {
     for (const p of PATTERNS) {
-      const calls = flowOf(p.name).nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow' && (n.parameters.workflowId as { cachedResultName?: string }).cachedResultName === 'RPA: Approved steps').map((n) => n.name);
+      // Its calls: an Execute Workflow node that picks it (Get pending), and Run steps' Approved Steps Workflow.
+      const calls = flowOf(p.name).nodes.flatMap((n) => {
+        if (n.type === 'n8n-nodes-base.executeWorkflow' && (n.parameters.workflowId as { cachedResultName?: string }).cachedResultName === 'RPA: Approved steps') return [`${n.name} workflowId`];
+        if (n.type === RPA && n.parameters.stepsFrom === 'approved') return [`${n.name} approvedStepsWorkflow`];
+        return [];
+      });
       expect(calls.length > 0, p.name).toBe(RUNS_STEPS.includes(p.name));
-      expect(p.fill.filter((f) => f.field === 'workflowId' && calls.includes(f.node)).map((f) => f.node).sort(), p.name).toEqual(calls.sort());
+      if (RUNS_STEPS.includes(p.name)) expect(calls, p.name).toContain('Run steps approvedStepsWorkflow');
+      const listed = p.fill.filter((f) => calls.includes(`${f.node} ${f.field}`));
+      expect(listed.map((f) => `${f.node} ${f.field}`).sort(), p.name).toEqual([...calls].sort());
       // Its id from the entry's doctor: the reader is not available in MCP, and the agent's user may not open its project.
-      for (const f of p.fill.filter((x) => calls.includes(x.node))) expect(f.why).toContain("RPA: Approved steps, which the setup command made and published: its id from the entry's doctor (the item RPA: Approved steps, its id), as { __rl: true, mode: 'id', value: '<its id>' }");
+      for (const f of listed) {
+        expect(f.why).toContain("RPA: Approved steps, which the setup command made and published: its id from the entry's doctor (the item RPA: Approved steps, its id), as { __rl: true, mode: 'id', value: '<its id>' }");
+        if (f.node === 'Run steps') expect(f.why).toContain('Typed, never an expression. Leave Steps From on An Approved Bot and Bot Name, typed, as they are');
+      }
     }
   });
 

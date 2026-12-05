@@ -9,17 +9,18 @@ password are expressions that read each account from the item, so every item sig
 ## The shape
 
 ```
-Get active steps (<name>) → Get accounts (one row per account) → <name> (Run Steps) → Data / error output
+Get accounts (one row per account) → <name> (Run Steps) → Data / error output
 ```
 
 A Site Login's own import form (below) hands over this shape, with **Get accounts** in place: a Data Table read that is
 off, with no table picked, and a gold note. Until you turn it on, the bot runs once, with the Site Login's fallback
 account. Pick your accounts' Data Table on it and turn it on, or put your own database or spreadsheet node in its
-place. The RPA node reads the approved steps, their signature and version from **Get active steps (<name>)** by its
-name, so a node between the two changes nothing there. **Get accounts** gives one item per account: the user name, the
-password, and the TOTP Secret when the account uses an authenticator app. The default import form hands over the two
-nodes without **Get accounts**: put your accounts node between them. The RPA node runs
-the items one after the other. Keep its **Settings → On Error** on **Continue (using error output)**, as it comes.
+place. The RPA node gets the approved steps itself, once per run, from **RPA: Approved steps** (its **Steps From** is
+**An Approved Bot**), so the items it gets change nothing there. **Get accounts** gives one item per account: the user
+name, the password, and the TOTP Secret when the account uses an authenticator app. **Get accounts** reads the table
+once (**Settings → Execute Once** on). The default import form hands over the RPA node without **Get accounts**, with
+**Execute Once** on: put your accounts node before it, and turn **Execute Once** off on the RPA node, or it runs only
+the first account. The RPA node runs the items one after the other. Keep its **Settings → On Error** on **Continue (using error output)**, as it comes.
 
 ## The Site Login, with expressions
 
@@ -80,7 +81,7 @@ The sample site of [Your first browser bot](browser-bot.md) has three accounts: 
    **Sample accounts**. Give it its own form with the command above.
 2. On that form, upload `docs/samples/sandbox-rows.steps.json` with the name `sandbox-rows-accounts`, and choose
    **Approve and sign**. Import the workflow it hands over (**⋯ → Import → From File**). It has **Get accounts**
-   between **Get active steps (sandbox-rows-accounts)** and **sandbox-rows-accounts**, switched off.
+   between **Create run log table** and **sandbox-rows-accounts**, switched off.
 3. For this try, the accounts come from a Code node in its place. Delete **Get accounts**, hover over the line between
    the two nodes, click **+**, search for `Code` and choose **Code in JavaScript**. Name it **Get accounts** and replace
    its code with this (harbor-ops gets a wrong password):

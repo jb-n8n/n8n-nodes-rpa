@@ -9,7 +9,6 @@ import type { AdoptInput, AdoptResult, Script } from 'n8n-rpa-engine';
 import { zip } from '../../engine/test/zip-fixtures.js';
 import type { Engine } from '../nodes/Playwright/engine.js';
 import type { WorkflowJson } from '../nodes/Playwright/import/workflow.js';
-import { approvedStepsCall } from '../nodes/Playwright/rows.js';
 import { executeImportSteps, HAND_OVER_POOL_INVALID, SOURCE_NOT_DETECTED } from '../nodes/Playwright/operations/importSteps.js';
 import { fakeEngine } from './fake-engine.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
@@ -73,17 +72,19 @@ function workflowOf(item: INodeExecutionData): WorkflowJson {
   expect(wf.nodes.find((n) => n.type === 'n8n-nodes-base.scheduleTrigger')).toMatchObject({ disabled: true });
   expect(wf.nodes.filter((n) => n.type === 'n8n-nodes-base.manualTrigger')).toHaveLength(1);
   // It runs as generated: no node that needs a credential or a workflow the person has not been told to pick. The only
-  // credentials are the RPA node's, which Set once names; no Chat model. The only Execute Workflow nodes are the calls of
-  // RPA: Approved steps (Get active steps), which Set once names while Import Steps' Approved Steps Workflow is empty.
+  // credentials are the RPA node's, which Set once names; no Chat model. No Execute Workflow node: each Run steps runs an
+  // approved bot (Steps From → An Approved Bot) and calls RPA: Approved steps itself, which Set once names while Import
+  // Steps' Approved Steps Workflow is empty.
   expect(wf.nodes.filter((n) => n.type.startsWith('@n8n/n8n-nodes-langchain.'))).toEqual([]);
-  const calls = wf.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow');
-  expect(calls.length).toBeGreaterThan(0);
-  for (const n of calls) expect(n.name, n.name).toMatch(/^Get active steps/);
-  for (const n of calls) expect((n.parameters.workflowId as { cachedResultName?: string }).cachedResultName, n.name).toBe('RPA: Approved steps');
+  expect(wf.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toEqual([]);
   const setOnce = String(wf.nodes.find((n) => n.name === 'Set once')?.parameters.content);
-  expect(setOnce).toContain('The workflow **RPA: Approved steps** (Workflow, From list)');
+  expect(setOnce).toContain('The workflow **RPA: Approved steps** (Approved Steps Workflow, From list)');
   for (const n of wf.nodes.filter((x) => x.type === 'n8n-nodes-rpa.playwright')) {
     expect(n.parameters.aiRepair, n.name).toBe(false);
+    if (n.parameters.operation === 'runSteps') {
+      expect(n.parameters, n.name).toMatchObject({ stepsFrom: 'approved', approvedStepsWorkflow: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' } });
+      for (const key of ['steps', 'signature', 'approvedBy']) expect(n.parameters, `${n.name}: ${key}`).not.toHaveProperty(key);
+    }
     expect(setOnce, n.name).toContain(`**RPA Step Verification**`);
     expect(setOnce, n.name).not.toContain(`RPA Step Signing`);
     // A node is named where something is still to pick on it; with every RPA credential picked, none is.
@@ -93,6 +94,8 @@ function workflowOf(item: INodeExecutionData): WorkflowJson {
 }
 const runNodes = (wf: WorkflowJson) => wf.nodes.filter((n) => n.type === 'n8n-nodes-rpa.playwright');
 const optionsOf = (n: WorkflowJson['nodes'][number]) => (n.parameters as { options: IDataObject }).options;
+/** The bot a Run steps runs: its Bot Name (Steps From → An Approved Bot). */
+const botOf = (n: WorkflowJson['nodes'][number]) => n.parameters.botName;
 
 function uipathZip(dir: string, folder: string, changes: Record<string, (text: string) => string> = {}): Buffer {
   const root = fileURLToPath(new URL(`${dir}/`, FIXTURES));
@@ -122,8 +125,8 @@ describe('every source ends in a workflow that runs', () => {
     const wf = workflowOf(item);
     expect(wf.name).toBe('bot (imported from a Chrome recording)');
     const [run] = runNodes(wf);
-    expect(optionsOf(run)).toMatchObject({ name: 'bot', maxSeconds: 240 });
-    expect(wf.nodes.find((n) => n.name === 'Get active steps (bot)')?.parameters).toEqual(approvedStepsCall(undefined, 'bot', 'active'));
+    expect(botOf(run)).toBe('bot');
+    expect(optionsOf(run)).toMatchObject({ maxSeconds: 240 });
   });
 
   it('Playwright code: one browser pair; the default Max Seconds is not written', async () => {
@@ -163,7 +166,7 @@ describe('every source ends in a workflow that runs', () => {
     const wf = workflowOf(item);
     const [run] = runNodes(wf);
     expect(run.credentials).toEqual({ rpaDesktopRunnerApi: { id: null, name: 'RPA Desktop Runner' } });
-    expect(optionsOf(run)).toMatchObject({ name: 'bot' });
+    expect(botOf(run)).toBe('bot');
   });
 
   it('an RPA recording: one name, its variables start with the recorded values, the secret one has none', async () => {
@@ -176,7 +179,8 @@ describe('every source ends in a workflow that runs', () => {
     expect((item.json.drafts as IDataObject[])[0]).toMatchObject({ name: 'bot', startValues: { in_CompanyCode: '2000' }, secretVariables: ['password'] });
     const wf = workflowOf(item);
     const [run] = runNodes(wf);
-    expect(optionsOf(run)).toMatchObject({ name: 'bot', variables: { values: [{ name: 'in_CompanyCode', value: '2000' }] } });
+    expect(botOf(run)).toBe('bot');
+    expect(optionsOf(run)).toMatchObject({ variables: { values: [{ name: 'in_CompanyCode', value: '2000' }] } });
     expect(run.notes).toContain('The Variables start with the values that were recorded: change them here. password: put it in an RPA Secret Variables credential');
     expect(String(wf.nodes.find((n) => n.name === 'Fill in the variables (bot)')?.parameters.content)).toContain('`in_CompanyCode` (starts as `2000`)');
   });
@@ -185,7 +189,7 @@ describe('every source ends in a workflow that runs', () => {
     const { item } = await importFile(uipathZip('uipath-sap-report', 'SAP Line Item Report'), 'project.zip');
     expect(item.json.report).toMatchObject({ source: 'uipath' });
     const wf = workflowOf(item);
-    expect(runNodes(wf).map((n) => optionsOf(n).name)).toEqual(['bot-1']);
+    expect(runNodes(wf).map((n) => botOf(n))).toEqual(['bot-1']);
   });
 
   it('a UiPath desktop project: its variables start with the values the project gives them; the secret one has none', async () => {
@@ -308,7 +312,7 @@ describe('the workflow file arrives with the credentials the import was given, b
     const wf = workflowOf(item);
     onlyRefs(wf);
     const [run] = runNodes(wf);
-    expect(run.parameters).toMatchObject({ runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', requireSignedSteps: true });
+    expect(run.parameters).toMatchObject({ runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', stepsFrom: 'approved', botName: 'bot' });
     expect(run.credentials).toEqual({ rpaControlApi: ref('rpaControlApi'), rpaStepVerifyApi: ref('rpaStepVerifyApi'), rpaSecretVariablesApi: { id: null, name: 'RPA Secret Variables account' } });
     expect(JSON.stringify(wf)).not.toContain('rpaDesktopRunnerApi');
     // A pool RPA Control would not take, or an expression: refused by name before anything is imported.

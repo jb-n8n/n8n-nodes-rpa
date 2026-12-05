@@ -12,9 +12,9 @@ const patterns = readPatterns();
 /** The shared blocks a pattern marks, in its order. */
 const blocksOf = (code: string): string[] => [...code.matchAll(/^\/\/ \[shared: ([^\]\n]+)\]$/gm)].map((m) => m[1]);
 /** The blocks of a bot on a schedule: every block but the queue's. */
-const SCHEDULE_BLOCKS = ['triggers', 'run log table', 'active steps', 'run log'];
+const SCHEDULE_BLOCKS = ['triggers', 'run log table', 'approved steps', 'run log'];
 /** The blocks of a queue worker: the approved steps, the claimed item and what becomes of it. */
-const QUEUE_WORKER_BLOCKS = ['active steps', 'queue item', 'queue outcomes'];
+const QUEUE_WORKER_BLOCKS = ['approved steps', 'queue item', 'queue outcomes'];
 /** The patterns that are not bots on a schedule, and the blocks each holds. */
 const USES: Record<string, string[]> = { 'queue-add-items': ['triggers'], 'queue-work-items': QUEUE_WORKER_BLOCKS, 'queue-work-items-browser': QUEUE_WORKER_BLOCKS };
 
@@ -23,7 +23,7 @@ const definedBy = (block: string): string[] =>
   new Function('expr', `${block}\nreturn [LOG_RUN_ROW, LOG_FAILED_ROW, STOP_MESSAGE];`)((s: string) => `=${s}`) as string[];
 
 describe('the patterns\' shared blocks', () => {
-  it('are the triggers, the run log\'s table, the active steps, the run log (with the run log\'s expressions of import/workflow.ts), the queue item and the queue outcomes', () => {
+  it('are the triggers, the run log\'s table, the approved steps, the run log (with the run log\'s expressions of import/workflow.ts), the queue item and the queue outcomes', () => {
     expect([...blocks.keys()]).toEqual([...SCHEDULE_BLOCKS, 'queue item', 'queue outcomes']);
     expect(RUN_LOG_EXPRESSIONS).toEqual(Object.keys(EXPRESSIONS));
     const runLog = blocks.get('run log')!;

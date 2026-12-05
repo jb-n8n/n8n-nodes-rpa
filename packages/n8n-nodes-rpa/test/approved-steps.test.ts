@@ -1,14 +1,16 @@
 // RPA: Approved steps, the one way a shipped workflow reads approved steps, and the guard that keeps it so: a Data Table
 // node on playwright_steps is only in the approval workflows (RPA: Import and approve a bot, RPA: Approve by email), in
 // the reader and in RPA: Operations. Every other shipped workflow (the examples, the coding agent access, the one-time
-// sign-in code, the patterns) and the workflow Import Steps writes call the reader instead, so a bot reads the table of
+// sign-in code, the patterns) and the workflow Import Steps writes call the reader instead (the patterns and that
+// workflow through Run Steps with Steps From → An Approved Bot, which calls it itself), so a bot reads the table of
 // the project where the approvals are, whichever project the bot is in (n8n finds a Data Table by name in the
 // workflow's own project).
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Draft, FlowNode, UiPathFlow } from 'n8n-rpa-engine';
 import { buildWorkflow, type WorkflowJson } from '../nodes/Playwright/import/workflow.js';
-import { APPROVED_STEPS_WANTS, APPROVED_STEPS_WORKFLOW, approvedStepsCall, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { RPA_NODE_TYPE } from '../nodes/Playwright/node-type.js';
+import { APPROVED_STEPS_WANTS, APPROVED_STEPS_WORKFLOW, approvedStepsCall, approvedStepsPicker, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { approvedStepsSettings, approvedStepsValue } from '../setup/approved-steps.mjs';
 import { entryNodes } from '../setup/entry.mjs';
@@ -27,8 +29,11 @@ function onTheTable(w: Flow): string[] {
   const names = (v: unknown): boolean => v === STEPS_TABLE || (Array.isArray(v) ? v.some(names) : typeof v === 'object' && v !== null && Object.values(v).some(names));
   return w.nodes.filter((n) => n.type !== 'n8n-nodes-base.stickyNote' && names(n.parameters)).map((n) => n.name);
 }
-/** Every call of RPA: Approved steps in a workflow. */
+/** Every Execute Workflow call of RPA: Approved steps in a workflow. */
 const calls = (w: Flow) => w.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow' && (n.parameters.workflowId as { cachedResultName?: string; mode?: string })?.cachedResultName === APPROVED_STEPS_WORKFLOW);
+/** Every Run Steps node of a workflow, and those that call RPA: Approved steps themselves (Steps From → An Approved Bot). */
+const runs = (w: Flow) => w.nodes.filter((n) => n.type === RPA_NODE_TYPE && n.parameters.operation === 'runSteps');
+const approvedRuns = (w: Flow) => runs(w).filter((n) => n.parameters.stepsFrom === 'approved');
 
 const shippedTemplates = readdirSync(TEMPLATES).filter((f) => f.endsWith('.json')).sort();
 const patterns = readdirSync(PATTERNS, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
@@ -57,11 +62,12 @@ describe('playwright_steps is read and written only by the approval workflows, t
   it.each(patterns)('the pattern %s', (name) => {
     expect(onTheTable(pattern(name))).toEqual([]);
     // queue-add-items only adds queue items: it runs no steps, so it reads none.
-    expect(calls(pattern(name)).length > 0).toBe(name !== 'queue-add-items');
+    expect(approvedRuns(pattern(name)).length > 0).toBe(name !== 'queue-add-items');
   });
   it.each(generated)('the workflow Import Steps writes (%s)', (_, w) => {
     expect(onTheTable(w as unknown as Flow)).toEqual([]);
-    expect(calls(w as unknown as Flow).length + w.nodes.filter((n) => (n.parameters.workflowId as { value?: string } | undefined)?.value === 'wf-approved').length).toBeGreaterThan(0);
+    expect(approvedRuns(w as unknown as Flow).length).toBeGreaterThan(0);
+    expect(calls(w as unknown as Flow)).toEqual([]);
   });
   it('the guard sees a read, a create and a list of the table', () => {
     const t = load('example-scheduled-bot.json');
@@ -82,10 +88,29 @@ describe('playwright_steps is read and written only by the approval workflows, t
       expect(inputs.schema.map((s) => s.id), `${w.name}: ${c.name}`).toEqual(['name', 'want']);
       expect(c.parameters, `${w.name}: ${c.name}`).toEqual(approvedStepsCall(undefined, inputs.value.name, inputs.value.want as (typeof APPROVED_STEPS_WANTS)[number]));
     }
-    // The scheduled bot example (2), the coding agent access (3), the one-time sign-in code (1), the patterns (9: one
-    // each, none in queue-add-items, and two in bot-with-repair and desktop-bot-with-repair) and the generated workflows
-    // without the reader's ID (4).
-    expect(n).toBe(19);
+    // The scheduled bot example (2), the coding agent access (3), the one-time sign-in code (1) and the patterns (2: Get
+    // pending in bot-with-repair and desktop-bot-with-repair). The patterns' and the generated workflows' Run steps call
+    // the reader themselves (Steps From → An Approved Bot): the next test.
+    expect(n).toBe(8);
+  });
+  it('every Run steps of a pattern or a generated workflow runs an approved bot: its name and RPA: Approved steps typed, nothing mapped from a read of the steps', () => {
+    const all: Flow[] = [...patterns.map(pattern), ...generated.map(([, w]) => w as unknown as Flow)];
+    let n = 0;
+    for (const w of all) for (const r of runs(w)) {
+      n += 1;
+      const at = `${w.name}: ${r.name}`;
+      expect(r.parameters.stepsFrom, at).toBe('approved');
+      // Bot Name and Approved Steps Workflow are taken only as typed: an expression there stops the run.
+      expect(typeof r.parameters.botName, at).toBe('string');
+      expect(String(r.parameters.botName), at).not.toMatch(/^=|\{\{/);
+      expect(String(r.parameters.botName).length, at).toBeGreaterThan(0);
+      expect([approvedStepsPicker(undefined), approvedStepsPicker('wf-approved')], at).toContainEqual(r.parameters.approvedStepsWorkflow);
+      // What An Approved Bot hides is never written: no Steps, Signature or Approved By mapped from a read of the steps.
+      for (const key of ['steps', 'requireSignedSteps', 'unsignedNotice', 'signature', 'approvedBy']) expect(r.parameters, `${at}: ${key}`).not.toHaveProperty(key);
+      for (const key of ['name', 'expectedVersion', 'allowUnsignedWrites']) expect(r.parameters.options ?? {}, `${at}: options.${key}`).not.toHaveProperty(key);
+    }
+    // One in each pattern but queue-add-items (7), and in the generated workflows: browser, desktop, both (2) and many accounts.
+    expect(n).toBe(12);
   });
   it('every shipped Import Steps node that writes a bot is one the setup command gives the reader: no bot is handed over with its call unpicked', () => {
     // Writes a bot: Import Steps, not Try Only (a try writes no workflow). The setup command sets Options → Approved

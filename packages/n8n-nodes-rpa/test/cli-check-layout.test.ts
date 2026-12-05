@@ -7,8 +7,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { checkTrust, signScript, type Script, type TaskInput } from 'n8n-rpa-engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { APPROVED_STEPS_WORKFLOW as NODE_APPROVED_STEPS_WORKFLOW, FROM_APPROVED_BOT as NODE_FROM_APPROVED_BOT, STEPS_FROM } from '../nodes/Playwright/operations/approvedBot.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { SHIPPED_WORKFLOWS, withStamp } from '../nodes/Playwright/shipped-workflows.js';
+import { APPROVED_STEPS_WORKFLOW, calledIds, FROM_APPROVED_BOT } from '../setup/callers.mjs';
 import { runCli } from '../setup/cli.mjs';
 import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { APPROVER } from './fixtures.js';
@@ -33,6 +35,13 @@ const TABLE = 'n8n-nodes-base.dataTable';
 /** Options → Approved Steps Workflow and an Execute Workflow node, as the setup command picks RPA: Approved steps. */
 const READER_PICK = { __rl: true, mode: 'list', value: 'w-reader', cachedResultName: 'RPA: Approved steps' };
 const callReader = (name: string, id = 'w-reader') => node(name, 'n8n-nodes-base.executeWorkflow', { source: 'database', workflowId: { ...READER_PICK, value: id } }, undefined, { typeVersion: 1.2 });
+/** Run Steps with Steps From → An Approved Bot: it calls the workflow picked in Approved Steps Workflow itself. */
+const approvedRun = (name: string, picked: unknown = READER_PICK, credentials: Json = { [VERIFY]: V1 }, more: Json = {}) =>
+  node(name, RPA, { operation: 'runSteps', stepsFrom: 'approved', botName: 'invoices', approvedStepsWorkflow: picked }, credentials, more);
+/** A bot of "RPA bots" whose only call of the reader is its Run steps (Steps From → An Approved Bot), as generated now. */
+const approvedBot = (id: string, name: string, nodes: Json[] = [approvedRun('Run steps')], more: Json = {}): Json => ({
+  id, name, shared: owned('p-bots'), active: true, isArchived: false, settings: {}, connections: {}, nodes, ...more,
+});
 const STEPS_ROWS = node('Rows', TABLE, { resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } });
 /** A copy of the reader in "RPA bots", by its name; with `stamped`, renamed but carrying the reader's stamp. */
 const readerCopy = (stamped = false): Json => {
@@ -333,6 +342,32 @@ describe('check layout: RPA: Approved steps, who may call it, and who reads play
     expect((await findings()).map((x) => [x.code, x.workflow?.id])).toEqual([['reader_caller_not_listed', 'w-own']]);
   });
 
+  it('a Run Steps node with Steps From → An Approved Bot calls the reader as an Execute Workflow node does: judged the same, and a bot of the shape before it still is', async () => {
+    state.workflows.push(
+      approvedBot('w-new-shape', 'Invoices bot'),
+      approvedBot('w-by-id', 'Payments bot', [approvedRun('Run steps', { __rl: true, mode: 'id', value: 'w-reader' })]),
+      // Not callers: the node off, Steps From on This Node's Input, an expression in Approved Steps Workflow, another workflow picked.
+      approvedBot('w-off', 'Bot turned off', [approvedRun('Run steps', READER_PICK, { [VERIFY]: V1 }, { disabled: true })]),
+      approvedBot('w-input', 'Bot from its input', [node('Run steps', RPA, { operation: 'runSteps', stepsFrom: 'input', approvedStepsWorkflow: READER_PICK }, { [VERIFY]: V1 })]),
+      approvedBot('w-expr', 'Bot with an expression', [approvedRun('Run steps', { __rl: true, mode: 'id', value: "={{ 'w-reader' }}" })]),
+      approvedBot('w-other', 'Bot of another reader', [approvedRun('Run steps', { __rl: true, mode: 'id', value: 'w-elsewhere' })]),
+    );
+    // The bot of the shape before (w-bot: Get active steps, an Execute Workflow node) and the new ones, shut out alike.
+    wf('w-reader').settings = { callerPolicy: 'workflowsFromAList', callerIds: 'w-entry' };
+    const f = (await findings()).filter((x) => x.code === 'reader_caller_not_listed');
+    expect(f.map((x) => x.workflow.id)).toEqual(['w-bot', 'w-new-shape', 'w-by-id']);
+    expect(f[1].sentence).toBe('Workflow "Invoices bot" in project "RPA bots" calls "RPA: Approved steps" of project "RPA approvals", which does not let it in (This workflow can be called by), so it cannot run. Fix: npx n8n-nodes-rpa check layout --fix (it puts "Invoices bot" on the list of callers of "RPA: Approved steps").');
+    // On the list: no finding for either shape.
+    wf('w-reader').settings = { callerPolicy: 'workflowsFromAList', callerIds: 'w-entry,w-bot,w-new-shape,w-by-id' };
+    expect((await findings()).filter((x) => x.code === 'reader_caller_not_listed')).toEqual([]);
+  });
+
+  it('a bot whose Run steps has Steps From → An Approved Bot is still found holding RPA Step Signing, or using playwright_steps itself', async () => {
+    state.workflows.push(approvedBot('w-new-shape', 'Invoices bot', [approvedRun('Run steps', READER_PICK, { [VERIFY]: V1, [SIGNING]: S1 }), STEPS_ROWS]));
+    wf('w-reader').settings = { callerPolicy: 'workflowsFromAList', callerIds: 'w-entry,w-bot,w-new-shape' };
+    expect((await findings()).map((x) => [x.code, x.workflow?.id])).toEqual([['signing_on_run_steps', 'w-new-shape'], ['steps_table_direct', 'w-new-shape']]);
+  });
+
   it('a workflow outside the approvals project that uses playwright_steps itself; not the four shipped ones that are meant to', async () => {
     state.workflows.push(
       { id: 'w-own-table', name: 'Bot with its own table', shared: owned('p-bots'), active: true, isArchived: false, settings: {}, connections: {}, nodes: [node('Get active steps', TABLE, { resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'name', value: 'playwright_steps' } })] },
@@ -414,6 +449,16 @@ describe('check layout --fix: the list of callers of RPA: Approved steps', () =>
     expect(r.all).toContain('Changed 1, saved as a draft 0, refused 0, failed 0.');
     expect(r.code).toBe(0);
     // Once on the list, nothing is left to do.
+    expect((await check()).code).toBe(0);
+  });
+
+  it('puts a bot whose Run steps has Steps From → An Approved Bot on the list, as it does one with an Execute Workflow node', async () => {
+    state.workflows.push(approvedBot('w-approved-bot', 'Payments bot', [approvedRun('Run steps')], { versionId: 'p1', activeVersionId: 'p1', updatedAt: '2026-12-02T09:30:00.000Z' }));
+    const r = await check(['--fix'], 'CHANGE');
+    expect(r.all).toContain('"Invoices bot" (id w-new) of project "RPA bots", last changed 2026-12-01T09:30:00.000Z');
+    expect(r.all).toContain('"Payments bot" (id w-approved-bot) of project "RPA bots", last changed 2026-12-02T09:30:00.000Z');
+    expect(wf('w-reader').settings.callerIds).toBe('w-entry,w-bot,w-hand-added,w-new,w-approved-bot');
+    expect(r.code).toBe(0);
     expect((await check()).code).toBe(0);
   });
 
@@ -612,5 +657,39 @@ describe('check layout --fix: Run Steps', () => {
     const kept = await check(['--fix'], 'CHANGE');
     expect(kept.all).toContain('not changed: n8n kept the node as it was');
     expect(kept.all).toContain('Changed 0, saved as a draft 0, refused 0, failed 1.');
+  });
+});
+
+describe('calledIds: the workflows a workflow calls, for check layout and setup --profile enterprise', () => {
+  it('names Run Steps\' Steps From value and field as the node does', () => {
+    expect(STEPS_FROM).toBe('stepsFrom');
+    expect(FROM_APPROVED_BOT).toBe(NODE_FROM_APPROVED_BOT);
+    expect(APPROVED_STEPS_WORKFLOW).toBe(NODE_APPROVED_STEPS_WORKFLOW);
+  });
+
+  it('an Execute Workflow node from the database, and a Run Steps node with Steps From → An Approved Bot, each by the id picked', () => {
+    const w = (...nodes: Json[]) => ({ id: 'w', nodes });
+    // The shape before Steps From: Get active steps, an Execute Workflow node.
+    expect(calledIds(w(callReader('Get active steps')))).toEqual(['w-reader']);
+    // Steps From → An Approved Bot: the picker as the setup command or the list writes it, or a plain id.
+    expect(calledIds(w(approvedRun('Run steps')))).toEqual(['w-reader']);
+    expect(calledIds(w(approvedRun('Run steps', { __rl: true, mode: 'id', value: ' w-reader ' })))).toEqual(['w-reader']);
+    expect(calledIds(w(approvedRun('Run steps', 'w-reader')))).toEqual(['w-reader']);
+    // Both shapes in one workflow, and two Run steps: each id once.
+    expect(calledIds(w(callReader('Get pending'), approvedRun('Run steps'), approvedRun('Run steps 2', 'w-other')))).toEqual(['w-reader', 'w-other']);
+    // Not a call: a node turned off, Steps From on This Node's Input (or not set), nothing picked, an expression, another
+    // operation, an Execute Workflow node that runs a workflow given as a parameter.
+    expect(calledIds(w(
+      approvedRun('Off', READER_PICK, undefined, { disabled: true }),
+      node('Input', RPA, { operation: 'runSteps', stepsFrom: 'input', approvedStepsWorkflow: READER_PICK }),
+      node('Unset', RPA, { operation: 'runSteps', approvedStepsWorkflow: READER_PICK }),
+      approvedRun('Empty', { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' }),
+      approvedRun('Expression', { __rl: true, mode: 'id', value: "={{ 'w-reader' }}" }),
+      approvedRun('Braces', { __rl: true, mode: 'id', value: "w-{{ 'reader' }}" }),
+      node('Sign', RPA, { operation: 'signSteps', stepsFrom: 'approved', approvedStepsWorkflow: READER_PICK }),
+      node('Given', 'n8n-nodes-base.executeWorkflow', { source: 'parameter', workflowId: READER_PICK }),
+      { ...callReader('Off too'), disabled: true },
+    ))).toEqual([]);
+    expect(calledIds({})).toEqual([]);
   });
 });

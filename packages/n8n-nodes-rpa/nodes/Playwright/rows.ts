@@ -13,6 +13,13 @@ export const RUN_TABLE = 'playwright_runs';
 export const APPROVED_STEPS_WANTS = ['active', 'pending', 'versions', 'status', 'list'] as const;
 export type ApprovedStepsWant = (typeof APPROVED_STEPS_WANTS)[number];
 /**
+ * RPA: Approved steps in a workflow picker (an Execute Workflow node's Workflow, Run Steps' Approved Steps Workflow): by
+ * ID when known, else named and unpicked, for the person to pick from the list.
+ */
+export function approvedStepsPicker(workflowId: string | undefined): Record<string, unknown> {
+  return workflowId ? { __rl: true, mode: 'id', value: workflowId } : { __rl: true, mode: 'list', value: '', cachedResultName: APPROVED_STEPS_WORKFLOW };
+}
+/**
  * Its parameters: the workflow by ID when known, else named and unpicked (the person picks it; until then n8n stops at
  * the node with its own message), and its two inputs, `name` (a literal or an n8n expression) and `want`. It runs once
  * and waits for the answer.
@@ -21,7 +28,7 @@ export function approvedStepsCall(workflowId: string | undefined, name: string, 
   const input = (id: string) => ({ id, displayName: id, required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false });
   return {
     source: 'database',
-    workflowId: workflowId ? { __rl: true, mode: 'id', value: workflowId } : { __rl: true, mode: 'list', value: '', cachedResultName: APPROVED_STEPS_WORKFLOW },
+    workflowId: approvedStepsPicker(workflowId),
     workflowInputs: {
       mappingMode: 'defineBelow', value: { name, want }, matchingColumns: [], schema: [input('name'), input('want')],
       attemptToConvertTypes: false, convertFieldsToString: true,

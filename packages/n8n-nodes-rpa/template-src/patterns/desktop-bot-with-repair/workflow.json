@@ -11,7 +11,7 @@
         -480
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Desktop Runner of the Windows machine, and RPA Step Verification; the Goal, in plain words; in Options → Variables one per {{var.name}} the steps use (a secret goes in an RPA Secret Variables credential instead).\n- **Chat model**: the model provider's credential.\n- **Approve steps**: RPA: Approve by email, picked from the list.\n- **Get pending** and **Get active steps**: RPA: Approved steps, picked from the list.\nRepaired steps never run until a person approves them there. Never turn off Require Signed Steps.\nUnder the instance policy's signing.required a desktop bot does not repair itself: a change fails drift_detected.",
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Run steps**: the RPA Desktop Runner of the Windows machine, and RPA Step Verification; the Goal, in plain words; in Options → Variables one per {{var.name}} the steps use (a secret goes in an RPA Secret Variables credential instead).\n- **Chat model**: the model provider's credential.\n- **Approve steps**: RPA: Approve by email, picked from the list.\n- **Get pending**, and **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\nRepaired steps never run until a person approves them there. Keep Steps From on An Approved Bot.\nUnder the instance policy's signing.required a desktop bot does not repair itself: a change fails drift_detected.",
         "color": 4,
         "width": 480,
         "height": 400
@@ -181,84 +181,28 @@
       "executeOnce": true
     },
     {
-      "id": "69ec3692-bda5-455d-b970-12ff91d3e8e7",
-      "name": "Get active steps",
-      "type": "n8n-nodes-base.executeWorkflow",
-      "typeVersion": 1.2,
-      "position": [
-        672,
-        192
-      ],
-      "parameters": {
-        "source": "database",
-        "workflowId": {
-          "__rl": true,
-          "mode": "list",
-          "value": "",
-          "cachedResultName": "RPA: Approved steps"
-        },
-        "workflowInputs": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "name": "__BOT_NAME__",
-            "want": "active"
-          },
-          "matchingColumns": [],
-          "schema": [
-            {
-              "id": "name",
-              "displayName": "name",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string",
-              "removed": false
-            },
-            {
-              "id": "want",
-              "displayName": "want",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string",
-              "removed": false
-            }
-          ],
-          "attemptToConvertTypes": false,
-          "convertFieldsToString": true
-        },
-        "mode": "once",
-        "options": {
-          "waitForSubWorkflow": true
-        }
-      },
-      "notes": "The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.",
-      "executeOnce": true
-    },
-    {
       "id": "7c814f41-50ce-49b5-b735-0cb28d016bcd",
       "name": "Run steps",
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        896,
+        672,
         192
       ],
       "parameters": {
         "operation": "runSteps",
         "runsOn": "desktop",
-        "steps": "={{ $('Get active steps').first().json.steps ?? '' }}",
-        "requireSignedSteps": true,
-        "signature": "={{ $('Get active steps').first().json.signature }}",
-        "approvedBy": "={{ $('Get active steps').first().json.approvedBy }}",
+        "stepsFrom": "approved",
+        "botName": "__BOT_NAME__",
+        "approvedStepsWorkflow": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
+        },
         "aiRepair": "={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}",
         "goal": "",
-        "options": {
-          "name": "__BOT_NAME__",
-          "expectedVersion": "={{ $('Get active steps').first().json.version }}"
-        },
+        "options": {},
         "shippedWorkflow": {
           "id": "pattern-desktop-bot-with-repair",
           "version": "0.3.0"
@@ -266,6 +210,7 @@
       },
       "credentials": {},
       "notes": "Runs the approved desktop steps of the bot, and repairs them when the app changes. Data: what the steps read, when every step ran. Repaired Steps: a repaired version for approval. error: a failed run.",
+      "executeOnce": true,
       "onError": "continueErrorOutput"
     },
     {
@@ -274,7 +219,7 @@
       "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
       "typeVersion": 1.5,
       "position": [
-        976,
+        752,
         448
       ],
       "parameters": {
@@ -314,7 +259,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1248,
+        1024,
         0
       ],
       "parameters": {
@@ -330,7 +275,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1472,
+        1248,
         0
       ],
       "parameters": {
@@ -483,7 +428,7 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [
-        1248,
+        1024,
         192
       ],
       "parameters": {
@@ -507,7 +452,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        1472,
+        1248,
         192
       ],
       "parameters": {
@@ -542,12 +487,12 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1696,
+        1472,
         192
       ],
       "parameters": {
         "mode": "raw",
-        "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: '', message: (((r) => 'Not done: the app changed, and ' + (r.name || 'the bot') + ' stopped before step ' + r.stoppedAtStep + ', so the work of this run was not done. AI repair made version ' + r.version + ' of the steps, which waits for approval by email and does not run before. This run is not tried again: while version ' + r.version + ' waits, a run meets the same change and fails; once it is approved, the next run uses it, on the schedule or when someone runs the bot.')($('Stopped before the end?').first().json)).slice(0, 1000), guidance: 'Approve or reject version ' + $json.version + ' from the approval email. Once it is approved, run the bot again if the work of this run cannot wait for the schedule.', file: '', account: '', lane: 'agent', version: $json.baseVersion ?? null, hash: $('Get active steps').first().json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: $json.llmTokens ?? null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}",
+        "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: '', message: (((r) => 'Not done: the app changed, and ' + (r.name || 'the bot') + ' stopped before step ' + r.stoppedAtStep + ', so the work of this run was not done. AI repair made version ' + r.version + ' of the steps, which waits for approval by email and does not run before. This run is not tried again: while version ' + r.version + ' waits, a run meets the same change and fails; once it is approved, the next run uses it, on the schedule or when someone runs the bot.')($('Stopped before the end?').first().json)).slice(0, 1000), guidance: 'Approve or reject version ' + $json.version + ' from the approval email. Once it is approved, run the bot again if the work of this run cannot wait for the schedule.', file: '', account: '', lane: 'agent', version: $json.baseVersion ?? null, hash: '', confirmed: null, rowCount: null, durationMs: null, llmTokens: $json.llmTokens ?? null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}",
         "options": {}
       },
       "notes": "The row Write stopped run row writes to playwright_runs for a run whose repair stopped: its message says the work was not done."
@@ -558,7 +503,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1920,
+        1696,
         192
       ],
       "parameters": {
@@ -713,7 +658,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        2144,
+        1920,
         192
       ],
       "parameters": {
@@ -728,7 +673,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1248,
+        1024,
         384
       ],
       "parameters": {
@@ -744,7 +689,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1472,
+        1248,
         384
       ],
       "parameters": {
@@ -760,7 +705,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1696,
+        1472,
         384
       ],
       "parameters": {
@@ -915,7 +860,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        1920,
+        1696,
         384
       ],
       "parameters": {
@@ -949,17 +894,6 @@
       ]
     },
     "Get pending": {
-      "main": [
-        [
-          {
-            "node": "Get active steps",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Get active steps": {
       "main": [
         [
           {

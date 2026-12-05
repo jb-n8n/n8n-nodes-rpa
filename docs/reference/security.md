@@ -179,9 +179,9 @@ and the expected version now come from the same row, and the expected name is th
 mapping can point at another node. Nothing in the row is believed before the check passes: an answer that is not one
 row of this bot stops the run with a configuration error that names what is wrong, never the row's content. As with
 an Expected Version mapped from the row, an older approved version that still verifies runs if the row names it:
-Revoked Versions on RPA Step Verification is what keeps older versions from running. `check layout` does not count
-such a Run Steps node as a caller of **RPA: Approved steps**: when its callers are a list, add the bot's workflow to it
-by hand.
+Revoked Versions on RPA Step Verification is what keeps older versions from running. `check layout` counts such a Run
+Steps node as a caller of **RPA: Approved steps**, as it counts an Execute Workflow node that calls it, and
+`check layout --fix` puts the bot's workflow on its list of callers.
 
 **What the instance id in an approval does.** It guards against mistakes between environments: rows copied from a
 test n8n to production, or a backup restored onto the wrong n8n, do not run there, even when both trust the same key
@@ -604,8 +604,10 @@ reads, a usage error). `--json` prints the findings, what could not be checked a
   hold that key's public key as a This Instance key. n8n's test of each credential tells (the fingerprints it names,
   never a credential's data). Run Steps checks a 0.2 approval with the Legacy HMAC Key first, so the bots keep running,
   but n8n never gives a key back: making sure the Legacy HMAC Key is the 0.2 signing key is yours.
-- On the list of callers of **RPA: Approved steps**, it adds each workflow that calls it and is not let in. Its **This
-  workflow can be called by** becomes the workflows in a list, with every workflow that calls it and was let in before,
+- On the list of callers of **RPA: Approved steps**, it adds each workflow that calls it and is not let in. A workflow
+  calls it with an Execute Workflow node that picks it, or with a Run Steps node whose **Steps From** is **An Approved
+  Bot** and whose **Approved Steps Workflow** picks it (a node turned off, or a workflow given by an expression, does not
+  count). Its **This workflow can be called by** becomes the workflows in a list, with every workflow that calls it and was let in before,
   those of its own project too, so that no running workflow is shut out; `setup --profile enterprise` follows the same
   rule. It never chooses **any workflow**, never takes a caller off, and never adds a workflow that does not
   call it. Adding a caller decides who may read approved steps, so the list names each workflow, its project and when

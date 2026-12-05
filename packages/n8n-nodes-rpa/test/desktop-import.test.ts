@@ -10,7 +10,6 @@ import { ERP_PASSWORD, ERP_POLICY, ERP_USER, erpCsv, erpLineItems, FakeRunner } 
 import type { DesktopStep } from 'n8n-rpa-engine';
 import { importAddedSteps, signInKeySteps } from '../nodes/Playwright/format.js';
 import { buildWorkflow } from '../nodes/Playwright/import/workflow.js';
-import { approvedStepsCall } from '../nodes/Playwright/rows.js';
 import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
@@ -121,14 +120,17 @@ describe('Import Steps with a UiPath desktop project', () => {
     const r = engine.importSource('uipath', sampleZip(), { name: 'erp', hasSiteLogin: false });
     const wf = buildWorkflow(r.flow!, r.drafts, { name: 'erp', desktopDrafts: r.desktopDrafts });
     const run = wf.nodes.find((n) => n.type === 'n8n-nodes-rpa.playwright')!;
-    // Named after its step list (the name typed, and the sequence's number), as Get active steps, the notes and the run
-    // log name it: never after the project's first activity (Open Application 'ERP Demo - Sign in').
+    // Named after its step list (the name typed, and the sequence's number), as Bot Name, the notes and the run log name
+    // it: never after the project's first activity (Open Application 'ERP Demo - Sign in').
     expect(run.name).toBe('erp-1');
+    // Steps From → An Approved Bot: Run steps asks RPA: Approved steps (to be picked on the node: this import named
+    // none) for the approved version of erp-1 itself, once per run (Execute Once).
+    expect(run.executeOnce).toBe(true);
     expect(run.parameters).toEqual({
-      operation: 'runSteps', runsOn: 'desktop', steps: "={{ $('Get active steps (erp-1)').first().json.steps ?? '' }}", requireSignedSteps: true,
-      signature: "={{ $('Get active steps (erp-1)').first().json.signature }}", approvedBy: "={{ $('Get active steps (erp-1)').first().json.approvedBy }}", aiRepair: false,
+      operation: 'runSteps', runsOn: 'desktop',
+      stepsFrom: 'approved', botName: 'erp-1', approvedStepsWorkflow: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
+      aiRepair: false,
       options: {
-        name: 'erp-1', expectedVersion: "={{ $('Get active steps (erp-1)').first().json.version }}",
         // The secret one (password) is not here: it comes from the RPA Secret Variables credential the note names. The
         // others start with what the project passes in (Main's variable defaults); username has none.
         variables: { values: [
@@ -140,10 +142,8 @@ describe('Import Steps with a UiPath desktop project', () => {
     expect(run.credentials).toEqual({ rpaDesktopRunnerApi: { id: null, name: 'RPA Desktop Runner' }, rpaSecretVariablesApi: { id: null, name: 'RPA Secret Variables account' } });
     // No chat model and no Approve steps for desktop steps (no AI repair yet); no secret anywhere in the file.
     expect(wf.nodes.map((n) => n.type)).not.toContain('@n8n/n8n-nodes-langchain.lmChatAnthropic');
-    expect(wf.connections['Get active steps (erp-1)'].main).toEqual([[{ node: run.name, type: 'main', index: 0 }]]);
-    const get = wf.nodes.find((n) => n.name === 'Get active steps (erp-1)')!;
-    // The approved version, from RPA: Approved steps (to be picked on the node: this import named none).
-    expect(get).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', parameters: approvedStepsCall(undefined, 'erp-1', 'active') });
+    // No node before it reads the approved version: no Get active steps.
+    expect(wf.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toEqual([]);
     const gold = wf.nodes.find((n) => n.name === 'Fill in the variables (erp-1)')!;
     expect(String(gold.parameters.content)).toBe('### Fill in the variables (gold)\nOn **erp-1**, Options → Variables: `username`, `in_CompanyCode` (starts as `1000`), `in_DateFrom` (starts as `2026-01-01`), `in_DateTo` (starts as `2026-12-31`). Desktop steps run only once approved: import the project with **RPA: Import and approve a bot** and approve `erp-1` on its review page.\nSecret: put these in an **RPA Secret Variables** credential. n8n selects the one named `RPA Secret Variables account` on **erp-1** when exactly one has that name; otherwise make one, or add these to the one you have for this app, and pick it there. Copy these into it. Type the value there, never here.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: ErpDemo.exe\n```');
     expect(run.notes).toContain('password: put it in an RPA Secret Variables credential. n8n selects the one named "RPA Secret Variables account" here when exactly one has that name; otherwise make one or pick yours.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.');
@@ -354,7 +354,7 @@ describe('Import Steps with an RPA recording', () => {
     expect(await sign({ ...repaired[0].json, reviewSteps: started as unknown as IDataObject[] }, { writeSteps: '16' })).toMatchObject({ status: 'active' });
   });
 
-  it('the generated workflow\'s desktop pair and name say "recording"', async () => {
+  it('the generated workflow\'s desktop Run steps and name say "recording"', async () => {
     const r = engine.importSource('recording', readFileSync(RECORDING), { name: 'erp', hasSiteLogin: false });
     const wf = buildWorkflow(r.flow!, r.drafts, { name: 'erp', desktopDrafts: r.desktopDrafts, source: 'recording' });
     // The workflow and its RPA node are named after the bot (the name typed), the recording in the description.
@@ -363,7 +363,8 @@ describe('Import Steps with an RPA recording', () => {
     const run = wf.nodes.find((n) => n.type === 'n8n-nodes-rpa.playwright')!;
     expect(run.name).toBe('erp');
     // The recording's only variable, password, is secret: no Variables here, the RPA Secret Variables credential holds it.
-    expect(run.parameters).toMatchObject({ operation: 'runSteps', aiRepair: false, options: { name: 'erp' } });
+    expect(run.parameters).toMatchObject({ operation: 'runSteps', aiRepair: false, stepsFrom: 'approved', botName: 'erp' });
+    expect(run.parameters.options).not.toHaveProperty('name');
     expect(run.parameters.options).not.toHaveProperty('variables');
     // It types a secret (password): n8n selects the RPA Secret Variables credential by this name, when exactly one has it.
     expect(run.credentials).toEqual({ rpaDesktopRunnerApi: { id: null, name: 'RPA Desktop Runner' }, rpaSecretVariablesApi: { id: null, name: 'RPA Secret Variables account' } });

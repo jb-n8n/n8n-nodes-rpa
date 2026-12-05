@@ -16,49 +16,26 @@
 // system failure that counts an attempt, so an outage shows.
 //
 // Run steps runs the approved version of the browser steps on the browser service, signed in with the RPA Site Login the
-// steps were approved with: its steps, Signature, Approved By and Expected Version come from the active row of
-// playwright_steps, which only a person's approval writes, as RPA: Approved steps returns it. Require Signed Steps stays
-// on. RPA Control keeps each item's outcome, error, attempts and deferrals, so this workflow keeps no run log of its own.
+// steps were approved with: with Steps From set to An Approved Bot, it asks RPA: Approved steps for the active row of
+// playwright_steps, which only a person's approval writes, and runs it only once its approval checks out. RPA Control keeps each item's outcome, error, attempts and deferrals, so this workflow keeps no run log of its own.
 //
 // Fill in (workflow new lists these as data.fill): the queue and the RPA Control credential on the RPA Queue Trigger
-// (the same credential on every queue node), RPA: Approved steps on Get active steps, the RPA Browser, the RPA Site
+// (the same credential on every queue node), RPA: Approved steps in Run steps' Approved Steps Workflow, the RPA Browser, the RPA Site
 // Login, RPA Step Verification and the variables on Run steps, the business rule on Refused by a business rule?, and
 // whether a write may have gone out on Complete system failure.
 
 const BOT = '__BOT_NAME__';
 
-// [shared: active steps]
-// The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
-const APPROVED_STEPS_INPUTS = [
-  { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
-  { id: 'want', displayName: 'want', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
-];
-// The newest approved version of the bot, from RPA: Approved steps: one row with its signed steps, or one empty item
-// until a version is approved.
-const getActiveSteps = node({
-  type: 'n8n-nodes-base.executeWorkflow',
-  version: 1.2,
-  config: {
-    name: 'Get active steps',
-    parameters: {
-      source: 'database',
-      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
-      workflowInputs: {
-        mappingMode: 'defineBelow', value: { name: BOT, want: 'active' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
-        attemptToConvertTypes: false, convertFieldsToString: true,
-      },
-      mode: 'once',
-      options: { waitForSubWorkflow: true },
-    },
-    executeOnce: true,
-    notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
-  },
-});
-// [end shared: active steps]
+// [shared: approved steps]
+// RPA: Approved steps, the workflow the setup command made, picked by its id. Run steps (Steps From: An Approved Bot)
+// calls it itself, once per run, for the newest approved version of the bot named in Bot Name, and runs that version
+// only once its approval checks out. The bot never reads playwright_steps.
+const APPROVED_STEPS_WORKFLOW = { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' };
+// [end shared: approved steps]
 
 // [shared: queue item]
-// The item the RPA Queue Trigger claimed, read with .first(): one execution holds one item, and Get active steps in
-// between is a call of another workflow, after which n8n's item pairing does not reach the trigger.
+// The item the RPA Queue Trigger claimed, read with .first(): one execution holds one item, read the same way by every
+// node after the trigger, however n8n pairs the items between.
 const ITEM_ID = expr(`{{ $('RPA Queue Trigger').first().json.id }}`);
 const LOCK_TOKEN = expr(`{{ $('RPA Queue Trigger').first().json.lockToken }}`);
 
@@ -97,12 +74,11 @@ const runSteps = node({
     parameters: {
       operation: 'runSteps',
       runsOn: 'browser',
-      steps: expr(`{{ $('Get active steps').first().json.steps ?? '' }}`),
-      requireSignedSteps: true,
-      signature: expr(`{{ $('Get active steps').first().json.signature }}`),
-      approvedBy: expr(`{{ $('Get active steps').first().json.approvedBy }}`),
+      stepsFrom: 'approved',
+      botName: BOT,
+      approvedStepsWorkflow: APPROVED_STEPS_WORKFLOW,
       aiRepair: false,
-      options: { name: BOT, expectedVersion: expr(`{{ $('Get active steps').first().json.version }}`) },
+      options: {},
     },
     // Bind each by its id (list_credentials), never by type alone: the signature binds the Site Login's id.
     credentials: {
@@ -249,22 +225,21 @@ const howItWorks = sticky(`### Every item reaches Complete
 - After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.
 - **Complete business failure** is final: the item is never tried again.
 - **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
-- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
+- **If this workflow fails before the item is completed** (Complete done cannot reach RPA Control, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
 // [end shared: queue outcomes]
 
 const fillIn = sticky(`### Fill in
 - **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every queue node here). Items at Once: how many items run at the same time, at most the browser sessions, the Site Login accounts the items use and the executions n8n runs at once for this workflow.
-- **Get active steps**: RPA: Approved steps, picked from the list.
+- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.
 - **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.
 - **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.
 - **Complete system failure** (the person): see below.
-Never turn off Require Signed Steps: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 600, height: 600, position: [0, -640] });
+Keep Steps From on An Approved Bot: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 600, height: 600, position: [0, -640] });
 
 export default workflow('rpa-pattern-queue-work-items-browser', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
   .add(fillIn)
   .add(howItWorks)
   .add(rpaQueueTrigger)
-  .to(getActiveSteps)
   .to(extendLock)
   .to(runSteps)
   .add(extendLock.output(1).to(completeSystemFailure))

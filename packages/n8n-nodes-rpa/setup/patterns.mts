@@ -3,7 +3,8 @@
 // (data.fill). Offline: the patterns are the repository's own files (template-src/patterns/<name>/), bundled into
 // dist/setup.mjs when it is built (Vite's ?raw import). Their JSON was built from the code with @n8n/workflow-sdk
 // (scripts/build-patterns.mjs), which the command itself never runs. Every pattern runs only approved steps: no Sign
-// Steps node, no approver, Require Signed Steps on, and every setting that must be typed at its default. Credentials are
+// Steps node, no approver, Run steps with Steps From set to An Approved Bot (it gets the bot's approved version from RPA:
+// Approved steps itself and checks its approval), and every setting that must be typed at its default. Credentials are
 // placeholders, bound by id: the MCP otherwise picks the first credential of each type.
 import manyLoginsCode from '../template-src/patterns/many-logins-code-export/workflow.js?raw';
 import manyLoginsJson from '../template-src/patterns/many-logins-code-export/workflow.json?raw';
@@ -102,13 +103,16 @@ const CODE_WORKFLOW: Fill = {
 };
 
 /**
- * The call node that asks RPA: Approved steps for the bot's approved version (want active, or pending on Get pending):
- * the bot never reads playwright_steps itself, which may be in another project.
+ * RPA: Approved steps where a pattern calls it: Run steps' Approved Steps Workflow (Steps From → An Approved Bot: the
+ * node asks it for the bot's approved version itself), and Get pending's Workflow (want pending). The bot never reads
+ * playwright_steps itself, which may be in another project.
  */
-const approvedSteps = (node: 'Get active steps' | 'Get pending'): Fill => ({
+const approvedSteps = (node: 'Run steps' | 'Get pending'): Fill => ({
   node,
-  field: 'workflowId',
-  why: `${SHIPPED_WORKFLOWS.approvedSteps.name}, which the setup command made and published: its id from the entry's doctor (the item ${SHIPPED_WORKFLOWS.approvedSteps.name}, its id), as { __rl: true, mode: 'id', value: '<its id>' }. search_workflows lists it only when your n8n user may open its project, which it should not. Never replace this node with a read of playwright_steps.`,
+  field: node === 'Run steps' ? 'approvedStepsWorkflow' : 'workflowId',
+  why: `${SHIPPED_WORKFLOWS.approvedSteps.name}, which the setup command made and published: its id from the entry's doctor (the item ${SHIPPED_WORKFLOWS.approvedSteps.name}, its id), as { __rl: true, mode: 'id', value: '<its id>' }. search_workflows lists it only when your n8n user may open its project, which it should not. ${node === 'Run steps'
+    ? 'Typed, never an expression. Leave Steps From on An Approved Bot and Bot Name, typed, as they are: never map Steps, Signature or Approved By from a read of playwright_steps instead.'
+    : 'Never replace this node with a read of playwright_steps.'}`,
   decidedBy: 'agent',
 });
 
@@ -156,7 +160,7 @@ export const PATTERNS: readonly Pattern[] = [
     summary: 'one browser bot on a schedule, with a run log.',
     code: oneBotCode,
     json: oneBotJson,
-    fill: [SCHEDULE, approvedSteps('Get active steps'), BROWSER, siteLogin(), VERIFY, CODE_WORKFLOW],
+    fill: [SCHEDULE, approvedSteps('Run steps'), BROWSER, siteLogin(), VERIFY, CODE_WORKFLOW],
   },
   {
     name: 'many-logins-code-export',
@@ -171,7 +175,7 @@ export const PATTERNS: readonly Pattern[] = [
         why: 'The table with one row per login (username, password, totpSecret, and a true or false column per optional export), or the person\'s own database node in its place; then the node is turned on. It holds passwords: the person picks it, and you never read it.',
         decidedBy: 'person',
       },
-      approvedSteps('Get active steps'),
+      approvedSteps('Run steps'),
       BROWSER,
       siteLogin(' Its Username, Password and TOTP Secret are expressions that read each login\'s item, such as {{ $json.username ?? \'<a test account>\' }}: the person sets them (npx n8n-nodes-rpa site-login sheet).'),
       VERIFY,
@@ -202,7 +206,7 @@ export const PATTERNS: readonly Pattern[] = [
     json: desktopJson,
     fill: [
       SCHEDULE,
-      approvedSteps('Get active steps'),
+      approvedSteps('Run steps'),
       DESKTOP_RUNNER,
       VERIFY,
       DESKTOP_VARIABLES,
@@ -218,7 +222,7 @@ export const PATTERNS: readonly Pattern[] = [
     fill: [
       SCHEDULE,
       approvedSteps('Get pending'),
-      approvedSteps('Get active steps'),
+      approvedSteps('Run steps'),
       BROWSER,
       siteLogin(),
       VERIFY,
@@ -244,7 +248,7 @@ export const PATTERNS: readonly Pattern[] = [
     fill: [
       SCHEDULE,
       approvedSteps('Get pending'),
-      approvedSteps('Get active steps'),
+      approvedSteps('Run steps'),
       DESKTOP_RUNNER,
       VERIFY,
       DESKTOP_VARIABLES,
@@ -304,7 +308,7 @@ export const PATTERNS: readonly Pattern[] = [
         why: 'How many items of the queue run at the same time: 1 as it comes. At most the number of machines in the pool and the executions n8n runs at once for this workflow: an item that waits in n8n for a free execution past its Lock Time goes to review. Ask the person.',
         decidedBy: 'agent',
       },
-      approvedSteps('Get active steps'),
+      approvedSteps('Run steps'),
       {
         node: 'Run steps',
         field: 'pool',
@@ -334,7 +338,7 @@ export const PATTERNS: readonly Pattern[] = [
         why: 'How many items of the queue run at the same time: 1 as it comes. At most the browser sessions of the browser service, the Site Login accounts the items use (a second run of one account at the same time is refused busy, and the item deferred), and the executions n8n runs at once for this workflow: an item that waits in n8n for a free execution past its Lock Time goes to review. Ask the person.',
         decidedBy: 'agent',
       },
-      approvedSteps('Get active steps'),
+      approvedSteps('Run steps'),
       BROWSER,
       siteLogin(),
       VERIFY,

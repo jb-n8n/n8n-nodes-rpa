@@ -15,8 +15,8 @@
 //      its manual trigger and the copies picked; an ask workflow that calls RPA: Approved steps; two that use the member's
 //      own playwright_steps. And on the owner's side, an ask workflow of the reader's own project.
 //   3. The member's own read of playwright_steps by name finds none of the owner's rows. RPA: Approved steps as shipped
-//      (callable by the workflows of its own project only) refuses the bot: its run fails at Get active steps and runs
-//      nothing; the owner's ask workflow gets the row.
+//      (callable by the workflows of its own project only) refuses the bot: its Run steps (Steps From: An Approved Bot)
+//      stops with a failed run in the member's run log and runs nothing; the owner's ask workflow gets the row.
 // After (the list of callers is check layout --fix's, never this script's):
 //   4. RPA: Approved steps may be called by the workflows in a list, which holds the workflows that call it (the member's
 //      bot and ask workflow, and those of its own project) and none that does not. It answers the member with the owner's
@@ -213,8 +213,8 @@ async function before() {
   const row = approved?.row;
   if (row?.name !== BOT || Number(row.version) !== 1 || row.status !== 'active' || row.signed !== true) fail(`the approval on the owner's side answered ${JSON.stringify(answered).slice(0, 2000)}, not an active signed version 1 of ${BOT}`);
   const generated = approved.workflow;
-  const get = generated?.nodes?.find((n) => n.type === 'n8n-nodes-base.executeWorkflow' && /^Get active steps/.test(n.name));
-  if (!get || get.parameters?.workflowId?.value !== shippedReader.id) fail(`the workflow Import steps wrote does not call "${READER}" (id ${shippedReader.id}) on Get active steps: ${JSON.stringify(get?.parameters?.workflowId ?? null)}`);
+  const get = generated?.nodes?.find((n) => n.type === RPA_NODE && n.parameters?.operation === 'runSteps');
+  if (!get || get.parameters?.stepsFrom !== 'approved' || get.parameters?.botName !== BOT || get.parameters?.approvedStepsWorkflow?.value !== shippedReader.id) fail(`the workflow Import steps wrote does not run ${BOT} from "${READER}" (id ${shippedReader.id}) on Run steps: ${JSON.stringify(get?.parameters ?? null).slice(0, 1000)}`);
   if (generated.nodes.some((n) => n.type === 'n8n-nodes-base.dataTable' && JSON.stringify(n.parameters).includes(STEPS))) fail(`the workflow Import steps wrote uses ${STEPS} itself`);
   console.log(`tables: the owner's side approved ${BOT} version 1 (signed, by ${row.approvedBy}) into its ${STEPS}; Import steps wrote "${generated.name}", whose "${get.name}" calls "${READER}"`);
 
@@ -312,7 +312,9 @@ async function before() {
   if (refused.status === 200) fail(`"${READER}" as shipped answered a workflow of another project: ${refused.text.slice(0, 500)}`);
   const refusedAsk = await call(askPath, ask.name);
   if (refusedAsk.status === 200) fail(`"${READER}" as shipped answered the member's ask workflow: ${refusedAsk.text.slice(0, 500)}`);
-  if ((await looked()).runs.length !== 0) fail('the bot ran although RPA: Approved steps refused it');
+  // Its Run steps logs the refusal as a failed run: no row of a run that succeeded.
+  const refusedRuns = (await looked()).runs;
+  if (refusedRuns.some((r) => r.code === '')) fail(`the bot ran although RPA: Approved steps refused it: ${JSON.stringify(refusedRuns)}`);
   const asHere = (await ok(herePath, here.name))[0];
   if (asHere.asked !== 1) fail(`"${READER}" as shipped answered the owner's ask workflow with ${JSON.stringify(asHere)}, not the one active row`);
   console.log(`tables: "${READER}" as shipped refused the member's bot (n8n answered ${refused.status}) and ask workflow (${refusedAsk.status}); the bot ran nothing; the owner's ask workflow got the row`);
@@ -352,8 +354,10 @@ async function after() {
   console.log(`tables: "${READER}", called from the member's project, returned ${asked.asked} row: the owner's version 1, with ${asked.fields.join(', ')}`);
   const run = await call(botPath, bot.name);
   const last = await looked();
-  if (last.runs.length !== 1) fail(`the bot's run (n8n answered ${run.status}) left ${last.runs.length} rows in the member's ${RUNS}: ${JSON.stringify(last.runs)}`);
-  const [ran] = last.runs;
+  // The refused run of step 3 left a failed row: the run that succeeded is the one row without a code.
+  const succeeded = last.runs.filter((r) => r.code === '');
+  if (succeeded.length !== 1 || last.runs.length - succeeded.length > 1) fail(`the bot's run (n8n answered ${run.status}) left ${last.runs.length} rows in the member's ${RUNS}: ${JSON.stringify(last.runs)}`);
+  const [ran] = succeeded;
   if (ran.code !== '' || Number(ran.version) !== 1) fail(`the bot ran version ${ran.version} with code "${ran.code}" (n8n answered ${run.status}): not the owner's approved version 1`);
   if (run.status !== 200) fail(`the bot's run logged version 1 but n8n answered ${run.status}: ${run.text.slice(0, 1000)}`);
   console.log(`tables: the member's bot ran the owner's signed version 1 against the sample site (${ran.rowCount ?? '?'} rows, ${ran.lane || 'no'} lane), not the member's own version 99; the member's ${RUNS} has the run`);
