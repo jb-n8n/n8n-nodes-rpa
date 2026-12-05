@@ -4,51 +4,94 @@ For whoever sizes RPA Control: how many machines one RPA Control held under load
 machine costs in memory, how long a run took to open its channel, and how long the machines took to come back after
 the leader was lost; and, in [Work queues](#work-queues), how fast the work queues took and handed out items and what
 a restarted database or a lost leader did to them. These are numbers of measured runs, an example of what to expect
-and not a bound.
+and not a bound: the same test run twice on the same kind of host gives rates and times that differ by a tenth or so.
 
 ## What was measured
 
-The workflow `load` (`.github/workflows/load.yml`, which runs `deploy/test/control-load.sh`) on commit `13256ea4`
-([run 47146308860](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47146308860)):
+The workflow `load` (`.github/workflows/load.yml`, which runs `deploy/test/control-load.sh`) on commit `f1140a14`
+([run 47456759686](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47456759686)):
 
-- **Hardware.** One GitHub-hosted `ubuntu-latest` runner for public repositories (4 CPUs, 16 GB of memory, runner
-  image Ubuntu 26.04). Everything ran on it: RPA Control as two replicas (one leading) behind a round-robin HAProxy,
-  PostgreSQL 16.16, and the load itself.
+- **Hardware.** One GitHub-hosted `ubuntu-latest` runner for public repositories (4 CPUs, 16 GB of memory). Everything
+  ran on it: RPA Control as two replicas (one leading) behind a round-robin HAProxy, PostgreSQL 16.16, and the load
+  itself. RPA Control had its defaults: a memory limit of 1 GiB and at most 8,192 connections on its service port.
 - **Load.** N = 1,000 simulated machines (RPA Control's reference machine, each with its own key, on resumable data
   channels), and M = 100 runs at once through the engine's own worker side (what the RPA node runs in an n8n worker),
   spread over two client keys. First 60 s of steady load (each of the 100 workers running one run of 10 s after
   another), then 100 runs of 2 minutes and a `docker kill` of the leading replica while all 100 were in flight.
+- **More machines.** The same run's job `sweep` connected 300, 1,000, 2,000, 4,000 and 6,000 machines one count after
+  the other, each with 100 runs at once for 30 s, then filled the machines' share of the connections (6,144) and
+  tried 20 machines more; and, on a second stack with the connection limit raised to 12,288, connected 8,000.
 
 ## The numbers
 
 | Measure | Measured |
 |---|---|
 | Machines held by one RPA Control (two replicas, one leading) | 1,000 connected, all counted by the leader |
-| Leader's resident memory: none connected, 1,000 connected | 75 MiB, 141 MiB |
-| Memory per connected machine | about 68 KiB |
-| Leader's peak memory during the runs | 164 MiB (the chart's limit is 512 MiB) |
-| Enroll 1,000 machines, 25 at a time | 14.6 s |
-| Connect 1,000 machines, each after its random start delay of up to 5 s | half within 3.4 s, all within 27 s |
-| Open a run's channel with 100 runs in flight (600 runs) | p50 0.6 s, p95 1.9 s, p99 2.8 s, slowest 4.9 s |
-| The same, when the run's first connect reached the leader (324 runs) | p50 0.4 s, p95 1.3 s, p99 1.6 s |
-| Leader killed: the other replica led after | 8 s |
-| Machines connected again after the kill: 50 %, 99 %, all | 9.5 s, 12.4 s, 12.9 s |
+| Leader's resident memory: none connected, 1,000 connected | 79 MiB, 147 MiB |
+| Memory per connected machine | about 70 KiB |
+| Leader's peak memory during the runs | 172 MiB (the limit is 1 GiB) |
+| Enroll 1,000 machines, 25 at a time | 14.5 s |
+| Connect 1,000 machines, each after its random start delay of up to 5 s | half within 3.4 s, all within 26 s |
+| Open a run's channel with 100 runs in flight (600 runs) | p50 0.6 s, p95 1.7 s, p99 2.8 s, slowest 5.1 s |
+| The same, when the run's first connect reached the leader (331 runs) | p50 0.4 s, p95 1.3 s, p99 1.7 s |
+| Leader killed: the other replica led after | 9.2 s |
+| Machines connected again after the kill: 50 %, 99 %, all | 10.8 s, 13.9 s, 14.1 s |
 | Runs in flight at the kill that finished with every step done once | 100 of 100 (each resumed its channel) |
 | Lease renewals that failed, leaders that fenced themselves | none, none |
 
 The only refusals were `503 not_leader` from the replica that does not lead; no connection was refused for any other
 reason, though all 1,000 machines reached RPA Control through the one address of the balancer.
 
+### More machines
+
+| Machines connected | Leader's memory, idle | With 100 runs at once, at most | Open a run's channel |
+|---|---|---|---|
+| 300 | 99 MiB | not measured | not measured |
+| 1,000 | 151 MiB | 212 MiB | p50 0.7 s, p99 3.4 s |
+| 2,000 | 222 MiB | 240 MiB | p50 0.7 s, p99 3.2 s |
+| 4,000 | 358 MiB | 377 MiB | p50 0.7 s, p99 3.0 s |
+| 6,000 | 488 MiB | 510 MiB | p50 0.8 s, p99 3.5 s |
+| 8,000 (connection limit raised to 12,288) | 608 MiB | 631 MiB | p50 0.7 s, p99 3.4 s |
+
+Every count connected in full, every run finished, and no lease renewal failed. Connecting used a third of one CPU
+on the leader at most (8,000 machines in 72 s).
+
+| At the machines' share of the default limit (6,144 of 8,192 connections) | Measured |
+|---|---|
+| Machines connected; leader's memory | 6,144; 499 MiB of the 1 GiB limit |
+| 20 machines more | none connected: each try was answered `429 too_many_connections` with `Retry-After` (or `503 not_leader` by the other replica) |
+| Machines of the share that lost their connection meanwhile | none |
+| `/healthz` on the service port while the 20 kept trying | healthy, answered in 148 ms |
+| A run started then | opened in 0.4 s and finished |
+| 300 machines all busy and 100 runs waiting; 1,000 busy and 400 waiting | 0.07 CPUs on the leader; 0.09 CPUs (0.07 and 0.08 with nothing waiting) |
+
 ## What the numbers mean for sizing
 
-- **Memory.** A connected machine costs about 68 KiB on the leader; 1,000 machines and 100 runs at once stayed under
-  a third of the 512 MiB limit the chart and the compose stack set.
+- **Memory.** A connected machine costs about 70 KiB on the leader, in a straight line up to 8,000 machines, on top
+  of about 80 MiB with none; 100 runs at once added 20 to 60 MiB. The memory limit is 1 GiB in the compose stack, the
+  chart (`control.resources.limits.memory`) and the ECS module (`memory`): the 6,144 machines of the default
+  connection limit used half of it.
+- **Connections.** RPA Control accepts at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections on its service port
+  (8,192 by default). Machines hold three quarters of them at most (6,144), so that runs, queue requests and the
+  health check always find room; a machine past that share is told to try again later and does, and no connected
+  machine is dropped for it. Each connected machine holds one connection, each run in flight two (the worker's and
+  the machine's), each waiting connect or claim one. For a fleet larger than 6,144 machines set the limit to the
+  larger of the machines divided by 0.75 and the machines plus twice the runs at once plus the connects and claims
+  that wait plus 64, and the memory limit to 80 MiB plus 70 KiB a machine, with room to spare for the work queues
+  (two of the largest adds at once take about 220 MiB): 8,000 machines ran at a limit of 12,288 within 631 MiB.
 - **Opening a channel.** With two replicas behind a round-robin balancer, a new connection reaches the replica that
   does not lead about half the time, is answered `503 not_leader`, and is sent again 250 ms later on a new
   connection: almost half the runs needed at least one more connect, 1.8 connects per run on average. A run whose
-  first connect reached the leader opened within 1.6 s (p99); the slowest of all took 4.9 s, after 7 refusals in a
-  row. The extra connects took seconds of Wait for a Free Machine, not minutes.
-- **Failover.** With 1,000 machines connected and 100 runs in flight, the machines were back within 13 s of the loss of
+  first connect reached the leader opened within 1.7 s (p99); the slowest of all took 5.1 s, after 7 refusals in a
+  row. The extra connects took seconds of Wait for a Free Machine, not minutes. The time to open did not grow with
+  the number of machines connected.
+- **Runs waiting for a machine cost the leader next to nothing.** With every machine busy, 400 waiting runs used
+  0.09 CPUs. Of a pool's free machines, the one whose last run ended longest ago gets the next run.
+- **A machine starts at most 10 runs in any minute.** A run sent to a machine past that waits about 10 s for
+  another try, and RPA Control logs `machine did not open its data channel`. Runs of a few seconds, one after
+  another on few machines, reach it: the sweep's 5,959 short runs on 300 machines logged it 829 times, and every run
+  finished. Bots that run for less than 6 seconds each need more machines in their pool, not faster ones.
+- **Failover.** With 1,000 machines connected and 100 runs in flight, the machines were back within 15 s of the loss of
   the leader, and each run went on through the new leader without a step done twice. Section 8 of the Kubernetes guide
   has the same with one machine ([Two replicas](../install/rpa-control-kubernetes.md#8-two-replicas)).
 - **A run that waits for a free machine holds an n8n worker slot for as long as it waits.** The RPA node waits inside
@@ -66,24 +109,30 @@ reason, though all 1,000 machines reached RPA Control through the one address of
 Run the workflow `load` from the Actions tab, or `deploy/test/control-load.sh` on a host with Docker (after
 `pnpm install` and `pnpm --filter n8n-rpa-engine build`); `RPA_LOAD_MACHINES` and `RPA_LOAD_RUNS` set N and M. It
 prints the table above and writes it with a JSON file of every number. It fails only when a step ran twice, two
-replicas led at once, or a machine was not back within 30 s of the kill. Not measured here: real Windows machines on
-their own addresses, RPA Control and PostgreSQL on hosts of their own, and more than 1,000 machines.
+replicas led at once, or a machine was not back within 30 s of the kill. `RPA_LOAD_SWEEP` (a list of machine
+counts) runs the sweep instead, which also fails when, at the machines' share, `/healthz` on the service port does
+not answer or a run does not open. Not measured here: real Windows
+machines on their own addresses, RPA Control and PostgreSQL on hosts of their own, more than 8,000 machines, and
+more than 100 runs at once.
 
 ## Work queues
 
 How fast one RPA Control took and handed out [work queue](../../images/control/README.md#work-queues) items, what a
-backlog of a million cost, and what a restarted database and a killed leader did to the items in flight. Measurements
-on one runner, not promises: the same test on other hardware, another database host or another network gives other
-numbers.
+backlog of a million cost, what more claimers, more queues, larger payloads and deferred items did, and what a
+restarted database and a killed leader did to the items in flight. Measurements on one runner, not promises: the same
+test on other hardware, another database host or another network gives other numbers.
 
 ### The queue test
 
 The workflow `queue-load` (`.github/workflows/queue-load.yml`, which runs `images/control/test/load/queue-load.sh`) on
-commit `7704d0f3` ([run 47232900427](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47232900427)):
+commit `f1140a14`: its weekly phases
+([run 47456763273](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47456763273)) and its limit phases
+([run 47458363366](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47458363366)).
 
 - **Hardware.** One GitHub-hosted `ubuntu-latest` runner (4 CPUs, 16 GB of memory). Everything ran on it: RPA Control
   (one replica, two for the failover), PostgreSQL 17.11 in a container of its own, a round-robin HAProxy in front, and
-  the clients. RPA Control's database pool was its default of 10 connections (11 with the lease's own).
+  the clients. RPA Control's database pool was its default of 10 connections; a replica opens two more, for its lease
+  and for its health check (12 in all).
 - **Clients.** The test's own HTTPS clients with client keys made by `control key create`, through the balancer and
   over TLS, as the RPA node sends them: adds of 100 items, claims of up to 10, a complete for each item.
 - **What it checks.** After every phase: no item lost, none handed out twice, none left in progress, the counts of the
@@ -94,56 +143,101 @@ commit `7704d0f3` ([run 47232900427](https://github.com/jb-n8n/n8n-nodes-rpa/act
 
 | Measure | Measured |
 |---|---|
-| Add 200,000 items in adds of 100, 8 clients at once | 37.6 s, 5,316 items/s; an add of 100: p50 142 ms, p99 240 ms |
+| Add 200,000 items in adds of 100, 8 clients on 2 client keys | 66.1 s, 3,026 items/s; an add of 100: p50 257 ms, p99 339 ms |
 | One reference added by 10 clients at once, 100 times | each ended as one item |
-| Drain 200,100 items: 50 claimers on 5 client keys, claims of up to 10, a complete for each | 257.5 s, 777 items/s |
-| A claim; a complete, during that drain | p50 78 ms, p99 157 ms, slowest 2.1 s; p50 53 ms, p99 91 ms |
-| Leader's resident memory during that drain; database connections | 94 MiB at most; 11 |
-| 400 claims waiting at once (100 on each of 4 client keys) | leader 93 MiB before, 111 MiB while they waited; database connections 11 before and while |
+| Drain 200,100 items: 50 claimers on 5 client keys, claims of up to 10, a complete for each | 280 s, 715 items/s |
+| A claim; a complete, during that drain | p50 85 ms, p99 145 ms, slowest 2.1 s; p50 58 ms, p99 95 ms |
+| Leader's resident memory during that drain; database connections | 100 MiB at most; 12 |
+| 400 claims waiting at once (100 on each of 4 client keys) | leader 99 MiB before, 116 MiB while they waited; database connections 12 before and while |
 | The 101st waiting claim of one client key | `429 rate_limited` |
-| Waiting claims answered after their items were added | p50 0.7 s, slowest 1.7 s |
-| 20,000 items whose claimers died, locked 30 s | all in `review` (20,000 audit events) 61.7 s after the claim, the first 34.5 s after; up to 3,500 a round |
-| Other claims before that sweep; during it | p50 7.2 ms, p99 25 ms; p50 7.6 ms, p99 23 ms |
+| Waiting claims answered after their items were added | p50 0.8 s, slowest 2.1 s |
+| 20,000 items whose claimers died, locked 30 s | all in `review` (20,000 audit events) 62.4 s after the claim, the first 31.6 s after; up to 3,000 a round |
+| Other claims before that sweep; during it | p50 7.7 ms, p99 23 ms; p50 5.5 ms, p99 18 ms |
 | 200,100 `done` items past retention | 120,000 deleted in 60 s, 10,000 a round; all within about 100 s; items in `review` kept |
-| Other claims while those were deleted | p50 5.9 ms, p99 21 ms |
-| A claim with 10,000 waiting; with 1,008,000 waiting | p50 13 ms, p99 23 ms; p50 15 ms, p99 40 ms |
-| A `/metrics` read with 10,000 unfinished; with 1,008,000 | 139 ms; 500 ms |
-| A claim right after 1,010,000 items were marked `done` (1.1 million dead row versions) | p50 37 ms, p99 212 ms, slowest 285 ms (among the first 100) |
-| PostgreSQL restarted in a drain of 30,000 (one replica) | database back in 0.7 s, RPA Control leading again 2.6 s later and not restarted; no complete answered for 1.5 s at most; 30,000 `done`, none in `review` |
-| The leader killed in a drain of 30,000 (two replicas) | the other led 8.2 s after the kill; no complete answered for 8.3 s at most; 29,990 `done` once, 10 in `review` |
+| Other claims while those were deleted | p50 5.7 ms, p99 17 ms |
+| A claim with 10,000 waiting; with 1,008,000 waiting | p50 15 ms, p99 25 ms; p50 17 ms, p99 36 ms |
+| A `/metrics` read with 10,000 unfinished; with 1,008,000 | 158 ms; 541 ms |
+| A claim right after 1,010,000 items were marked `done` (1.1 million dead row versions) | p50 40 ms, p99 272 ms, slowest 307 ms (among the first 100) |
+| PostgreSQL restarted in a drain of 30,000 (one replica) | database back in 0.5 s, RPA Control leading again 2.7 s later and not restarted; no complete answered for 2.9 s at most; 30,000 `done`, none in `review` |
+| The leader killed in a drain of 30,000 (two replicas) | the other led 8.7 s after the kill; no complete answered for 8.4 s at most; 30,000 `done` once, none in `review` |
 | Invariants (no item lost, none handed out twice, none left in progress, counts that add up) | all held |
+
+### At the limits
+
+| Measure | Measured |
+|---|---|
+| 50, 100, 200, 400 claimers on 8 client keys, 40 s each | 682, 672, 629, 698 items/s |
+| A claim at 50, 100, 200, 400 claimers | p50 88 ms, 173 ms, 384 ms, 736 ms; p99 0.2 s, 0.3 s, 0.9 s, 1.7 s |
+| What was busy then | the host, 93 to 94 % (PostgreSQL 1.8 to 2.0 CPUs, RPA Control 0.9 to 1.0); all 10 pool connections in 8 to 23 % of samples |
+| 10, 100, 400 claims waiting on an empty queue, one item added every 500 ms | 20, 202, 794 claim tries an item; from the add to its claim p50 15 ms, 13 ms, 491 ms; host 13 %, 31 %, 91 % busy |
+| Items of 1 KiB: added; claimed and completed with a result as large, 10 claimers | 2,646 items/s; 460 items/s |
+| Items of 64 KiB: the same | 483 items/s; 199 items/s; leader 161 MiB at most |
+| Items of 256 KiB (the largest payload): the same | 139 items/s; 75 items/s; leader 254 MiB at most |
+| In the database, per item: 1 KiB; 64 KiB; 256 KiB | 1 KiB for the payload and 2 KiB for the result; 67 KiB and 67 KiB; 267 KiB and 267 KiB |
+| 1, 4, 8, 16 claims of 50 items of 256 KiB at once | leader 284, 348, 462, 596 MiB at most (limit 1 GiB) |
+| A payload and a result of 262,144 bytes; of one byte more | accepted; `413 too_large`, naming the field |
+| 19 queues filled and drained at once (4,000 items and 5 claimers each) | 566 items/s in all, 30 a queue |
+| A 20th, quiet queue: from an add to its claim, alone; while the 19 drained | p50 8 ms, p99 12 ms; p50 2.9 s, p99 3.6 s |
+| Deferred to a time: 10,000 items spread over 60 s, beside a drain | handed out 12 s after their time (p50), 17 s at the latest; none before |
+| The same, 20,000 items due at one time | handed out 88 s after their time (p50), 125 s at the latest; none before |
+| Deferred by their claimer (31 s ahead), 1,000 items | handed out again 6.6 s after their time (p50), 7.8 s at the latest; every attempt given back |
+| 2,000 items whose 30 s lock was extended every 10 s for 100 s | 20,000 extends, p50 331 ms, p99 517 ms; no lock lost |
+| On disk, payload aside | about 540 bytes an item (indexes included), 770 to 1,200 bytes an audit event |
 
 ### What the queue numbers mean for sizing
 
 - **One leader does all the queue work.** Adds, claims and completes run on the replica that leads, against one
   database. A second replica adds availability, not throughput.
-- **A waiting claim costs memory, not a database connection.** 400 claims waiting at once added about 18 MiB to the
-  leader and no connection. One client key holds at most 100 waiting claims; the next is refused with
-  `429 rate_limited`.
+- **Claiming and completing levelled off at about 650 to 700 items a second, from 50 claimers on.** More claimers
+  did not add throughput; each waited longer (a claim took 88 ms at the median with 50 claimers, 736 ms with 400).
+  On this host the processors were the limit: RPA Control used one (it works on one thread), PostgreSQL two, and the
+  pool's 10 connections were all in use only part of the time, so a larger `RPA_CONTROL_DATABASE_POOL_MAX` would not
+  have helped here. A database on a host of its own leaves the processors to RPA Control. A run takes seconds to
+  minutes and a claim milliseconds: this rate bounds the bookkeeping, far above what the bots themselves work off.
+- **Adds of one client key take turns.** RPA Control reads and works two adds at a time, at most one of each client
+  key, so that large adds cannot fill its memory. Eight clients on two keys added 3,026 items a second; clients that
+  share one key add one after the other. Give producers that add many items at once keys of their own.
+- **A waiting claim costs memory, not a database connection; an add wakes every claim that waits on its queue.** 400
+  claims waiting at once added about 17 MiB to the leader and no connection. Each added item is tried for by every
+  claim that waits: with 100 waiting an item still reached its claimer in 13 ms, with 400 the host was 91 % busy
+  and it took 0.5 s. One client key holds at most 100 waiting claims; the next is
+  refused with `429 rate_limited`. Keep the claims that wait on one queue in the low hundreds.
+- **Large payloads cost in proportion.** The rate in bytes stays about the same (30 to 35 MiB a second added), so
+  items of 256 KiB are added at 139 a second where items of 1 KiB are added at 2,646. An item takes its payload's
+  size in the database, and as much again for its result, until retention deletes it: a million items of 64 KiB
+  with results as large are about 130 GB. A claim's answer is held in the leader's memory while it is sent: 16
+  claims of 50 items of 256 KiB at once took the leader to 596 MiB. Keep payloads to what the bot needs (a
+  reference to a document, not the document), and claim large items a few at a time.
+- **Many queues share the one leader.** 19 queues drained at once at 566 items a second in all, and an item added to
+  a quiet 20th queue was claimed after 3 s instead of 8 ms. No queue starved another.
+- **A deferred item is handed out after its time, never before, and how long after depends on how many fall due
+  together.** The sweeper releases up to 10,000 deferred items every 5 seconds and the claimers then take them in
+  their turn: 10,000 items spread over a minute were handed out 12 s after their time, 20,000 due at the same
+  second up to 125 s after. Spread the times of a large batch.
 - **The sweeper's pace.** Every 5 seconds the leader moves items whose lock ran out to `review`, releases deferred
   items whose time came, and deletes `done` and `failed` items past retention: each in batches of 500, up to 20
   batches or 2 seconds a round, so at most 10,000 items of each every 5 seconds. Moving an item to `review` also
-  writes its audit event, so that job reached its 2 seconds first: 3,500 items a round, and 20,000 crashed claims were
-  in `review` within 62 s of the claim. Deleting reached its 20 batches: 2,000 items a second. Other claims kept
+  writes its audit event, so that job reached its 2 seconds first: 3,000 items a round, and 20,000 crashed claims were
+  in `review` within 63 s of the claim. Deleting reached its 20 batches: 2,000 items a second. Other claims kept
   their latency while the sweeper ran.
 - **A drained backlog leaves dead row versions behind.** Marking a million items done (one statement in the test, many
   completes in real use) left about 1.1 million dead row versions in `items` until autovacuum came by, and a claim
-  then took 37 ms at the median instead of 13, up to 285 ms. Autovacuum cleans them on its own schedule; there is
+  then took 40 ms at the median instead of 15, up to 307 ms. Autovacuum cleans them on its own schedule; there is
   no RPA Control setting for it. After a large drain watch the dead tuples of `items`
   (`n_dead_tup` in `pg_stat_user_tables`) and when autovacuum last ran on that table (`last_autovacuum`); a plain
   `VACUUM items` (not `VACUUM FULL`) cleans them without stopping claims.
 - **Reading the queue counts for `/metrics` grows with the unfinished items.** With 1,008,000 items waiting the read
-  took 500 ms. Each query of that read has a 3 s statement timeout, and the read is done at most once per 5 seconds.
+  took 541 ms. Each query of that read has a 3 s statement timeout, and the read is done at most once per 5 seconds.
   A read past that timeout leaves the database numbers out of the answer and sets `rpa_control_database_up` to `0`,
   though the database is up.
-- **A restarted database.** Requests made while PostgreSQL restarted were answered `500 internal_error` (24
-  completes and 11 claims); RPA Control did not restart and led again 2.6 s after the database's return. The test's
+- **A restarted database.** Requests made while PostgreSQL restarted were answered `500 internal_error` (18
+  completes and 2 claims); RPA Control did not restart and led again 2.7 s after the database's return. The test's
   clients sent those requests again, and every item ended `done` once. The RPA node sends a complete or an extend
   answered with a server error again for up to 15 seconds.
-- **A lost leader.** The other replica led 8.2 s after the kill, and no complete was answered for 8.3 s; meanwhile
-  requests got `503 not_leader` (77 completes, 40 claims) or a reset connection (16 completes, 4 claims). The items of
-  a claim whose answer was lost with the leader went to `review` when their lock ran out: 10 of 30,000. Every other
-  item ended `done` once. RPA Control's own takeover bound is 10 s
+- **A lost leader.** The other replica led 8.7 s after the kill, and no complete was answered for 8.4 s; meanwhile
+  requests got `503 not_leader` (81 completes, 30 claims, 3 adds) or a reset connection (18 completes, 2 claims).
+  Every item ended `done` once in this run. The items of a claim whose answer is lost with the leader go to
+  `review` when their lock runs out (an earlier run had 10 of 30,000). RPA Control's own takeover bound is 10 s
   ([Two replicas](../../images/control/README.md#two-replicas)): a client that gives up on `503 not_leader` sooner
   than that leaves its items to their lock.
 
@@ -151,22 +245,27 @@ commit `7704d0f3` ([run 47232900427](https://github.com/jb-n8n/n8n-nodes-rpa/act
 
 RPA Control and PostgreSQL on hosts of their own or a managed database; a network between the clients and RPA
 Control; the RPA node and n8n themselves (the test's clients send the protocol's requests directly, and send a
-request again after `500`, `503` or a reset connection); payloads of more than a few bytes; more than one queue under
-load at once; items that are deferred or extended under load; more than a million items in one queue; and a leader
-killed while the sweeper or a large add was writing.
+request again after `500`, `503` or a reset connection); more than a million items in one queue; more than 20
+queues; and a leader killed while the sweeper or a large add was writing.
 
 ### What to watch
 
 - `rpa_control_queue_items{queue,status}`: a `new` count that grows is work arriving faster than the claimers take
-  it; a `review` count that grows is work whose lock ran out (each is also an audit event `queue.item.review`, an
-  alert).
+  it; a `new` or `deferred` count that never falls while runs are refused is a pool with no machine free; a `review`
+  count that grows is work whose lock ran out (each is also an audit event `queue.item.review`, an alert).
+- `rpa_control_machines_connected` against three quarters of `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`, and
+  `rpa_control_service_connections` against the whole of it: machines refused with `429 too_many_connections` mean
+  the limit is too small for the fleet.
+- The leader's memory against its limit.
 - `rpa_control_leader` (exactly one replica at `1`) and `rpa_control_database_up`.
 - In PostgreSQL: the dead tuples of `items` and its last autovacuum, as above, and the size of `items`.
-- RPA Control's log: `the queue sweeper failed` (the job that failed is named), and `queue items went to review`.
+- RPA Control's log: `the queue sweeper failed` (the job that failed is named), `queue items went to review`, and
+  `machine did not open its data channel`.
 
 ### Run the queue test
 
 Run the workflow `queue-load` from the Actions tab; it also runs once a week and on a push to a branch `load/**`.
+Started by hand it takes `phases`: empty for the weekly phases, `knee,multi,defer,payload` for the limits.
 `images/control/test/load/queue-load.sh` runs it on a host with Docker, Node.js 22 and OpenSSL. `RPA_QLOAD_FILL`,
 `RPA_QLOAD_DEEP`, `RPA_QLOAD_DEAD`, `RPA_QLOAD_FAILURE_ITEMS` and `RPA_QLOAD_RETENTION_S` set the sizes,
-`RPA_QLOAD_PHASES` which phases run. It prints the table above and writes it with a JSON file of every number.
+`RPA_QLOAD_PHASES` which phases run. It prints the tables above and writes them with a JSON file of every number.

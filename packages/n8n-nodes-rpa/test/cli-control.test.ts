@@ -439,4 +439,17 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(w.out + w.err).not.toContain(CLIENT_KEY);
     expect(seen).toHaveLength(1);
   });
+
+  it('help, --help and -h print the usage and exit 0, with or without an admin key; nothing is sent', async () => {
+    const asked = await control('--help');
+    expect(asked.code).toBe(EXIT.ok);
+    expect(asked.out).toContain('control machines');
+    for (const args of [['help'], ['-h'], ['help', ...auth()]]) {
+      const r = await control(...args);
+      expect(r.code).toBe(EXIT.ok);
+      expect(r.out).toBe(asked.out);
+      expect(r.err).toBe('');
+    }
+    expect(seen).toEqual([]);
+  });
 });

@@ -108,7 +108,10 @@ export const AUDIT_DELIVERY = Object.freeze({
   maxBackoffMs: 300_000,
   /** One request: no answer within this is a failed attempt. */
   requestTimeoutMs: 30_000,
-  /** How often the outbox is looked at when nothing waits (and whether this replica leads). */
+  /**
+   * How often the outbox is looked at, at least (and whether this replica leads): a lane that waits out its backoff
+   * never makes another lane's new event wait longer than this.
+   */
   pollMs: 2_000,
   /** How often events past their days of retries are looked for, at most (and at the first round of each lead). */
   abandonCheckMs: 60_000,
@@ -404,7 +407,8 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
    * One round of delivery, while this replica leads: events past their days of retries abandoned (looked for once per
    * abandonCheckMs, and in the first round of each lead), delivered events past their retention deleted (once an
    * hour), then one batch from the oldest undelivered event. Resolves to { delivered, failed, abandoned, waitMs }:
-   * waitMs is how long to wait before the next round (0: go on at once).
+   * waitMs is when the lanes that have events waiting are due next (0: go on at once); the loop looks again after
+   * pollMs at the latest.
    */
   async function tick() {
     const result = { delivered: 0, failed: 0, abandoned: 0, waitMs: AUDIT_DELIVERY.pollMs };
@@ -580,7 +584,9 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     ).then((waitMs) => {
       ticking = undefined;
       if (!running) return;
-      loopTimer = setTimeout(loop, waitMs);
+      // Never longer than pollMs: an event written meanwhile wakes nothing, and one lane's backoff (up to maxBackoffMs)
+      // is not a reason for another lane's new event to wait.
+      loopTimer = setTimeout(loop, Math.min(waitMs, AUDIT_DELIVERY.pollMs));
       loopTimer.unref?.();
     });
   }

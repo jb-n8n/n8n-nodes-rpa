@@ -522,7 +522,7 @@ node's id. A claim whose answer was lost is not sent again: the items it took go
 | `attempt` | Which attempt this is: 1 on its first claim. |
 | `lockToken` | What Complete, Extend and Defer send back. Never shown in a log. |
 | `lockedUntil`, `lockSeconds` | When its lock runs out (UTC), and the lock RPA Control granted. |
-| `payload` | The payload, as added. |
+| `payload` | The payload: the JSON value that was added (an object's names can come back in another order, a number as `1` for `1.0`). |
 
 ### Complete Queue Item
 

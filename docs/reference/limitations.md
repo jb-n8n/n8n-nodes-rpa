@@ -22,7 +22,7 @@
 - **RPA Control** runs as one replica or two, and only one serves at a time. The chart brings no database. The compose
   stack does not offer the console; the Amazon ECS module has no console settings and cannot set
   `RPA_CONTROL_TLS_POST_QUANTUM=require`. Machines and n8n use one `https://` address, with a certificate both trust.
-  The capacity page measured 1,000 simulated machines on one host, not real Windows machines.
+  The capacity page measured up to 8,000 simulated machines on one host, not real Windows machines.
 - **Signatures are not post-quantum:** approvals are Ed25519, a machine's identity is ECDSA P-256
   ([Post-quantum cryptography](security.md#post-quantum-cryptography)).
 - **The Windows package is not code-signed.** Check `Get-Rpa.ps1` with `gh attestation verify` before it runs.

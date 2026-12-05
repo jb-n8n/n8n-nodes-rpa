@@ -760,7 +760,7 @@ The answer is `200` with `items`, a list of at most 50 (checked before any item)
 |---|---|
 | `id` | The item's id, 1 to 64 of `A-Z a-z 0-9 _ -`. |
 | `reference` | The item's reference, when it has one. |
-| `payload` | The item's payload, as added. Checked before `attempt`. |
+| `payload` | The item's payload: the JSON value that was added, not its text byte for byte. An object's names can come back in another order, a number in another spelling of the same value (`1.0` as `1`, `1e2` as `100`), and a name written twice keeps its last value. Checked before `attempt`. |
 | `attempt` | Which attempt this is, a whole number from 1 to 2,147,483,647: 1 on its first claim (for a peek: the attempt its next claim would be). |
 | `lockToken` | 1 to 128 of `A-Z a-z 0-9 _ -`. The claimer sends it back to complete, extend or defer the item. |
 | `lockedUntil` | A time. |

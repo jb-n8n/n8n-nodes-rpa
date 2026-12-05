@@ -48,8 +48,8 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   - A Windows machine on the 0.2 package does not connect through RPA Control; n8n keeps reaching it directly.
   - Signatures are not post-quantum: approvals are Ed25519, a machine's identity is ECDSA P-256
     ([Post-quantum cryptography](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#post-quantum-cryptography)).
-  - The capacity page measured 1,000 simulated machines on one host, not real Windows machines on their own
-    addresses, and not more than 1,000.
+  - The capacity page measured up to 8,000 simulated machines on one host, not real Windows machines on their own
+    addresses.
 
 ### Added
 
@@ -115,9 +115,10 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   line. `token list` shows every token that can still be used and says how many ended ones it leaves out, and
   `machines` ends with whether new machines wait for approval.
 - **Measured under load**: one RPA Control of two replicas held 1,000 simulated machines and 100 runs at once on a
-  4-CPU, 16 GB host, at about 68 KiB of memory per connected machine. After the leader was killed, the other replica
-  led after 8 s, every machine was back within 12.9 s, and all 100 runs in flight finished with every step done once.
-  One measured run, not a bound ([Capacity](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/capacity.md)).
+  4-CPU, 16 GB host, at about 70 KiB of memory per connected machine. After the leader was killed, the other replica
+  led after 9.2 s, every machine was back within 14.1 s, and all 100 runs in flight finished with every step done
+  once. The same test held 6,000 machines within half of the 1 GiB memory limit, and 8,000 with the connection limit
+  raised. Measured runs, not a bound ([Capacity](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/capacity.md)).
 
 #### Desktop runs through RPA Control
 
@@ -184,10 +185,10 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   id, reference, attempt and reason and the two ways to decide it, and RPA Control writes the audit event
   `queue.item.review` with `alert: true`. RPA Control also records `queue.item.failed` and `queue.peek`, and counts
   items by queue and status in `rpa_control_queue_items`.
-- **Measured under load and failure**: on one GitHub-hosted runner, RPA Control took 5,316 items a second in adds of
-  100, 50 claimers drained 777 items a second, and a claim took 15 ms at the median with a million items waiting. A
-  restarted PostgreSQL lost no item; after the leader was killed the other replica led after 8.2 s, and 10 of 30,000
-  items in flight went to review, none lost and none handed out twice. One measured run, not a bound; the page says
+- **Measured under load and failure**: on one GitHub-hosted runner, RPA Control took 3,026 items a second in adds of
+  100, 50 claimers drained 715 items a second, and a claim took 17 ms at the median with a million items waiting. A
+  restarted PostgreSQL lost no item; after the leader was killed the other replica led after 8.7 s, and all 30,000
+  items in flight ended done, none lost and none handed out twice. Measured runs, not a bound; the page says
   what the test does not cover and what to watch
   ([Capacity](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/capacity.md#work-queues)). The workflow `queue-load` (repository only)
   runs the test weekly and on demand.
