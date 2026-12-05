@@ -476,6 +476,26 @@ queue:
       name: ""
       key: ca.crt
     identityProviderTo: []
+  # Following the machines of the Windows pools the queues feed (images/control/README.md, Following a pool's machines).
+  # Off unless url is set: then the replica that leads asks RPA Control how many machines of each such pool are online
+  # and free, and hands out an item of that pool only while a machine can take it. While the machines are off, the items
+  # wait untouched. RPA Control never connects to RPA Queue and holds no key of it.
+  control:
+    # RPA Control's address, https://host[:port] with no path (RPA_QUEUE_CONTROL_URL): the address its client keys are
+    # bound to, the first of control.publicHosts. The chart never guesses it: RPA Control's Service name is not the name
+    # in its certificate or its keys. Empty (the default): off, and nothing of it is rendered.
+    url: ""
+    # Required with url: an existing Secret whose key holds a read-only client key of RPA Control for the pools the
+    # queues feed, as `control key create --read-only --pools <a,b>` printed it (rpa_ck_...@<host>), mounted as
+    # RPA_QUEUE_CONTROL_KEY_FILE: kubectl create secret generic rpa-queue-control-key --from-file=client-key=control-key
+    keySecret:
+      name: ""
+      key: client-key
+    # A ConfigMap holding the PEM certificate of the private CA that RPA Control's certificate chains to, mounted as
+    # RPA_QUEUE_CONTROL_CA_FILE: that CA alone is then trusted for RPA Control. Empty: the public CAs.
+    caConfigMap:
+      name: ""
+      key: ca.crt
   networkPolicy:
     service:
       # The service listener (8080) admits n8n's pods (n8n.podSelector, n8n.namespaceSelector) and nothing else. List here
@@ -491,6 +511,12 @@ queue:
       port: 5432
     audit:
       # Required with queue.audit.url: where the collector is.
+      to: []
+    control:
+      # With queue.control.url: where RPA Queue's pods reach RPA Control's service listener, egress on the port of the url
+      # (443 when it names none), for example [{ipBlock: {cidr: 10.0.30.0/24}}] for its load balancer. Empty, with
+      # control.enabled and control.tls.mode pod in this release: RPA Control's pods on 8080, and their policy admits
+      # RPA Queue's pods there. Required otherwise.
       to: []
   serviceMonitor:
     enabled: false

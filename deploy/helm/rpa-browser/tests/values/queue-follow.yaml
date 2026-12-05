@@ -1,0 +1,10 @@
+# On top of control-pod.yaml and control-queue.yaml: RPA Queue follows the machines of the pools its queues feed, through
+# RPA Control of the same release (TLS in the pod), with a read-only client key from an existing Secret and RPA
+# Control's private CA from a ConfigMap. queue.networkPolicy.control.to is left empty: RPA Control's own pods.
+queue:
+  control:
+    url: https://rpa.example.com
+    keySecret:
+      name: rpa-queue-control-key
+    caConfigMap:
+      name: rpa-control-ca

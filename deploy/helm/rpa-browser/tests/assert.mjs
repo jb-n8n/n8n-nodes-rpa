@@ -139,6 +139,19 @@ SETS.push({
     serviceFrom: [], adminFrom: [], databaseTo: [{ ipBlock: { cidr: '10.20.1.0/24' } }], serviceMonitor: false, audit: null,
   },
 });
+// The control-queue set again with RPA Queue following the pools' machines through RPA Control of the same release
+// (values/queue-follow.yaml): RPA Queue's pods reach RPA Control's pods on the service listener, and RPA Control's
+// service policy admits them there, after its other peers.
+const CONTROL_QUEUE = SETS.find((s) => s.name === 'control-queue');
+const QUEUE_POD = { podSelector: { matchLabels: { 'app.kubernetes.io/component': 'queue', 'app.kubernetes.io/instance': 'rpa', 'app.kubernetes.io/name': 'rpa-queue' } } };
+SETS.push({
+  ...CONTROL_QUEUE, name: 'queue-follow', values: ['control-pod', 'control-queue', 'queue-follow'],
+  control: { ...CONTROL_QUEUE.control, serviceFrom: [...CONTROL_QUEUE.control.serviceFrom, QUEUE_POD] },
+  queue: {
+    ...CONTROL_QUEUE.queue,
+    follow: { url: 'https://rpa.example.com', keySecret: { name: 'rpa-queue-control-key', key: 'client-key' }, ca: { name: 'rpa-control-ca', key: 'ca.crt' }, controlPods: true },
+  },
+});
 
 if (process.argv[2] === '--sets') {
   // name, release, namespace, and the value files in order (tests/values/<file>.yaml), comma-separated.
@@ -970,6 +983,17 @@ function queueChecks(set, all, t) {
     if (q.databaseCa) {
       assert.deepEqual(fileSource(pod(), ctr, '/etc/rpa-queue/database-ca/ca.crt'), { kind: 'ConfigMap', ...q.databaseCa, mode: 0o444 });
     }
+    // Following the pools' machines: off unless queue.control.url is set, and then the read-only client key a file from
+    // its existing Secret, RPA Control's CA a file from its ConfigMap. Never in the migration Job.
+    if (q.follow) {
+      assert.equal(e.RPA_QUEUE_CONTROL_URL.value, q.follow.url);
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_CONTROL_KEY_FILE.value), { kind: 'Secret', ...q.follow.keySecret, mode: 0o440 });
+      if (q.follow.ca) assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_CONTROL_CA_FILE.value), { kind: 'ConfigMap', ...q.follow.ca, mode: 0o444 });
+      assert.ok(!JSON.stringify(job()).includes('RPA_QUEUE_CONTROL_') && !JSON.stringify(job()).includes(q.follow.keySecret.name), 'the migration Job has nothing of it');
+    } else {
+      for (const name of ['RPA_QUEUE_CONTROL_URL', 'RPA_QUEUE_CONTROL_KEY_FILE', 'RPA_QUEUE_CONTROL_CA_FILE']) assert.equal(e[name], undefined, `${name}: off by default`);
+      assert.ok(!pod().volumes.some((v) => v.name.startsWith('control-')), 'no volume of it when it is off');
+    }
     if (q.migrateSecret) assert.ok(!JSON.stringify(deployment()).includes(q.migrateSecret.name), 'the service never mounts the owner role');
     if (set.control) {
       const theirs = JSON.stringify(all.filter((o) => appName(o) === 'rpa-control'));
@@ -1022,7 +1046,7 @@ function queueChecks(set, all, t) {
 
   t('queue: the service listener admits n8n\'s pods only; egress is DNS, the database and the collector', () => {
     const policies = ofKind(queue, 'NetworkPolicy');
-    assert.deepEqual(policies.map((p) => p.metadata.name).sort(), [base, `${base}-admin`, `${base}-replicas`]);
+    assert.deepEqual(policies.map((p) => p.metadata.name).sort(), [base, `${base}-admin`, ...(q.follow ? [`${base}-control`] : []), `${base}-replicas`]);
     const podLabels = deployment().spec.template.metadata.labels;
     for (const np of policies) assert.ok(matches(np.spec.podSelector.matchLabels, podLabels), `${np.metadata.name} selects the RPA Queue pod`);
     const service = named('NetworkPolicy', base);
@@ -1043,13 +1067,37 @@ function queueChecks(set, all, t) {
     assert.deepEqual(admin.spec.ingress ?? [], q.adminFrom.length ? [{ from: q.adminFrom, ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }] : []);
     const selector = deployment().spec.selector.matchLabels;
     assert.deepEqual(named('NetworkPolicy', `${base}-replicas`).spec.ingress, [{ from: [{ podSelector: { matchLabels: selector } }], ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }]);
-    // The browser's and RPA Control's service listeners admit no RPA Queue pod.
+    // The browser's and RPA Control's service listeners admit no RPA Queue pod, except, while RPA Queue follows the
+    // pools' machines through RPA Control of this release, RPA Control's service listener its service pods (not the
+    // migration Job) on 8080.
+    const admitting = [];
     for (const np of all.filter((o) => o.kind === 'NetworkPolicy' && appName(o) !== 'rpa-queue')) {
       for (const rule of np.spec.ingress ?? []) {
         for (const peer of rule.from ?? []) {
-          if (peer.podSelector && Object.keys(peer.podSelector.matchLabels ?? {}).length) assert.ok(!matches(peer.podSelector.matchLabels, podLabels), `${np.metadata.name} admits no RPA Queue pod by its labels`);
+          if (peer.podSelector && Object.keys(peer.podSelector.matchLabels ?? {}).length && matches(peer.podSelector.matchLabels, podLabels)) {
+            admitting.push({ name: np.metadata.name, peer, ports: rule.ports });
+          }
         }
       }
+    }
+    if (q.follow?.controlPods) {
+      assert.deepEqual(admitting, [{ name: `${set.release}-control`, peer: { podSelector: { matchLabels: selector } }, ports: [{ port: SERVICE_PORT, protocol: 'TCP' }] }], "only RPA Control's service listener admits RPA Queue's service pods");
+      const jobPod = job().spec.template.metadata.labels;
+      assert.ok(!matches(admitting[0].peer.podSelector.matchLabels, jobPod), 'not the migration Job');
+    } else {
+      assert.deepEqual(admitting, [], 'no browser or RPA Control policy admits an RPA Queue pod by its labels');
+    }
+    // With queue.control.url: one more policy, egress only, for RPA Queue's service pods (not the migration Job) to RPA
+    // Control's service listener and nothing else. RPA Queue's other policies are as without it.
+    if (q.follow) {
+      const way = named('NetworkPolicy', `${base}-control`);
+      assert.deepEqual(way.spec.podSelector.matchLabels, selector);
+      assert.deepEqual(way.spec.policyTypes, ['Egress']);
+      assert.equal(way.spec.ingress, undefined, 'it admits nothing');
+      const controlPods = { podSelector: { matchLabels: { 'app.kubernetes.io/name': 'rpa-control', 'app.kubernetes.io/instance': set.release, 'app.kubernetes.io/component': 'control' } } };
+      assert.deepEqual(way.spec.egress, q.follow.controlPods
+        ? [{ to: [controlPods], ports: [{ port: SERVICE_PORT, protocol: 'TCP' }] }]
+        : [{ to: q.follow.to, ports: [{ port: q.follow.port, protocol: 'TCP' }] }]);
     }
   });
 

@@ -244,6 +244,19 @@ for key in approveNewMachines requirePolicy trustedProxies service ingress; do
 done
 must_fail 'queue: no TLS mode (TLS is always in the pod)' "/queue/tls.*additional properties 'mode' not allowed" "${QUEUE[@]}" --set queue.tls.mode=proxy
 must_fail 'queue: a database URL as a value' 'queue.database.*(url|additional)' "${QUEUE[@]}" --set queue.database.url=postgres://x
+# Following the pools' machines (queue.control): the key is a file from an existing Secret, never a value; nothing of it
+# without the address; the address has no path; and its way out is named unless RPA Control is in this release.
+FOLLOW=(--set queue.control.url=https://rpa.example.com --set queue.control.keySecret.name=rpa-queue-control-key)
+must_fail 'queue: following without a key' 'queue.control.keySecret.name is required with queue.control.url' "${QUEUE[@]}" --set queue.control.url=https://rpa.example.com
+must_fail 'queue: a client key as a value' 'queue.*control.*(key|additional)' "${QUEUE[@]}" "${FOLLOW[@]}" --set queue.control.key=rpa_ck_x
+must_fail 'queue: a key without the address' 'need queue.control.url' "${QUEUE[@]}" --set queue.control.keySecret.name=rpa-queue-control-key
+must_fail 'queue: an address with a path' 'queue.*control.*url' "${QUEUE[@]}" "${FOLLOW[@]}" --set queue.control.url=https://rpa.example.com/v1
+must_fail 'queue: following without RPA Control in the release and no way out' 'queue.networkPolicy.control.to is required with queue.control.url' \
+  "${QUEUE[@]}" "${FOLLOW[@]}"
+must_fail 'queue: following RPA Control behind a proxy of this release with no way out' 'queue.networkPolicy.control.to is required with queue.control.url' \
+  -f "$HERE/values/control-proxy.yaml" -f "$HERE/values/control-queue.yaml" "${FOLLOW[@]}"
+must_fail 'queue: the way to RPA Control on the metadata address' 'queue.networkPolicy.control.to: 169.254.169.254/32 overlaps the metadata range' \
+  "${QUEUE[@]}" "${FOLLOW[@]}" --set-json 'queue.networkPolicy.control.to=[{"ipBlock":{"cidr":"169.254.169.254/32"}}]'
 
 echo "== defaults"
 # Two browser pods by default, with a fixed count as with an autoscaler (autoscaling.min, asserted in assert.mjs).
@@ -326,6 +339,28 @@ cmp -s <(not_queue "$WORK/control-default.yaml") <(not_queue "$WORK/control-queu
 grep -A1 'name: RPA_QUEUE_PUBLIC_HOSTS' "$WORK/control-queue-all.yaml" | grep -q 'value: "rpa-queue.rpa.svc.cluster.local"' \
   || { echo "render.sh: an empty queue.publicHosts must be the Service's name in the cluster" >&2; exit 1; }
 echo "ok: queue off renders no RPA Queue object; with it on, RPA Control renders as before"
+# Following the pools' machines is off unless queue.control.url is set: with its values left empty the render is byte
+# for byte the default one and names nothing of it. On, through RPA Control of this release, only three objects change:
+# RPA Queue's Deployment, its new egress policy to RPA Control and RPA Control's service policy.
+helm template rpa "$CHART" --namespace rpa "${BOTH[@]}" --set queue.control.url= --set queue.control.keySecret.name= \
+  --set queue.control.caConfigMap.name= --set queue.networkPolicy.control.to=null >"$WORK/follow-off.yaml"
+cmp -s "$WORK/control-queue-all.yaml" "$WORK/follow-off.yaml" \
+  || { echo "render.sh: queue.control's empty values must render as the default" >&2; exit 1; }
+! grep -Eq 'RPA_QUEUE_CONTROL_|name: rpa-queue-control$|name: control-(key|ca)$' "$WORK/control-queue-all.yaml" \
+  || { echo "render.sh: without queue.control.url nothing of following the pools' machines may be rendered" >&2; exit 1; }
+helm template rpa "$CHART" --namespace rpa "${BOTH[@]}" -f "$HERE/values/queue-follow.yaml" >"$WORK/follow-on.yaml"
+unchanged() { # the rendered documents of $1 but the three that following the pools' machines changes
+  node -e 'const fs = require("node:fs"); const skip = [/^kind: Deployment\nmetadata:\n  name: rpa-queue$/m, /^kind: NetworkPolicy\nmetadata:\n  name: rpa-(control|queue-control)$/m]; process.stdout.write(fs.readFileSync(process.argv[1], "utf8").split(/^---$/m).filter((d) => !skip.some((r) => r.test(d))).join("---"))' "$1"
+}
+cmp -s <(unchanged "$WORK/control-queue-all.yaml") <(unchanged "$WORK/follow-on.yaml") \
+  || { echo "render.sh: queue.control.url must change only RPA Queue's Deployment, its policy to RPA Control and RPA Control's service policy" >&2; exit 1; }
+# Without RPA Control in the release, the way out is queue.networkPolicy.control.to on the address's port.
+helm template rpa-browser "$CHART" --namespace rpa "${QUEUE[@]}" "${FOLLOW[@]}" --set queue.control.url=https://rpa.example.com:8443 \
+  --set-json 'queue.networkPolicy.control.to=[{"ipBlock":{"cidr":"10.0.30.0/24"}}]' >"$WORK/follow-to.yaml"
+grep -A30 'name: rpa-browser-queue-control$' "$WORK/follow-to.yaml" | sed -n '/egress:/,$p' | tr -d ' ' | tr '\n' ' ' \
+  | grep -q '^egress: -to: -ipBlock: cidr:10.0.30.0/24 ports: -port:8443 protocol:TCP ' \
+  || { echo "render.sh: queue.networkPolicy.control.to must open egress on the port of queue.control.url only" >&2; exit 1; }
+echo "ok: following the pools' machines renders nothing while off; on, it changes three objects, its way out on the address's port"
 # Without control.audit.url nothing changes: the render is the same as with no audit values at all.
 helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.audit.url= --set control.audit.hmacKeySecret.name= \
   --set control.audit.authorizationSecret.name= --set control.audit.caConfigMap.name= --set control.networkPolicy.audit.to=null \
