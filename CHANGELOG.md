@@ -85,7 +85,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   code workflow loses **Get app steps** and the `appSteps` setting.
 - The setup command moves a copy you installed to the new shape when it updates it. It keeps the workflow you picked
   and the bot's name you set, and says in its output what it could not keep, for example a name that was set with an
-  expression, which Bot Name does not take.
+  expression, which Bot Name does not take. It takes an RPA Step Signing credential off that Run steps, which no
+  longer reads it, and its note says what a bot approved in 0.2 (an HMAC approval) then needs: the Signing Key in the
+  Legacy HMAC Key of RPA Step Verification, or a new approval with a key pair. A bot approved with a key pair needs
+  nothing. The update copies no key.
 - `check layout` names one fix for a workflow that reads the steps table itself: delete its Data Table node and set
   **Steps From** on its Run Steps node to **An Approved Bot**.
 - The browser service scales on sessions in use plus runs waiting, over capacity. Before, it scaled on sessions in use
