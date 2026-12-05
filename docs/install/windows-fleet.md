@@ -246,6 +246,13 @@ before a rollout. What an endpoint detection product may ask about, because RPA 
 
 ## 9. Uninstall
 
+Before you stop, restart or uninstall a machine that may be running a bot, drain it: run
+`"C:\Program Files\RPA Runner\runner\RpaSupervisor.exe" drain --timeout 3600` on it as an administrator or as SYSTEM
+(an Intune or Configuration Manager script runs as SYSTEM). The machine takes no new run, and RPA Control's console
+shows it as **Online, busy**. Exit code `0` means the run in progress has ended and the machine can be stopped. `3`
+means it did not end in time, and the machine takes runs again. A machine that starts again takes runs with nothing to
+undo ([the rpa command](windows.md#5-the-rpa-command) lists every exit code).
+
 ```
 msiexec /x {<product code>} /qn /norestart /l*v C:\Windows\Temp\rpa-msi-remove.log
 ```
