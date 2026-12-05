@@ -167,7 +167,8 @@ TLS is served one of two ways:
   cannot be read or holds no PEM certificate or key, the key is encrypted, or the key is not the first certificate's.
   A host of `RPA_CONTROL_PUBLIC_HOSTS` the certificate does not name is logged at error level at start (machines and n8n
   would refuse the connection). The Compose stack's `control` profile works this way: `RPA_CONTROL_HOST`, optionally
-  `RPA_CONTROL_PORT`, and `tls_cert.pem` and `tls_key.pem` in the secrets folder (`.env.example`).
+  `RPA_CONTROL_PORT`, and `tls_cert.pem` and `tls_key.pem` in the secrets folder (`.env.example`). The image can also
+  make both files, with a private CA for n8n to trust ([First-run files: `init`](#first-run-files-init)).
 - **By a TLS proxy or load balancer in front**: leave both unset; the service listener serves plain HTTP to the proxy,
   and `RPA_CONTROL_PUBLIC_HOSTS` is the proxy's host and port, not the listener's. List the proxy's own addresses in
   `RPA_CONTROL_TRUSTED_PROXIES`. Keep the plain listener on a network only the proxy reaches.
@@ -365,6 +366,59 @@ A Windows machine that is still enrolled when RPA Control restarts with `off` ca
 answered `404`. The RPA Supervisor on it keeps its key, logs `RPA Control at <address> did not take this machine:
 HTTP 404 not_found. It tries again in <n> ms.`, and tries again every 60 to 90 seconds. Once RPA Control runs with
 `on` again, the machine connects at its next try.
+
+### First-run files: `init`
+
+`entrypoint.sh init [--host <name>]...` makes the files a single-host stack needs before RPA Control and its database
+start, and exits. It reads no setting and talks to no database or network. It runs as the image's user `node`, never
+as root. Mount a named volume on each of its three folders:
+
+| Folder | File | Mode | Read by |
+|---|---|---|---|
+| `/var/lib/rpa-control/tls/` (0700) | `tls_cert.pem`: the server certificate, then the CA certificate | 0444 | RPA Control (`RPA_CONTROL_TLS_CERT_FILE`) |
+| | `tls_key.pem`: the server certificate's private key | 0400 | RPA Control (`RPA_CONTROL_TLS_KEY_FILE`) |
+| `/var/lib/rpa-control/database/` (0755) | `database_password`: 32 random bytes in hex, one line | 0444 | RPA Control (`RPA_CONTROL_DATABASE_PASSWORD_FILE`) and the PostgreSQL container |
+| `/var/lib/rpa-control/ca/` (0755) | `ca.pem`: the CA certificate | 0444 | n8n: the **CA Certificate** field of the RPA Control credential |
+
+The certificate comes from a private CA that init makes for it. The CA's private key is never written anywhere, so
+nothing can sign a second certificate under that CA. The certificate names each `--host` (default `rpa-control`), a
+DNS name by the rule of `RPA_CONTROL_PUBLIC_HOSTS`, without a port. It is valid for 10 years from the day before.
+
+init never replaces a file on its own. A second run changes nothing and prints `kept` for each file. If only `ca.pem`
+is missing, init copies it again from `tls_cert.pem`. A set that is half made (a key without its certificate, a key
+that does not fit, a file it cannot read, a `ca.pem` that did not issue the certificate, a certificate that does not
+name every `--host`) is refused with one sentence that names the file and what to do, and nothing is written. When the
+certificate ends within 30 days, or has ended, init says so and still exits 0.
+
+`entrypoint.sh init --new-certificate [--host <name>]...` makes a new CA and certificate in place of the old ones.
+Give n8n the new `ca.pem`, and start RPA Control again. It never touches the database password.
+
+Each line on stderr names one file and whether it was made, kept or replaced. No secret and no file content is
+printed. Exit codes: 0 done, 1 usage, 2 refused.
+
+### A key for work queues without the admin key: `queue-key`
+
+`entrypoint.sh queue-key <queue>[,<queue>...] [--name <name>] [--expires <time>]` makes a client key for work queues
+inside the RPA Control container, next to the service, with the admin key off:
+
+```sh
+docker compose exec control /opt/rpa-control/entrypoint.sh queue-key invoices
+```
+
+In one transaction it makes each queue named that does not exist yet, makes one client key that reaches exactly those
+queues, and writes the audit event `client-key.create` with the actor `container-command`
+([Audit events](../../docs/reference/audit-events.md#events)). It prints the key on stdout, once, bound to the first of
+`RPA_CONTROL_PUBLIC_HOSTS` (`rpa_ck_…@<host>`), the form the RPA Control credential and `setup --control-key-file`
+take. Every other line goes to stderr. The key name defaults to `n8n`. Names, the number of queues (64 at most) and
+the expiry follow the same rules as `control key create --queues`. It works the same with `RPA_CONTROL_MACHINES` on or
+off, refuses a database whose schema is not this build's, and opens no listener.
+
+Who can run it: whoever may run commands in the container. They can already read the database password file and
+write any row, so the command gives them no new right, and it leaves an audit event where a row written by hand leaves
+none. It cannot make a pool, a read-only key, an audit key, an enrollment token or a machine, and it cannot change or
+revoke anything. Those stay with the admin key and the console.
+
+Exit codes: 0 done, 1 a wrong argument (nothing is made), 2 refused (a setting, the schema, the database).
 
 ### Admin API
 

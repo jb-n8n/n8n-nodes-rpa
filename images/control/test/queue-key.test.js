@@ -1,0 +1,300 @@
+// `entrypoint.sh queue-key` (src/queue-key.mjs): work queues and a client key for them alone, made beside the service
+// without the admin key. Without a database: its usage and a refused setting. With a database (skipped, with a message,
+// when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's control-db jobs set it), run as the container runs it, with the
+// service's settings and its own connections: the key works on the queue routes (add, claim) and is refused on another
+// queue; it reaches no pool and none of the machine routes; queues that exist are kept and reused; wrong input is refused
+// before anything is written; the audit event and its actor; nothing but the key on stdout, and the key nowhere else;
+// machine side on and off; a schema that is not this build's; two commands at once. node:test.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { encodeRunMetadata, parseQueueClaimAnswer, secretHash } from '../protocol/messages.mjs';
+import { MAX_KEY_SCOPE } from '../src/client-keys.mjs';
+import { loadConfig } from '../src/config.mjs';
+import { migrate } from '../src/db.mjs';
+import { DEFAULT_KEY_NAME, QUEUE_KEY_ACTOR, QUEUE_KEY_USAGE, runQueueKey } from '../src/queue-key.mjs';
+import { createControl } from '../src/server.mjs';
+import { dbSkip, withDatabase } from './helpers.js';
+import { LOOPBACK, memoryLog, raw, TEST_PASSWORD, upgradeRequest } from './service-helpers.js';
+
+const DB_FILE = '/run/secrets/db-url';
+const RUN = encodeRunMetadata({ workflowId: 'wf1', executionId: 'ex1', mode: 'run', hash: 'a'.repeat(64) });
+const KEY_SHAPE = /^(rpa_ck_[A-Za-z0-9_-]+)@rpa-control$/;
+const root = new URL('../../../', import.meta.url);
+const page = (path) => readFileSync(new URL(path, root), 'utf8');
+
+/** The URL of the test database `name`: the test server's URL with that database. */
+function databaseUrl(name) {
+  const u = new URL(process.env.RPA_CONTROL_TEST_DATABASE_URL);
+  u.pathname = `/${name}`;
+  return u.toString();
+}
+
+/**
+ * Runs the command as the container runs it: the service's settings (RPA_CONTROL_PUBLIC_HOSTS, the database URL file),
+ * RPA_CONTROL_MACHINES as given. Returns the exit code, the lines on stdout and on stderr.
+ */
+async function queueKey(args, { url, machines, env = {} } = {}) {
+  const out = [];
+  const err = [];
+  const code = await runQueueKey(args, {
+    env: {
+      RPA_CONTROL_PUBLIC_HOSTS: 'rpa-control',
+      RPA_CONTROL_DATABASE_URL_FILE: DB_FILE,
+      ...(machines === undefined ? {} : { RPA_CONTROL_MACHINES: machines }),
+      ...env,
+    },
+    readFile: (path) => {
+      if (path !== DB_FILE || url === undefined) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+      return url;
+    },
+    out: (line) => out.push(line),
+    err: (line) => err.push(line),
+  });
+  return { code, out, err, stderr: err.join('\n') };
+}
+
+/** The key alone from stdout (the part before the @), after checking stdout is that one line. */
+function keyOf(r) {
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.out.length, 1, 'one line on stdout');
+  const m = KEY_SHAPE.exec(r.out[0]);
+  assert.ok(m, `stdout is the bound key alone: ${r.out[0].replace(/rpa_ck_[A-Za-z0-9_-]+/, 'rpa_ck_…')}`);
+  assert.ok(!r.stderr.includes(m[1]), 'the key is not on stderr');
+  return m[1];
+}
+
+/** The service's settings for createControl (the database URL is not used: the test pool is). */
+function serviceConfig(machines) {
+  return loadConfig(
+    { RPA_CONTROL_PUBLIC_HOSTS: 'rpa-control', RPA_CONTROL_DATABASE_URL_FILE: DB_FILE, ...(machines === undefined ? {} : { RPA_CONTROL_MACHINES: machines }) },
+    { readFile: () => `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control` },
+  );
+}
+
+async function withService(pool, machines, fn) {
+  const mem = memoryLog();
+  const control = createControl({ config: serviceConfig(machines), pool, log: mem.log, deliverAudit: false });
+  await control.listen(LOOPBACK);
+  try {
+    await fn(control.address('service'));
+  } finally {
+    await control.close(0);
+  }
+}
+
+async function call(base, method, path, { auth, body } = {}) {
+  const headers = {};
+  if (auth !== undefined) headers.Authorization = `Bearer ${auth}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  return { status: res.status, text, json: text ? JSON.parse(text) : undefined };
+}
+
+const add = (service, key, queue) => call(service, 'POST', `/v1/queues/${queue}/items`, { auth: key, body: { items: [{ payload: { n: 1 } }] } });
+const claim = (service, key, queue) => call(service, 'POST', `/v1/queues/${queue}/next`, { auth: key, body: { max: 5, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 5 } });
+const count = async (pool, table) => (await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
+const events = async (pool) => (await pool.query('SELECT event FROM audit_outbox ORDER BY seq')).rows.map((r) => r.event);
+
+// ---- Without a database
+
+test('usage: no queue, an unknown option, a missing value, two queue lists, a bad --expires: exit 1, the usage on stderr, nothing on stdout', async () => {
+  const cases = [
+    [[], 'queue-key needs the queues the key reaches, comma-separated'],
+    [[','], 'queue-key needs the queues the key reaches, comma-separated'],
+    [['invoices', '--pools', 'finance'], '"--pools" is not an option of queue-key'],
+    [['invoices', '--read-only'], '"--read-only" is not an option of queue-key'],
+    [['invoices', '--audit'], '"--audit" is not an option of queue-key'],
+    [['invoices', '--name'], '--name needs a value'],
+    [['invoices', 'orders'], 'give the queues once, comma-separated: queue-key invoices,orders'],
+    [['invoices', '--expires', 'tomorrow'], '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)'],
+    [['invoices', '--expires', '2027-02-31'], '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)'],
+  ];
+  for (const [args, message] of cases) {
+    const r = await queueKey(args);
+    assert.equal(r.code, 1, `${args.join(' ')}: ${r.stderr}`);
+    assert.deepEqual(r.err, [message, QUEUE_KEY_USAGE], args.join(' '));
+    assert.deepEqual(r.out, []);
+  }
+});
+
+test('a setting that is missing or wrong is refused in the service\'s own sentence: exit 2, nothing on stdout', async () => {
+  const noHosts = await queueKey(['invoices'], { url: 'postgres://u:p@127.0.0.1:1/db', env: { RPA_CONTROL_PUBLIC_HOSTS: '' } });
+  assert.equal(noHosts.code, 2);
+  assert.match(noHosts.stderr, /^RPA_CONTROL_PUBLIC_HOSTS is required/);
+  assert.deepEqual(noHosts.out, []);
+  const noFile = await queueKey(['invoices']);
+  assert.equal(noFile.code, 2);
+  assert.equal(noFile.stderr, 'cannot read RPA_CONTROL_DATABASE_URL_FILE (ENOENT)');
+  assert.deepEqual(noFile.out, []);
+});
+
+test('the docs name the actor and say who can run queue-key and what it cannot make', () => {
+  const auditPage = page('docs/reference/audit-events.md');
+  assert.match(auditPage, new RegExp(`^\\| \`actor\` \\| Who did it: .*\`${QUEUE_KEY_ACTOR}\``, 'm'), 'the actor list');
+  assert.match(auditPage, /^\| `client-key\.create` \|.*`queue-key`.*`queuesMade`/m, 'the event row');
+  const readme = page('images/control/README.md');
+  assert.match(readme, /^### First-run files: `init`$/m);
+  assert.match(readme, /^### A key for work queues without the admin key: `queue-key`$/m);
+  assert.match(readme, /whoever may run commands in the container/);
+  assert.match(page('docs/reference/security.md'), /entrypoint\.sh queue-key`\). That is not a new right/);
+});
+
+// ---- With a database
+
+test('queue-key makes the queue and a key for it alone: stdout is the key, it adds and claims there, is refused on another queue, reaches no pool and no machine route', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool, name) => {
+    await migrate(pool, { log: () => {} });
+    await pool.query("INSERT INTO queues (name) VALUES ('orders')");
+    await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-01', 'finance', 'key-of-pc-01', 'active')");
+    const r = await queueKey(['invoices'], { url: databaseUrl(name) });
+    const key = keyOf(r);
+    assert.deepEqual(r.err.slice(0, 1), ['made work queue invoices']);
+    assert.match(r.err[1], new RegExp(`^Client key ${DEFAULT_KEY_NAME} \\([0-9a-f-]{36}\\) reaches the work queues invoices and nothing else, with no expiry\\. It is on stdout, shown this once: paste it into the RPA Control credential in n8n\\.$`));
+    assert.equal(r.err.length, 2);
+
+    const { rows } = await pool.query('SELECT name, pools, queues, audit, read_pools, created_by, expires_at, hash FROM client_keys');
+    assert.equal(rows.length, 1);
+    assert.deepEqual(
+      { ...rows[0], hash: undefined },
+      { name: 'n8n', pools: [], queues: ['invoices'], audit: false, read_pools: [], created_by: QUEUE_KEY_ACTOR, expires_at: null, hash: undefined },
+    );
+    assert.equal(rows[0].hash, secretHash(key), 'only the hash is stored');
+    assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name')).rows.map((q) => q.name), ['invoices', 'orders']);
+
+    // One audit event: client-key.create with the actor of its own; never the key or its hash.
+    const written = await events(pool);
+    assert.equal(written.length, 1);
+    const [event] = written;
+    assert.equal(event.event, 'client-key.create');
+    assert.equal(event.actor, QUEUE_KEY_ACTOR);
+    assert.deepEqual(event.queuesMade, ['invoices']);
+    assert.deepEqual({ name: event.clientKey.name, pools: event.clientKey.pools, queues: event.clientKey.queues }, { name: 'n8n', pools: [], queues: ['invoices'] });
+    assert.equal(event.user, undefined);
+    assert.equal(event.via, undefined);
+    const text = JSON.stringify(event);
+    assert.ok(!text.includes(key) && !text.includes(secretHash(key)), 'no key and no hash in the event');
+
+    await withService(pool, 'on', async (service) => {
+      assert.equal((await add(service, key, 'invoices')).status, 200, 'add');
+      const claimed = await claim(service, key, 'invoices');
+      assert.equal(claimed.status, 200, claimed.text);
+      assert.equal(parseQueueClaimAnswer(claimed.text).items.length, 1, 'claim');
+      for (const queue of ['orders', 'nowhere']) {
+        const refused = await add(service, key, queue);
+        assert.deepEqual([refused.status, refused.json.error], [403, 'forbidden'], queue);
+        assert.equal((await claim(service, key, queue)).status, 403, queue);
+      }
+      // No pool: the machine list and the capacity show nothing, and a connect to the pool is refused.
+      const machines = await call(service, 'GET', '/v1/machines', { auth: key });
+      assert.deepEqual([machines.status, machines.json.machines], [200, []]);
+      const pools = await call(service, 'GET', '/v1/pools', { auth: key });
+      assert.deepEqual([pools.status, pools.json.pools], [200, []]);
+      for (const query of ['pool=finance', 'machine=PC-01']) {
+        const connect = await raw(service, upgradeRequest(`/v1/connect?${query}`, `Authorization: Bearer ${key}\r\nX-RPA-Run: ${RUN}\r\n`));
+        assert.match(connect.data, /^HTTP\/1\.1 403 /, query);
+      }
+    });
+  });
+});
+
+test('machine side off: queue-key works the same, and its key works on the queue routes', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool, name) => {
+    await migrate(pool, { log: () => {} });
+    const r = await queueKey(['invoices,orders', '--name', 'billing'], { url: databaseUrl(name), machines: 'off' });
+    const key = keyOf(r);
+    assert.deepEqual(r.err.slice(0, 2), ['made work queue invoices', 'made work queue orders']);
+    const { rows } = await pool.query('SELECT name, pools, queues, read_pools, created_by FROM client_keys');
+    assert.deepEqual(rows, [{ name: 'billing', pools: [], queues: ['invoices', 'orders'], read_pools: [], created_by: QUEUE_KEY_ACTOR }]);
+    await withService(pool, 'off', async (service) => {
+      for (const queue of ['invoices', 'orders']) {
+        assert.equal((await add(service, key, queue)).status, 200, queue);
+        assert.equal(parseQueueClaimAnswer((await claim(service, key, queue)).text).items.length, 1, queue);
+      }
+      assert.equal((await call(service, 'GET', '/v1/machines', { auth: key })).status, 404, 'no machine side');
+    });
+  });
+});
+
+test('queues that exist are kept and reused, without regard to ASCII case; --expires and --name', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool, name) => {
+    await migrate(pool, { log: () => {} });
+    await pool.query("INSERT INTO queues (name) VALUES ('Invoices')");
+    const url = databaseUrl(name);
+    const first = await queueKey(['invoices, orders', '--name', 'billing', '--expires', '2999-01-01'], { url });
+    const key = keyOf(first);
+    assert.deepEqual(first.err.slice(0, 2), ['made work queue orders', 'kept work queue Invoices: it existed']);
+    assert.match(first.err[2], /^Client key billing \([0-9a-f-]{36}\) reaches the work queues invoices, orders and nothing else, until 2999-01-01T00:00:00\.000Z\. /);
+    assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name')).rows.map((q) => q.name), ['Invoices', 'orders'], 'no second invoices');
+    const second = await queueKey(['orders'], { url });
+    keyOf(second);
+    assert.deepEqual(second.err.slice(0, 1), ['kept work queue orders: it existed']);
+    assert.equal(await count(pool, 'queues'), 2);
+    const keys = (await pool.query('SELECT name, queues, expires_at FROM client_keys ORDER BY created_at, name')).rows;
+    assert.deepEqual(keys.map((k) => [k.name, k.queues, k.expires_at?.toISOString() ?? null]), [['billing', ['invoices', 'orders'], '2999-01-01T00:00:00.000Z'], ['n8n', ['orders'], null]]);
+    assert.deepEqual((await events(pool)).map((e) => [e.event, e.actor, e.queuesMade]), [['client-key.create', QUEUE_KEY_ACTOR, ['orders']], ['client-key.create', QUEUE_KEY_ACTOR, []]]);
+    await withService(pool, undefined, async (service) => {
+      assert.equal((await add(service, key, 'INVOICES')).status, 200, 'the kept queue, by any case');
+    });
+  });
+});
+
+test('a wrong name, too many names, a duplicate, an expiry in the past: exit 1 in the admin API\'s own sentence, nothing written', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool, name) => {
+    await migrate(pool, { log: () => {} });
+    const url = databaseUrl(name);
+    const many = Array.from({ length: MAX_KEY_SCOPE + 1 }, (_, i) => `q${i}`).join(',');
+    const listRule = `queues must be a list of at most ${MAX_KEY_SCOPE} names (1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit).`;
+    const cases = [
+      [['bad name!'], listRule],
+      [['invoices,-x'], listRule],
+      [[many], listRule],
+      [['invoices,INVOICES'], 'queues names one name twice.'],
+      [['invoices', '--name', 'bad name'], 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.'],
+      [['invoices', '--expires', '2020-01-01'], 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.'],
+    ];
+    for (const [args, message] of cases) {
+      const r = await queueKey(args, { url });
+      assert.equal(r.code, 1, `${args.join(' ')}: ${r.stderr}`);
+      assert.deepEqual(r.err, [`${message} Nothing was made.`], args.join(' '));
+      assert.deepEqual(r.out, []);
+    }
+    assert.deepEqual([await count(pool, 'queues'), await count(pool, 'client_keys'), await count(pool, 'audit_outbox')], [0, 0, 0], 'nothing written');
+  });
+});
+
+test('a database whose schema is not this build\'s is refused in one sentence, and nothing is made', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool, name) => {
+    const r = await queueKey(['invoices'], { url: databaseUrl(name) });
+    assert.equal(r.code, 2, r.stderr);
+    assert.deepEqual(r.out, []);
+    assert.equal(r.err.length, 1, r.stderr);
+    assert.match(r.err[0], /^the database schema is behind this build \(0 of \d+ migrations applied\): .* Nothing was made\.$/);
+    assert.equal((await pool.query("SELECT to_regclass('queues') AS t")).rows[0].t, null, 'not migrated by it');
+  });
+});
+
+test('two commands at once for the same new queue: one queue, two keys that both reach it, one event says it made it; opposite orders do not deadlock', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool, name) => {
+    await migrate(pool, { log: () => {} });
+    const url = databaseUrl(name);
+    const [a, b] = await Promise.all([queueKey(['shared'], { url }), queueKey(['shared'], { url })]);
+    const keys = [keyOf(a), keyOf(b)];
+    assert.equal(await count(pool, 'queues'), 1);
+    assert.equal(await count(pool, 'client_keys'), 2);
+    const made = (await events(pool)).map((e) => e.queuesMade);
+    assert.deepEqual(made.flat(), ['shared'], 'exactly one of them made it');
+    assert.equal(made.length, 2, 'one event each');
+    assert.deepEqual([a.err[0], b.err[0]].sort(), ['kept work queue shared: it existed', 'made work queue shared']);
+
+    const [c, d] = await Promise.all([queueKey(['left,right'], { url }), queueKey(['right,left'], { url })]);
+    keyOf(c);
+    keyOf(d);
+    assert.equal(await count(pool, 'queues'), 3);
+    assert.equal(await count(pool, 'client_keys'), 4);
+    await withService(pool, undefined, async (service) => {
+      for (const key of keys) assert.equal((await add(service, key, 'shared')).status, 200);
+    });
+  });
+});

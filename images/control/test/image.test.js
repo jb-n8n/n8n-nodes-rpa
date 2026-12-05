@@ -1,10 +1,11 @@
 // The RPA Control image. The first group reads the Dockerfile and the lockfile as text (no docker). The second runs the
 // built image and needs `docker` and RPA_CONTROL_IMAGE=<tag>: the ci.yml job `control-image` builds it and sets both
 // (without RPA_CONTROL_IMAGE those tests are skipped). No database is needed: the service is started without settings,
-// and every run ends at once. node:test.
+// and every run ends at once; `init` runs on named volumes of its own, removed afterwards. node:test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,15 +20,16 @@ const IMAGE = process.env.RPA_CONTROL_IMAGE;
 const skip = IMAGE ? false : 'RPA_CONTROL_IMAGE is not set (the ci.yml job control-image sets it after building the image)';
 const TIMEOUT = 60_000;
 
-/** `docker run --rm` with the hardening compose and Kubernetes apply, then `args`. */
-function run(args, { env = [], image = IMAGE } = {}) {
+/** `docker run --rm` with the hardening compose and Kubernetes apply, then `args`. mounts: -v values. */
+function run(args, { env = [], image = IMAGE, mounts = [] } = {}) {
   const flags = ['run', '--rm', '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true'];
   for (const e of env) flags.push('-e', e);
+  for (const m of mounts) flags.push('-v', m);
   const r = spawnSync('docker', [...flags, image, ...args], { encoding: 'utf8', timeout: TIMEOUT });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
-function shell(command) {
-  const r = spawnSync('docker', ['run', '--rm', '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--entrypoint', 'sh', IMAGE, '-c', command], { encoding: 'utf8', timeout: TIMEOUT });
+function shell(command, { mounts = [] } = {}) {
+  const r = spawnSync('docker', ['run', '--rm', '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', ...mounts.flatMap((m) => ['-v', m]), '--entrypoint', 'sh', IMAGE, '-c', command], { encoding: 'utf8', timeout: TIMEOUT });
   return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
 }
 
@@ -38,6 +40,14 @@ test('the Dockerfile pins its base image by digest, runs as a non-root user and 
   assert.match(dockerfile, /^RUN chown root:root \/tmp && chmod 1777 \/tmp$/m);
   assert.match(dockerfile, /^VOLUME \["\/tmp"\]$/m);
   assert.ok(dockerfile.indexOf('chmod 1777 /tmp') < dockerfile.indexOf('VOLUME ["/tmp"]'), 'build steps after a VOLUME line discard their changes to it');
+});
+
+test('the Dockerfile makes the three folders init writes, owned by node: tls 0700, database and ca 0755, not volumes', () => {
+  assert.match(dockerfile, /^RUN mkdir -p \/var\/lib\/rpa-control\/tls \/var\/lib\/rpa-control\/database \/var\/lib\/rpa-control\/ca \\$/m);
+  assert.match(dockerfile, /^ {2}&& chown node:node \/var\/lib\/rpa-control\/tls \/var\/lib\/rpa-control\/database \/var\/lib\/rpa-control\/ca \\$/m);
+  assert.match(dockerfile, /^ {2}&& chmod 0700 \/var\/lib\/rpa-control\/tls && chmod 0755 \/var\/lib\/rpa-control \/var\/lib\/rpa-control\/database \/var\/lib\/rpa-control\/ca$/m);
+  assert.ok(dockerfile.indexOf('/var/lib/rpa-control/tls') < dockerfile.indexOf('USER node'), 'made as root, before USER node');
+  assert.doesNotMatch(dockerfile, /^VOLUME .*rpa-control/m);
 });
 
 const PROTOCOL = ['errors.mjs', 'limits.mjs', 'messages.mjs', 'resumable.mjs', 'ws.mjs'];
@@ -177,4 +187,32 @@ test('a secret in the environment is refused at start, and the log line does not
   assert.equal(r.status, 1);
   assert.match(r.stdout, /RPA_CONTROL_DATABASE_PASSWORD_FILE/);
   assert.ok(!r.stdout.includes(value) && !r.stderr.includes(value));
+});
+
+test('init writes its files on empty named volumes as the non-root user, with their modes; a second run keeps them; stdout stays empty', { skip, timeout: 3 * TIMEOUT }, () => {
+  const id = randomBytes(4).toString('hex');
+  const volumes = ['tls', 'database', 'ca'].map((folder) => [`rpa-control-init-test-${folder}-${id}`, `/var/lib/rpa-control/${folder}`]);
+  const mounts = volumes.map(([name, path]) => `${name}:${path}`);
+  try {
+    const first = run(['init'], { mounts });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(first.stdout, '', 'nothing on stdout');
+    for (const file of ['database/database_password', 'tls/tls_key.pem', 'tls/tls_cert.pem', 'ca/ca.pem']) {
+      assert.match(first.stderr, new RegExp(`^made /var/lib/rpa-control/${file}\\b`, 'm'), file);
+    }
+    assert.doesNotMatch(first.stderr, /PRIVATE KEY|BEGIN/, 'no file content on stderr');
+    const second = run(['init'], { mounts });
+    assert.equal(second.status, 0, second.stderr);
+    assert.doesNotMatch(second.stderr, /^made /m, 'nothing made the second time');
+    assert.equal((second.stderr.match(/^kept /gm) ?? []).length, 4, second.stderr);
+    const listing = shell('cd /var/lib/rpa-control && stat -c "%U %a %n" tls tls/tls_key.pem tls/tls_cert.pem database database/database_password ca ca/ca.pem && ls -A database', { mounts });
+    assert.equal(listing.status, 0, listing.stderr);
+    assert.deepEqual(listing.stdout.split('\n'), [
+      'node 700 tls', 'node 400 tls/tls_key.pem', 'node 444 tls/tls_cert.pem',
+      'node 755 database', 'node 444 database/database_password', 'node 755 ca', 'node 444 ca/ca.pem',
+      'database_password',
+    ]);
+  } finally {
+    spawnSync('docker', ['volume', 'rm', '-f', ...volumes.map(([name]) => name)], { encoding: 'utf8', timeout: TIMEOUT });
+  }
 });

@@ -100,7 +100,7 @@ export const KUBERNETES_SERVICE_LINK =
 /** A name that holds a secret by its look: these must come from a file. */
 const SECRET_NAME = /_(?:KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIALS?)$/;
 
-const MAX_PUBLIC_HOSTS = 32;
+export const MAX_PUBLIC_HOSTS = 32;
 const DEFAULT_SERVICE_PORT = 8080;
 const DEFAULT_ADMIN_HOST = '127.0.0.1';
 const DEFAULT_ADMIN_PORT = 8081;
@@ -126,8 +126,8 @@ const value = (env, name) => {
   return typeof v === 'string' ? v.trim() : '';
 };
 
-/** One public host name as the audience line writes it, or undefined when it is not one. */
-function publicHost(raw) {
+/** One public host name as the audience line writes it, or undefined when it is not one. init.mjs holds --host to it. */
+export function publicHost(raw) {
   const text = raw.toLowerCase();
   if (text.length < 1 || text.length > 253 || !/^[a-z0-9.:-]+$/.test(text)) return undefined;
   const m = /^([^:]+)(?::([1-9][0-9]{0,4}))?$/.exec(text);

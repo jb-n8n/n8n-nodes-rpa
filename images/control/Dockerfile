@@ -1,6 +1,6 @@
 # The RPA Control image: the service (src/, its migrations), its dependencies (pg; openid-client for the console's sign-in)
-# installed from package-lock.json, and the entrypoint. Runs as the base image's non-root user `node` and writes only /tmp, so the root file system can be
-# read-only. The protocol fixtures, the reference machine and the tests are not in the image (.dockerignore; nothing below copies them).
+# installed from package-lock.json, and the entrypoint. Runs as the base image's non-root user `node` and writes only /tmp (and `init`, the
+# volumes mounted under /var/lib/rpa-control), so the root file system can be read-only. The protocol fixtures, the reference machine and the tests are not in the image (.dockerignore; nothing below copies them).
 # npm ci checks every package against the lockfile's integrity hashes, so the container downloads nothing at start.
 # Build context: this directory (images/control). Compose and Kubernetes run this same image; a database is not in it.
 # Base image pinned by digest (the tag is kept for readability); Dependabot proposes digest updates. The service needs
@@ -35,6 +35,15 @@ EXPOSE 8080
 # Root-owned 1777, like a normal /tmp. Kubernetes ignores VOLUME; the chart mounts an emptyDir there.
 RUN chown root:root /tmp && chmod 1777 /tmp
 VOLUME ["/tmp"]
+
+# The three folders `entrypoint.sh init` writes (src/init.mjs), owned by `node` so that an empty named volume mounted on
+# one is writable by the non-root process (Docker gives a new named volume the folder's owner and mode): tls (the server
+# certificate and its key, read by RPA Control only: 0700), database (the database password, also read by the
+# PostgreSQL container's own user: 0755) and ca (the CA certificate n8n trusts: 0755). Without a volume they stay empty,
+# read-only with the root file system. Not declared as volumes: `serve` needs none of them.
+RUN mkdir -p /var/lib/rpa-control/tls /var/lib/rpa-control/database /var/lib/rpa-control/ca \
+  && chown node:node /var/lib/rpa-control/tls /var/lib/rpa-control/database /var/lib/rpa-control/ca \
+  && chmod 0700 /var/lib/rpa-control/tls && chmod 0755 /var/lib/rpa-control /var/lib/rpa-control/database /var/lib/rpa-control/ca
 
 # Healthy when /healthz on the service listener answers 200: the process runs and has a database connection.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=3 CMD ["node", "/opt/rpa-control/healthcheck.mjs"]
