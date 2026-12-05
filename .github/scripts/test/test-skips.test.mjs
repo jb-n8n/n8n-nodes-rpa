@@ -36,7 +36,7 @@ const CONTROL_DB_URL = (role) => new RegExp(`^postgres://rpa_control_${role}:\\$
 // [file, condition, where it is false]
 const SKIPS = [
   // vitest
-  ['packages/engine/test/e2e-sap-ui5.test.ts', '!process.env.SANDBOX_UI5', { job: 'ci.yml engine', env: ['SANDBOX_UI5', "${{ github.event_name == 'schedule' && '1' || '' }}"] }],
+  ['packages/engine/test/e2e-sap-ui5.browser.test.ts', '!process.env.SANDBOX_UI5', { job: 'ci.yml engine', env: ['SANDBOX_UI5', "${{ github.event_name == 'schedule' && '1' || '' }}"] }],
   ['packages/n8n-nodes-rpa/test/guard-store.test.ts', '!process.env.REDIS_URL', { job: 'ci.yml packages', env: ['REDIS_URL', 'redis://localhost:6379/15'] }],
   ['packages/n8n-nodes-rpa/test/description.test.ts', '!existsSync(DIST_NODE)', { job: 'ci.yml packages', why: "the package's test script compiles the node before vitest runs" }],
   ['packages/n8n-nodes-rpa/test/lazy-engine.test.ts', '!built', { job: 'ci.yml packages', why: "the package's test script compiles the node before vitest runs" }],

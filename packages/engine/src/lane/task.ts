@@ -1,5 +1,5 @@
 // Evaluation order matters: the agent lane (agent tools → sign-in handlers) loads before steps/run.js, exactly as when
-// this file imported agent/loop.js first. test/task.test.ts mocks steps/run.js and relies on that order.
+// this file imported agent/loop.js first. test/task.browser.test.ts mocks steps/run.js and relies on that order.
 import { agentLane, finishLane } from './agent-lane.js';
 import type { ChatMessage, ChatModel } from '../agent/model.js';
 import type { Session } from '../browser/session.js';

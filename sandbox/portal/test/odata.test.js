@@ -21,7 +21,7 @@ const cookie = `${SAP_LOGON.cookie}=session-one`;
 const tokenOf = async (path = '', method = 'HEAD', c = cookie) =>
   (await fetch(`${base}${SERVICE_ROOT}${path}`, { method, headers: { cookie: c, 'x-csrf-token': 'Fetch' } })).headers.get('x-csrf-token');
 const FIXTURE = readFileSync(new URL('./fixtures/ui5-batch-documented.txt', import.meta.url), 'utf8');
-// Written by packages/engine/test/e2e-sap-ui5.test.ts with SANDBOX_UI5_RECORD=1: every $batch body real UI5 1.148.10 sent, joined.
+// Written by packages/engine/test/e2e-sap-ui5.browser.test.ts with SANDBOX_UI5_RECORD=1: every $batch body real UI5 1.148.10 sent, joined.
 const RECORDED = new URL('./fixtures/ui5-batch-recorded.txt', import.meta.url);
 const post = (body, token, boundary = /^--(\S+)/.exec(body)[1]) => fetch(`${base}${SERVICE_ROOT}/$batch`, {
   method: 'POST', body, headers: { cookie, ...(token ? { 'x-csrf-token': token } : {}), 'content-type': `multipart/mixed; boundary=${boundary}` },
