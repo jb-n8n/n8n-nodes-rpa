@@ -14,6 +14,7 @@ import { APPROVER } from './fixtures.js';
 import { harness } from './harness.js';
 import { QUEUE_EXAMPLE, readOptions, USAGE, WITH_QUEUE_ONLY } from '../setup/options.mjs';
 import { QUEUE_NO_PROJECT } from '../setup/queue.mjs';
+import { fakeQueueControl } from './queue-control-fake.js';
 import { BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, CONTROL_CONNECTED, CONTROL_REFUSED, QUEUE_CONNECTED, QUEUE_REFUSED, Cred, Wf, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
 import { ENV, setup, Fake, formsOf, credsOf, cliCreds, credOf, keyParts, publicOf, keyIdOf, KEY_ID_TODAY, count, expectNoSecrets, cliRoots, cleanCliRoots, cliN8n, imports, expectFilesGone, plain, lines } from './setup-helpers.js';
 
@@ -403,6 +404,44 @@ describe('--queue: the RPA Queue credential from RPA_QUEUE_KEY or a key file, st
     expect(again.stdout).toContain(`Your project has the RPA Queue credential "RPA Queue" (id ${queue.id}): it was kept as it is, so https://queue.example.com:443 and the key in --queue-key-file were not used. To use them, change its RPA Queue URL and Client Key in n8n.`);
     expect(again.out).not.toContain('Made "RPA Queue".');
     expectNoSecrets(again.out, [key]);
+  });
+
+  it("--queue at an address that answers as RPA Control: stops before anything is sent to n8n, in the words of the credential's test, and sends the client key nowhere", async () => {
+    const answers = [
+      { status: 401, body: { error: 'unauthorized', message: 'The client key is not valid.' } },
+      { status: 503, body: { error: 'not_leader', message: 'This replica of RPA Control does not lead.' }, headers: { 'Retry-After': '1' } },
+    ];
+    for (const answer of answers) {
+      const fake = await n8n();
+      const control = await fakeQueueControl((q) => (q.path === '/v1/machines' ? answer : undefined));
+      try {
+        const key = newKey();
+        const r = await run(['setup', '--verbose', '--url', fake.url, '--queue', control.url], withKey(key));
+        expect(r.code, r.out).toBe(2);
+        expect(r.out).toContain(`The service at ${control.url} is RPA Control, not RPA Queue: give RPA Queue's address with a client key made in RPA Queue, or keep the RPA Control credential on workflows saved on 0.3.0. Nothing was sent to n8n.`);
+        expect(fake.state.requests).toEqual([]);
+        expect(control.seen.map((q) => [q.method, q.path, q.authorization])).toEqual([['GET', '/v1/machines', undefined]]);
+        expectNoSecrets(r.out, [key]);
+      } finally {
+        await control.close();
+      }
+    }
+  });
+
+  it("--queue at an address that answers the machine list as RPA Queue does (404 not_found): the credential is made as before", async () => {
+    const fake = await n8n();
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const queueService = await fakeQueueControl(() => undefined);
+    try {
+      const key = newKey();
+      const r = await run(['setup', '--verbose', '--url', fake.url, '--queue', queueService.url], withKey(key));
+      expect(r.code, r.out).toBe(0);
+      expect(queueOf(fake)).toEqual([expect.objectContaining({ data: { url: queueService.url, clientKey: `${key}@127.0.0.1:${queueService.port}` } })]);
+      expect(queueService.seen.map((q) => [q.method, q.path, q.authorization])).toEqual([['GET', '/v1/machines', undefined]]);
+      expectNoSecrets(r.out, [key]);
+    } finally {
+      await queueService.close();
+    }
   });
 
   it('--queue alone: a key RPA Queue refuses is said with its reason, and the run ends with 0', async () => {

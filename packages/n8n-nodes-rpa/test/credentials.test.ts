@@ -1242,7 +1242,7 @@ describe('RPA Queue credential', () => {
     expect(fields).toEqual([
       {
         displayName: 'RPA Queue URL', name: 'url', type: 'string', default: '', required: true, noDataExpression: true, placeholder: 'https://queue.example.com',
-        description: 'The address of RPA Queue with its host name: https://, and http:// only for localhost and 127.0.0.1. No user name or password, IPv6 address or path. It must be the address after the @ of the Client Key.',
+        description: "The address of RPA Queue with its host name: https://, and http:// only for localhost and 127.0.0.1. No user name or password, IPv6 address or path. It must be the address after the @ of the Client Key. RPA Control's address does not go here: the test of this credential fails on it.",
       },
       {
         displayName: 'Client Key', name: 'clientKey', type: 'string', typeOptions: { password: true }, default: '', required: true, noDataExpression: true, placeholder: 'rpa_ck_…@queue.example.com',
@@ -1303,7 +1303,7 @@ describe('RPA Queue credential', () => {
     }
   });
 
-  it('the credential test asks /healthz without the key, then the review list with it: 200 passes, 401 is a key not accepted, 403 a key that is not for queues, any other answer another service', async () => {
+  it('the credential test asks /healthz and the machine list without the key, then the review list with it: 200 passes, 401 is a key not accepted, 403 a key that is not for queues, any other answer another service', async () => {
     const protocol = await loadControlProtocol();
     const key = newKey();
     const none = () => readInstancePolicy({ env: {} });
@@ -1326,7 +1326,57 @@ describe('RPA Queue credential', () => {
         const r = await rpaQueueTestResult(q.credential(key), protocol, { timeoutMs: 2000 }, none);
         expect(r, name).toEqual(expected(q.url));
         for (const word of [said, key, 'please_paste']) expect(r.message, name).not.toContain(word);
-        expect(q.seen.map((s) => [s.method, s.path, s.authorization]), name).toEqual([['GET', '/healthz', undefined], ['GET', '/v1/review', `Bearer ${key}`]]);
+        // The machine list is asked without the key, and answered 404 not_found here, as RPA Queue answers it.
+        expect(q.seen.map((s) => [s.method, s.path, s.authorization]), name).toEqual([['GET', '/healthz', undefined], ['GET', '/v1/machines', undefined], ['GET', '/v1/review', `Bearer ${key}`]]);
+      } finally {
+        await q.close();
+      }
+    }
+  });
+
+  it("says when the address is RPA Control's, from its answers to the machine list asked without the key, and then sends the key nowhere; any other answer there changes nothing", async () => {
+    const protocol = await loadControlProtocol();
+    const key = newKey();
+    const none = () => readInstancePolicy({ env: {} });
+    const isControl = (at: string) =>
+      `The service at ${at} is RPA Control, not RPA Queue: give RPA Queue's address with a client key made in RPA Queue, or keep the RPA Control credential on workflows saved on 0.3.0.`;
+    const passed = (at: string) => ({ status: 'OK', message: `Connected to RPA Queue at ${at}: it accepted the client key.` });
+    const answering = (machines: QueueReply | undefined): QueueHandler => (s) =>
+      s.path === '/healthz' ? ok({ status: 'ok' }) : s.path === '/v1/machines' ? machines : s.path === '/v1/review' ? ok({ items: [], total: 0 }) : undefined;
+    // RPA Control: 401 unauthorized for a request without a key (the replica that leads), 503 not_leader (one that does not).
+    const control: [string, QueueReply][] = [
+      ['401 unauthorized', { status: 401, body: { error: 'unauthorized', message: 'The client key is not valid.' }, headers: { 'WWW-Authenticate': 'Bearer' } }],
+      ['503 not_leader', { status: 503, body: { error: 'not_leader', message: 'This replica of RPA Control does not lead.' }, headers: { 'Retry-After': '1' } }],
+    ];
+    for (const [name, machines] of control) {
+      const q = await fakeQueueControl(answering(machines));
+      try {
+        const r = await rpaQueueTestResult(q.credential(key), protocol, { timeoutMs: 2000 }, none);
+        expect(r, name).toEqual({ status: 'Error', message: isControl(q.url) });
+        expect(q.seen.map((s) => [s.method, s.path, s.authorization]), name).toEqual([['GET', '/healthz', undefined], ['GET', '/v1/machines', undefined]]);
+      } finally {
+        await q.close();
+      }
+    }
+    // RPA Queue (404 not_found), something else at the address, a redirect, no answer: the test goes on as before.
+    const other: [string, QueueReply | undefined][] = [
+      ['404 not_found, as RPA Queue answers', undefined],
+      ['404 of another server', { status: 404, body: 'Not Found' }],
+      ['401 without the protocol\'s answer', { status: 401, body: '<html>Sign in</html>' }],
+      ['401 with a word of its own', { status: 401, body: { error: 'please_sign_in', message: 'x' } }],
+      ['200', ok({ machines: [] })],
+      ['403 forbidden', { status: 403, body: { error: 'forbidden', message: 'x' } }],
+      ['503 without not_leader', { status: 503, body: { error: 'internal_error', message: 'x' } }],
+      ['a redirect', { status: 302, body: { error: 'unauthorized', message: 'x' }, headers: { Location: 'https://rpa.example.com/v1/machines' } }],
+      ['a dropped connection', 'drop'],
+      ['no answer', 'hang'],
+    ];
+    for (const [name, machines] of other) {
+      const q = await fakeQueueControl(answering(machines));
+      try {
+        const r = await rpaQueueTestResult(q.credential(key), protocol, { timeoutMs: 2000 }, none);
+        expect(r, name).toEqual(passed(q.url));
+        expect(q.seen.map((s) => [s.method, s.path, s.authorization]), name).toEqual([['GET', '/healthz', undefined], ['GET', '/v1/machines', undefined], ['GET', '/v1/review', `Bearer ${key}`]]);
       } finally {
         await q.close();
       }

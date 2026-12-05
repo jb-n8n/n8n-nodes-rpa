@@ -195,8 +195,9 @@ export async function rpaControlTestResult(
 
 /**
  * The RPA Queue test: the credential's fields read by the same code as RPA Control's (rpaControlConfig with RPA_QUEUE:
- * the same address rule, and the key must belong to the RPA Queue URL's address), then /healthz and GET /v1/review with
- * the key at that address only (control.ts checkRpaQueue). No message holds the client key. An invalid instance policy,
+ * the same address rule, and the key must belong to the RPA Queue URL's address), then /healthz, GET /v1/machines
+ * without the key (an address that answers as RPA Control fails, and the key is not sent) and GET /v1/review with the
+ * key at that address only (control.ts checkRpaQueue). No message holds the client key. An invalid instance policy,
  * or one whose services.queue does not list the address, refuses the test before any connection.
  */
 export async function rpaQueueTestResult(

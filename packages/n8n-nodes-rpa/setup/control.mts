@@ -12,7 +12,9 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadControlProtocol, RPA_CONTROL, RPA_QUEUE, rpaControlConfig, type RpaService } from '../nodes/Playwright/control.js';
+import {
+  answersAsRpaControl, loadControlProtocol, queueAddressIsControl, RPA_CONTROL, RPA_QUEUE, rpaControlConfig, type RpaService,
+} from '../nodes/Playwright/control.js';
 import { clean, type Client } from './n8n-api.mjs';
 import { detail, redactor, say, Stop, warn } from './io.mjs';
 import { CONTROL, type Inputs, type Options, QUEUE } from './options.mjs';
@@ -109,8 +111,9 @@ export const QUEUE_KEY_TWICE = 'Give the RPA Queue client key once: in RPA_QUEUE
 /**
  * --queue, its client key (RPA_QUEUE_KEY, or the file --queue-key-file names) and --queue-ca-file read and checked:
  * undefined without --queue. RPA_QUEUE_KEY is registered with the redactor before this runs (setup.mts readInputs), as
- * RPA_BROWSER_TOKEN is. Stops (exit 2) before anything is sent: no key, a key in both places, a file it cannot read, a
- * value the node would refuse (a key in a flag is refused earlier, by readOptions).
+ * RPA_BROWSER_TOKEN is. Stops (exit 2) before anything is sent to n8n: no key, a key in both places, a file it cannot
+ * read, a value the node would refuse (a key in a flag is refused earlier, by readOptions), and an address that answers
+ * as RPA Control (notControl).
  */
 export async function readQueue(options: Pick<Options, 'queue' | 'queueKeyFile' | 'queueCaFile'>, env: NodeJS.ProcessEnv, dir: string = PROTOCOL_DIR): Promise<Inputs['queue']> {
   if (options.queue === undefined) return undefined;
@@ -120,7 +123,21 @@ export async function readQueue(options: Pick<Options, 'queue' | 'queueKeyFile' 
   const key = fromEnv || readFile(options.queueKeyFile as string, '--queue-key-file', true).trim();
   redactor.add(key);
   const ca = options.queueCaFile !== undefined ? readFile(options.queueCaFile, '--queue-ca-file', false).trim() : '';
-  return await endpointOf(options.queue, key, ca, QUEUE_SETUP, fromEnv ? 'the key in RPA_QUEUE_KEY' : 'the key in --queue-key-file', dir);
+  const queue = await endpointOf(options.queue, key, ca, QUEUE_SETUP, fromEnv ? 'the key in RPA_QUEUE_KEY' : 'the key in --queue-key-file', dir);
+  await notControl(queue, dir);
+  return queue;
+}
+
+/**
+ * Stops (exit 2) when the --queue address answers as RPA Control, in the words of the RPA Queue credential's test: the
+ * node's own check (control.ts answersAsRpaControl), one request without the client key from this computer. Any other
+ * answer, or none, lets the run go on, and the credential's test says the rest.
+ */
+async function notControl(queue: Endpoint, dir: string): Promise<void> {
+  const protocol = await loadControlProtocol(dir);
+  if (await answersAsRpaControl(rpaControlConfig(queue.data, protocol, RPA_QUEUE), protocol)) {
+    throw new Stop(`${queueAddressIsControl(queue.origin)} Nothing was sent to n8n.`, 2);
+  }
 }
 
 /**

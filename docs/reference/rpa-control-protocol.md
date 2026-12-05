@@ -573,6 +573,11 @@ fail at once does not draw most of the runs while other machines are free.
 It answers `200` with the machines of the pools the key may use, and no others (pool names compare without ASCII
 case); a key that holds queues only gets an empty list. It is how the RPA node's List Machines reads RPA Control.
 
+RPA Queue has no machine list. It answers this path as a path that never existed (`404` `not_found`), before it reads
+anything of the request. RPA Control answers it without a key with `401` `unauthorized`, or `503` `not_leader` on a
+replica that does not lead. The RPA Queue credential's test asks it without a key to tell the two apart, and so does
+`npx n8n-nodes-rpa setup --queue`.
+
 ```json
 { "machines": [ { "name": "win-01", "pool": "finance", "status": "active", "version": "0.3.0", "online": true,
                   "busy": false, "lastSeen": "2026-12-02T09:30:00.000Z", "policyHash": "<64 hex digits>" } ] }

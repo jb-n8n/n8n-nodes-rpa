@@ -95,9 +95,10 @@ queues through this credential.
 Queue Trigger (version 1.1) and the work queue nodes (version 2.1) of new workflows read. The client key comes from
 `queue-key` in the RPA Queue container, and reaches the command in the environment variable `RPA_QUEUE_KEY` or in a
 file for `--queue-key-file <file>`, never in a flag. Give it in one of the two: both, or neither, is refused with one
-sentence before anything is sent. `--queue-ca-file <file>` adds the certificate of the authority that made RPA Queue's
-certificate, when n8n does not trust it already. The credential stores the key with that address (`rpa_ck_…@host`) and
-sends it nowhere else. Then the command tests it and says
+sentence before anything is sent. An address that answers as RPA Control is refused the same way, with the sentence of
+the credential's test ([Errors](errors.md#the-rpa-queue-credentials-test)). `--queue-ca-file <file>` adds the
+certificate of the authority that made RPA Queue's certificate, when n8n does not trust it already. The credential
+stores the key with that address (`rpa_ck_…@host`) and sends it nowhere else. Then the command tests it and says
 `RPA Queue is connected (credential "RPA Queue" (id …)). The test said: …`, or that it is not connected yet, with the
 reason. A credential your project has is kept as it is, and the command says so, as for RPA Control. With only `--url`,
 `--api-key`, `--no-api-key`, `--allow-http`, `--project-id`, `--reuse-project-credentials` or `--verbose` beside it,

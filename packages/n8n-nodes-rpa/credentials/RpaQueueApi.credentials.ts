@@ -31,7 +31,7 @@ export class RpaQueueApi implements ICredentialType {
       noDataExpression: true,
       placeholder: 'https://queue.example.com',
       description:
-        'The address of RPA Queue with its host name: https://, and http:// only for localhost and 127.0.0.1. No user name or password, IPv6 address or path. It must be the address after the @ of the Client Key.',
+        "The address of RPA Queue with its host name: https://, and http:// only for localhost and 127.0.0.1. No user name or password, IPv6 address or path. It must be the address after the @ of the Client Key. RPA Control's address does not go here: the test of this credential fails on it.",
     },
     // The rule reads only the field's name: a client key is a secret.
     // eslint-disable-next-line @n8n/community-nodes/credential-unnecessary-password

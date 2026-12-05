@@ -299,6 +299,19 @@ the trigger has no lock token: Complete, Extend and Defer refuse it.
 The trigger stops with the same messages; n8n shows them on the workflow and tries to start it again later
 ([RPA Queue Trigger](operations.md#rpa-queue-trigger)).
 
+### The RPA Queue credential's test
+
+The test asks `/healthz`, then asks without the client key whether the address is RPA Control, then reads the review
+list with the key. `npx n8n-nodes-rpa setup --queue` asks the same question before it makes the credential. No message
+holds the client key.
+
+| The message has | What it means | What to do |
+|---|---|---|
+| `is RPA Control, not RPA Queue` | The address is RPA Control's. RPA Control holds the Windows machines, and the queues made on 0.3.0. The client key was not sent. | Give RPA Queue's address with a client key made in RPA Queue (`queue-key`). A workflow saved on 0.3.0 keeps its RPA Control credential. |
+| `refused the client key (unauthorized)` | RPA Queue did not accept the client key: revoked, expired, or made by another RPA Queue. | Make a new key with `queue-key` and paste it into the credential. |
+| `knows this client key, but it is an audit key or a read-only key` | The key does not name queues. | Make one with `queue-key <queue>` in the RPA Queue container. |
+| `did not answer as RPA Queue` | Something else answers at that address, or it answered with a redirect, which is never followed. | Check the RPA Queue URL. |
+
 ## A repair that stops
 
 Self-repair (AI Repair on Run Steps) stops before it finds the data, with `incomplete`, when:

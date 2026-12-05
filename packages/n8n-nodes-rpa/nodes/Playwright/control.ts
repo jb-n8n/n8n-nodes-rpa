@@ -13,7 +13,9 @@
 //
 // RPA Queue (the work queues, rpaQueueApi) speaks the same protocol from the same code base. Its credential has the same
 // three fields and goes through the same code here: the address binding (rpaControlConfig), the TLS options and the send.
-// Only its name in the texts, its list in the instance policy (services.queue) and its credential test differ.
+// Only its name in the texts, its list in the instance policy (services.queue) and its credential test differ. That
+// test, and `setup --queue`, ask without the key, before the key goes anywhere, whether the address answers as RPA
+// Control (answersAsRpaControl).
 import { randomBytes, X509Certificate } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders } from 'node:http';
@@ -491,6 +493,13 @@ export const controlKeyOtherKind = (at: string) =>
 export const queueKeyOtherKind = (at: string) =>
   `RPA Queue at ${at} knows this client key, but it is an audit key or a read-only key, and this credential needs a key for queues. Make one with queue-key <queue> in the RPA Queue container.`;
 
+/**
+ * What the RPA Queue credential test and `npx n8n-nodes-rpa setup --queue` say when the address answers as RPA Control
+ * (answersAsRpaControl).
+ */
+export const queueAddressIsControl = (at: string) =>
+  `The service at ${at} is RPA Control, not RPA Queue: give RPA Queue's address with a client key made in RPA Queue, or keep the RPA Control credential on workflows saved on 0.3.0.`;
+
 /** What is said of an answer that is not one of RPA Control's (or RPA Queue's): never its status or its text. */
 export const notRpaControl = (at: string, s: RpaService = RPA_CONTROL) =>
   s === RPA_CONTROL
@@ -589,21 +598,51 @@ async function notHealthy(endpoint: RpaControlEndpoint, protocol: ControlProtoco
   return `${code ? `${s.name} at ${at} is not ready (${code}).` : notRpaControl(at, s)} The client key was not sent.`;
 }
 
+/** The most of the answer answersAsRpaControl reads: an error answer is a short JSON object. */
+const MAX_ROLE_ANSWER_BYTES = 4096;
+
 /**
- * The RPA Queue credential test: GET /healthz without the key, then GET /v1/review with it, the list of items in review
- * that List Review Items reads (it changes nothing). RPA Queue looks the key up before anything else of the request:
+ * Whether the address answers as RPA Control, asked without the client key: GET /v1/machines, the machine list. RPA
+ * Queue has no machine side, so it answers that path as a path that never existed (404 not_found), on every replica,
+ * before it reads anything of the request. RPA Control serves the path: without a key it answers 401 unauthorized, and
+ * a replica that does not lead answers 503 not_leader, both before any lookup. Only those two answers, with the
+ * protocol's codes, count as RPA Control. Anything else (404, a redirect, another service, an error, no answer in time)
+ * is not taken as RPA Control, and the caller goes on as it did. The request sends no key and writes nothing.
+ */
+export async function answersAsRpaControl(
+  endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {},
+  lookup: LookupFunction = pinnedLookup(options.resolve ?? ((host) => dnsLookup(host))),
+): Promise<boolean> {
+  const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS } = options;
+  let answer: Answer;
+  try {
+    answer = await get(endpoint, protocol.paths.machines, {}, timeoutMs, lookup, MAX_ROLE_ANSWER_BYTES);
+  } catch {
+    return false;
+  }
+  const code = codeOf(answer.body, protocol);
+  return (answer.status === 401 && code === 'unauthorized') || (answer.status === 503 && code === 'not_leader');
+}
+
+/**
+ * The RPA Queue credential test: GET /healthz without the key, then GET /v1/machines without it (answersAsRpaControl:
+ * an address that answers as RPA Control fails with queueAddressIsControl, and the key is not sent), then GET
+ * /v1/review with it, the list of items in review that List Review Items reads (it changes nothing). RPA Queue looks
+ * the key up before anything else of the request:
  * 200 with a review list passes; 401 unauthorized is a refused key; 403 forbidden is a key of another kind (an audit key
  * or a read-only key, refused by name). 503 not_leader is asked again as List Review Items asks. Any answer that is not
- * RPA Queue's, a 200 that holds no review list too, says so without its status or text. It needs nothing but these two
- * routes, so it passes against an RPA Queue, which has no worker leg. A pass names the key exchange of the connection
- * that carried the key, when the runtime reports it.
+ * RPA Queue's, a 200 that holds no review list too, says so without its status or text. It needs nothing but /healthz
+ * and the review list, so it passes against an RPA Queue, which has no worker leg. A pass names the key exchange of the
+ * connection that carried the key, when the runtime reports it.
  */
 export async function checkRpaQueue(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<RpaControlCheck> {
   const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS } = options;
   const at = endpoint.origin;
   const fail = (message: string): RpaControlCheck => ({ status: 'Error', message: message.split(endpoint.clientKey).join('[client key]') });
-  const down = await notHealthy(endpoint, protocol, timeoutMs, pinnedLookup(options.resolve ?? ((host) => dnsLookup(host))));
+  const lookup = pinnedLookup(options.resolve ?? ((host) => dnsLookup(host)));
+  const down = await notHealthy(endpoint, protocol, timeoutMs, lookup);
   if (down) return fail(down);
+  if (await answersAsRpaControl(endpoint, protocol, options, lookup)) return fail(queueAddressIsControl(at));
   const max = protocol.queue.limits.maxReviewItems;
   const read = await readControlList(endpoint, protocol, protocol.paths.review, MAX_REVIEW_LIST_BYTES, (body) => reviewItemsOf(body, max), {
     list: 'the review list',
