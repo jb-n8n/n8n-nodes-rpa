@@ -1,6 +1,8 @@
 # Runs RPA Control (the rpa-control image) as one Fargate task in an existing ECS cluster, behind a load balancer on 443
 # that is the machines' and n8n's one address. Its database is one you run (database_url_secret_arn) or an RDS instance
-# this module creates (database.tf).
+# this module creates (database.tf). The aws-ecs-queue module runs RPA Queue (the rpa-queue image) with these same
+# resources, through the internal input internal_rpa_queue_module: an internal network load balancer that only n8n
+# reaches, RPA Queue's names, paths and settings, and nothing of the machine side.
 #
 # Secrets as files. RPA Control reads every secret from a file (*_FILE) and refuses one in its environment. ECS has no
 # secret files, so each container starts with a short shell (the image's own /bin/sh, no other code): ECS puts the
@@ -19,14 +21,21 @@
 # to start on a schema older than its build (code behind), so a task never serves before the migration has run.
 
 locals {
-  container_name = "rpa-control"
+  # Which service these resources run: RPA Control, or RPA Queue when the aws-ecs-queue module calls this one
+  # (internal_rpa_queue_module, variables.tf). Every name, path and settings prefix that differs between the two comes
+  # from here, and with RPA Control each one renders as it always has.
+  queue          = var.internal_rpa_queue_module != null
+  product        = local.queue ? "RPA Queue" : "RPA Control"
+  container_name = local.queue ? "rpa-queue" : "rpa-control"
+  settings       = local.queue ? "RPA_QUEUE_" : "RPA_CONTROL_"
+  database_name  = local.queue ? "rpa_queue" : "rpa_control"
   secrets_dir    = "/tmp/rpa-secrets"
   tls_in_task    = var.load_balancer.type == "network"
   lb_subnet_ids  = coalesce(var.load_balancer.subnet_ids, var.subnet_ids)
   migrate        = var.rds != null || var.migrate_database_url_secret_arn != null
 
   # The URL without a password, with the RDS certificate checked (verify-full) against database_ca_pem.
-  rds_url = var.rds == null ? null : "postgres://%s@${one(aws_db_instance.this[*].address)}:${one(aws_db_instance.this[*].port)}/rpa_control?sslmode=verify-full&sslrootcert=${local.secrets_dir}/database_ca.pem"
+  rds_url = var.rds == null ? null : "postgres://%s@${one(aws_db_instance.this[*].address)}:${one(aws_db_instance.this[*].port)}/${local.database_name}?sslmode=verify-full&sslrootcert=${local.secrets_dir}/database_ca.pem"
 
   # The entry shell: each RPA_ECS_* value it was given becomes a file in /tmp/rpa-secrets, then they leave the
   # environment and the image's entrypoint runs ("$@": serve or migrate). printf is the shell's builtin, so no value is
@@ -46,15 +55,15 @@ locals {
     put audit_authorization "$${RPA_ECS_AUDIT_AUTHORIZATION:-}"
     put audit_ca.pem "$${RPA_ECS_AUDIT_CA:-}"
     unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA
-    exec /opt/rpa-control/entrypoint.sh "$@"
+    exec /opt/${local.container_name}/entrypoint.sh "$@"
   EOT
 
   # The database settings, as a list of name/value pairs, for a role ("app" for the service, "owner" for the migration).
   database_environment = {
     for role in ["app", "owner"] : role => concat(
-      var.rds == null ? [{ name = "RPA_CONTROL_DATABASE_URL_FILE", value = "${local.secrets_dir}/database_url" }] : [
-        { name = "RPA_CONTROL_DATABASE_URL", value = format(local.rds_url, "rpa_control_${role}") },
-        { name = "RPA_CONTROL_DATABASE_PASSWORD_FILE", value = "${local.secrets_dir}/database_password" },
+      var.rds == null ? [{ name = "${local.settings}DATABASE_URL_FILE", value = "${local.secrets_dir}/database_url" }] : [
+        { name = "${local.settings}DATABASE_URL", value = format(local.rds_url, "${local.database_name}_${role}") },
+        { name = "${local.settings}DATABASE_PASSWORD_FILE", value = "${local.secrets_dir}/database_password" },
       ],
       var.database_ca_pem == null ? [] : [{ name = "RPA_ECS_DATABASE_CA", value = var.database_ca_pem }],
     )
@@ -70,7 +79,7 @@ locals {
 
   common = {
     image                  = var.image
-    entryPoint             = ["/bin/sh", "-c", local.entry_script, "rpa-control"]
+    entryPoint             = ["/bin/sh", "-c", local.entry_script, local.container_name]
     privileged             = false
     readonlyRootFilesystem = true
     linuxParameters        = { capabilities = { drop = ["ALL"] } }
@@ -94,38 +103,41 @@ locals {
     )
     environment = concat(
       [
-        { name = "RPA_CONTROL_PUBLIC_HOSTS", value = join(",", var.public_hosts) },
-        { name = "RPA_CONTROL_SERVICE_LISTEN", value = "8080" },
+        { name = "${local.settings}PUBLIC_HOSTS", value = join(",", var.public_hosts) },
+        { name = "${local.settings}SERVICE_LISTEN", value = "8080" },
         # The admin listener on the task's address only for admin_security_group_ids, else on its loopback.
-        { name = "RPA_CONTROL_ADMIN_LISTEN", value = length(var.admin_security_group_ids) > 0 ? "8081" : "127.0.0.1:8081" },
+        { name = "${local.settings}ADMIN_LISTEN", value = length(var.admin_security_group_ids) > 0 ? "8081" : "127.0.0.1:8081" },
+      ],
+      # The machine side's two switches, RPA Control's alone: RPA Queue has no machines and no such settings.
+      local.queue ? [] : [
         { name = "RPA_CONTROL_APPROVE_NEW_MACHINES", value = var.approve_new_machines ? "1" : "0" },
         { name = "RPA_CONTROL_REQUIRE_POLICY", value = var.require_policy ? "1" : "0" },
-        { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = var.allow_newer_schema ? "1" : "0" },
       ],
+      [{ name = "${local.settings}ALLOW_NEWER_SCHEMA", value = var.allow_newer_schema ? "1" : "0" }],
       local.database_environment.app,
       local.tls_in_task ? [
-        { name = "RPA_CONTROL_TLS_CERT_FILE", value = "${local.secrets_dir}/tls_cert.pem" },
-        { name = "RPA_CONTROL_TLS_KEY_FILE", value = "${local.secrets_dir}/tls_key.pem" },
+        { name = "${local.settings}TLS_CERT_FILE", value = "${local.secrets_dir}/tls_cert.pem" },
+        { name = "${local.settings}TLS_KEY_FILE", value = "${local.secrets_dir}/tls_key.pem" },
         ] : [
         # Only the load balancer reaches the service listener (network.tf), so the X-Forwarded-For its nodes add, from
         # addresses in its subnets, is believed for the per-address limits.
-        { name = "RPA_CONTROL_TRUSTED_PROXIES", value = join(",", [for s in data.aws_subnet.lb : s.cidr_block]) },
+        { name = "${local.settings}TRUSTED_PROXIES", value = join(",", [for s in data.aws_subnet.lb : s.cidr_block]) },
       ],
       var.admin_key_secret_arn == null ? [] : [
-        { name = "RPA_CONTROL_ADMIN_KEY_FILE", value = "${local.secrets_dir}/admin_key" },
-        { name = "RPA_CONTROL_ADMIN_KEY_EXPIRES", value = var.admin_key_expires },
+        { name = "${local.settings}ADMIN_KEY_FILE", value = "${local.secrets_dir}/admin_key" },
+        { name = "${local.settings}ADMIN_KEY_EXPIRES", value = var.admin_key_expires },
       ],
       # Audit delivery: the address, the HMAC key and the collector's Authorization value files from their secrets, the
       # collector's CA (not a secret) a file too.
       var.audit_url == null ? [] : [
-        { name = "RPA_CONTROL_AUDIT_URL", value = var.audit_url },
-        { name = "RPA_CONTROL_AUDIT_HMAC_KEY_FILE", value = "${local.secrets_dir}/audit_hmac_key" },
+        { name = "${local.settings}AUDIT_URL", value = var.audit_url },
+        { name = "${local.settings}AUDIT_HMAC_KEY_FILE", value = "${local.secrets_dir}/audit_hmac_key" },
       ],
       var.audit_authorization_secret_arn == null ? [] : [
-        { name = "RPA_CONTROL_AUDIT_AUTHORIZATION_FILE", value = "${local.secrets_dir}/audit_authorization" },
+        { name = "${local.settings}AUDIT_AUTHORIZATION_FILE", value = "${local.secrets_dir}/audit_authorization" },
       ],
       var.audit_ca_pem == null ? [] : [
-        { name = "RPA_CONTROL_AUDIT_CA_FILE", value = "${local.secrets_dir}/audit_ca.pem" },
+        { name = "${local.settings}AUDIT_CA_FILE", value = "${local.secrets_dir}/audit_ca.pem" },
         { name = "RPA_ECS_AUDIT_CA", value = var.audit_ca_pem },
       ],
     )

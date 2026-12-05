@@ -170,7 +170,7 @@ variable "tls_key_secret_arn" {
     condition = var.load_balancer.type == "network" ? (var.tls_certificate_secret_arn != null && var.tls_key_secret_arn != null) : (
       var.tls_certificate_secret_arn == null && var.tls_key_secret_arn == null
     )
-    error_message = "load_balancer.type network needs tls_certificate_secret_arn and tls_key_secret_arn (RPA Control serves TLS); application takes neither (TLS ends at the load balancer)."
+    error_message = "load_balancer.type network needs tls_certificate_secret_arn and tls_key_secret_arn (${var.internal_rpa_queue_module == null ? "RPA Control" : "RPA Queue"} serves TLS); application takes neither (TLS ends at the load balancer)."
   }
 }
 
@@ -247,7 +247,7 @@ variable "database_ca_pem" {
   }
   validation {
     condition     = var.rds == null || var.database_ca_pem != null
-    error_message = "database_ca_pem is required with rds: RPA Control connects with sslmode=verify-full and checks the RDS certificate against it."
+    error_message = "database_ca_pem is required with rds: ${var.internal_rpa_queue_module == null ? "RPA Control" : "RPA Queue"} connects with sslmode=verify-full and checks the RDS certificate against it."
   }
 }
 
@@ -292,7 +292,7 @@ variable "rds" {
   }
   validation {
     condition     = var.rds == null ? true : var.rds.backup_retention_days >= 1 && var.rds.backup_retention_days <= 35
-    error_message = "rds.backup_retention_days must be 1 to 35: an RPA Control database without backups loses its machines and keys."
+    error_message = "rds.backup_retention_days must be 1 to 35: ${var.internal_rpa_queue_module == null ? "an RPA Control database without backups loses its machines and keys" : "an RPA Queue database without backups loses its work queues and keys"}."
   }
   validation {
     condition     = var.rds == null ? true : alltrue([for s in var.rds.admin_security_group_ids : can(regex("^sg-[0-9a-f]+$", s))])
@@ -491,4 +491,17 @@ variable "tags" {
   description = "Tags for every resource the module creates."
   type        = map(string)
   default     = {}
+}
+
+variable "internal_rpa_queue_module" {
+  description = "Internal, not an input of RPA Control: leave it unset. The aws-ecs-queue module sets it to its own path to run RPA Queue with this module's resources, and the module refuses it from anywhere else. For RPA Queue, use aws-ecs-queue."
+  type        = string
+  default     = null
+
+  validation {
+    # Only the aws-ecs-queue module next to this one can name its own path: a value set by hand in a root module is
+    # refused, so an install of RPA Control never takes RPA Queue's names or settings by mistake.
+    condition     = var.internal_rpa_queue_module == null || try(abspath(var.internal_rpa_queue_module) == abspath("${path.module}/../aws-ecs-queue"), false)
+    error_message = "internal_rpa_queue_module is set by the aws-ecs-queue module only: remove it. For RPA Queue, use the aws-ecs-queue module."
+  }
 }
