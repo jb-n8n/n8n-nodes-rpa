@@ -573,10 +573,10 @@ or through a webhook instead, replace **Send alert** with that node and have it 
 **Set it up** with `npx n8n-nodes-rpa setup --alerts <address>` (with `--url`, and the API key or n8n's command line,
 as for the rest of setup). It asks nothing. It makes the workflow in your project, or finds it there, sets the address
 on **Send alert**, and publishes it. On a workflow that is there it changes only the address and fills an empty
-credential slot, so what you changed (`retentionDays`, a replaced **Send alert**) stays. It makes no credential: **Send
-alert** gets the SMTP account the mail nodes of **RPA: Approve by email** use (one your project owns), **List
-machines** gets your project's RPA Control credential when the project has exactly one, and **List review items** gets
-the credential of **List machines**. Without an SMTP account the workflow is there with the address but not published,
+credential slot, so what you changed (`retentionDays`, `poolsThatFollowDemand`, a replaced **Send alert**) stays. It
+makes no credential: **Send alert** gets the SMTP account the mail nodes of **RPA: Approve by email** use (one your
+project owns), **List machines** gets your project's RPA Control credential when the project has exactly one, and
+**List review items** gets the credential of **List machines**. Without an SMTP account the workflow is there with the address but not published,
 and the command says to pick one (exit code 2). Without RPA Control the machine and review checks are off and the
 command says so. By hand: import the file, fill those three slots and the address, set **Save successful production
 executions** to **Do not save** in its **⋯ → Settings** (n8n's import from file does not keep a workflow's settings),
@@ -606,9 +606,15 @@ hand in the editor).
   for over 5 minutes; a machine on an older version than this package; an enrollment waiting for approval in RPA
   Control (`pending`); a pool whose machines report different runner policy hashes (the mail names the machines that
   hold another policy than most); a bot whose newest `active` row has a lower version than its highest approved version
-  (as when someone set an older version active in the table, see [Security](security.md)). When **List machines**
-  cannot read RPA Control, that is one state of its own, and the machine states stay as they were until it reads it
-  again; without an RPA Control credential the machine checks are off and send nothing. A machine that holds a cloned
+  (as when someone set an older version active in the table, see [Security](security.md)). A pool whose machines are
+  powered off on purpose, such as by your own tool that turns machines off when they are idle and on when runs wait,
+  goes in **Pools that follow demand**: `poolsThatFollowDemand` holds pool names separated by commas (empty by
+  default), compared without ASCII case, as RPA Control compares them. A machine of such a pool is not a state when it
+  is offline: nothing is mailed when it goes offline or comes back, and an offline state that is open when its pool is
+  added closes without a mail. Every other check stays for those machines. A pool taken off the list is watched again
+  from the next check. When **List machines** cannot read RPA Control, that is one state of its own, and the machine
+  states stay as they were until it reads it again; without an RPA Control credential the machine checks are off and
+  send nothing. A machine that holds a cloned
   disk is not in the machine list: RPA Control refuses its second connection and writes the audit event
   `machine.duplicate`, marked `alert: true`, for your audit receiver to alert on ([Audit events](audit-events.md)).
 - **A work queue item in review**, in the same check and the same mail: an item a person must decide, because its bot
