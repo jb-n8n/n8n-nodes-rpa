@@ -20,7 +20,7 @@ import { CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { csrfToken } from '../src/console/csrf.mjs';
 import { htmlText, renderPage, STYLESHEET } from '../src/console/html.mjs';
 import {
-  age, COUNT_CAP, pageQueues, queuePageQuery, queuesBody, resolveBody, resolveChoices, REVIEW_REASONS, reviewBody, reviewQuery, shownCount,
+  age, COUNT_CAP, feedsBody, pageQueues, queueForm, queuePageQuery, queuesBody, resolveBody, resolveChoices, REVIEW_REASONS, reviewBody, reviewQuery, shownCount,
 } from '../src/console/pages/queues.mjs';
 import { PAGE_SIZE } from '../src/console/pages/ui.mjs';
 import { CONSOLE_RIGHTS, createSession, SESSION_COOKIE } from '../src/console/session.mjs';
@@ -99,11 +99,48 @@ test('the list: each status counted up to 10,000, the oldest ready item\'s age i
   assert.match(htmlText(queuesBody({ queues: [], total: 0, query: { ...firstPage, prefix: 'x' } })), /No queue matches this search/);
 });
 
+test('what the queues feed (RPA Queue): a Feeds column, and per thing fed the runs at once, in progress and ready; only an admin gets the forms', () => {
+  assert.equal(CONSOLE_RIGHTS['feeds.set'], 'admin');
+  assert.equal(CONSOLE_RIGHTS['queues.create'], 'admin');
+  const queues = [
+    { name: 'invoices', feeds: 'browser', counts: { new: 3 }, oldestReady: null },
+    { name: 'old', feeds: null, counts: {}, oldestReady: null },
+  ];
+  const feeds = [
+    { feeds: 'browser', limit: 4, inProgress: 3, ready: 12, queues: ['invoices', 'orders'] },
+    { feeds: `pool:${HOSTILE}`, limit: 2, inProgress: 0, ready: 0, queues: [] },
+  ];
+  const body = (session) => htmlText(queuesBody({ queues, total: 2, query: firstPage, nowMs: NOW, feeds, session, product: 'RPA Queue' }));
+  const a = body(admin);
+  assert.match(a, /<th scope="col">Failed<\/th><th scope="col">Feeds<\/th><\/tr>/, 'the Feeds column comes last');
+  assert.match(a, /<th scope="row">invoices<\/th>.*<td><code>browser<\/code><br><span class="muted">the browser service<\/span><\/td>/s);
+  assert.match(a, /<th scope="row">old<\/th>.*<td><span class="muted">nothing<\/span><\/td>/s, 'a queue made before feeds nothing');
+  assert.match(a, /<th scope="col">Feeds<\/th><th scope="col">Runs at once<\/th><th scope="col">In progress<\/th><th scope="col">Ready<\/th><th scope="col">Queues<\/th><th scope="col">Change<\/th>/);
+  assert.match(a, /<th scope="row"><code>browser<\/code><br><span class="muted">the browser service<\/span><\/th><td>4<\/td><td>3<\/td><td>12<\/td><td>invoices, orders<\/td>/);
+  assert.match(a, /<form class="inline" method="post" action="\/console\/queues\/feeds"><input type="hidden" name="csrf" value="c{43}"><input type="hidden" name="feeds" value="browser">/);
+  assert.match(a, /<form class="make" method="post" action="\/console\/queues"/);
+  assert.match(a, /A lower limit stops no run/);
+  assertEscaped(a, 'what the queues feed');
+  for (const session of [viewer, operator]) {
+    const v = body(session);
+    assert.doesNotMatch(v, /method="post"|>Change</, session.role);
+    assert.match(v, /making a queue and changing the runs at once needs the admin role/, session.role);
+    assert.match(v, /<td>4<\/td><td>3<\/td><td>12<\/td>/, `${session.role} sees the numbers`);
+  }
+  assert.match(htmlText(feedsBody({ feeds: [], session: admin })), /No queue feeds anything yet/);
+  // RPA Control: no Feeds column and no form.
+  const control = htmlText(queuesBody({ queues, total: 2, query: firstPage, nowMs: NOW }));
+  assert.doesNotMatch(control, /Feeds|method="post"/);
+  const form = htmlText(queueForm({ csrf: admin.csrf, values: { name: HOSTILE, feeds: 'browser', limit: '4' }, product: 'RPA Queue' }));
+  assert.match(form, /<input id="limit" name="limit" type="number" min="1" max="10000" step="1" value="4"/);
+  assertEscaped(form, 'the queue form after a refusal');
+});
+
 test('in review: why in words, the latest known reason, the deferrals beside the attempt; only an admin gets Resolve, and resolving is the admin\'s right', () => {
   assert.equal(CONSOLE_RIGHTS['items.resolve'], 'admin');
   // Every right there is: one that no page uses is not kept, so none grants anything by accident.
   assert.deepEqual(Object.keys(CONSOLE_RIGHTS).sort(), [
-    'client-keys.create', 'client-keys.revoke', 'client-keys.revoke-value', 'client-keys.rotate', 'items.resolve', 'machines.approve', 'machines.release',
+    'client-keys.create', 'client-keys.revoke', 'client-keys.revoke-value', 'client-keys.rotate', 'feeds.set', 'items.resolve', 'machines.approve', 'machines.release',
     'machines.revoke', 'queues.create', 'sessions.end', 'tokens.create', 'tokens.revoke', 'view',
   ]);
   assert.deepEqual(REVIEW_REASONS, {
