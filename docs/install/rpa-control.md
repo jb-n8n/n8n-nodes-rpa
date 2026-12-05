@@ -360,6 +360,6 @@ machines of steps 5, 8 and 9. Follow the steps above with these changes:
 - **Steps 8 to 10.** None. Build the workflows that add and work the items as
   [Many items and long work](../guides/long-work.md#work-queues) says.
 
-The database is the stack's own `control-db`, as above. To give RPA Control a database on the PostgreSQL server n8n
-uses, run it with the Helm chart or the ECS module instead
-([Work queues only](rpa-control-kubernetes.md#work-queues-only)).
+The database is the stack's own `control-db`, as above. On Kubernetes the work queues are in RPA Queue, which the Helm
+chart installs with a database of its own, for example on the PostgreSQL server n8n uses
+([RPA Queue on Kubernetes](rpa-queue-kubernetes.md)).
