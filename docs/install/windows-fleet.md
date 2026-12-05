@@ -269,3 +269,6 @@ local drive into a folder only administrators can change, and run in an administ
 with `Remove-LocalUser <name>`.
 Windows keeps the removed user's profile folder (`C:\Users\<name>`), with whatever the bot saved there, until an
 administrator deletes it; a later install that makes the user again gets a new folder beside it.
+
+To stop and start a pool's machines with demand instead of removing them, see
+[Pools of Windows machines](../guides/scaling.md#pools-of-windows-machines).

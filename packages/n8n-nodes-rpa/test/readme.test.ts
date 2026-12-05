@@ -33,6 +33,7 @@ const PAGES = {
   recordBot: 'docs/guides/record-a-bot.md',
   moveBot: 'docs/guides/move-a-bot.md',
   longWork: 'docs/guides/long-work.md',
+  scaling: 'docs/guides/scaling.md',
   windows: 'docs/install/windows.md',
   rpaControl: 'docs/install/rpa-control.md',
   rpaControlKubernetes: 'docs/install/rpa-control-kubernetes.md',
@@ -104,7 +105,7 @@ describe('the README', () => {
     // The pages that hold what left the README are in its Documentation tables.
     for (const page of ['(docs/install/README.md)', '(docs/reference/limitations.md)']) expect(section(doc.readme, '## Documentation'), page).toContain(page);
     expect(doc.readme).toContain('(AGENTS.md)');
-    for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot', 'long-work']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
+    for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot', 'long-work', 'scaling']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
     // The front pages name no other RPA product and no agent product: the move-a-bot guide maps Power Automate Desktop.
     for (const [name, text] of [['readme', doc.readme], ['npm', doc.npm], ['architecture', read('docs/architecture.md')]] as const) {
       expect(text.match(/Power Automate|Claude Code|Codex/g) ?? [], name).toEqual([]);
@@ -204,7 +205,7 @@ describe('every page', () => {
     const keep = ['playwright_steps', 'playwright_runs', 'toema/n8n-playwright', 'mcr.microsoft.com/playwright:v', 'npx playwright install chromium', 'npx playwright codegen',
       'npx playwright@1.63.0', 'playwright@1.63.0', 'playwright-core', 'playwright run-server', 'playwrightGuard', 'Playwright code', 'Playwright Code', 'Playwright recorder',
       'Playwright protocol', 'Playwright server', 'Playwright version', 'Playwright 1.63', 'Playwright trace', 'Playwright\'s', 'Recorder or Playwright'];
-    for (const name of ['readme', 'install', 'limitations', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'longWork', 'windows', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
+    for (const name of ['readme', 'install', 'limitations', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'longWork', 'scaling', 'windows', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
       let rest = doc[name];
       for (const k of keep) rest = rest.replaceAll(k, '');
       expect(rest.match(/^.*playwright.*$/gim) ?? [], name).toEqual([]);
