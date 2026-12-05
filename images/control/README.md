@@ -584,7 +584,8 @@ asked for one machine by name), and how long the longest of them has waited in m
 A run whose machine is opening its data channel, and a resume, are not counted. The list has one entry per pool of the
 machines table at most, so it is never longer than the machine list. It is for the same readers as the machine list
 (the admin key, and every console role on the Machines page), and the replica that does not lead passes it on as every
-admin request. A pool's name is never in `/metrics` ([Metrics](#metrics)).
+admin request. RPA Control's `/metrics` never holds a pool's name. RPA Queue's holds the name of each pool its queues
+feed, in the `feeds` label ([Metrics](#metrics)).
 
 To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
 token itself): every token that can still be used, then the newest ended ones, 200 lines in all at least, and a last
