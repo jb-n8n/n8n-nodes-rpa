@@ -3,15 +3,17 @@
 {{- $p := .Values.autoscaling.prometheus }}
 {{- $metadata := merge (dict
   "serverAddress" $p.serverAddress
-  "query" (include "rpa-browser.utilisationQuery" .)
+  "query" (include "rpa-browser.demandQuery" .)
   "threshold" (toString .Values.autoscaling.targetUtilization)
   "activationThreshold" "0"
   "ignoreNullValues" "false"
 ) ($p.extraMetadata | default dict) }}
-# Session utilisation, sum(active) / sum(capacity) over this release's pods that are not draining. metricType Value:
-# KEDA scales to ceil(replicas * utilisation / threshold); AverageValue would divide a service-wide ratio by the replica
-# count again. ignoreNullValues false: no samples (or every pod draining) is an error that holds the replica count,
-# never a 0 that scales in.
+# Demand, (sessions in use + runs waiting) / capacity over this release's pods (sessions and capacity of the pods that
+# are not draining; runs waiting from the gates' capacity refusals per second, see rpa-browser.demandQuery). It goes
+# above 1 when runs wait, so one step can add the replicas the waiting runs need. metricType Value: KEDA scales to
+# ceil(replicas * demand / threshold); AverageValue would divide a service-wide ratio by the replica count again.
+# ignoreNullValues false: no samples (or every pod draining) is an error that holds the replica count, never a 0 that
+# scales in.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:

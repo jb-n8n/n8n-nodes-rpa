@@ -196,7 +196,7 @@ variable "max_tasks" {
 }
 
 variable "target_utilization_percent" {
-  description = "Session utilisation target tracking holds: 100 * open sessions / session capacity, across tasks."
+  description = "The demand target tracking holds: 100 * (open sessions + runs waiting) / session capacity, across tasks. Runs waiting are the busy refusals per second."
   type        = number
   default     = 70
 
