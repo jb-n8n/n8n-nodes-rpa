@@ -492,10 +492,15 @@ export function parseQueueExtend(text) {
   return { lockToken: field(r, 'lockToken', str(F.lockToken)), lockSeconds: field(r, 'lockSeconds', isLockSeconds) };
 }
 
-/** The body of POST /v1/items/<id>/defer: not before `until` (RPA Control checks it against its clock). */
+/**
+ * The body of POST /v1/items/<id>/defer: not before `until` (RPA Control checks it against its clock), or to review
+ * when the item was deferred maxDeferrals times already (optional; an RPA Control older than it ignores the field).
+ */
 export function parseQueueDefer(text) {
   const r = decodeObject(text);
-  return { lockToken: field(r, 'lockToken', str(F.lockToken)), until: field(r, 'until', isTime) };
+  const lockToken = field(r, 'lockToken', str(F.lockToken));
+  const until = field(r, 'until', isTime);
+  return defined({ lockToken, until, maxDeferrals: optional(r, 'maxDeferrals', integer(1, QUEUE_LIMITS.maxDeferrals)) });
 }
 
 /**

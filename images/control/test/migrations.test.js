@@ -809,9 +809,9 @@ test('the case rule is the same in a database with a Turkish ICU locale', { skip
   );
 });
 
-// ---- 0014: how often a work queue item was deferred -----------------------------------------------------------------
+// ---- 0014: how often a work queue item was deferred, and review after too many deferrals --------------------------
 
-test('0014: every item of the previous release counts 0 deferrals; its insert and its defer still run and leave the count; none goes below 0', { skip: dbSkip }, async () => {
+test('0014: every item of the previous release counts 0 deferrals and keeps its outcome; its insert and its defer still run and leave the count; none goes below 0; the outcome deferred is taken', { skip: dbSkip }, async () => {
   await withSchema(async (pool, schema) => {
     await migrate(pool, { schema, dir: await releaseUpTo(13) });
     const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
@@ -836,5 +836,9 @@ test('0014: every item of the previous release counts 0 deferrals; its insert an
     assert.deepEqual(column, [{ data_type: 'integer', is_nullable: 'NO', column_default: '0' }]);
     await assert.rejects(q("UPDATE items SET deferrals = -1 WHERE reference = 'r-new'"), (e) => e.code === '23514' && e.constraint === 'items_deferrals_nonnegative');
     await assert.rejects(q("UPDATE items SET deferrals = NULL WHERE reference = 'r-new'"), { code: '23502' });
+    // The outcomes: the previous release's are kept, deferred (a defer past its maxDeferrals) is taken, any other refused.
+    assert.deepEqual((await q("SELECT outcome FROM items WHERE reference = 'r-review'")).rows, [{ outcome: 'system' }]);
+    await q("UPDATE items SET outcome = 'deferred', failure_kind = NULL WHERE reference = 'r-review'");
+    await assert.rejects(q("UPDATE items SET outcome = 'other' WHERE reference = 'r-review'"), (e) => e.code === '23514' && e.constraint === 'items_outcome_valid');
   });
 });

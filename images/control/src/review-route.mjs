@@ -6,7 +6,7 @@
 // so this asks for the right a claim needs; a key that names no queue gets an empty list.
 //
 // The answer: `items`, the oldest in review first, at most QUEUE_LIMITS.maxReviewItems, each with its queue, id,
-// reference (when it has one), attempt, deferrals, reason (reviewReason: submitted or lock_expired) and since (when the
+// reference (when it has one), attempt, deferrals, reason (reviewReason: submitted, deferred or lock_expired) and since (when the
 // item last changed); and `total`, how many items of those queues are in review. Never a payload, a result or an error text.
 import { QUEUE_LIMITS } from '../protocol/limits.mjs';
 import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';

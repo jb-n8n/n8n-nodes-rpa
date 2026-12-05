@@ -5,7 +5,8 @@
 //   POST /v1/queues/<queue>/next      claims (or peeks at) items, waiting up to waitMs for one
 //   POST /v1/items/<id>/complete      done, business or system (tried again while attempts are left, unless submitted)
 //   POST /v1/items/<id>/extend        sets the lock from now again
-//   POST /v1/items/<id>/defer         gives the item back until a time, and its attempt with it; counts the deferral
+//   POST /v1/items/<id>/defer         gives the item back until a time, and its attempt with it; counts the deferral;
+//                                     to review instead once it was deferred maxDeferrals times, when the defer names it
 //   GET  /v1/admin/queues/<queue>/items?status=<status>[&after=<id>]   the admin API: a queue's items by status
 //   GET  /v1/admin/items/<id>                                          one item, with its payload and result
 //   POST /v1/admin/items/<id>/resolve  { to: new | done | failed }      decides an item in review
@@ -45,12 +46,15 @@
 // holding no database connection. An add may be 16 MiB, and reading, decoding and
 // parsing it takes several times that in memory, so the turns, not the number of callers, bound what adds hold.
 //
-// Deferrals. Each defer raises the item's deferrals by one, and nothing else changes it: a claim, a complete, a resolve
-// and the sweeper keep it. The claimed item and every view of an item that shows its attempts show it, so the worker
-// that defers decides when an item was deferred often enough; RPA Control sets no limit of its own.
+// Deferrals. Each defer raises the item's deferrals by one. A claim, a complete, an extend and the sweeper keep it; a
+// resolve to new (a person's "run it again") sets it back to 0, so the item gets its whole number of deferrals again.
+// The claimed item and every view of an item that shows its attempts show it. A defer may name maxDeferrals: when the
+// item was deferred that often already, it is not deferred again but goes to review (outcome deferred, reason
+// deferred), its attempt given back as a defer gives it, since nothing ran. The caller names the number; RPA Control
+// sets no limit of its own, and a defer without it defers as before.
 //
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
-// queue.item.review (reason submitted or lock_expired), queue.item.resolve, and queue.peek (written on its own). Events
+// queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve, and queue.peek (written on its own). Events
 // and log lines name the queue, the item's id and reference, its status and attempt: never a payload, a result or an
 // error text, which are kept only in the item's own fields.
 import { timingSafeEqual } from 'node:crypto';
@@ -98,14 +102,15 @@ export const QUEUE_MESSAGES = Object.freeze({
 
 /**
  * Why an item is in review, from its row (status review): `submitted` when its claimer reported a system failure after
- * a write may have gone out (outcome system), else `lock_expired` (its lock ran out with no result; outcome NULL). These
- * are the only two ways into review: an item whose attempts run out is failed, never in review. An item whose lock ran
- * out and whose claimer then reported a system failure after a write is `submitted`: what the claimer said is the
- * newer word (its audit trail keeps the one queue.item.review of the stay, lock_expired).
+ * a write may have gone out (outcome system); `deferred` when its claimer's defer found it deferred maxDeferrals times
+ * already (outcome deferred: nothing ran on its last try); else `lock_expired` (its lock ran out with no result;
+ * outcome NULL). These are the only three ways into review: an item whose attempts run out is failed, never in review.
+ * An item whose lock ran out and whose claimer then reported a system failure after a write is `submitted`: what the
+ * claimer said is the newer word (its audit trail keeps the one queue.item.review of the stay, lock_expired).
  * @param {{ outcome: string | null }} row
- * @returns {'submitted' | 'lock_expired'}
+ * @returns {'submitted' | 'deferred' | 'lock_expired'}
  */
-export const reviewReason = (row) => (row.outcome === 'system' ? 'submitted' : 'lock_expired');
+export const reviewReason = (row) => (row.outcome === 'system' ? 'submitted' : row.outcome === 'deferred' ? 'deferred' : 'lock_expired');
 
 const RETRY_AFTER = Object.freeze({ 'Retry-After': '1' });
 /** A database item id: a positive bigint written without a leading zero. Any other id of the format is no item. */
@@ -599,13 +604,29 @@ export function createQueues({
     const answer = await inTransaction(writes, async (c) => {
       const row = await lockedItem(c, client, id);
       if (!holds(row, request.lockToken)) throw lockLost();
+      freed = row.queue;
+      if (request.maxDeferrals !== undefined && row.deferrals >= request.maxDeferrals) {
+        // Deferred as often as its claimer allows: to review instead, with the attempt given back (nothing ran) and the
+        // count as it is. The outcome deferred is the reason the review list and the console read; it also refuses a
+        // complete with this token (lock_lost), as for any item whose outcome is recorded.
+        const { rows: [updated] } = await c.query(
+          `UPDATE items SET status = 'review', attempts = attempts - 1, locked_until = NULL, defer_until = NULL, outcome = 'deferred', updated_at = now()
+            WHERE id = $1 RETURNING id, status, attempts, deferrals, failure_kind, locked_until, defer_until`,
+          [row.id],
+        );
+        await recordEvent(c, 'queue.item.review', {
+          actor: `client-key:${client.id}`, queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, status: 'review',
+          attempt: row.attempts, deferrals: row.deferrals, reason: 'deferred', alert: true,
+        });
+        log.info('queue item deferred too often, to review', { queue: row.queue, item: String(row.id), attempt: row.attempts, deferrals: row.deferrals });
+        return itemAnswer(updated);
+      }
       const { rows: [updated] } = await c.query(
         `UPDATE items SET status = 'deferred', defer_until = $2, attempts = attempts - 1, deferrals = deferrals + 1, locked_until = NULL, outcome = NULL,
                 updated_at = now()
           WHERE id = $1 RETURNING id, status, attempts, deferrals, failure_kind, locked_until, defer_until`,
         [row.id, request.until],
       );
-      freed = row.queue;
       return itemAnswer(updated);
     });
     notify(freed);
@@ -772,8 +793,11 @@ export function createQueues({
       if (row === undefined) return { error: 404, code: 'not_found', message: 'There is no such item.' };
       if (row.status !== 'review') return { error: 409, code: 'invalid_state', message: 'Only an item in review can be resolved.', queue: row.queue, status: row.status };
       const failureKind = to === 'failed' ? row.failure_kind ?? 'system' : null;
+      // Run it again (new): the item gets its whole number of deferrals again, or its next defer would send it straight
+      // back to review. Done and failed keep the count, as a record of what happened.
       const { rows: [updated] } = await c.query(
-        `UPDATE items SET status = $2, failure_kind = $3, locked_until = NULL, defer_until = NULL, updated_at = now() WHERE id = $1
+        `UPDATE items SET status = $2, failure_kind = $3, locked_until = NULL, defer_until = NULL,
+                deferrals = CASE WHEN $2::text = 'new' THEN 0 ELSE deferrals END, updated_at = now() WHERE id = $1
           RETURNING id, queue, reference, status, attempts, deferrals, failure_kind, error, created_at, updated_at, locked_until, defer_until`,
         [row.id, to, failureKind],
       );

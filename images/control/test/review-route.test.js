@@ -1,6 +1,6 @@
 // GET /v1/review on the service listener: the work queue items in review of the queues a client key names. First with a
 // stand-in key lookup and pool (who is refused, and before what), then on a database through the queue routes
-// themselves (both reasons, the scope, the cap and what an item never shows).
+// themselves (the three reasons, the scope, the cap and what an item never shows).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CONTROL_PATHS, QUEUE_LIMITS } from '../protocol/limits.mjs';
@@ -138,33 +138,40 @@ async function withReview(fn) {
   });
 }
 
-test('both ways into review: a system failure after a write is submitted, a lock that ran out is lock_expired; oldest first', { skip: dbSkip }, async () => {
+test('the three ways into review: a system failure after a write is submitted, a defer past its maxDeferrals is deferred, a lock that ran out is lock_expired; oldest first', { skip: dbSkip }, async () => {
   await withReview(async ({ pool, control, key, call, review, add, claim }) => {
     assert.deepEqual((await review()).json, { items: [], total: 0 });
-    await add([{ reference: 'INV-1', payload: { password: 'Planted-1a2b' } }, { payload: {} }, { payload: {} }]);
-    const [a, b, c] = await claim();
+    await add([{ reference: 'INV-1', payload: { password: 'Planted-1a2b' } }, { payload: {} }, { payload: {} }, { reference: 'INV-4', payload: {} }]);
+    const [a, b, c, d] = await claim();
     const submitted = await call('POST', `/v1/items/${a.id}/complete`, key, { lockToken: a.lockToken, outcome: 'system', submitted: true, error: 'Planted-3c4d' });
     assert.equal(submitted.json.status, 'review', submitted.text);
     await pool.query("UPDATE items SET locked_until = now() - interval '1 second' WHERE id = $1", [b.id]);
     assert.equal((await control.queues.sweep()).review, 1);
     // The third is done: never listed.
     assert.equal((await call('POST', `/v1/items/${c.id}/complete`, key, { lockToken: c.lockToken, outcome: 'done', result: { note: 'Planted-5e6f' } })).status, 200);
-    // The submitted one went in first; make that so to the microsecond, whatever the clock did.
+    // The fourth was deferred twice already; a defer that allows two sends it to review, its attempt given back.
+    await pool.query('UPDATE items SET deferrals = 2 WHERE id = $1', [d.id]);
+    const until = new Date(Date.now() + 120_000).toISOString();
+    const gaveUp = await call('POST', `/v1/items/${d.id}/defer`, key, { lockToken: d.lockToken, until, maxDeferrals: 2 });
+    assert.deepEqual(gaveUp.json, { id: d.id, status: 'review', attempt: 0, deferrals: 2 }, gaveUp.text);
+    // The submitted one went in first and the deferred one last; make that so to the microsecond, whatever the clock did.
     await pool.query("UPDATE items SET updated_at = now() - interval '1 minute' WHERE id = $1", [a.id]);
+    await pool.query("UPDATE items SET updated_at = now() + interval '1 second' WHERE id = $1", [d.id]);
     const r = await review();
     assert.equal(r.status, 200);
     assert.deepEqual(r.json.items.map(({ since, ...rest }) => rest), [
       { queue: 'invoices', id: a.id, reference: 'INV-1', attempt: 1, deferrals: 0, reason: 'submitted' },
       { queue: 'invoices', id: b.id, attempt: 1, deferrals: 0, reason: 'lock_expired' },
+      { queue: 'invoices', id: d.id, reference: 'INV-4', attempt: 0, deferrals: 2, reason: 'deferred' },
     ]);
-    assert.equal(r.json.total, 2);
+    assert.equal(r.json.total, 3);
     for (const i of r.json.items) {
       assert.equal(new Date(i.since).toISOString(), i.since);
       assert.ok(Math.abs(Date.parse(i.since) - Date.now()) < 5 * 60_000);
     }
     // Never a payload, a result, an error text or a lock token.
     assert.doesNotMatch(r.text, /Planted|lockToken|payload|result|error/);
-    for (const t of [a.lockToken, b.lockToken]) assert.ok(!r.text.includes(t));
+    for (const t of [a.lockToken, b.lockToken, d.lockToken]) assert.ok(!r.text.includes(t));
   });
 });
 

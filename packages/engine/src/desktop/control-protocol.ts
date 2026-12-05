@@ -258,12 +258,12 @@ export const CONTROL_QUEUE_NEXT = Object.freeze({
  * A queue item's payload and result as JSON text (UTF-8 bytes) and its error text (UTF-16 code units); a claim answer
  * and an add request as a whole. An add holds 1 to maxAddItems items; a reference is 1 to maxReferenceChars code
  * points; a priority 0 to maxPriority. A defer names a time minDeferSeconds to maxDeferSeconds ahead of RPA Control's
- * clock; an add's deferUntil at most maxDeferSeconds ahead.
+ * clock, and may name a maxDeferrals of 1 to maxDeferrals; an add's deferUntil at most maxDeferSeconds ahead.
  */
 export const CONTROL_QUEUE_LIMITS = Object.freeze({
   maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024,
   maxAddItems: 100, maxAddBytes: 16 * 1024 * 1024, maxReferenceChars: 256, maxPriority: 100, minDeferSeconds: 30, maxDeferSeconds: 30 * 24 * 3600,
-  maxReviewItems: 100,
+  maxReviewItems: 100, maxDeferrals: 10_000,
 });
 /** POST /v1/audit: one event as JSON text (UTF-8 bytes), events in one request, the body (bytes). */
 export const CONTROL_AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536, maxEvents: 100, maxBodyBytes: 1_048_576 });
@@ -343,7 +343,8 @@ export interface ControlQueueItem {
 export interface ControlQueueClaimAnswer { items: ControlQueueItem[] }
 export interface ControlQueueComplete { lockToken: string; outcome: ControlQueueOutcome; result?: Record<string, unknown>; error?: string; submitted?: boolean }
 export interface ControlQueueExtend { lockToken: string; lockSeconds: number }
-export interface ControlQueueDefer { lockToken: string; until: string }
+/** maxDeferrals: when the item has been deferred that often already, RPA Control puts it in review (reason deferred) instead. */
+export interface ControlQueueDefer { lockToken: string; until: string; maxDeferrals?: number }
 export interface ControlQueueItemAnswer {
   id: string;
   status: ControlQueueItemStatus;
@@ -840,10 +841,15 @@ export function parseQueueExtend(text: unknown): ControlQueueExtend {
   return { lockToken: field(r, 'lockToken', str(F.lockToken)), lockSeconds: field(r, 'lockSeconds', isLockSeconds) };
 }
 
-/** The body of POST /v1/items/<id>/defer: not before `until` (RPA Control checks it against its clock). */
+/**
+ * The body of POST /v1/items/<id>/defer: not before `until` (RPA Control checks it against its clock), or to review
+ * when the item was deferred maxDeferrals times already.
+ */
 export function parseQueueDefer(text: unknown): ControlQueueDefer {
   const r = decodeObject(text);
-  return { lockToken: field(r, 'lockToken', str(F.lockToken)), until: field(r, 'until', isTime) };
+  const lockToken = field(r, 'lockToken', str(F.lockToken));
+  const until = field(r, 'until', isTime);
+  return defined({ lockToken, until, maxDeferrals: optional(r, 'maxDeferrals', integer(1, CONTROL_QUEUE_LIMITS.maxDeferrals)) });
 }
 
 /**

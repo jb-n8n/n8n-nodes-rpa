@@ -301,9 +301,10 @@ than the queue's retention (30 days). Each of the three takes batches of 500, ea
 while a batch comes back full, up to 20 batches or 2 seconds a round, so up to 10,000 items of each every 5 seconds
 ([Capacity](../../docs/reference/capacity.md#work-queues) has what one runner measured). A queue's lock is 3,600 seconds (an item whose work outlasts it goes to `review`); this
 version has no setting to change it, nor a queue's attempts (3) or retention. No log line, metric or audit event holds a payload, a result or an error text.
-Each defer gives the attempt back and raises the item's `deferrals` by one (migration 0014); nothing else changes the
-count, and every answer that shows an item's attempt shows it too. RPA Control sets no limit on it: the worker reads
-it from the claim, and the work queue patterns send an item to review after 30.
+Each defer gives the attempt back and raises the item's `deferrals` by one (migration 0014); a resolve to `new` sets it
+back to 0, and every answer that shows an item's attempt shows it too. A defer may name `maxDeferrals`: an item
+deferred that often already goes to `review` instead (reason `deferred`, audit event `queue.item.review`, an alert),
+its attempt given back. RPA Control sets no limit of its own: the caller names it, and the work queue patterns name 30.
 `src/queues.mjs`.
 
 `control queue create <name>` makes a queue (POST `/v1/admin/queues`), and `control item resolve <id> --to
@@ -313,8 +314,8 @@ that went out may be made twice; `done` and `failed` end it.
 ### Review list
 
 `GET /v1/review` on the service listener, with a client key: the items in `review` of the queues that key names, the
-oldest first and at most 100, each with its queue, id, reference, attempt, deferrals, reason (`submitted` or
-`lock_expired`) and since when, and how many are in review in all; never a payload, a result or an error text. An audit key is refused
+oldest first and at most 100, each with its queue, id, reference, attempt, deferrals, reason (`submitted`, `deferred`
+or `lock_expired`) and since when, and how many are in review in all; never a payload, a result or an error text. An audit key is refused
 403 `forbidden`, as on the queue routes. It is how the RPA node's List Review Items reads RPA Control, and through it
 RPA: Operations mails each item once when it goes to review. `src/review-route.mjs`; the protocol document has the
 answer.

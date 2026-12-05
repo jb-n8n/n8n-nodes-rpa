@@ -86,7 +86,7 @@ export interface QueueProtocol {
   limits: {
     readonly maxPayloadBytes: number; readonly maxResultBytes: number; readonly maxErrorChars: number; readonly maxClaimAnswerBytes: number;
     readonly maxAddItems: number; readonly maxAddBytes: number; readonly maxReferenceChars: number; readonly maxPriority: number;
-    readonly minDeferSeconds: number; readonly maxDeferSeconds: number; readonly maxReviewItems: number;
+    readonly minDeferSeconds: number; readonly maxDeferSeconds: number; readonly maxReviewItems: number; readonly maxDeferrals: number;
   };
 }
 
@@ -582,7 +582,12 @@ export interface ControlReviewItem {
   id: string;
   reference: string | null;
   attempt: number;
-  /** submitted (a system failure after a write may have gone out) or lock_expired (its lock ran out with no result). */
+  /** How often it was deferred; null from an RPA Control older than the count. */
+  deferrals: number | null;
+  /**
+   * submitted (a system failure after a write may have gone out), deferred (its workflow deferred it as often as it
+   * allows; nothing ran on its last try) or lock_expired (its lock ran out with no result).
+   */
   reason: string;
   /** When the item went to review, or when its claimer last reported on it since. */
   since: string;
@@ -591,7 +596,7 @@ export interface ControlReviewItem {
 }
 
 /** The fields of an item List Review Items outputs, in order (docs/reference/operations.md names the same). */
-export const CONTROL_REVIEW_FIELDS = ['queue', 'id', 'reference', 'attempt', 'reason', 'since', 'total'] as const;
+export const CONTROL_REVIEW_FIELDS = ['queue', 'id', 'reference', 'attempt', 'deferrals', 'reason', 'since', 'total'] as const;
 
 export type ControlReviewList = { ok: true; items: ControlReviewItem[] } | { ok: false; message: string };
 
@@ -617,7 +622,8 @@ function reviewItemsOf(body: string, max: number): ControlReviewItem[] | undefin
     const reason = textOf(r.reason, 32);
     const since = textOf(r.since, 40);
     if (!queue || !id || !reason || !since || typeof r.attempt !== 'number' || !Number.isSafeInteger(r.attempt)) return undefined;
-    out.push({ queue, id, reference: textOf(r.reference, 256) ?? null, attempt: r.attempt, reason, since, total });
+    const deferrals = typeof r.deferrals === 'number' && Number.isSafeInteger(r.deferrals) && r.deferrals >= 0 ? r.deferrals : null;
+    out.push({ queue, id, reference: textOf(r.reference, 256) ?? null, attempt: r.attempt, deferrals, reason, since, total });
   }
   return out;
 }

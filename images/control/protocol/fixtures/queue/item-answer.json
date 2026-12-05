@@ -303,6 +303,23 @@
       }
     },
     {
+      "name": "a defer with maxDeferrals reached: in review, the attempt given back, the count as it was",
+      "message": {
+        "id": "42",
+        "status": "review",
+        "attempt": 0,
+        "deferrals": 30
+      },
+      "expect": {
+        "value": {
+          "id": "42",
+          "status": "review",
+          "attempt": 0,
+          "deferrals": 30
+        }
+      }
+    },
+    {
       "name": "deferrals -1",
       "message": {
         "id": "9001",

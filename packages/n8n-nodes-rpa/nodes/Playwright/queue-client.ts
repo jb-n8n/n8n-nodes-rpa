@@ -286,10 +286,14 @@ export async function extendQueueItem(c: QueueClient, id: string, lockToken: str
   return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Extend Queue Item Lock', path, body, unknown));
 }
 
-/** Gives an item back, not to be claimed before `until`. Sent once: a defer sent again after it was applied is lock_lost. */
-export async function deferQueueItem(c: QueueClient, id: string, lockToken: string, until: string): Promise<QueueItemState> {
+/**
+ * Gives an item back, not to be claimed before `until`; with maxDeferrals, RPA Control puts it in review instead once it
+ * was deferred that often (the answer's status says which). Sent once: a defer sent again after it was applied is
+ * lock_lost.
+ */
+export async function deferQueueItem(c: QueueClient, id: string, lockToken: string, until: string, maxDeferrals?: number): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'defer'));
-  const body = checked(c.protocol.queue.parseDefer, { lockToken, until });
+  const body = checked(c.protocol.queue.parseDefer, { lockToken, until, ...(maxDeferrals !== undefined ? { maxDeferrals } : {}) });
   const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id, op: 'Defer Queue Item' } }));
   if (!sent.ok) throw lostAnswer(sent.error, `Queue item ${id} may have been deferred or not; if not, it goes to review when its lock runs out.`);
   return parsed(c, c.protocol.queue.parseItemAnswer, sent.value);

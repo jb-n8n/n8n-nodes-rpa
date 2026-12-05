@@ -1,6 +1,7 @@
 // The Queues page: each work queue, 100 to a page by name, with how many items it holds in each status and when its
 // oldest ready item was added; search by the start of the name. A queue's items in review: id, reference, attempt,
-// deferrals (how often a workflow deferred it), why it is in review and since when, 100 to a page. An admin resolves an item in review to new, done or failed,
+// deferrals (how often a workflow deferred it), why it is in review (failed after a write may have gone out, deferred
+// too often, or its lock ran out) and since when, 100 to a page. An admin resolves an item in review to new, done or failed,
 // after a page that says what each choice does (queues.mjs resolve, the function the admin API's route calls: one
 // implementation, the audit event queue.item.resolve naming the person, via: console, reason: console).
 //
@@ -44,6 +45,7 @@ const STATUS_WORDS = Object.freeze({ new: 'ready', deferred: 'deferred', in_prog
 /** Why an item is in review (queues.mjs reviewReason), in words. */
 export const REVIEW_REASONS = Object.freeze({
   submitted: 'Failed after a write may have gone out',
+  deferred: 'Deferred too often: nothing ran on its last try',
   lock_expired: 'Its lock ran out with no result',
 });
 /** A queue name in a query: one value, 1 to 128 characters (the queues table's own limit). */
@@ -194,7 +196,9 @@ ${canResolve ? html`<td class="actions"><a href="/console/items/${i.id}/resolve"
 export function resolveChoices(item) {
   const again = item.reason === 'submitted'
     ? html`<strong>The run said a write may have gone out, so running the item again may do that write twice.</strong>`
-    : html`<strong>The run's result is unknown, so running the item again may repeat work it did.</strong>`;
+    : item.reason === 'deferred'
+      ? html`Nothing ran on its last try, and it may be deferred as often again.`
+      : html`<strong>The run's result is unknown, so running the item again may repeat work it did.</strong>`;
   return [
     ['new', 'Run it again', html`The next claim of the queue takes it, as attempt ${item.attempt + 1}. ${again}`],
     ['done', 'Mark it done', html`Nothing runs it again. Choose this when the target system shows the work was done.`],
@@ -205,11 +209,13 @@ export function resolveChoices(item) {
 /** The resolve page: the item, why it is in review, and a button for each choice. */
 export function resolveBody(item, { csrf, retentionDays }) {
   const why = item.reason === 'submitted'
-    ? html`The run reported a system failure after a write may have gone out: the target system may hold the change already.`
-    : html`Its lock ran out before the run reported anything. The run's result is unknown: it may have done all, part or none of its work.`;
+    ? html`The run reported a system failure after a write may have gone out: the target system may hold the change already. Check the target system first, then choose.`
+    : item.reason === 'deferred'
+      ? html`Its workflow deferred it ${item.deferrals} ${item.deferrals === 1 ? 'time' : 'times'} because no machine or browser session was free, and then gave up. Nothing ran on its last try, so there is nothing to check in the target system first. Run it again once a machine or browser session is free.`
+      : html`Its lock ran out before the run reported anything. The run's result is unknown: it may have done all, part or none of its work. Check the target system first, then choose.`;
   const choices = resolveChoices(item).map(([to, label, text]) => html`<li>${postButton({ action: `/console/items/${item.id}/resolve`, label, csrf, fields: { to }, danger: to === 'new', describedBy: `choice-${to}` })} <span id="choice-${to}">${text}</span></li>`);
   return html`<dl><dt>Queue</dt><dd>${item.queue}</dd><dt>Reference</dt><dd>${item.reference ?? html`<span class="muted">none</span>`}</dd><dt>Attempt</dt><dd>${item.attempt}</dd><dt>Deferrals</dt><dd>${item.deferrals}</dd><dt>Why</dt><dd>${REVIEW_REASONS[item.reason]}</dd><dt>In review since</dt><dd>${time(item.since)}</dd></dl>
-<p>${why} Check the target system first, then choose.</p>
+<p>${why}</p>
 <ul class="choices">${choices}</ul>
 <p class="muted">Done and failed items are deleted after the queue's retention time (${retentionDays} ${retentionDays === 1 ? 'day' : 'days'}).</p>
 <div class="buttons"><a href="${reviewLink(item.queue)}">Cancel</a></div>`;

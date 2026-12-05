@@ -398,7 +398,7 @@ test('extend sets the lock from now again, at most the queue\'s; defer gives the
   });
 });
 
-test('deferrals: each defer counts one; a claim, a complete, a resolve and the sweeper keep the count; every view of the item shows it', { skip: dbSkip }, async () => {
+test('deferrals: each defer counts one; a claim, a complete, an extend and the sweeper keep the count, a resolve to new sets it back to 0; every view of the item shows it', { skip: dbSkip }, async () => {
   await withQueues(async ({ addItems, claimItems, post, pool, control, item, adminCall, call, service, key }) => {
     const { added: [{ id }] } = await addItems([{ reference: 'D-1', payload: {} }]);
     const [first] = await claimItems();
@@ -433,14 +433,78 @@ test('deferrals: each defer counts one; a claim, a complete, a resolve and the s
     assert.equal((await adminCall('GET', `/v1/admin/items/${id}`)).json.deferrals, 3);
     const inReview = await call(service, 'GET', '/v1/review', { auth: key });
     assert.deepEqual(inReview.json.items.map((i) => [i.id, i.attempt, i.deferrals]), [[id, 2, 3]]);
-    // A resolve keeps it, and so does the claim after it and its complete.
+    // A person's run it again (resolve to new) sets it back to 0: the item gets its whole number of deferrals again.
     const resolved = await adminCall('POST', `/v1/admin/items/${id}/resolve`, { to: 'new' });
-    assert.deepEqual([resolved.json.status, resolved.json.deferrals], ['new', 3]);
+    assert.deepEqual([resolved.json.status, resolved.json.deferrals], ['new', 0]);
     const [third] = await claimItems();
-    assert.deepEqual([third.attempt, third.deferrals], [3, 3]);
-    const done = await post(`/v1/items/${id}/complete`, { lockToken: third.lockToken, outcome: 'done' });
-    assert.deepEqual(done.json, { id, status: 'done', attempt: 3, deferrals: 3 });
-    assert.equal((await item(id)).deferrals, 3);
+    assert.deepEqual([third.attempt, third.deferrals], [3, 0]);
+    const once = await post(`/v1/items/${id}/defer`, { lockToken: third.lockToken, until: ahead(600) });
+    assert.deepEqual([once.json.status, once.json.deferrals], ['deferred', 1]);
+    await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [id]);
+    await control.queues.sweep();
+    const [fourth] = await claimItems();
+    const done = await post(`/v1/items/${id}/complete`, { lockToken: fourth.lockToken, outcome: 'done' });
+    assert.deepEqual(done.json, { id, status: 'done', attempt: 3, deferrals: 1 }, 'a complete keeps it');
+    assert.equal((await item(id)).deferrals, 1);
+  });
+});
+
+test('maxDeferrals: below it a defer defers; once the item was deferred that often, it goes to review (reason deferred), its attempt given back, with an alert; done and failed keep the count', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, post, pool, control, item, adminCall, call, service, key, events }) => {
+    const { added: [{ id }, { id: other }] } = await addItems([{ reference: 'M-1', payload: {} }, { reference: 'M-2', payload: {} }]);
+    let [held] = await claimItems({ max: 1 });
+    // Two defers that allow two: both defer.
+    for (let n = 1; n <= 2; n++) {
+      const r = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 2 });
+      assert.deepEqual(r.json, { id, status: 'deferred', attempt: 0, deferrals: n, deferUntil: r.json.deferUntil }, r.text);
+      await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [id]);
+      await control.queues.sweep();
+      [held] = await claimItems({ max: 1 });
+      assert.deepEqual([held.id, held.attempt, held.deferrals], [id, 1, n]);
+    }
+    assert.deepEqual(await events('queue.item.review'), [], 'no review while it may still be deferred');
+    // The third: deferred twice already, so not deferred but in review, its attempt given back and its count as it was.
+    const gaveUp = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 2 });
+    assert.deepEqual(gaveUp.json, { id, status: 'review', attempt: 0, deferrals: 2 }, gaveUp.text);
+    const row = await item(id);
+    assert.deepEqual([row.status, row.outcome, row.attempts, row.deferrals, row.failure_kind, row.defer_until, row.locked_until], ['review', 'deferred', 0, 2, null, null, null]);
+    assert.equal(reviewReason(row), 'deferred');
+    const [event] = await events('queue.item.review');
+    assert.deepEqual(
+      [event.reason, event.alert, event.item, event.status, event.attempt, event.deferrals, event.actor.startsWith('client-key:'), event.failureKind],
+      ['deferred', true, { id, reference: 'M-1' }, 'review', 1, 2, true, undefined],
+    );
+    // Not claimed again (the next claim takes the other item, held from here on); its complete, extend and defer with
+    // the token are lock_lost.
+    const [o] = await claimItems({ max: 1 });
+    assert.equal(o.id, other);
+    for (const [action, body] of [['complete', { outcome: 'done' }], ['complete', { outcome: 'system', submitted: true }], ['extend', { lockSeconds: 60 }], ['defer', { until: ahead(600) }]]) {
+      assert.equal((await post(`/v1/items/${id}/${action}`, { lockToken: held.lockToken, ...body })).json.error, 'lock_lost', action);
+    }
+    // Every view says deferred: the review list of the client key, the admin API's item.
+    const inReview = await call(service, 'GET', '/v1/review', { auth: key });
+    assert.deepEqual(inReview.json.items.map((i) => [i.id, i.attempt, i.deferrals, i.reason]), [[id, 0, 2, 'deferred']]);
+    assert.deepEqual([(await adminCall('GET', `/v1/admin/items/${id}`)).json.outcome, (await adminCall('GET', `/v1/admin/items/${id}`)).json.deferrals], ['deferred', 2]);
+    // Run it again: back to 0, so a limit of two allows two defers again before the next review.
+    assert.deepEqual((await adminCall('POST', `/v1/admin/items/${id}/resolve`, { to: 'new' })).json.deferrals, 0);
+    [held] = await claimItems({ max: 1 });
+    assert.deepEqual([held.id, held.attempt, held.deferrals], [id, 1, 0]);
+    const again = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 2 });
+    assert.deepEqual([again.json.status, again.json.deferrals], ['deferred', 1]);
+    // A limit of 1 on an item deferred once: to review at once. Resolved done or failed, the count stays as a record.
+    await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [id]);
+    await control.queues.sweep();
+    [held] = await claimItems({ max: 1 });
+    assert.equal((await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 1 })).json.status, 'review');
+    assert.deepEqual((await adminCall('POST', `/v1/admin/items/${id}/resolve`, { to: 'failed' })).json.deferrals, 1);
+    // Without maxDeferrals nothing changes: the other item, deferred however often, is deferred.
+    await pool.query('UPDATE items SET deferrals = 10000 WHERE id = $1', [other]);
+    assert.deepEqual((await post(`/v1/items/${other}/defer`, { lockToken: o.lockToken, until: ahead(600) })).json.deferrals, 10001);
+    // A maxDeferrals out of its range is refused before anything changes.
+    for (const bad of [0, 10_001, 1.5, '2']) {
+      const r = await post(`/v1/items/${other}/defer`, { lockToken: o.lockToken, until: ahead(600), maxDeferrals: bad });
+      assert.deepEqual([r.status, r.json.error], [400, 'invalid_message'], String(bad));
+    }
   });
 });
 
