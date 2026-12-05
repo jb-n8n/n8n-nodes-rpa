@@ -51,6 +51,7 @@ an official n8n product.
 | **RPA Step Signing** | The Ed25519 private key that signs approved steps (or a 0.2 HMAC key). Keep it with the approvals |
 | **RPA Step Verification** | The public keys Run Steps checks approvals with, the versions that are revoked, and an optional 0.2 HMAC key |
 | **RPA Control** | RPA Control's address, a client key for some of its pools and queues, and an optional CA certificate |
+| **RPA Queue** | RPA Queue's address, a client key for some of its work queues, and an optional CA certificate |
 | **RPA Desktop Runner** | The direct connection to one Windows machine: the Connection Line (address, token and certificate fingerprint) |
 | **RPA Redis** | Redis or Redis Sentinel, for the login breaker and the run lock in queue mode |
 
@@ -73,7 +74,7 @@ The **RPA** node has sixteen operations.
 | Browser and desktop | **Import Steps** | Import steps from a recording, code or a UiPath bot, for approval |
 | Approvals | **Sign Steps** | Sign a repaired step list once a person approved it, or record a rejection |
 | Administration | **List Machines** | List the Windows machines of RPA Control |
-| Work queues | **Add Queue Items** | Add items to an RPA Control work queue |
+| Work queues | **Add Queue Items** | Add items to a work queue |
 | Work queues | **Get Next Queue Item** | Claim the next items of a work queue |
 | Work queues | **Complete Queue Item** | Complete a claimed queue item: Done, Business Failure or System Failure |
 | Work queues | **Extend Queue Item Lock** | Extend the lock of a claimed queue item |
@@ -82,8 +83,9 @@ The **RPA** node has sixteen operations.
 
 The **RPA Queue Trigger** starts the workflow once for each item of a work queue, with **Items at Once** (1 to 100) at
 the same time and a **Lock Time (Seconds)** of 900 by default. Every item a workflow claims must reach Complete Queue
-Item, on success and on failure. An item that is never completed goes to review when its lock runs out. List Machines,
-the work queue operations and the trigger use the RPA Control credential and no browser.
+Item, on success and on failure. An item that is never completed goes to review when its lock runs out. The work queue
+operations, List Review Items and the trigger use the RPA Queue credential, and List Machines the RPA Control
+credential, all without a browser. A workflow saved on 0.3.0 keeps RPA Control on its queue nodes.
 
 ## Through RPA Control
 

@@ -55,14 +55,14 @@ const run = (credential: ICredentialDataDecryptedObject | undefined, over: { con
   }));
 
 describe('List Review Items', () => {
-  it('is an operation of the node, after the work queue operations, that talks only to RPA Control and has no field of its own', () => {
+  it('is an operation of the node, after the work queue operations, that talks only to the queue service and has no field of its own', () => {
     const values = OPERATION_OPTIONS.map((o) => o.value);
     expect(values.slice(-2)).toEqual(['deferQueueItem', 'listReviewItems']);
     expect(OPERATION_OPTIONS.find((o) => o.value === 'listReviewItems')).toEqual({
       name: 'List Review Items',
       value: 'listReviewItems',
       action: 'List the work queue items waiting for a person',
-      description: "List the items in review of the work queues the RPA Control credential's client key names, where a person decides each: their queue, id, reference, attempt and why",
+      description: 'List the items in review of the work queues the client key names, where a person decides each: their queue, id, reference, attempt and why',
     });
     expect(RPA_CONTROL_OPERATIONS).toContain('listReviewItems');
     expect(Object.keys(DISPATCH)).toContain('listReviewItems');
@@ -175,7 +175,7 @@ describe('List Review Items', () => {
   it('the docs: the operations page names its fields as the code does, and the errors page its own messages', () => {
     const read = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
     const operations = read('docs/reference/operations.md');
-    expect(operations).toContain('| **List Review Items** | List the work queue items waiting for a person | RPA Control |');
+    expect(operations).toContain('| **List Review Items** | List the work queue items waiting for a person | RPA Queue |');
     const at = operations.indexOf('\n### List Review Items\n');
     expect(at).toBeGreaterThan(operations.indexOf('\n### Defer Queue Item\n'));
     const section = operations.slice(at, operations.indexOf('\n## ', at + 1));
