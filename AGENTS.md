@@ -679,21 +679,25 @@ whose repair stopped before a step that writes ends as not done).
 `--bot` is the name the steps were approved under. Every pattern that runs a bot runs only the approved row, which it
 gets from **RPA: Approved steps**; no pattern signs anything or holds a secret.
 
-Two patterns make the shape that RPA Control's work queues are for, one workflow each, on the same queue:
+Three patterns make the shape that RPA Control's work queues are for, one workflow each, on the same queue:
 `queue-add-items` reads the work from a table on a schedule and adds one queue item per row, with the row's reference.
 A row whose reference the queue holds already is skipped, never added twice (it comes out with `added: false` and the
 id of the item that holds it), so a second run adds nothing twice; a row without a reference is added every time.
-`queue-work-items` is the bot: the **RPA Queue Trigger** starts one execution per item, **Extend lock** asks for an
+`queue-work-items` is the bot for desktop steps and `queue-work-items-browser` the same bot for browser steps; they
+differ only in **Run steps**. The **RPA Queue Trigger** starts one execution per item, **Extend lock** asks for an
 hour from the start of the run (one item is one transaction of under an hour; an item whose work outlasts its lock
-goes to review), **Run steps** runs the approved desktop steps through RPA Control with the item's payload in its
-variables, and every item reaches **Complete Queue Item**: Done, a Business Failure when the person's rule on **Refused
-by a business rule?** says so, or a System Failure for every failure after the claim. The one exception is a run refused
-for lack of capacity (`busy`: no machine of the pool was free, nothing written): it goes to **Defer a minute**, which
-gives the item back with its attempt, so a pool short of machines never fails an item. A System Failure runs the item
-again only when the run says nothing was written: **A Write May Have Gone Out** on **Complete system failure** is on by
-default for every other failure, which sends the item to review. Set it to true for steps that write without Run Steps
-knowing it. The queue's name,
-the pool and the rule are the person's to give.
+goes to review), **Run steps** runs the approved steps with the item's payload in its variables (desktop steps through
+RPA Control on a pool; browser steps with the RPA Site Login they were approved with), and every item reaches
+**Complete Queue Item**: Done, a Business Failure when the person's rule on **Refused by a business rule?** says so, or
+a System Failure for every failure after the claim. The one exception is a run refused for lack of capacity (`busy`:
+no free machine or browser session took it, nothing written): it goes to **Defer a minute or two**, which gives the
+item back with its attempt, so a short lack of capacity never fails an item. After 30 deferrals (`MAX_DEFERRALS` in
+the code, the condition of **Deferred too often?**), **Complete to review** sends the item to review with why, and the
+execution fails with the same words. `browser_unavailable` is not deferred: it is a System Failure that counts an
+attempt, so an outage shows. A System Failure runs the item again only when the run says nothing was written: **A
+Write May Have Gone Out** on **Complete system failure** is on by default for every other failure, which sends the item
+to review. Set it to true for steps that write without Run Steps knowing it. The queue's name, the pool (desktop) and
+the rule are the person's to give.
 
 Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
 id after `list_credentials`, never by type alone. Then create it in the project the setup command worked in.
@@ -731,10 +735,12 @@ written. Repaired steps wait for a person's approval by email. Once they are app
 When a piece of work must not depend on someone sending it again, such as one document number typed into a form, put
 it in a work queue: the form's workflow adds it with the RPA node's **Add Queue Items**, with the document number as
 its reference (as `queue-add-items` does from a table), and answers that it is in the queue, not that it is done.
-`queue-work-items` works it. RPA Control keeps the item until it is done or a person decides: a run that fails with
-nothing written puts it back in the queue (3 attempts, then `failed`, where a person sees it among the queue's failed
-items), one refused because no machine was free is given back for a minute without counting an attempt, and one where a write may have gone out sends it to review ([Many items and long work](docs/guides/long-work.md)).
-`queue-work-items` has AI Repair off: a change in the app fails the item's run `drift_detected`, and the steps are fixed
+`queue-work-items` or `queue-work-items-browser` works it. RPA Control keeps the item until it is done or a person
+decides: a run that fails with nothing written puts it back in the queue (3 attempts, then `failed`, where a person
+sees it among the queue's failed items), one refused because no machine or browser session was free is given back for
+a minute or two without counting an attempt (after 30 such deferrals it goes to review), and one where a write may have
+gone out sends it to review ([Many items and long work](docs/guides/long-work.md)).
+Both have AI Repair off: a change in the app fails the item's run `drift_detected`, and the steps are fixed
 and approved as in [Repairs](#repairs).
 
 **A trigger's answer never says that the work is being done or is done before the bot's outcome is known.** On a Form

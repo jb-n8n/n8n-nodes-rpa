@@ -520,6 +520,7 @@ node's id. A claim whose answer was lost is not sent again: the items it took go
 | `queue` | The queue it came from. |
 | `reference` | Its reference, or `null`. |
 | `attempt` | Which attempt this is: 1 on its first claim. |
+| `deferrals` | How often the item was deferred: 0 until its first defer. Absent with an RPA Control older than the count. |
 | `lockToken` | What Complete, Extend and Defer send back. Never shown in a log. |
 | `lockedUntil`, `lockSeconds` | When its lock runs out (UTC), and the lock RPA Control granted. |
 | `payload` | The payload: the JSON value that was added (an object's names can come back in another order, a number as `1` for `1.0`). |
@@ -544,7 +545,7 @@ comes in is a Run Steps error item that says nothing was written (`details.nothi
 write left. A system failure with nothing written goes back to the queue while the queue's attempts (3 by default) are
 not used up.
 
-The item comes out as RPA Control answers it: `id`, `status`, `attempt`, and `failureKind` once it failed. A status or
+The item comes out as RPA Control answers it: `id`, `status`, `attempt`, `deferrals`, and `failureKind` once it failed. A status or
 failure kind this version does not know is passed on as it is. A complete whose answer was lost is sent again, up to 3
 times in all: RPA Control applies it once. When none was answered, the item fails `outcome_unknown`: do not run its
 work again. A complete answered with a server error (a 5xx, from RPA Control or from what is in front of it) is sent
@@ -555,7 +556,7 @@ on to another attempt or another claimer. Do not run its work again: the item's 
 ### Extend Queue Item Lock
 
 Keeps a claimed item locked for **Lock Time (Seconds)** from now (30 to 3,600, at most the queue's lock setting), for a
-bot that runs longer than its lock. It comes out with `id`, `status`, `attempt`, `lockedUntil` and `lockSeconds`. An
+bot that runs longer than its lock. It comes out with `id`, `status`, `attempt`, `deferrals`, `lockedUntil` and `lockSeconds`. An
 extend whose answer was lost is sent again, up to 3 times in all, and one answered with a server error for up to 15
 seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 
@@ -563,8 +564,10 @@ seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 
 Gives a claimed item back, not to be claimed before **Defer Until** (30 seconds to 30 days ahead), for example when a
 system it needs is closed, or when Run Steps was refused because nothing could take the run
-([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)). Its attempt is given back: its next claim has the same `attempt` number. It comes out with
-`id`, `status` (`deferred`), `attempt` and `deferUntil`. A defer is sent once: when its answer was lost it fails
+([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)). Its attempt is given back: its next claim has the same `attempt` number. Its
+`deferrals` count goes up by one, and the work queue patterns send an item to a person once it reaches 30
+([Past the limit](../guides/long-work.md#past-the-limit-a-person-decides)). It comes out with `id`, `status`
+(`deferred`), `attempt`, `deferrals` and `deferUntil`. A defer is sent once: when its answer was lost it fails
 `outcome_unknown`, and an item that was not deferred goes to review when its lock runs out.
 
 ### List Review Items

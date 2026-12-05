@@ -90,6 +90,10 @@ runs its bot and completes the item. Every field is in the
 [operations reference](../reference/operations.md#work-queues); what RPA Control does with an item is in the
 [protocol](../reference/rpa-control-protocol.md#work-queues).
 
+Three workflow patterns build this for you (`npx n8n-nodes-rpa workflow new --pattern <name> --bot <bot>`):
+`queue-add-items` adds the work, `queue-work-items` works it with desktop steps through RPA Control, and
+`queue-work-items-browser` works it with browser steps and a Site Login.
+
 ### Before you start
 
 An RPA Control administrator:
@@ -133,12 +137,12 @@ Set **Items at Once** to at most the smallest of these:
 - the executions n8n runs at the same time for this workflow: n8n's concurrency limit (in queue mode, its workers
   times their concurrency), less what its other workflows use.
 
-Above one of the first three, a run that finds nothing free is refused, and nothing runs for its item. Desktop steps
-wait up to **Wait for a Free Machine** first, browser steps up to 60 seconds for a session. A `busy` refusal is
-deferred by the `queue-work-items` pattern ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity));
-a browser session that stays taken fails the item `browser_unavailable`, a System Failure with nothing written, and
-counts an attempt. Above the fourth, an item waits in n8n's own queue before its execution starts. Its lock runs from
-the claim, so an item that waits there past its **Lock Time** goes to `review`, although nothing ran.
+Above one of the first three, a run that finds nothing free is refused `busy`, and nothing runs for its item. Desktop
+steps wait up to **Wait for a Free Machine** first, browser steps up to **Wait for a Free Browser Session (Seconds)**
+(300 by default, at most 600). The work queue patterns defer a `busy` refusal, and send the item to a person after 30
+of them ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)). Above the fourth, an item waits in
+n8n's own queue before its execution starts. Its lock runs from the claim, so an item that waits there past its
+**Lock Time** goes to `review`, although nothing ran.
 
 ### Complete every item
 
@@ -152,7 +156,7 @@ System Failure.
 | **Business Failure** | A rule of the business refuses the item, for example a check after Run Steps. | The item is `failed`. It is final and never tried again. |
 | **System Failure**, nothing written | Something broke, and the bot says nothing was written. | The item goes back to the queue while it has attempts left, 3 in this version. Then it is `failed`. |
 | **System Failure**, a write may have gone out | Something broke, and a write may have left. | The item goes to `review`, where a person decides. It is never tried again by itself. |
-| **Defer Queue Item**, refused for lack of capacity | Run Steps was refused before it ran, because every machine of the pool, the desktop runner or the Site Login account was in use (`busy`), and nothing was written. | The item is `deferred` until **Defer Until**, then `new`. Its attempt is given back, so this never makes it `failed`. |
+| **Defer Queue Item**, refused for lack of capacity | Run Steps was refused before it ran, because every machine of the pool, every browser session, the desktop runner or the Site Login account was in use (`busy`), and nothing was written. | The item is `deferred` until **Defer Until**, then `new`. Its attempt is given back, so this never makes it `failed`. Its `deferrals` count goes up by one. |
 
 **What "nothing written" means.** A Run Steps error item has `details.nothingWritten: true` only when the node knows
 that nothing was written: the item was refused before its run, or the run failed before any write left and its
@@ -173,21 +177,47 @@ run its work again from this execution ([Errors](../reference/errors.md#work-que
 
 When nothing can take a run, **Run Steps** refuses it before it starts: its error item has `details.code` `busy` and
 `details.nothingWritten: true`. Through RPA Control that is a pool with no free machine within **Wait for a Free
-Machine** (`details.controlError` `no_free_machine`); with a Site Login, another run of the same account. Sent to
-Complete Queue Item as a System Failure, it counts an attempt, so three such refusals make an item `failed` whose work
-never ran. The `queue-work-items` pattern sends it
-to **Defer Queue Item** instead, a minute ahead, which gives the attempt back. RPA Control takes a **Defer Until**
-30 seconds ahead of its own clock at the least, so a minute leaves room for a clock that differs. Do the same in a
-workflow of your own, and send every other error to Complete Queue Item.
+Machine** (`details.cause` `no_free_machine`). On the browser it is no free browser session within **Wait for a Free
+Browser Session (Seconds)** (`details.cause` `no_free_session`), or a browser service that is shutting down when the
+wait ends. With a Site Login, it can also be another run of the same account. Sent to Complete Queue Item as a System
+Failure, it counts an attempt, so three such refusals make an item `failed` whose work never ran.
 
-`browser_unavailable` is not deferred: the same code says that the RPA Browser credential is wrong or that the
-browser service is down, which waiting does not fix.
+The `queue-work-items` and `queue-work-items-browser` patterns send it to **Defer Queue Item** instead, which gives
+the attempt back. Each deferral waits 60 seconds plus up to 60 more at random, so items refused together do not come
+back together. RPA Control takes a **Defer Until** 30 seconds ahead of its own clock at the least, so a minute leaves
+room for a clock that differs. Do the same in a workflow of your own, and send every other error to Complete Queue
+Item.
 
-When capacity does not come back, as with a pool whose machines are all offline, nothing fails the item. It stays
-`deferred` or `new`, and is tried again each time it is claimed. The console's **Queues** page counts it among the
-queue's ready or deferred items and shows how long the oldest ready item has waited; RPA Control's metric
-`rpa_control_queue_items` counts it by status too. Counts of `new` and `deferred` items that do not go down while no
-item becomes `done` mean the pool has nothing free: `control machines` shows its machines.
+`browser_unavailable` is not deferred: it says that the RPA Browser credential is wrong or that the browser service
+cannot be reached, which waiting does not fix. It is a System Failure with nothing written, so it counts an attempt,
+and an outage shows as items that run again and then fail.
+
+### Past the limit: a person decides
+
+RPA Control counts each defer of an item in its `deferrals`, which every claim hands out with the item. Nothing else
+changes the count: a claim, a complete and a resolve keep it. RPA Control sets no limit of its own. The patterns do:
+an item refused for lack of capacity while it has 30 deferrals or more is not deferred again. It goes to `review`,
+completed as a System Failure with **A Write May Have Gone Out** on, which is how a workflow sends an item to a
+person. Nothing ran for it. Its error text reads, for 30 deferrals:
+
+```
+No free machine or browser session after 31 tries over more than 30 minutes, so nothing ran. Run it again once one is free.
+```
+
+The execution then fails with the same words, so it shows in n8n's executions and an Error Workflow runs. A person
+finds the item where they find every item in review ([Review: who decides](#review-who-decides)). The console's
+**Queues** page lists its reason as **Failed after a write may have gone out**, the reason of every item a workflow
+sends to review, and its **Deferrals** column shows 30. Once a machine or browser session is free, resolve it to
+**new** to run it again: no write went out.
+
+The number is `MAX_DEFERRALS` in the pattern's code, 30 as it comes, and the condition of its **Deferred too often?**
+node. With the waits above, 30 deferrals are more than half an hour without capacity. A higher number waits longer
+before a person hears of it. A lower one sends items to a person after a short peak of work.
+
+The console's **Queues** page also counts the queue's ready and deferred items and shows how long the oldest ready
+item has waited; RPA Control's metric `rpa_control_queue_items` counts items by status too. Counts of `new` and
+`deferred` items that do not go down while no item becomes `done` mean that nothing is free: `control machines` shows
+the pool's machines.
 
 A pool that no machine has enrolled in yet is another matter: RPA Control does not know it, the run is refused as a
 configuration error (`forbidden`), and the pattern fails the item after its three tries. Enroll the pool's first
@@ -205,7 +235,9 @@ Treat one queue item as one piece of work that ends in under an hour: claimed, w
   Run Steps for one item. Extend before the lock runs out. A lock that ran out cannot be extended: the extend fails
   `lock_lost`.
 - **Defer Queue Item** gives the item back, not to be claimed before **Defer Until**, for example while a system it
-  needs is closed. The attempt is given back too.
+  needs is closed. The attempt is given back too, and the item's `deferrals` count goes up by one. The work queue
+  patterns read that count to stop deferring an item that never finds capacity, so a workflow that defers for its own
+  reasons counts toward the same number.
 
 An item whose work outlasts its lock goes to `review`, whatever its attempts. Nobody reported a result, so a write may
 have gone out, and the item may still be at work on a slow machine. Work that takes longer than an hour belongs in
@@ -213,7 +245,8 @@ several queue items.
 
 ### Review: who decides
 
-An item is in `review` after a System Failure where a write may have gone out, or when its lock ran out. RPA Control
+An item is in `review` after a System Failure where a write may have gone out, or when its lock ran out. The work
+queue patterns also send an item there after 30 deferrals ([Past the limit](#past-the-limit-a-person-decides)). RPA Control
 never moves it on by itself, with one exception: the workflow whose lock ran out can still complete it with its lock
 token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
 
