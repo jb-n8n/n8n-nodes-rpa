@@ -9,7 +9,7 @@ import { openLaneRuntime, CANCELLED } from '../src/lane/script-lane.js';
 import { runTask } from '../src/lane/task.js';
 import {
   BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
-  browserPolicyRequired, browserUnreachable, noFreeBrowserSession, tokenRefused,
+  browserDraining, browserPolicyRequired, browserUnreachable, noFreeBrowserSession, tokenRefused,
 } from '../src/messages.js';
 import { createMasker } from '../src/secrets/mask.js';
 import type { BrowserEndpoint } from '../src/types.js';
@@ -19,8 +19,9 @@ import { baselineScript, connectRefused, policyFor, SECRETS, signedLaneInput } f
 import { bound } from './timing.js';
 
 /**
- * A Browser Server endpoint whose gate answers 503 busy/draining is retried with backoff for up to
- * sessionWaitMs, then fails browser_unavailable with noFreeBrowserSession. The gate is the real one
+ * A Browser Server endpoint whose gate answers 503 busy/draining is asked again about every second for up to
+ * sessionWaitMs. Still busy at the end, the run fails busy (cause no_free_session) with noFreeBrowserSession; still
+ * draining, browser_unavailable with browserDraining. The wait comes before the run's budget. The gate is the real one
  * (images/browser/gate) with one session per replica, in front of a real Playwright run-server.
  */
 const TOKEN = 'g'.repeat(MIN_TOKEN_LENGTH);
@@ -47,7 +48,7 @@ const hold = (url: string): Promise<Browser> => chromium.connect(url, { headers:
 const endpoint = (url: string, over: Partial<BrowserEndpoint> = {}): BrowserEndpoint => ({ mode: 'playwright', wsUrl: url, token: TOKEN, ...over });
 
 describe('waiting for a free browser session', () => {
-  it('waits 60 s by default', () => {
+  it('waits 60 s when the caller sets no wait', () => {
     expect(SESSION_WAIT_MS).toBe(60_000);
   });
 
@@ -55,7 +56,7 @@ describe('waiting for a free browser session', () => {
     const { gate, url } = await startGate();
     const held = await hold(url);
     try {
-      // The session is given back during the first backoff sleep (the sleep seam), not after a real wait.
+      // The session is given back during the first sleep (the sleep seam), not after a real wait.
       const sleeps: number[] = [];
       const s = await openSession({
         endpoint: endpoint(url), policy, masker,
@@ -74,7 +75,7 @@ describe('waiting for a free browser session', () => {
     const { gate, port } = await startGate();
     const held = await hold(`ws://127.0.0.1:${port}/`);
     try {
-      // The 3 s wait runs on the seams' clock: the backoff sleeps 1 s and 2 s, then gives up.
+      // The 3 s wait runs on the seams' clock: three sleeps of 1 s, then the answer at the end of the wait is still busy.
       let clock = Date.now();
       const sleeps: number[] = [];
       const err = await openSession({
@@ -83,13 +84,12 @@ describe('waiting for a free browser session', () => {
       }).catch((e: Error) => e);
       expect(err).toBeInstanceOf(NoFreeSessionError);
       expect(err).toBeInstanceOf(BrowserUnavailableError);
+      expect((err as NoFreeSessionError).answer).toBe('busy');
       expect((err as Error).message).toBe(noFreeBrowserSession(`ws://127.0.0.1:${port}/pw`, 3));
-      expect((err as Error).message).toBe(
-        `The browser service at ws://127.0.0.1:${port}/pw had no free browser session for 3 s. Add browser capacity (more replicas or sessions per replica) or start fewer RPA runs at once.`,
-      );
-      expect((err as Error).message).not.toMatch(/abc|someone|hunter22|g{32}/);
-      expect(sleeps).toEqual([1000, 2000]);
-      expect(gate.stats().refused.capacity).toBeGreaterThanOrEqual(3);
+      expect((err as Error).message).toBe(`No browser session of the browser service at ws://127.0.0.1:${port}/pw was free within the wait of 3 s (no_free_session).`);
+      expect((err as Error).message).not.toMatch(/abc|someone|hunter22|g{32}|credential/i);
+      expect(sleeps).toEqual([1000, 1000, 1000]);
+      expect(gate.stats().refused.capacity).toBe(4);
     } finally { await held.close(); await closeGate(gate); }
   });
 
@@ -101,6 +101,7 @@ describe('waiting for a free browser session', () => {
       const err = await openSession({ endpoint: endpoint(url, { token: 'wrong-token-123456' }), policy, masker: createMasker(['wrong-token-123456']) })
         .catch((e: Error) => e);
       expect(err).toBeInstanceOf(BrowserUnavailableError);
+      expect(err).not.toBeInstanceOf(NoFreeSessionError);
       expect((err as Error).message).toBe(tokenRefused(url));
       expect(Date.now() - t0).toBeLessThan(bound(1000));
       expect(gate.stats().refused.unauthorized).toBe(1);
@@ -108,40 +109,57 @@ describe('waiting for a free browser session', () => {
     } finally { await held.close(); await closeGate(gate); }
   });
 
-  it('a draining replica is a busy one: sessionWaitMs 0 fails at the first refusal', async () => {
-    const { gate, url } = await startGate();
-    void gate.drain(60_000);
+  it('a wait of 0 s is one attempt: busy and draining both fail at the first refusal, each with its own message', async () => {
+    const busy = await startGate();
+    const held = await hold(busy.url);
     try {
       const t0 = Date.now();
-      const err = await openSession({ endpoint: endpoint(url, { sessionWaitMs: 0 }), policy, masker }).catch((e: Error) => e);
-      expect((err as Error).message).toBe(noFreeBrowserSession(url, 0));
+      const err = await openSession({ endpoint: endpoint(busy.url, { sessionWaitMs: 0 }), policy, masker }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(NoFreeSessionError);
+      expect((err as NoFreeSessionError).answer).toBe('busy');
+      expect((err as Error).message).toBe(noFreeBrowserSession(busy.url, 0));
       expect(Date.now() - t0).toBeLessThan(bound(1000));
-      expect(gate.stats().refused.draining).toBe(1);
-    } finally { await closeGate(gate); }
+      expect(busy.gate.stats().refused.capacity).toBe(1);
+    } finally { await held.close(); await closeGate(busy.gate); }
+    const draining = await startGate();
+    void draining.gate.drain(60_000);
+    try {
+      const err = await openSession({ endpoint: endpoint(draining.url, { sessionWaitMs: 0 }), policy, masker }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(NoFreeSessionError);
+      expect((err as NoFreeSessionError).answer).toBe('draining');
+      expect((err as Error).message).toBe(browserDraining(draining.url, 0));
+      expect((err as Error).message).not.toContain('no_free_session');
+      expect(draining.gate.stats().refused.draining).toBe(1);
+    } finally { await closeGate(draining.gate); }
   });
 
-  it('backs off 1, 2, 4, then 5 s with ±20 % jitter, the last sleep shortened to the wait', async () => {
+  it('asks again after about 1 s, 0.8 to 1.2 s, the same each time, the last sleep shortened to the wait', async () => {
     const { gate, url } = await startGate();
     const held = await hold(url);
     try {
-      const schedule = async (random: number, sessionWaitMs: number) => {
+      const schedule = async (random: number | (() => number), sessionWaitMs: number) => {
         let clock = 1_000_000;
         const sleeps: number[] = [];
         const err = await openSession({
           endpoint: endpoint(url, { sessionWaitMs }), policy, masker,
-          sessionWait: { now: () => clock, random: () => random, sleep: async (ms: number) => { sleeps.push(ms); clock += ms; } },
+          sessionWait: { now: () => clock, random: typeof random === 'number' ? () => random : random, sleep: async (ms: number) => { sleeps.push(ms); clock += ms; } },
         }).catch((e: Error) => e);
         expect((err as Error).message).toBe(noFreeBrowserSession(url, Math.round(sessionWaitMs / 1000)));
         return sleeps;
       };
-      expect(await schedule(0.5, 20_000)).toEqual([1000, 2000, 4000, 5000, 5000, 3000]);
-      expect(await schedule(1, 20_000)).toEqual([1200, 2400, 4800, 6000, 5600]);
-      expect(await schedule(0, 20_000)).toEqual([800, 1600, 3200, 4000, 4000, 4000, 2400]);
-      expect(await schedule(0.5, 2500)).toEqual([1000, 1500]);
+      expect(await schedule(0.5, 5000)).toEqual([1000, 1000, 1000, 1000, 1000]);
+      expect(await schedule(1, 5000)).toEqual([1200, 1200, 1200, 1200, 200]);
+      expect(await schedule(0, 3000)).toEqual([800, 800, 800, 600]);
+      // A jitter source out of range is held to [0, 1]: never a sleep below 0.8 s or above 1.2 s.
+      expect(await schedule(7, 2400)).toEqual([1200, 1200]);
+      expect(await schedule(-3, 1600)).toEqual([800, 800]);
+      // The jitter is drawn for each sleep, so runs that wait together spread out instead of asking in step.
+      const draws = [0, 0.25, 0.5, 0.75, 1];
+      expect(await schedule(() => draws.shift() ?? 0.5, 5000)).toEqual([800, 900, 1000, 1100, 1200]);
     } finally { await held.close(); await closeGate(gate); }
   });
 
-  it('a cancellation during a backoff sleep connects no more', async () => {
+  it('a cancellation during a sleep connects no more', async () => {
     const { gate, url } = await startGate();
     const held = await hold(url);
     try {
@@ -155,41 +173,101 @@ describe('waiting for a free browser session', () => {
     } finally { await held.close(); await closeGate(gate); }
   });
 
-  it('the run deadline caps the wait', async () => {
+  it('a deadline given to openSession caps the wait (the proof replay waits inside its own time)', async () => {
     const { gate, url } = await startGate();
     const held = await hold(url);
     try {
-      // On the seams' clock: the deadline 1.8 s away cuts the second backoff sleep (2 s) to 0.8 s.
+      // On the seams' clock: the deadline 1.8 s away cuts the second sleep (1 s) to 0.8 s.
       let clock = Date.now();
       const sleeps: number[] = [];
       const err = await openSession({
-        endpoint: endpoint(url), policy, masker, deadlineMs: clock + 1800,
+        endpoint: endpoint(url, { sessionWaitMs: 300_000 }), policy, masker, deadlineMs: clock + 1800,
         sessionWait: { now: () => clock, random: () => 0.5, sleep: async (ms: number) => { sleeps.push(ms); clock += ms; } },
       }).catch((e: Error) => e);
       expect(sleeps).toEqual([1000, 800]);
       expect((err as Error).message).toBe(noFreeBrowserSession(url, 2));
-      // A run budget is the same deadline: the lane never waits past it.
-      const t1 = Date.now();
-      const lane = await openLaneRuntime({ endpoint: endpoint(url), policy, masker, budgetMs: 1000, trace: false }).catch((e: Error) => e);
-      expect(lane).toBeInstanceOf(BrowserUnavailableError);
-      expect(Date.now() - t1).toBeLessThan(bound(2500));
     } finally { await held.close(); await closeGate(gate); }
   });
 
-  it('a cancelled run stops waiting and reports the cancellation', async () => {
+  it("the run's budget starts once the session is granted: a run that waited still gets all of it", async () => {
+    const { gate, url } = await startGate();
+    const held = await hold(url);
+    try {
+      // The only session is given back after 1.5 s; the run has a budget of 1 s and a wait of 10 s.
+      const t0 = Date.now();
+      const release = setTimeout(() => { void held.close(); }, 1500);
+      const lane = await openLaneRuntime({ endpoint: endpoint(url, { sessionWaitMs: 10_000 }), policy, masker, budgetMs: 1000, trace: false });
+      clearTimeout(release);
+      try {
+        expect(Date.now() - t0).toBeGreaterThanOrEqual(1500);
+        expect(lane.budget).toBe(1000);
+        // The deadline is 1 s after the grant, not 1 s after the run started: the 1.5 s of waiting took none of it.
+        expect(lane.deadline - t0).toBeGreaterThanOrEqual(2500);
+        expect(lane.timedOut).toBe(false);
+        expect(lane.session.closed).toBe(false);
+        expect(gate.stats().refused.capacity).toBeGreaterThanOrEqual(1);
+      } finally { await lane.dispose(); }
+    } finally { await held.close().catch(() => undefined); await closeGate(gate); }
+  });
+
+  it('a run still waiting when its wait ends is busy (no_free_session), with nothing written; a draining replica stays browser_unavailable', async () => {
+    const { gate, url } = await startGate();
+    const held = await hold(url);
+    try {
+      const r = await runTask(signedLaneInput(baselineScript('http://127.0.0.1:9'), { policy, endpoint: endpoint(url, { sessionWaitMs: 0 }), secrets: SECRETS }));
+      expect(r).toMatchObject({ ok: false, lane: 'script', code: 'busy', cause: 'no_free_session', message: noFreeBrowserSession(url, 0) });
+      expect(r).not.toHaveProperty('submitted');
+      // A first run (no steps, AI repair on) opens the browser on its own path in runTask, and says the same.
+      const first = await runTask({
+        script: undefined, trust: { required: false }, policy, endpoint: endpoint(url, { sessionWaitMs: 0 }), output: { idPattern: 'N26-\\d{4}' },
+        repair: { model: fakeModel([]), goal: 'Read every row.', name: 'first-run' },
+      });
+      expect(first).toMatchObject({ ok: false, lane: 'agent', code: 'busy', cause: 'no_free_session', llmCalls: 0 });
+    } finally { await held.close(); await closeGate(gate); }
+    const draining = await startGate();
+    void draining.gate.drain(60_000);
+    try {
+      const r = await runTask(signedLaneInput(baselineScript('http://127.0.0.1:9'), { policy, endpoint: endpoint(draining.url, { sessionWaitMs: 0 }), secrets: SECRETS }));
+      expect(r).toMatchObject({ ok: false, code: 'browser_unavailable', message: browserDraining(draining.url, 0) });
+      expect(r).not.toHaveProperty('cause');
+    } finally { await closeGate(draining.gate); }
+  });
+
+  it('a browser service that cannot be reached, or refuses the token, is never busy, whatever the wait', async () => {
+    const { gate, url } = await startGate();
+    const port = Number(new URL(url).port);
+    await closeGate(gate);
+    expect(await connectRefused(port)).toBe(true);
+    const t0 = Date.now();
+    const down = await runTask(signedLaneInput(baselineScript('http://127.0.0.1:9'), { policy, endpoint: endpoint(url, { sessionWaitMs: 600_000 }), secrets: SECRETS }));
+    expect(down).toMatchObject({ ok: false, code: 'browser_unavailable', message: browserUnreachable(url) });
+    expect(down).not.toHaveProperty('cause');
+    // A refused connection is not waited on.
+    expect(Date.now() - t0).toBeLessThan(bound(3000));
+    const live = await startGate();
+    try {
+      const wrong = await runTask(signedLaneInput(baselineScript('http://127.0.0.1:9'), {
+        policy, endpoint: endpoint(live.url, { token: 'wrong-token-123456', sessionWaitMs: 600_000 }), secrets: SECRETS,
+      }));
+      expect(wrong).toMatchObject({ ok: false, code: 'browser_unavailable', message: tokenRefused(live.url) });
+      expect(wrong).not.toHaveProperty('cause');
+    } finally { await closeGate(live.gate); }
+  });
+
+  it('a cancelled run stops waiting at once and reports the cancellation', async () => {
     const { gate, url } = await startGate();
     const held = await hold(url);
     try {
       const ac = new AbortController();
       setTimeout(() => ac.abort(), 300);
       const t0 = Date.now();
-      const err = await openSession({ endpoint: endpoint(url), policy, masker, signal: ac.signal }).catch((e: Error) => e);
+      const err = await openSession({ endpoint: endpoint(url, { sessionWaitMs: 600_000 }), policy, masker, signal: ac.signal }).catch((e: Error) => e);
       expect(err).toBeInstanceOf(BrowserUnavailableError);
       expect(Date.now() - t0).toBeLessThan(bound(1500));
       const ac2 = new AbortController();
       setTimeout(() => ac2.abort(), 300);
       const t1 = Date.now();
-      const r = await runTask(signedLaneInput(baselineScript('http://127.0.0.1:9'), { policy, endpoint: endpoint(url), secrets: SECRETS, signal: ac2.signal }));
+      const r = await runTask(signedLaneInput(baselineScript('http://127.0.0.1:9'), { policy, endpoint: endpoint(url, { sessionWaitMs: 600_000 }), secrets: SECRETS, signal: ac2.signal }));
       expect(r).toMatchObject({ ok: false, code: 'incomplete', message: CANCELLED });
       expect(Date.now() - t1).toBeLessThan(bound(1500));
       // A first run (no steps, AI repair on) opens the browser on its own path in runTask.
@@ -197,7 +275,7 @@ describe('waiting for a free browser session', () => {
       setTimeout(() => ac3.abort(), 300);
       const t2 = Date.now();
       const first = await runTask({
-        script: undefined, trust: { required: false }, policy, endpoint: endpoint(url), output: { idPattern: 'N26-\\d{4}' }, signal: ac3.signal,
+        script: undefined, trust: { required: false }, policy, endpoint: endpoint(url, { sessionWaitMs: 600_000 }), output: { idPattern: 'N26-\\d{4}' }, signal: ac3.signal,
         repair: { model: fakeModel([]), goal: 'Read every row.', name: 'first-run' },
       });
       expect(first).toMatchObject({ ok: false, lane: 'agent', code: 'incomplete', message: CANCELLED });

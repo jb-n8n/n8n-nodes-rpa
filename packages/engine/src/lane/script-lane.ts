@@ -1,5 +1,5 @@
 import type { Page } from 'playwright-core';
-import { openSession, violationMessage, type Session, type StorageState } from '../browser/session.js';
+import { NoFreeSessionError, openSession, violationMessage, type Session, type StorageState } from '../browser/session.js';
 import { PolicyError } from '../steps/errors.js';
 import { classifyFailure, DETECTED_PREFIX, shownFailure, stripShownPrefix, toErrorCode } from '../classify/classify.js';
 import { BLOCKED_STOP, CODE_WORKFLOW_NOT_SET, groupSkipped, groupVarInvalid, inputTooLong } from '../messages.js';
@@ -112,6 +112,8 @@ export type SkippedGroup = { name: string; from: number; to: number; why: string
 export type LaneFailure = {
   /** A setting of the run is wrong (an optional group's variable), not the site or the steps: refused before the browser opened. */
   configError?: true;
+  /** busy because every session of the browser service was still in use when the session wait ended: nothing ran. */
+  cause?: 'no_free_session';
   ok: false; code: ErrorCode; message: string; failure?: StepFailure; violations: Violation[]; log: StepLogEntry[];
   /** Writes that were blocked and logged before the run failed (writeMode 'block'); empty when none were. */
   blockedRequests: RequestRecord[];
@@ -271,19 +273,21 @@ export interface LaneRuntime {
 }
 
 /**
- * Opens the guarded session for a run. Throws BrowserUnavailableError when the browser cannot be reached. The budget
- * starts before the browser is opened, so waiting for a free browser session never runs past it.
+ * Opens the guarded session for a run. Throws BrowserUnavailableError when the browser cannot be reached (its
+ * NoFreeSessionError when the browser service had no free session: openFailure). The wait for a free session
+ * (endpoint.sessionWaitMs) comes first and is not part of the budget: the budget starts once the session is granted,
+ * so a run that waited still gets all of it. Cancelling the run stops the wait at once.
  */
 export async function openLaneRuntime(opts: {
   endpoint: BrowserEndpoint; policy: PortalPolicy; masker: Masker; budgetMs?: number; signal?: AbortSignal; trace: boolean;
   viewport?: { width: number; height: number };
 }): Promise<LaneRuntime> {
   const budget = clampBudget(opts.budgetMs);
-  const deadline = Date.now() + budget;
   const session = await openSession({
     endpoint: opts.endpoint, policy: opts.policy, masker: opts.masker, trace: opts.trace, ...(opts.viewport ? { viewport: opts.viewport } : {}),
-    deadlineMs: deadline, ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
   });
+  const deadline = Date.now() + budget;
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; void session.close('budget'); }, Math.max(1, deadline - Date.now()));
   const onAbort = () => { void session.close('caller'); };
@@ -307,6 +311,18 @@ export async function openLaneRuntime(opts: {
       await session.close();
     },
   };
+}
+
+/**
+ * The code of a run whose browser did not open (openLaneRuntime threw): policy_violation for a private address on the
+ * policy (a policy decision, not an unreachable browser); busy, cause no_free_session, when the browser service's gate
+ * still answered busy when the session wait ended (nothing ran); browser_unavailable for everything else, a draining
+ * replica, a refused token or connection and a wrong address included.
+ */
+export function openFailure(err: unknown): { code: ErrorCode; cause?: 'no_free_session' } {
+  if (err instanceof PolicyError) return { code: 'policy_violation' };
+  if (err instanceof NoFreeSessionError && err.answer === 'busy') return { code: 'busy', cause: 'no_free_session' };
+  return { code: 'browser_unavailable' };
 }
 
 /** What a script-lane run leaves behind for the agent lane (present once the steps ran). */
@@ -561,9 +577,8 @@ export async function startScriptLane(
   } catch (err) {
     // Cancelled while waiting for a free browser session: the caller's cancellation, not an unreachable browser.
     if (input.signal?.aborted) return { run: { result: laneFailure(t0, masker, 'incomplete', CANCELLED, { version, hash }) } };
-    // A private address on the policy is a policy decision, not an unreachable browser.
-    const code = err instanceof PolicyError ? 'policy_violation' : 'browser_unavailable';
-    return { run: { result: laneFailure(t0, masker, code, masker.mask((err as Error).message), { version, hash }) } };
+    const { code, ...cause } = openFailure(err);
+    return { run: { result: laneFailure(t0, masker, code, masker.mask((err as Error).message), { version, hash, ...cause }) } };
   }
   let run: ScriptRun;
   const live: { state?: RunState } = {};
