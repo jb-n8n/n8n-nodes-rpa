@@ -20,7 +20,7 @@ import { formAddress, nameAndId, nodeOf, putWorkflow, waitForForm } from './run-
 import { differenceLines } from './sync.mjs';
 import {
   codeWorkflowOn, codeWorkflowValue, FORM_AUTH, formAuthentication, formPathTaken, formSettings, HAND_OVER_POOL, handOverPoolOn, loadTemplate, NODE,
-  OLD_WORKFLOW_NAME, renamedForm, siteFormTitle, templateNodes, updatedNodes, wire, wire010,
+  renamedForm, siteFormTitle, templateNodes, updatedNodes, wire,
 } from './template.mjs';
 
 /** setup.mts confirmReplace: what a new signing key means, and REPLACE typed at a terminal. */
@@ -30,10 +30,10 @@ type ConfirmReplace = (plan: () => Promise<{ lines: string[]; plan?: ReplacePlan
 const someNames = (names: string[]) => `${names.slice(0, 8).map((n) => `"${clean(n)}"`).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}`;
 
 /**
- * Says how a form this command (or RPA 0.1.0) made differs from this version's template and asks whether to update it.
+ * Says how a form this command made differs from this version's template and asks whether to update it.
  * Default no; without a terminal it asks nothing and changes nothing.
  */
-async function askUpdate(workflow: any, { changes, made010, since }: Update, key?: Ref): Promise<boolean> {
+async function askUpdate(workflow: any, { changes, since }: Update): Promise<boolean> {
   const what = nameAndId(workflow);
   // The form an older version of this command made, unchanged since: brought up to date without a question.
   if (since?.state === 'shipped') {
@@ -48,36 +48,19 @@ async function askUpdate(workflow: any, { changes, made010, since }: Update, key
   // A name up to 0.2.0 becomes this version's (renamedForm): said here, as the update does it.
   const newName = renamedForm(String(workflow.name ?? ''));
   const nameKept = newName ? `the workflow's id (its name becomes "${newName}")` : "the workflow's name and id";
-  say(made010 ? `The form ${what} was made by RPA 0.1.0, from its template "${OLD_WORKFLOW_NAME}", and differs from this version's template:`
-    : `The form ${what} was made by this command, and differs from this version's template:`);
+  say(`The form ${what} was made by this command, and differs from this version's template:`);
   if (changes.added.length) say(`  Added in the template:     ${someNames(changes.added)}`);
   if (changes.removed.length) say(`  Not in the template:       ${someNames(changes.removed)}`);
   if (changes.changed.length) say(`  Set differently:           ${someNames(changes.changed)}`);
   if (changes.older.length) say(`  At an older node version:  ${someNames(changes.older)}`);
   if (changes.connections) say('  Connected differently:     the links between its nodes');
-  const hand = made010?.hand;
-  if (made010 && !hand) say('  Changed by hand since:     nothing. It is the form 0.1.0 made, with what you set in it.');
   // What a person changed since the older version that made it (sync.mts): what an update loses.
   if (since?.state === 'unknown') say(`  This command has no record of what RPA ${since.version} made, so it cannot tell what was changed by hand.`);
   if (since?.state === 'edited') {
     say(`  Changed in n8n since RPA ${stampOf(workflow) ? since.version : `${since.version} or earlier`} made it:`);
     for (const line of differenceLines(since.edits)) say(`  ${line}`);
   }
-  if (hand) {
-    say('  Changed by hand since 0.1.0 made it:');
-    if (hand.removed.length) say(`    Added by hand:           ${someNames(hand.removed)}`);
-    if (hand.added.length) say(`    Removed by hand:         ${someNames(hand.added)}`);
-    if (hand.changed.length || hand.older.length) say(`    Set by hand:             ${someNames([...hand.changed, ...hand.older])}`);
-    if (hand.connections) say('    Connected by hand:       the links between its nodes');
-  }
-  if (made010) {
-    say(`An update gives it this version's nodes and connections, with the new node "${NODE.signSteps}": imports are then approved and signed on this form, with ${key ? `your project's RPA Step Signing key, ${nameAndId(key)}` : 'a new RPA Step Signing key this run makes'}. It keeps the form's address and title, the credentials picked on its nodes (the Site Login on "${NODE.importSteps}" goes on "${NODE.signSteps}" too), Allow Private Network, the workflow picked on Approve steps and whether that node is on, and ${nameKept}.${hand ? ' What was changed by hand is lost.' : ''}`);
-    say(made010.toN8nSignIn
-      ? "  Its sign-in becomes n8n's sign-in, as this run sets up: people open the form with their n8n login, and its Basic Auth login is no longer used. To keep Basic Auth, answer n and run this again with --form-login basic."
-      : `  It keeps its sign-in${formAuthentication(workflow) === FORM_AUTH.basic ? ', Basic Auth, with its login' : ", n8n's sign-in"}.`);
-  } else {
-    say(`An update gives it this version's nodes and connections. It keeps the Approver Allowlist, the form's sign-in, address and title, the credentials picked on its nodes, Allow Private Network, the Settings node's values, the workflow picked on Approve steps and whether that node is on, and ${nameKept}. Anything else changed by hand in this workflow is lost.`);
-  }
+  say(`An update gives it this version's nodes and connections. It keeps the Approver Allowlist, the form's sign-in, address and title, the credentials picked on its nodes, Allow Private Network, the Settings node's values, the workflow picked on Approve steps and whether that node is on, and ${nameKept}. Anything else changed by hand in this workflow is lost.`);
   if (changes.removed.length) say(`  Lost with it: the node${changes.removed.length > 1 ? 's' : ''} ${someNames(changes.removed)}, which the template does not have.`);
   if (!interactive()) {
     say('Not updated: without a terminal this command does not ask. To update it, run this command again at a terminal and answer y.');
@@ -117,10 +100,8 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
   const { differs, reportOthers, SITE, found, verifyNotPicked, findAll, foundSet, useNoneFound } = finds;
   let { workflow, updating } = finds;
   // A reused workflow must use exactly this run's credentials (the form's login, the signing key, the browser): one that
-  // points at any other credential of those types is not relied on, and a fresh one is made. Not a form RPA 0.1.0
-  // made: it has no signing key yet, and an update keeps the login and browser picked on it (credentialProblem has
-  // checked that they are this project's).
-  if (workflow && !updating?.made010) {
+  // points at any other credential of those types is not relied on, and a fresh one is made.
+  if (workflow) {
     const runs: Record<string, string | undefined> = { httpBasicAuth: found.get(FORM.name)?.mine?.id, [SIGNING.type]: found.get(SIGNING.name)?.mine?.id, [BROWSER.type]: found.get(BROWSER.name)?.mine?.id };
     for (const n of workflow.nodes) {
       const required = n.name === NODE.form && basic ? 'httpBasicAuth' : n.name === NODE.signSteps ? SIGNING.type : undefined;
@@ -140,11 +121,9 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
   // findAll (below) reads the form from finds.
   finds.workflow = workflow;
   finds.updating = updating;
-  const made010 = updating?.made010 !== undefined;
   // A form this command made that differs from this version's template: brought up to date only when the person says
   // yes at a terminal. Otherwise it stays exactly as it is, and nothing else is made or changed.
-  const keyFound = found.get(SIGNING.name)?.mine;
-  if (workflow && updating && !(await askUpdate(workflow, updating, keyFound ? { id: String(keyFound.id), name: String(keyFound.name) } : undefined))) {
+  if (workflow && updating && !(await askUpdate(workflow, updating))) {
     await closeUnchanged(workflow, inputs);
     return 0;
   }
@@ -157,10 +136,10 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
   }
   const sayRenamed = (w: Record<string, any>) => say(`Renamed the form ${nameAndId(w)} to "${renameTo}", its name from this version on.`);
 
-  // The approver is needed only for a workflow still to create, or a 0.1.0 form whose new Sign steps needs an Approver
-  // Allowlist: the API key owner's address when n8n tells it, else asked, before anything is created.
+  // The approver is needed only for a workflow still to create: the API key owner's address when n8n tells it, else
+  // asked, before anything is created.
   let approver = options.approver;
-  if ((!workflow || made010) && approver === undefined) {
+  if (!workflow && approver === undefined) {
     approver = await keyOwnerEmail(client, inputs.userId);
     if (approver) detail(`approver ${approver}: ${inputs.cli ? "n8n's owner" : "the API key's owner"} (another with --approver)`);
     else if (!interactive()) throw new Stop('Give your email address with --approver: it goes into the Approver Allowlist of Sign steps.', 2);
@@ -226,7 +205,7 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
     }
   }
   reportOthers();
-  return { made010, renameTo, sayRenamed, approver, replacePlan, legacyKey, made, nodes, pathTaken, workflowName };
+  return { renameTo, sayRenamed, approver, replacePlan, legacyKey, made, nodes, pathTaken, workflowName };
 }
 
 export type Decided = Exclude<Awaited<ReturnType<typeof decideForm>>, number>;
@@ -239,7 +218,7 @@ export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided,
   const { inputs, client, options, wantPath, workflows, named, projectId, code, home } = ctx;
   const { updating } = finds;
   let { workflow } = finds;
-  const { made010, renameTo, sayRenamed, approver, made, nodes, pathTaken, workflowName } = decided;
+  const { renameTo, sayRenamed, approver, made, nodes, pathTaken, workflowName } = decided;
   const { formRef, signing, verifyRef } = creds;
   const { runnerRef, newMachine, browserRef, control, siteRef } = botCreds;
   // RPA: Approved steps, made or brought up to date and published before the form names it: Import steps hands its id
@@ -254,19 +233,13 @@ export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided,
     // public API keeps the published version live until the new one is published; n8n's command line unpublishes it
     // on import, so the publish follows at once.
     const old = workflow;
-    // A form 0.1.0 made gets its new Sign steps wired: this run's signing key, the Site Login on Import steps, the approver.
-    const updatedTo = made010 ? wire010(updatedNodes(old), signing.ref, verifyRef, approver as string, updating.made010?.toN8nSignIn === true, formRef) : updatedNodes(old);
-    const r = await putWorkflow(client, old, renameTo ?? old.name, updatedTo, loadTemplate().connections);
+    const r = await putWorkflow(client, old, renameTo ?? old.name, updatedNodes(old), loadTemplate().connections);
     if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not update the workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}) (${client.reason(r)}). ${old.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
     workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
     updated = true;
     if (renameTo) sayRenamed(old);
     record.changed.push(`the form "${clean(r.json.name, old.id)}" (brought up to this version)`);
     detail(`updated  workflow ${nameAndId(old)}: its nodes and connections are this version's template, with what you set kept`);
-    if (made010) {
-      const site = updatedTo.find((n) => n.name === NODE.signSteps)?.credentials?.[CREDENTIALS.siteLogin];
-      detail(`         its new node "${NODE.signSteps}" signs with ${nameAndId(signing.ref)}${site ? `, for the Site Login ${nameAndId(site)}` : ''}; approver ${approver}. Imports are approved on this form now (Settings → approval).`);
-    }
   } else if (workflow) {
     detail(`reused   workflow ${nameAndId(workflow)}: it matches the template${workflow.active ? '' : ', publishing it'}`);
   }
@@ -374,7 +347,7 @@ export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided,
     sayRenamed(w);
   }
   if (workflow) {
-    if (options.approver !== undefined && !made010) say(`Its Approver Allowlist was left as it is: change it on "${NODE.signSteps}" in n8n.`);
+    if (options.approver !== undefined) say(`Its Approver Allowlist was left as it is: change it on "${NODE.signSteps}" in n8n.`);
     const onImport = nodeOf(workflow, NODE.importSteps)?.credentials ?? {};
     // The runner by name and id: the one picked may have any name, and Import steps may hold another one.
     const toPick = [inputs.browser && !onImport[BROWSER.type] && browserRef ? nameAndId(browserRef) : '', verifyRef && !onImport[VERIFY.type] ? nameAndId(verifyRef) : '',

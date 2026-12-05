@@ -14,15 +14,11 @@ import { nameAndId, nodeOf } from './run-shared.mjs';
 import { machineName } from './runner.mjs';
 import { judge, type Verdict } from './sync.mjs';
 import {
-  type Changes, credentialProblem, FORM_AUTH, formAuthentication, handChanges010, isForm010, isOwnForm, loadTemplate, NODE, structuralDifference,
-  templateChanges, updatedNodes,
+  type Changes, credentialProblem, FORM_AUTH, formAuthentication, isOwnForm, loadTemplate, NODE, structuralDifference, templateChanges, updatedNodes,
 } from './template.mjs';
 
-/**
- * A form to bring up to date: how it differs from this version's template, and for a form RPA 0.1.0 made (made010),
- * what a person changed in it since, as 0.1.0's own template tells it (handChanges010).
- */
-export interface Update { changes: Changes; made010?: { hand?: Changes; toN8nSignIn: boolean }; since?: Verdict }
+/** A form to bring up to date: how it differs from this version's template, and where it stands against what its version shipped. */
+export interface Update { changes: Changes; since?: Verdict }
 
 /**
  * Where a form this command made stands against what its version shipped (sync.mts judge), with what an update keeps
@@ -32,16 +28,16 @@ const formVerdict = (workflow: any): Verdict => judge(workflow, SHIPPED_WORKFLOW
 
 /**
  * The workflow this run uses, from this project's workflows of this run's names (ours), newest first, archived ones left
- * out: one that matches the template and signs people in as asked; else one this command made, or RPA 0.1.0 made
- * (isForm010, whatever its sign-in: 0.1.0's forms all had Basic Auth), that differs from this version's template, with
- * its changes (updating: brought up to date when the person agrees, asked later). Says why one this command made that
- * signs in another way is not used. Stops on one that differs, unless --new-workflow; differs is the first one that does.
+ * out: one that matches the template and signs people in as asked; else one this command made that differs from this
+ * version's template, with its changes (updating: brought up to date when the person agrees, asked later). Says why one
+ * this command made that signs in another way is not used. Stops on one that differs, unless --new-workflow; differs is
+ * the first one that does. A form RPA 0.1.0 made (no "Sign steps") is not one this command made: it stops on it too.
  */
 async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], home: string | undefined, siteForm: boolean, reportOthers: () => void) {
   const { client, options } = inputs;
   const basic = options.formLogin === 'basic';
   let workflow: Record<string, any> | undefined;
-  let differs: { id: string; name: string; why: string; active: boolean; made010: boolean; own?: { json: any; update: Update } } | undefined;
+  let differs: { id: string; name: string; why: string; active: boolean; noSignSteps: boolean; own?: { json: any; update: Update } } | undefined;
   // One that matches the template but signs people in another way (Basic Auth or n8n's sign-in) is not used.
   let otherLogin: Record<string, any> | undefined;
   for (const w of [...ours].sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))) {
@@ -68,20 +64,10 @@ async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], h
       otherLogin ??= r.json;
       continue;
     }
-    // One RPA 0.1.0 made: brought up to date like this command's own, keeping its sign-in; what a person changed in it
-    // since is told apart by 0.1.0's own template (handChanges010).
-    // Only one that signs people in: a 0.1.0 form whose sign-in was turned off is made fresh, as one of this command's is.
-    // Basic Auth (as 0.1.0 made them all) is kept with --form-login basic, or becomes n8n's sign-in as the run asks.
-    const auth010 = formAuthentication(r.json);
-    const made010 = isForm010(r.json) && (auth010 === FORM_AUTH[options.formLogin] || (auth010 === FORM_AUTH.basic && !basic));
-    if (isForm010(r.json) && !made010) {
-      otherLogin ??= r.json;
-      continue;
-    }
-    const update: Update | undefined = !credentialWhy && changes && (own || made010)
-      ? { changes, ...(made010 ? { made010: { hand: handChanges010(r.json), toN8nSignIn: auth010 !== FORM_AUTH[options.formLogin] } } : { since: formVerdict(r.json) }) } : undefined;
+    const update: Update | undefined = own && changes ? { changes, since: formVerdict(r.json) } : undefined;
     differs ??= {
-      id: String(w.id), name: String(w.name), active: r.json.active === true, made010,
+      id: String(w.id), name: String(w.name), active: r.json.active === true,
+      noSignSteps: !r.json.nodes.some((n: any) => n?.name === NODE.signSteps),
       why: credentialWhy ?? structuralDifference(r.json) ?? "its nodes' settings or connections differ from this version's template",
       ...(update ? { own: { json: r.json, update } } : {}),
     };
@@ -100,13 +86,14 @@ async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], h
   if (!workflow && differs && !options.newWorkflow) {
     reportOthers();
     const state = differs.active ? 'This run changed nothing: that form is still published at its address.' : 'It is not published, and this run changed nothing.';
-    // Only a credential stands in the way of a form this command or RPA 0.1.0 made: never "undo that change" for a
-    // change the person did not make.
-    const fix = differs.made010 || differs.why.startsWith('a credential') || differs.why.startsWith('n8n does not say')
+    // Only a credential stands in the way: never "undo that change" for a change the person did not make.
+    const fix = differs.why.startsWith('a credential') || differs.why.startsWith('n8n does not say')
       ? 'To keep its address, pick credentials of your project on it in n8n, or delete that workflow, and run this again.'
       : 'To keep its address, undo that change in n8n, or delete that workflow, and run this again.';
-    const what = differs.made010 ? `was made by RPA 0.1.0, and this run cannot update it: ${differs.why}` : `differs from the template: ${differs.why}`;
-    throw new Stop(`The workflow ${nameAndId(differs)} in your project ${what}. ${state} ${fix} --new-workflow makes another form at a new address${options.siteLogin !== undefined ? ", with --site-login a form of that Site Login's own" : ''}.`);
+    // One without "Sign steps" may be a form RPA 0.1.0 made (it signed elsewhere): the setup command of 0.3.0 brings
+    // such a form up to date, this one no longer does.
+    const from010 = differs.noSignSteps ? ' If RPA 0.1.0 made it, run the setup command of RPA 0.3.0 first (npx n8n-nodes-rpa@0.3.0 setup, with the same options), which brings such a form up to date.' : '';
+    throw new Stop(`The workflow ${nameAndId(differs)} in your project differs from the template: ${differs.why}. ${state} ${fix}${from010} --new-workflow makes another form at a new address${options.siteLogin !== undefined ? ", with --site-login a form of that Site Login's own" : ''}.`);
   }
   return { workflow, updating, differs };
 }
@@ -180,7 +167,7 @@ export async function findOurs(ctx: RunContext) {
         }));
       } else if (spec === FORM) {
         // The form's Basic Auth login: this command's "RPA import form", else the one on the form found when the project
-        // owns it (a form 0.1.0 made has its own, whatever its name).
+        // owns it (one a person picked on it, whatever its name).
         const byName = sameName(list.items, FORM, ctx.home);
         const onForm = workflow ? nodeOf(workflow, NODE.form)?.credentials?.httpBasicAuth?.id : undefined;
         const login = byName.mine || onForm === undefined || onForm === null ? undefined : projectCredentials(list.items, FORM.type, ctx.home).find((c) => String(c.id) === String(onForm));
