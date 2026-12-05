@@ -15,13 +15,14 @@
 //   sweep     A replica with 8 sessions allowed (BROWSER_GATE_MAX_SESSIONS=8), 8 GiB and 2 CPUs, so the memory limit
 //             does not bind at the documented 1 GiB a session. Its memory and CPU (docker stats) idle; while 5
 //             sessions connect one after the other and close (connect to a usable page, alone); with 1, 2, 4, 6 and 8
-//             sessions open and working (RPA_BLOAD_STEP_S each, peak and steady); and after all have closed.
+//             sessions open and working (RPA_BLOAD_STEP_S each, peak and steady); and after all have closed (20 s and
+//             about 80 s later). Its processes by name and their memory: idle, with 8 working, after the close.
 //   limit     A replica with the product's defaults: 4 sessions, 4 GiB (the compose stack's limit and the chart's) and
-//             2 CPUs (the chart's request), on RPA_BLOAD_PORT. Full of working sessions: the answer to one more
-//             connection and how fast it comes; a waiting client (retrying as the engine does) against a session that
-//             closes, five times; 8 clients that connect, hold and close as fast as they can for 20 s with 2 sessions
-//             free; and requests the gate must refuse for each other reason (no token, a launch option it does not
-//             allow, an upgrade that is not WebSocket).
+//             2 CPUs (the chart's request), on RPA_BLOAD_PORT. Full of working sessions: its memory and CPU for 20 s;
+//             the answer to one more connection and how fast it comes; a waiting client (retrying as the engine
+//             does) against a session that closes, five times; 8 clients that connect, hold and close as fast as
+//             they can for 20 s with 2 sessions free; and requests the gate must refuse for each other reason (no
+//             token, a launch option it does not allow, an upgrade that is not WebSocket).
 //   restart   The same replica, still full, gets SIGTERM (a rolling restart's stop). For 8 s new connections and
 //             /healthz are tried while the open sessions go on working; then they close, the replica exits, and a new
 //             replica starts on the same port. A client that started waiting during the drain gets a session from it.
@@ -91,6 +92,7 @@ const ALONE_SAMPLES = 5;
 const IDLE_S = 15;
 const AFTER_CLOSE_WAIT_S = 20;
 const AFTER_CLOSE_S = 10;
+const AFTER_CLOSE_LATER_S = 90;
 const THINK_MS = 500;
 const BUSY_PROBES = 20;
 const BUSY_CONNECTS = 5;
@@ -99,6 +101,7 @@ const STORM_CLIENTS = 8;
 const STORM_FREE = 2;
 const STORM_S = 20;
 const REFUSAL_PROBES = 3;
+const FULL_S = 20;
 const DRAIN_PROBE_S = 8;
 const ROWS = 50;
 const REASONS = ['capacity', 'draining', 'unauthorized', 'forbidden', 'bad_request'];
@@ -192,6 +195,30 @@ async function cgroupFacts(r) {
     memoryPeakMiB: peak.code === 0 && /^\d+$/.test(peak.stdout.trim()) ? mibOf(Number(peak.stdout.trim())) : null,
     oomKills: field(events.stdout, 'oom_kill'), anonMiB: mibOf(field(stat.stdout, 'anon')), fileMiB: mibOf(field(stat.stdout, 'file')),
   };
+}
+
+/**
+ * The container's processes grouped by name (/proc/<pid>/comm, never the command line: the run-server's holds its
+ * secret path), with their resident memory (VmRSS; shared pages count in each process, so the sum overstates).
+ * Sorted by memory; null when it cannot be read.
+ */
+async function processesOf(r) {
+  const script = 'for d in /proc/[0-9]*; do printf "%s|%s\\n" "$(cat "$d/comm" 2>/dev/null)" "$(grep -s "^VmRSS:" "$d/status")"; done';
+  const res = await docker(['exec', r.id, 'sh', '-c', script], 30_000);
+  if (res.code !== 0) return null;
+  const groups = new Map();
+  for (const line of res.stdout.split('\n')) {
+    const [name, rss] = line.split('|');
+    if (!name) continue;
+    const kib = Number(/(\d+)\s*kB/.exec(rss ?? '')?.[1] ?? 0);
+    const g = groups.get(name) ?? { name, count: 0, kib: 0, largestKib: 0 };
+    g.count += 1;
+    g.kib += kib;
+    g.largestKib = Math.max(g.largestKib, kib);
+    groups.set(name, g);
+  }
+  return [...groups.values()].sort((a, b) => b.kib - a.kib)
+    .map((g) => ({ name: g.name, count: g.count, rssMiB: round(g.kib / 1024), largestMiB: round(g.largestKib / 1024) }));
 }
 
 const UNITS = { B: 1, KB: 1e3, KIB: 1024, MB: 1e6, MIB: 1048576, GB: 1e9, GIB: 1073741824, TB: 1e12, TIB: 1099511627776 };
@@ -509,6 +536,7 @@ async function phaseSweep() {
     phase.idle = windowOf(stats, idleFrom, Date.now());
     if (!phase.idle) problems.push('docker stats gave no samples of the sweep replica');
     phase.idleCgroup = await cgroupFacts(r);
+    phase.idleProcesses = await processesOf(r);
 
     // Connect to a usable page with nothing else open, and the first piece of work (the page must load: else stop).
     const alone = [];
@@ -561,6 +589,7 @@ async function phaseSweep() {
     phase.memoryPeakSinceStartMiB = facts.memoryPeakMiB;
     phase.oomKills = facts.oomKills;
     phase.fullCgroup = facts;
+    phase.fullProcesses = await processesOf(r);
 
     const closing = Date.now();
     await Promise.all(all.map(closeSession));
@@ -570,7 +599,15 @@ async function phaseSweep() {
     await sleep(AFTER_CLOSE_S * 1000);
     phase.afterClose = windowOf(stats, afterFrom, Date.now());
     phase.afterCloseCgroup = await cgroupFacts(r);
-    phase.afterCloseSecondsAfterTheClose = AFTER_CLOSE_WAIT_S;
+    // Later still: does what stayed after the close go on its own?
+    await sleep((AFTER_CLOSE_LATER_S - AFTER_CLOSE_WAIT_S - 2 * AFTER_CLOSE_S) * 1000);
+    const laterFrom = Date.now();
+    await sleep(AFTER_CLOSE_S * 1000);
+    phase.afterCloseLater = windowOf(stats, laterFrom, Date.now());
+    phase.afterCloseLaterSeconds = [round((laterFrom - closing) / 1000), round((Date.now() - closing) / 1000)];
+    phase.afterCloseLaterCgroup = await cgroupFacts(r);
+    phase.afterCloseLaterProcesses = await processesOf(r);
+    phase.afterCloseSeconds = [AFTER_CLOSE_WAIT_S, AFTER_CLOSE_WAIT_S + AFTER_CLOSE_S];
 
     // Memory per session: the steady memory above idle, divided by the sessions, and the least-squares slope.
     const idle = phase.idle?.memMiB.steady ?? 0;
@@ -613,6 +650,10 @@ async function phaseLimit() {
     work(s);
   }
   await sleep(3_000);
+  const fullFrom = Date.now();
+  await sleep(FULL_S * 1000);
+  phase.full = windowOf(r.stats, fullFrom, Date.now());
+  phase.fullCycleMs = summary(cyclesIn(held, fullFrom, Date.now()));
 
   // One more connection: the raw answer and its time, then as the engine sees it.
   const probes = [];
@@ -838,7 +879,12 @@ function table() {
     add('Memory peak since start (the container\'s cgroup); OOM kills', `${mib(sw.memoryPeakSinceStartMiB)}; ${sw.oomKills ?? '-'}`);
     const split = (c) => (c ? `anonymous ${mib(c.anonMiB)}, file cache ${mib(c.fileMiB)}` : '-');
     add('Memory by kind (cgroup): idle; 8 working; after all closed', `${split(sw.idleCgroup)}; ${split(sw.fullCgroup)}; ${split(sw.afterCloseCgroup)}`);
-    if (sw.afterClose) add(`After all closed (${sw.afterCloseSecondsAfterTheClose} s later)`, `memory ${mib(sw.afterClose.memMiB.steady)} (idle before: ${mib(sw.idle?.memMiB.steady)}); CPU ${sw.afterClose.cpuCores.mean} cores; PIDs ${sw.afterClose.pidsMax}; closing all took ${sw.closeAllMs} ms`);
+    if (sw.afterClose) add(`After all closed (${sw.afterCloseSeconds?.join(' to ')} s after the close)`, `memory ${mib(sw.afterClose.memMiB.steady)} (idle before: ${mib(sw.idle?.memMiB.steady)}); CPU ${sw.afterClose.cpuCores.mean} cores; PIDs ${sw.afterClose.pidsMax}; closing all took ${sw.closeAllMs} ms`);
+    if (sw.afterCloseLater) add(`After all closed (${sw.afterCloseLaterSeconds?.join(' to ')} s after the close)`, `memory ${mib(sw.afterCloseLater.memMiB.steady)}; ${split(sw.afterCloseLaterCgroup)}; PIDs ${sw.afterCloseLater.pidsMax}`);
+    const procs = (list) => (list ? list.slice(0, 4).map((x) => `${x.name} ×${x.count} ${x.rssMiB} MiB (largest ${x.largestMiB})`).join(', ') : '-');
+    add('Processes by name, resident memory: idle', procs(sw.idleProcesses));
+    add('Processes by name, resident memory: 8 working', procs(sw.fullProcesses));
+    add(`Processes by name, resident memory: ${sw.afterCloseLaterSeconds?.[1] ?? '-'} s after the close`, procs(sw.afterCloseLaterProcesses));
     if (sw.errorKinds?.length) add('Sweep: errors seen', sw.errorKinds.join('; '));
     if (sw.maxOpen) add('Sweep: most sessions open at once (clients; gate gauge; limit)', `${sw.maxOpen.clients}; ${sw.maxOpen.gauge}; ${sw.maxOpen.limit}`);
     if (sw.counters) add('Sweep: the gate\'s counters; the clients\'', `${sw.counters.gate.sessions} sessions, refused ${JSON.stringify(sw.counters.gate.refused)}; ${sw.counters.clients.sessions} sessions, ${sw.counters.clients.unknown} unknown; ${sw.counters.held ? 'equal' : 'NOT equal'}`);
@@ -846,7 +892,8 @@ function table() {
   const li = r.phases.limit;
   if (li) {
     add(`Default replica: ${DEFAULT_REPLICA.sessions} sessions, ${DEFAULT_REPLICA.memory}, ${DEFAULT_REPLICA.cpus} CPUs, ${DEFAULT_REPLICA.pids} PIDs, drain ${DEFAULT_REPLICA.drainSeconds} s`, `capacity ${li.capacity}; ready ${r.replicas.defaults?.readyMs} ms after docker run`);
-    if (li.replica) add('Default replica, full and working', `memory steady ${mib(li.replica.memMiB.steady)}, peak ${mib(li.replica.memMiB.peak)} (cgroup peak ${mib(li.memoryPeakSinceStartMiB)}, OOM kills ${li.oomKills ?? '-'}); CPU mean ${li.replica.cpuCores.mean}, peak ${li.replica.cpuCores.peak} cores; PIDs ${li.replica.pidsMax}; a piece of work ${ms(li.cycleMs)}; errors ${li.errors}`);
+    if (li.full) add(`Default replica, ${DEFAULT_REPLICA.sessions} sessions working (${FULL_S} s)`, `memory steady ${mib(li.full.memMiB.steady)}, peak ${mib(li.full.memMiB.peak)}; CPU mean ${li.full.cpuCores.mean}, peak ${li.full.cpuCores.peak} cores; PIDs ${li.full.pidsMax}; a piece of work ${ms(li.fullCycleMs)}`);
+    if (li.replica) add('Default replica, the whole limit phase', `memory steady ${mib(li.replica.memMiB.steady)}, peak ${mib(li.replica.memMiB.peak)} (cgroup peak ${mib(li.memoryPeakSinceStartMiB)}, OOM kills ${li.oomKills ?? '-'}); CPU mean ${li.replica.cpuCores.mean}, peak ${li.replica.cpuCores.peak} cores; PIDs ${li.replica.pidsMax}; a piece of work ${ms(li.cycleMs)}; errors ${li.errors}`);
     if (li.oneMore) add('One more connection, full: the raw answer; through the client library', `${JSON.stringify(li.oneMore.raw.answers)} in ${ms(li.oneMore.raw.ms)}; ${JSON.stringify(li.oneMore.engine.answers)} in ${ms(li.oneMore.engine.ms)}`);
     if (li.handoff) add('A waiting client, a session closes: from the close to its session; to its usable page', `${ms(li.handoff.fromCloseMs)}; ${ms(li.handoff.fromCloseToUsableMs)} (the close itself ${ms(li.handoff.closeMs)})`);
     if (li.handoff) add('Connect to a usable page as the last session of the full replica', ms(li.handoff.usableMsAsTheLastOfTheReplica));
