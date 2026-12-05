@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HEALTH_DEFAULTS } from '../src/health.mjs';
-import { createListener, DEFAULT_LIMITS, proxyList } from '../src/http.mjs';
+import { connectionShares, createListener, DEFAULT_LIMITS, proxyList } from '../src/http.mjs';
 import { createLogger } from '../src/log.mjs';
 import { METRICS_DEFAULTS } from '../src/metrics.mjs';
 import { ADD_TURNS } from '../src/queues.mjs';
@@ -19,6 +19,10 @@ test('default limits and timeouts', () => {
     ['listener: timeouts checked every', DEFAULT_LIMITS.connectionsCheckingInterval, 1_000],
     ['listener: request head at most (bytes)', DEFAULT_LIMITS.maxHeaderSize, 16_384],
     ['listener: header fields at most', DEFAULT_LIMITS.maxHeaders, 100],
+    ['service listener: machine connections at most, of the default 8,192', connectionShares(8192).machines, 6_144],
+    ['service listener: connections kept for short requests, of the default 8,192', connectionShares(8192).reserve, 64],
+    ['service listener: machine connections at most, of the smallest setting 64', connectionShares(64).machines, 48],
+    ['service listener: connections kept for short requests, of the smallest setting 64', connectionShares(64).reserve, 8],
     ['database: connect within', DATABASE_TIMEOUTS.connectMs, 5_000],
     ['database: one query within', DATABASE_TIMEOUTS.queryMs, 15_000],
     ['database: keep-alive probes after', DATABASE_TIMEOUTS.keepAliveDelayMs, 10_000],
@@ -40,10 +44,11 @@ test('default limits and timeouts', () => {
   for (const [name, actual, expected] of table) assert.equal(actual, expected, name);
 
   // A listener built without limits uses them (the check interval is not readable back from the server).
-  const { server } = createListener('service', { log: createLogger({ write: () => {} }), proxies: proxyList([]), maxConnections: 8192 });
+  const { server, shares } = createListener('service', { log: createLogger({ write: () => {} }), proxies: proxyList([]), maxConnections: 8192 });
   assert.equal(server.headersTimeout, 10_000);
   assert.equal(server.requestTimeout, 30_000);
   assert.equal(server.keepAliveTimeout, 5_000);
   assert.equal(server.maxHeadersCount, 0, 'the header count is checked by the listener, the same on every Node version');
   assert.equal(server.maxConnections, 8192);
+  assert.deepEqual(shares, { machines: 6_144, reserve: 64 });
 });
