@@ -1,0 +1,555 @@
+{
+  "name": "RPA bot: __BOT_NAME__",
+  "nodes": [
+    {
+      "id": "d75c0650-73e5-4fed-906b-8c4ed76786fb",
+      "name": "Fill in",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -640
+      ],
+      "parameters": {
+        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every queue node here). Items at Once: how many items run at the same time, at most the browser sessions, the Site Login accounts the items use and the executions n8n runs at once for this workflow.\n- **Get active steps**: RPA: Approved steps, picked from the list.\n- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nNever turn off Require Signed Steps: the bot runs only what a person approved.",
+        "color": 4,
+        "width": 600,
+        "height": 600
+      }
+    },
+    {
+      "id": "6a9ca46f-3590-4d06-8fab-52bba7ff6eaf",
+      "name": "Every item reaches Complete",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        640,
+        -640
+      ],
+      "parameters": {
+        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.\n- **Deferred too often?**: after 30 deferrals (the number in its condition), **Complete to review** sends the item to review with why, where a person runs it again once a machine or browser session is free.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.",
+        "color": 7,
+        "width": 600,
+        "height": 600
+      }
+    },
+    {
+      "id": "04c07008-f302-4b76-a428-a8e393972a2b",
+      "name": "RPA Queue Trigger",
+      "type": "n8n-nodes-rpa.rpaQueueTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        320
+      ],
+      "parameters": {
+        "queue": "",
+        "itemsAtOnce": 1
+      },
+      "credentials": {},
+      "notes": "Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item."
+    },
+    {
+      "id": "595163f6-efb6-41d5-883e-4a9ff6375b00",
+      "name": "Get active steps",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        224,
+        320
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "__BOT_NAME__",
+            "want": "active"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "want",
+              "displayName": "want",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "notes": "The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.",
+      "executeOnce": true
+    },
+    {
+      "id": "fe39a2be-a5b6-422c-8034-a1ef11bc1b55",
+      "name": "Extend lock",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        448,
+        320
+      ],
+      "parameters": {
+        "operation": "extendQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "lockSeconds": 3600,
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items-browser",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.",
+      "notesInFlow": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "8cc7136d-4d49-448a-bd8e-d0d8ab08f1cb",
+      "name": "Run steps",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        672,
+        240
+      ],
+      "parameters": {
+        "operation": "runSteps",
+        "runsOn": "browser",
+        "steps": "={{ $('Get active steps').first().json.steps ?? '' }}",
+        "requireSignedSteps": true,
+        "signature": "={{ $('Get active steps').first().json.signature }}",
+        "approvedBy": "={{ $('Get active steps').first().json.approvedBy }}",
+        "aiRepair": false,
+        "options": {
+          "name": "__BOT_NAME__",
+          "expectedVersion": "={{ $('Get active steps').first().json.version }}"
+        },
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items-browser",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Runs the approved browser steps of the bot with its Site Login, with the item's payload in Options → Variables. Data: what the steps read. error: a failed run, with details.nothingWritten when nothing was written.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "0ec8b985-dfbb-4939-8ee7-6a2ad792f514",
+      "name": "Complete system failure",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        704
+      ],
+      "parameters": {
+        "operation": "completeQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "outcome": "system",
+        "errorText": "={{ $json.error ?? '' }}",
+        "submitted": "={{ $json.details?.nothingWritten !== true }}",
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items-browser",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Nothing written: the item runs again. Any other failure goes to review (A Write May Have Gone Out is on by default). If your steps can write without Run Steps knowing it, set it to true.",
+      "notesInFlow": true
+    },
+    {
+      "id": "3ec4c0d0-343e-466f-98ec-8d0080615dda",
+      "name": "Refused by a business rule?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        96
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "business-rule",
+              "leftValue": "={{ false }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when what the steps read says the item breaks a business rule (an amount over a limit, a closed account): a business failure, never tried again. False until a person writes the rule."
+    },
+    {
+      "id": "63a0d81f-8e67-4ef6-b0e9-86b396281944",
+      "name": "Complete business failure",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ],
+      "parameters": {
+        "operation": "completeQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "outcome": "business",
+        "errorText": "A business rule refused the item.",
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items-browser",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Records the item as a business failure: final, never tried again."
+    },
+    {
+      "id": "957e7cce-344b-412a-9101-092905c4105d",
+      "name": "Complete done",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        192
+      ],
+      "parameters": {
+        "operation": "completeQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "outcome": "done",
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items-browser",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Records the item as done in RPA Control."
+    },
+    {
+      "id": "92d2f42f-5cd6-484d-8be6-871c19d0c9ff",
+      "name": "Refused for lack of capacity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        432
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "capacity-refusal",
+              "leftValue": "={{ ['busy'].includes($json.details?.code) && $json.details?.nothingWritten === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when Run steps was refused before it ran because no free machine or browser session took it (code busy) and nothing was written."
+    },
+    {
+      "id": "f24d2f5c-eeef-4be1-9176-cbf5af975794",
+      "name": "Deferred too often?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        384
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "deferral-limit",
+              "leftValue": "={{ ($('RPA Queue Trigger').first().json.deferrals ?? 0) >= 30 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when the item was deferred as often as the number in this condition allows: it goes to review with why, instead of another deferral."
+    },
+    {
+      "id": "386a97cf-23dc-40d5-8a30-9a4e1cc4f47f",
+      "name": "Complete to review",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        288
+      ],
+      "parameters": {
+        "operation": "completeQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "outcome": "system",
+        "errorText": "={{ 'No free machine or browser session after ' + (($('RPA Queue Trigger').first().json.deferrals ?? 0) + 1) + ' tries over more than ' + ($('RPA Queue Trigger').first().json.deferrals ?? 0) + ' minutes, so nothing ran.' + ' Run it again once one is free.' }}",
+        "submitted": true,
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items-browser",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Sends the item to review with why, where a person runs it again once a machine or browser session is free. A Write May Have Gone Out is on because that is how a workflow sends an item to review: nothing ran.",
+      "notesInFlow": true
+    },
+    {
+      "id": "c414c1bd-f339-49ea-a0f8-8fafda920645",
+      "name": "Stop: in review",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        288
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Queue item ' + $json.id + ' is in ' + $json.status + ': ' + 'No free machine or browser session after ' + (($('RPA Queue Trigger').first().json.deferrals ?? 0) + 1) + ' tries over more than ' + ($('RPA Queue Trigger').first().json.deferrals ?? 0) + ' minutes, so nothing ran.' + ' A person runs it again once one is free (Run it again on the Queues page of RPA Control\\'s console).' }}"
+      },
+      "notes": "Ends the execution as failed, so the item that waited too long shows in Executions and an Error Workflow runs."
+    },
+    {
+      "id": "6a511e5d-5ae0-4381-83a3-d88a6d4d7b3c",
+      "name": "Defer a minute or two",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        480
+      ],
+      "parameters": {
+        "operation": "deferQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "deferUntil": "={{ $now.plus({ seconds: 60 + Math.floor(Math.random() * 61) }).toISO() }}",
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items-browser",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item."
+    },
+    {
+      "id": "2552ef5b-bb70-4e77-9428-3c2b233c0138",
+      "name": "Stop and Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1344,
+        704
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Queue item ' + $json.id + ' failed. RPA Control recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Control.' }}"
+      },
+      "notes": "Ends a failed item's execution as failed, so it shows in Executions and an Error Workflow runs."
+    }
+  ],
+  "connections": {
+    "RPA Queue Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get active steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get active steps": {
+      "main": [
+        [
+          {
+            "node": "Extend lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extend lock": {
+      "main": [
+        [
+          {
+            "node": "Run steps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete system failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run steps": {
+      "main": [
+        [
+          {
+            "node": "Refused by a business rule?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refused for lack of capacity?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete system failure": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refused by a business rule?": {
+      "main": [
+        [
+          {
+            "node": "Complete business failure",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refused for lack of capacity?": {
+      "main": [
+        [
+          {
+            "node": "Deferred too often?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete system failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deferred too often?": {
+      "main": [
+        [
+          {
+            "node": "Complete to review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Defer a minute or two",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete to review": {
+      "main": [
+        [
+          {
+            "node": "Stop: in review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

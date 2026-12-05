@@ -11,16 +11,20 @@ const blocks = readShared(EXPRESSIONS);
 const patterns = readPatterns();
 /** The shared blocks a pattern marks, in its order. */
 const blocksOf = (code: string): string[] => [...code.matchAll(/^\/\/ \[shared: ([^\]\n]+)\]$/gm)].map((m) => m[1]);
-/** The patterns that hold only some of the blocks. */
-const USES: Record<string, string[]> = { 'queue-add-items': ['triggers'], 'queue-work-items': ['active steps'] };
+/** The blocks of a bot on a schedule: every block but the queue's. */
+const SCHEDULE_BLOCKS = ['triggers', 'run log table', 'active steps', 'run log'];
+/** The blocks of a queue worker: the approved steps, the claimed item and what becomes of it. */
+const QUEUE_WORKER_BLOCKS = ['active steps', 'queue item', 'queue outcomes'];
+/** The patterns that are not bots on a schedule, and the blocks each holds. */
+const USES: Record<string, string[]> = { 'queue-add-items': ['triggers'], 'queue-work-items': QUEUE_WORKER_BLOCKS, 'queue-work-items-browser': QUEUE_WORKER_BLOCKS };
 
 /** The three expressions a shared block defines, as its code makes them (expr() adds the =). */
 const definedBy = (block: string): string[] =>
   new Function('expr', `${block}\nreturn [LOG_RUN_ROW, LOG_FAILED_ROW, STOP_MESSAGE];`)((s: string) => `=${s}`) as string[];
 
 describe('the patterns\' shared blocks', () => {
-  it('are the triggers, the run log\'s table, the active steps and the run log, with the run log\'s expressions of import/workflow.ts', () => {
-    expect([...blocks.keys()]).toEqual(['triggers', 'run log table', 'active steps', 'run log']);
+  it('are the triggers, the run log\'s table, the active steps, the run log (with the run log\'s expressions of import/workflow.ts), the queue item and the queue outcomes', () => {
+    expect([...blocks.keys()]).toEqual([...SCHEDULE_BLOCKS, 'queue item', 'queue outcomes']);
     expect(RUN_LOG_EXPRESSIONS).toEqual(Object.keys(EXPRESSIONS));
     const runLog = blocks.get('run log')!;
     for (const [name, value] of Object.entries(EXPRESSIONS)) expect(runLog).toContain(`const ${name} = expr(\`${value.slice(1)}\`);`);
@@ -29,11 +33,26 @@ describe('the patterns\' shared blocks', () => {
 
   it.each(patterns.map((p) => [p.name, p.code] as const))('%s holds the shared blocks it uses as shared.js has them', (name, code) => {
     expect(withShared(code, blocks), `template-src/patterns/${name}/workflow.js differs from shared.js: ${FIX}`).toBe(code);
-    // A bot on a schedule holds every block; the queue patterns only those they use: the triggers to add work on a
-    // schedule, and the approved steps of the bot that works the queue (RPA Control keeps each item's outcome, so it
-    // keeps no run log).
-    expect(blocksOf(code), name).toEqual(USES[name] ?? [...blocks.keys()]);
+    // A bot on a schedule holds every block but the queue's; the queue patterns only those they use: the triggers to add
+    // work on a schedule, and for the two that work the queue (desktop and browser), the approved steps, the claimed
+    // item and what becomes of it, the same in both (RPA Control keeps each item's outcome, so they keep no run log).
+    expect(blocksOf(code), name).toEqual(USES[name] ?? SCHEDULE_BLOCKS);
     for (const block of blocksOf(code)) expect(code).toContain(blocks.get(block)!);
+  });
+
+  it('the queue workers share everything but Run steps and their Fill in: one number, MAX_DEFERRALS, 30 as it comes', () => {
+    const outcomes = blocks.get('queue outcomes')!;
+    expect(outcomes.match(/^const MAX_DEFERRALS = (\d+);$/m)?.[1]).toBe('30');
+    // The condition and the sticky read the constant; neither writes the number itself.
+    expect(outcomes).toContain('.json.deferrals ?? 0) >= ${MAX_DEFERRALS} }}');
+    expect(outcomes).toContain('after ${MAX_DEFERRALS} deferrals (the number in its condition)');
+    const [desktop, browser] = ['queue-work-items', 'queue-work-items-browser'].map((n) => patterns.find((p) => p.name === n)!.code);
+    const own = (code: string) => code.replace(/^\/\/ \[shared: ([^\]\n]+)\][\s\S]*?^\/\/ \[end shared: \1\]$/gm, '');
+    // Each defines only the bot's name, Run steps, its Fill in sticky and the workflow outside the shared blocks.
+    for (const code of [desktop, browser]) expect([...own(code).matchAll(/^const (\w+) =/gm)].map((m) => m[1])).toEqual(['BOT', 'runSteps', 'fillIn']);
+    // The connections are the same.
+    const wiring = (code: string) => code.slice(code.indexOf('  .add(fillIn)'));
+    expect(wiring(browser)).toBe(wiring(desktop));
   });
 
   it('a block a pattern changed by hand is written over; an unknown or unclosed block is an error', () => {

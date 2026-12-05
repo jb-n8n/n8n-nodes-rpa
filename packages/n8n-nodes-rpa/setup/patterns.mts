@@ -19,6 +19,8 @@ import queueAddCode from '../template-src/patterns/queue-add-items/workflow.js?r
 import queueAddJson from '../template-src/patterns/queue-add-items/workflow.json?raw';
 import queueWorkCode from '../template-src/patterns/queue-work-items/workflow.js?raw';
 import queueWorkJson from '../template-src/patterns/queue-work-items/workflow.json?raw';
+import queueWorkBrowserCode from '../template-src/patterns/queue-work-items-browser/workflow.js?raw';
+import queueWorkBrowserJson from '../template-src/patterns/queue-work-items-browser/workflow.json?raw';
 import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
@@ -119,6 +121,33 @@ const QUEUE = (other: string, node = 'Add queue items'): Fill => ({
 });
 /** The RPA Control credential of a queue pattern. */
 const CONTROL = (node: string, what: string): Fill => ({ node, field: 'credentials.rpaControlApi', why: bindById('rpaControlApi', what), decidedBy: 'agent' });
+/** The nodes of a queue worker pattern that use the RPA Control credential, besides the trigger. */
+const QUEUE_NODES = 'Extend lock, Defer a minute or two, Complete done, Complete business failure, Complete system failure and Complete to review';
+/** What a queue worker pattern does with a run refused for lack of capacity, said once for both. */
+const QUEUE_DEFERS =
+  'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; '
+  + 'after 30 deferrals (MAX_DEFERRALS in the code) it goes to review with why, where a person runs it again.';
+/** The variables of a queue worker's Run steps: read from the item's payload. */
+const QUEUE_VARIABLES: Fill = {
+  node: 'Run steps',
+  field: 'options.variables',
+  why: 'One variable per {{var.name}} the steps use, read from the item\'s payload, such as {{ $(\'RPA Queue Trigger\').first().json.payload.amount }}. Never a secret: a secret goes in an RPA Secret Variables credential that the person makes, bound on Run steps by its id (rpaSecretVariablesApi).',
+  decidedBy: 'agent',
+};
+/** The business rule of a queue worker pattern. */
+const QUEUE_RULE: Fill = {
+  node: 'Refused by a business rule?',
+  field: 'conditions',
+  why: 'The business rule, as a condition on what the steps read ($json): true is a business failure, final and never tried again. It is false until then, so every run that worked is Done. The person says what the rule is.',
+  decidedBy: 'person',
+};
+/** A Write May Have Gone Out on Complete system failure of a queue worker pattern. */
+const QUEUE_SUBMITTED: Fill = {
+  node: 'Complete system failure',
+  field: 'submitted',
+  why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and Complete to review sends it to a person after too many deferrals. The person decides.',
+  decidedBy: 'person',
+};
 
 export const PATTERNS: readonly Pattern[] = [
   {
@@ -230,7 +259,7 @@ export const PATTERNS: readonly Pattern[] = [
   },
   {
     name: 'queue-add-items',
-    summary: 'reads the work of one bot from a table on a schedule and adds one RPA Control queue item per row, never twice for the same reference; queue-work-items works the queue.',
+    summary: 'reads the work of one bot from a table on a schedule and adds one RPA Control queue item per row, never twice for the same reference; queue-work-items or queue-work-items-browser works the queue.',
     code: queueAddCode,
     json: queueAddJson,
     fill: [
@@ -241,7 +270,7 @@ export const PATTERNS: readonly Pattern[] = [
         why: 'The table with one row per unit of work, each with its own reference column, or the person\'s own node in its place (a sheet, a database); then the node is turned on. The person picks it.',
         decidedBy: 'person',
       },
-      QUEUE('queue-work-items'),
+      QUEUE('queue-work-items or queue-work-items-browser'),
       {
         node: 'Add queue items',
         field: 'reference',
@@ -262,12 +291,12 @@ export const PATTERNS: readonly Pattern[] = [
     summary:
       'one Windows desktop bot through RPA Control that works the items of a queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
       + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead. '
-      + 'A run refused because every machine of the pool was in use defers the item for a minute with its attempt, so a lack of capacity never fails it.',
+      + QUEUE_DEFERS,
     code: queueWorkCode,
     json: queueWorkJson,
     fill: [
       QUEUE('queue-add-items', 'RPA Queue Trigger'),
-      CONTROL('RPA Queue Trigger', 'The RPA Control credential whose client key names the queue and the pool. Bind the same one on Extend lock, Run steps, Defer a minute, Complete done, Complete business failure and Complete system failure.'),
+      CONTROL('RPA Queue Trigger', `The RPA Control credential whose client key names the queue and the pool. Bind the same one on Run steps, ${QUEUE_NODES}.`),
       {
         node: 'RPA Queue Trigger',
         field: 'itemsAtOnce',
@@ -282,24 +311,36 @@ export const PATTERNS: readonly Pattern[] = [
         decidedBy: 'person',
       },
       VERIFY,
+      QUEUE_VARIABLES,
+      QUEUE_RULE,
+      QUEUE_SUBMITTED,
+    ],
+  },
+  {
+    name: 'queue-work-items-browser',
+    summary:
+      'one browser bot that works the items of an RPA Control queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
+      + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead. '
+      + `${QUEUE_DEFERS} A browser service that cannot be reached (browser_unavailable) is a system failure that counts an attempt, so an outage shows.`,
+    code: queueWorkBrowserCode,
+    json: queueWorkBrowserJson,
+    fill: [
+      QUEUE('queue-add-items', 'RPA Queue Trigger'),
+      CONTROL('RPA Queue Trigger', `The RPA Control credential whose client key names the queue. Bind the same one on ${QUEUE_NODES}. Run steps runs on the browser service and does not use it.`),
       {
-        node: 'Run steps',
-        field: 'options.variables',
-        why: 'One variable per {{var.name}} the steps use, read from the item\'s payload, such as {{ $(\'RPA Queue Trigger\').first().json.payload.amount }}. Never a secret: a secret goes in an RPA Secret Variables credential that the person makes, bound on Run steps by its id (rpaSecretVariablesApi).',
+        node: 'RPA Queue Trigger',
+        field: 'itemsAtOnce',
+        why: 'How many items of the queue run at the same time: 1 as it comes. At most the browser sessions of the browser service, the Site Login accounts the items use (a second run of one account at the same time is refused busy, and the item deferred), and the executions n8n runs at once for this workflow: an item that waits in n8n for a free execution past its Lock Time goes to review. Ask the person.',
         decidedBy: 'agent',
       },
-      {
-        node: 'Refused by a business rule?',
-        field: 'conditions',
-        why: 'The business rule, as a condition on what the steps read ($json): true is a business failure, final and never tried again. It is false until then, so every run that worked is Done. The person says what the rule is.',
-        decidedBy: 'person',
-      },
-      {
-        node: 'Complete system failure',
-        field: 'submitted',
-        why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. A run refused for lack of capacity never comes here: Defer a minute gives the item back. The person decides.',
-        decidedBy: 'person',
-      },
+      approvedSteps('Get active steps'),
+      BROWSER,
+      siteLogin(),
+      VERIFY,
+      CODE_WORKFLOW,
+      QUEUE_VARIABLES,
+      QUEUE_RULE,
+      QUEUE_SUBMITTED,
     ],
   },
 ];
