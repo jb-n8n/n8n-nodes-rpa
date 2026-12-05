@@ -208,8 +208,10 @@ compose: `docker run -d --name rpa-browser -p 127.0.0.1:3000:3000 --cap-drop ALL
 64) and answers more with `503`. A run that gets that answer asks again about every second, for up to **Options → Wait
 for a Free Browser Session** (300 s unless set, at most 600; Import Steps 60 s). Its **Max Seconds** starts once it has
 a session. Still no session by then, the item fails `busy` (`no_free_session`) and nothing ran. Give the browser 1 GiB of memory per session: 4 GiB for the default 4, as the compose
-stack, the Helm chart and the ECS module do, because past its limit the container is stopped and every session in it
-ends. `GET /healthz` on port 3000 answers `200 ok`. Prometheus metrics are on port 9464
+stack, the Helm chart and the ECS module do. A session on a light test page used about a quarter of that, and about
+0.4 of a CPU while it worked without pause ([Capacity: Browser service](capacity.md#browser-service)). The rest is
+room for heavier sites, because past its limit the container is stopped and every session in it ends. `GET /healthz`
+on port 3000 answers `200 ok`. Prometheus metrics are on port 9464
 (`BROWSER_GATE_METRICS_PORT`, `0` turns them off), counts only. On stop the gate drains: it refuses new sessions and
 waits up to `BROWSER_GATE_DRAIN_SECONDS` (600) for open ones. Docker kills a container 10 s after `docker stop` unless
 you set `stop_grace_period`. On Amazon ECS, `BROWSER_GATE_ECS_PROTECTION=on` keeps a task with open sessions out of
