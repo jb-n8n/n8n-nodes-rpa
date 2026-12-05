@@ -8,6 +8,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Added
 
+- RPA Control: `RPA_CONTROL_MACHINES=off` runs it for work queues only, for example for browser bots with no Windows
+  machine. It then takes no enrollment and no machine or worker connection, and has no data channels, machine list
+  or pool capacity. A request to one of those paths gets the answer of a path that does not exist. The admin API, the
+  `control` commands and the console refuse enrollment tokens, machines, pools, and client keys for pools or
+  read-only keys. The machine metrics are left out. Nothing is deleted, and the default, `on`, changes nothing.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
   Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
