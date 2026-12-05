@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { createPrivateKey } from 'node:crypto';
-import { loadConfig, ConfigError, SETTINGS, KUBERNETES_SERVICE_LINK, closeSetting, POST_QUANTUM_GROUPS, postQuantumRuntime, serviceTlsOptions } from '../src/config.mjs';
+import { loadConfig, ConfigError, SETTINGS, KUBERNETES_SERVICE_LINK, closeSetting, kubernetesServiceLink, settingsOf, POST_QUANTUM_GROUPS, postQuantumRuntime, serviceTlsOptions } from '../src/config.mjs';
+import { IMAGE_ROLE, ROLES } from '../src/role.mjs';
 import { testCertificate } from './tls-helpers.js';
 
 // A made-up password that must never appear in an error, a warning or a printed config.
@@ -326,23 +327,105 @@ test('Kubernetes service links (a Service named rpa-control) are neither warned 
   assert.deepEqual(c.service, { host: undefined, port: 8080, maxConnections: 8192 }, 'not taken for a setting');
 });
 
-test('RPA_CONTROL_MACHINES: on by default and with on, off with off; any other value is refused at start', () => {
-  assert.equal(load(base).machines, 'on', 'every install that does not set it keeps the machine side');
-  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: 'on' }).machines, 'on');
-  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: 'off' }).machines, 'off');
-  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: ' off ' }).machines, 'off', 'spaces at either end are ignored, as for every setting');
-  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: '' }).machines, 'on', 'empty is unset');
-  for (const wrong of ['0', '1', 'OFF', 'On', 'false', 'no', 'disabled', `off${PASSWORD}`]) {
-    refused(() => load({ ...base, RPA_CONTROL_MACHINES: wrong }), /^RPA_CONTROL_MACHINES must be on or off$/);
-  }
-  assert.deepEqual(load({ ...base, RPA_CONTROL_MACHINES: 'off' }).warnings, [], 'a setting of this version');
+// ---- The role: RPA Queue reads RPA_QUEUE_ names only, RPA Control RPA_CONTROL_ names only ----
+
+const queueBase = { RPA_QUEUE_PUBLIC_HOSTS: 'rpa-queue.example.com', RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url' };
+const loadQueue = (env, map = baseFiles) => loadConfig(env, { readFile: files(map), role: ROLES.queue });
+
+test('a checkout without a role file is RPA Control; the config says which role it was read for', () => {
+  assert.equal(IMAGE_ROLE, ROLES.control, 'the tests run from a checkout, which has no role file');
+  assert.equal(load(base).role, ROLES.control);
+  assert.equal(loadQueue(queueBase).role, ROLES.queue);
 });
 
-test('RPA_CONTROL_MACHINES: a misspelling is refused naming it, and it is close to no other setting', () => {
-  for (const name of ['RPA_CONTROL_MACHINE', 'RPA_CONTROL_MACHNES', 'rpa_control_machines']) {
-    refused(() => load({ ...base, [name]: 'off' }), new RegExp(`^${name} is not a setting; did you mean RPA_CONTROL_MACHINES\\?`));
+test('RPA Queue reads its RPA_QUEUE_ settings, with the defaults of RPA Control', () => {
+  const c = loadQueue({ ...queueBase, RPA_QUEUE_SERVICE_LISTEN: '9443', RPA_QUEUE_ADMIN_LISTEN: '0.0.0.0:9444', RPA_QUEUE_DATABASE_POOL_MAX: '20' });
+  assert.deepEqual(c.publicHosts, ['rpa-queue.example.com']);
+  assert.equal(c.database.connectionString, URL_WITH_PASSWORD);
+  assert.equal(c.database.poolMax, 20);
+  assert.deepEqual(c.service, { host: undefined, port: 9443, maxConnections: 8192 });
+  assert.deepEqual(c.admin, { host: '0.0.0.0', port: 9444 });
+  assert.deepEqual(c.warnings, []);
+  assert.equal('requirePolicy' in c, false, 'RPA Queue has no machine side, so none of its settings');
+  assert.equal('approveNewMachines' in c, false);
+  assert.ok(Object.isFrozen(c));
+});
+
+test('RPA Queue without RPA_QUEUE_PUBLIC_HOSTS refuses to start, naming it and what the first host is for', () => {
+  refused(() => loadQueue({ RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url' }), /^RPA_QUEUE_PUBLIC_HOSTS is required: the host names n8n dials .*A client key is bound to the first/);
+});
+
+test('RPA Queue refuses every RPA_CONTROL_ name in one sentence that names the setting to use, never its value', () => {
+  for (const [name, instead] of [
+    ['RPA_CONTROL_PUBLIC_HOSTS', 'RPA_QUEUE_PUBLIC_HOSTS'],
+    ['RPA_CONTROL_DATABASE_URL_FILE', 'RPA_QUEUE_DATABASE_URL_FILE'],
+    ['RPA_CONTROL_ADMIN_KEY_FILE', 'RPA_QUEUE_ADMIN_KEY_FILE'],
+    ['RPA_CONTROL_AUDIT_HMAC_KEY', 'RPA_QUEUE_AUDIT_HMAC_KEY_FILE'],
+    ['rpa_control_service_listen', 'RPA_QUEUE_SERVICE_LISTEN'],
+  ]) {
+    refused(
+      () => loadQueue({ ...queueBase, [name]: `1${PASSWORD}` }),
+      new RegExp(`^${name} has the prefix of RPA Control's settings, and this is RPA Queue, which reads RPA_QUEUE_ names only: set ${instead} instead$`),
+    );
   }
-  assert.equal(closeSetting('RPA_CONTROL_APPROVE_NEW_MACHINE'), 'RPA_CONTROL_APPROVE_NEW_MACHINES', 'the switch of approval keeps its own misspellings');
+  // Set even when empty: a name of the other service is a sign the wrong settings were handed to this one.
+  refused(() => loadQueue({ ...queueBase, RPA_CONTROL_ADMIN_LISTEN: '' }), /^RPA_CONTROL_ADMIN_LISTEN has the prefix of RPA Control's settings/);
+});
+
+test('RPA Queue does not know the settings of the machine side: RPA_CONTROL_ names are refused, RPA_QUEUE_ names ignored', () => {
+  for (const suffix of ['REQUIRE_POLICY', 'APPROVE_NEW_MACHINES', 'MACHINES']) {
+    refused(
+      () => loadQueue({ ...queueBase, [`RPA_CONTROL_${suffix}`]: '1' }),
+      new RegExp(`^RPA_CONTROL_${suffix} has the prefix of RPA Control's settings, and this is RPA Queue, which reads RPA_QUEUE_ names only: RPA Queue has no such setting, so remove it$`),
+    );
+  }
+  assert.deepEqual(loadQueue({ ...queueBase, RPA_QUEUE_REQUIRE_POLICY: '1', RPA_QUEUE_APPROVE_NEW_MACHINES: '1' }).warnings, [
+    'RPA_QUEUE_APPROVE_NEW_MACHINES is not a setting of this version and is ignored',
+    'RPA_QUEUE_REQUIRE_POLICY is not a setting of this version and is ignored',
+  ]);
+  assert.equal(Object.keys(settingsOf(ROLES.queue)).some((n) => /MACHINES|POLICY/.test(n)), false);
+});
+
+test('RPA Control refuses every RPA_QUEUE_ name the same way, and RPA_CONTROL_MACHINES is gone', () => {
+  refused(
+    () => load({ ...base, RPA_QUEUE_PUBLIC_HOSTS: 'rpa-queue.example.com' }),
+    /^RPA_QUEUE_PUBLIC_HOSTS has the prefix of RPA Queue's settings, and this is RPA Control, which reads RPA_CONTROL_ names only: set RPA_CONTROL_PUBLIC_HOSTS instead$/,
+  );
+  assert.equal(Object.hasOwn(SETTINGS, 'RPA_CONTROL_MACHINES'), false);
+  assert.deepEqual(load({ ...base, RPA_CONTROL_MACHINES: 'off' }).warnings, ['RPA_CONTROL_MACHINES is not a setting of this version and is ignored'], 'the machine side always runs in RPA Control');
+  assert.equal(load({ ...base, RPA_CONTROL_MACHINES: 'off' }).role.machines, true);
+});
+
+test('RPA Queue: a misspelt RPA_QUEUE_ name is refused naming the setting, a far one is reported and the start goes on', () => {
+  refused(() => loadQueue({ ...queueBase, RPA_QUEUE_ADMIN_LISTN: '8081' }), /^RPA_QUEUE_ADMIN_LISTN is not a setting; did you mean RPA_QUEUE_ADMIN_LISTEN\?/);
+  assert.deepEqual(loadQueue({ ...queueBase, RPA_QUEUE_SWEEP_SECONDS: '5' }).warnings, ['RPA_QUEUE_SWEEP_SECONDS is not a setting of this version and is ignored']);
+});
+
+test('Kubernetes service links of either name (Services rpa-queue and rpa-control) are neither refused nor warned about', () => {
+  const links = (P) => ({
+    [`${P}SERVICE_HOST`]: '10.96.0.10',
+    [`${P}SERVICE_PORT`]: '443',
+    [`${P}PORT`]: 'tcp://10.96.0.10:443',
+    [`${P}PORT_443_TCP_ADDR`]: '10.96.0.10',
+    [`${P}ADMIN_SERVICE_HOST`]: '10.96.0.11',
+  });
+  assert.deepEqual(loadQueue({ ...queueBase, ...links('RPA_QUEUE_'), ...links('RPA_CONTROL_') }).warnings, []);
+  assert.deepEqual(load({ ...base, ...links('RPA_QUEUE_'), ...links('RPA_CONTROL_') }).warnings, []);
+});
+
+test('no setting of RPA Queue can be mistaken for a Kubernetes service link, and no two are close', () => {
+  const settings = settingsOf(ROLES.queue);
+  for (const name of Object.keys(settings)) {
+    assert.ok(name.startsWith('RPA_QUEUE_'), name);
+    assert.ok(!kubernetesServiceLink('RPA_QUEUE_').test(name), `${name} looks like a service link`);
+    const others = Object.keys(settings).filter((n) => n !== name);
+    assert.equal(others.find((o) => closeSetting(o, settings) === name), undefined, name);
+  }
+  assert.deepEqual(
+    Object.keys(settings).map((n) => n.slice('RPA_QUEUE_'.length)),
+    Object.keys(SETTINGS).map((n) => n.slice('RPA_CONTROL_'.length)).filter((n) => n !== 'REQUIRE_POLICY' && n !== 'APPROVE_NEW_MACHINES'),
+    'the same settings as RPA Control, but those of the machine side',
+  );
 });
 
 test('no setting of ours can be mistaken for a Kubernetes service link', () => {

@@ -28,20 +28,20 @@
 // prefix's own word does not repeat it: queue_items is rpa_control_queue_items in RPA Control and rpa_queue_items in RPA
 // Queue (metricName).
 import { sendError } from './http.mjs';
-import { IMAGE_ROLE, setting } from './role.mjs';
+import { IMAGE_ROLE } from './role.mjs';
 
 const MACHINE_STATUSES = ['pending', 'active', 'revoked', 'released'];
 /** Item statuses that are work still to do or to look at; done and failed are history. */
 const QUEUE_STATUSES = ['new', 'deferred', 'in_progress', 'review'];
 
-/** Each series by its own part (the name without the prefix), with its help text. */
+/** Each series by its own part (the name without the prefix), with its help text ({prefix}: the settings' prefix). */
 const HELP = {
   database_up: '1 when the last metrics read of the database succeeded.',
   leader: '1 while this replica leads.',
   machines_connected: 'Machines with an authenticated machine leg on this replica.',
   channels_open: 'Data channels open on this replica.',
   runs_waiting: 'Worker connections waiting for a free machine on this replica.',
-  service_connections: `Connections open on the service listener of this replica (${setting('SERVICE_MAX_CONNECTIONS')} holds at most).`,
+  service_connections: 'Connections open on the service listener of this replica ({prefix}SERVICE_MAX_CONNECTIONS holds at most).',
   data_channel_open_timeouts_total: 'Opens a machine did not answer with its data channel in time, on this replica since it started.',
   machines: 'Enrolled machines, by status.',
   queue_items: 'Work queue items not finished, by queue and status.',
@@ -209,7 +209,7 @@ export function createMetrics({ pool, audit, machines: machineSide = true, prefi
       // part: the series' own part (HELP's key); the line holds its full name.
       const gauge = (part, samples) => {
         const name = named(part);
-        lines.push(`# HELP ${name} ${HELP[part]}`, `# TYPE ${name} ${COUNTERS.has(part) ? 'counter' : 'gauge'}`);
+        lines.push(`# HELP ${name} ${HELP[part].replace('{prefix}', prefix.toUpperCase())}`, `# TYPE ${name} ${COUNTERS.has(part) ? 'counter' : 'gauge'}`);
         for (const [labels, v] of samples) lines.push(`${name}${labels} ${num(v)}`);
       };
       const db = await database();

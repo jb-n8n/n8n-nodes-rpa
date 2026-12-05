@@ -1,12 +1,12 @@
-// RPA Control with its machine side off (RPA_CONTROL_MACHINES=off), for an install that holds work queues only.
+// RPA Queue: the role of the image built with --target queue (role.mjs), the work queues without the machine side.
 // Without a database: the service listener answers every path of the machine side exactly as a path that never existed
-// (byte for byte, plain and upgrade, asking nothing of the database), while with on those paths are live; the admin
-// API refuses tokens, machines and pools (and a client key for pools or read-only) in one sentence behind the admin key;
-// the console registers no Machines or Enrollment tokens page and links neither; /metrics leaves the machine series out.
-// With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's control-db job sets
-// it): the queue path (add, peek, claim, extend, complete, defer, the review list, resolve) works with off, through a key
-// made with off and a key made earlier for pools and queues; the rows of machines and tokens stay and come back with
-// on; the console with off on a signed-in session.
+// (byte for byte, plain and upgrade, asking nothing of the database), while in RPA Control those paths are live; the
+// admin API refuses tokens, machines and pools (and a client key for pools or read-only) in one sentence behind the
+// admin key; the console registers no Machines or Enrollment tokens page and links neither; /metrics has rpa_queue_
+// names and leaves the machine series out. With a database (skipped, with a message, when
+// RPA_CONTROL_TEST_DATABASE_URL is not set; CI's control-db job sets it): the queue path (queue create, add, peek,
+// claim, extend, complete, defer, the review list, resolve) works through a key made in RPA Queue and a key made earlier
+// for pools and queues; the rows of machines and tokens are left alone; the console on a signed-in session.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseQueueClaimAnswer } from '../protocol/messages.mjs';
@@ -14,6 +14,7 @@ import { ADMIN_KEY_ACTOR, ADMIN_MESSAGES, adminRoutes } from '../src/admin.mjs';
 import { createAudit } from '../src/audit.mjs';
 import { CLIENT_KEY_ERRORS, createClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
+import { NO_MACHINES, ROLES } from '../src/role.mjs';
 import { consoleRoutes, CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { csrfToken } from '../src/console/csrf.mjs';
 import { htmlText, renderPage } from '../src/console/html.mjs';
@@ -32,24 +33,29 @@ const CLIENT_KEY = issueSecret('clientKey').secret;
 const DB_URL = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`;
 const CONSOLE_URL = 'https://rpa-admin.example.com';
 
-/** Settings with the admin key, the console's single sign-on, and RPA_CONTROL_MACHINES as given (none: unset). */
-function config(machines) {
+/**
+ * Settings with the admin key and the console's single sign-on, read for a role: RPA Queue (the default here, with
+ * RPA_QUEUE_ names) or RPA Control (RPA_CONTROL_ names).
+ */
+function config(role = ROLES.queue) {
+  const P = role.settingsPrefix;
   const files = { '/run/secrets/db-url': DB_URL, '/run/secrets/admin-key': ADMIN_KEY, '/run/secrets/oidc-client-secret': 'a-client-secret-for-tests-only' };
   return loadConfig(
     {
-      RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
-      RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url',
-      RPA_CONTROL_ADMIN_KEY_FILE: '/run/secrets/admin-key',
-      RPA_CONTROL_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
-      RPA_CONTROL_OIDC_ISSUER: 'https://idp.example.com/realm',
-      RPA_CONTROL_OIDC_CLIENT_ID: 'rpa-console',
-      RPA_CONTROL_OIDC_CLIENT_SECRET_FILE: '/run/secrets/oidc-client-secret',
-      RPA_CONTROL_CONSOLE_URL: CONSOLE_URL,
-      ...(machines === undefined ? {} : { RPA_CONTROL_MACHINES: machines }),
+      [`${P}PUBLIC_HOSTS`]: 'rpa-queue.example.com',
+      [`${P}DATABASE_URL_FILE`]: '/run/secrets/db-url',
+      [`${P}ADMIN_KEY_FILE`]: '/run/secrets/admin-key',
+      [`${P}ADMIN_KEY_EXPIRES`]: '2999-01-01T00:00:00Z',
+      [`${P}OIDC_ISSUER`]: 'https://idp.example.com/realm',
+      [`${P}OIDC_CLIENT_ID`]: 'rpa-console',
+      [`${P}OIDC_CLIENT_SECRET_FILE`]: '/run/secrets/oidc-client-secret',
+      [`${P}CONSOLE_URL`]: CONSOLE_URL,
     },
-    { readFile: (path) => files[path] },
+    { readFile: (path) => files[path], role },
   );
 }
+const queue = () => config(ROLES.queue);
+const control = () => config(ROLES.control);
 
 /** A pool that answers nothing and counts every time it is asked. */
 function countingPool() {
@@ -127,9 +133,9 @@ const REQUESTS = [
 /** An answer as it went over the wire, without the Date header (the one part that differs from second to second). */
 const wire = (data) => data.replace(/^Date: [^\r\n]*\r\n/m, '');
 
-test('off: every path of the machine side is answered byte for byte as a path that never existed, plain and upgrade, with nothing asked of the database', async () => {
-  await withControl(config('off'), async ({ service, pool, control }) => {
-    assert.equal(control.registry, undefined, 'no machine registry');
+test('RPA Queue: every path of the machine side is answered byte for byte as a path that never existed, plain and upgrade, with nothing asked of the database', async () => {
+  await withControl(queue(), async ({ service, pool, control: running }) => {
+    assert.equal(running.registry, undefined, 'no machine registry');
     for (const [kind, request] of REQUESTS) {
       const never = await raw(service, request(NEVER));
       assert.equal(never.closedBy, 'server', `${kind}: the connection is closed after the answer`);
@@ -144,8 +150,8 @@ test('off: every path of the machine side is answered byte for byte as a path th
   });
 });
 
-test('off: the paths that stay answer as with on: /healthz, the queue and item routes, the review list and the audit intake', async () => {
-  await withControl(config('off'), async ({ service }) => {
+test('RPA Queue: the paths it has answer as in RPA Control: /healthz, the queue and item routes, the review list and the audit intake', async () => {
+  await withControl(queue(), async ({ service }) => {
     assert.notEqual((await get(service, '/healthz')).status, 404);
     for (const [method, path] of [['POST', '/v1/queues/invoices/items'], ['POST', '/v1/queues/invoices/next'], ['POST', '/v1/items/1/complete'], ['GET', '/v1/review'], ['POST', '/v1/audit']]) {
       const r = await call(service, method, path, method === 'POST' ? { body: {} } : {});
@@ -154,8 +160,8 @@ test('off: the paths that stay answer as with on: /healthz, the queue and item r
   });
 });
 
-test('on (the default): the paths of the machine side are live, not 404', { timeout: 20_000 }, async () => {
-  await withControl(config(), async ({ service }) => {
+test('RPA Control: the paths of the machine side are live, not 404', { timeout: 20_000 }, async () => {
+  await withControl(control(), async ({ service }) => {
     const live = [
       ['POST /v1/enroll', `POST /v1/enroll HTTP/1.1\r\nHost: rpa.example.com\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`],
       ['GET /v1/machines', 'GET /v1/machines HTTP/1.1\r\nHost: rpa.example.com\r\nConnection: close\r\n\r\n'],
@@ -189,8 +195,8 @@ function registeredRoutes(cfg) {
   return recorded.sort();
 }
 
-test('off: the admin API keeps every route, behind the admin key', () => {
-  assert.deepEqual(registeredRoutes(config('off')), registeredRoutes(config('on')));
+test('RPA Queue: the admin API has the routes of RPA Control, each behind the admin key', () => {
+  assert.deepEqual(registeredRoutes(queue()), registeredRoutes(control()));
 });
 
 const UUID = '00000000-0000-0000-0000-000000000001';
@@ -205,10 +211,11 @@ const MACHINE_SIDE = [
   ['POST', '/v1/admin/machines/PC-01/revoke', undefined, 'machines.revoke'],
 ];
 
-test('off: tokens, machines and pools are refused 409 machines_off in one sentence that names the setting, after the key.use event and nothing else', async () => {
-  assert.equal(ADMIN_MESSAGES.machines_off, 'The machine side of RPA Control is off (RPA_CONTROL_MACHINES=off), so there are no enrollment tokens, machines or pools here.');
+test('RPA Queue: tokens, machines and pools are refused 409 machines_off in one sentence that names RPA Control, after the key.use event and nothing else', async () => {
+  assert.equal(ADMIN_MESSAGES.machines_off, 'RPA Queue holds the work queues only, so it has no enrollment tokens, machines or pools: those are in RPA Control.');
+  assert.equal(ADMIN_MESSAGES.machines_off, NO_MACHINES);
   const pool = auditOnlyPool();
-  await withControl(config('off'), async ({ admin }) => {
+  await withControl(queue(), async ({ admin }) => {
     for (const [method, path, body, action] of MACHINE_SIDE) {
       const before = pool.events.length;
       const r = await call(admin, method, path, { auth: ADMIN_KEY, body });
@@ -225,11 +232,11 @@ test('off: tokens, machines and pools are refused 409 machines_off in one senten
   }, pool);
 });
 
-test('off: a client key for pools, or a read-only key, is refused 409 machines_off before anything is written; the sentence names the setting', async () => {
+test('RPA Queue: a client key for pools, or a read-only key, is refused 409 machines_off before anything is written', async () => {
   assert.equal(CLIENT_KEY_ERRORS.machines_off.status, 409);
-  assert.match(CLIENT_KEY_ERRORS.machines_off.message, /RPA_CONTROL_MACHINES=off/);
+  assert.equal(CLIENT_KEY_ERRORS.machines_off.message, 'RPA Queue holds the work queues only, so a client key here names queues or is an audit key: pools and read-only keys are in RPA Control.');
   const pool = auditOnlyPool();
-  await withControl(config('off'), async ({ admin }) => {
+  await withControl(queue(), async ({ admin }) => {
     for (const body of [
       { name: 'n8n', pools: ['finance'], queues: ['invoices'] },
       { name: 'n8n', pools: ['finance'], queues: [] },
@@ -268,19 +275,19 @@ function consolePaths(cfg) {
   return paths;
 }
 
-test('off: the console registers no Machines and no Enrollment tokens page; on registers both', () => {
-  const off = consolePaths(config('off'));
+test('RPA Queue: the console registers no Machines and no Enrollment tokens page; RPA Control registers both', () => {
+  const off = consolePaths(queue());
   assert.deepEqual(off.filter((p) => p.startsWith('/console/machines') || p.startsWith('/console/tokens')), []);
   assert.ok(off.includes('/console/client-keys') && off.includes('/console/sessions'), 'the others stay');
-  const on = consolePaths(config());
+  const on = consolePaths(control());
   assert.ok(on.includes('/console/machines') && on.includes('/console/tokens'));
 });
 
-test('off: the navigation has no Machines or Enrollment tokens link, and the key form has no Pools field and no Read-only box', () => {
+test('RPA Queue: the navigation has no Machines or Enrollment tokens link, and the key form has no Pools field and no Read-only box', () => {
   const offNav = renderPage('Client keys', '', { session: adminSession, machines: false });
   assert.doesNotMatch(offNav, /href="\/console\/machines"|href="\/console\/tokens"/);
   for (const path of ['/console/client-keys', '/console/queues', '/console/sessions']) assert.match(offNav, new RegExp(`href="${path}"`));
-  assert.match(renderPage('Client keys', '', { session: adminSession }), /href="\/console\/machines"[\s\S]*href="\/console\/tokens"/, 'on: both links');
+  assert.match(renderPage('Client keys', '', { session: adminSession }), /href="\/console\/machines"[\s\S]*href="\/console\/tokens"/, 'RPA Control: both links');
   const offForm = htmlText(keysBody({ keys: [], total: 0, query: firstPage, session: adminSession, connections: () => 0, machines: false }));
   assert.doesNotMatch(offForm, /name="pools"|name="readOnly"/);
   assert.match(offForm, /name="queues"/);
@@ -289,30 +296,33 @@ test('off: the navigation has no Machines or Enrollment tokens link, and the key
   assert.match(onForm, /name="pools"[\s\S]*name="readOnly"/);
 });
 
-test('off: /metrics has no series of the machine side, and the rest as with on', async () => {
-  await withControl(config('off'), async ({ admin }) => {
+test('RPA Queue: /metrics has rpa_queue_ names and no series of the machine side', async () => {
+  await withControl(queue(), async ({ admin }) => {
     const text = (await get(admin, '/metrics')).body;
-    for (const name of ['rpa_control_machines_connected', 'rpa_control_channels_open', 'rpa_control_runs_waiting', 'rpa_control_data_channel_open_timeouts_total', 'rpa_control_machines']) {
+    assert.doesNotMatch(text, /rpa_control_/, 'no name of RPA Control');
+    for (const name of ['rpa_queue_machines_connected', 'rpa_queue_channels_open', 'rpa_queue_runs_waiting', 'rpa_queue_data_channel_open_timeouts_total', 'rpa_queue_machines']) {
       assert.doesNotMatch(text, new RegExp(`^(?:# (?:HELP|TYPE) )?${name}[ {]`, 'm'), name);
     }
-    assert.match(text, /^rpa_control_leader 1$/m);
-    assert.match(text, /^rpa_control_database_up 0$/m, 'the stand-in database does not answer');
+    assert.match(text, /^rpa_queue_leader 1$/m);
+    assert.match(text, /^rpa_queue_database_up 0$/m, 'the stand-in database does not answer');
+    assert.match(text, /^# HELP rpa_queue_items /m, 'queue_items without the word twice');
   });
 });
 
 // ---- With a database
 
-test('off: the queue path works: add, peek, claim, extend, complete, defer, the review list and resolve, with a key made with off and one made earlier for pools and queues', { skip: dbSkip, timeout: 60_000 }, async () => {
+test('RPA Queue: the queue path works: queue create, add, peek, claim, extend, complete, defer, the review list and resolve, with a key made here and one made earlier for pools and queues', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
-    // Made while the machine side was on: it names a pool and a queue.
+    // Made by RPA Control 0.3.0, before the split: it names a pool and a queue.
     const earlier = (await createClientKey(pool, { name: 'earlier', pools: ['finance'], queues: ['invoices'], by: ADMIN_KEY_ACTOR })).secret;
-    await withControl(config('off'), async ({ service, admin }) => {
+    await withControl(queue(), async ({ service, admin }) => {
       const adminCall = (method, path, body) => call(admin, method, path, { auth: ADMIN_KEY, body });
       assert.equal((await adminCall('POST', '/v1/admin/queues', { name: 'invoices' })).status, 201, 'queue create');
       const made = await adminCall('POST', '/v1/admin/client-keys', { name: 'n8n', pools: [], queues: ['invoices'] });
       assert.equal(made.status, 201, made.text);
       assert.deepEqual([made.json.pools, made.json.queues], [[], ['invoices']]);
+      assert.match(made.json.clientKey, /^rpa_ck_[A-Za-z0-9_-]{43}@rpa-queue\.example\.com$/, 'bound to the first public host');
       const key = made.json.clientKey.split('@')[0];
       const post = (path, body, auth = key) => call(service, 'POST', path, { auth, body });
 
@@ -355,15 +365,15 @@ test('off: the queue path works: add, peek, claim, extend, complete, defer, the 
   });
 });
 
-test('off then on: machines and tokens stay in the database, inert with off, and come back with on', { skip: dbSkip, timeout: 60_000 }, async () => {
+test('RPA Queue leaves the rows of machines and tokens alone: inert there, and RPA Control still shows them', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
     await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-01', 'finance', 'key-of-pc-01', 'active')");
     const count = async (table) => (await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
-    await withControl(config(), async ({ admin }) => {
+    await withControl(control(), async ({ admin }) => {
       assert.equal((await call(admin, 'POST', '/v1/admin/tokens', { auth: ADMIN_KEY, body: { pool: 'finance' } })).status, 201);
     }, pool);
-    await withControl(config('off'), async ({ admin }) => {
+    await withControl(queue(), async ({ admin }) => {
       for (const path of ['/v1/admin/machines', '/v1/admin/tokens', '/v1/admin/pools']) {
         assert.equal((await call(admin, 'GET', path, { auth: ADMIN_KEY })).json.error, 'machines_off', path);
       }
@@ -371,7 +381,7 @@ test('off then on: machines and tokens stay in the database, inert with off, and
     }, pool);
     assert.deepEqual([await count('machines'), await count('tokens')], [1, 1], 'nothing deleted');
     assert.equal((await pool.query("SELECT status FROM machines WHERE name = 'PC-01'")).rows[0].status, 'active', 'nothing changed');
-    await withControl(config('on'), async ({ admin }) => {
+    await withControl(control(), async ({ admin }) => {
       const machines = await call(admin, 'GET', '/v1/admin/machines', { auth: ADMIN_KEY });
       assert.deepEqual(machines.json.machines.map((m) => [m.name, m.status]), [['PC-01', 'active']]);
       const tokens = await call(admin, 'GET', '/v1/admin/tokens', { auth: ADMIN_KEY });
@@ -380,12 +390,12 @@ test('off then on: machines and tokens stay in the database, inert with off, and
   });
 });
 
-test('off: the console on a signed-in session: no Machines or Enrollment tokens page or link, no line about machines waiting, keys for queues only', { skip: dbSkip, timeout: 60_000 }, async () => {
+test('RPA Queue: the console on a signed-in session: no Machines or Enrollment tokens page or link, no line about machines waiting, keys for queues only', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
     await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-02', 'finance', 'key-of-pc-02', 'pending')");
     const mem = memoryLog();
-    const cfg = config('off');
+    const cfg = queue();
     const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
     const audit = createAudit({ pool, settings: cfg.audit, log: mem.log });
     const ui = consoleRoutes(listener, { pool, config: cfg, log: mem.log, audit });
@@ -415,11 +425,11 @@ test('off: the console on a signed-in session: no Machines or Enrollment tokens 
       });
       const refused = await form({ pools: 'finance' });
       assert.equal(refused.status, 409, refused.body.slice(0, 300));
-      assert.match(refused.body, /RPA_CONTROL_MACHINES=off/);
+      assert.match(refused.body, /pools and read-only keys are in RPA Control/);
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM client_keys')).rows[0].n, 0, 'nothing made');
       const made = await form({});
       assert.equal(made.status, 201, made.body.slice(0, 300));
-      assert.match(made.body, /rpa_ck_[A-Za-z0-9_-]{43}@rpa\.example\.com/);
+      assert.match(made.body, /rpa_ck_[A-Za-z0-9_-]{43}@rpa-queue\.example\.com/);
     } finally {
       await ui.close();
       await audit.close();

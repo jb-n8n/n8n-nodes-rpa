@@ -1,5 +1,5 @@
 // The migration step: `node src/migrate.mjs` applies the pending migrations with the database settings of the service
-// (the same RPA_CONTROL_DATABASE_* settings, read by config.mjs) and exits 0, or logs one line and exits 1. The image's
+// (the same DATABASE_* settings of the image's prefix, read by config.mjs) and exits 0, or logs one line and exits 1. The image's
 // entrypoint runs it for `migrate` and `migrate-and-serve`. With one role this makes the service's own role the owner of
 // the tables: for production give this step the owner role's settings and the service the runtime role's (README:
 // Database roles).

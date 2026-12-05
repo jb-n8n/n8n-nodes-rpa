@@ -9,7 +9,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
 import { auditStatus } from '../src/audit.mjs';
 import { migrate } from '../src/db.mjs';
-import { createMetrics, METRIC_NAMES, metricsRoute } from '../src/metrics.mjs';
+import { createMetrics, METRIC_NAMES, metricName, metricNames, metricsRoute } from '../src/metrics.mjs';
+import { ROLES } from '../src/role.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { startPgStub } from './pg-stub.js';
@@ -46,20 +47,20 @@ function fakePool({ fail = false, queues = [], machines = [], outbox = { pending
 }
 
 /** Every sample line: name, labels, value. Comment lines are checked to be HELP or TYPE of a known name. */
-function parse(text) {
+function parse(text, names = METRIC_NAMES) {
   assert.ok(text.endsWith('\n'));
   const samples = [];
   for (const line of text.trimEnd().split('\n')) {
     if (line.startsWith('#')) {
       const m = /^# (HELP|TYPE) ([a-z_]+) (.+)$/.exec(line);
       assert.ok(m, `comment line ${line}`);
-      assert.ok(METRIC_NAMES.includes(m[2]), `known name in ${line}`);
+      assert.ok(names.includes(m[2]), `known name in ${line}`);
       if (m[1] === 'TYPE') assert.equal(m[3], m[2].endsWith('_total') ? 'counter' : 'gauge', line);
       continue;
     }
     const m = /^([a-z_]+)(?:\{(.*)\})? (-?[0-9.e+]+)$/.exec(line);
     assert.ok(m, `sample line ${line}`);
-    assert.ok(METRIC_NAMES.includes(m[1]), `known name ${m[1]}`);
+    assert.ok(names.includes(m[1]), `known name ${m[1]}`);
     samples.push({ name: m[1], labels: m[2] ?? '', value: Number(m[3]) });
   }
   return samples;
@@ -138,30 +139,48 @@ test('without an audit address nothing waits for delivery: pending and lag are 0
   assert.match(text, /^# HELP rpa_control_audit_outbox_lag_seconds .*0 when none waits, or when no audit address is set/m);
 });
 
-test('with the machine side off (RPA_CONTROL_MACHINES=off) its series are absent, not 0, and the machines table is not read', async () => {
+test('RPA Queue: rpa_queue_ names, and the machine side\'s series are absent, not 0, and the machines table is not read', async () => {
   const pool = fakePool({ machines: [{ status: 'active', n: '4' }], queues: [{ queue: 'invoices', status: 'new', n: '7' }] });
-  const metrics = createMetrics({ pool, cacheMs: 0, machines: false });
+  const metrics = createMetrics({ pool, cacheMs: 0, machines: ROLES.queue.machines, prefix: ROLES.queue.metricsPrefix });
   metrics.provide({ leader: () => true, auditDelivered: () => 2 });
   const text = await metrics.render();
-  const s = parse(text);
-  for (const name of ['rpa_control_machines_connected', 'rpa_control_channels_open', 'rpa_control_runs_waiting', 'rpa_control_data_channel_open_timeouts_total', 'rpa_control_machines']) {
-    assert.equal(s.filter((x) => x.name === name).length, 0, `${name}: no sample`);
-    assert.doesNotMatch(text, new RegExp(`^# (?:HELP|TYPE) ${name} `, 'm'), `${name}: no HELP or TYPE line`);
+  const s = parse(text, metricNames('rpa_queue_'));
+  for (const part of ['machines_connected', 'channels_open', 'runs_waiting', 'data_channel_open_timeouts_total', 'machines']) {
+    for (const name of [`rpa_queue_${part}`, `rpa_control_${part}`]) {
+      assert.equal(s.filter((x) => x.name === name).length, 0, `${name}: no sample`);
+      assert.doesNotMatch(text, new RegExp(`^# (?:HELP|TYPE) ${name} `, 'm'), `${name}: no HELP or TYPE line`);
+    }
   }
+  assert.doesNotMatch(text, /rpa_control_/, 'no name of RPA Control');
   assert.equal(pool.statements.filter((t) => /FROM machines/.test(t)).length, 0, 'no read of the machines table');
-  assert.equal(value(s, 'rpa_control_database_up'), 1);
-  assert.equal(value(s, 'rpa_control_leader'), 1);
-  assert.equal(value(s, 'rpa_control_audit_delivered_total'), 2);
-  assert.equal(value(s, 'rpa_control_queue_items', 'queue="invoices",status="new"'), 7, 'the queues as with on');
-  assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 0);
+  assert.equal(value(s, 'rpa_queue_database_up'), 1);
+  assert.equal(value(s, 'rpa_queue_leader'), 1);
+  assert.equal(value(s, 'rpa_queue_audit_delivered_total'), 2);
+  assert.equal(value(s, 'rpa_queue_items', 'queue="invoices",status="new"'), 7, 'queue_items without the word twice');
+  assert.equal(value(s, 'rpa_queue_audit_outbox_abandoned'), 0);
+  assert.match(text, /^# TYPE rpa_queue_audit_delivered_total counter$/m);
+  assert.match(text, /^# HELP rpa_queue_service_connections Connections open on the service listener of this replica \(RPA_QUEUE_SERVICE_MAX_CONNECTIONS holds at most\)\.$/m);
   // A source given anyway changes nothing.
   metrics.provide({ machinesConnected: () => 3, runsWaiting: () => 5 });
-  const again = parse(await metrics.render());
-  assert.equal(again.filter((x) => x.name === 'rpa_control_machines_connected' || x.name === 'rpa_control_runs_waiting').length, 0);
-  // On, the default, they are there.
+  const again = parse(await metrics.render(), metricNames('rpa_queue_'));
+  assert.equal(again.filter((x) => x.name === 'rpa_queue_machines_connected' || x.name === 'rpa_queue_runs_waiting').length, 0);
+  // RPA Control, the default in a checkout, has them.
   const on = parse(await createMetrics({ pool: fakePool(), cacheMs: 0 }).render());
   assert.equal(value(on, 'rpa_control_runs_waiting'), 0);
   assert.equal(value(on, 'rpa_control_machines', 'status="active"'), 0);
+});
+
+test('metric names: the prefix and the part, the prefix\'s own word not repeated; this image\'s names are RPA Control\'s', () => {
+  assert.equal(metricName('rpa_queue_', 'queue_items'), 'rpa_queue_items');
+  assert.equal(metricName('rpa_control_', 'queue_items'), 'rpa_control_queue_items');
+  assert.equal(metricName('rpa_queue_', 'leader'), 'rpa_queue_leader');
+  assert.equal(metricName('rpa_control_', 'leader'), 'rpa_control_leader');
+  assert.equal(metricName('rpa_queue_', 'audit_outbox_pending'), 'rpa_queue_audit_outbox_pending');
+  assert.deepEqual(METRIC_NAMES, metricNames(ROLES.control.metricsPrefix), 'a checkout has no role file, so it is RPA Control');
+  const queue = metricNames(ROLES.queue.metricsPrefix);
+  assert.equal(new Set(queue).size, queue.length, 'no two series share a name');
+  assert.ok(queue.every((n) => /^rpa_queue_[a-z_]+$/.test(n)), queue.join(' '));
+  assert.ok(queue.includes('rpa_queue_items') && queue.includes('rpa_queue_leader'));
 });
 
 test('a database that fails: database_up 0, the live numbers shown, no error text', async () => {
