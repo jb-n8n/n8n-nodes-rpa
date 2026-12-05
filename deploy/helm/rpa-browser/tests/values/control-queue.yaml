@@ -1,0 +1,23 @@
+# On top of control-pod.yaml: RPA Queue beside RPA Control in the same release, each with a database, a certificate and
+# an admin key of its own, RPA Queue with one replica and its image tag pinned on its own.
+queue:
+  enabled: true
+  image:
+    repository: ghcr.io/example/rpa-queue
+    tag: "0.3.1"
+  tls:
+    existingSecret: rpa-queue-tls
+  database:
+    urlSecret:
+      name: rpa-queue-db-app
+    migrate:
+      urlSecret:
+        name: rpa-queue-db-owner
+  adminKey:
+    existingSecret: rpa-queue-admin-key
+    expires: "2027-01-31T00:00:00Z"
+  networkPolicy:
+    database:
+      to:
+        - ipBlock:
+            cidr: 10.20.1.0/24

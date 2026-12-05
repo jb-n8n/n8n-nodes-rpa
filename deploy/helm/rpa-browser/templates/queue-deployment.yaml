@@ -1,0 +1,4 @@
+{{- include "rpa-browser.validate" . }}
+{{- if .Values.queue.enabled }}
+{{- include "rpa-browser.componentDeployment" (dict "root" . "key" "queue") }}
+{{- end }}
