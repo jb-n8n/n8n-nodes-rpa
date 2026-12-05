@@ -1,7 +1,7 @@
-// The admin command line inside the RPA Control image: `entrypoint.sh control <command>`, for example
+// The admin command line inside the RPA Queue and RPA Control images: `entrypoint.sh control <command>`, for example
 // `docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance`. It runs next to the
-// service, so it reaches the admin listener on the container's own loopback (RPA_CONTROL_ADMIN_LISTEN, default
-// 127.0.0.1:8081) and reads the admin key from RPA_CONTROL_ADMIN_KEY_FILE, the service's own settings: nothing secret
+// service, so it reaches the admin listener on the container's own loopback (the ADMIN_LISTEN setting, default
+// 127.0.0.1:8081) and reads the admin key from ADMIN_KEY_FILE, the service's own settings (role.mjs: their prefix): nothing secret
 // is typed, and a key or token on the command line is refused. A token or client key is printed once, on stdout. While
 // the admin key is changed the file holds two keys: the command sends the first, and the second when the first is
 // refused as unauthorized (the replica that leads may not have been restarted with the new file yet).
@@ -19,9 +19,9 @@
 //   queue create <name>
 //   item resolve <id> --to new|done|failed
 //   audit
-// With RPA_CONTROL_MACHINES=off the service refuses token, machines, pools, approve, release, revoke, key create
-// --pools and key create --read-only, and the command prints its one sentence (exit 2).
-// --json prints RPA Control's answer as it came. `help`, --help or -h prints the usage on stdout. Exit codes (as npx
+// RPA Queue refuses token, machines, pools, approve, release, revoke, key create --pools and key create --read-only;
+// RPA Control refuses queue create and key create --queues. The command prints the service's one sentence (exit 2).
+// --json prints the service's answer as it came. `help`, --help or -h prints the usage on stdout. Exit codes (as npx
 // n8n-nodes-rpa control): 0 done (and the usage asked for), 1 usage (a command that is not one, or none), 2 refused or
 // unreachable.
 import { realpathSync } from 'node:fs';
@@ -29,6 +29,7 @@ import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { matchesFormat } from '../protocol/messages.mjs';
 import { adminKeyTexts, ConfigError, loadAdminCliConfig } from './config.mjs';
+import { PRODUCT, ROLES, setting } from './role.mjs';
 
 export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token --pool <pool> [--uses <1-500>] [--hours <1-168>]   make an enrollment token (shown once)
@@ -55,7 +56,9 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
                                                            went out may be made twice), done or failed ends it
   audit                                                    the audit outbox: where events go, the backlog, the last error
 A machine, pool, queue or key name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.
-The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from RPA_CONTROL_ADMIN_LISTEN.
+The admin key is read from ${setting('ADMIN_KEY_FILE')}; the admin listener from ${setting('ADMIN_LISTEN')}.
+${ROLES.queue.product} refuses token, machines, pools, approve, release, revoke and keys for pools; ${ROLES.control.product} refuses
+queue create and keys for queues.
 help, --help or -h prints this.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -73,7 +76,7 @@ export function adminOrigin({ host, port }) {
 }
 
 function parse(argv) {
-  if (argv.some((a) => SECRET_LIKE.test(a))) throw new UsageError('A key or token on the command line is refused: the admin key is read from RPA_CONTROL_ADMIN_KEY_FILE.');
+  if (argv.some((a) => SECRET_LIKE.test(a))) throw new UsageError(`A key or token on the command line is refused: the admin key is read from ${setting('ADMIN_KEY_FILE')}.`);
   const words = [];
   const flags = {};
   let json = false;
@@ -108,7 +111,7 @@ const whole = (text, name) => {
   return Number(text);
 };
 
-/** --expires as RPA Control's time format (UTC with milliseconds): an RFC 3339 time, or a date (its midnight UTC). */
+/** --expires as the service's time format (UTC with milliseconds): an RFC 3339 time, or a date (its midnight UTC). */
 export function expiry(text) {
   const t = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(text) ? `${text}T00:00:00Z` : text;
   if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/i.test(t)) return undefined;
@@ -185,10 +188,10 @@ function request({ words, flags }) {
 }
 
 /** What a command answered not_leader prints: one sentence for each cause, a takeover, the database, the leader out of reach. */
-export const NOT_LEADER_TEXT = 'No replica of RPA Control leads just now (during a takeover, or while RPA Control cannot reach its database), or this one cannot reach the one that leads: try again shortly, and if it stays, the log of RPA Control says which (the replica that leads has the line "leading", and the command works there).';
+export const NOT_LEADER_TEXT = `No replica of ${PRODUCT} leads just now (during a takeover, or while ${PRODUCT} cannot reach its database), or this one cannot reach the one that leads: try again shortly, and if it stays, the log of ${PRODUCT} says which (the replica that leads has the line "leading", and the command works there).`;
 
 /** What `key create --read-only` prints when the answer is not a read-only key: the key is not shown. */
-export const READ_ONLY_REFUSED_TEXT = 'RPA Control made a client key that is not read-only, so it is not shown: the replica that leads runs an older version. Revoke the key it made (control key list shows it), and make the read-only key again once every replica runs this version.';
+export const READ_ONLY_REFUSED_TEXT = `${PRODUCT} made a client key that is not read-only, so it is not shown: the replica that leads runs an older version. Revoke the key it made (control key list shows it), and make the read-only key again once every replica runs this version.`;
 
 /** What `item resolve --to` takes: what an admin may make of an item in review. */
 const RESOLVE_TO = ['new', 'done', 'failed'];
@@ -204,7 +207,7 @@ function valueLine(v, which) {
 export function auditText(a) {
   const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
   return [
-    a.endpoint ? `Audit events are delivered to ${a.endpoint}.` : 'No audit address is set (RPA_CONTROL_AUDIT_URL): events are kept in the outbox and not delivered.',
+    a.endpoint ? `Audit events are delivered to ${a.endpoint}.` : `No audit address is set (${setting('AUDIT_URL')}): events are kept in the outbox and not delivered.`,
     a.backlog === 0
       ? 'Backlog: none.'
       : `Backlog: ${n(a.backlog, 'event', 'events')} not yet delivered, the oldest from ${a.oldestUndeliveredAt} (${a.oldestUndeliveredSeconds} s ago).`,
@@ -236,9 +239,9 @@ export function tokenListText({ tokens, endedNotShown = 0 }) {
 
 /** The last line of `machines`: whether a newly enrolled machine waits for approval, as RPA Control has the switch. */
 export function approvalText(on) {
-  if (on === true) return 'New machines wait as pending until an admin approves them (RPA_CONTROL_APPROVE_NEW_MACHINES is 1).';
-  if (on === false) return 'New machines are active at once, with no approval (RPA_CONTROL_APPROVE_NEW_MACHINES is 0 or not set).';
-  return 'Whether new machines wait for approval is not known: this RPA Control does not say.';
+  if (on === true) return `New machines wait as pending until an admin approves them (${setting('APPROVE_NEW_MACHINES')} is 1).`;
+  if (on === false) return `New machines are active at once, with no approval (${setting('APPROVE_NEW_MACHINES')} is 0 or not set).`;
+  return `Whether new machines wait for approval is not known: this ${PRODUCT} does not say.`;
 }
 
 /**
@@ -275,7 +278,7 @@ function text(method, path, json) {
   }
   if (path.endsWith('/rotate')) {
     return [
-      `New value of client key ${json.name} (${json.id}), ${json.value.expiresAt ? `valid until ${json.value.expiresAt}` : 'with no expiry'}. Shown this once; paste it into the RPA Control credential in n8n:`,
+      `New value of client key ${json.name} (${json.id}), ${json.value.expiresAt ? `valid until ${json.value.expiresAt}` : 'with no expiry'}. Shown this once; paste it into the ${PRODUCT} credential in n8n:`,
       json.clientKey,
       `Both values work until you end the old one. Once n8n uses the new value (control key list shows 0 open connections for the old one), end the old one:`,
       `  control key revoke ${json.id} --value ${json.oldValue.id}`,
@@ -292,7 +295,7 @@ function text(method, path, json) {
     return `Read-only key ${json.name} for ${keyScope(json)}: it reads their machines and capacity (GET /v1/machines, GET /v1/pools) and nothing else. Shown this once; give it to the tool that reads them, which sends the part before the @ as a bearer token to the address after it:\n${json.clientKey}`;
   }
   if (path === '/v1/admin/client-keys') {
-    return `Client key ${json.name} for ${keyScope(json)}. Shown this once; paste it into the RPA Control credential in n8n:\n${json.clientKey}`;
+    return `Client key ${json.name} for ${keyScope(json)}. Shown this once; paste it into the ${PRODUCT} credential in n8n:\n${json.clientKey}`;
   }
   if (method === 'POST' && path === '/v1/admin/queues') {
     return `Work queue ${json.name} is made. A client key reaches it once it names it: control key create --queues ${json.name}`;
@@ -341,12 +344,12 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     const config = loadAdminCliConfig(env, readFile ? { readFile } : {});
     keys = adminKeyTexts(env, readFile ? { readFile } : {});
     if (config.adminKey === undefined || keys === undefined) {
-      err('The admin key is off: set RPA_CONTROL_ADMIN_KEY_FILE and RPA_CONTROL_ADMIN_KEY_EXPIRES for RPA Control.');
+      err(`The admin key is off: set ${setting('ADMIN_KEY_FILE')} and ${setting('ADMIN_KEY_EXPIRES')} for ${PRODUCT}.`);
       return EXIT.refused;
     }
     // The expiry this process was started with, said before anything is sent (the service answers 401 for every reason).
     if (Date.now() >= Date.parse(config.adminKey.expiresAt)) {
-      err(`the admin key expired on ${config.adminKey.expiresAt}: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and start RPA Control again with the new value`);
+      err(`the admin key expired on ${config.adminKey.expiresAt}: set ${setting('ADMIN_KEY_EXPIRES')} to a future time and start ${PRODUCT} again with the new value`);
       return EXIT.refused;
     }
     origin = adminOrigin(config.admin);
@@ -372,24 +375,24 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
       if (res.status !== 401) break;
     }
   } catch {
-    err(`RPA Control's admin listener does not answer at ${origin}.`);
+    err(`${PRODUCT}'s admin listener does not answer at ${origin}.`);
     return EXIT.refused;
   }
   // With two replicas a command works in either: the replica that does not lead passes it on to the one that leads.
-  // not_leader comes back only when it cannot: no replica leads (a takeover, or RPA Control cannot reach its
+  // not_leader comes back only when it cannot: no replica leads (a takeover, or the service cannot reach its
   // database, with one replica or two), or the leader's admin listener cannot be reached from here (it listens on its
   // loopback only).
   if (res.status === 503 && answer?.error === 'not_leader') {
     err(NOT_LEADER_TEXT);
     return EXIT.refused;
   }
-  // The machine side is off (RPA_CONTROL_MACHINES=off): the service's one sentence says so and names the setting.
-  if (res.status === 409 && answer?.error === 'machines_off' && typeof answer.message === 'string') {
+  // A refusal of the role (RPA Queue: no machine side; RPA Control: no new queues): the service's one sentence says so.
+  if (res.status === 409 && (answer?.error === 'machines_off' || answer?.error === 'queues_moved') && typeof answer.message === 'string') {
     err(answer.message);
     return EXIT.refused;
   }
   if (!res.ok || answer === undefined) {
-    err(`RPA Control refused: ${typeof answer?.error === 'string' ? answer.error : `HTTP ${res.status}`}${typeof answer?.message === 'string' ? ` (${answer.message})` : ''}`);
+    err(`${PRODUCT} refused: ${typeof answer?.error === 'string' ? answer.error : `HTTP ${res.status}`}${typeof answer?.message === 'string' ? ` (${answer.message})` : ''}`);
     return EXIT.refused;
   }
   // A replica of an older version leads (an upgrade under way): it made a key for the pools, not a read-only one.

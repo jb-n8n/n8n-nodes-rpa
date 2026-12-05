@@ -1,9 +1,10 @@
-# Build context of the RPA Control image: the Dockerfile copies only package.json, package-lock.json, src/, migrations/,
+# Build context of the RPA Queue and RPA Control images: the Dockerfile copies only package.json, package-lock.json, src/, migrations/,
 # healthcheck.mjs, entrypoint.sh and five protocol modules. The protocol fixtures, the reference machine and the tests
-# never reach the image.
+# never reach the images. A role file here is never copied either: each target writes its own.
 **/node_modules
 test
 protocol/fixtures
 protocol/fake-machine.mjs
 README.md
 .dockerignore
+role

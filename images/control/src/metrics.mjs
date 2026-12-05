@@ -1,7 +1,8 @@
 // GET /metrics on the admin listener: Prometheus text (format 0.0.4), gauges and three counters (opens not answered,
 // audit events delivered, audit deliveries failed).
 //
-// Fixed metric names, two label names (status and queue), counts only. Never a machine name, a pool, a client key's
+// Fixed metric names with the image's prefix (role.mjs: rpa_queue_ in RPA Queue, rpa_control_ in RPA Control; written
+// below with rpa_control_), two label names (status and queue), counts only. Never a machine name, a pool, a client key's
 // name, a token, a hash, a payload or a reference, and never an error text: a scrape that cannot reach the database
 // shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones.
 //
@@ -19,49 +20,66 @@
 // events stored over the years cost the scrape nothing, and an alert on the lag does not fire for an install that
 // delivers nowhere.
 //
-// With the machine side off (RPA_CONTROL_MACHINES=off) its series are not in a scrape at all, not even as 0:
+// Without the machine side (RPA Queue) its series are not in a scrape at all, not even as 0:
 // rpa_control_machines_connected, rpa_control_channels_open, rpa_control_runs_waiting,
 // rpa_control_data_channel_open_timeouts_total and rpa_control_machines, whose read of the machines table is not made.
+//
+// A name is the prefix and the series' own part: rpa_control_leader, rpa_queue_leader. A part that starts with the
+// prefix's own word does not repeat it: queue_items is rpa_control_queue_items in RPA Control and rpa_queue_items in RPA
+// Queue (metricName).
 import { sendError } from './http.mjs';
+import { IMAGE_ROLE, setting } from './role.mjs';
 
 const MACHINE_STATUSES = ['pending', 'active', 'revoked', 'released'];
 /** Item statuses that are work still to do or to look at; done and failed are history. */
 const QUEUE_STATUSES = ['new', 'deferred', 'in_progress', 'review'];
 
+/** Each series by its own part (the name without the prefix), with its help text. */
 const HELP = {
-  rpa_control_database_up: '1 when the last metrics read of the database succeeded.',
-  rpa_control_leader: '1 while this replica leads.',
-  rpa_control_machines_connected: 'Machines with an authenticated machine leg on this replica.',
-  rpa_control_channels_open: 'Data channels open on this replica.',
-  rpa_control_runs_waiting: 'Worker connections waiting for a free machine on this replica.',
-  rpa_control_service_connections: 'Connections open on the service listener of this replica (RPA_CONTROL_SERVICE_MAX_CONNECTIONS holds at most).',
-  rpa_control_data_channel_open_timeouts_total: 'Opens a machine did not answer with its data channel in time, on this replica since it started.',
-  rpa_control_machines: 'Enrolled machines, by status.',
-  rpa_control_queue_items: 'Work queue items not finished, by queue and status.',
-  rpa_control_audit_outbox_pending: 'Audit events waiting for delivery to the audit address (0 when no audit address is set: nothing is delivered then).',
-  rpa_control_audit_outbox_abandoned: 'Audit events given up after 7 days of failed delivery and kept.',
-  rpa_control_audit_outbox_lag_seconds: 'Age of the oldest audit event waiting for delivery (0 when none waits, or when no audit address is set).',
-  rpa_control_audit_delivered_total: 'Audit events this replica delivered since it started.',
-  rpa_control_audit_delivery_failures_total: 'Audit deliveries (requests) of this replica that failed since it started.',
+  database_up: '1 when the last metrics read of the database succeeded.',
+  leader: '1 while this replica leads.',
+  machines_connected: 'Machines with an authenticated machine leg on this replica.',
+  channels_open: 'Data channels open on this replica.',
+  runs_waiting: 'Worker connections waiting for a free machine on this replica.',
+  service_connections: `Connections open on the service listener of this replica (${setting('SERVICE_MAX_CONNECTIONS')} holds at most).`,
+  data_channel_open_timeouts_total: 'Opens a machine did not answer with its data channel in time, on this replica since it started.',
+  machines: 'Enrolled machines, by status.',
+  queue_items: 'Work queue items not finished, by queue and status.',
+  audit_outbox_pending: 'Audit events waiting for delivery to the audit address (0 when no audit address is set: nothing is delivered then).',
+  audit_outbox_abandoned: 'Audit events given up after 7 days of failed delivery and kept.',
+  audit_outbox_lag_seconds: 'Age of the oldest audit event waiting for delivery (0 when none waits, or when no audit address is set).',
+  audit_delivered_total: 'Audit events this replica delivered since it started.',
+  audit_delivery_failures_total: 'Audit deliveries (requests) of this replica that failed since it started.',
 };
-export const METRIC_NAMES = Object.freeze(Object.keys(HELP));
+/**
+ * A series' full name: the prefix (rpa_queue_ or rpa_control_), then its part, without the prefix's own word at the
+ * start of the part (queue_items: rpa_queue_items).
+ */
+export function metricName(prefix, part) {
+  const word = prefix.replace(/^rpa_|_$/g, '');
+  return `${prefix}${part.startsWith(`${word}_`) ? part.slice(word.length + 1) : part}`;
+}
+/** Every series' name with a prefix. */
+export const metricNames = (prefix) => Object.freeze(Object.keys(HELP).map((part) => metricName(prefix, part)));
+/** Every series' name in this image. */
+export const METRIC_NAMES = metricNames(IMAGE_ROLE.metricsPrefix);
 /** The metrics that only grow (counters, named ..._total); every other one is a gauge. */
-const COUNTERS = new Set(['rpa_control_data_channel_open_timeouts_total', 'rpa_control_audit_delivered_total', 'rpa_control_audit_delivery_failures_total']);
+const COUNTERS = new Set(['data_channel_open_timeouts_total', 'audit_delivered_total', 'audit_delivery_failures_total']);
 
 /** The live sources a later part may provide, and the metric each feeds. */
 const SOURCES = {
-  machinesConnected: 'rpa_control_machines_connected',
-  channelsOpen: 'rpa_control_channels_open',
-  runsWaiting: 'rpa_control_runs_waiting',
-  serviceConnections: 'rpa_control_service_connections',
-  openTimeouts: 'rpa_control_data_channel_open_timeouts_total',
-  auditDelivered: 'rpa_control_audit_delivered_total',
-  auditFailures: 'rpa_control_audit_delivery_failures_total',
-  leader: 'rpa_control_leader',
+  machinesConnected: 'machines_connected',
+  channelsOpen: 'channels_open',
+  runsWaiting: 'runs_waiting',
+  serviceConnections: 'service_connections',
+  openTimeouts: 'data_channel_open_timeouts_total',
+  auditDelivered: 'audit_delivered_total',
+  auditFailures: 'audit_delivery_failures_total',
+  leader: 'leader',
 };
 /**
- * The series of the machine side: left out, not shown as 0, with RPA_CONTROL_MACHINES=off, so that a queues-only install
- * shows no machine offline and no run waiting, and no alert on them fires.
+ * The series of the machine side: left out, not shown as 0, in RPA Queue, so that it shows no machine offline and no
+ * run waiting, and no alert on them fires.
  */
 const MACHINE_SOURCES = new Set(['machinesConnected', 'channelsOpen', 'runsWaiting', 'openTimeouts']);
 /** The sources whose sample is left out, not shown as 0, when they give no number: a wrong count would mislead. */
@@ -104,12 +122,14 @@ export const METRICS_DEFAULTS = Object.freeze({ cacheMs: 5_000, timeoutMs: 3_000
 
 /**
  * @param {{ pool: { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> }, audit?: { endpoint?: object },
- *   machines?: boolean, cacheMs?: number, timeoutMs?: number }} options audit: config.audit; with no endpoint (no audit
- *   address) nothing waits for delivery, so the pending and lag gauges are 0 and not read. Without the option the
- *   outbox is read as with an audit address. machines: false with RPA_CONTROL_MACHINES=off, which leaves the machine
- *   side's series out (default true).
+ *   machines?: boolean, prefix?: string, cacheMs?: number, timeoutMs?: number }} options audit: config.audit; with no
+ *   endpoint (no audit address) nothing waits for delivery, so the pending and lag gauges are 0 and not read. Without
+ *   the option the outbox is read as with an audit address. machines: false in RPA Queue (config.role.machines), which
+ *   leaves the machine side's series out (default true). prefix: the names' (config.role.metricsPrefix; default this
+ *   image's).
  */
-export function createMetrics({ pool, audit, machines: machineSide = true, cacheMs = METRICS_DEFAULTS.cacheMs, timeoutMs = METRICS_DEFAULTS.timeoutMs }) {
+export function createMetrics({ pool, audit, machines: machineSide = true, prefix = IMAGE_ROLE.metricsPrefix, cacheMs = METRICS_DEFAULTS.cacheMs, timeoutMs = METRICS_DEFAULTS.timeoutMs }) {
+  const named = (part) => metricName(prefix, part);
   const delivers = audit === undefined || audit.endpoint !== undefined;
   const live = Object.fromEntries(Object.keys(SOURCES).map((k) => [k, () => 0]));
   const sources = Object.entries(SOURCES).filter(([key]) => machineSide || !MACHINE_SOURCES.has(key));
@@ -186,34 +206,36 @@ export function createMetrics({ pool, audit, machines: machineSide = true, cache
     /** The text of one scrape. */
     async render() {
       const lines = [];
-      const gauge = (name, samples) => {
-        lines.push(`# HELP ${name} ${HELP[name]}`, `# TYPE ${name} ${COUNTERS.has(name) ? 'counter' : 'gauge'}`);
+      // part: the series' own part (HELP's key); the line holds its full name.
+      const gauge = (part, samples) => {
+        const name = named(part);
+        lines.push(`# HELP ${name} ${HELP[part]}`, `# TYPE ${name} ${COUNTERS.has(part) ? 'counter' : 'gauge'}`);
         for (const [labels, v] of samples) lines.push(`${name}${labels} ${num(v)}`);
       };
       const db = await database();
-      gauge('rpa_control_database_up', [['', db ? 1 : 0]]);
-      for (const [key, name] of sources) {
+      gauge('database_up', [['', db ? 1 : 0]]);
+      for (const [key, part] of sources) {
         let v;
         try {
           v = await live[key]();
         } catch {
           v = undefined;
         }
-        if (LEFT_OUT_WHEN_UNREAD.has(key) && !(Number.isInteger(v) && v >= 0)) gauge(name, []);
-        else gauge(name, [['', v ?? 0]]);
+        if (LEFT_OUT_WHEN_UNREAD.has(key) && !(Number.isInteger(v) && v >= 0)) gauge(part, []);
+        else gauge(part, [['', v ?? 0]]);
       }
       if (db) {
         if (db.machines) {
           const byStatus = new Map(db.machines.map((r) => [r.status, r.n]));
-          gauge('rpa_control_machines', MACHINE_STATUSES.map((s) => [`{status="${s}"}`, byStatus.get(s) ?? 0]));
+          gauge('machines', MACHINE_STATUSES.map((s) => [`{status="${s}"}`, byStatus.get(s) ?? 0]));
         }
         gauge(
-          'rpa_control_queue_items',
+          'queue_items',
           db.queues.filter((r) => QUEUE_STATUSES.includes(r.status)).map((r) => [`{queue="${label(r.queue)}",status="${r.status}"}`, r.n]),
         );
-        gauge('rpa_control_audit_outbox_pending', [['', db.outbox.pending]]);
-        gauge('rpa_control_audit_outbox_abandoned', [['', db.outbox.abandoned]]);
-        gauge('rpa_control_audit_outbox_lag_seconds', [['', db.outbox.lag ?? 0]]);
+        gauge('audit_outbox_pending', [['', db.outbox.pending]]);
+        gauge('audit_outbox_abandoned', [['', db.outbox.abandoned]]);
+        gauge('audit_outbox_lag_seconds', [['', db.outbox.lag ?? 0]]);
       }
       return `${lines.join('\n')}\n`;
     },

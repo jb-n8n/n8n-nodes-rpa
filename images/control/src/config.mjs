@@ -1,24 +1,28 @@
-// RPA Control's settings: RPA_CONTROL_* environment variables, read once at start.
+// The service's settings: environment variables with this image's prefix (role.mjs: RPA_QUEUE_ in the RPA Queue image,
+// RPA_CONTROL_ in the RPA Control image), read once at start. Every name below is that prefix and the rest of the name:
+// the role decides the prefix, here and nowhere else, and an image reads no name of the other prefix.
 //
 // Secrets come only from files (a *_FILE setting holds the path; a Kubernetes or Docker secret mounts the file). A
 // secret in the environment is refused, so it cannot leak through a process listing, a crash dump of the
-// environment, `docker inspect` or a support bundle: any RPA_CONTROL_ name that ends like a secret (_KEY, _TOKEN,
+// environment, `docker inspect` or a support bundle: any name with the prefix that ends like a secret (_KEY, _TOKEN,
 // _PASSWORD, _SECRET) without _FILE, a database URL that holds a password, and PGPASSWORD (the database driver would
 // read it on its own). Error messages name the setting and, for a file, the error code: never its path or content.
 //
 // A secret file must be a regular file of at most 8 KiB: it is checked with fstat after a non-blocking open, so a FIFO,
 // a device or a directory is refused at once instead of hanging the start or filling memory. The service listener's
-// certificate and key (RPA_CONTROL_TLS_CERT_FILE, RPA_CONTROL_TLS_KEY_FILE) are PEM files read the same way; the key is a
-// secret like the others (8 KiB at most, never shown), the certificate chain may be up to 64 KiB.
-// RPA_CONTROL_TLS_POST_QUANTUM=require holds that listener to TLS 1.3 with a hybrid ML-KEM key exchange; a runtime that
-// cannot do it is refused at start, and with the default (prefer) it is reported at start instead.
+// certificate and key (TLS_CERT_FILE, TLS_KEY_FILE) are PEM files read the same way; the key is a secret like the
+// others (8 KiB at most, never shown), the certificate chain may be up to 64 KiB. TLS_POST_QUANTUM=require holds that
+// listener to TLS 1.3 with a hybrid ML-KEM key exchange; a runtime that cannot do it is refused at start, and with the
+// default (prefer) it is reported at start instead.
 //
-// An RPA_CONTROL_ name this version does not know is refused when it is close to a known one (the same after removing
-// underscores, case and a plural ending, or at most two edits away), naming both: a misspelt switch must not quietly
-// mean "off". Any other unknown name is reported (logged at error level by the service) and the start goes on, so the
-// previous release still starts with the next release's settings during a rollback. A new setting must therefore not
-// be named within two edits of an existing one. Kubernetes injects RPA_CONTROL_SERVICE_HOST and the like for a Service
-// named rpa-control; those are ignored, and no setting here has a name of that form.
+// A name with the prefix that this version does not know is refused when it is close to a known one (the same after
+// removing underscores, case and a plural ending, or at most two edits away), naming both: a misspelt switch must not
+// quietly mean "off". Any other unknown name is reported (logged at error level by the service) and the start goes on,
+// so the previous release still starts with the next release's settings during a rollback. A new setting must
+// therefore not be named within two edits of an existing one. A name with the other service's prefix is refused,
+// naming the setting to use instead (or none, for a setting of the machine side): a setting copied from the other
+// service must not be ignored without a word. Kubernetes injects RPA_QUEUE_SERVICE_HOST, RPA_CONTROL_SERVICE_HOST and
+// the like for Services named rpa-queue or rpa-control; those are ignored, and no setting here has a name of that form.
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { isIP } from 'node:net';
@@ -27,6 +31,7 @@ import { createSecureContext } from 'node:tls';
 import { inspect } from 'node:util';
 import { parseSecret, secretHash } from '../protocol/messages.mjs';
 import { ipv6Groups, isIpv4Mapped } from './address.mjs';
+import { IMAGE_ROLE, ROLES } from './role.mjs';
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -36,66 +41,80 @@ export class ConfigError extends Error {
   }
 }
 
-/** Every setting this version reads, with what it means. Defaults are in loadConfig. */
-export const SETTINGS = Object.freeze({
-  RPA_CONTROL_PUBLIC_HOSTS:
-    'required: the host names machines dial, comma-separated, lowercase, with :port only when it is not 443 (the audience their signed texts must name)',
-  RPA_CONTROL_DATABASE_URL_FILE: 'a file holding the postgres:// URL of the runtime role (password included); or RPA_CONTROL_DATABASE_URL',
-  RPA_CONTROL_DATABASE_URL: 'the postgres:// URL without a password; the password comes from RPA_CONTROL_DATABASE_PASSWORD_FILE',
-  RPA_CONTROL_DATABASE_PASSWORD_FILE: "a file holding the database password, for a URL that has none",
-  RPA_CONTROL_DATABASE_POOL_MAX: 'database connections of the work pool at most (1 to 100, default 10); a replica opens two more, for its lease and for /healthz',
-  RPA_CONTROL_ALLOW_NEWER_SCHEMA: '1 to start on a database migrated by the next release (a rollback by one release); default 0',
-  RPA_CONTROL_SERVICE_LISTEN: '[host:]port of the service listener (machines and workers); default 8080 on every address',
-  RPA_CONTROL_SERVICE_MAX_CONNECTIONS:
-    'connections the service listener holds at most, 64 to 65536 (default 8192); machines hold at most three quarters of them, and the last 64 (an eighth when that is less) are kept for short requests such as /healthz',
-  RPA_CONTROL_ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081',
-  RPA_CONTROL_TLS_CERT_FILE:
-    "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_CONTROL_TLS_KEY_FILE the service listener serves HTTPS and WSS itself (TLS 1.2 or later)",
-  RPA_CONTROL_TLS_KEY_FILE:
-    "a file holding that certificate's private key in PEM, unencrypted; set both or neither (without them the service listener serves plain HTTP, for a TLS proxy in front)",
-  RPA_CONTROL_TLS_POST_QUANTUM:
-    "prefer (the default) or require. prefer: Node's own key exchange groups, the hybrid post-quantum X25519MLKEM768 first when the client has it. require: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024) and refuses every other client; needs RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE",
-  RPA_CONTROL_TRUSTED_PROXIES:
-    'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
-  RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
-  RPA_CONTROL_APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
-  RPA_CONTROL_MACHINES:
-    'on (the default) or off. off: the machine side does not run (no enrollment, no machine or worker connection, no data channel, no machine list or pool capacity, no enrollment tokens, machines or pools on the admin API and the console); the work queues, the review list and the audit intake run as with on',
-  RPA_CONTROL_ADMIN_KEY_FILE:
-    'a file holding the break-glass admin key (rpa_ak_...) for the admin API, or two keys on two lines while the key is changed; without it the admin key is off',
-  RPA_CONTROL_ADMIN_KEY_EXPIRES: 'when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with RPA_CONTROL_ADMIN_KEY_FILE',
-  RPA_CONTROL_AUDIT_URL:
-    'the https:// address audit events are delivered to (JSON lines, signed with X-RPA-Signature); without it events are stored and not delivered',
-  RPA_CONTROL_AUDIT_URL_FILE: 'a file holding that address, for one with a secret in its path or query; or RPA_CONTROL_AUDIT_URL',
-  RPA_CONTROL_AUDIT_HMAC_KEY_FILE: 'a file holding the key of the X-RPA-Signature HMAC, at least 32 characters; required with an audit address',
-  RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: 'a file holding an Authorization header value sent with every delivery (such as Splunk <token>); optional',
-  RPA_CONTROL_AUDIT_CA_FILE: "a file holding PEM CA certificates the audit address's certificate may also chain to, besides the public ones",
-  RPA_CONTROL_AUDIT_RETENTION_DAYS: 'days a delivered audit event stays in the outbox before it is deleted, 1 to 3650 (default 30)',
-  RPA_CONTROL_OIDC_ISSUER:
-    "the identity provider's issuer, an https:// address written as its discovery document gives it (Entra ID: https://login.microsoftonline.com/<tenant id>/v2.0); with the client id, the client secret file and the console address it turns the admin console on; without it the console is off",
-  RPA_CONTROL_OIDC_CLIENT_ID: "the console's client (application) id at the identity provider; required with RPA_CONTROL_OIDC_ISSUER",
-  RPA_CONTROL_OIDC_CLIENT_SECRET_FILE: "a file holding that client's secret; required with RPA_CONTROL_OIDC_ISSUER",
-  RPA_CONTROL_CONSOLE_URL:
-    'the address admins open the console at, https://host[:port] without a path (your TLS proxy in front of the admin listener); its /console/callback is the redirect URI to register; required with RPA_CONTROL_OIDC_ISSUER',
-  RPA_CONTROL_OIDC_ROLES_CLAIM: "the ID token claim that holds the user's roles (default roles: app roles in Entra ID; groups for a groups claim)",
-  RPA_CONTROL_OIDC_ROLE_MAP:
-    'which claim values give which role, as role=value pairs, comma-separated, such as admin=<group id>,viewer=<group id> (a role may be named more than once); default: the values admin, operator and viewer themselves',
-  RPA_CONTROL_OIDC_CA_FILE: "a file holding PEM CA certificates the identity provider's certificate may also chain to, besides the public ones",
-});
+/**
+ * Every setting a role reads, with what it means: its full names (the role's prefix) and texts. Defaults are in
+ * loadConfig. Only RPA Control has the settings of the machine side (REQUIRE_POLICY, APPROVE_NEW_MACHINES).
+ * @param {typeof ROLES.queue} role
+ */
+export function settingsOf(role) {
+  const P = role.settingsPrefix;
+  const machines = role.machines;
+  const texts = {
+    PUBLIC_HOSTS: machines
+      ? 'required: the host names machines dial, comma-separated, lowercase, with :port only when it is not 443 (the audience their signed texts must name)'
+      : 'required: the host names n8n dials, comma-separated, lowercase, with :port only when it is not 443 (a client key is bound to the first)',
+    DATABASE_URL_FILE: `a file holding the postgres:// URL of the runtime role (password included); or ${P}DATABASE_URL`,
+    DATABASE_URL: `the postgres:// URL without a password; the password comes from ${P}DATABASE_PASSWORD_FILE`,
+    DATABASE_PASSWORD_FILE: 'a file holding the database password, for a URL that has none',
+    DATABASE_POOL_MAX: 'database connections of the work pool at most (1 to 100, default 10); a replica opens two more, for its lease and for /healthz',
+    ALLOW_NEWER_SCHEMA: '1 to start on a database migrated by the next release (a rollback by one release); default 0',
+    SERVICE_LISTEN: `[host:]port of the service listener (${machines ? 'machines and workers' : 'n8n'}); default 8080 on every address`,
+    SERVICE_MAX_CONNECTIONS: machines
+      ? 'connections the service listener holds at most, 64 to 65536 (default 8192); machines hold at most three quarters of them, and the last 64 (an eighth when that is less) are kept for short requests such as /healthz'
+      : 'connections the service listener holds at most, 64 to 65536 (default 8192); the last 64 (an eighth when that is less) are kept for short requests such as /healthz',
+    ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081',
+    TLS_CERT_FILE: `a file holding the service listener's certificate chain in PEM, the server's own certificate first; with ${P}TLS_KEY_FILE the service listener serves HTTPS${machines ? ' and WSS' : ''} itself (TLS 1.2 or later)`,
+    TLS_KEY_FILE:
+      "a file holding that certificate's private key in PEM, unencrypted; set both or neither (without them the service listener serves plain HTTP, for a TLS proxy in front)",
+    TLS_POST_QUANTUM: `prefer (the default) or require. prefer: Node's own key exchange groups, the hybrid post-quantum X25519MLKEM768 first when the client has it. require: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024) and refuses every other client; needs ${P}TLS_CERT_FILE and ${P}TLS_KEY_FILE`,
+    TRUSTED_PROXIES:
+      'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
+    ...(machines
+      ? {
+          REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
+          APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
+        }
+      : {}),
+    ADMIN_KEY_FILE:
+      'a file holding the break-glass admin key (rpa_ak_...) for the admin API, or two keys on two lines while the key is changed; without it the admin key is off',
+    ADMIN_KEY_EXPIRES: `when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with ${P}ADMIN_KEY_FILE`,
+    AUDIT_URL:
+      'the https:// address audit events are delivered to (JSON lines, signed with X-RPA-Signature); without it events are stored and not delivered',
+    AUDIT_URL_FILE: `a file holding that address, for one with a secret in its path or query; or ${P}AUDIT_URL`,
+    AUDIT_HMAC_KEY_FILE: 'a file holding the key of the X-RPA-Signature HMAC, at least 32 characters; required with an audit address',
+    AUDIT_AUTHORIZATION_FILE: 'a file holding an Authorization header value sent with every delivery (such as Splunk <token>); optional',
+    AUDIT_CA_FILE: "a file holding PEM CA certificates the audit address's certificate may also chain to, besides the public ones",
+    AUDIT_RETENTION_DAYS: 'days a delivered audit event stays in the outbox before it is deleted, 1 to 3650 (default 30)',
+    OIDC_ISSUER:
+      "the identity provider's issuer, an https:// address written as its discovery document gives it (Entra ID: https://login.microsoftonline.com/<tenant id>/v2.0); with the client id, the client secret file and the console address it turns the admin console on; without it the console is off",
+    OIDC_CLIENT_ID: `the console's client (application) id at the identity provider; required with ${P}OIDC_ISSUER`,
+    OIDC_CLIENT_SECRET_FILE: `a file holding that client's secret; required with ${P}OIDC_ISSUER`,
+    CONSOLE_URL: `the address admins open the console at, https://host[:port] without a path (your TLS proxy in front of the admin listener); its /console/callback is the redirect URI to register; required with ${P}OIDC_ISSUER`,
+    OIDC_ROLES_CLAIM: "the ID token claim that holds the user's roles (default roles: app roles in Entra ID; groups for a groups claim)",
+    OIDC_ROLE_MAP:
+      'which claim values give which role, as role=value pairs, comma-separated, such as admin=<group id>,viewer=<group id> (a role may be named more than once); default: the values admin, operator and viewer themselves',
+    OIDC_CA_FILE: "a file holding PEM CA certificates the identity provider's certificate may also chain to, besides the public ones",
+  };
+  return Object.freeze(Object.fromEntries(Object.entries(texts).map(([suffix, text]) => [`${P}${suffix}`, text])));
+}
 
-/** The settings of audit delivery that only mean something with an audit address. */
-const AUDIT_DEPENDENT = ['RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE', 'RPA_CONTROL_AUDIT_CA_FILE'];
+/** Every setting this image reads (its role's), with what it means. */
+export const SETTINGS = settingsOf(IMAGE_ROLE);
+
 /** The shortest HMAC key accepted for audit delivery, in characters. */
 export const MIN_AUDIT_HMAC_KEY_CHARS = 32;
 /** Days a delivered audit event stays in the outbox, unless set. */
 export const DEFAULT_AUDIT_RETENTION_DAYS = 30;
 
 /**
- * The environment variables Kubernetes injects for a Service in the namespace ({NAME}_SERVICE_HOST, {NAME}_SERVICE_PORT,
- * {NAME}_SERVICE_PORT_{PORT NAME}, {NAME}_PORT, {NAME}_PORT_{N}_{PROTO} and its _PROTO, _PORT, _ADDR).
+ * The environment variables Kubernetes injects for a Service in the namespace whose name gives `prefix`
+ * ({NAME}_SERVICE_HOST, {NAME}_SERVICE_PORT, {NAME}_SERVICE_PORT_{PORT NAME}, {NAME}_PORT, {NAME}_PORT_{N}_{PROTO} and its
+ * _PROTO, _PORT, _ADDR).
  */
-export const KUBERNETES_SERVICE_LINK =
-  /^RPA_CONTROL_(?:[A-Z0-9_]+_)?(?:SERVICE_HOST|SERVICE_PORT(?:_[A-Z0-9_]+)?|PORT(?:_\d+_(?:TCP|UDP|SCTP)(?:_(?:PROTO|PORT|ADDR))?)?)$/;
+export const kubernetesServiceLink = (prefix) =>
+  new RegExp(`^${prefix}(?:[A-Z0-9_]+_)?(?:SERVICE_HOST|SERVICE_PORT(?:_[A-Z0-9_]+)?|PORT(?:_\\d+_(?:TCP|UDP|SCTP)(?:_(?:PROTO|PORT|ADDR))?)?)$`);
+/** Those of this image's prefix. */
+export const KUBERNETES_SERVICE_LINK = kubernetesServiceLink(IMAGE_ROLE.settingsPrefix);
 
 /** A name that holds a secret by its look: these must come from a file. */
 const SECRET_NAME = /_(?:KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIALS?)$/;
@@ -112,7 +131,7 @@ export const MAX_CERTIFICATE_FILE_BYTES = 65_536;
 export const TLS_MIN_VERSION = 'TLSv1.2';
 /**
  * The hybrid ML-KEM key exchange groups of TLS 1.3 (each an ML-KEM key exchange combined with a classical one), most
- * preferred first: with RPA_CONTROL_TLS_POST_QUANTUM=require they are the only groups the service listener accepts.
+ * preferred first: with TLS_POST_QUANTUM=require they are the only groups the service listener accepts.
  */
 export const POST_QUANTUM_GROUPS = Object.freeze(['X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024']);
 /** The runtimes whose OpenSSL (3.5) has those groups, as the messages name them. */
@@ -141,12 +160,15 @@ export function publicHost(raw) {
   return port === '443' ? host : text;
 }
 
-function publicHosts(env) {
-  const raw = value(env, 'RPA_CONTROL_PUBLIC_HOSTS');
+function publicHosts(env, role) {
+  const P = role.settingsPrefix;
+  const raw = value(env, `${P}PUBLIC_HOSTS`);
   const entries = raw.split(',').map((s) => s.trim()).filter((s) => s !== '');
   if (entries.length === 0) {
     throw new ConfigError(
-      'RPA_CONTROL_PUBLIC_HOSTS is required: the host names machines dial (for example rpa.example.com), comma-separated. Signed texts from machines name one of them and are checked against this list, never against the request',
+      role.machines
+        ? `${P}PUBLIC_HOSTS is required: the host names machines dial (for example rpa.example.com), comma-separated. Signed texts from machines name one of them and are checked against this list, never against the request`
+        : `${P}PUBLIC_HOSTS is required: the host names n8n dials (for example ${role.defaultHost}), comma-separated. A client key is bound to the first`,
     );
   }
   const hosts = [];
@@ -154,12 +176,12 @@ function publicHosts(env) {
     const host = publicHost(entry);
     if (host === undefined) {
       throw new ConfigError(
-        'RPA_CONTROL_PUBLIC_HOSTS must list host names of letters, digits, dots and hyphens (1 to 253 characters), each with an optional :port (443 when none is given), and no scheme or path',
+        `${P}PUBLIC_HOSTS must list host names of letters, digits, dots and hyphens (1 to 253 characters), each with an optional :port (443 when none is given), and no scheme or path`,
       );
     }
     if (!hosts.includes(host)) hosts.push(host);
   }
-  if (hosts.length > MAX_PUBLIC_HOSTS) throw new ConfigError(`RPA_CONTROL_PUBLIC_HOSTS lists more than ${MAX_PUBLIC_HOSTS} host names`);
+  if (hosts.length > MAX_PUBLIC_HOSTS) throw new ConfigError(`${P}PUBLIC_HOSTS lists more than ${MAX_PUBLIC_HOSTS} host names`);
   return hosts;
 }
 
@@ -237,44 +259,44 @@ function postgresUrl(text) {
 /** Whether a URL carries a password, in its user part or as a query parameter (which the driver also reads). */
 const urlHasPassword = (u) => u.password !== '' || [...u.searchParams.keys()].some((k) => k.toLowerCase() === 'password');
 
-function database(env, readFile) {
-  const fromFile = value(env, 'RPA_CONTROL_DATABASE_URL_FILE') !== '';
-  const inline = value(env, 'RPA_CONTROL_DATABASE_URL') !== '';
-  const passwordFile = value(env, 'RPA_CONTROL_DATABASE_PASSWORD_FILE') !== '';
-  if (fromFile && inline) throw new ConfigError('set RPA_CONTROL_DATABASE_URL_FILE or RPA_CONTROL_DATABASE_URL, not both');
+function database(env, readFile, P) {
+  const fromFile = value(env, `${P}DATABASE_URL_FILE`) !== '';
+  const inline = value(env, `${P}DATABASE_URL`) !== '';
+  const passwordFile = value(env, `${P}DATABASE_PASSWORD_FILE`) !== '';
+  if (fromFile && inline) throw new ConfigError(`set ${P}DATABASE_URL_FILE or ${P}DATABASE_URL, not both`);
   if (!fromFile && !inline) {
     throw new ConfigError(
-      'RPA_CONTROL_DATABASE_URL_FILE is required (a file holding the postgres:// URL of the runtime role), or RPA_CONTROL_DATABASE_URL without a password and RPA_CONTROL_DATABASE_PASSWORD_FILE',
+      `${P}DATABASE_URL_FILE is required (a file holding the postgres:// URL of the runtime role), or ${P}DATABASE_URL without a password and ${P}DATABASE_PASSWORD_FILE`,
     );
   }
   let url;
   let text;
   if (fromFile) {
-    text = secretFile(env, 'RPA_CONTROL_DATABASE_URL_FILE', readFile);
+    text = secretFile(env, `${P}DATABASE_URL_FILE`, readFile);
     url = postgresUrl(text);
-    if (!url) throw new ConfigError('RPA_CONTROL_DATABASE_URL_FILE must hold a postgres:// or postgresql:// URL with a host (and a port from 1 to 65535)');
+    if (!url) throw new ConfigError(`${P}DATABASE_URL_FILE must hold a postgres:// or postgresql:// URL with a host (and a port from 1 to 65535)`);
     if (passwordFile && urlHasPassword(url)) {
-      throw new ConfigError('RPA_CONTROL_DATABASE_URL_FILE already holds a password: drop RPA_CONTROL_DATABASE_PASSWORD_FILE or the password in the URL, so there are not two passwords');
+      throw new ConfigError(`${P}DATABASE_URL_FILE already holds a password: drop ${P}DATABASE_PASSWORD_FILE or the password in the URL, so there are not two passwords`);
     }
   } else {
-    text = value(env, 'RPA_CONTROL_DATABASE_URL');
+    text = value(env, `${P}DATABASE_URL`);
     url = postgresUrl(text);
-    if (!url) throw new ConfigError('RPA_CONTROL_DATABASE_URL must be a postgres:// or postgresql:// URL with a host (and a port from 1 to 65535)');
+    if (!url) throw new ConfigError(`${P}DATABASE_URL must be a postgres:// or postgresql:// URL with a host (and a port from 1 to 65535)`);
     if (urlHasPassword(url)) {
       throw new ConfigError(
-        'RPA_CONTROL_DATABASE_URL holds a password, and secrets are read from files only: put the whole URL in a file and set RPA_CONTROL_DATABASE_URL_FILE, or keep the URL without its password and set RPA_CONTROL_DATABASE_PASSWORD_FILE',
+        `${P}DATABASE_URL holds a password, and secrets are read from files only: put the whole URL in a file and set ${P}DATABASE_URL_FILE, or keep the URL without its password and set ${P}DATABASE_PASSWORD_FILE`,
       );
     }
   }
   if (passwordFile) {
-    if (url.username === '') throw new ConfigError('RPA_CONTROL_DATABASE_PASSWORD_FILE needs a user name in the database URL');
-    url.password = encodeURIComponent(secretFile(env, 'RPA_CONTROL_DATABASE_PASSWORD_FILE', readFile));
+    if (url.username === '') throw new ConfigError(`${P}DATABASE_PASSWORD_FILE needs a user name in the database URL`);
+    url.password = encodeURIComponent(secretFile(env, `${P}DATABASE_PASSWORD_FILE`, readFile));
   }
   // Keep the operator's text when nothing was added, so a URL that WHATWG would re-encode is passed on as written.
   const connectionString = passwordFile ? url.toString() : text;
   const settings = {
-    poolMax: wholeNumber(env, 'RPA_CONTROL_DATABASE_POOL_MAX', 10, 1, 100),
-    allowNewerSchema: flag(env, 'RPA_CONTROL_ALLOW_NEWER_SCHEMA'),
+    poolMax: wholeNumber(env, `${P}DATABASE_POOL_MAX`, 10, 1, 100),
+    allowNewerSchema: flag(env, `${P}ALLOW_NEWER_SCHEMA`),
   };
   // The connection string holds the password: not enumerable (JSON.stringify skips it), and hidden from
   // util.inspect and String(), so a config that ends up in a log shows no secret.
@@ -314,11 +336,11 @@ function listen(env, name, fallbackHost, fallbackPort) {
   return { host, port: Number(m[2]) };
 }
 
-function trustedProxies(env) {
-  const raw = value(env, 'RPA_CONTROL_TRUSTED_PROXIES');
+function trustedProxies(env, P) {
+  const raw = value(env, `${P}TRUSTED_PROXIES`);
   const entries = raw.split(',').map((s) => s.trim()).filter((s) => s !== '');
   const rule =
-    `RPA_CONTROL_TRUSTED_PROXIES must list IP addresses or CIDR ranges (10.0.0.0/8, fd00::/16), comma-separated: an IPv4 range of /${MIN_IPV4_PREFIX} or narrower, an IPv6 range of /${MIN_IPV6_PREFIX} or narrower, no IPv4-mapped IPv6 form (::ffff:...; write the IPv4 address) and no IPv6 range that holds the IPv4-mapped addresses. Wider ranges would let any client choose the address it is counted under`;
+    `${P}TRUSTED_PROXIES must list IP addresses or CIDR ranges (10.0.0.0/8, fd00::/16), comma-separated: an IPv4 range of /${MIN_IPV4_PREFIX} or narrower, an IPv6 range of /${MIN_IPV6_PREFIX} or narrower, no IPv4-mapped IPv6 form (::ffff:...; write the IPv4 address) and no IPv6 range that holds the IPv4-mapped addresses. Wider ranges would let any client choose the address it is counted under`;
   for (const entry of entries) {
     const [address, bits, extra] = entry.split('/');
     const family = isIP(address);
@@ -362,13 +384,13 @@ function rfc3339(text) {
 export const MAX_ADMIN_KEYS = 2;
 
 /**
- * The admin keys of RPA_CONTROL_ADMIN_KEY_FILE: one per line, one or two (blank lines and spaces at either end of a
+ * The admin keys of ADMIN_KEY_FILE: one per line, one or two (blank lines and spaces at either end of a
  * line are ignored). Two let the key be changed with two replicas, one restart after the other, without a moment where
  * one replica refuses what the other accepts: add the new key as a second line and restart each replica, then remove
  * the old line and restart each again. Errors never hold a value or a path.
  */
-function adminKeyLines(env, readFile) {
-  const name = 'RPA_CONTROL_ADMIN_KEY_FILE';
+function adminKeyLines(env, readFile, P) {
+  const name = `${P}ADMIN_KEY_FILE`;
   const lines = settingFile(env, name, readFile).split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
   const rule = `${name} must hold an admin key (rpa_ak_ and 32 random bytes in base64url, 43 characters), or two of them on two lines while the key is changed`;
   if (lines.length > MAX_ADMIN_KEYS) throw new ConfigError(rule);
@@ -385,35 +407,36 @@ function adminKeyLines(env, readFile) {
 }
 
 /**
- * The admin keys themselves, read from RPA_CONTROL_ADMIN_KEY_FILE by the same rules as the service (for the admin
+ * The admin keys themselves, read from ADMIN_KEY_FILE by the same rules as the service (for the admin
  * command line inside the image, which sends one to the admin listener): one or two, in the file's order. Undefined
  * when the file is not set.
  */
-export function adminKeyTexts(env = process.env, { readFile = readSecretFile } = {}) {
-  if (value(env, 'RPA_CONTROL_ADMIN_KEY_FILE') === '') return undefined;
-  return adminKeyLines(env, readFile);
+export function adminKeyTexts(env = process.env, { readFile = readSecretFile, role = IMAGE_ROLE } = {}) {
+  const P = role.settingsPrefix;
+  if (value(env, `${P}ADMIN_KEY_FILE`) === '') return undefined;
+  return adminKeyLines(env, readFile, P);
 }
 
 /**
- * The break-glass admin key: off (undefined) unless RPA_CONTROL_ADMIN_KEY_FILE is set, and then only with
- * RPA_CONTROL_ADMIN_KEY_EXPIRES, which holds for every key of the file. Only the keys' hashes are kept, as a property
+ * The break-glass admin key: off (undefined) unless ADMIN_KEY_FILE is set, and then only with
+ * ADMIN_KEY_EXPIRES, which holds for every key of the file. Only the keys' hashes are kept, as a property
  * JSON, logs and util.inspect do not show.
  */
-function adminKey(env, readFile) {
-  const fileSet = value(env, 'RPA_CONTROL_ADMIN_KEY_FILE') !== '';
-  const expires = value(env, 'RPA_CONTROL_ADMIN_KEY_EXPIRES');
+function adminKey(env, readFile, P) {
+  const fileSet = value(env, `${P}ADMIN_KEY_FILE`) !== '';
+  const expires = value(env, `${P}ADMIN_KEY_EXPIRES`);
   if (!fileSet) {
-    if (expires !== '') throw new ConfigError('RPA_CONTROL_ADMIN_KEY_EXPIRES is set without RPA_CONTROL_ADMIN_KEY_FILE: set both, or neither (the admin key is then off)');
+    if (expires !== '') throw new ConfigError(`${P}ADMIN_KEY_EXPIRES is set without ${P}ADMIN_KEY_FILE: set both, or neither (the admin key is then off)`);
     return undefined;
   }
   if (expires === '') {
-    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_EXPIRES is required with RPA_CONTROL_ADMIN_KEY_FILE: the break-glass admin key always has an expiry (an RFC 3339 time such as 2027-01-31T00:00:00Z)');
+    throw new ConfigError(`${P}ADMIN_KEY_EXPIRES is required with ${P}ADMIN_KEY_FILE: the break-glass admin key always has an expiry (an RFC 3339 time such as 2027-01-31T00:00:00Z)`);
   }
   const at = rfc3339(expires);
   if (at === undefined) {
-    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_EXPIRES must be an RFC 3339 time with a time zone, such as 2027-01-31T00:00:00Z');
+    throw new ConfigError(`${P}ADMIN_KEY_EXPIRES must be an RFC 3339 time with a time zone, such as 2027-01-31T00:00:00Z`);
   }
-  const keys = adminKeyLines(env, readFile);
+  const keys = adminKeyLines(env, readFile, P);
   const settings = { expiresAt: at.toISOString(), keys: keys.length };
   Object.defineProperty(settings, 'hashes', { value: Object.freeze(keys.map((k) => secretHash(k))), enumerable: false });
   Object.defineProperty(settings, inspect.custom, { value: () => `{ expiresAt: ${settings.expiresAt}, keys: ${settings.keys}, hashes: [hidden] }` });
@@ -422,22 +445,25 @@ function adminKey(env, readFile) {
 
 /**
  * Audit delivery: where events go, the HMAC key that signs each batch, an optional Authorization value and CA
- * certificates. `endpoint` is undefined without RPA_CONTROL_AUDIT_URL (or _FILE): events are then stored and not
+ * certificates. `endpoint` is undefined without AUDIT_URL (or _FILE): events are then stored and not
  * delivered. The address (which may hold a secret when it comes from a file), the key and the Authorization value are
  * properties JSON, logs and util.inspect do not show; `host` is the address's host, safe to show. No message holds a
  * value or a path.
  */
-function audit(env, readFile) {
-  const retentionDays = wholeNumber(env, 'RPA_CONTROL_AUDIT_RETENTION_DAYS', DEFAULT_AUDIT_RETENTION_DAYS, 1, 3650);
-  const inline = value(env, 'RPA_CONTROL_AUDIT_URL');
-  const fromFile = value(env, 'RPA_CONTROL_AUDIT_URL_FILE') !== '';
-  if (inline !== '' && fromFile) throw new ConfigError('set RPA_CONTROL_AUDIT_URL or RPA_CONTROL_AUDIT_URL_FILE, not both');
+function audit(env, readFile, role) {
+  const P = role.settingsPrefix;
+  // The settings of audit delivery that only mean something with an audit address.
+  const AUDIT_DEPENDENT = [`${P}AUDIT_HMAC_KEY_FILE`, `${P}AUDIT_AUTHORIZATION_FILE`, `${P}AUDIT_CA_FILE`];
+  const retentionDays = wholeNumber(env, `${P}AUDIT_RETENTION_DAYS`, DEFAULT_AUDIT_RETENTION_DAYS, 1, 3650);
+  const inline = value(env, `${P}AUDIT_URL`);
+  const fromFile = value(env, `${P}AUDIT_URL_FILE`) !== '';
+  if (inline !== '' && fromFile) throw new ConfigError(`set ${P}AUDIT_URL or ${P}AUDIT_URL_FILE, not both`);
   if (inline === '' && !fromFile) {
     const stray = AUDIT_DEPENDENT.find((name) => value(env, name) !== '');
-    if (stray !== undefined) throw new ConfigError(`${stray} is set without RPA_CONTROL_AUDIT_URL: set the audit address too, or neither (events are then stored and not delivered)`);
+    if (stray !== undefined) throw new ConfigError(`${stray} is set without ${P}AUDIT_URL: set the audit address too, or neither (events are then stored and not delivered)`);
     return Object.freeze({ endpoint: undefined, retentionDays });
   }
-  const name = fromFile ? 'RPA_CONTROL_AUDIT_URL_FILE' : 'RPA_CONTROL_AUDIT_URL';
+  const name = fromFile ? `${P}AUDIT_URL_FILE` : `${P}AUDIT_URL`;
   const text = fromFile ? secretFile(env, name, readFile) : inline;
   let u;
   try {
@@ -449,27 +475,27 @@ function audit(env, readFile) {
     throw new ConfigError(`${name} must be an https:// address with a host, and no user name, password or #fragment (audit events are delivered over HTTPS only)`);
   }
   if (!fromFile && u.search !== '') {
-    throw new ConfigError('RPA_CONTROL_AUDIT_URL has a query, which may hold a secret, and secrets are read from files only: put the address in a file and set RPA_CONTROL_AUDIT_URL_FILE');
+    throw new ConfigError(`${P}AUDIT_URL has a query, which may hold a secret, and secrets are read from files only: put the address in a file and set ${P}AUDIT_URL_FILE`);
   }
-  if (value(env, 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE') === '') {
-    throw new ConfigError(`RPA_CONTROL_AUDIT_HMAC_KEY_FILE is required with ${name}: every delivery is signed (X-RPA-Signature), so the receiver can check it came from RPA Control`);
+  if (value(env, `${P}AUDIT_HMAC_KEY_FILE`) === '') {
+    throw new ConfigError(`${P}AUDIT_HMAC_KEY_FILE is required with ${name}: every delivery is signed (X-RPA-Signature), so the receiver can check it came from ${role.product}`);
   }
-  const hmacKey = secretFile(env, 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', readFile);
+  const hmacKey = secretFile(env, `${P}AUDIT_HMAC_KEY_FILE`, readFile);
   if (hmacKey.length < MIN_AUDIT_HMAC_KEY_CHARS) {
-    throw new ConfigError(`RPA_CONTROL_AUDIT_HMAC_KEY_FILE must hold at least ${MIN_AUDIT_HMAC_KEY_CHARS} characters, such as the output of openssl rand -hex 32`);
+    throw new ConfigError(`${P}AUDIT_HMAC_KEY_FILE must hold at least ${MIN_AUDIT_HMAC_KEY_CHARS} characters, such as the output of openssl rand -hex 32`);
   }
   let authorization;
-  if (value(env, 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE') !== '') {
-    authorization = secretFile(env, 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE', readFile);
-    if (!/^[\x20-\x7e]+$/.test(authorization)) throw new ConfigError('RPA_CONTROL_AUDIT_AUTHORIZATION_FILE must hold one line of printable ASCII: the value of an Authorization header');
+  if (value(env, `${P}AUDIT_AUTHORIZATION_FILE`) !== '') {
+    authorization = secretFile(env, `${P}AUDIT_AUTHORIZATION_FILE`, readFile);
+    if (!/^[\x20-\x7e]+$/.test(authorization)) throw new ConfigError(`${P}AUDIT_AUTHORIZATION_FILE must hold one line of printable ASCII: the value of an Authorization header`);
   }
   let ca;
-  if (value(env, 'RPA_CONTROL_AUDIT_CA_FILE') !== '') {
-    ca = pemFile(env, 'RPA_CONTROL_AUDIT_CA_FILE', readFile, MAX_CERTIFICATE_FILE_BYTES);
+  if (value(env, `${P}AUDIT_CA_FILE`) !== '') {
+    ca = pemFile(env, `${P}AUDIT_CA_FILE`, readFile, MAX_CERTIFICATE_FILE_BYTES);
     try {
       new X509Certificate(ca); // eslint-disable-line no-new
     } catch (err) {
-      throw new ConfigError(`RPA_CONTROL_AUDIT_CA_FILE must hold PEM CA certificates (${errorCode(err)})`);
+      throw new ConfigError(`${P}AUDIT_CA_FILE must hold PEM CA certificates (${errorCode(err)})`);
     }
   }
   const endpoint = { host: u.host, fromFile };
@@ -484,13 +510,10 @@ function audit(env, readFile) {
   return Object.freeze({ endpoint: Object.freeze(endpoint), retentionDays });
 }
 
-const TLS_CERT = 'RPA_CONTROL_TLS_CERT_FILE';
-const TLS_KEY = 'RPA_CONTROL_TLS_KEY_FILE';
-const TLS_POST_QUANTUM = 'RPA_CONTROL_TLS_POST_QUANTUM';
 const errorCode = (err) => (typeof err?.code === 'string' ? err.code : 'error');
 
 /**
- * The service listener's TLS options for a RPA_CONTROL_TLS_POST_QUANTUM mode. prefer (and undefined) sets no group:
+ * The service listener's TLS options for a TLS_POST_QUANTUM mode. prefer (and undefined) sets no group:
  * Node's own list, which with OpenSSL 3.5 puts X25519MLKEM768 first and falls back to classical groups for a client
  * without it. require: TLS 1.3 only (hybrid groups do not exist in TLS 1.2) and the hybrid groups only.
  */
@@ -517,20 +540,13 @@ export function postQuantumRuntime(openssl = process.versions.openssl) {
 /** This runtime as the messages name it: the Node.js and OpenSSL versions. */
 const runtimeName = () => `Node.js ${process.versions.node} with OpenSSL ${process.versions.openssl}`;
 
-/** RPA_CONTROL_TLS_POST_QUANTUM: prefer (also when unset) or require. */
-function postQuantumMode(env) {
+/** TLS_POST_QUANTUM: prefer (also when unset) or require. */
+function postQuantumMode(env, P) {
+  const TLS_POST_QUANTUM = `${P}TLS_POST_QUANTUM`;
   const raw = value(env, TLS_POST_QUANTUM);
   if (raw === '' || raw === 'prefer') return 'prefer';
   if (raw === 'require') return 'require';
   throw new ConfigError(`${TLS_POST_QUANTUM} must be prefer or require`);
-}
-
-/** RPA_CONTROL_MACHINES: on (also when unset) or off. */
-function machinesMode(env) {
-  const raw = value(env, 'RPA_CONTROL_MACHINES');
-  if (raw === '' || raw === 'on') return 'on';
-  if (raw === 'off') return 'off';
-  throw new ConfigError('RPA_CONTROL_MACHINES must be on or off');
 }
 
 /** A PEM file's text: no NUL or other control character than line ends and tabs, and a -----BEGIN line. */
@@ -543,15 +559,19 @@ function pemFile(env, name, readFile, maxBytes) {
 }
 
 /**
- * The service listener's own TLS: undefined unless RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE are both set
+ * The service listener's own TLS: undefined unless TLS_CERT_FILE and TLS_KEY_FILE are both set
  * (the listener then serves plain HTTP, for a TLS proxy in front). Refused: one without the other, a file that cannot
  * be read or holds no PEM certificate or key, an encrypted key, a key that is not the first certificate's. A public host
  * name the certificate does not name is pushed onto `warnings`. The key is kept as a property JSON, logs, String() and
  * util.inspect do not show; no message holds a path or any part of a file. `postQuantum` is the listener's
- * RPA_CONTROL_TLS_POST_QUANTUM mode: require is refused without the two files (TLS then ends at the proxy in front, whose
+ * TLS_POST_QUANTUM mode: require is refused without the two files (TLS then ends at the proxy in front, whose
  * own settings decide the key exchange) and on a runtime without the hybrid groups (`postQuantumReady` false).
  */
-function tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady }) {
+function tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady, role }) {
+  const P = role.settingsPrefix;
+  const TLS_CERT = `${P}TLS_CERT_FILE`;
+  const TLS_KEY = `${P}TLS_KEY_FILE`;
+  const TLS_POST_QUANTUM = `${P}TLS_POST_QUANTUM`;
   const certSet = value(env, TLS_CERT) !== '';
   const keySet = value(env, TLS_KEY) !== '';
   if (!certSet && !keySet) {
@@ -579,7 +599,7 @@ function tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady }) 
   // PKCS#8 (BEGIN ENCRYPTED PRIVATE KEY) or the older OpenSSL form (Proc-Type: 4,ENCRYPTED): the error codes differ by
   // OpenSSL version, the PEM text does not.
   if (/-----BEGIN ENCRYPTED PRIVATE KEY-----|^Proc-Type: *4, *ENCRYPTED/m.test(key)) {
-    throw new ConfigError(`${TLS_KEY} holds an encrypted key: RPA Control reads the key unencrypted, so protect the file instead`);
+    throw new ConfigError(`${TLS_KEY} holds an encrypted key: ${role.product} reads the key unencrypted, so protect the file instead`);
   }
   let privateKey;
   try {
@@ -612,7 +632,7 @@ function tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady }) 
     const host = entry.replace(/:[0-9]+$/, '');
     const named = isIP(host) === 0 ? leaf.checkHost(host) !== undefined : leaf.checkIP(host) !== undefined;
     if (!named) {
-      warnings.push(`the certificate in ${TLS_CERT} does not name ${host}, a host of RPA_CONTROL_PUBLIC_HOSTS: machines and n8n that dial it refuse the connection`);
+      warnings.push(`the certificate in ${TLS_CERT} does not name ${host}, a host of ${P}PUBLIC_HOSTS: ${role.machines ? 'machines and n8n that dial it refuse' : 'n8n refuses'} the connection`);
     }
   }
   const settings = { cert, postQuantum };
@@ -624,8 +644,6 @@ function tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady }) 
 
 /** The roles the console knows, lowest first. */
 export const CONSOLE_ROLES = Object.freeze(['viewer', 'operator', 'admin']);
-const CONSOLE_REQUIRED = ['RPA_CONTROL_OIDC_ISSUER', 'RPA_CONTROL_OIDC_CLIENT_ID', 'RPA_CONTROL_OIDC_CLIENT_SECRET_FILE', 'RPA_CONTROL_CONSOLE_URL'];
-const CONSOLE_OPTIONAL = ['RPA_CONTROL_OIDC_ROLES_CLAIM', 'RPA_CONTROL_OIDC_ROLE_MAP', 'RPA_CONTROL_OIDC_CA_FILE'];
 
 /** An https:// URL with a host and no user name, password or #fragment, or undefined. */
 function httpsUrl(text) {
@@ -640,43 +658,45 @@ function httpsUrl(text) {
 }
 
 /**
- * The admin console's single sign-on: undefined (the console is off) unless RPA_CONTROL_OIDC_ISSUER is set, and then
+ * The admin console's single sign-on: undefined (the console is off) unless OIDC_ISSUER is set, and then
  * with the client id, the client secret's file and the console's address. The roles claim, the role map and a CA file
  * have defaults. The client secret is a property JSON, logs, String() and util.inspect do not show; no message holds a
  * value or a path.
  */
-function consoleSettings(env, readFile) {
+function consoleSettings(env, readFile, P) {
+  const CONSOLE_REQUIRED = [`${P}OIDC_ISSUER`, `${P}OIDC_CLIENT_ID`, `${P}OIDC_CLIENT_SECRET_FILE`, `${P}CONSOLE_URL`];
+  const CONSOLE_OPTIONAL = [`${P}OIDC_ROLES_CLAIM`, `${P}OIDC_ROLE_MAP`, `${P}OIDC_CA_FILE`];
   const set = (name) => value(env, name) !== '';
-  if (!set('RPA_CONTROL_OIDC_ISSUER')) {
+  if (!set(`${P}OIDC_ISSUER`)) {
     const stray = [...CONSOLE_REQUIRED, ...CONSOLE_OPTIONAL].find(set);
     if (stray !== undefined) {
-      throw new ConfigError(`${stray} is set without RPA_CONTROL_OIDC_ISSUER: set the identity provider's issuer too (the console is off without it), or leave the console's settings out`);
+      throw new ConfigError(`${stray} is set without ${P}OIDC_ISSUER: set the identity provider's issuer too (the console is off without it), or leave the console's settings out`);
     }
     return undefined;
   }
   const missing = CONSOLE_REQUIRED.find((name) => !set(name));
   if (missing !== undefined) {
-    throw new ConfigError(`${missing} is required with RPA_CONTROL_OIDC_ISSUER: the console needs ${CONSOLE_REQUIRED.join(', ')}`);
+    throw new ConfigError(`${missing} is required with ${P}OIDC_ISSUER: the console needs ${CONSOLE_REQUIRED.join(', ')}`);
   }
-  const issuer = httpsUrl(value(env, 'RPA_CONTROL_OIDC_ISSUER'));
+  const issuer = httpsUrl(value(env, `${P}OIDC_ISSUER`));
   if (!issuer || issuer.search !== '') {
-    throw new ConfigError('RPA_CONTROL_OIDC_ISSUER must be an https:// address with a host and no user name, password, query or #fragment, written as the identity provider\'s discovery document gives its "issuer"');
+    throw new ConfigError(`${P}OIDC_ISSUER must be an https:// address with a host and no user name, password, query or #fragment, written as the identity provider's discovery document gives its "issuer"`);
   }
-  const clientId = value(env, 'RPA_CONTROL_OIDC_CLIENT_ID');
-  if (!/^[\x21-\x7e]{1,256}$/.test(clientId)) throw new ConfigError('RPA_CONTROL_OIDC_CLIENT_ID must be 1 to 256 printable ASCII characters without spaces');
-  const clientSecret = secretFile(env, 'RPA_CONTROL_OIDC_CLIENT_SECRET_FILE', readFile);
-  if (!/^[\x20-\x7e]{1,1024}$/.test(clientSecret)) throw new ConfigError('RPA_CONTROL_OIDC_CLIENT_SECRET_FILE must hold one line of printable ASCII: the client secret');
-  const url = httpsUrl(value(env, 'RPA_CONTROL_CONSOLE_URL'));
+  const clientId = value(env, `${P}OIDC_CLIENT_ID`);
+  if (!/^[\x21-\x7e]{1,256}$/.test(clientId)) throw new ConfigError(`${P}OIDC_CLIENT_ID must be 1 to 256 printable ASCII characters without spaces`);
+  const clientSecret = secretFile(env, `${P}OIDC_CLIENT_SECRET_FILE`, readFile);
+  if (!/^[\x20-\x7e]{1,1024}$/.test(clientSecret)) throw new ConfigError(`${P}OIDC_CLIENT_SECRET_FILE must hold one line of printable ASCII: the client secret`);
+  const url = httpsUrl(value(env, `${P}CONSOLE_URL`));
   if (!url || (url.pathname !== '/' && url.pathname !== '') || url.search !== '') {
-    throw new ConfigError('RPA_CONTROL_CONSOLE_URL must be an https:// address with a host and an optional port, and no path, query, #fragment, user name or password (for example https://rpa-admin.example.com)');
+    throw new ConfigError(`${P}CONSOLE_URL must be an https:// address with a host and an optional port, and no path, query, #fragment, user name or password (for example https://rpa-admin.example.com)`);
   }
-  const rolesClaim = value(env, 'RPA_CONTROL_OIDC_ROLES_CLAIM') || 'roles';
-  if (!/^[A-Za-z0-9_.:/-]{1,128}$/.test(rolesClaim)) throw new ConfigError('RPA_CONTROL_OIDC_ROLES_CLAIM must be the name of a claim: 1 to 128 of A-Z a-z 0-9 _ . : / -');
+  const rolesClaim = value(env, `${P}OIDC_ROLES_CLAIM`) || 'roles';
+  if (!/^[A-Za-z0-9_.:/-]{1,128}$/.test(rolesClaim)) throw new ConfigError(`${P}OIDC_ROLES_CLAIM must be the name of a claim: 1 to 128 of A-Z a-z 0-9 _ . : / -`);
   let roleMap = null;
-  if (set('RPA_CONTROL_OIDC_ROLE_MAP')) {
-    const rule = `RPA_CONTROL_OIDC_ROLE_MAP must be role=value pairs, comma-separated, where role is one of ${CONSOLE_ROLES.join(', ')} and value is the claim's value (1 to 256 characters, no comma), such as admin=rpa-admins,viewer=rpa-viewers`;
+  if (set(`${P}OIDC_ROLE_MAP`)) {
+    const rule = `${P}OIDC_ROLE_MAP must be role=value pairs, comma-separated, where role is one of ${CONSOLE_ROLES.join(', ')} and value is the claim's value (1 to 256 characters, no comma), such as admin=rpa-admins,viewer=rpa-viewers`;
     roleMap = {};
-    for (const pair of value(env, 'RPA_CONTROL_OIDC_ROLE_MAP').split(',')) {
+    for (const pair of value(env, `${P}OIDC_ROLE_MAP`).split(',')) {
       const at = pair.indexOf('=');
       const role = pair.slice(0, at).trim();
       const claimValue = pair.slice(at + 1).trim();
@@ -688,12 +708,12 @@ function consoleSettings(env, readFile) {
     roleMap = Object.freeze(roleMap);
   }
   let ca;
-  if (set('RPA_CONTROL_OIDC_CA_FILE')) {
-    ca = pemFile(env, 'RPA_CONTROL_OIDC_CA_FILE', readFile, MAX_CERTIFICATE_FILE_BYTES);
+  if (set(`${P}OIDC_CA_FILE`)) {
+    ca = pemFile(env, `${P}OIDC_CA_FILE`, readFile, MAX_CERTIFICATE_FILE_BYTES);
     try {
       new X509Certificate(ca); // eslint-disable-line no-new
     } catch (err) {
-      throw new ConfigError(`RPA_CONTROL_OIDC_CA_FILE must hold PEM CA certificates (${errorCode(err)})`);
+      throw new ConfigError(`${P}OIDC_CA_FILE must hold PEM CA certificates (${errorCode(err)})`);
     }
   }
   const settings = {
@@ -738,10 +758,10 @@ function distance(a, b, limit) {
   return prev[b.length];
 }
 
-/** The known setting an unknown name is a likely misspelling of, or undefined. */
-export function closeSetting(name) {
+/** The known setting (of `settings`, this image's unless given) an unknown name is a likely misspelling of, or undefined. */
+export function closeSetting(name, settings = SETTINGS) {
   const n = normalName(name);
-  return Object.keys(SETTINGS).find((known) => {
+  return Object.keys(settings).find((known) => {
     const k = normalName(known);
     return n === k || distance(n, k, 2) <= 2;
   });
@@ -753,72 +773,95 @@ export function closeSetting(name) {
  * container's environment but not through a start script that fills in other settings (the Compose stack's names the
  * audit key's file), so it does not check or read a setting it does not use; the service checks every one at start.
  */
-export function loadAdminCliConfig(env = process.env, { readFile = readSecretFile } = {}) {
+export function loadAdminCliConfig(env = process.env, { readFile = readSecretFile, role = IMAGE_ROLE } = {}) {
+  const P = role.settingsPrefix;
   return Object.freeze({
-    admin: Object.freeze(listen(env, 'RPA_CONTROL_ADMIN_LISTEN', DEFAULT_ADMIN_HOST, DEFAULT_ADMIN_PORT)),
-    adminKey: adminKey(env, readFile),
+    admin: Object.freeze(listen(env, `${P}ADMIN_LISTEN`, DEFAULT_ADMIN_HOST, DEFAULT_ADMIN_PORT)),
+    adminKey: adminKey(env, readFile, P),
   });
 }
 
 /**
- * Reads the settings. Throws ConfigError (a message for the operator, never a secret, a value or a file path) when one
- * is missing or wrong. Returns a frozen object; `warnings` lists the RPA_CONTROL_ names this version ignores and the
- * public host names the TLS certificate does not name, and a runtime without the hybrid post-quantum key exchange, for
- * the service to log at error level. `tls` is the service listener's certificate, key and RPA_CONTROL_TLS_POST_QUANTUM
- * mode, or undefined for plain HTTP. `machines` is RPA_CONTROL_MACHINES, 'on' or 'off' (server.mjs: what off leaves out).
- * @param {Record<string, string | undefined>} [env]
- * @param {{ readFile?: (path: string) => string, postQuantumReady?: () => boolean }} [io] for tests
+ * The refusal of a name with another role's prefix, or undefined for any other name. It names this role's setting of the
+ * same meaning when there is one (the value read from a file names its _FILE setting), else says to remove the name.
  */
-export function loadConfig(env = process.env, { readFile = readSecretFile, postQuantumReady = postQuantumRuntime } = {}) {
+function otherServiceSetting(name, role, settings) {
+  const upper = name.toUpperCase();
+  for (const other of Object.values(ROLES)) {
+    if (other === role || !upper.startsWith(other.settingsPrefix) || kubernetesServiceLink(other.settingsPrefix).test(name)) continue;
+    const same = `${role.settingsPrefix}${upper.slice(other.settingsPrefix.length)}`;
+    const instead = Object.hasOwn(settings, same) ? same : Object.hasOwn(settings, `${same}_FILE`) ? `${same}_FILE` : undefined;
+    return `${name} has the prefix of ${other.product}'s settings, and this is ${role.product}, which reads ${role.settingsPrefix} names only: ${instead === undefined ? `${role.product} has no such setting, so remove it` : `set ${instead} instead`}`;
+  }
+  return undefined;
+}
+
+/**
+ * Reads the settings: the names of this image's role (role.mjs), and only those. Throws ConfigError (a message for the
+ * operator, never a secret, a value or a file path) when one is missing or wrong, and for a name with the other role's
+ * prefix. Returns a frozen object; `warnings` lists the names with this role's prefix that this version ignores and the
+ * public host names the TLS certificate does not name, and a runtime without the hybrid post-quantum key exchange, for
+ * the service to log at error level. `tls` is the service listener's certificate, key and TLS_POST_QUANTUM mode, or
+ * undefined for plain HTTP. `role` is the role the settings were read for (server.mjs: the machine side runs with
+ * role.machines only); requirePolicy and approveNewMachines are RPA Control's alone.
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{ readFile?: (path: string) => string, postQuantumReady?: () => boolean, role?: typeof ROLES.queue }} [io] for
+ *   tests; role: the image's own unless given (no setting chooses it)
+ */
+export function loadConfig(env = process.env, { readFile = readSecretFile, postQuantumReady = postQuantumRuntime, role = IMAGE_ROLE } = {}) {
+  const P = role.settingsPrefix;
+  const settings = settingsOf(role);
+  const serviceLink = kubernetesServiceLink(P);
   // Secrets in the environment first, before anything else is read, so a refused secret is the first message.
   if ((env.PGPASSWORD ?? '') !== '') {
-    throw new ConfigError('PGPASSWORD is set, and secrets are read from files only: unset it and use RPA_CONTROL_DATABASE_URL_FILE or RPA_CONTROL_DATABASE_PASSWORD_FILE');
+    throw new ConfigError(`PGPASSWORD is set, and secrets are read from files only: unset it and use ${P}DATABASE_URL_FILE or ${P}DATABASE_PASSWORD_FILE`);
   }
   const warnings = [];
   for (const name of Object.keys(env).sort()) {
+    const other = otherServiceSetting(name, role, settings);
+    if (other !== undefined) throw new ConfigError(other);
     const upper = name.toUpperCase();
-    if (!upper.startsWith('RPA_CONTROL_') || KUBERNETES_SERVICE_LINK.test(name)) continue;
+    if (!upper.startsWith(P) || serviceLink.test(name)) continue;
     if (SECRET_NAME.test(upper) && (env[name] ?? '') !== '') {
       throw new ConfigError(`${name} is a secret in the environment, and secrets are read from files only: put the value in a file and set ${name}_FILE to its path`);
     }
-    if (Object.hasOwn(SETTINGS, name)) continue;
-    if (Object.hasOwn(SETTINGS, `${name}_FILE`) && (env[name] ?? '') !== '') {
+    if (Object.hasOwn(settings, name)) continue;
+    if (Object.hasOwn(settings, `${name}_FILE`) && (env[name] ?? '') !== '') {
       throw new ConfigError(`${name} is not a setting: this value is read from a file only. Put it in a file and set ${name}_FILE to its path`);
     }
-    const close = closeSetting(name);
+    const close = closeSetting(name, settings);
     if (close !== undefined) {
       throw new ConfigError(`${name} is not a setting; did you mean ${close}? A misspelt setting is refused so that it cannot quietly leave its default in place`);
     }
     warnings.push(`${name} is not a setting of this version and is ignored`);
   }
-  const service = listen(env, 'RPA_CONTROL_SERVICE_LISTEN', undefined, DEFAULT_SERVICE_PORT);
-  const admin = listen(env, 'RPA_CONTROL_ADMIN_LISTEN', DEFAULT_ADMIN_HOST, DEFAULT_ADMIN_PORT);
+  const service = listen(env, `${P}SERVICE_LISTEN`, undefined, DEFAULT_SERVICE_PORT);
+  const admin = listen(env, `${P}ADMIN_LISTEN`, DEFAULT_ADMIN_HOST, DEFAULT_ADMIN_PORT);
   if (service.port === admin.port) {
-    throw new ConfigError('RPA_CONTROL_ADMIN_LISTEN must use another port than RPA_CONTROL_SERVICE_LISTEN: the admin listener is a separate port with its own network rules');
+    throw new ConfigError(`${P}ADMIN_LISTEN must use another port than ${P}SERVICE_LISTEN: the admin listener is a separate port with its own network rules`);
   }
-  const hosts = publicHosts(env);
-  const postQuantum = postQuantumMode(env);
+  const hosts = publicHosts(env, role);
+  const postQuantum = postQuantumMode(env, P);
   const ready = postQuantumReady();
   // prefer starts on any runtime, but then nothing is post-quantum: the listener, the database, audit delivery and the
   // identity provider all use this runtime's OpenSSL.
   if (postQuantum === 'prefer' && !ready) {
     warnings.push(
-      `this runtime (${runtimeName()}) has no hybrid ML-KEM key exchange, so no TLS connection of RPA Control is post-quantum: run it on ${POST_QUANTUM_NODE}, as the RPA Control image does`,
+      `this runtime (${runtimeName()}) has no hybrid ML-KEM key exchange, so no TLS connection of ${role.product} is post-quantum: run it on ${POST_QUANTUM_NODE}, as the ${role.product} image does`,
     );
   }
   return Object.freeze({
+    role,
     publicHosts: Object.freeze(hosts),
-    database: database(env, readFile),
-    service: Object.freeze({ ...service, maxConnections: wholeNumber(env, 'RPA_CONTROL_SERVICE_MAX_CONNECTIONS', 8192, 64, 65_536) }),
+    database: database(env, readFile, P),
+    service: Object.freeze({ ...service, maxConnections: wholeNumber(env, `${P}SERVICE_MAX_CONNECTIONS`, 8192, 64, 65_536) }),
     admin: Object.freeze(admin),
-    trustedProxies: Object.freeze(trustedProxies(env)),
-    requirePolicy: flag(env, 'RPA_CONTROL_REQUIRE_POLICY'),
-    approveNewMachines: flag(env, 'RPA_CONTROL_APPROVE_NEW_MACHINES'),
-    machines: machinesMode(env),
-    adminKey: adminKey(env, readFile),
-    audit: audit(env, readFile),
-    tls: tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady: ready }),
-    console: consoleSettings(env, readFile),
+    trustedProxies: Object.freeze(trustedProxies(env, P)),
+    ...(role.machines ? { requirePolicy: flag(env, `${P}REQUIRE_POLICY`), approveNewMachines: flag(env, `${P}APPROVE_NEW_MACHINES`) } : {}),
+    adminKey: adminKey(env, readFile, P),
+    audit: audit(env, readFile, role),
+    tls: tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady: ready, role }),
+    console: consoleSettings(env, readFile, P),
     warnings: Object.freeze(warnings),
   });
 }

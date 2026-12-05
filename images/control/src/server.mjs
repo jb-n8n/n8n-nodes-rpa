@@ -1,11 +1,14 @@
-// RPA Control: the process. `node --disable-sigusr1 src/server.mjs` reads the settings (config.mjs), checks the
-// database schema as the runtime role (db.mjs verifySchema: it never migrates), and serves two listeners:
+// The process of both images, RPA Queue and RPA Control (role.mjs: the role is fixed in the image).
+// `node --disable-sigusr1 src/server.mjs` reads the settings (config.mjs), checks the database schema as the runtime
+// role (db.mjs verifySchema: it never migrates), and serves two listeners:
 //   the service listener (machines and n8n workers): /healthz, and the legs as they are added; HTTPS and WSS when
-//     RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE are set, plain HTTP behind a TLS proxy otherwise;
+//     the TLS_CERT_FILE and TLS_KEY_FILE settings are set, plain HTTP behind a TLS proxy otherwise;
 //   the admin listener (console, admin API): /healthz, /metrics, and the admin API as it is added.
-// With RPA_CONTROL_MACHINES=off the machine side is not made (createMachineSide): the service listener has /healthz,
-// the work queue routes, the review list and the audit intake only, and answers every other path as one that never
-// existed; the admin API and the console refuse what is about enrollment tokens, machines and pools.
+// RPA Queue (role queue) makes no machine side (createMachineSide): its service listener has /healthz, the work queue
+// routes, the review list and the audit intake only, and answers every other path as one that never existed; its admin
+// API and console refuse what is about enrollment tokens, machines and pools. RPA Control (role control) always has
+// its machine side; it serves the work queues an install made before (on 0.3.0) and refuses to make a queue or a
+// client key for queues (admin.mjs, client-keys.mjs), and its start log says once that those queues are deprecated.
 // A setting that is missing or wrong, a database that does not answer, or a schema that does not match this build stops
 // it at start with one log line and exit code 1.
 //
@@ -32,7 +35,7 @@
 // at most closeStepMs (they close the upgraded sockets, which are not the servers' any more); the connections still
 // open get remainingMs, then are destroyed; last, the database pools are closed (DATABASE_TIMEOUTS.closeMs at most).
 //
-// Database connections: the work pool (RPA_CONTROL_DATABASE_POOL_MAX), the lease's one connection (leader.mjs) and
+// Database connections: the work pool (the DATABASE_POOL_MAX setting), the lease's one connection (leader.mjs) and
 // /healthz's one (health.mjs), so a replica opens at most the pool's size plus two. The health check has a connection
 // of its own so that a pool busy with the service's work cannot fail it: an orchestrator would take a healthy replica
 // out of service at the moment it is busiest.
@@ -63,6 +66,7 @@ import { createMachineLeg } from './machine-leg.mjs';
 import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
 import { createQueues, SWEEP } from './queues.mjs';
+import { QUEUES_DEPRECATED, setting } from './role.mjs';
 import { reviewRoute } from './review-route.mjs';
 import { createRegistry } from './registry.mjs';
 import { lookupClientKey } from './secrets.mjs';
@@ -175,10 +179,10 @@ export function createPool(database, { log, timeouts = {} } = {}) {
 }
 
 /** Which setting a listener's address comes from, for error messages. */
-const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONTROL_ADMIN_LISTEN' };
+const LISTEN_SETTING = { service: setting('SERVICE_LISTEN'), admin: setting('ADMIN_LISTEN') };
 
 /**
- * The machine side of a control (RPA_CONTROL_MACHINES=on): enrollment, the machine registry and leg, the records of
+ * The machine side of RPA Control (role.machines): enrollment, the machine registry and leg, the records of
  * resumable data channels, the worker leg, the machine list and the pools' capacity, with their metrics and closers.
  * Registered on `service` in the order the routes always had; the data channels' upgrade comes last (attachData).
  * closeMachineLegs: what a replica that stops leading closes after the worker legs and the waiting claims.
@@ -272,10 +276,10 @@ export function createControl({
   const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding });
   forwarding.attach(admin);
   const health = createHealth({ pool: healthPool, ...healthOptions });
-  // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read. With the
-  // machine side off its series are left out (metrics.mjs).
-  const metrics = createMetrics({ pool, audit: config.audit, machines: config.machines !== 'off', ...metricsOptions });
-  // On every replica: the service listener's open connections, read at each scrape (RPA_CONTROL_SERVICE_MAX_CONNECTIONS).
+  // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read. Without the
+  // machine side its series are left out (metrics.mjs). The names have the role's prefix.
+  const metrics = createMetrics({ pool, audit: config.audit, machines: config.role.machines, prefix: config.role.metricsPrefix, ...metricsOptions });
+  // On every replica: the service listener's open connections, read at each scrape (SERVICE_MAX_CONNECTIONS).
   metrics.provide({ leader: () => leader.isLeader(), serviceConnections: () => service.connections() });
 
   service.route('GET', '/healthz', healthRoute(health));
@@ -288,9 +292,9 @@ export function createControl({
   closers.push(() => audit.close());
   metrics.provide({ auditDelivered: () => audit.counters.delivered, auditFailures: () => audit.counters.failures });
   // The machine side: enrollment, the machine leg, the worker leg and the data channels, the machine list and the
-  // pools' capacity. With RPA_CONTROL_MACHINES=off none of it is made: its paths are not registered, so the service
-  // listener answers them as a path that never existed (http.mjs), and nothing of it runs in the background.
-  const machineSide = config.machines === 'off' ? undefined : createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers });
+  // pools' capacity. In RPA Queue none of it is made: its paths are not registered, so the service listener answers them
+  // as a path that never existed (http.mjs), and nothing of it runs in the background.
+  const machineSide = !config.role.machines ? undefined : createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers });
   service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   const adminApi = adminRoutes(admin, { pool: writes, config, log, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, audit });
   // Work queues (queues.mjs): the routes, the long poll and the sweeper on the replica that leads, the review routes.
@@ -370,7 +374,7 @@ export function createControl({
     metrics,
     service,
     admin,
-    /** The machine leg's registry; undefined with RPA_CONTROL_MACHINES=off. */
+    /** The machine leg's registry; undefined in RPA Queue. */
     registry: machineSide?.registry,
     audit,
     leader,
@@ -417,9 +421,10 @@ export function createControl({
 }
 
 /**
- * Starts RPA Control: a pool, the schema check (refuses a schema behind this build, or ahead of it unless
- * RPA_CONTROL_ALLOW_NEWER_SCHEMA=1; at most startTimeoutMs), then both listeners. Resolves to the control; rejects when
- * it cannot start, without waiting for the pool to close.
+ * Starts the service: a pool, the schema check (refuses a schema behind this build, or ahead of it unless
+ * ALLOW_NEWER_SCHEMA=1; at most startTimeoutMs), then both listeners. Resolves to the control; rejects when it cannot
+ * start, without waiting for the pool to close. RPA Control then says once, at warn level, that the work queues it still
+ * holds are deprecated (QUEUES_DEPRECATED), when it holds one.
  * @param {ReturnType<typeof loadConfig>} config
  * @param {{ log?: ReturnType<typeof createLogger>, listen?: { service: { host?: string, port: number }, admin: { host?: string, port: number } },
  *   startTimeoutMs?: number, timeouts?: Partial<typeof DATABASE_TIMEOUTS> }} [options]
@@ -454,23 +459,36 @@ export async function start(config, { log = createLogger(), listen, startTimeout
     log.info('started', {
       service: control.address('service'),
       admin: control.address('admin'),
+      role: config.role.name,
       publicHosts: config.publicHosts,
       trustedProxies: config.trustedProxies.length,
-      requirePolicy: config.requirePolicy,
-      approveNewMachines: config.approveNewMachines,
-      machines: config.machines,
+      ...(config.role.machines ? { requirePolicy: config.requirePolicy, approveNewMachines: config.approveNewMachines } : {}),
       auditEndpoint: config.audit.endpoint?.host ?? null,
       schema: schema.current,
       leader: leader.isLeader(),
       replica: leader.holder,
       adminAddress,
     });
+    if (!config.role.newQueues) await sayQueuesDeprecated(pool, log);
     return control;
   } catch (err) {
     pool.end(); // bounded, and not awaited: the caller logs and exits now
     healthPool.end();
     leasePool?.end();
     throw err;
+  }
+}
+
+/**
+ * RPA Control's one line about the work queues it still holds (made on 0.3.0, before RPA Queue): logged once at start
+ * when at least one exists. A failed read is logged and changes nothing.
+ */
+export async function sayQueuesDeprecated(pool, log) {
+  try {
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM queues');
+    if (rows[0]?.n > 0) log.warn(QUEUES_DEPRECATED, { queues: rows[0].n });
+  } catch (err) {
+    log.warn('could not count the work queues', { error: err });
   }
 }
 
@@ -518,7 +536,7 @@ export function runMain({ env = process.env, log = createLogger(), startControl 
   for (const warning of config.warnings) log.error(warning);
   if (config.tls?.postQuantum === 'require') {
     log.info(
-      `the service listener accepts only TLS 1.3 with a hybrid post-quantum key exchange (RPA_CONTROL_TLS_POST_QUANTUM=require: ${POST_QUANTUM_GROUPS.join(', ')}) and refuses every other client`,
+      `the service listener accepts only TLS 1.3 with a hybrid post-quantum key exchange (${config.role.settingsPrefix}TLS_POST_QUANTUM=require: ${POST_QUANTUM_GROUPS.join(', ')}) and refuses every other client`,
     );
   }
   const started = startControl(config, { log });

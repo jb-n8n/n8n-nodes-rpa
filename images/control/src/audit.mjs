@@ -3,7 +3,7 @@
 //
 // Writing. recordEvent(client, name, fields) writes one event inside the caller's transaction, as its LAST statement,
 // so an event exists exactly when the change it records was committed, and a change that fails or is refused leaves
-// none. The event's source is this service (rpa-control), its instance a random UUID per process start, and its number
+// none. The event's source is this service (AUDIT_SOURCE: rpa-queue or rpa-control), its instance a random UUID per process start, and its number
 // (`seq`) counts from 0 per instance without a gap: the next number is taken from the instance's row of
 // audit_sequences, whose row lock holds the next writer of the same instance until this transaction ends (a rollback
 // gives the number back). Taking that lock last keeps the lock order the same everywhere (the changed rows, then the
@@ -25,7 +25,7 @@
 // Delivery (createAudit, when an audit address is configured) belongs to the replica that leads (leader.mjs): a round
 // runs only while it leads, its writes are the leader's (checked against its epoch), and a request in flight is
 // aborted when it stops leading, so it has ended before another replica can lead and deliver (the fence comes 3 s
-// before a takeover). Events are delivered in lanes, one per outbox source: rpa-control (this service's own events)
+// before a takeover). Events are delivered in lanes, one per outbox source: this service's own (AUDIT_SOURCE)
 // and rpa-node:<key id> for each audit key that posted events (audit-intake.mjs). A lane is the order, the backoff, the
 // batch size and the days of retries of its own events, so an event the receiver refuses holds only the events of its
 // own source: an audit key's event can never hold back RPA Control's own events, or another key's. Each round, for
@@ -52,9 +52,10 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { request as httpsRequest } from 'node:https';
 import { rootCertificates } from 'node:tls';
 import { redact } from './log.mjs';
+import { IMAGE_ROLE, PRODUCT } from './role.mjs';
 
-/** The source of the events RPA Control writes itself. */
-export const AUDIT_SOURCE = 'rpa-control';
+/** The source of the events this service writes itself: rpa-queue in RPA Queue, rpa-control in RPA Control (role.mjs). */
+export const AUDIT_SOURCE = IMAGE_ROLE.auditSource;
 /** This process's instance: a random UUID per start. */
 export const AUDIT_INSTANCE = randomUUID();
 /** The signature header of every delivery. */
@@ -67,7 +68,7 @@ export const AUDIT_EVENT_VERSION = 1;
  * holds the page to this list).
  */
 export const AUDIT_EVENTS = Object.freeze({
-  'bot.run': 'a data channel opened (phase start) and ended (phase end): every desktop run through RPA Control',
+  'bot.run': `a data channel opened (phase start) and ended (phase end): every desktop run through ${PRODUCT}`,
   'machine.enroll': 'a machine enrolled, with the enrollment token whose use it spent (a repeat and a move to a new key included)',
   'machine.approve': 'an admin approved a pending machine',
   'machine.release': 'an admin released a machine, so its name can enroll again',
@@ -146,7 +147,7 @@ function scrub(value, depth = 0) {
  * @param {{ instance?: string, time?: Date }} [options] instance: tests stand in for another process
  */
 export async function recordEvent(db, event, fields = {}, { instance = AUDIT_INSTANCE, time = new Date() } = {}) {
-  if (!Object.hasOwn(AUDIT_EVENTS, event)) throw new TypeError(`${event} is not an audit event of RPA Control`);
+  if (!Object.hasOwn(AUDIT_EVENTS, event)) throw new TypeError(`${event} is not an audit event of ${PRODUCT}`);
   const id = randomUUID();
   const body = scrub({ ...fields, v: AUDIT_EVENT_VERSION, id, time: time.toISOString(), source: AUDIT_SOURCE, event });
   const { rows } = await db.query(
@@ -194,7 +195,7 @@ export function postBatch(endpoint, body, { timeoutMs = AUDIT_DELIVERY.requestTi
       'Content-Type': 'application/x-ndjson',
       'Content-Length': String(body.length),
       [SIGNATURE_HEADER]: signBody(endpoint.hmacKey, body),
-      'User-Agent': 'rpa-control',
+      'User-Agent': AUDIT_SOURCE,
     };
     if (endpoint.authorization !== undefined) headers.Authorization = endpoint.authorization;
     const req = httpsRequest(endpoint.url, {

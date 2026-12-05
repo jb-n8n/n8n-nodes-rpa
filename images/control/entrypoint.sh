@@ -1,21 +1,24 @@
 #!/bin/sh
-# The RPA Control image's entrypoint (no tini: the service is the only process, registers its own signal handlers and
-# starts no child, and `exec` makes it PID 1, so a stop signal reaches it directly).
+# The entrypoint of both images, RPA Queue (/opt/rpa-queue/entrypoint.sh) and RPA Control (/opt/rpa-control/entrypoint.sh):
+# the folder it is in is the image's, and the service reads its role from the role file there (src/role.mjs). No tini:
+# the service is the only process, registers its own signal handlers and starts no child, and `exec` makes it PID 1,
+# so a stop signal reaches it directly.
 #   serve (the default)   start the service. It never migrates: it refuses a schema that does not match its build.
 #   migrate               apply the pending migrations and exit.
 #   migrate-and-serve     migrate, then serve (a single-host stack: docker-compose.yml).
 #   control <command>     the admin command line, run next to the service (README.md: Admin API).
 #   init [--new-certificate] [--host <name>]...
 #                         make the first-run files of a single-host stack and exit: a database password, a private CA
-#                         and one server certificate, in /var/lib/rpa-control (src/init.mjs). Reads no setting.
+#                         and one server certificate, in /var/lib/rpa-queue or /var/lib/rpa-control (src/init.mjs).
+#                         Reads no setting.
 #   queue-key <queue>[,<queue>...] [--name <name>] [--expires <time>]
 #                         make work queues and a client key for them alone, next to the service, without the admin key
-#                         (src/queue-key.mjs); prints the key alone on stdout.
-# Every setting is an RPA_CONTROL_* variable (README.md); secrets only as files (RPA_CONTROL_*_FILE). Nothing here
-# reads or prints one. The root file system may be read-only: nothing is written outside /tmp, except by init into the
-# volumes mounted at /var/lib/rpa-control/tls, database and ca.
+#                         (src/queue-key.mjs); prints the key alone on stdout. RPA Queue only: RPA Control refuses it.
+# Every setting is an environment variable with the image's prefix, RPA_QUEUE_ or RPA_CONTROL_ (README.md); secrets
+# only as files (*_FILE). Nothing here reads or prints one. The root file system may be read-only: nothing is written
+# outside /tmp, except by init into the volumes mounted at /var/lib/rpa-queue or /var/lib/rpa-control (tls, database, ca).
 set -eu
-APP=/opt/rpa-control
+APP=$(dirname "$0")
 case "${1:-serve}" in
   serve) ;;
   migrate)
@@ -27,18 +30,18 @@ case "${1:-serve}" in
   control)
     # The admin command line (src/admin-cli.mjs), next to a running service: `docker compose exec control
     # /opt/rpa-control/entrypoint.sh control token --pool finance`. It reaches the admin listener on this container's
-    # loopback and reads the admin key from RPA_CONTROL_ADMIN_KEY_FILE.
+    # loopback and reads the admin key from the ADMIN_KEY_FILE setting.
     shift
     exec node --disable-sigusr1 "$APP/src/admin-cli.mjs" "$@"
     ;;
   init)
-    # A one-shot step before `control` and `control-db` start (a compose init service), as the image's user `node`.
+    # A one-shot step before the service and its database start (a compose init service), as the image's user `node`.
     shift
     exec node --disable-sigusr1 "$APP/src/init.mjs" "$@"
     ;;
   queue-key)
-    # Next to a running service: `docker compose exec control /opt/rpa-control/entrypoint.sh queue-key invoices`. It
-    # reads the service's own settings (the database's), and never the admin key.
+    # Next to a running RPA Queue: `/opt/rpa-queue/entrypoint.sh queue-key invoices`. It reads the service's own
+    # settings (the database's), and never the admin key.
     shift
     exec node --disable-sigusr1 "$APP/src/queue-key.mjs" "$@"
     ;;
