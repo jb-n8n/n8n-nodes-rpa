@@ -161,6 +161,16 @@ your computer, with the admin key. The key is printed once, in your terminal.
 
 5. Remove the file (`rm -f admin-key`) and close the session.
 
+To see or change a limit later, forward the port and copy the admin key again (steps 1 to 3), then:
+
+```sh
+npx n8n-nodes-rpa control feeds list --admin-key-file admin-key
+npx n8n-nodes-rpa control feeds set browser --limit 60 --admin-key-file admin-key
+```
+
+`feeds list` shows each thing a queue feeds with its limit, its runs in progress and its items ready. A lower limit
+stops no run: RPA Queue hands out nothing more until fewer are in progress.
+
 With two tasks, either one works: the task that does not lead passes the command on to the one that leads.
 
 - **Who can make keys:** whoever can read the admin key's secret and open a session to the bastion. Give those rights

@@ -11,7 +11,7 @@
         -640
       ],
       "parameters": {
-        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Queue credential (the same on every queue node here). Items at Once: how many items run at the same time, at most the browser sessions, the Site Login accounts the items use and the executions n8n runs at once for this workflow.\n- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\n- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nKeep Steps From on An Approved Bot: the bot runs only what a person approved.",
+        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Queue credential (the same on every queue node here). How many items run at the same time is the queue's limit on runs at once, set when the queue was made and changed with control feeds set. Items at Once is 100, its most, so that limit decides. Lower it only to keep this workflow below the limit, such as to the Site Login accounts the items use when they are fewer: a second run of one account at the same time is deferred.\n- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\n- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nKeep Steps From on An Approved Bot: the bot runs only what a person approved.",
         "color": 4,
         "width": 600,
         "height": 600
@@ -44,10 +44,10 @@
       ],
       "parameters": {
         "queue": "",
-        "itemsAtOnce": 1
+        "itemsAtOnce": 100
       },
       "credentials": {},
-      "notes": "Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item."
+      "notes": "Claims one item of the queue per execution. The queue's limit on runs at once decides how many run at the same time: set when the queue was made, changed with control feeds set. Lower Items at Once only to keep this workflow below it. A run that finds no free machine or browser session defers its item."
     },
     {
       "id": "fe39a2be-a5b6-422c-8034-a1ef11bc1b55",

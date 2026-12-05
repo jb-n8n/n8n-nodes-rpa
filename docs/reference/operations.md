@@ -675,7 +675,7 @@ that is never completed goes to review when its lock runs out, and a person must
 | Field | What it does |
 |---|---|
 | **Queue** | The queue's name. The client key must name it. |
-| **Items at Once** | How many items of this queue this workflow works at the same time, 1 to 100 (1 by default): at most the machines, browser sessions, Site Login accounts and n8n executions it may use ([How many items at once](../guides/long-work.md#how-many-items-at-once)). An item counts until Complete Queue Item records it, Defer Queue Item gives it back, or its lock runs out. RPA Queue keeps the count, for this workflow's trigger on any main. |
+| **Items at Once** | The most items of this queue this workflow works at the same time, 1 to 100 (1 by default, 100 in the work queue patterns): this workflow's share. How many run at once is decided by the limit on runs at once of what the queue feeds, shared by every queue and workflow that feeds it ([How many items at once](../guides/long-work.md#how-many-items-at-once)). Lower Items at Once only to keep this workflow below that limit, for example to the Site Login accounts its items use. An item counts until Complete Queue Item records it, Defer Queue Item gives it back, or its lock runs out. RPA Queue keeps the count, for this workflow's trigger on any main. |
 | **Lock Time (Seconds)** | As for Get Next Queue Item: 30 to 3,600, **900** by default, long enough for the bot to wait for a machine and run. |
 
 **A test run claims nothing.** In the editor, a test shows the next item of the queue (`peeked: true`, without

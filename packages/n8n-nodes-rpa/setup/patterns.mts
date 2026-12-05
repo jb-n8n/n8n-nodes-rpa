@@ -128,6 +128,8 @@ const QUEUE = (other: string, node = 'Add queue items'): Fill => ({
  * (version 2.1) read. npx n8n-nodes-rpa setup --queue makes it.
  */
 const QUEUE_CREDENTIAL = (node: string, what: string): Fill => ({ node, field: 'credentials.rpaQueueApi', why: bindById('rpaQueueApi', what), decidedBy: 'agent' });
+/** What every queue pattern's Items at Once is: the trigger's most, so that the queue's limit on runs at once decides. */
+const ITEMS_AT_ONCE_WHY = 'How many items of the queue this workflow works at the same time at most: 100 as it comes, the most there is, so the queue\'s limit on runs at once decides (set when the queue was made, changed with control feeds set).';
 /** The nodes of a queue worker pattern that use the RPA Queue credential, besides the trigger. */
 const QUEUE_NODES = 'Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure';
 /** What a queue worker pattern does with a run refused for lack of capacity, said once for both. */
@@ -308,7 +310,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'RPA Queue Trigger',
         field: 'itemsAtOnce',
-        why: 'How many items of the queue run at the same time: 1 as it comes. At most the number of machines in the pool and the executions n8n runs at once for this workflow: an item that waits in n8n for a free execution past its Lock Time goes to review. Ask the person.',
+        why: `${ITEMS_AT_ONCE_WHY} That limit should be at most the machines of the pool and the executions n8n runs at once: an item that waits in n8n for a free execution past its Lock Time goes to review. Lower Items at Once only to keep this workflow below the limit. Ask the person.`,
         decidedBy: 'agent',
       },
       approvedSteps('Run steps'),
@@ -344,7 +346,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'RPA Queue Trigger',
         field: 'itemsAtOnce',
-        why: 'How many items of the queue run at the same time: 1 as it comes. At most the browser sessions of the browser service, the Site Login accounts the items use (a second run of one account at the same time is refused busy, and the item deferred), and the executions n8n runs at once for this workflow: an item that waits in n8n for a free execution past its Lock Time goes to review. Ask the person.',
+        why: `${ITEMS_AT_ONCE_WHY} That limit should be at most the browser sessions of the browser service and the executions n8n runs at once: an item that waits in n8n for a free execution past its Lock Time goes to review. Lower Items at Once only to keep this workflow below the limit, such as to the Site Login accounts the items use when they are fewer (a second run of one account at the same time is refused busy, and the item deferred). Ask the person.`,
         decidedBy: 'agent',
       },
       approvedSteps('Run steps'),

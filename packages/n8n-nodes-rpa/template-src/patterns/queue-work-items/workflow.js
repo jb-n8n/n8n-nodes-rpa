@@ -46,9 +46,9 @@ const rpaQueueTrigger = trigger({
   version: 1.1,
   config: {
     name: 'RPA Queue Trigger',
-    parameters: { queue: '', itemsAtOnce: 1 },
+    parameters: { queue: '', itemsAtOnce: 100 },
     credentials: { rpaQueueApi: newCredential('RPA Queue') },
-    notes: 'Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item.',
+    notes: "Claims one item of the queue per execution. The queue's limit on runs at once decides how many run at the same time: set when the queue was made, changed with control feeds set. Lower Items at Once only to keep this workflow below it. A run that finds no free machine or browser session defers its item.",
   },
 });
 // [end shared: queue item]
@@ -236,7 +236,7 @@ const howItWorks = sticky(`### Every item reaches Complete
 // [end shared: queue outcomes]
 
 const fillIn = sticky(`### Fill in
-- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Queue credential (the same on every queue node here). Items at Once: how many items run at the same time, at most the machines of the pool and the executions n8n runs at once for this workflow.
+- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Queue credential (the same on every queue node here). How many items run at the same time is the queue's limit on runs at once, set when the queue was made and changed with control feeds set. Items at Once is 100, its most, so that limit decides. Lower it only to keep this workflow below the limit.
 - **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.
 - **Run steps**: the pool of Windows machines in RPA Control, the RPA Control credential, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.
 - **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.
