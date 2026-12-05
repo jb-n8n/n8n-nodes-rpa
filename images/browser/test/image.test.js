@@ -57,7 +57,7 @@ test('the compose stack builds the image, runs it hardened and publishes no brow
   assert.doesNotMatch(service, /^\s+init:/m);
   assert.doesNotMatch(service, /^\s+(command|entrypoint|volumes):/m);
   assert.match(service, /^ {4}restart: unless-stopped\n {4}user: pwuser$/m);
-  for (const line of ['security_opt: [no-new-privileges:true]', 'cap_drop: [ALL]', 'mem_limit: 2g', 'pids_limit: 1024']) {
+  for (const line of ['security_opt: [no-new-privileges:true]', 'cap_drop: [ALL]', 'mem_limit: 4g', 'pids_limit: 1024']) {
     assert.match(service, new RegExp(`^ {4}${line.replace(/[[\]]/g, '\\$&')}$`, 'm'), line);
   }
   assert.doesNotMatch(service, /cap_add|privileged/);
@@ -70,6 +70,27 @@ test('the compose stack builds the image, runs it hardened and publishes no brow
   assert.match(dev, /"127\.0\.0\.1:\$\{RPA_BROWSER_PORT:-3000\}:3000"/);
   assert.match(env, /^# openssl rand -hex 32$/m);
   assert.match(env, /^BROWSER_TOKEN=$/m);
+});
+
+test('compose, the chart and the ECS module give the browser 1 GiB of memory per session at the gate\'s default', () => {
+  // Past its memory limit the container is stopped, and every session in it ends at once: one rule everywhere.
+  const sessions = Number(/intEnv\('BROWSER_GATE_MAX_SESSIONS', (\d+),/.exec(read('images/browser/gate/gate.mjs'))?.[1]);
+  assert.equal(sessions, 4);
+  assert.equal(Number(/^ {4}mem_limit: (\d+)g$/m.exec(service)?.[1]), sessions, 'docker-compose.yml');
+  // The service keeps the gate's default count (its comment names the variable; no environment entry sets it).
+  assert.doesNotMatch(service, /^\s+BROWSER_GATE_MAX_SESSIONS:/m);
+  const values = read('deploy/helm/rpa-browser/values.yaml');
+  assert.equal(Number(/^sessionsPerReplica: (\d+)$/m.exec(values)?.[1]), sessions, 'chart sessions');
+  assert.match(values, new RegExp(`^resources:\\n(?: {2,}.*\\n)*? {2}limits:\\n {4}memory: ${sessions}Gi$`, 'm'), 'chart memory limit');
+  const ecs = read('deploy/terraform/modules/aws-ecs-browser/variables.tf');
+  const ecsDefault = (name) => Number(new RegExp(`^variable "${name}" \\{[^}]*?\\n {2}default {5}= (\\d+)$`, 'm').exec(ecs)?.[1]);
+  assert.equal(ecsDefault('sessions_per_task'), sessions, 'ECS sessions');
+  assert.equal(ecsDefault('memory'), sessions * 1024, 'ECS memory');
+  // The operator page quotes the service and says the rule.
+  const operator = read('docs/reference/operator.md');
+  assert.match(operator, new RegExp(`^ {4}mem_limit: ${sessions}g$`, 'm'));
+  assert.doesNotMatch(operator, /mem_limit: 2g/);
+  assert.match(operator.replace(/\s+/g, ' '), /Give the browser 1 GiB of memory per session/);
 });
 
 test('the image installs the run-server at build time from an integrity-checked lockfile, never at start', () => {

@@ -3,7 +3,7 @@ import { openSession, type Session, type StorageState } from '../browser/session
 import { maskedPageText, openStartPage } from '../lane/start-page.js';
 import { openReusedSession } from './entry.js';
 import { signInIndex } from '../policy/login-block.js';
-import { flattenSteps, loginBlockEnd } from '../policy/validate.js';
+import { loginBlockEnd } from '../policy/validate.js';
 import { fileEvidence, type FileEvidence, type StepFileEvidence } from '../proposal/evidence.js';
 import { maskViolations, type Masker } from '../secrets/mask.js';
 import { waitForFreshCode } from './fresh-code.js';
@@ -311,10 +311,13 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
       }
     }
     if (input.checkFallbacksFrom !== undefined) {
-      // Right after recording, the page is the one the candidates were validated on: the primary must match.
-      const agentIntents = new Set(flattenSteps(steps.slice(Math.max(0, input.checkFallbacksFrom - offset))).map((s) => s.intent));
+      // Right after recording, the page is the one the candidates were validated on: the primary must match. The agent's
+      // steps are known by position, never by intent: an approved step before them keeps its fallbacks, as on every run,
+      // even when an agent step has the same intent. Log entries carry the top-level index (a paginate's own steps log
+      // under it), counted from the first step this proof ran.
+      const agentFrom = input.checkFallbacksFrom - offset;
       for (const e of run.state.log) {
-        if (e.status === 'ok' && (e.candidate ?? 0) > 0 && agentIntents.has(e.intent)) reasons.push(`step "${e.intent}" matched only by fallback ${e.candidate} during prove`);
+        if (e.status === 'ok' && (e.candidate ?? 0) > 0 && e.index >= agentFrom) reasons.push(`step "${e.intent}" matched only by fallback ${e.candidate} during prove`);
       }
     }
     return await traced(finish(run.state.rows, total, await shot()));

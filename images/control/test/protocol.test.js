@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
 import { inspect } from 'node:util';
 import {
   AUDIT_LIMITS, BOT_NAME_REFUSED, CONTROL_BYTES, CONTROL_ENUMS, CONTROL_ERRORS, CONTROL_FORMATS, CONTROL_HEADERS, CONTROL_LIMITS,
@@ -19,7 +21,7 @@ import {
   parseEnrollRequest, parseErrorAnswer, parseItemPath, parseMachineMessage, parseQueueAdd, parseQueueAddAnswer, parseQueueClaim,
   parseQueueClaimAnswer, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueueItemAnswer, parseQueuePath, parseRunMetadata,
   parseSecret, parseServiceMessage, parseWorkerMessage, publicKeyObject, publicKeyText, itemPath, queuePath, reconnectAction, reconnectDelayMs,
-  retryAfterSeconds, secretHash, signedText, signText, verifySignature,
+  requestHeaders, retryAfterSeconds, secretHash, signedText, signText, verifySignature,
 } from '../protocol/messages.mjs';
 
 const FIXTURES = new URL('../protocol/fixtures/', import.meta.url);
@@ -373,4 +375,81 @@ test('a queue add is read up to 16 MiB of UTF-8 bytes in all; one byte more is t
   };
   assert.equal(parseQueueAdd(addOf(limit)).items.length, 64);
   assert.deepEqual(outcome(() => parseQueueAdd(addOf(limit + 1))), { error: { code: 'too_large', field: '$' } });
+});
+
+/** What one plain HTTP/1.1 request, written as given, makes a node:http server see: the request event or the upgrade. */
+async function seenByNode(head) {
+  const server = createServer();
+  const seen = new Promise((resolve) => {
+    server.on('request', (req, res) => {
+      resolve({ kind: 'request', req });
+      res.end();
+    });
+    server.on('upgrade', (req, socket) => {
+      resolve({ kind: 'upgrade', req });
+      socket.destroy();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const socket = connect(server.address().port, '127.0.0.1', () => socket.write(head));
+  socket.on('error', () => {});
+  try {
+    return await seen;
+  } finally {
+    socket.destroy();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test('a header given more than once is refused, as the protocol page says: requestHeaders reads the request as sent, over real HTTP/1.1', async () => {
+  const first = newSecret('clientKey');
+  const second = newSecret('clientKey');
+  const run = encodeRunMetadata({ workflowId: 'w1', executionId: '7', mode: 'run', hash: 'b'.repeat(64) });
+  const refusedAs = (fn) => outcome(fn).error;
+  // A queue route and the machine list (a client key), each with the valid key first and second.
+  for (const path of ['/v1/queues/invoices/items', '/v1/machines']) {
+    for (const [a, b] of [[first, 'Bearer rpa_ck_not-a-key'], ['Bearer rpa_ck_not-a-key', first], [first, second]]) {
+      const auth = (v) => (v.startsWith('Bearer ') ? v : `Bearer ${v}`);
+      const { kind, req } = await seenByNode(`POST ${path} HTTP/1.1\r\nHost: rpa.example.com\r\nAuthorization: ${auth(a)}\r\nauthorization: ${auth(b)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+      assert.equal(kind, 'request');
+      // Node keeps one Authorization in req.headers, so a check of req.headers alone lets the request through.
+      assert.equal(typeof req.headers.authorization, 'string', 'what req.headers keeps');
+      assert.deepEqual(requestHeaders(req).authorization, [auth(a), auth(b)], path);
+      assert.deepEqual(refusedAs(() => parseClientKey(requestHeaders(req))), { code: 'unauthorized', field: 'authorization' }, `${path}: two Authorization headers`);
+    }
+  }
+  // Given once, the same request is read as before.
+  const once = await seenByNode(`GET /v1/machines HTTP/1.1\r\nHost: rpa.example.com\r\nAUTHORIZATION: Bearer ${first}\r\nConnection: close\r\n\r\n`);
+  assert.equal(parseClientKey(requestHeaders(once.req)), first);
+  // The WebSocket upgrades: a worker's connect and a machine's data channel.
+  const upgrade = (path, lines) => seenByNode(`GET ${path} HTTP/1.1\r\nHost: rpa.example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${lines.join('\r\n')}\r\n\r\n`);
+  for (const [a, b] of [[first, second], [second, first]]) {
+    const connect1 = await upgrade('/v1/connect?pool=finance', [`Authorization: Bearer ${a}`, `X-RPA-Run: ${run}`, `Authorization: Bearer ${b}`]);
+    assert.equal(connect1.kind, 'upgrade');
+    assert.deepEqual(refusedAs(() => parseConnectRequest('pool=finance', requestHeaders(connect1.req))), { code: 'unauthorized', field: 'authorization' });
+  }
+  const runTwice = await upgrade('/v1/connect?pool=finance', [`Authorization: Bearer ${first}`, `X-RPA-Run: ${run}`, `x-rpa-run: ${run}`]);
+  assert.deepEqual(refusedAs(() => parseConnectRequest('pool=finance', requestHeaders(runTwice.req))), { code: 'invalid_message', field: 'x-rpa-run' });
+  const connectOnce = await upgrade('/v1/connect?pool=finance', [`Authorization: Bearer ${first}`, `X-RPA-Run: ${run}`]);
+  assert.equal(parseConnectRequest('pool=finance', requestHeaders(connectOnce.req)).clientKey, first);
+  const channel = newChannelId();
+  const signature = 'A'.repeat(86);
+  const data = await upgrade(`/v1/data/${channel}`, [`Authorization: ${dataAuthorization('m1', signature)}`, `Authorization: ${dataAuthorization('m2', signature)}`]);
+  assert.equal(data.kind, 'upgrade');
+  assert.deepEqual(refusedAs(() => parseDataRequest(`/v1/data/${channel}`, requestHeaders(data.req))), { code: 'unauthorized', field: 'authorization' });
+  const dataOnce = await upgrade(`/v1/data/${channel}`, [`Authorization: ${dataAuthorization('m1', signature)}`]);
+  assert.deepEqual(parseDataRequest(`/v1/data/${channel}`, requestHeaders(dataOnce.req)), { channel, machineId: 'm1', signature });
+});
+
+test('requestHeaders: names without ASCII case, values as sent, a repeat as the list of its values; nothing else', () => {
+  assert.deepEqual({ ...requestHeaders({ rawHeaders: ['Authorization', 'Bearer a', 'X-RPA-Run', 'r', 'x-rpa-run', 's', 'AUTHORIZATION', 'Bearer b', 'X-Other', 'Ä'] }) }, {
+    authorization: ['Bearer a', 'Bearer b'], 'x-rpa-run': ['r', 's'], 'x-other': 'Ä',
+  });
+  assert.deepEqual({ ...requestHeaders({ rawHeaders: [] }) }, {});
+  assert.deepEqual({ ...requestHeaders(undefined) }, {});
+  // A header named like a property of every object is a header like any other.
+  const odd = requestHeaders({ rawHeaders: ['__proto__', 'x', 'constructor', 'y'] });
+  assert.equal(Object.getPrototypeOf(odd), null);
+  assert.deepEqual(Object.entries(odd), [['__proto__', 'x'], ['constructor', 'y']]);
 });

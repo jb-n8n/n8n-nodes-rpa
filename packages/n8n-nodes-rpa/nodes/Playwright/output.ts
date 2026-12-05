@@ -271,6 +271,8 @@ export async function failureItem(
     lane: full?.lane ?? null,
     stepIntent: full?.failure?.intent ?? null,
     traceRef: binary?.trace ? 'trace' : null,
+    // Beside the missing trace: why it was not kept (a trace larger than the engine keeps).
+    ...(full?.traceNote && !binary?.trace ? { traceNote: full.traceNote } : {}),
     durationMs: full?.durationMs ?? 0,
     llmTokens: full?.tokens ?? 0,
     llmCalls: full?.llmCalls ?? 0,

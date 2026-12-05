@@ -45,9 +45,11 @@ export class QueueError extends Error {
   }
 }
 
-/** What a lock_lost means and what to do, as the node says it (a person reads it). */
-export const lockLost = (id: string) =>
-  `RPA Control no longer holds queue item ${id} for this workflow (lock_lost): the lock token is not the item's, the item was completed with another outcome, claimed again or decided by a person, or its lock ran out before this extend or defer. Do not run its work again from this execution: check the item in RPA Control, where a person decides an item in review.`;
+/** The operations that send an item's lock token, as the node names them. */
+export type LockOperation = 'Complete Queue Item' | 'Extend Queue Item Lock' | 'Defer Queue Item';
+/** What a lock_lost means and what to do, as the node says it (a person reads it). `op` is the operation that got it. */
+export const lockLost = (id: string, op: LockOperation) =>
+  `RPA Control no longer holds queue item ${id} for this workflow (lock_lost): the lock token is not the item's, the item was completed with another outcome, claimed again or decided by a person, or its lock ran out before this ${op} reached RPA Control. Do not run its work again from this execution: check the item in RPA Control, where a person decides an item in review.`;
 export const LOCK_LOST_QUEUE_GUIDANCE =
   "Do not run this item's work again: RPA Control may have handed it to a person (review) or to another claimer. Check it in RPA Control. If it happens often, choose a longer Lock Time, or extend the lock while the bot runs (Extend Queue Item Lock).";
 
@@ -149,11 +151,11 @@ function retryAfterOf(answer: Answer, protocol: ControlProtocol): number | undef
 }
 
 /** A refusal (any answer but 200) as a QueueError: RPA Control's code when it sent one, else the status's class. */
-function refusal(answer: Answer, code: string | undefined, c: QueueClient, what: { queue?: string; id?: string }): QueueError {
+function refusal(answer: Answer, code: string | undefined, c: QueueClient, what: { queue?: string; id?: string; op?: LockOperation }): QueueError {
   const at = c.endpoint.origin;
   const status = answer.status;
   const retry = retryAfterOf(answer, c.protocol);
-  if (code === 'lock_lost') return new QueueError(code, lockLost(what.id ?? ''), false, undefined, status);
+  if (code === 'lock_lost') return new QueueError(code, lockLost(what.id ?? '', what.op ?? 'Complete Queue Item'), false, undefined, status);
   if (code === 'forbidden') return new QueueError(code, queueForbidden(at, what.queue ?? ''), false, undefined, status);
   if (code === 'unauthorized') return new QueueError(code, controlKeyRefused(at), false, undefined, status);
   if (code === 'not_leader') return new QueueError(code, rpaControlReplicasChanging(at), true, retry, status);
@@ -169,7 +171,7 @@ function refusal(answer: Answer, code: string | undefined, c: QueueClient, what:
 }
 
 /** A request answered 200, or a QueueError. 503 not_leader is asked again within control.ts's wait for a leader. */
-async function post(c: QueueClient, path: string, body: string, o: { timeoutMs: number; maxBytes: number; signal?: AbortSignal; what: { queue?: string; id?: string } }): Promise<string> {
+async function post(c: QueueClient, path: string, body: string, o: { timeoutMs: number; maxBytes: number; signal?: AbortSignal; what: { queue?: string; id?: string; op?: LockOperation } }): Promise<string> {
   const lookup = pinnedLookup(c.options?.resolve ?? ((host) => dnsLookup(host)));
   const headers = { Authorization: `Bearer ${c.endpoint.clientKey}`, Accept: 'application/json' };
   const once = () => send(c.endpoint, { method: 'POST', path, headers, body, timeoutMs: o.timeoutMs, lookup, maxBytes: o.maxBytes, ...(o.signal ? { signal: o.signal } : {}) });
@@ -233,13 +235,13 @@ export interface QueueComplete { lockToken: string; outcome: 'done' | 'business'
  * `repeatLockLost`, when given, is what a lock_lost answered to a repeat says instead (as outcome_unknown): the first
  * send may have been recorded and the item gone on since.
  */
-async function resent(c: QueueClient, id: string, path: string, body: string, unknown: string, repeatLockLost?: string): Promise<string> {
+async function resent(c: QueueClient, id: string, op: LockOperation, path: string, body: string, unknown: string, repeatLockLost?: string): Promise<string> {
   const { sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), random = Math.random, now = Date.now } = c.options ?? {};
   const started = now();
   let lost = 0;
   let answered = 0;
   for (let sends = 1; ; sends++) {
-    const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id } }));
+    const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id, op } }));
     if (sent.ok) return sent.value;
     const e = sent.error instanceof QueueError ? sent.error : undefined;
     if (e?.code === QUEUE_NODE_CODES.unreachable) {
@@ -270,7 +272,7 @@ export async function completeQueueItem(c: QueueClient, id: string, complete: Qu
   const body = checked(c.protocol.queue.parseComplete, complete);
   const unknown = `RPA Control did not answer ${QUEUE_RESEND_TRIES} tries to complete queue item ${id}, so it may or may not have recorded the outcome. Do not run the item's work again: if nothing was recorded, the item goes to review when its lock runs out.`;
   const repeatLockLost = `RPA Control answered lock_lost when the complete of queue item ${id} was sent again after its first answer was lost or a server error: the first send may have recorded the outcome, and the item may since have gone on to another attempt or another claimer. Do not run the item's work again: the item's state in RPA Control says which (the Queues page of RPA Control's console, or List Review Items when it is in review).`;
-  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, path, body, unknown, repeatLockLost));
+  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Complete Queue Item', path, body, unknown, repeatLockLost));
 }
 
 /**
@@ -281,14 +283,14 @@ export async function extendQueueItem(c: QueueClient, id: string, lockToken: str
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'extend'));
   const body = checked(c.protocol.queue.parseExtend, { lockToken, lockSeconds });
   const unknown = `RPA Control did not answer ${QUEUE_RESEND_TRIES} tries to extend the lock of queue item ${id}: its lock may run out at the time the item says.`;
-  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, path, body, unknown));
+  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Extend Queue Item Lock', path, body, unknown));
 }
 
 /** Gives an item back, not to be claimed before `until`. Sent once: a defer sent again after it was applied is lock_lost. */
 export async function deferQueueItem(c: QueueClient, id: string, lockToken: string, until: string): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'defer'));
   const body = checked(c.protocol.queue.parseDefer, { lockToken, until });
-  const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id } }));
+  const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id, op: 'Defer Queue Item' } }));
   if (!sent.ok) throw lostAnswer(sent.error, `Queue item ${id} may have been deferred or not; if not, it goes to review when its lock runs out.`);
   return parsed(c, c.protocol.queue.parseItemAnswer, sent.value);
 }

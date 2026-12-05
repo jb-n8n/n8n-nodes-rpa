@@ -259,7 +259,8 @@ By hand:
    the slots marked "only passed on to the workflow file". The import never reads them. The workflow it hands over then
    has them picked. Left empty, you pick them on that workflow's **Run steps**. With RPA Control picked, the workflow's
    desktop **Run steps** go **Through RPA Control** and carry no RPA Desktop Runner.
-7. Import `approved-steps.json` and publish it. On **Import steps**, add **Options → Approved Steps Workflow** and
+7. Import `approved-steps.json`, set **Save successful production executions** to **Do not save** in its **⋯ →
+   Settings** ([RPA: Approved steps](#rpa-approved-steps)), and publish it. On **Import steps**, add **Options → Approved Steps Workflow** and
    pick **RPA: Approved steps** from the list. The workflow the form hands over calls it for the approved steps. Left
    empty, you pick it on that workflow's **Get active steps** nodes.
 8. Click **Publish**. The form's address is the production URL on **Import a bot**.
@@ -324,7 +325,9 @@ that expires after `approvalTimeoutHours` (72), then:
   with look-alikes for `<`, `>` and `&`, and an invisible space in each address so that mail programs do not link it.
   The safety flags are the full list: every host, form submission, download and pop-up handler the steps have. A
   repair's item carries its steps too, so the emails list the whole repaired bot. A description the chat model wrote
-  reads `(the AI describes it as: …)`, on the review page too; the red mark is the same whoever wrote it. **What
+  reads `(the AI describes it as: …)`, on the review page too. In the list of a repair's steps, a step the repair kept
+  reads `(as approved in version 1: …)`: its description is the approved version's, and no record says who wrote it.
+  The red mark is the same whoever wrote it. **What
   changed**: for a repair, **The approved version** reads the approved row (active or superseded, signed) of the version
   it started from, and **Check the approved version** (Sign Steps with **Check Only**, with the same RPA Step Signing
   and RPA Site Login as **Sign steps**) checks its signature as a run does. When it fits, the emails and the review page
@@ -505,7 +508,8 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   types the entry into Search, clicks its Copy button and reads the clipboard. Change the window title and the control
   names to your app's, then upload it on your import form. The runner's policy needs the app and `clipboardRead`.
   **Get app steps** gets the approved version from **RPA: Approved steps**, which the setup command makes: pick it
-  there from the list.
+  there from the list, whatever the source. n8n checks every node before it publishes, so the workflow does not
+  publish with it empty, also when the source is email or typed.
 - **Typed**: the **Type a code** form (n8n sign-in, for people who may run this workflow) keeps a code in the
   `rpa_typed_codes` Data Table (`code`, `account`). The code request takes the newest code typed since the request,
   for its account or for none, removes it, and returns it. It looks again every 5 seconds.
@@ -542,6 +546,11 @@ Steps Workflow**, which the workflow the form hands over calls), and on **RPA: C
 and its **Import for approval**. Every Import Steps node it sets up that writes a bot names it, so no bot is handed
 over with its call unpicked; one you picked there yourself stays.
 On **RPA: One-time sign-in code**, the scheduled bot example and a pattern, you pick it from the list.
+
+**It saves no successful execution.** Each one would hold the approved steps it returned, one more for every run of
+every bot. Failed executions are still saved. The setup command makes it with this setting. n8n's import from file
+does not keep a workflow's settings: on one you import by hand, set **Save successful production executions** to
+**Do not save** in its **⋯ → Settings**.
 
 **Who may call it.** It ships with **This workflow can be called by: workflows in the same project**. A bot in
 another project is let in by its id: in its **⋯ → Settings**, choose the workflows in a list and add the id of every

@@ -13,8 +13,8 @@ export const GUIDANCE: Record<ErrorCode, string> = {
   site_down: 'The site did not answer, returned a server error, or the first page did not finish loading in time. Try again later.',
   browser_unavailable: 'The browser server could not be reached or was rejected. Check the RPA Browser credential (README: Where the browser runs).',
   drift_detected: 'A step did not find what it expected; the message says which step, what it looked for and, for a browser control that is not there, what the page shows instead. Correct that step, or record it again, and approve the new version. Browser and desktop steps can also repair themselves with AI Repair, and a repaired version runs once a person approves it.',
-  not_found: 'The page or the data was not found.',
-  incomplete: 'Not every row the page states was read, a capture failed, a limit was hit, the run timed out, or it was cancelled.',
+  not_found: "The page or the data the run looked for is not there; the message says which. A page (HTTP 404 or 410): open its address in a browser, then correct the URL or the steps' start site. Data (the Goal of AI Repair, or the value a desktop step looks for in a row): check on the site that it exists, and if it does, correct the Goal or the value. The error item's details.log shows the steps that ran.",
+  incomplete: "The run stopped before it had all the data; the message says what stopped it. A limit (Options → Max Seconds, a paginate step's max pages, a download's size): raise it if the larger result is expected. Fewer rows than the page states, or none: open the page and check that the rows are there, then check Options → Stated Total Pattern, ID Pattern and Text That Means No Results. Files downloaded before the stop are on the error item, and its details.log shows how far the run got.",
   script_untrusted: 'Nothing ran: the steps are not signed, or their signature does not fit this node (another signing key, Site Login, n8n instance, name, version or start site), or their approval expired or was revoked, or their row was changed after they were approved. The message names the reason. Approve the steps again after reading every step, or set the node up as it was when they were signed.',
   policy_violation: 'The run tried something its rules do not allow and stopped; the message says what was refused. If that was meant, change the rule that refused it where it is kept: in the RPA Site Login, the RPA Secret Variables credential, this node\'s Options, or the desktop runner\'s policy on the Windows machine. For a desktop step that saves or sends, the rule is its mark as a write, set when its steps are approved.',
   locked_out: 'Correct the username, password or TOTP Secret in the RPA Site Login credential, or, when they are expressions, in the data they read, and run again: a changed login gets one try. If the login was right, or the account is unlocked now, type a new value (any text) in Options → Login Breaker Reset Key.',
@@ -186,6 +186,18 @@ export const ERRORS_DOCS = `https://github.com/jb-n8n/n8n-nodes-rpa/blob/v${PACK
 export const ACTION_ADDRESS_WORDS = 'Its address looks like an action (such as delete, send or sign out)';
 export const ACTION_ADDRESS_GUIDANCE =
   'A step opens an address that looks like an action (sign out, delete and the like), which a run does not open. Change the step to click the control that does it instead, or remove the step.';
+/** incomplete because a download was of a type its step does not accept (the engine's `download type <type> is not allowed`). */
+export const DOWNLOAD_TYPE_WORDS = /\bdownload type \S+ is not allowed\b/;
+export const DOWNLOAD_TYPE_GUIDANCE =
+  "The file the step downloaded is of a type it does not accept; the message names the type. If that file is expected, add its type under Allowed File Types (Download File), or to the download step's mime list in a step document, then run again.";
+/**
+ * policy_violation because the step document does not follow the steps format (the engine's StepsParseError, "invalid
+ * steps: …"). No other code fits: nothing on the site refused anything, and no rule of a credential or option decides it.
+ */
+export const INVALID_STEPS_WORDS = 'invalid steps: ';
+export const INVALID_STEPS_GUIDANCE =
+  'The step document does not follow the steps format, so nothing ran; the message names the step and the key. Correct the document (docs/reference/steps.md lists every step and key), or import the bot again on the import form, then run again.';
+
 /** The fix when the message itself says what to do (the guidance is empty: SAYS_WHAT_TO_DO). */
 export const MESSAGE_SAYS = 'The message says what to do: it names the credential or the desktop runner policy to change.';
 
@@ -246,6 +258,8 @@ export const CAUSES: readonly Cause[] = [
   { code: 'locked_out', when: "a run changed this Site Login's password earlier in this execution", is: says('was changed earlier in this execution'), guidance: fixed(PASSWORD_CHANGED_GUIDANCE), decidedBy: 'person' },
   { code: 'locked_out', when: 'a login failure before the upgrade from 0.1.0 stopped every account of the Site Login', is: says('before the upgrade stopped every account'), guidance: fixed(LOCKED_BEFORE_UPGRADE_GUIDANCE), decidedBy: 'person' },
   { code: 'incomplete', when: 'self-repair went in circles or used its actions or tokens', is: (m) => repairStopped('incomplete', m), guidance: fixed(REPAIR_STOPPED_GUIDANCE), decidedBy: 'agent', docs: 'a-repair-that-stops' },
+  { code: 'incomplete', when: 'a download was of a type its step does not accept', is: (m) => DOWNLOAD_TYPE_WORDS.test(m), guidance: fixed(DOWNLOAD_TYPE_GUIDANCE), decidedBy: 'person' },
+  { code: 'policy_violation', when: 'the step document does not follow the steps format', is: says(INVALID_STEPS_WORDS), guidance: fixed(INVALID_STEPS_GUIDANCE), decidedBy: 'agent' },
   { code: 'drift_detected', when: 'a repair of these steps already failed, so AI Repair did not run', is: says(REPAIR_HELD_WORDS), guidance: fixed(REPAIR_HELD_GUIDANCE), decidedBy: 'agent', docs: 'a-failed-repair-does-not-try-again' },
   // Desktop steps through RPA Control: the error code RPA Control answered is in the engine's message, in brackets.
   { code: 'runner_unavailable', when: 'the connection through RPA Control ended while the steps ran, so the outcome is unknown', is: says(OUTCOME_UNKNOWN_WORDS), guidance: fixed(OUTCOME_UNKNOWN_GUIDANCE), decidedBy: 'person' },

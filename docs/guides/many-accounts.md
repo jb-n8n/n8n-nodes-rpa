@@ -114,15 +114,17 @@ Some sites ask for a one-time code at each sign-in. Choose where the bot gets it
 With a TOTP Secret the run makes the code itself, and you are done (see **Codes without Windows** below). For the other three:
 
 1. Import `packages/n8n-nodes-rpa/templates/one-time-sign-in-code.json` (**RPA: One-time sign-in code**).
-2. In its **Settings**, set `source`.
+2. In its **Settings**, set `source`. Whatever the source, pick **RPA: Approved steps** on **Get app steps** (the
+   setup command makes it). Only `app` uses that node, but n8n checks every node before it publishes, and without
+   it the workflow does not publish.
    - `email`: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to
      the address the code mail comes from, and `subjectHas` to a word of its subject. The check is by that address, so
      let this mailbox get these mails only from the site: a rule in your mail system is the stricter way. `mailFor`
      ties a mail to its login, the user name by default: see **One mailbox, many logins** below.
    - `app`: copy `docs/samples/authenticator-code.steps.json` and change the window title and control names to your
      app's. Upload it on your import form and approve it under the name in **Settings** `appSteps`
-     (`authenticator-code`). Pick **RPA Desktop Runner** on **Read the code from the app**, and **RPA: Approved steps**
-     on **Get app steps**. The runner's policy needs the app and `clipboardRead` ([Steps](../reference/steps.md#desktop-steps)).
+     (`authenticator-code`). Pick **RPA Desktop Runner** on **Read the code from the app**. The runner's policy
+     needs the app and `clipboardRead` ([Steps](../reference/steps.md#desktop-steps)).
      This way needs the direct connection
      ([desktop bot guide](desktop-bot.md#one-machine-on-n8ns-network-the-direct-connection)): it was not tried
      through RPA Control.
@@ -249,6 +251,9 @@ The login breaker and the run lock are kept per account: the Site Login and the 
   **Options → Login Breaker Reset Key**. When no code came at all (the workflow timed out, several mails fitted, no TOTP
   Secret), nothing was typed and the breaker stays closed.
 - Two runs of the same account at the same time: the second fails `busy`. Different accounts may run at the same time.
+  With a work queue, keep the trigger's **Items at Once** at most the accounts the items use
+  ([How many items at once](long-work.md#how-many-items-at-once)): a `busy` item is deferred, not failed, by the
+  `queue-work-items` pattern.
 - A breaker from version 0.1.0 stops every account until you type a new reset key
   ([n8n operator reference](../reference/operator.md#login-breaker-and-run-lock)).
 

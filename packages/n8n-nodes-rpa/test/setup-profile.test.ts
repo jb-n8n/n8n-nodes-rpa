@@ -58,7 +58,7 @@ describe('setup --profile enterprise', () => {
     // the shipped caller this run put in "RPA bots", the agent entry. Never any workflow.
     const reader = workflowNamed(fake, READER_NAME);
     const entry = workflowNamed(fake, ENTRY_NAME);
-    expect(reader.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: entry.id });
+    expect(reader.settings).toEqual({ executionOrder: 'v1', saveDataSuccessExecution: 'none', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: entry.id });
     expect(reader.active).toBe(true);
     const picked = { __rl: true, mode: 'list', value: reader.id, cachedResultName: READER_NAME };
     expect(nodeOf(workflowNamed(fake, FORM_NAME), 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(picked);

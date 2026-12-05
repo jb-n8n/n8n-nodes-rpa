@@ -8,13 +8,13 @@
       "typeVersion": 1,
       "position": [
         0,
-        -480
+        -560
       ],
       "parameters": {
-        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every RPA node here). Items at Once: how many items run at the same time.\n- **Get active steps**: RPA: Approved steps, picked from the list.\n- **Run steps**: the pool of Windows machines in RPA Control, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nNever turn off Require Signed Steps: the bot runs only what a person approved.",
+        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every RPA node here). Items at Once: how many items run at the same time, at most the machines of the pool and the executions n8n runs at once for this workflow.\n- **Get active steps**: RPA: Approved steps, picked from the list.\n- **Run steps**: the pool of Windows machines in RPA Control, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nNever turn off Require Signed Steps: the bot runs only what a person approved.",
         "color": 4,
         "width": 600,
-        "height": 440
+        "height": 520
       }
     },
     {
@@ -24,13 +24,13 @@
       "typeVersion": 1,
       "position": [
         640,
-        -480
+        -560
       ],
       "parameters": {
-        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.",
+        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Refused for lack of capacity?**: when no machine of the pool was free, nothing ran. **Defer a minute** gives the item back with its attempt, so a pool that is short of machines never fails an item.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.",
         "color": 7,
         "width": 600,
-        "height": 440
+        "height": 520
       }
     },
     {
@@ -40,14 +40,14 @@
       "typeVersion": 1,
       "position": [
         0,
-        224
+        320
       ],
       "parameters": {
         "queue": "",
         "itemsAtOnce": 1
       },
       "credentials": {},
-      "notes": "Claims one item of the queue per execution. Items at Once: how many run at the same time, often the machines of the pool."
+      "notes": "Claims one item of the queue per execution. Items at Once: how many run at the same time, at most the machines of the pool."
     },
     {
       "id": "26117443-e94d-4e82-8992-33b79e0b3981",
@@ -56,7 +56,7 @@
       "typeVersion": 1.2,
       "position": [
         224,
-        224
+        320
       ],
       "parameters": {
         "source": "database",
@@ -113,7 +113,7 @@
       "typeVersion": 2,
       "position": [
         448,
-        224
+        320
       ],
       "parameters": {
         "operation": "extendQueueItem",
@@ -137,7 +137,7 @@
       "typeVersion": 2,
       "position": [
         672,
-        144
+        240
       ],
       "parameters": {
         "operation": "runSteps",
@@ -169,8 +169,8 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        896,
-        416
+        1120,
+        608
       ],
       "parameters": {
         "operation": "completeQueueItem",
@@ -269,13 +269,70 @@
       "notes": "Records the item as done in RPA Control."
     },
     {
+      "id": "9a08db17-d807-4fba-a657-5558cb2fbda4",
+      "name": "Refused for lack of capacity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        432
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "capacity-refusal",
+              "leftValue": "={{ ['busy'].includes($json.details?.code) && $json.details?.nothingWritten === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when Run steps was refused before it ran because no machine of the pool was free (code busy) and nothing was written."
+    },
+    {
+      "id": "378b2c37-8421-4ea2-8902-fbf351a7540a",
+      "name": "Defer a minute",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        384
+      ],
+      "parameters": {
+        "operation": "deferQueueItem",
+        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
+        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
+        "deferUntil": "={{ $now.plus({ seconds: 60 }).toISO() }}",
+        "shippedWorkflow": {
+          "id": "pattern-queue-work-items",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "Gives the item back to the queue for a minute, with its attempt: a lack of capacity never fails an item."
+    },
+    {
       "id": "7294d600-773b-4c9f-a320-2f8bb680a512",
       "name": "Stop and Error",
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        1120,
-        416
+        1344,
+        608
       ],
       "parameters": {
         "errorType": "errorMessage",
@@ -336,7 +393,7 @@
         ],
         [
           {
-            "node": "Complete system failure",
+            "node": "Refused for lack of capacity?",
             "type": "main",
             "index": 0
           }
@@ -366,6 +423,24 @@
         [
           {
             "node": "Complete done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refused for lack of capacity?": {
+      "main": [
+        [
+          {
+            "node": "Defer a minute",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete system failure",
             "type": "main",
             "index": 0
           }

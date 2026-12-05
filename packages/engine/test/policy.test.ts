@@ -290,7 +290,7 @@ describe('validateScript', () => {
   it('never accepts a frame host as a goto target', () => {
     const withFrames = { ...policy, frameHosts: ['widget.example'] };
     const s = add(baselineScript(portal.url), { intent: 'Widget', goto: 'https://widget.example/w' });
-    expect(validateScript(s, { ...ctx, policy: withFrames }).violations[0]).toMatch(/goto host widget\.example is not in the allowed hosts/);
+    expect(validateScript(s, { ...ctx, policy: withFrames }).violations[0]).toMatch(/^step "Widget" opens widget\.example, which is not allowed\. This run only visits .+\. Add it under Options → Also Allow These Sites \(with a Site Login: its Sites the Browser May Open\) if this is expected\.$/);
   });
 });
 

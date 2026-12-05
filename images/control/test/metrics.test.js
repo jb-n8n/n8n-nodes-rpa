@@ -1,11 +1,13 @@
 // /metrics: Prometheus text from fixed names, counts only. The text-format tests use a stand-in pool, the timeout test
-// the stand-in Postgres server of pg-stub.js; the test that
-// seeds secrets into every table needs Postgres: it is skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is
-// not set, and runs in CI's control-db job (Postgres 16 and 17, direct and through PgBouncer), where
-// RPA_CONTROL_REQUIRE_DB=1 makes a missing database a failure.
+// the stand-in Postgres server of pg-stub.js; the tests that seed secrets into every table and that read the plans of
+// the outbox's queries need Postgres: they are skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set,
+// and run in CI's control-db job (Postgres 16 and 17, direct and through PgBouncer), where RPA_CONTROL_REQUIRE_DB=1
+// makes a missing database a failure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { connect } from 'node:net';
+import { auditStatus } from '../src/audit.mjs';
 import { migrate } from '../src/db.mjs';
 import { createMetrics, METRIC_NAMES, metricsRoute } from '../src/metrics.mjs';
 import { createControl, createPool } from '../src/server.mjs';
@@ -113,6 +115,29 @@ test('the database numbers: machines by status, queue items by queue and status,
   assert.equal(value(s, 'rpa_control_audit_outbox_lag_seconds'), 42.5);
 });
 
+test('without an audit address nothing waits for delivery: pending and lag are 0 and not read, abandoned events are counted', async () => {
+  const outbox = { pending: '12', abandoned: '3', lag: '42.5' };
+  const reads = (pool) => pool.statements.filter((text) => /\baudit_outbox\b/.test(text));
+  const off = fakePool({ outbox });
+  let s = parse(await createMetrics({ pool: off, cacheMs: 0, audit: { endpoint: undefined, retentionDays: 30 } }).render());
+  assert.equal(value(s, 'rpa_control_audit_outbox_pending'), 0);
+  assert.equal(value(s, 'rpa_control_audit_outbox_lag_seconds'), 0, 'an alert on the lag does not fire for an install that delivers nowhere');
+  assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 3);
+  assert.equal(reads(off).length, 1, 'one read of the outbox');
+  assert.match(reads(off)[0], /WHERE abandoned_at IS NOT NULL$/);
+  // With an address: the three are read.
+  const on = fakePool({ outbox });
+  s = parse(await createMetrics({ pool: on, cacheMs: 0, audit: { endpoint: { host: 'siem.example.com' }, retentionDays: 30 } }).render());
+  assert.equal(value(s, 'rpa_control_audit_outbox_pending'), 12);
+  assert.equal(value(s, 'rpa_control_audit_outbox_lag_seconds'), 42.5);
+  assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 3);
+  assert.equal(reads(on).length, 3);
+  // The help texts say so.
+  const text = await createMetrics({ pool: fakePool(), cacheMs: 0 }).render();
+  assert.match(text, /^# HELP rpa_control_audit_outbox_pending .*0 when no audit address is set/m);
+  assert.match(text, /^# HELP rpa_control_audit_outbox_lag_seconds .*0 when none waits, or when no audit address is set/m);
+});
+
 test('a database that fails: database_up 0, the live numbers shown, no error text', async () => {
   const metrics = createMetrics({ pool: fakePool({ fail: true }), cacheMs: 0 });
   metrics.provide({ machinesConnected: () => 2 });
@@ -174,6 +199,80 @@ test('GET /metrics: Prometheus text type, no-store; a render that throws is 500 
   assert.deepEqual(JSON.parse(res.body), { error: 'internal_error', message: 'RPA Control could not answer this request.' });
 });
 
+test('GET /metrics of the service: with no audit address the pending and lag gauges are 0 and not read; with one they are read', async () => {
+  const outbox = { pending: '12', abandoned: '3', lag: '42.5' };
+  const audited = { RPA_CONTROL_AUDIT_URL: 'https://siem.example.com/collector', RPA_CONTROL_AUDIT_HMAC_KEY_FILE: '/run/secrets/audit-hmac' };
+  for (const [env, pending, lag, outboxReads] of [
+    [{}, 0, 0, 1],
+    [audited, 12, 42.5, 3],
+  ]) {
+    const { log } = memoryLog();
+    const pool = fakePool({ outbox });
+    // deliverAudit: false, so no delivery starts and the only reads of the outbox are the scrape's.
+    const control = createControl({ config: testConfig(env), pool, log, deliverAudit: false });
+    assert.equal(control.config.audit.endpoint === undefined, env !== audited);
+    await control.listen(LOOPBACK);
+    try {
+      const r = await get(control.address('admin'), '/metrics');
+      assert.equal(r.status, 200);
+      const s = parse(r.body);
+      assert.equal(value(s, 'rpa_control_database_up'), 1);
+      assert.equal(value(s, 'rpa_control_audit_outbox_pending'), pending);
+      assert.equal(value(s, 'rpa_control_audit_outbox_lag_seconds'), lag);
+      assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 3);
+      const reads = pool.statements.filter((text) => /\baudit_outbox\b/.test(text));
+      assert.equal(reads.length, outboxReads, `reads of the outbox: ${reads.join(' | ')}`);
+      if (outboxReads === 1) assert.match(reads[0], /WHERE abandoned_at IS NOT NULL$/);
+    } finally {
+      await control.close(100);
+    }
+  }
+});
+
+test('GET /metrics of the service: rpa_control_service_connections is the service listener\'s open connections; a count that cannot be read leaves its sample out', async () => {
+  const { log } = memoryLog();
+  const control = createControl({ config: testConfig(), pool: fakePool(), log, deliverAudit: false });
+  await control.listen(LOOPBACK);
+  const { hostname, port } = new URL(control.address('service'));
+  const held = [];
+  try {
+    // Two connections that send nothing: open until the request head's limit (10 s), longer than this test.
+    for (let i = 0; i < 2; i++) {
+      held.push(await new Promise((resolve, reject) => {
+        const socket = connect(Number(port), hostname, () => resolve(socket));
+        socket.on('error', reject);
+      }));
+    }
+    // The listener counts each once it has accepted it.
+    const end = performance.now() + 3000;
+    while ((await control.service.connections()) < 2) {
+      assert.ok(performance.now() < end, 'the listener counts the two connections');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const r = await get(control.address('admin'), '/metrics');
+    assert.equal(r.status, 200);
+    const shown = value(parse(r.body), 'rpa_control_service_connections');
+    assert.ok(shown >= 2, `at least the two held connections: ${shown}`);
+    // Nothing else reaches the service listener here (the scrape is on the admin listener): the count is the same.
+    assert.equal(shown, await control.service.connections());
+  } finally {
+    for (const s of held) s.destroy();
+    await control.close(100);
+  }
+
+  const metrics = createMetrics({ pool: fakePool(), cacheMs: 0 });
+  assert.equal(value(parse(await metrics.render()), 'rpa_control_service_connections'), 0, 'until a listener provides it, 0');
+  metrics.provide({ serviceConnections: async () => 7 });
+  assert.equal(value(parse(await metrics.render()), 'rpa_control_service_connections'), 7, 'a count read at the scrape');
+  for (const unread of [async () => undefined, async () => { throw new Error('boom'); }, () => -1]) {
+    metrics.provide({ serviceConnections: unread });
+    const text = await metrics.render();
+    assert.equal(value(parse(text), 'rpa_control_service_connections'), undefined, 'no sample rather than a wrong number');
+    assert.match(text, /^# HELP rpa_control_service_connections Connections open on the service listener of this replica \(RPA_CONTROL_SERVICE_MAX_CONNECTIONS holds at most\)\.$/m);
+    assert.equal(value(parse(text), 'rpa_control_runs_waiting'), 0, 'the other numbers are still shown');
+  }
+});
+
 test('a scrape flood is one read-only transaction per cacheMs, with a statement timeout set in it', async () => {
   const pool = fakePool();
   const metrics = createMetrics({ pool, cacheMs: 60_000, timeoutMs: 3000 });
@@ -233,5 +332,102 @@ test('metrics carry no secret and no name of one: tokens, keys, hashes, machine 
     assert.equal(value(s, 'rpa_control_queue_items', 'queue="empty",status="new"'), 0, 'a queue with no items shows 0');
     assert.equal(value(s, 'rpa_control_audit_outbox_pending'), 1);
     assert.ok(value(s, 'rpa_control_audit_outbox_lag_seconds') >= 89, 'lag is the age of the oldest undelivered event');
+  });
+});
+
+/** Every node of an EXPLAIN (FORMAT JSON) plan, its subplans included. */
+function planNodes(node) {
+  return [node, ...(node.Plans ?? []).flatMap(planNodes)];
+}
+
+/** The plan the database makes for a statement now, as its nodes. */
+async function plan(pool, text, values) {
+  const { rows } = await pool.query(`EXPLAIN (FORMAT JSON) ${text}`, values);
+  const raw = rows[0]['QUERY PLAN'];
+  return planNodes((typeof raw === 'string' ? JSON.parse(raw) : raw)[0].Plan);
+}
+
+/** A plan in one line, for the test's log: each node's type and the index or table it reads. */
+const planLine = (nodes) => nodes.map((n) => [n['Node Type'], n['Index Name'] ?? n['Relation Name']].filter(Boolean).join(' ')).join(' > ');
+
+/** The partial indexes on the events waiting for delivery (0001, 0005, 0010), and the one on abandoned events (0012). */
+const OUTBOX_INDEXES = new Set(['audit_outbox_pending_idx', 'audit_outbox_undelivered_seq_idx', 'audit_outbox_undelivered_source_idx', 'audit_outbox_abandoned_idx']);
+
+test('the outbox numbers of a scrape and of control audit are read through partial indexes, never the whole outbox', { skip: dbSkip, timeout: 120_000 }, async (t) => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    // An outbox that has delivered for a while: many delivered events of about 800 bytes, few waiting, few abandoned.
+    const fill = (n, outcome) => pool.query(
+      `INSERT INTO audit_outbox (source, source_instance, source_seq, event, delivered_at, abandoned_at)
+       SELECT 'rpa-control', $2::uuid, g, jsonb_build_object('event', 'bot.run', 'id', gen_random_uuid()::text, 'pad', repeat('x', 800)),
+              CASE WHEN $3::text = 'delivered' THEN now() END, CASE WHEN $3::text = 'abandoned' THEN now() END
+         FROM generate_series(0, $1::int - 1) AS g`,
+      [n, randomUUID(), outcome],
+    );
+    await fill(40_000, 'delivered');
+    await fill(200, 'waiting');
+    await fill(200, 'abandoned');
+    await pool.query('ANALYZE audit_outbox');
+
+    // The statements a scrape runs, as it runs them.
+    const seen = [];
+    const recording = {
+      async connect() {
+        const client = await pool.connect();
+        return {
+          query: (q) => {
+            seen.push(q.text);
+            return client.query(q);
+          },
+          release: (destroy) => client.release(destroy),
+        };
+      },
+    };
+    const delivering = { endpoint: { host: 'siem.example.com' }, retentionDays: 30 };
+    const s = parse(await createMetrics({ pool: recording, cacheMs: 0, audit: delivering }).render());
+    assert.equal(value(s, 'rpa_control_database_up'), 1);
+    assert.equal(value(s, 'rpa_control_audit_outbox_pending'), 200);
+    assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 200);
+    assert.ok(value(s, 'rpa_control_audit_outbox_lag_seconds') >= 0);
+    const scrape = seen.filter((text) => /\baudit_outbox\b/.test(text));
+    const which = (text) => (/abandoned_at IS NOT NULL/.test(text) ? 'abandoned' : /LIMIT 1/.test(text) ? 'lag' : 'pending');
+    assert.deepEqual(scrape.map(which).sort(), ['abandoned', 'lag', 'pending']);
+    const abandonedRead = scrape.find((text) => which(text) === 'abandoned');
+
+    // The statements of control audit, with the id of the request's own key.use event to leave out.
+    const asked = [];
+    const db = {
+      query: (text, values) => {
+        asked.push([text, values]);
+        return pool.query(text, values);
+      },
+    };
+    const status = await auditStatus(db, delivering, { except: randomUUID() });
+    assert.deepEqual([status.backlog, status.abandoned], [200, 200]);
+    assert.match(status.oldestUndeliveredAt, /^\d{4}-/);
+    const byHand = asked.filter(([text]) => /\baudit_outbox\b/.test(text));
+    assert.equal(byHand.length, 1);
+
+    const reads = [
+      ...scrape.map((text) => [`scrape ${which(text)}`, text, []]),
+      ['control audit', byHand[0][0], byHand[0][1]],
+    ];
+    for (const [name, text, values] of reads) {
+      const nodes = await plan(pool, text, values);
+      t.diagnostic(`${name}: ${planLine(nodes)}`);
+      assert.deepEqual(nodes.filter((n) => /Seq Scan/.test(n['Node Type'])).map((n) => n['Relation Name']), [], `${name}: no sequential scan`);
+      const indexes = nodes.map((n) => n['Index Name']).filter(Boolean);
+      assert.ok(indexes.length > 0, `${name}: reads an index`);
+      for (const index of indexes) assert.ok(OUTBOX_INDEXES.has(index), `${name}: ${index} holds only the rows it counts`);
+    }
+    assert.ok((await plan(pool, abandonedRead, [])).some((n) => n['Index Name'] === 'audit_outbox_abandoned_idx'), 'abandoned events through their own index');
+
+    // Without an address: one read, the abandoned events; nothing waits for delivery.
+    seen.length = 0;
+    const off = parse(await createMetrics({ pool: recording, cacheMs: 0, audit: { endpoint: undefined, retentionDays: 30 } }).render());
+    assert.deepEqual(seen.filter((text) => /\baudit_outbox\b/.test(text)), [abandonedRead]);
+    assert.equal(value(off, 'rpa_control_audit_outbox_pending'), 0);
+    assert.equal(value(off, 'rpa_control_audit_outbox_lag_seconds'), 0);
+    assert.equal(value(off, 'rpa_control_audit_outbox_abandoned'), 200);
   });
 });

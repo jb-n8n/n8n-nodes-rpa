@@ -422,11 +422,13 @@ describe('the RPA Control install page', () => {
   it('goes from nothing to a run, in the order an operator works, with the one address rule first', () => {
     const order = ['**One address.**', '## 1. What you need', 'control-secrets/database_password', 'docker compose --profile desktop up --build -d',
       'docker compose logs control control-db', 'RPA_CONTROL_ADMIN_KEY_FILE=', 'control token --pool erp', 'control key create --pools erp',
-      '**+ → New credential → RPA Control**', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'control machines',
+      '**+ → New credential → RPA Control**', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', '## 9. See it online',
       '**Through RPA Control**', '**Turn the admin key off**', '`control revoke <name>`', '`control release <name>`', '`control key revoke <id>`'];
     const at = order.map((text) => page.indexOf(text));
     for (const [i, text] of order.entries()) expect(at[i], text).toBeGreaterThan(-1);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
+    // Step 9 lists the machine (step 5 runs the same command to check the approval switch).
+    expect(page.slice(at[order.indexOf('## 9. See it online')], at[order.indexOf('**Through RPA Control**')])).toContain('entrypoint.sh control machines');
     const top = page.slice(0, page.indexOf('\n## 1. '));
     for (const who of ['`-ControlUrl`', '`RPA_CONTROL_PUBLIC_HOSTS`', '**RPA Control URL**']) expect(top, who).toContain(who);
   });

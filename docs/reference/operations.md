@@ -47,7 +47,7 @@ The node's version is not part of what is signed. The node's **Settings** tab na
 | **Viewport** | 1280 x 800 | Width 320 to 3840, height 240 to 2160. |
 | **Also Allow These Sites** | empty | Other hosts the page may open or load files from, separated by commas. No wildcards. |
 | **Allow Private Network** | off | Allow addresses on your own network for the allowed sites. Set it directly: an expression is refused. |
-| **Debug Trace** | On Failure | Attach a scrubbed browser trace as binary `trace`: On Failure, Always or Never. |
+| **Debug Trace** | On Failure | Attach a scrubbed browser trace as binary `trace`: On Failure, Always or Never. A trace larger than 32 MiB is not kept: a failure's `details.traceNote` says so. |
 | **Max Items** | 100 | More input items than this fail before any run starts. |
 
 - **Output**: `{ url, title, status, ...operation fields, steps, blockedRequests }`. Extract Data differs, see
@@ -323,7 +323,7 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
   file. The import form's **Import steps** has **Browser and desktop apps**, so that it passes on both kinds.
 - **Share Login Breaker Across Workers (RPA Redis)**: as in Run Steps, version 2 only.
 - **Source**: **Work It Out From the File** (by the file name: `.rpa-recording.json`, `.zip` or `.xaml`, `.js` or
-  `.ts`, else by the JSON's shape), **Chrome Recorder (JSON)**, **Playwright Code (JavaScript or TypeScript)**,
+  `.ts`, else by the JSON's shape; a `.py`, `.java` or `.cs` file gets the Playwright code refusal at once), **Chrome Recorder (JSON)**, **Playwright Code (JavaScript or TypeScript)**,
   **UiPath Project (ZIP or XAML)**, **Step Document (JSON)** or **RPA Recording**.
 - **Input From**: **Binary File** (**Input Binary Field**, default `data`) or **Text** (**Recording or Code**, pasted).
   A UiPath project and an RPA recording come as a file. A file over 20 MiB is not read:
@@ -562,7 +562,8 @@ seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 ### Defer Queue Item
 
 Gives a claimed item back, not to be claimed before **Defer Until** (30 seconds to 30 days ahead), for example when a
-system it needs is closed. Its attempt is given back: its next claim has the same `attempt` number. It comes out with
+system it needs is closed, or when Run Steps was refused because nothing could take the run
+([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)). Its attempt is given back: its next claim has the same `attempt` number. It comes out with
 `id`, `status` (`deferred`), `attempt` and `deferUntil`. A defer is sent once: when its answer was lost it fails
 `outcome_unknown`, and an item that was not deferred goes to review when its lock runs out.
 
@@ -603,7 +604,7 @@ that is never completed goes to review when its lock runs out, and a person must
 | Field | What it does |
 |---|---|
 | **Queue** | The queue's name. The client key must name it. |
-| **Items at Once** | How many items of this queue this workflow works at the same time, 1 to 100 (1 by default), often the number of machines its bot may use. An item counts until Complete Queue Item records it, or its lock runs out. RPA Control keeps the count, for this workflow's trigger on any main. |
+| **Items at Once** | How many items of this queue this workflow works at the same time, 1 to 100 (1 by default): at most the machines, browser sessions, Site Login accounts and n8n executions it may use ([How many items at once](../guides/long-work.md#how-many-items-at-once)). An item counts until Complete Queue Item records it, Defer Queue Item gives it back, or its lock runs out. RPA Control keeps the count, for this workflow's trigger on any main. |
 | **Lock Time (Seconds)** | As for Get Next Queue Item: 30 to 3,600, **900** by default, long enough for the bot to wait for a machine and run. |
 
 **A test run claims nothing.** In the editor, a test shows the next item of the queue (`peeked: true`, without

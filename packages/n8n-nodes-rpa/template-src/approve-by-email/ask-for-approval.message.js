@@ -3,7 +3,8 @@
 // Parameter: message
 //
 // The approval email (send and wait): the version and name, what the import left out, the numbered steps (the whole
-// bot; "the AI describes it as" on a description the chat model wrote), what changed (for a repair, compared with the
+// bot; "the AI describes it as" on a description the chat model wrote, "as approved in version N" on one a repair kept
+// from that version: DESCRIBED_BY), what changed (for a repair, compared with the
 // approved version it repairs when its signature fits: COMPARED_WITH_BASE, each changed, added or removed step as it was
 // there and as it is now, a line each; otherwise a sentence that it could not be compared, then what the repair
 // reports), the evidence and safety flags, what the form asks and what Approve and sign
@@ -29,7 +30,7 @@
                 typeof x.describedAs === 'string'
                   ? (
                     x.quiet === true
-                      ? ' (' + (x.byAi === true ? 'the AI describes it as: ' : 'the author calls it: ') + e(x.describedAs) + ')'
+                      ? ' (' + DESCRIBED_BY(x.byAi === true, $('Repaired steps received').item.json.baseVersion) + e(x.describedAs) + ')'
                       : ' ⚠ (described differently as: ' + e(x.describedAs) + ')'
                   )
                   : ''
@@ -50,7 +51,7 @@
                         typeof y.describedAs === 'string'
                           ? (
                             y.quiet === true
-                              ? ' (' + (y.byAi === true ? 'the AI describes it as: ' : 'the author calls it: ') + e(y.describedAs) + ')'
+                              ? ' (' + DESCRIBED_BY(y.byAi === true, $('Repaired steps received').item.json.baseVersion) + e(y.describedAs) + ')'
                               : ' ⚠ (described differently as: ' + e(y.describedAs) + ')'
                           )
                           : ''

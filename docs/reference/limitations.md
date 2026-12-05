@@ -17,7 +17,8 @@
 - **Windows 10 and 11:** the package does not sign a bot user in unattended there, and so offers no RPA Control: bots
   run on the direct connection. A machine on the 0.2 package does not connect through RPA Control either.
 - **Fixed limits:** a run of Run Steps lasts at most 10 minutes, the wait for a free machine included. A work queue
-  grants a lock of at most 3,600 s, tries an item 3 times and keeps it 30 days; none of the three has a setting.
+  grants a lock of at most 3,600 s, tries an item 3 times and keeps it 30 days; none of the three has a setting. A
+  browser run keeps its debug trace only up to 32 MiB: a larger one is not attached, and the failure says so.
 - **RPA Control** runs as one replica or two, and only one serves at a time. The chart brings no database. The compose
   stack does not offer the console; the Amazon ECS module has no console settings and cannot set
   `RPA_CONTROL_TLS_POST_QUANTUM=require`. Machines and n8n use one `https://` address, with a certificate both trust.

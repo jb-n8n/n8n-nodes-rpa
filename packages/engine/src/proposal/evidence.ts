@@ -22,6 +22,9 @@ export function fileEvidence(file: Pick<DownloadedFile, 'fileName' | 'mimeType' 
   };
 }
 
+/** A number of rows in words: 1 row, 2 rows. */
+const rowCount = (n: number): string => `${n} row${n === 1 ? '' : 's'}`;
+
 /**
  * The evidence line of a proof with several files or a screenshot, without the "; …" tail the caller may add: each step
  * that downloaded a file (its name, type, size and rows when counted) or took a screenshot, in step order. Holds no
@@ -30,7 +33,7 @@ export function fileEvidence(file: Pick<DownloadedFile, 'fileName' | 'mimeType' 
  */
 export function filesEvidenceText(e: { files: StepFileEvidence[]; screenshots: number[] }): string {
   const parts = [
-    ...e.files.map((f) => ({ step: f.step, text: `step ${f.step} downloaded ${JSON.stringify(f.fileName)} (${f.mimeType}, ${f.bytes} bytes${f.rows !== null ? `, ${f.rows} rows` : ''})` })),
+    ...e.files.map((f) => ({ step: f.step, text: `step ${f.step} downloaded ${JSON.stringify(f.fileName)} (${f.mimeType}, ${f.bytes} bytes${f.rows !== null ? `, ${rowCount(f.rows)}` : ''})` })),
     ...e.screenshots.map((step) => ({ step, text: `step ${step} took a screenshot` })),
   ].sort((a, b) => a.step - b.step).map((p) => p.text);
   const all = parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;

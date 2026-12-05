@@ -8,9 +8,11 @@
 //
 // What other parts use:
 // - findMachine(machineId): the stored row (id, name, pool, publicKey, status) for the machine leg's check;
-// - get(machineId), entries(), isOnline(entry), subscribe(fn): the live entries and their changes (the worker leg
-//   picks machines from them). An entry's `channel` is the channel the service reserved it for, from its `open` until
-//   the channel closes; `skip` keeps it from being offered until its next heartbeat;
+// - get(machineId), entries(), poolEntries(poolKey), isOnline(entry), subscribe(fn): the live entries, those of one pool,
+//   and their changes (the worker leg picks machines from them). An entry's `poolKey` is its pool name folded once, at
+//   attach; its `channel` is the channel the service reserved it for, from its `open` until the channel closes;
+//   `channelEndedAt` is when its last reservation ended (the monotonic clock; undefined until one has); `skip` keeps it
+//   from being offered until its next heartbeat;
 // - dropMachine(machineId, code): closes a machine's leg; `machine_revoked` first sends `revoked` (on revoke), and
 //   `machine_released` closes with its close code (on release). Resolves to whether there was a leg;
 // - list(): every stored machine with its state: online (a leg whose last heartbeat is within offlineAfterMs), busy (as
@@ -125,6 +127,19 @@ export function createRegistry({
   const machines = store ?? createMachineStore(pool, writePool);
   /** @type {Map<string, any>} machine id -> entry */
   const live = new Map();
+  /** folded pool name -> the live entries of that pool, in the order they attached */
+  const byPool = new Map();
+  const index = (entry) => {
+    let set = byPool.get(entry.poolKey);
+    if (!set) byPool.set(entry.poolKey, (set = new Set()));
+    set.add(entry);
+  };
+  const unindex = (entry) => {
+    const set = byPool.get(entry.poolKey);
+    if (!set) return;
+    set.delete(entry);
+    if (set.size === 0) byPool.delete(entry.poolKey);
+  };
   /** machine id -> how often it was dropped (one number per machine that ever was) */
   const drops = new Map();
   /** machine id -> { id, seenAt, version } not yet written */
@@ -211,6 +226,11 @@ export function createRegistry({
       return live.values();
     },
 
+    /** The live entries of one pool (its name folded), in the order they attached. */
+    poolEntries(poolKey) {
+      return byPool.get(poolKey)?.values() ?? [];
+    },
+
     /**
      * How often the machine was dropped. A sign-in takes it before its first wait (the row's lookup) and gives it to
      * attach, so a drop that lands while the sign-in waits is never lost.
@@ -221,19 +241,25 @@ export function createRegistry({
 
     /**
      * Adds the entry of a welcomed leg: { machineId, name, pool, leg } where leg has end(code), send(text) and
-     * probe(ms). The registry adds heartbeat, lastHeartbeatAt, lastSeenAt and openedChannels. `dropCount` is the
+     * probe(ms). The registry adds poolKey, heartbeat, lastHeartbeatAt, lastSeenAt and openedChannels. `dropCount` is the
      * value of dropCount(machineId) the sign-in took before its first wait: when the machine was dropped since, nothing
      * is attached and the result is undefined (the test and the attach are one synchronous step).
      */
     attach(entry, dropCount) {
       if ((drops.get(entry.machineId) ?? 0) !== dropCount) return undefined;
+      entry.poolKey = foldName(entry.pool);
       entry.openedChannels = new Set();
       entry.heartbeat = undefined;
       entry.lastHeartbeatAt = undefined;
       entry.lastSeenAt = undefined;
       entry.channel = undefined;
+      entry.channelEndedAt = undefined;
       entry.skip = false;
+      // A new leg of the machine replaces the one it had.
+      const replaced = live.get(entry.machineId);
+      if (replaced) unindex(replaced);
       live.set(entry.machineId, entry);
+      index(entry);
       notify({ type: 'attach', machineId: entry.machineId, name: entry.name, pool: entry.pool });
       return entry;
     },
@@ -243,6 +269,7 @@ export function createRegistry({
       const entry = live.get(machineId);
       if (entry && entry.leg === leg) {
         live.delete(machineId);
+        unindex(entry);
         notify({ type: 'detach', machineId, name: entry.name, pool: entry.pool });
       }
     },
@@ -272,6 +299,7 @@ export function createRegistry({
       const entry = live.get(machineId);
       if (entry) {
         live.delete(machineId);
+        unindex(entry);
         entry.leg.end(code);
       }
       notify(entry ? { type: 'drop', machineId, code, name: entry.name, pool: entry.pool, held: true } : { type: 'drop', machineId, code });

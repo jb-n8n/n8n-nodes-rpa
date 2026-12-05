@@ -78,7 +78,9 @@ services:
     # Same values as x-hardened, spelled out because docs/reference/operator.md quotes this service line for line (readme.test.ts).
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    mem_limit: 2g
+    # 1 GiB per session for the gate's 4 at once (BROWSER_GATE_MAX_SESSIONS), the same rule as the chart and the ECS
+    # module. Past the limit the container is stopped and every session in it ends.
+    mem_limit: 4g
     pids_limit: 1024
     # The run-server listens on the container's loopback only, on a random 128-bit path generated at each container start;
     # the gate on :3000 forwards WebSocket upgrades that carry the token. Neither the path nor the run-server's output
@@ -142,7 +144,9 @@ services:
     tmpfs: [/tmp]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    mem_limit: 512m
+    # 1 GiB holds every connection the service listener allows (RPA_CONTROL_SERVICE_MAX_CONNECTIONS, 8192 by default)
+    # with room for two large queue adds; the chart and the ECS module set the same.
+    mem_limit: 1g
     pids_limit: 256
     # The service runs as the image's non-root user and listens on RPA_CONTROL_PORT (443 by default). This lets an
     # unprivileged process bind ports from 443 up, in this container's own network namespace only (Docker's default is
@@ -173,7 +177,9 @@ services:
       RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: ${RPA_CONTROL_AUDIT_AUTHORIZATION_FILE:-}
       RPA_CONTROL_AUDIT_CA_FILE: ${RPA_CONTROL_AUDIT_CA_FILE:-}
       # Off unless set in .env (.env.example): new machines wait as pending until approved; a worker without a policy
-      # hash is refused; the proxies whose X-Forwarded-For the per-address limits believe.
+      # hash is refused; the proxies whose X-Forwarded-For the per-address limits believe. Only the names listed here
+      # reach RPA Control, so a name misspelt in .env is not refused, it changes nothing: after `up -d`, the last line
+      # of `control machines` says whether new machines wait for approval.
       RPA_CONTROL_APPROVE_NEW_MACHINES: ${RPA_CONTROL_APPROVE_NEW_MACHINES:-}
       RPA_CONTROL_REQUIRE_POLICY: ${RPA_CONTROL_REQUIRE_POLICY:-}
       RPA_CONTROL_TRUSTED_PROXIES: ${RPA_CONTROL_TRUSTED_PROXIES:-}

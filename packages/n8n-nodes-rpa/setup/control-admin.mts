@@ -50,6 +50,23 @@ type Json = Record<string, any>;
 
 const failed = (command: string, code: string, message: string, fix: string): Outcome => failure(command, code, message, fix, 'person');
 
+// The last lines of `control token list` and `control machines`, in the words of the image's command line
+// (images/control/src/admin-cli.mjs tokenListText and approvalText), so the two commands print the same.
+
+/** The last line of the token list: how many ended tokens it leaves out. */
+function endedNotShownText(n: number): string {
+  return n === 1
+    ? '1 older token is not shown: it has ended (used up, ended or expired), so it cannot enroll a machine.'
+    : `${n} older tokens are not shown: all have ended (used up, ended or expired), so none can enroll a machine.`;
+}
+
+/** The last line of the machine list: whether a newly enrolled machine waits for approval, as RPA Control has the switch. */
+function approvalText(on: unknown): string {
+  if (on === true) return 'New machines wait as pending until an admin approves them (RPA_CONTROL_APPROVE_NEW_MACHINES is 1).';
+  if (on === false) return 'New machines are active at once, with no approval (RPA_CONTROL_APPROVE_NEW_MACHINES is 0 or not set).';
+  return 'Whether new machines wait for approval is not known: this RPA Control does not say.';
+}
+
 /** A whole number from min to max, from a flag's text, or undefined. */
 function whole(text: string, min: number, max: number): number | undefined {
   if (!/^[0-9]{1,6}$/.test(text)) return undefined;
@@ -167,8 +184,12 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     const tokens = (r.json.tokens as Json[]).map((t) => ({ id: t.id, pool: t.pool, usesLeft: t.usesLeft, createdAt: t.createdAt, expiresAt: t.expiresAt, ended: t.ended }));
     const rows = tokens.map((t) => [t.id, t.pool, `${t.usesLeft} ${t.usesLeft === 1 ? 'use' : 'uses'} left`, `expires ${t.expiresAt}`, t.ended === true ? 'ended' : 'active'].map((v) => printable(String(v))));
     const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
-    const text = rows.length === 0 ? 'No enrollment token has been made yet.' : rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
-    return { env: { ok: true, command, data: { tokens } }, text };
+    // The ended tokens RPA Control leaves out of the list (it lists all that can still be used, then the newest ended).
+    const endedNotShown = Number.isSafeInteger(r.json.endedNotShown) && r.json.endedNotShown > 0 ? (r.json.endedNotShown as number) : 0;
+    const lines = rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  '));
+    if (endedNotShown > 0) lines.push(endedNotShownText(endedNotShown));
+    const text = lines.length === 0 ? 'No enrollment token has been made yet.' : lines.join('\n');
+    return { env: { ok: true, command, data: { tokens, endedNotShown } }, text };
   }
 
   if (sub === 'token' && args[0] === 'revoke') {
@@ -212,8 +233,10 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     const machines: Json[] = r.json.machines;
     const rows = machines.map((m) => [m.name, m.pool, m.status, m.online === true ? (m.busy === true ? 'online, busy' : 'online') : 'offline', m.lastSeen ?? 'never seen'].map((v) => printable(String(v))));
     const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
-    const text = rows.length === 0 ? 'No machine has enrolled yet.' : rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
-    return { env: { ok: true, command, data: { machines } }, text };
+    const list = rows.length === 0 ? 'No machine has enrolled yet.' : rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
+    // null: an RPA Control that does not say whether new machines wait for approval.
+    const approveNewMachines = typeof r.json.approveNewMachines === 'boolean' ? (r.json.approveNewMachines as boolean) : null;
+    return { env: { ok: true, command, data: { machines, approveNewMachines } }, text: `${list}\n${approvalText(approveNewMachines)}` };
   }
 
   if (sub === 'audit') {

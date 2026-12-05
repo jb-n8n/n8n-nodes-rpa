@@ -232,6 +232,25 @@ run "one_replica_and_the_old_task_stops_first" {
   }
 }
 
+run "the_health_check_waits_a_minute_before_a_task_is_replaced" {
+  command = plan
+
+  # /healthz fails while the database is away, and ECS replaces an unhealthy target. A database failover shorter than a
+  # minute must not replace the tasks (RPA Control recovers by itself when the database is back): six failed checks
+  # 10 s apart, as the chart's liveness probe.
+  assert {
+    condition = (
+      aws_lb_target_group.this.health_check[0].interval == 10 && aws_lb_target_group.this.health_check[0].timeout == 5 &&
+      aws_lb_target_group.this.health_check[0].unhealthy_threshold == 6 && aws_lb_target_group.this.health_check[0].healthy_threshold == 2
+    )
+    error_message = "A target is unhealthy after six failed checks 10 s apart (one minute), healthy again after two."
+  }
+  assert {
+    condition     = aws_ecs_service.this.health_check_grace_period_seconds == 60 && tonumber(aws_lb_target_group.this.deregistration_delay) == 30
+    error_message = "The start grace period (60 s) and the deregistration delay (30 s) do not depend on the threshold."
+  }
+}
+
 run "two_replicas_one_task_at_a_time_and_the_admin_hop_between_the_tasks_only" {
   command = plan
 
@@ -571,6 +590,10 @@ run "an_rds_database_with_generated_role_passwords" {
     error_message = "RDS: private, encrypted, Multi-AZ, backed up, protected, with an RDS-managed master password."
   }
   assert {
+    condition     = aws_db_instance.this[0].allocated_storage == 20 && aws_db_instance.this[0].max_allocated_storage == 100
+    error_message = "RDS: 20 GiB to start, and storage autoscaling up to 100 GiB by default, so a growing database does not fill its disk."
+  }
+  assert {
     condition = (
       aws_vpc_security_group_ingress_rule.db_from_task[0].referenced_security_group_id == "sg-0bbbbbbbbbbbbbbbb" &&
       aws_vpc_security_group_ingress_rule.db_from_admin["0"].referenced_security_group_id == "sg-0dddddddddddddddd" &&
@@ -671,6 +694,51 @@ run "refuses_an_rds_engine_version_that_is_not_a_version" {
     database_cidrs          = []
     database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
     rds                     = { engine_version = "latest" }
+  }
+
+  expect_failures = [var.rds]
+}
+
+run "an_rds_database_with_a_storage_ceiling_of_its_own_or_none" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = { allocated_storage = 100, max_allocated_storage = 110 }
+  }
+
+  assert {
+    condition     = aws_db_instance.this[0].allocated_storage == 100 && aws_db_instance.this[0].max_allocated_storage == 110
+    error_message = "A ceiling 10 % above the allocated storage is the least RDS takes."
+  }
+}
+
+run "an_rds_database_without_storage_autoscaling" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = { max_allocated_storage = 0 }
+  }
+
+  assert {
+    condition     = aws_db_instance.this[0].allocated_storage == 20 && aws_db_instance.this[0].max_allocated_storage == 0
+    error_message = "rds.max_allocated_storage = 0 turns storage autoscaling off."
+  }
+}
+
+run "refuses_a_storage_ceiling_less_than_10_percent_above_the_allocated_storage" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = { allocated_storage = 100, max_allocated_storage = 109 }
   }
 
   expect_failures = [var.rds]

@@ -23,8 +23,14 @@
 // Limits (DEFAULT_LIMITS): the request head within 10 s, the whole request within 30 s, an idle keep-alive connection
 // closed after 5 s, all checked every second; a head of at most 16 KiB and 100 header fields (more: 431, closed). The
 // service listener holds at most a configured number of connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS); past it
-// a new connection is closed at once. Per-address limits are the legs' own. An upgraded connection has TCP keep-alive
-// on (UPGRADED_KEEPALIVE_MS).
+// a new connection is closed at once. Within that number (connectionShares): machine control connections hold at most
+// three quarters (the machine leg refuses the next), so that runs, claims and short requests always have room; and the
+// last connections (64, or an eighth of the number when that is less) are kept for short requests such as /healthz,
+// an add or a complete: while the listener's other connections fill all but those, a new upgrade of any kind is
+// refused here with 429 too_many_connections and Retry-After, and a work queue claim that would wait is answered 429
+// (queues.mjs). The count is the server's own (getConnections, the number maxConnections is checked against), so with
+// TLS a connection counts from its first byte, its handshake included. Per-address limits are the legs' own. An
+// upgraded connection has TCP keep-alive on (UPGRADED_KEEPALIVE_MS).
 //
 // The stop has two parts, so that the legs can close their upgraded sockets in between (server.mjs): drain(graceMs)
 // takes no new connections and lets requests in progress finish, then closes the HTTP connections left; after the legs'
@@ -48,6 +54,17 @@ const QUIET_PATHS = new Set(['/healthz', '/metrics']);
 const ANY_REPLICA_PATHS = new Set(['/healthz', '/metrics']);
 /** What a replica that does not lead answers: the protocol's not_leader, and when to try again. */
 const NOT_LEADER_HEADERS = Object.freeze({ 'Retry-After': '1' });
+/** When to try again after an upgrade refused because the listener keeps its last connections for short requests. */
+const NO_ROOM_HEADERS = Object.freeze({ 'Retry-After': '1' });
+
+/**
+ * How the service listener's maxConnections are shared. machines: the machine control connections the machine leg
+ * holds at most (three quarters, rounded down); reserve: the last connections, kept for short requests (64, or an
+ * eighth rounded down when that is less). 6,144 and 64 for 8,192; 48 and 8 for 64, the smallest setting.
+ */
+export function connectionShares(maxConnections) {
+  return Object.freeze({ machines: Math.floor((maxConnections * 3) / 4), reserve: Math.min(64, Math.floor(maxConnections / 8)) });
+}
 
 /** Whether path is one of the entries or below one ("/v1/admin" covers "/v1/admin/x"; "/v1/data/" covers "/v1/data/x"). */
 const within = (path, entries) => entries.some((e) => path === e || path.startsWith(e.endsWith('/') ? e : `${e}/`));
@@ -88,7 +105,8 @@ export const MESSAGES = Object.freeze({
   method_not_allowed: 'This path does not take this method.',
   too_large: 'The request head has too many fields.',
   internal_error: 'RPA Control could not answer this request.',
-  not_leader: 'This replica of RPA Control does not lead. Try again: the replica that leads answers.',
+  not_leader: 'This replica of RPA Control does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.',
+  too_many_connections: 'RPA Control keeps its last connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS) for short requests, and the others are in use; try again.',
 });
 
 /**
@@ -221,6 +239,10 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  * - upgrade(path | { prefix }, handler): handler(req, socket, head, ctx) for a WebSocket upgrade (GET only); ctx has
  *   path, query, address. Upgrades to other paths are refused with 404.
  * Throws at registration for a path of the other listener, a malformed path or a route registered twice.
+ * connections() resolves to the connections open on the listener (the server's own count; /metrics shows it). With
+ * maxConnections: `shares` (connectionShares) and `crowded()`, which resolves to whether the listener's
+ * connections besides the caller's own fill all but the reserve; an upgrade is then refused 429 too_many_connections
+ * with Retry-After before its handler runs. Without maxConnections, `shares` is undefined and crowded() resolves false.
  * While `leading()` is false, every route and upgrade but /healthz and /metrics is answered 503 not_leader with
  * Retry-After: 1 before its handler runs (after 404, 405 and 431, which do not depend on the replica); a handler whose
  * write is refused because the replica stopped leading meanwhile (an error with code not_leader) gets the same answer.
@@ -318,7 +340,31 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   // kept (the head is still at most maxHeaderSize) and the count is checked below the same way on every version.
   server.maxHeadersCount = 0;
   if (maxConnections !== undefined) server.maxConnections = maxConnections;
+  const shares = maxConnections === undefined ? undefined : connectionShares(maxConnections);
   const tooManyHeaders = (req) => req.rawHeaders.length > 2 * limits.maxHeaders;
+
+  /**
+   * The connections open on this listener: the server's own count (the one maxConnections is checked against: every
+   * accepted TCP connection, a TLS one from before its handshake), read without a lookup of any kind; getConnections
+   * answers on the next tick. undefined when it cannot be read.
+   * @returns {Promise<number | undefined>}
+   */
+  function connections() {
+    return new Promise((resolve) => {
+      server.getConnections((err, count) => resolve(!err && Number.isInteger(count) && count >= 0 ? count : undefined));
+    });
+  }
+
+  /**
+   * Whether the connections other than the caller's own are at or above maxConnections - reserve (connections()). A
+   * count that cannot be read is taken as crowded.
+   * @returns {Promise<boolean>}
+   */
+  async function crowded() {
+    if (shares === undefined) return false;
+    const count = await connections();
+    return count === undefined || count > maxConnections - shares.reserve;
+  }
 
   // Every connection, and those still speaking HTTP (an upgraded socket leaves that set: it is its leg's). With TLS these
   // are the TLS sockets once their handshake is done, the sockets the requests and upgrades come on; a connection still
@@ -410,18 +456,27 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
       log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 503, error: 'not_leader' });
       return refuseUpgrade(socket, 503, 'not_leader', MESSAGES.not_leader, NOT_LEADER_HEADERS);
     }
-    try {
-      const result = handler(req, socket, head, context(req, path, req.url));
-      if (result && typeof result.then === 'function') {
-        result.then(undefined, (err) => {
-          log.error('upgrade failed', { listener: kind, path: loggedPath(path), error: err });
-          socket.destroy();
-        });
+    const accept = () => {
+      try {
+        const result = handler(req, socket, head, context(req, path, req.url));
+        if (result && typeof result.then === 'function') {
+          result.then(undefined, (err) => {
+            log.error('upgrade failed', { listener: kind, path: loggedPath(path), error: err });
+            socket.destroy();
+          });
+        }
+      } catch (err) {
+        log.error('upgrade failed', { listener: kind, path: loggedPath(path), error: err });
+        socket.destroy();
       }
-    } catch (err) {
-      log.error('upgrade failed', { listener: kind, path: loggedPath(path), error: err });
-      socket.destroy();
-    }
+    };
+    if (shares === undefined) return accept();
+    // An upgraded connection stays open: none takes the last connections, which are kept for short requests.
+    return crowded().then((full) => {
+      if (!full) return accept();
+      log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 429, error: 'too_many_connections' });
+      return refuseUpgrade(socket, 429, 'too_many_connections', MESSAGES.too_many_connections, NO_ROOM_HEADERS);
+    });
   });
 
   // A request the parser refuses. Its raw bytes (err.rawPacket) can hold an Authorization header: only the code is
@@ -470,5 +525,5 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     for (const s of sockets) s.destroy();
   }
 
-  return { kind, server, route, upgrade, limits, drain, closeRemaining };
+  return { kind, server, route, upgrade, limits, drain, closeRemaining, shares, crowded, connections };
 }

@@ -11,14 +11,15 @@ import { PolicyError } from '../errors.js';
 import { DETECTED_PREFIX } from '../../classify/classify.js';
 import {
   CODE_WORKFLOW_NOT_A_CODE, CODE_WORKFLOW_NOT_SET, CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE, codeWorkflowFailed, codeWorkflowTimedOut, SIGNIN_NEEDS_SITE_LOGIN,
-  SIGNIN_NEXT_NO_PASSWORD, changePasswordFormMissing, signInAgainPageMissing, signInCodeFieldMissing, UNSIGNED_CHANGE_PASSWORD,
-  TOTP_CODE_REFUSED,
+  SIGNIN_NEXT_NO_PASSWORD, changePasswordFormMissing, describeForUser, signInAgainPageMissing, signInCodeFieldMissing, signInUnfinished,
+  type SignInCodeSource, UNSIGNED_CHANGE_PASSWORD, TOTP_CODE_REFUSED,
 } from '../../messages.js';
+import { signInIndex } from '../../policy/login-block.js';
 import { SECRET_FILL_VALUE } from '../../secrets/render.js';
 import { renderSecretValue } from '../../secrets/secret-fills.js';
 import { assertSecretTarget, typeSecret } from '../secret-target.js';
 import { isLoginPage, maskSessionSegments } from '../urls.js';
-import { documentLoaded } from '../page-evaluate.js';
+import { documentLoaded, evaluateWhileOpen } from '../page-evaluate.js';
 
 type S<K extends string> = Extract<Step, Record<K, unknown>>;
 
@@ -573,7 +574,8 @@ async function submitPassword(ctx: StepContext, s: SubmitSpec, pass: Locator, se
  * Click submit, then check the site's answer. Without a code step, a password page that comes back is a rejected
  * password (passwordRejected: `detected:login_failed`). When the step declares a code, wait for the code field or a
  * rejected password (the same check) and type the code. Without totp.via the code page must follow at once on a login
- * page (else no code was asked); with via, the pages in between are clicked through first (throughVia). A change-password
+ * page (else no code was asked), and a sign-in page that asks for something else ends the step auth_blocked
+ * (codeFieldAfterPassword); with via, the pages in between are clicked through first (throughVia). A change-password
  * page (changePassword.detect) is never a rejected password, and ends the wait for a code field without via. The code
  * provider's requestedAt is stamped right before the password submit, and again right before the first via click: no
  * later than the click that makes the site send the code, so a workflow that takes only mail sent after requestedAt
@@ -584,6 +586,7 @@ async function submitCredentials(ctx: StepContext, s: SubmitSpec, pass: Locator,
   const typed = await pass.elementHandle({ timeout });
   await assertButtonPostsToLoginPage(ctx, submit.locator, 'submit');
   const request: CodeRequest = { requestedAt: new Date().toISOString() };
+  const passwordPage = pageAddress(ctx.page.url());
   await submit.locator.click({ timeout });
   state.submitClicked = true;
   await settle(ctx.page);
@@ -600,16 +603,108 @@ async function submitCredentials(ctx: StepContext, s: SubmitSpec, pass: Locator,
   if (!totpSpec.via && !onLoginPage(ctx)) return;
   const next = totpSpec.via
     ? await throughVia(ctx, { field: totpSpec.field, password, via: totpSpec.via }, rejected, request, timeout)
-    : await poll(async () => {
-      if (await isVisibleNow(ctx.page, totpSpec.field)) return 'totp';
-      if (change && (await isVisibleNow(ctx.page, change))) return 'change';
-      if (await rejected()) return 'rejected';
-      return undefined;
-    }, Math.min(timeout, 5000));
+    : await codeFieldAfterPassword(ctx, { field: totpSpec.field, change, rejected, passwordPage }, timeout);
   if (next === 'rejected') throw new Error(PASSWORD_REJECTED);
+  if (next === 'unfinished') throw new Error(await signInUnfinishedMessage(ctx, totpSpec, timeout));
   if (next !== 'totp') return;
   if (totpSpec.source === 'workflow') await submitWorkflowCode(ctx, totpSpec, timeout, request);
   else await submitTotp(ctx, totpSpec, timeout);
+}
+
+/** How long, after the password submit, a code field is waited for before the page is judged (signIn without totp.via). */
+const CODE_FIELD_WAIT_MS = 5000;
+/** The longest page title a sign-in failure quotes. */
+const MAX_SHOWN_TITLE = 80;
+/** How long a sign-in failure waits to read the page's title. */
+const TITLE_WAIT_MS = 1000;
+
+/** A page's address without its query and fragment: two sign-in pages are the same page when these are equal. */
+function pageAddress(href: string): string {
+  try {
+    const u = new URL(href);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return href;
+  }
+}
+
+/**
+ * The pages the steps right after the sign-in answer themselves: the `when.visible` targets of the element-gated steps
+ * that follow it (a "Stay signed in?" answer) and the checks of the detect that ends that block (policy/validate.ts
+ * loginBlockEnd defines the block). A page that shows one of them is theirs to handle, not an unfinished sign-in.
+ */
+function answeredBySteps(ctx: StepContext): DslLocator[] {
+  const script = ctx.script as StepContext['script'] | undefined;
+  if (!script?.steps) return [];
+  const { steps } = script;
+  const out: DslLocator[] = [];
+  for (let i = signInIndex(script) + 1; i > 0 && i < steps.length; i++) {
+    const st = steps[i];
+    if ('detect' in st) {
+      out.push(...Object.values(st.detect.checks));
+      break;
+    }
+    if (!st.when || 'var' in st.when) break;
+    if ('visible' in st.when) out.push(st.when.visible);
+  }
+  return out;
+}
+
+/**
+ * True while the run waits on a sign-in page that asks for something the step does not do: a declared login page other
+ * than the one the password was typed on, its document loaded, showing none of what the steps right after the sign-in
+ * answer (answeredBySteps). A page on the password page's own address is not judged: a single-page app may show the
+ * signed-in page there.
+ */
+async function waitingOnSignInPage(ctx: StepContext, passwordPage: string, answered: DslLocator[]): Promise<boolean> {
+  if (!onLoginPage(ctx) || pageAddress(ctx.page.url()) === passwordPage) return false;
+  if (!(await documentLoaded(ctx.page))) return false;
+  for (const loc of answered) if (await isVisibleNow(ctx.page, loc)) return false;
+  return true;
+}
+
+/**
+ * signIn with a code step and no totp.via, after the password submit (the caller saw the run on a declared login page):
+ * 'totp' once the code field shows, 'change' when the change-password page shows, 'rejected' when the password page came
+ * back. When none of them shows within CODE_FIELD_WAIT_MS, the page is judged: off the login pages, on the password
+ * page's address, or on a page the next steps answer, the sign-in is left as it is (undefined: no code was asked). On
+ * another sign-in page the wait goes on until the step timeout, and 'unfinished' when the code field never showed there:
+ * the site asks for another kind of code or second factor, and the step must not report success.
+ */
+async function codeFieldAfterPassword(
+  ctx: StepContext, spec: { field: DslLocator; change: DslLocator | undefined; rejected: () => Promise<boolean>; passwordPage: string }, timeout: number,
+): Promise<'totp' | 'change' | 'rejected' | 'unfinished' | undefined> {
+  const { field, change, rejected, passwordPage } = spec;
+  const answered = answeredBySteps(ctx);
+  const judgeFrom = Date.now() + Math.min(timeout, CODE_FIELD_WAIT_MS);
+  const seen = await poll(async () => {
+    if (await isVisibleNow(ctx.page, field)) return 'totp' as const;
+    if (change && (await isVisibleNow(ctx.page, change))) return 'change' as const;
+    if (await rejected()) return 'rejected' as const;
+    if (Date.now() < judgeFrom) return undefined;
+    return (await waitingOnSignInPage(ctx, passwordPage, answered)) ? undefined : 'not asked' as const;
+  }, timeout);
+  if (seen === 'not asked') return undefined;
+  if (seen) return seen;
+  return (await waitingOnSignInPage(ctx, passwordPage, answered)) ? 'unfinished' : undefined;
+}
+
+/**
+ * The failure of a sign-in that stopped on a page asking for something else (signInUnfinished, `detected:mfa_other: …`,
+ * auth_blocked): the page's address and title, the code field the step waited for, and what the step and the Site Login
+ * have for a code. Nothing was typed after the password, so the login breaker stays closed.
+ */
+async function signInUnfinishedMessage(ctx: StepContext, totpSpec: CodeSpec & { source?: string }, timeout: number): Promise<string> {
+  // Read once the page was judged loaded; a page that starts another document meanwhile gives no title after a second.
+  const title = await Promise.race([evaluateWhileOpen(ctx.page, (p) => p.title()).catch(() => ''), sleep(TITLE_WAIT_MS).then(() => '')]);
+  const oneLine = title.replace(/\s+/g, ' ').trim();
+  const shownTitle = oneLine.length > MAX_SHOWN_TITLE ? `${oneLine.slice(0, MAX_SHOWN_TITLE - 1)}…` : oneLine;
+  const hasSecret = !!ctx.secrets?.totpSecret;
+  const source: SignInCodeSource = totpSpec.source === 'workflow'
+    ? (hasSecret ? 'workflow' : 'workflow, no totp secret')
+    : (hasSecret ? 'totp secret' : 'no totp secret');
+  const seconds = Math.max(1, Math.round(timeout / 1000));
+  return `${DETECTED_PREFIX}mfa_other: ${signInUnfinished(addressOf(ctx.page.url()).shown, shownTitle, describeForUser(totpSpec.field), seconds, source)}`;
 }
 
 /**

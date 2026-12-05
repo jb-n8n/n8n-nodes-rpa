@@ -21,7 +21,7 @@ import { lookAtPage, withPageLook } from '../steps/page-offers.js';
 import { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, groupValue, optionalGroups, parseScript } from '../steps/parse.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
 import { evaluateWhileOpen } from '../steps/page-evaluate.js';
-import { stopTrace, wantTrace, type SaveTrace } from '../trace/trace.js';
+import { keptTrace, stopTrace, wantTrace, type SaveTrace } from '../trace/trace.js';
 import type {
   BrowserEndpoint, CodeProvider, DownloadedFile, ErrorCode, FoundRequest, MissingControl, OutputSpec, PageInfo, PortalPolicy, PortalSecrets, RequestRecord, Row, RunState,
   Script, StepFailure, StepLogEntry, StepOutput, Violation,
@@ -100,6 +100,8 @@ export type LaneSuccess = {
   /** The optional groups the run skipped, with why (`exportSales is false`, `exportSales is not set`); absent when none. */
   skippedGroups?: SkippedGroup[];
   durationMs: number; trace?: Buffer;
+  /** Why the trace that was asked for is not here (TRACE_TOO_LARGE); absent otherwise. */
+  traceNote?: string;
   /** The import's test run only (policy.learnWrites): the writes it blocked from the steps' own page (masked), at most 50. */
   found?: FoundRequest[];
   /** How many more it blocked beyond those 50. */
@@ -115,6 +117,8 @@ export type LaneFailure = {
   blockedRequests: RequestRecord[];
   screenshot?: Buffer; durationMs: number; version?: number; hash?: string;
   lastCheckpoint?: number; credentialsSubmitted?: boolean; trace?: Buffer;
+  /** Why the trace that was asked for is not here (TRACE_TOO_LARGE): the failure says so where its trace would be. */
+  traceNote?: string;
   /** True once a write left the browser (any non-safe request the session let through, except declared login POSTs); absent otherwise. */
   submitted?: boolean;
   /** True when signIn.changePassword set a new password before the run failed; absent otherwise. */
@@ -581,8 +585,8 @@ export async function startScriptLane(
   if (opts.keepSessionOnDrift && !r.ok && r.code === 'drift_detected' && run.ctx && !runtime.session.closed) return { run, runtime };
   try {
     if (wantTrace(input.saveTrace, r.ok)) {
-      const trace = await stopTrace(runtime.session, { masker, policy }).catch(() => undefined);
-      if (trace) run = { ...run, result: { ...r, trace } };
+      const kept = await keptTrace(stopTrace(runtime.session, { masker, policy }));
+      if (kept) run = { ...run, result: { ...r, ...kept } };
     }
   } finally {
     await runtime.dispose();

@@ -10,7 +10,13 @@ import { APPROVER, baselineScript, LOCAL, policyFor, SECRETS, signedLaneInput, T
 const TOTAL_PATTERN = 'Showing \\d+[-–]\\d+ of (\\d+)';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
-beforeAll(async () => { portal = await startPortal(); });
+/** The sample site's Shuffle: a seed gives one release. */
+let shuffled: (seed: number) => Record<string, unknown>;
+beforeAll(async () => {
+  portal = await startPortal();
+  // Imported only after startPortal set STATE_FILE: the server module reads it when it loads.
+  ({ shuffled } = await import('n8n-rpa-sandbox/server.js'));
+});
 afterAll(async () => { await portal.close(); });
 beforeEach(() => { portal.reset(); });
 
@@ -92,6 +98,28 @@ describe('agent lane end to end (fake model)', () => {
     expect(healed.proposal.steps.steps.slice(4).map((s) => s.intent)).toEqual(['Open Field Actions', 'Read the rows on this page']);
     expect(healed.confirmed).toBe(true);
     expect(sorted(healed.rows.map((r) => r.id ?? ''))).toEqual(sorted(SANDBOX.bulletins));
+  });
+  it('heals the sample site\'s Shuffle seed 38329: an approved step that matches by its fallback does not fail the proof of a repair step with the same intent', async () => {
+    portal.setState(shuffled(38329));
+    // The release this seed gives: a sidebar without a navigation landmark (the approved "Open Service" matches only by its
+    // fallback, as on every run), the notices moved to a Resources tab, cards, two pages.
+    expect(portal.state()).toMatchObject({ nav: 'sidebar', label: 'Notices & Holds', parent: 'resources', render: 'cards', paginate: true, interrupts: [], mfa: 'none' });
+    const model = fakeModel([
+      clickNamed('Service'), clickNamed('Resources'), clickNamed('Notices & Holds'), use('extract'),
+      clickNamed('Next page »', 'next_page'), use('extract'), done('found', 'seven notices'),
+    ]);
+    const healed = await runTask(signed(baselineScript(portal.url, 1), { model }));
+    if (!healed.ok || healed.lane !== 'agent') throw new Error(JSON.stringify(healed).slice(0, 800));
+    expect(healed.prove?.reasons).toEqual([]);
+    if (!healed.proposal) throw new Error(JSON.stringify(healed).slice(0, 800));
+    expect(healed.confirmed).toBe(true);
+    // The approved "Open Service" (step 4) is kept, and the repair's first step has the same intent.
+    expect(healed.proposal.steps.steps.slice(3, 5).map((s) => s.intent)).toEqual(['Open Service', 'Open Service']);
+    expect(sorted(healed.rows.map((r) => r.id ?? ''))).toEqual(sorted(SANDBOX.bulletins));
+    const v2 = approve(healed);
+    const lane = await runScriptLane(laneInput(v2));
+    expect(lane).toMatchObject({ ok: true, lane: 'script', version: 2 });
+    if (lane.ok) expect(sorted(lane.rows.map((r) => r.id ?? ''))).toEqual(sorted(SANDBOX.bulletins));
   });
   it('heals a release that adds TOTP after the base sign-in: the code folds into the base signIn and the proof passes', async () => {
     // v1 was recorded on a site without MFA: its signIn has no totp.

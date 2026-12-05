@@ -6,10 +6,18 @@
 // shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones.
 //
 // Live numbers (connected machines, open channels, waiting runs, opens a machine did not answer in time, audit
-// deliveries, the leader flag) come from the parts that hold them,
-// through provide(); until a part provides its number it is 0. Database numbers are read with three queries in one
-// read-only transaction whose statement_timeout (SET LOCAL, so it works through a pooler) and per-query driver timeout
-// are timeoutMs; one scrape's read at a time, reused for cacheMs. A read that fails or times out drops its connection.
+// deliveries, the leader flag, the service listener's open connections) come from the parts that hold them, through
+// provide(); until a part provides its number it is 0. The service listener's count is read at each scrape (a source
+// may answer with a promise); when it cannot be read its sample is left out rather than shown as 0. Database numbers
+// are read in one read-only transaction whose statement_timeout (SET LOCAL, so it works through a pooler) and
+// per-query driver timeout are timeoutMs; one scrape's read at a time, reused for cacheMs. A read that fails or times out drops its connection.
+//
+// The audit outbox keeps every event that was not delivered, for good, so its numbers are read through partial indexes
+// that hold only the rows counted (migrations 0001, 0005, 0010 and 0012), never by reading the whole table: a scrape costs
+// the same however many delivered events the outbox holds. With no audit address set nothing waits for delivery (the
+// outbox keeps every event and is the record): the pending and lag gauges are then 0 and not read at all, so the
+// events stored over the years cost the scrape nothing, and an alert on the lag does not fire for an install that
+// delivers nowhere.
 import { sendError } from './http.mjs';
 
 const MACHINE_STATUSES = ['pending', 'active', 'revoked', 'released'];
@@ -22,12 +30,13 @@ const HELP = {
   rpa_control_machines_connected: 'Machines with an authenticated machine leg on this replica.',
   rpa_control_channels_open: 'Data channels open on this replica.',
   rpa_control_runs_waiting: 'Worker connections waiting for a free machine on this replica.',
+  rpa_control_service_connections: 'Connections open on the service listener of this replica (RPA_CONTROL_SERVICE_MAX_CONNECTIONS holds at most).',
   rpa_control_data_channel_open_timeouts_total: 'Opens a machine did not answer with its data channel in time, on this replica since it started.',
   rpa_control_machines: 'Enrolled machines, by status.',
   rpa_control_queue_items: 'Work queue items not finished, by queue and status.',
-  rpa_control_audit_outbox_pending: 'Audit events not yet delivered.',
+  rpa_control_audit_outbox_pending: 'Audit events waiting for delivery to the audit address (0 when no audit address is set: nothing is delivered then).',
   rpa_control_audit_outbox_abandoned: 'Audit events given up after 7 days of failed delivery and kept.',
-  rpa_control_audit_outbox_lag_seconds: 'Age of the oldest audit event not yet delivered (0 when none waits).',
+  rpa_control_audit_outbox_lag_seconds: 'Age of the oldest audit event waiting for delivery (0 when none waits, or when no audit address is set).',
   rpa_control_audit_delivered_total: 'Audit events this replica delivered since it started.',
   rpa_control_audit_delivery_failures_total: 'Audit deliveries (requests) of this replica that failed since it started.',
 };
@@ -40,10 +49,27 @@ const SOURCES = {
   machinesConnected: 'rpa_control_machines_connected',
   channelsOpen: 'rpa_control_channels_open',
   runsWaiting: 'rpa_control_runs_waiting',
+  serviceConnections: 'rpa_control_service_connections',
   openTimeouts: 'rpa_control_data_channel_open_timeouts_total',
   auditDelivered: 'rpa_control_audit_delivered_total',
   auditFailures: 'rpa_control_audit_delivery_failures_total',
   leader: 'rpa_control_leader',
+};
+/** The sources whose sample is left out, not shown as 0, when they give no number: a wrong count would mislead. */
+const LEFT_OUT_WHEN_UNREAD = new Set(['serviceConnections']);
+
+/**
+ * The reads of the audit outbox, each through a partial index (see the top); `control audit` (audit.mjs) reads the same
+ * way. pending: the events waiting for delivery (0005's index on seq, or another of 0001 and 0010 on the same rows).
+ * abandoned: the events given up (0012's index). lag: the age of the event waiting longest, read from the first one
+ * by seq, one step into 0005's index (seq is the order events were stored in; created_at is their transaction's start,
+ * so the two orders differ by a transaction's length at most).
+ */
+const OUTBOX_QUERIES = {
+  pending: 'SELECT count(*) AS pending FROM audit_outbox WHERE delivered_at IS NULL AND abandoned_at IS NULL',
+  abandoned: 'SELECT count(*) AS abandoned FROM audit_outbox WHERE abandoned_at IS NOT NULL',
+  lag: `SELECT extract(epoch FROM now() - created_at) AS lag FROM audit_outbox
+         WHERE delivered_at IS NULL AND abandoned_at IS NULL ORDER BY seq LIMIT 1`,
 };
 
 const QUERIES = {
@@ -54,11 +80,6 @@ const QUERIES = {
              LEFT JOIN items i ON i.queue = q.name AND i.status = s.status
             GROUP BY q.name, s.status
             ORDER BY q.name, s.status`,
-  outbox: `SELECT count(*) FILTER (WHERE abandoned_at IS NULL) AS pending,
-                  count(*) FILTER (WHERE abandoned_at IS NOT NULL) AS abandoned,
-                  extract(epoch FROM now() - min(created_at) FILTER (WHERE abandoned_at IS NULL)) AS lag
-             FROM audit_outbox
-            WHERE delivered_at IS NULL`,
 };
 
 /** A label value in the text format: backslash, double quote and line feed escaped. */
@@ -73,9 +94,13 @@ const num = (v) => {
 export const METRICS_DEFAULTS = Object.freeze({ cacheMs: 5_000, timeoutMs: 3_000 });
 
 /**
- * @param {{ pool: { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> }, cacheMs?: number, timeoutMs?: number }} options
+ * @param {{ pool: { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> }, audit?: { endpoint?: object },
+ *   cacheMs?: number, timeoutMs?: number }} options audit: config.audit; with no endpoint (no audit address) nothing
+ *   waits for delivery, so the pending and lag gauges are 0 and not read. Without the option the outbox is read as with
+ *   an audit address.
  */
-export function createMetrics({ pool, cacheMs = METRICS_DEFAULTS.cacheMs, timeoutMs = METRICS_DEFAULTS.timeoutMs }) {
+export function createMetrics({ pool, audit, cacheMs = METRICS_DEFAULTS.cacheMs, timeoutMs = METRICS_DEFAULTS.timeoutMs }) {
+  const delivers = audit === undefined || audit.endpoint !== undefined;
   const live = Object.fromEntries(Object.keys(SOURCES).map((k) => [k, () => 0]));
   let last; // { at, db }
   let inFlight;
@@ -89,9 +114,14 @@ export function createMetrics({ pool, cacheMs = METRICS_DEFAULTS.cacheMs, timeou
       await q(`SET LOCAL statement_timeout = ${Math.trunc(timeoutMs)}`);
       const machines = await q(QUERIES.machines);
       const queues = await q(QUERIES.queues, [QUEUE_STATUSES]);
-      const outbox = await q(QUERIES.outbox);
+      const outbox = { pending: 0, abandoned: (await q(OUTBOX_QUERIES.abandoned)).rows[0]?.abandoned, lag: 0 };
+      if (delivers) {
+        outbox.pending = (await q(OUTBOX_QUERIES.pending)).rows[0]?.pending;
+        // No row: nothing waits, and the lag is 0.
+        outbox.lag = (await q(OUTBOX_QUERIES.lag)).rows[0]?.lag ?? 0;
+      }
       await q('COMMIT');
-      return { machines: machines.rows, queues: queues.rows, outbox: outbox.rows[0] ?? {} };
+      return { machines: machines.rows, queues: queues.rows, outbox };
     } catch (err) {
       failed = true;
       throw err;
@@ -131,8 +161,9 @@ export function createMetrics({ pool, cacheMs = METRICS_DEFAULTS.cacheMs, timeou
   return {
     /**
      * Gives the function a live number comes from: machinesConnected, channelsOpen, runsWaiting, openTimeouts,
-     * auditDelivered, auditFailures (counts) and leader (boolean). A source that throws or gives no number counts 0.
-     * @param {Partial<Record<keyof typeof SOURCES, () => number | boolean>>} sources
+     * auditDelivered, auditFailures, serviceConnections (counts) and leader (boolean). A function may answer with a
+     * promise. A source that throws or gives no number counts 0; serviceConnections then has no sample.
+     * @param {Partial<Record<keyof typeof SOURCES, () => number | boolean | Promise<number | undefined>>>} sources
      */
     provide(sources) {
       for (const [k, fn] of Object.entries(sources)) {
@@ -153,11 +184,12 @@ export function createMetrics({ pool, cacheMs = METRICS_DEFAULTS.cacheMs, timeou
       for (const [key, name] of Object.entries(SOURCES)) {
         let v;
         try {
-          v = live[key]();
+          v = await live[key]();
         } catch {
-          v = 0;
+          v = undefined;
         }
-        gauge(name, [['', v]]);
+        if (LEFT_OUT_WHEN_UNREAD.has(key) && !(Number.isInteger(v) && v >= 0)) gauge(name, []);
+        else gauge(name, [['', v ?? 0]]);
       }
       if (db) {
         const byStatus = new Map(db.machines.map((r) => [r.status, r.n]));

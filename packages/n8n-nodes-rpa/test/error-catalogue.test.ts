@@ -12,7 +12,7 @@ import {
   CONTROL_MACHINE_GAVE_WORDS, CONTROL_MACHINE_TOO_OLD_GUIDANCE, LOCK_LOST_GUIDANCE, LOGIN_PAGE_GUIDANCE, MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE, OUTCOME_UNKNOWN_WORDS, VALUE_NOT_TAKEN_GUIDANCE,
   writeMarkGuidance, type DecidedBy,
 } from '../nodes/Playwright/errors.js';
-import { ACTION_ADDRESS_GUIDANCE, PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
+import { ACTION_ADDRESS_GUIDANCE, DOWNLOAD_TYPE_GUIDANCE, INVALID_STEPS_GUIDANCE, PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { SIGN_IN_BUDGET_FIX } from '../nodes/Playwright/sign-in-budget.js';
 import { evaluate } from './template-harness.js';
 
@@ -155,6 +155,22 @@ describe('the error catalogue', () => {
     // A busy desktop runner reached directly, and a runner n8n could not use, keep the code's own fix.
     expect(guidanceFor('busy', 'the desktop runner is busy with another run')).toBe(GUIDANCE.busy);
     expect(guidanceFor('runner_unavailable', 'Could not connect to the desktop runner at wss://runner.example.com:8765/rpa/v1')).toBe(GUIDANCE.runner_unavailable);
+  });
+
+  it('names the option for a download type a step does not accept, and the reference for a step document that does not parse', () => {
+    const download = 'Step 4 (Download the invoice): download type image/jpeg is not allowed';
+    expect(guidanceFor('incomplete', download)).toBe(DOWNLOAD_TYPE_GUIDANCE);
+    expect(DOWNLOAD_TYPE_GUIDANCE).toContain('Allowed File Types');
+    // Widening what a run may download is the person's choice.
+    expect(decidedByFor('incomplete', download)).toBe('person');
+    const invalid = 'invalid steps: steps[0] has unknown key "colour"';
+    expect(guidanceFor('policy_violation', invalid)).toBe(INVALID_STEPS_GUIDANCE);
+    expect(INVALID_STEPS_GUIDANCE).toContain('docs/reference/steps.md');
+    expect(decidedByFor('policy_violation', invalid)).toBe('agent');
+    // Other incomplete and not_found messages keep the code's own fix, which says what to check, not only what happened.
+    expect(guidanceFor('incomplete', 'run cancelled')).toBe(GUIDANCE.incomplete);
+    expect(guidanceFor('not_found', 'HTTP 404 at https://portal.example.com/orders')).toBe(GUIDANCE.not_found);
+    for (const code of ['incomplete', 'not_found'] as const) expect(GUIDANCE[code]).toMatch(/details\.log/);
   });
 
   it('holds the fixes Import Steps gives of its own, with who acts on them', () => {

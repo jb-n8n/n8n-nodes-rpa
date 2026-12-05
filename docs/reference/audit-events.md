@@ -146,13 +146,15 @@ sends the outbox to that address:
   of that). The events of the same lane behind them wait too, so the receiver gets each instance's events in the order
   of `seq`.
 - **Too large (`413`).** A receiver that answers `413 Payload Too Large` gets the same events again at once, in a batch
-  of half as many events and half the bytes, halved again on each `413` down to one event. The smaller size is kept
-  for that lane until RPA Control restarts or the lane has nothing waiting; it is not grown back. One event that is still refused alone is too large by itself: it is
-  retried with the backoff above and given up after 7 days, its own days only, while the batch size comes back. The
+  of half as many events and half the bytes, halved again on each `413` down to one event. A size the receiver accepts
+  is kept for that lane until the lane has nothing waiting or RPA Control restarts; it is not grown back step by step.
+  One event that is still refused alone is too large by itself: the lane's batches go back to the size they had before
+  the halving, and that event is retried with the backoff above and given up after 7 days, its own days only. The
   events behind it wait that long at most, then are delivered as usual.
 - **Given up after 7 days.** When a lane's delivery has failed for 7 days in a row (no request of it accepted since),
-  the events of that lane that waited all that time are marked abandoned. They stay in the outbox for good (the database refuses to delete an event
-  that was not delivered), are counted in `rpa_control_audit_outbox_abandoned`, and RPA Control logs it. The events
+  the events of that lane that waited all that time are marked abandoned (RPA Control looks for them once a minute).
+  They stay in the outbox for good (the database refuses to delete an event that was not delivered), are counted in
+  `rpa_control_audit_outbox_abandoned`, and RPA Control logs it. The events
   behind them are tried next, each with its own 7 days. A receiver that refuses one batch for good (a `4xx` other than
   `413` that does not go away) holds back the rest of its lane until then: fix the receiver within the 7 days.
 
@@ -184,16 +186,19 @@ has a gap in `seq`). **The SIEM's copy is the record of truth**, and a gap in `s
 **Without an address**, events are stored and nothing is delivered, given up or deleted: the outbox is then the
 record, and it grows by about one kilobyte per event (two per run). Read it with SQL as the database's owner or
 runtime role, for example `SELECT event FROM audit_outbox WHERE created_at > now() - interval '1 day' ORDER BY seq`.
-Events stored before an address is set are delivered once it is, oldest first.
+Events stored before an address is set are delivered once it is, oldest first. Nothing waits for delivery meanwhile,
+so `rpa_control_audit_outbox_pending` and `rpa_control_audit_outbox_lag_seconds` are `0`, and an alert on the lag
+stays quiet. `control audit` still counts the stored events as its backlog.
 
 **Watching it.** `control audit` (in the image: `entrypoint.sh control audit`; from another computer:
 `npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when (not
 counting the `key.use` of that request itself, so an idle system shows none), how many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
 `ECONNREFUSED` or `ETIMEDOUT`; never the address, the answer or a key). The metrics on the admin listener:
-`rpa_control_audit_outbox_pending` (the backlog), `rpa_control_audit_outbox_lag_seconds` (the age of the oldest
-undelivered event), `rpa_control_audit_outbox_abandoned`, and per replica `rpa_control_audit_delivered_total` and
-`rpa_control_audit_delivery_failures_total`. Alert when the lag passes an hour: the 7 days start with the first
-failure.
+`rpa_control_audit_outbox_pending` (the events waiting for delivery), `rpa_control_audit_outbox_lag_seconds` (the age
+of the oldest of them; both are `0` without an address), `rpa_control_audit_outbox_abandoned`, and per replica
+`rpa_control_audit_delivered_total` and `rpa_control_audit_delivery_failures_total`. Each count is read through an
+index that holds only the events it counts, so a scrape costs the same however many delivered events the outbox
+keeps. Alert when the lag passes an hour: the 7 days start with the first failure.
 
 With two replicas, the one that leads delivers, and a delivery in progress is cut off when it stops leading, before
 the other can lead and deliver (see [Two replicas](../../images/control/README.md#two-replicas)). A takeover is the
@@ -388,7 +393,7 @@ and not delivered.
 down, or no audit address is set), RPA Control refuses that key's next request with `429` and `Retry-After: 60`, and
 stores nothing of it, so one key cannot fill the database. That is about a day of one event a second. The node keeps
 the events in memory and tries again; once the receiver takes events again, RPA Control takes more. `control audit`
-shows the backlog.
+shows the backlog, with or without an address.
 
 **How the node sends them.** The same requests as on the direct route (JSON lines, at most 100 events and 1 MiB, the
 waits between attempts), to `https://<RPA Control>/v1/audit` with `Authorization: Bearer` and the audit key, and no

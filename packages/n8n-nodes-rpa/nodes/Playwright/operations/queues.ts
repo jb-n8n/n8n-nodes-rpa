@@ -115,7 +115,10 @@ async function addItems(ctx: NodeContext, c: QueueClient): Promise<INodeExecutio
         ...(options.deferUntil !== undefined && options.deferUntil !== '' ? { deferUntil: rpaTime(options.deferUntil, 'Defer Until') } : {}),
       };
       checkQueueAddItem(c, queue, item);
-      byQueue.set(queue, [...(byQueue.get(queue) ?? []), { i, item }]);
+      // Pushed into the queue's own list: linear in the input, however many items share one queue.
+      const entries = byQueue.get(queue);
+      if (entries) entries.push({ i, item });
+      else byQueue.set(queue, [{ i, item }]);
     } catch (error) {
       fail(error, i, queue);
     }

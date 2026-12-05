@@ -108,9 +108,11 @@ export async function fakeN8n(o: Options = {}) {
   };
   let n = 0;
   const server = createServer((req, res) => {
-    let body = '';
-    req.on('data', (c) => { body += c; });
+    // Decoded once at the end: a character split across two chunks of a large workflow stays whole.
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => { chunks.push(c); });
     req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
       const url = new URL(req.url ?? '/', 'http://fake');
       state.requests.push({ method: req.method ?? '', path: url.pathname, body });
       o.onRequest?.(state.requests.at(-1)!, state);

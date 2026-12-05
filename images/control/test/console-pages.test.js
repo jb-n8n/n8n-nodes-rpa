@@ -83,6 +83,7 @@ test('every page writes hostile names, versions, bots and people escaped, with n
   const runs = new Map([['m-1', { bot: HOSTILE, version: 3, since: new Date('2026-12-03T09:01:00Z') }]]);
   assertEscaped(htmlText(machinesBody({ machines: [machine], total: 1, runs, query: firstPage, session: admin })), 'machines');
   assertEscaped(htmlText(machineConsequences('revoke', machine, { connected: true, run: runs.get('m-1') })), 'machine confirm');
+  assertEscaped(htmlText(machineConsequences('approve', machine, { connected: true })), 'machine approve confirm');
   const token = { id: '00000000-0000-0000-0000-000000000001', pool: HOSTILE, usesLeft: 1, createdAt: '2026-12-03T09:00:00.000Z', expiresAt: '2026-12-04T09:00:00.000Z', createdBy: HOSTILE, ended: false };
   assertEscaped(htmlText(tokensBody({ tokens: [token], total: 1, query: firstPage, session: admin })), 'tokens');
   const key = twoValueKey({ name: HOSTILE, pools: [HOSTILE], createdBy: HOSTILE });
@@ -211,6 +212,7 @@ test('the confirm pages say exactly what will happen', () => {
   assert.match(connected, /Its run in progress \(bot Invoices version 3\) ends/);
   assert.match(connected, /never accepts that key again/);
   assert.match(htmlText(machineConsequences('release', m, { connected: false })), /not connected now, so no connection is closed/);
+  assert.match(htmlText(machineConsequences('approve', m, { connected: true })), /^<p>Approving <strong>PC-01<\/strong> \(pool finance\) lets it take the pool's runs, with the values those runs send it\. It is connected now and can take a run at once\.<\/p>$/);
   assert.match(htmlText(keyConsequences(twoValueKey(), 3)), /with both its values.*It has 3 connections to RPA Control now/);
   assert.match(htmlText(keyConsequences(twoValueKey({ values: [twoValueKey().values[0]] }), 0)), /with its value.*no connection to RPA Control now/);
   const value = htmlText(valueConsequences(twoValueKey(), OLD_VALUE, 1));
@@ -337,7 +339,7 @@ test('machines: 100 to a page with the count in the heading, search by name, fil
   });
 });
 
-test('machines: approve and release by an operator, revoke by an admin after a confirm page; refused by role and without the CSRF token', { skip: dbSkip, timeout: 60_000 }, async () => {
+test('machines: approve and release by an operator, revoke by an admin after a confirm page; refused by role and without the CSRF token; every action address opened as a GET is its confirm page', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withPages(async ({ base, pool, registry, workerLeg, signedIn }) => {
     const id = await addMachine(pool, 'PC-01', 'pending');
     const v = await signedIn('viewer');
@@ -348,6 +350,20 @@ test('machines: approve and release by an operator, revoke by an admin after a c
     assertPage(await post(base, '/console/machines/PC-01/approve', o, {}, { csrf: null }), 403, 'no CSRF token');
     assertPage(await post(base, '/console/machines/PC-01/approve', o, {}, { csrf: 'x'.repeat(43) }), 403, 'a wrong CSRF token');
     assert.equal(await status(), 'pending', 'nothing changed');
+    // The approve address opened in the address bar (a GET): a confirm page, by role, as release and revoke have.
+    assertPage(await page(base, '/console/machines/PC-01/approve', v), 403, 'a viewer asks to approve');
+    const ask = await page(base, '/console/machines/pc-01/approve', o);
+    assertPage(ask, 200, 'the approve confirm page');
+    assert.match(ask.body, /<h1>Approve PC-01\?<\/h1>/);
+    assert.match(ask.body, /Approving <strong>PC-01<\/strong> \(pool finance\) lets it take the pool's runs, with the values those runs send it\. It is not connected now/);
+    assert.match(ask.body, /<div class="buttons"><form class="inline" method="post" action="\/console\/machines\/PC-01\/approve">.*<button type="submit">Approve PC-01<\/button><\/form><a href="\/console\/machines">Cancel<\/a><\/div>/);
+    assert.equal(await status(), 'pending', 'the confirm page changes nothing');
+    const nope = await page(base, '/console/machines/NOPE/approve', o);
+    assertPage(nope, 404, 'the approve page of no machine');
+    assert.match(nope.body, /There is no machine of this name/);
+    const other = await page(base, '/console/machines/PC-01/other', o);
+    assertPage(other, 404, 'an address that is not an action');
+    assert.doesNotMatch(other.body, /No such machine|no machine of this name/, 'never "no such machine" for one that exists');
     // The first page says how many wait for approval, as a link to that filter; nothing once none does.
     const home = await page(base, '/console', v);
     assertPage(home, 200, 'the first page');
@@ -366,6 +382,9 @@ test('machines: approve and release by an operator, revoke by an admin after a c
     assert.equal(event.via, 'console');
     assert.equal(event.machine.name, 'PC-01');
     assertPage(await post(base, '/console/machines/PC-01/approve', o), 409, 'approved already');
+    const again = await page(base, '/console/machines/PC-01/approve', o);
+    assertPage(again, 409, 'the approve page of an active machine');
+    assert.match(again.body, /PC-01 is active already; there is nothing to do\./);
     // Revoke: an operator is refused, the confirm page too.
     assertPage(await page(base, '/console/machines/PC-01/revoke', o), 403, 'an operator asks to revoke');
     assertPage(await post(base, '/console/machines/PC-01/revoke', o), 403, 'an operator revokes');
@@ -394,6 +413,9 @@ test('machines: approve and release by an operator, revoke by an admin after a c
     assertPage(await page(base, '/console/machines/PC-01/release', o), 200, 'the release confirm page');
     assertPage(await post(base, '/console/machines/PC-01/release', o), 200, 'an operator releases');
     assert.equal(await status(), 'released');
+    const released = await page(base, '/console/machines/PC-01/approve', o);
+    assertPage(released, 409, 'the approve page of a released machine');
+    assert.match(released.body, /PC-01 is released; only a machine pending approval can be approved\./);
     assertPage(await post(base, '/console/machines/NOPE/approve', o), 404, 'no such machine');
   });
 });

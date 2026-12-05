@@ -34,8 +34,16 @@
 // database connection while it waits: a waiting claim is a promise in memory, woken when an item of its queue may have
 // become ready or one of its items left in_progress (an add, a complete, a defer, the sweeper, an admin's resolve), and
 // tried again; it answers [] when waitMs runs out. A client key holds at most QUEUE_NEXT.maxWaitingClaims claims
-// waiting at once (429 rate_limited); a peek answers at once and is not one of them. A replica that stops leading
-// answers every waiting claim 503 not_leader; a stop answers them [] at once.
+// waiting at once (429 rate_limited); a peek answers at once and is not one of them. A waiting claim holds its
+// connection, so a claim that found nothing does not start to wait while the service listener keeps its last
+// connections for short requests (the option crowded, http.mjs): it is answered 429 rate_limited with Retry-After at
+// once instead; a claim that finds items is answered with them as always. A replica that stops leading answers every
+// waiting claim 503 not_leader; a stop answers them [] at once.
+//
+// Adds take turns (ADD_TURNS): at most that many adds are read and worked at once, shared fairly between client keys
+// (one key holds at most one of the two), the others wait in the order they came, before their body is read and
+// holding no database connection. An add may be 16 MiB, and reading, decoding and
+// parsing it takes several times that in memory, so the turns, not the number of callers, bound what adds hold.
 //
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
 // queue.item.review (reason submitted or lock_expired), queue.item.resolve, and queue.peek (written on its own). Events
@@ -46,6 +54,7 @@ import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT } from '../protocol/limits.mjs';
 import {
   parseClientKey, parseItemPath, parseQueueAdd, parseQueueClaim, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueuePath,
+  requestHeaders,
 } from '../protocol/messages.mjs';
 import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
@@ -59,6 +68,16 @@ import { foldName, foldSql } from './names.mjs';
 export const SWEEP = Object.freeze({ intervalMs: 5_000, batch: 500, batchesPerRound: 20, msPerJob: 2_000 });
 /** The admin API's list: items per page at most. */
 export const ADMIN_PAGE = 100;
+/**
+ * Adds read and worked at once; the next waits for a turn before its body is read. An add's body is at most
+ * QUEUE_LIMITS.maxAddBytes (16 MiB), and at its largest one add holds about 110 MiB at its peak: the body as it
+ * arrives (16 MiB) and joined into one buffer (16 MiB), the text (16 MiB, 32 MiB when a character needs two bytes in
+ * memory), and the parsed JSON (up to about 48 MiB for ordinary payloads). The leader with every connection its
+ * service listener allows by default (8,192) holds about 650 MiB, so two turns come to about 650 + 2 x 110 = 870 MiB,
+ * under the container's 1 GiB, where three (980 MiB) would leave no room. A small add takes the same turns: it waits only while two adds are in progress, or
+ * while its own client key has one in progress (fairness between client keys: one key holds one of the two turns).
+ */
+export const ADD_TURNS = 2;
 
 export const QUEUE_MESSAGES = Object.freeze({
   unauthorized: 'The client key is not valid.',
@@ -66,6 +85,7 @@ export const QUEUE_MESSAGES = Object.freeze({
   audit_key: 'This client key is an audit key: it only posts audit events.',
   lock_lost: 'The lock token is not this item\'s, there is no such item, or its lock ran out.',
   rate_limited: `This client key has ${QUEUE_NEXT.maxWaitingClaims} claims waiting already.`,
+  crowded: 'No item is ready, and RPA Control keeps its last connections for short requests, so this claim does not wait; try again.',
   too_large: 'The request body is larger than this route accepts.',
   internal_error: 'RPA Control could not answer this request.',
   defer_window: `until must be ${QUEUE_LIMITS.minDeferSeconds} seconds to ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of RPA Control's clock.`,
@@ -143,8 +163,87 @@ class Refused extends Error {
 
 /** The protocol's refusal of a body that does not parse: its code's status, naming the first wrong field. */
 function refusedBody(err) {
-  const where = err.field === '$' ? 'the body is not a JSON object' : `the field ${err.field} is missing or not valid`;
+  const where = err.field === '$'
+    ? (err.code === 'too_large' ? 'the body is too large' : 'the body is not a JSON object')
+    : `the field ${err.field} is ${err.code === 'too_large' ? 'too large' : 'missing or not valid'}`;
   return new Refused(CONTROL_ERRORS[err.code].http, err.code, `The request is not valid: ${where}.`);
+}
+
+/**
+ * Turns of a fixed count, shared fairly between client keys: one key holds at most half of them (rounded up), and
+ * never all of them when there is more than one. Turns are
+ * given in the order asked, to the first in line whose key may hold one more: a key's adds keep their order among
+ * themselves, and one that waits for its own key's turn takes no place another key could use. take(key, req, res)
+ * resolves to the turn's release once one is given, or to undefined when the request's connection closed first: it
+ * then holds no place. A turn that comes free while its next taker's connection has closed goes to the one after.
+ */
+export function createTurns(count) {
+  const perKey = count > 1 ? Math.min(Math.ceil(count / 2), count - 1) : 1;
+  let free = count;
+  /** Turns held per key. */
+  const heldBy = new Map();
+  /** Those waiting, oldest first: { key, hand }, hand() gives it a turn (or nothing when its connection closed). */
+  const waiting = [];
+  const held = (key) => heldBy.get(key) ?? 0;
+  const room = (key) => free > 0 && held(key) < perKey;
+  const gone = (req) => req.destroyed || req.socket?.destroyed === true;
+  /** A turn for key, and its release (callable once: a second call would give back a turn twice). */
+  function grant(key) {
+    free--;
+    heldBy.set(key, held(key) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      free++;
+      if (held(key) === 1) heldBy.delete(key);
+      else heldBy.set(key, held(key) - 1);
+      pass();
+    };
+  }
+  /** Gives free turns to the first in line whose key has room; the others keep their places. */
+  function pass() {
+    for (let i = 0; i < waiting.length && free > 0;) {
+      if (!room(waiting[i].key)) {
+        i++;
+        continue;
+      }
+      waiting.splice(i, 1)[0].hand();
+    }
+  }
+  return {
+    /** Turns in use. */
+    get busy() {
+      return count - free;
+    },
+    /** Requests waiting for a turn. */
+    get waiting() {
+      return waiting.length;
+    },
+    /** Turns one key may hold at once. */
+    perKey,
+    take(key, req, res) {
+      if (gone(req)) return Promise.resolve(undefined);
+      // No one in line has room (pass() gave every turn it could), so a taker with room is not ahead of anyone.
+      if (room(key)) return Promise.resolve(grant(key));
+      return new Promise((resolve) => {
+        const entry = {
+          key,
+          hand: () => {
+            res.off('close', left);
+            resolve(gone(req) ? undefined : grant(key));
+          },
+        };
+        const left = () => {
+          const at = waiting.indexOf(entry);
+          if (at !== -1) waiting.splice(at, 1);
+          resolve(undefined);
+        };
+        waiting.push(entry);
+        res.once('close', left);
+      });
+    },
+  };
 }
 
 /** Reads and parses a body of at most maxBytes, or throws Refused. */
@@ -172,20 +271,24 @@ function sizeRefusal(err, field) {
  * @param {{ pool: { query: Function }, writes: { query: Function, connect: Function }, log: any,
  *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[] } | undefined>,
  *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
- *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number }} options pool: reads;
+ *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number,
+ *   crowded?: () => Promise<boolean> }} options pool: reads;
  *   writes: the leader's checked writes (leader.mjs fenced); actor: who the sweeper's events name (the replica); now:
  *   the wall clock the defer window is checked against; sweepMs: how often the sweeper runs (0: only when sweep() is
  *   called); sweepLimits: a round's batch, batches and time per job (tests make them small); clock: the monotonic
- *   clock a job's time is measured on
+ *   clock a job's time is measured on; crowded: whether the service listener keeps its last connections for short
+ *   requests now (http.mjs createListener's crowded; never, when absent)
  */
 export function createQueues({
   pool, writes, log, lookupClientKey, audit, leading = () => true, actor = () => 'replica:unknown', now = Date.now, sweepMs = SWEEP.intervalMs,
-  sweepLimits = SWEEP, clock = () => performance.now(),
+  sweepLimits = SWEEP, clock = () => performance.now(), crowded = async () => false,
 }) {
   /** Waiting claims: { queue (folded name), wake(reason) }. */
   const waiters = new Set();
   /** Waiting claims per client key id. */
   const waitingByKey = new Map();
+  /** The adds' turns (ADD_TURNS). */
+  const addTurns = createTurns(ADD_TURNS);
   let closed = false;
 
   /** Wakes the claims waiting on a queue (its stored or folded name): an item may be ready, or a slot free. */
@@ -198,7 +301,7 @@ export function createQueues({
   async function clientOf(req) {
     let key;
     try {
-      key = parseClientKey(req.headers);
+      key = parseClientKey(requestHeaders(req));
     } catch {
       throw new Refused(401, 'unauthorized', QUEUE_MESSAGES.unauthorized);
     }
@@ -341,6 +444,7 @@ export function createQueues({
     const granted = Math.min(request.lockSeconds, queue.visibility_s);
     const deadline = performance.now() + request.waitMs;
     let signalled = false;
+    let waited = false;
     let ended;
     let wakeUp = () => {};
     const waiter = {
@@ -369,6 +473,12 @@ export function createQueues({
         }
         const left = deadline - performance.now();
         if (items.length > 0 || left <= 0 || ended !== undefined || closed) return items;
+        // Before the first wait: a waiting claim holds its connection, and the listener's last ones are kept for short
+        // requests. A wake meanwhile is kept in `signalled`.
+        if (!waited) {
+          waited = true;
+          if (await crowded()) throw new Refused(429, 'rate_limited', QUEUE_MESSAGES.crowded);
+        }
         if (!signalled) {
           await new Promise((resolve) => {
             const timer = setTimeout(resolve, left);
@@ -508,8 +618,18 @@ export function createQueues({
     }
     const queue = await queueOf(client, path.queue);
     if (path.action === 'items') {
-      const request = await parsedBody(req, QUEUE_LIMITS.maxAddBytes, parseQueueAdd);
-      return ctx.json(200, await add(client, queue, request));
+      // The key and the queue are checked first; then the add waits for its turn (shared fairly between client keys,
+      // so the key is known before anything else is read) with its body unread (TCP holds the sender back) and no
+      // database connection. One that waits past the listener's request time limit is ended by
+      // the listener; one whose caller goes away leaves the line.
+      const release = await addTurns.take(client.id, req, res);
+      if (release === undefined) return undefined;
+      try {
+        const request = await parsedBody(req, QUEUE_LIMITS.maxAddBytes, parseQueueAdd);
+        return ctx.json(200, await add(client, queue, request));
+      } finally {
+        release();
+      }
     }
     const request = await parsedBody(req, CONTROL_LIMITS.maxControlMessageBytes, parseQueueClaim);
     if (request.peek === true) return ctx.json(200, { items: await peek(client, queue, request) });
@@ -743,6 +863,10 @@ export function createQueues({
     /** Claims waiting now (all keys). */
     get waiting() {
       return waiters.size;
+    },
+    /** The adds: those read and worked now (at most ADD_TURNS), and those waiting for their turn. */
+    get adds() {
+      return { busy: addTurns.busy, waiting: addTurns.waiting };
     },
     /** A replica that stops leading: every waiting claim is answered 503 not_leader. */
     endAll() {

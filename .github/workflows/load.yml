@@ -3,7 +3,8 @@
 # docs/reference/capacity.md come from a run of this workflow. Not on every pull request: on demand, and on a pull
 # request that changes the load script or this file. Fails only on correctness (a step run twice, two leaders at once,
 # a machine not back within 30 s of the kill); memory and latency are reported in the run's summary and in the
-# artifact control-load (the table and the JSON). Uses no repository secrets: every key, password and certificate is
+# artifact control-load (the table and the JSON); the job sweep measures memory against machines up to the machines'
+# share of the connection cap, and with a larger fleet (artifact control-load-sweep, a folder for each). Uses no repository secrets: every key, password and certificate is
 # made at run time and never printed. Actions are pinned by full commit SHA (the same ones as ci.yml).
 name: load
 
@@ -61,4 +62,69 @@ jobs:
         with:
           name: control-load
           path: ${{ runner.temp }}/control-load
+          if-no-files-found: warn
+
+  # The leader's memory against machines (RPA_LOAD_SWEEP, control-load.mjs), with the product's 1 GiB limit, in two
+  # stacks one after the other. The product's defaults (a cap of 8,192 connections, three quarters of it for machines):
+  # every machine busy with runs waiting (300 and 1,000 machines), then 1,000, 2,000, 4,000 and 6,000 machines with runs
+  # in flight at each, then the machines' share (6,144) and machines past it. A larger fleet (a cap of 12,288, a share
+  # of 9,216): 8,000 machines with runs in flight. A count the leader does not hold is reported, not failed; at the
+  # share, /healthz on the service listener and a run must keep working. On a runner of its own, in parallel with the
+  # job above.
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter n8n-rpa-engine build
+      - name: RPA Control's memory against machines, the product's defaults, up to the machines' share
+        env:
+          RPA_LOAD_OUT: ${{ runner.temp }}/control-load-sweep/defaults
+          RPA_LOAD_SWEEP: "1000,2000,4000,6000"
+          RPA_LOAD_STEADY_S: "30"
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: bash deploy/test/control-load.sh
+      - name: RPA Control's memory with a larger fleet (a cap of 12,288)
+        if: ${{ !cancelled() }}
+        env:
+          RPA_LOAD_OUT: ${{ runner.temp }}/control-load-sweep/larger-fleet
+          RPA_LOAD_SWEEP: "8000"
+          RPA_LOAD_SERVICE_MAX_CONNECTIONS: "12288"
+          RPA_LOAD_DISPATCH: ""
+          RPA_LOAD_CAP_TEST: "0"
+          RPA_LOAD_STEADY_S: "30"
+          # The load process holds 8,000 machines.
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: bash deploy/test/control-load.sh
+      - name: The tables in the run's summary
+        if: ${{ !cancelled() }}
+        env:
+          OUT: ${{ runner.temp }}/control-load-sweep
+        run: |
+          {
+            echo "## RPA Control's memory against machines (1 GiB)"
+            echo
+            echo "Commit ${GITHUB_SHA}, runner ${RUNNER_OS} ${ImageOS:-} ($(nproc) CPUs, $(free -g | awk '/^Mem:/ {print $2}') GiB)."
+            echo
+            echo "### The product's defaults: a cap of 8,192 connections, 6,144 of them for machines"
+            echo
+            cat "$OUT/defaults/control-load.md" 2>/dev/null || echo "No table: the measurement did not get that far (see the log)."
+            echo
+            echo "### A larger fleet: a cap of 12,288 connections, 9,216 of them for machines"
+            echo
+            cat "$OUT/larger-fleet/control-load.md" 2>/dev/null || echo "No table: the measurement did not get that far (see the log)."
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: control-load-sweep
+          path: ${{ runner.temp }}/control-load-sweep
           if-no-files-found: warn

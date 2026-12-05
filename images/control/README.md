@@ -34,7 +34,9 @@ step first, see below) and opens two listeners:
 
 Each listener serves only its own paths: an admin path is `404` on the service listener and the reverse. `GET /healthz`
 is on both: `200 {"status":"ok"}` while the process runs and has a database connection, `503 {"status":"unavailable"}`
-with `Retry-After: 5` otherwise (and while it shuts down). It is true on every replica, leader or not. Every answer of
+with `Retry-After: 5` otherwise (and while it shuts down). It is true on every replica, leader or not. The check has a
+database connection of its own, which the service's work never takes, so a replica whose pool is busy is still
+healthy. Every answer of
 both listeners carries `Cache-Control: no-store`, so no cache in between serves one client's answer to another.
 
 **On Kubernetes**, point the liveness and readiness probes at `/healthz` on the service listener (port 8080 by
@@ -53,15 +55,25 @@ the service at start with one log line and exit code 1.
 up ([Two replicas](#two-replicas)); the listeners stop
 taking connections and requests in progress get 5 seconds, then the HTTP connections left are closed; the long-lived
 connections (WebSockets) are closed by their parts, each part within 5 seconds; whatever is still open after 1 more
-second is cut; the database pool is closed (5 seconds at most); it exits 0. A second signal during the stop exits at
+second is cut; the database connections are closed (5 seconds at most); it exits 0. A second signal during the stop exits at
 once with code 1, and a stop that has not finished after 20 seconds exits with code 1. A stop signal that arrives
 while the service starts stops it as soon as it has started. `SIGUSR1` does nothing.
 
 **Request limits.** Each listener closes a connection whose request head has not arrived within 10 s, whose request has
 not arrived within 30 s, or that stays idle between requests for 5 s (checked every second). A request head is at most
-16 KiB and 100 header fields (more: `431`). A refusal before the body is read (`404`, `405`, `413`, `431`) closes the
-connection. The service listener holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections; past that, a new
-connection is closed at once. Limits per client address are part of the machine leg.
+16 KiB and 100 header fields (more: `431`). The body of an enrollment (`POST /v1/enroll`, the one request made before
+the caller has any identity) is read up to 16 KiB (more: `413` `too_large`). A refusal before the body is read (`404`,
+`405`, `413`, `431`) closes the connection. The service listener holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections; past that, a new
+connection is closed at once. Within that limit, machines hold at most three quarters of the connections (6,144 of the
+default 8,192), so that runs always have room: the next machine is refused with `429` `too_many_connections` and
+`Retry-After: 1`, and connects when one leaves. The last 64 connections (an eighth of the setting when that is less)
+are kept for short requests such as `/healthz`, an add or a complete, so that the health checks of the chart, the load
+balancer and compose are answered on a busy service: while the other connections are in use, a new WebSocket upgrade
+(a machine, a worker's connect, a data channel) is refused with `429` `too_many_connections` and `Retry-After: 1`, and
+a work queue claim that finds no item is answered `429` `rate_limited` at once instead of waiting. To see how close a
+replica is to the limit, watch `rpa_control_service_connections` against `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`, and
+`rpa_control_machines_connected` against three quarters of it ([Metrics](#metrics)). Limits per client address are
+part of the machine leg.
 
 **Database time limits.** Connecting (or waiting for a free pooled connection): 5 s. One query: 15 s, after which the
 connection is closed rather than reused (the health check uses 2 s, the metrics read 3 s). TCP keep-alive probes a
@@ -80,9 +92,13 @@ secret file must be a regular file (not a directory, pipe or device) of at most 
 
 An `RPA_CONTROL_` name that is not a setting is refused at start when it is close to one (the same after removing
 underscores, case and a plural ending, or at most two letters away: `RPA_CONTROL_REQUIRE_POLICIES`), and the message
-names the setting meant, so a misspelt switch cannot quietly leave its default in place. Any other unknown name is
-logged at error level and ignored, so the previous release still starts with the next release's settings during a
-rollback.
+names the setting meant, so a misspelt switch that reaches RPA Control cannot quietly leave its default in place. Any
+other unknown name is logged at error level and ignored, so the previous release still starts with the next release's
+settings during a rollback. The check applies to every name in RPA Control's environment. The compose stack
+(`docker-compose.yml`) passes RPA Control only the names it lists, never the rest of `.env` (other services' secrets are
+in it), so a name misspelt in `.env` never reaches RPA Control and nothing refuses it. After a change of `.env`, check
+the start-up line `started`, which lists the switches in force (`requirePolicy`, `approveNewMachines`), or the last
+line of `control machines`, which says whether new machines wait for approval.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -90,13 +106,13 @@ rollback.
 | `RPA_CONTROL_DATABASE_URL_FILE` | A file holding the `postgres://` URL of the runtime role, password included. | one of these two is required |
 | `RPA_CONTROL_DATABASE_URL` | The `postgres://` URL without a password (refused with one). | |
 | `RPA_CONTROL_DATABASE_PASSWORD_FILE` | A file holding the password, for a URL that has none. | none |
-| `RPA_CONTROL_DATABASE_POOL_MAX` | Database connections at most, 1 to 100. | `10` |
+| `RPA_CONTROL_DATABASE_POOL_MAX` | Database connections of the pool the service's work uses, at most, 1 to 100. A replica opens two more: one for the lease ([Two replicas](#two-replicas)) and one for `/healthz`. | `10` |
 | `RPA_CONTROL_ALLOW_NEWER_SCHEMA` | `1`: start on a database migrated by the next release (a rollback by one release; see Migrations). | `0` |
 | `RPA_CONTROL_SERVICE_LISTEN` | `[host:]port` of the service listener (an IPv6 host in brackets). | `8080`, every address |
 | `RPA_CONTROL_TLS_CERT_FILE` | A file holding the service listener's certificate chain in PEM, the server's own certificate first (64 KiB at most). With `RPA_CONTROL_TLS_KEY_FILE` the service listener serves HTTPS and WSS itself. | none: plain HTTP |
 | `RPA_CONTROL_TLS_KEY_FILE` | A file holding that certificate's private key in PEM, unencrypted: a secret file like the others. Set both or neither. | none |
 | `RPA_CONTROL_TLS_POST_QUANTUM` | `prefer` or `require` ([Post-quantum key exchange](#post-quantum-key-exchange)). `prefer`: Node's own key exchange groups, the hybrid post-quantum `X25519MLKEM768` first when the client has it, a classical group otherwise. `require`: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (`X25519MLKEM768`, `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`) and refuses every other client. `require` needs the two TLS files above. | `prefer` |
-| `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` | Connections the service listener holds at most, 64 to 65536. | `8192` |
+| `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` | Connections the service listener holds at most, 64 to 65536. Machines take at most three quarters of them, and the last 64 are kept for short requests (Request limits, under [Running the service](#running-the-service)). Size it as the larger of machines / 0.75 and machines + 2 x runs at once + connects and claims waiting + 64. | `8192` |
 | `RPA_CONTROL_ADMIN_LISTEN` | `[host:]port` of the admin listener; must be another port. A port alone means every address. | `127.0.0.1:8081` |
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |
@@ -206,12 +222,13 @@ database cannot be read they are left out and `rpa_control_database_up` is `0`.
 | `rpa_control_machines_connected` | Machines with an authenticated connection to this replica |
 | `rpa_control_channels_open` | Data channels open on this replica |
 | `rpa_control_runs_waiting` | Workers waiting for a free machine on this replica |
+| `rpa_control_service_connections` | Connections open on the service listener of this replica, at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`; left out of a scrape when the count cannot be read |
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started; each one is also logged as `machine did not open its data channel` with the machine id |
 | `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
 | `rpa_control_queue_items{queue,status}` | Work queue items by queue and status (`new`, `deferred`, `in_progress`, `review`) |
-| `rpa_control_audit_outbox_pending` | Audit events not yet delivered |
+| `rpa_control_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set: nothing is delivered then) |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery (kept) |
-| `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event not yet delivered |
+| `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries (requests) of this replica that failed since it started |
 
@@ -275,7 +292,10 @@ key or address. `src/machines-route.mjs`; the protocol document has the answer.
 `/extend` and `/defer` on the service listener, with a client key that names the queue (an audit key, which only posts
 audit events, is refused 403 `forbidden` by name) ([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
 replica that leads. A waiting claim holds no database connection: it waits in memory and is tried again when an item
-of its queue may be ready. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
+of its queue may be ready. At most two adds are read and worked at once, so that a few adds of up to 16 MiB cannot
+use up the replica's memory. The turns are shared fairly between client keys: one key holds at most one of them. The
+others wait for their turn in the order they came, with their body not yet read and no database connection, and an
+add that waits past the 30 s request limit ends as any slow request does. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
 `queue.item.review`, an alert), deferred items whose time came to `new`, and deletes `done` and `failed` items older
 than the queue's retention (30 days). Each of the three takes batches of 500, each in its own transaction, and another
 while a batch comes back full, up to 20 batches or 2 seconds a round, so up to 10,000 items of each every 5 seconds
@@ -298,8 +318,11 @@ answer.
 
 ### Admin API
 
-`/v1/admin/*` on the admin listener only: `tokens` (GET: the newest 200 tokens, each with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
-`machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
+`/v1/admin/*` on the admin listener only: `tokens` (GET: every token that can still be used, then the newest ended
+ones, 200 in all at least, each with `ended`, never a token or hash, and `endedNotShown`, how many ended ones are left
+out; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
+`machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them, and
+`approveNewMachines`, whether a new machine waits for approval; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
 connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
@@ -317,12 +340,15 @@ releasing or revoking a machine each write an audit event in the same transactio
 admin key are counted and written as one `key.use` event per minute.
 
 To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
-token itself) and `control token revoke <id>` (or POST `/v1/admin/tokens/<id>/revoke`) ends it at once: it is refused at
-enrollment like an unknown one, a second call answers the same, and the first writes an audit event `token.revoke`.
+token itself): every token that can still be used, then the newest ended ones, 200 lines in all at least, and a last
+line that says how many older ended tokens it leaves out. `control token revoke <id>` (or POST
+`/v1/admin/tokens/<id>/revoke`) ends one at once: it is refused at enrollment like an unknown one, a second call answers
+the same, and the first writes an audit event `token.revoke`.
 
 If the admin key has expired, the command line says so before it sends anything, and the service logs one warning at
-start: set `RPA_CONTROL_ADMIN_KEY_EXPIRES` to a future time and restart RPA Control. A caller of the API always gets the
-same 401.
+start: set `RPA_CONTROL_ADMIN_KEY_EXPIRES` to a future time and start RPA Control again with the new value. The
+setting is read when RPA Control's container is made, so on the compose stack that is `docker compose --profile desktop
+up -d`, not `docker compose restart`. A caller of the API always gets the same 401.
 
 To turn off a client key that leaked, revoke it by its id (`control key list` shows the ids, never a key): `control key
 revoke <id>`, or POST `/v1/admin/client-keys/<id>/revoke`. It sets `revoked_at` once (a second call answers the same and
@@ -431,6 +457,8 @@ vanished). `src/leader.mjs` has the details.
   machine and worker connection, and nothing leads until the database answers again; then a replica takes the lease
   (10 s after its last renewal, on the database's clock). A run on a resumable data channel continues only if the
   database is back within the run's lease, 60 s by default; any other run in progress ends with an unknown outcome.
+  Meanwhile every request but `/healthz` and `/metrics`, and every `control` command, is answered `not_leader`, as
+  during a takeover: the log line `could not reach the leader row` says it is the database.
 - **Clocks.** The 3 s between the fence (7 s) and the takeover (10 s) are the margin that keeps two replicas from
   serving at once. It assumes that the database's clock does not jump forward by 3 s or more during a lease (keep the
   database servers on NTP, also across a Postgres failover) and that a replica's timers are not late by that much; a

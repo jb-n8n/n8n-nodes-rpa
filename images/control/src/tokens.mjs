@@ -51,22 +51,32 @@ export async function createToken(db, { createdBy, ...request }) {
   return Object.defineProperty(made, 'token', { value: secret, enumerable: false });
 }
 
-/** The most tokens the list shows. */
+/** The list shows this many tokens, or every token that can still be used when there are more of those. */
 export const TOKEN_LIST_LIMIT = 200;
 
 /** SQL that is true for a token that has ended: no use left (used up or ended by an admin), or expired. */
 export const TOKEN_ENDED_SQL = '(uses_left = 0 OR expires_at <= now())';
 
 /**
- * The enrollment tokens, newest first (at most TOKEN_LIST_LIMIT), without their hashes. `ended`: no use is left (used
- * up or ended by an admin) or the token has expired.
+ * The enrollment tokens without their hashes: every token that can still be used, newest first, then the newest ended
+ * ones, up to TOKEN_LIST_LIMIT in all. A token that can be used is never left out, so it can always be found and
+ * ended. `ended`: no use is left (used up or ended by an admin) or the token has expired. `endedNotShown`: how many
+ * tokens the list leaves out, all of them ended (and older than the ended ones it shows). One statement, so the
+ * count and the rows agree.
+ * @returns {Promise<{ tokens: object[], endedNotShown: number }>}
  */
 export async function listTokens(db) {
   const { rows } = await db.query(
-    `SELECT id, pool, uses_left, created_at, expires_at, created_by, ${TOKEN_ENDED_SQL} AS ended FROM tokens ORDER BY created_at DESC, id LIMIT $1`,
+    `SELECT id, pool, uses_left, created_at, expires_at, created_by, ended, (count(*) OVER ())::int AS total
+       FROM (SELECT id, pool, uses_left, created_at, expires_at, created_by, ${TOKEN_ENDED_SQL} AS ended FROM tokens) t
+      ORDER BY ended, created_at DESC, id
+      LIMIT GREATEST($1::int, (SELECT count(*) FROM tokens WHERE NOT ${TOKEN_ENDED_SQL}))`,
     [TOKEN_LIST_LIMIT],
   );
-  return rows.map((r) => ({ id: r.id, pool: r.pool, usesLeft: r.uses_left, createdAt: r.created_at.toISOString(), expiresAt: r.expires_at.toISOString(), ended: r.ended, createdBy: r.created_by }));
+  return {
+    tokens: rows.map((r) => ({ id: r.id, pool: r.pool, usesLeft: r.uses_left, createdAt: r.created_at.toISOString(), expiresAt: r.expires_at.toISOString(), ended: r.ended, createdBy: r.created_by })),
+    endedNotShown: rows.length === 0 ? 0 : rows[0].total - rows.length,
+  };
 }
 
 /**

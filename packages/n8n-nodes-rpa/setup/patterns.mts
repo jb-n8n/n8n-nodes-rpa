@@ -261,16 +261,17 @@ export const PATTERNS: readonly Pattern[] = [
     name: 'queue-work-items',
     summary:
       'one Windows desktop bot through RPA Control that works the items of a queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
-      + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead.',
+      + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead. '
+      + 'A run refused because every machine of the pool was in use defers the item for a minute with its attempt, so a lack of capacity never fails it.',
     code: queueWorkCode,
     json: queueWorkJson,
     fill: [
       QUEUE('queue-add-items', 'RPA Queue Trigger'),
-      CONTROL('RPA Queue Trigger', 'The RPA Control credential whose client key names the queue and the pool. Bind the same one on Extend lock, Run steps, Complete done, Complete business failure and Complete system failure.'),
+      CONTROL('RPA Queue Trigger', 'The RPA Control credential whose client key names the queue and the pool. Bind the same one on Extend lock, Run steps, Defer a minute, Complete done, Complete business failure and Complete system failure.'),
       {
         node: 'RPA Queue Trigger',
         field: 'itemsAtOnce',
-        why: 'How many items of the queue run at the same time: 1 as it comes, often the number of machines in the pool. Ask the person.',
+        why: 'How many items of the queue run at the same time: 1 as it comes. At most the number of machines in the pool and the executions n8n runs at once for this workflow: an item that waits in n8n for a free execution past its Lock Time goes to review. Ask the person.',
         decidedBy: 'agent',
       },
       approvedSteps('Get active steps'),
@@ -296,7 +297,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Complete system failure',
         field: 'submitted',
-        why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. The person decides.',
+        why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. A run refused for lack of capacity never comes here: Defer a minute gives the item back. The person decides.',
         decidedBy: 'person',
       },
     ],

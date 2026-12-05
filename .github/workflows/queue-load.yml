@@ -2,7 +2,9 @@
 # drained, long polls at the cap, a backlog of a million, claimers that die, PostgreSQL restarted and the leader killed in
 # the middle of a drain, the retention sweep under volume. The numbers of the Work queues section of
 # docs/reference/capacity.md come from a run of this workflow. Not a check of pull requests, so it adds no minute to
-# their round: on demand, on a push to a branch load/**, and once a week. Fails only when an invariant broke (an item
+# their round: on demand, on a push to a branch load/**, and once a week. The weekly run measures the weekly phases; a
+# push to a branch load/** measures the limits (knee, multi, defer, payload: see queue-load.mjs) on a stack of their
+# own; on demand, the input phases names them (empty: the weekly ones). Fails only when an invariant broke (an item
 # lost, handed out twice or left in progress, a count that does not add up); rates and latencies are reported in the
 # run's summary and in the artifact queue-load (the table and the JSON). Uses no repository secrets: every key, password
 # and certificate is made at run time and never printed. Actions are pinned by full commit SHA (the same ones as ci.yml).
@@ -14,6 +16,11 @@ on:
   schedule:
     - cron: "41 4 * * 1"
   workflow_dispatch:
+    inputs:
+      phases:
+        description: "Phases of queue-load.mjs, comma separated (empty: the weekly ones; the limits: knee,multi,defer,payload)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -37,16 +44,18 @@ jobs:
       - name: The work queues under load and under failure
         env:
           RPA_QLOAD_OUT: ${{ runner.temp }}/queue-load
+          RPA_QLOAD_PHASES: ${{ github.event_name == 'workflow_dispatch' && inputs.phases || github.event_name == 'push' && 'knee,multi,defer,payload' || '' }}
         run: bash images/control/test/load/queue-load.sh
       - name: The table in the run's summary
         if: ${{ !cancelled() }}
         env:
           OUT: ${{ runner.temp }}/queue-load
+          PHASES: ${{ github.event_name == 'workflow_dispatch' && inputs.phases || github.event_name == 'push' && 'knee,multi,defer,payload' || '' }}
         run: |
           {
             echo "## Work queues under load and under failure"
             echo
-            echo "Commit ${GITHUB_SHA}, runner ${RUNNER_OS} ${ImageOS:-} ($(nproc) CPUs, $(free -g | awk '/^Mem:/ {print $2}') GiB)."
+            echo "Commit ${GITHUB_SHA}, runner ${RUNNER_OS} ${ImageOS:-} ($(nproc) CPUs, $(free -g | awk '/^Mem:/ {print $2}') GiB), phases ${PHASES:-the weekly ones}."
             echo
             cat "$OUT/queue-load.md" 2>/dev/null || echo "No table: the measurement did not get that far (see the log)."
           } >>"$GITHUB_STEP_SUMMARY"

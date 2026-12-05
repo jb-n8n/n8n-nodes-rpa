@@ -25,7 +25,7 @@
 // machine.enroll with the alert flag. The token is never logged, put in an event or a message.
 import { randomBytes } from 'node:crypto';
 import { ControlProtocolError } from '../protocol/errors.mjs';
-import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
+import { CONTROL_ERRORS, ENROLL_LIMITS } from '../protocol/limits.mjs';
 import { nameKey, parseEnrollRequest, signedText, verifySignature } from '../protocol/messages.mjs';
 import { recordEvent } from './audit.mjs';
 import { foldName, foldSql } from './names.mjs';
@@ -57,11 +57,14 @@ export const PREREAD_BODY = Symbol('rpa-control.preread-body');
 
 /**
  * A request's body, at most maxBytes: a Buffer, or undefined when it is larger (a declared Content-Length over the
- * limit is refused before anything is read). A body read already (PREREAD_BODY) is that body.
+ * limit is refused before anything is read). A body read already (PREREAD_BODY) is that body. A request whose
+ * connection closed before this was called is an error at once: its 'close' has passed, and waiting for it would wait
+ * for ever (a queue add that waited for its turn, queues.mjs).
  */
 export function readBody(req, maxBytes) {
   const preread = req[PREREAD_BODY];
   if (preread !== undefined) return Promise.resolve(preread.length > maxBytes ? undefined : preread);
+  if (req.destroyed) return Promise.reject(Object.assign(new Error('the request ended before its body'), { code: 'ECONNRESET' }));
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > maxBytes) {
@@ -201,14 +204,15 @@ export async function enroll(db, request, options) {
 /**
  * The route: POST /v1/enroll. Answers 200 { machineId, name, pool, status }, or the protocol's refusal (400
  * invalid_message naming the first wrong field, 413 too_large, 403 token_invalid, 400 proof_invalid, 409 name_taken,
- * 410 machine_revoked). The body is read up to the protocol's control message limit before it is parsed.
+ * 410 machine_revoked). The body is read up to ENROLL_LIMITS.maxBodyBytes (16 KiB) before it is parsed: a caller with
+ * no identity yet cannot make RPA Control hold more of its request than an enrollment needs.
  * @param {{ pool: { connect(): Promise<any> }, config: { publicHosts: readonly string[], approveNewMachines?: boolean },
  *   log: { info: Function } }} options
  */
 export function enrollRoute({ pool, config, log }) {
   const options = { audiences: audiences(config.publicHosts), approveNewMachines: config.approveNewMachines === true };
   return async (req, res, ctx) => {
-    const bytes = await readBody(req, CONTROL_LIMITS.maxControlMessageBytes);
+    const bytes = await readBody(req, ENROLL_LIMITS.maxBodyBytes);
     if (bytes === undefined) return ctx.error(CONTROL_ERRORS.too_large.http, 'too_large', ENROLL_MESSAGES.too_large);
     const text = utf8(bytes);
     let request;
@@ -217,7 +221,9 @@ export function enrollRoute({ pool, config, log }) {
       request = parseEnrollRequest(text);
     } catch (err) {
       if (!(err instanceof ControlProtocolError)) throw err;
-      const where = err.field === '$' ? 'the body is not a JSON object' : `the field ${err.field} is missing or not valid`;
+      const where = err.field === '$'
+        ? (err.code === 'too_large' ? 'the body is too large' : 'the body is not a JSON object')
+        : `the field ${err.field} is ${err.code === 'too_large' ? 'too large' : 'missing or not valid'}`;
       return ctx.error(CONTROL_ERRORS[err.code].http, err.code, `The enrollment request is not valid: ${where}.`);
     }
     const result = await enroll(pool, request, options);

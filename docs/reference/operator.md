@@ -65,7 +65,8 @@ to keep: n8n's own backup protects it ([Backup and restore](backup-and-restore.m
 **Browser bots.** `--browser-url <ws-url>`, with the browser service's token in `RPA_BROWSER_TOKEN`, makes **RPA
 Browser** and picks it on **Import steps** ([Where the browser runs](#where-the-browser-runs)). An RPA Browser your
 project has keeps its address and token (with an API key, at a terminal, it asks whether to replace those two, and
-tests the new ones first). `--sample-site` makes the compose stack's sample Site Login. For your own site,
+tests the new ones first). Without `RPA_BROWSER_TOKEN`, the project's RPA Browser is used as it is; a project
+with none stops with what is missing. `--sample-site` makes the compose stack's sample Site Login. For your own site,
 make its **RPA Site Login** in n8n first and add `--site-login "<its name>"`, with `--new-workflow` for a form of its
 own beside the first. `--allow-private-network` turns on **Allow Private Network** on **Import steps**.
 
@@ -180,7 +181,7 @@ The service, from `docker-compose.yml`:
     working_dir: /home/pwuser
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    mem_limit: 2g
+    mem_limit: 4g
     pids_limit: 1024
     environment:
       BROWSER_GATE_TOKEN: ${BROWSER_TOKEN:?set BROWSER_TOKEN in .env}
@@ -200,7 +201,9 @@ attestation: `gh attestation verify oci://ghcr.io/jb-n8n/rpa-browser:<version> -
 compose: `docker run -d --name rpa-browser -p 127.0.0.1:3000:3000 --cap-drop ALL --security-opt no-new-privileges:true -e BROWSER_GATE_TOKEN=<token> ghcr.io/jb-n8n/rpa-browser:<version>`.
 
 **Sessions, health, metrics and stop.** The gate takes at most `BROWSER_GATE_MAX_SESSIONS` sessions (default 4, 1 to
-64) and answers more with `503`. `GET /healthz` on port 3000 answers `200 ok`. Prometheus metrics are on port 9464
+64) and answers more with `503`. Give the browser 1 GiB of memory per session: 4 GiB for the default 4, as the compose
+stack, the Helm chart and the ECS module do, because past its limit the container is stopped and every session in it
+ends. `GET /healthz` on port 3000 answers `200 ok`. Prometheus metrics are on port 9464
 (`BROWSER_GATE_METRICS_PORT`, `0` turns them off), counts only. On stop the gate drains: it refuses new sessions and
 waits up to `BROWSER_GATE_DRAIN_SECONDS` (600) for open ones. Docker kills a container 10 s after `docker stop` unless
 you set `stop_grace_period`. On Amazon ECS, `BROWSER_GATE_ECS_PROTECTION=on` keeps a task with open sessions out of

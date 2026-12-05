@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { issueSecret } from '../src/secrets.mjs';
-import { adminOrigin, runAdminCli } from '../src/admin-cli.mjs';
+import { adminOrigin, NOT_LEADER_TEXT, runAdminCli, USAGE } from '../src/admin-cli.mjs';
 import { TEST_PASSWORD } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
@@ -65,6 +65,16 @@ test('key create: prints the bound client key once, for the RPA Control credenti
   assert.equal(r.code, 0);
   assert.deepEqual(r.sent[0].body, { name: 'n8n', pools: ['finance', 'hr'], queues: ['invoices'] });
   assert.equal(count(r.out, bound), 1);
+  assert.match(r.out, /^Client key n8n for pools finance, hr and queues invoices\. Shown this once;/);
+});
+
+test('key create names what the key reaches, as key list does: its pools, its queues, or both', async () => {
+  const made = (pools, queues) => () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools, queues, expiresAt: null, clientKey: `${CLIENT_KEY}@rpa.example.com` } });
+  const pools = await cli(['key', 'create', '--pools', 'erp'], { answer: made(['erp'], []) });
+  assert.match(pools.out, /^Client key n8n for pools erp\. Shown this once; paste it into the RPA Control credential in n8n:$/m);
+  const queues = await cli(['key', 'create', '--queues', 'invoices,orders'], { answer: made([], ['invoices', 'orders']) });
+  assert.match(queues.out, /^Client key n8n for queues invoices, orders\. Shown this once;/m);
+  assert.doesNotMatch(queues.out, /pools/, 'no empty pool list');
 });
 
 test('key create --audit: an audit key, with no pools or queues, printed once for the instance policy; listed as such', async () => {
@@ -127,7 +137,7 @@ test('machines, approve, release, revoke: the admin API paths, by name', async (
     ? { status: 200, body: { machines: [{ machineId: 'm', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', online: true, busy: false, lastSeen: null }] } }
     : { status: 200, body: { machineId: 'm', name: 'PC-01', pool: 'finance', status: 'revoked' } });
   const list = await cli(['machines'], { answer });
-  assert.equal(list.out, 'NAME  POOL  STATUS  CONNECTION  LAST SEEN\nPC-01  finance  active  online  never seen\n', 'a header line names the columns');
+  assert.equal(list.out, 'NAME  POOL  STATUS  CONNECTION  LAST SEEN\nPC-01  finance  active  online  never seen\nWhether new machines wait for approval is not known: this RPA Control does not say.\n', 'a header line names the columns');
   const paths = [];
   for (const action of ['approve', 'release', 'revoke']) {
     const r = await cli([action, 'PC-01'], { answer });
@@ -183,13 +193,15 @@ test('the admin key off, a refusal and no answer are exit code 2 with the reason
   assert.match(down.err, /does not answer at http:\/\/127\.0\.0\.1:8081/);
 });
 
-test('when no replica leads or the leader cannot be reached, every command says to try again and how to find the leader', async () => {
+test('when no replica leads (a takeover, or no database) or the leader cannot be reached, every command says so in one sentence, to try again and where to look', async () => {
+  assert.equal(NOT_LEADER_TEXT, 'No replica of RPA Control leads just now (during a takeover, or while RPA Control cannot reach its database), or this one cannot reach the one that leads: try again shortly, and if it stays, the log of RPA Control says which (the replica that leads has the line "leading", and the command works there).');
+  assert.equal(NOT_LEADER_TEXT.split('. ').length, 1, 'one sentence');
   const answer = () => ({ status: 503, body: { error: 'not_leader', message: 'This replica of RPA Control does not lead; try again shortly.' } });
   for (const argv of [['token', '--pool', 'finance'], ['token', 'list'], ['key', 'list'], ['machines'], ['revoke', 'PC-01'], ['audit']]) {
     const r = await cli(argv, { answer });
     assert.equal(r.code, 2, argv.join(' '));
     assert.equal(r.out, '');
-    assert.equal(r.err, 'No replica of RPA Control leads just now, or this one cannot reach the one that leads: try again shortly, and if it stays, run the command in the replica that leads (its log has the line "leading", its /metrics says rpa_control_leader 1).\n', argv.join(' '));
+    assert.equal(r.err, `${NOT_LEADER_TEXT}\n`, argv.join(' '));
   }
   // Another 503 is still said as it came.
   const busy = await cli(['machines'], { answer: () => ({ status: 503, body: { error: 'unavailable', message: 'The database does not answer.' } }) });
@@ -209,6 +221,39 @@ test('the admin listener is reached on the loopback when it listens on every add
 test('the image entrypoint runs the command line for `control`', () => {
   const entrypoint = readFileSync(new URL('../entrypoint.sh', import.meta.url), 'utf8');
   assert.match(entrypoint, /^ {2}control\)\n(?: {4}#.*\n)* {4}shift\n {4}exec node --disable-sigusr1 "\$APP\/src\/admin-cli\.mjs" "\$@"\n {4};;$/m);
+});
+
+test('machines ends with whether a new machine waits for approval, as RPA Control has RPA_CONTROL_APPROVE_NEW_MACHINES', async () => {
+  const machines = [{ machineId: 'm', name: 'PC-01', pool: 'finance', status: 'pending', version: null, online: false, busy: false, lastSeen: null }];
+  const on = await cli(['machines'], { answer: () => ({ status: 200, body: { machines, approveNewMachines: true } }) });
+  assert.equal(on.code, 0);
+  assert.equal(on.out, 'NAME  POOL  STATUS  CONNECTION  LAST SEEN\nPC-01  finance  pending  offline  never seen\nNew machines wait as pending until an admin approves them (RPA_CONTROL_APPROVE_NEW_MACHINES is 1).\n');
+  const off = await cli(['machines'], { answer: () => ({ status: 200, body: { machines: [], approveNewMachines: false } }) });
+  assert.equal(off.out, 'No machine has enrolled yet.\nNew machines are active at once, with no approval (RPA_CONTROL_APPROVE_NEW_MACHINES is 0 or not set).\n');
+  const json = await cli(['machines', '--json'], { answer: () => ({ status: 200, body: { machines: [], approveNewMachines: true } }) });
+  assert.deepEqual(JSON.parse(json.out), { machines: [], approveNewMachines: true });
+});
+
+test('control help, --help and -h print the usage on stdout and exit 0; no command, or one that is not one, is usage and exit 1', async () => {
+  for (const argv of [['help'], ['--help'], ['-h'], ['token', '--help'], ['key', 'create', '-h']]) {
+    const r = await cli(argv);
+    assert.equal(r.code, 0, argv.join(' '));
+    assert.equal(r.out, `${USAGE}\n`, argv.join(' '));
+    assert.equal(r.err, '');
+    assert.deepEqual(r.sent, [], 'nothing is sent');
+  }
+  assert.match(USAGE, /^help, --help or -h prints this\.$/m);
+  for (const argv of [[], ['key'], ['help', 'token'], ['--helps']]) {
+    const r = await cli(argv);
+    assert.equal(r.code, 1, argv.join(' '));
+    assert.equal(r.out, '');
+    assert.notEqual(r.err, '');
+  }
+  assert.equal((await cli([])).err, `${USAGE}\n`, 'no command: the usage, on stderr');
+  // A key typed next to --help is still refused, and never echoed.
+  const secret = await cli(['--help', '--pool', TOKEN]);
+  assert.equal(secret.code, 1);
+  assert.ok(!(secret.out + secret.err).includes(TOKEN));
 });
 
 const KEY_ID = '11111111-1111-4111-8111-111111111111';
@@ -231,7 +276,7 @@ test('key list and key revoke: the admin API paths; a key id, never a key or a h
   for (const shown of [listed.out + listed.err, revoked.out + revoked.err]) {
     for (const s of [ADMIN_KEY, CLIENT_KEY]) assert.ok(!shown.includes(s) && !shown.includes(secretHash(s)));
   }
-  const missing = await cli(['key', 'revoke', KEY_ID], { answer: () => ({ status: 404, body: { error: 'not_found', message: 'There is no such item.' } }) });
+  const missing = await cli(['key', 'revoke', KEY_ID], { answer: () => ({ status: 404, body: { error: 'not_found', message: 'There is no such client key, or no such value of it (a value revoked before is gone).' } }) });
   assert.equal(missing.code, 2);
   assert.match(missing.err, /not_found/);
 });
@@ -265,7 +310,8 @@ test('an admin key that has expired is said plainly, with the time, before anyth
   const r = await cli(['machines'], { env: { ...ENV, RPA_CONTROL_ADMIN_KEY_EXPIRES: '2020-01-01T00:00:00Z' } });
   assert.equal(r.code, 2);
   assert.deepEqual(r.sent, []);
-  assert.match(r.err, /the admin key expired on 2020-01-01T00:00:00.000Z: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and restart RPA Control/);
+  assert.equal(r.err, 'the admin key expired on 2020-01-01T00:00:00.000Z: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and start RPA Control again with the new value\n');
+  assert.doesNotMatch(r.err, /restart/, 'a restart of the same container keeps the old value on the compose stack');
   assert.ok(!(r.out + r.err).includes(ADMIN_KEY));
 });
 
@@ -392,6 +438,18 @@ test('token list and token revoke: the admin API paths; a token id, never a toke
   assert.deepEqual(listed.sent.map((q) => [q.method, q.url]), [['GET', 'http://127.0.0.1:8081/v1/admin/tokens']]);
   assert.match(listed.out, new RegExp(`^${TOKEN_ID}  finance  4 uses left  expires 2026-12-02T00:00:00.000Z  active$`, 'm'));
   assert.match(listed.out, /hr  0 uses left .* ended$/m);
+  assert.equal(listed.out.trim().split('\n').length, 2, 'nothing left out: no last line');
+  // Ended tokens the list leaves out: a last line says how many, and what they are.
+  const more = (n) => cli(['token', 'list'], { answer: () => ({ status: 200, body: { tokens: [
+    { id: TOKEN_ID, pool: 'erp', usesLeft: 1, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: '2026-12-02T00:00:00.000Z', ended: false, createdBy: 'admin-key' },
+  ], endedNotShown: n } }) });
+  const many = await more(17);
+  assert.equal(many.code, 0);
+  assert.equal(many.out, `${TOKEN_ID}  erp  1 use left  expires 2026-12-02T00:00:00.000Z  active\n17 older tokens are not shown: all have ended (used up, ended or expired), so none can enroll a machine.\n`);
+  assert.match((await more(1)).out, /^1 older token is not shown: it has ended \(used up, ended or expired\), so it cannot enroll a machine\.$/m);
+  const onlyEnded = await cli(['token', 'list'], { answer: () => ({ status: 200, body: { tokens: [], endedNotShown: 3 } }) });
+  assert.doesNotMatch(onlyEnded.out, /No enrollment token has been made yet/);
+  assert.equal(JSON.parse((await cli(['token', 'list', '--json'], { answer: () => ({ status: 200, body: { tokens: [], endedNotShown: 3 } }) })).out).endedNotShown, 3);
   const ended = await cli(['token', 'revoke', TOKEN_ID.toUpperCase()], { answer: () => ({ status: 200, body: { id: TOKEN_ID, pool: 'finance', ended: true } }) });
   assert.equal(ended.code, 0);
   assert.deepEqual(ended.sent.map((q) => [q.method, q.url]), [['POST', `http://127.0.0.1:8081/v1/admin/tokens/${TOKEN_ID}/revoke`]]);

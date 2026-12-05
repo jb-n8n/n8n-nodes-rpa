@@ -1,10 +1,13 @@
 // The document (docs/reference/rpa-control-protocol.md) against constants.json: its error table (HTTP status, close
 // code, sender, the machine's and the worker's action), its limits table and its table of the closes a machine sends
 // itself name the same codes, values and keys, so the page cannot drift from the contract the three implementations
-// test. node:test, no dependencies.
+// test; and the enrollment body limit and the service listener's shares, RPA Control's own, which are not in
+// constants.json. node:test, no dependencies.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { ENROLL_LIMITS } from '../protocol/limits.mjs';
+import { connectionShares } from '../src/http.mjs';
 
 const doc = readFileSync(new URL('../../../docs/reference/rpa-control-protocol.md', import.meta.url), 'utf8');
 const k = JSON.parse(readFileSync(new URL('../protocol/fixtures/constants.json', import.meta.url), 'utf8'));
@@ -84,6 +87,25 @@ test('every limit of constants.json has its value in the limits table, and every
     });
   }
   assert.deepEqual([...checked.keys()].sort(), Object.keys(k.limits).sort(), 'every limit is held to its value');
+});
+
+test('the limits section gives the enrollment body limit of limits.mjs, which constants.json does not hold', () => {
+  const m = /RPA Control reads at most ([0-9,]+) KiB of an enrollment request's body/.exec(section('Limits'));
+  assert.ok(m, 'the sentence is in the limits section');
+  assert.equal(Number(m[1].replaceAll(',', '')) * 1024, ENROLL_LIMITS.maxBodyBytes);
+  assert.ok(!Object.hasOwn(k.limits, 'maxEnrollBodyBytes') && !Object.hasOwn(k, 'enrollLimits'), 'no peer copy holds it');
+});
+
+test('the connections section gives the machine share and the connections kept for short requests of http.mjs, at the default', () => {
+  const text = section('Connections RPA Control accepts');
+  const shares = connectionShares(8192);
+  assert.match(text, /connections \(8,192 by default\)/);
+  const machines = /Machine legs hold at most three quarters of those connections \(\*\*([0-9,]+)\*\* by\s+default\)/.exec(text);
+  assert.ok(machines, 'the machine share is in the section');
+  assert.equal(Number(machines[1].replaceAll(',', '')), shares.machines);
+  const kept = /The last connections, \*\*([0-9,]+)\*\* \(an eighth\s+of the setting when that is less\), are kept for short requests/.exec(text);
+  assert.ok(kept, 'the connections kept for short requests are in the section');
+  assert.equal(Number(kept[1].replaceAll(',', '')), shares.reserve);
 });
 
 test('the table of the closes a machine sends itself has every one of constants.json, with its code', () => {

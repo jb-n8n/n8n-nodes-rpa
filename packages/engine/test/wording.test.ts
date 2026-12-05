@@ -13,6 +13,7 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   offListSite: ['cdn.example.com', ['example.com']],
   describeForUser: [{ text: 'Sign In' }],
   formPostsElsewhere: ['other.example', ['example.com']],
+  gotoOffList: ['step "Open"', 'other.example', ['example.com']],
   expectedFileInvalid: [['check.name is not a valid regex']],
   emptyChoice: [['company_code']],
   pageShows: ['buttons', ['Line Items', 'Reports'], 2],

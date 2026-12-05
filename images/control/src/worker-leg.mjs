@@ -58,7 +58,7 @@
 // machine, which holds the secret, checks it inside the channel: the service only routes.
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { closeFor, message, newChannelId, newNonce, newSecret, parseClientKey, parseConnectRequest } from '../protocol/messages.mjs';
+import { closeFor, message, newChannelId, newNonce, newSecret, parseClientKey, parseConnectRequest, requestHeaders } from '../protocol/messages.mjs';
 import { parseFeaturesHeader, RESUME_ERRORS, RESUME_FEATURE, RESUME_SECRET_KIND, withChannelOffer } from '../protocol/resumable.mjs';
 import { acceptKey, FrameReader, isWebSocketKey, OPCODE, WsProtocolError } from '../protocol/ws.mjs';
 import { answerPing, CLOSE, createDataChannels, joinChannel, serverFrame, writeClose } from './channels.mjs';
@@ -113,7 +113,7 @@ const MESSAGES = Object.freeze({
   no_free_machine: 'No machine was free.',
   channel_unknown: 'RPA Control has no resumable channel of that id for this client key.',
   internal_error: 'RPA Control could not answer this request.',
-  not_leader: 'This replica of RPA Control does not lead. Try again: the replica that leads answers.',
+  not_leader: 'This replica of RPA Control does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.',
 });
 
 /**
@@ -210,9 +210,11 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
 
   async function connect(req, socket, head, ctx) {
     socket.on('error', () => {});
+    // The headers as sent: one given more than once is refused (Node's req.headers keeps the first of some).
+    const headers = requestHeaders(req);
     let key;
     try {
-      key = parseClientKey(req.headers);
+      key = parseClientKey(headers);
     } catch {
       return refuse(socket, 'unauthorized');
     }
@@ -234,7 +236,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     let request;
     let features = [];
     try {
-      request = parseConnectRequest(query, req.headers);
+      request = parseConnectRequest(query, headers);
       // A service without the feature ignores the header, as it ignores every header it does not know.
       if (records) features = parseFeaturesHeader(req.rawHeaders);
     } catch (err) {
@@ -413,16 +415,17 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     data.expect(channel, { entry, nonce }).then(
       (opened) => joined(waiter, entry, channel, opened, { secret }),
       (err) => {
-        if (entry.channel === channel) entry.channel = undefined;
         // Not opened in time: the machine waits for its next heartbeat, and the operator can see it.
+        unreserve(entry, channel, err.code === 'open_timeout');
         if (err.code === 'open_timeout') {
-          entry.skip = true;
           openTimeouts++;
           log.warn('machine did not open its data channel', { machineId: entry.machineId });
         }
         // The machine asked for by id was revoked or released while its open was pending: the wait ends with that code.
         if ((err.code === 'machine_revoked' || err.code === 'machine_released') && waiter.machineId === entry.machineId) endWait(waiter, err.code);
         backToLine(waiter);
+        // A machine not skipped may be free again at once: to the line, after the waiter is back at its head.
+        pools.offer(entry);
       },
     );
   }
@@ -463,15 +466,23 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
   }
 
   /**
+   * The machine's reservation for `channel` ends (its open came to nothing, or the channel ended): when, for the choice
+   * among free machines (the one whose last channel ended longest ago); with `skip`, the machine is not offered again
+   * until its next heartbeat.
+   */
+  function unreserve(entry, channel, skip) {
+    if (entry.channel === channel) entry.channel = undefined;
+    entry.channelEndedAt = performance.now();
+    if (skip) entry.skip = true;
+  }
+
+  /**
    * A waiter whose open came to nothing goes back to the head of the line (unless it has left it), for what is left of
    * its wait; when nothing is left, the wait ends with no_free_machine.
    */
   function backToLine(waiter) {
     if (!waiter.gone() && waiter.deadline <= performance.now()) endWait(waiter, 'no_free_machine');
-    if (waiter.gone()) {
-      pools.pump();
-      return;
-    }
+    if (waiter.gone()) return;
     armExpiry(waiter);
     pools.requeueFirst(waiter);
   }
@@ -489,9 +500,8 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
         tryResume(waiter);
         return;
       }
-      if (entry.channel === channel) entry.channel = undefined;
       // The machine holds that channel until it sees the close: not offered again before its next heartbeat.
-      entry.skip = true;
+      unreserve(entry, channel, true);
       backToLine(waiter);
       return;
     }
@@ -543,11 +553,9 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       active.delete(at);
       c.channels--;
       release(keyId);
-      if (entry.channel === channel) entry.channel = undefined;
-      // Not offered again until its next heartbeat: the last one predates the channel, and the machine may not have
-      // seen it close yet (or its runner refused the run as busy, which is told the same way).
-      entry.skip = true;
-      pools.pump();
+      // Not offered again until its next heartbeat (which offers it): the last one predates the channel, and the machine
+      // may not have seen it close yet (or its runner refused the run as busy, which is told the same way).
+      unreserve(entry, channel, true);
     };
     let ended = false;
     const finish = (endedBy, extra = {}, closeCode = undefined) => {
