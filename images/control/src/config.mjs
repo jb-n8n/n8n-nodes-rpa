@@ -59,6 +59,8 @@ export const SETTINGS = Object.freeze({
     'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
   RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
   RPA_CONTROL_APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
+  RPA_CONTROL_MACHINES:
+    'on (the default) or off. off: the machine side does not run (no enrollment, no machine or worker connection, no data channel, no machine list or pool capacity, no enrollment tokens, machines or pools on the admin API and the console); the work queues, the review list and the audit intake run as with on',
   RPA_CONTROL_ADMIN_KEY_FILE:
     'a file holding the break-glass admin key (rpa_ak_...) for the admin API, or two keys on two lines while the key is changed; without it the admin key is off',
   RPA_CONTROL_ADMIN_KEY_EXPIRES: 'when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with RPA_CONTROL_ADMIN_KEY_FILE',
@@ -523,6 +525,14 @@ function postQuantumMode(env) {
   throw new ConfigError(`${TLS_POST_QUANTUM} must be prefer or require`);
 }
 
+/** RPA_CONTROL_MACHINES: on (also when unset) or off. */
+function machinesMode(env) {
+  const raw = value(env, 'RPA_CONTROL_MACHINES');
+  if (raw === '' || raw === 'on') return 'on';
+  if (raw === 'off') return 'off';
+  throw new ConfigError('RPA_CONTROL_MACHINES must be on or off');
+}
+
 /** A PEM file's text: no NUL or other control character than line ends and tabs, and a -----BEGIN line. */
 function pemFile(env, name, readFile, maxBytes) {
   const text = settingFile(env, name, readFile, maxBytes);
@@ -755,7 +765,7 @@ export function loadAdminCliConfig(env = process.env, { readFile = readSecretFil
  * is missing or wrong. Returns a frozen object; `warnings` lists the RPA_CONTROL_ names this version ignores and the
  * public host names the TLS certificate does not name, and a runtime without the hybrid post-quantum key exchange, for
  * the service to log at error level. `tls` is the service listener's certificate, key and RPA_CONTROL_TLS_POST_QUANTUM
- * mode, or undefined for plain HTTP.
+ * mode, or undefined for plain HTTP. `machines` is RPA_CONTROL_MACHINES, 'on' or 'off' (server.mjs: what off leaves out).
  * @param {Record<string, string | undefined>} [env]
  * @param {{ readFile?: (path: string) => string, postQuantumReady?: () => boolean }} [io] for tests
  */
@@ -804,6 +814,7 @@ export function loadConfig(env = process.env, { readFile = readSecretFile, postQ
     trustedProxies: Object.freeze(trustedProxies(env)),
     requirePolicy: flag(env, 'RPA_CONTROL_REQUIRE_POLICY'),
     approveNewMachines: flag(env, 'RPA_CONTROL_APPROVE_NEW_MACHINES'),
+    machines: machinesMode(env),
     adminKey: adminKey(env, readFile),
     audit: audit(env, readFile),
     tls: tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady: ready }),

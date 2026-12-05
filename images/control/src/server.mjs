@@ -3,6 +3,9 @@
 //   the service listener (machines and n8n workers): /healthz, and the legs as they are added; HTTPS and WSS when
 //     RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE are set, plain HTTP behind a TLS proxy otherwise;
 //   the admin listener (console, admin API): /healthz, /metrics, and the admin API as it is added.
+// With RPA_CONTROL_MACHINES=off the machine side is not made (createMachineSide): the service listener has /healthz,
+// the work queue routes, the review list and the audit intake only, and answers every other path as one that never
+// existed; the admin API and the console refuse what is about enrollment tokens, machines and pools.
 // A setting that is missing or wrong, a database that does not answer, or a schema that does not match this build stops
 // it at start with one log line and exit code 1.
 //
@@ -175,6 +178,59 @@ export function createPool(database, { log, timeouts = {} } = {}) {
 const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONTROL_ADMIN_LISTEN' };
 
 /**
+ * The machine side of a control (RPA_CONTROL_MACHINES=on): enrollment, the machine registry and leg, the records of
+ * resumable data channels, the worker leg, the machine list and the pools' capacity, with their metrics and closers.
+ * Registered on `service` in the order the routes always had; the data channels' upgrade comes last (attachData).
+ * closeMachineLegs: what a replica that stops leading closes after the worker legs and the waiting claims.
+ */
+function createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers }) {
+  service.route('POST', CONTROL_PATHS.enroll, enrollRoute({ pool: writes, config, log }));
+  // The machine leg; the registry holds its machines (the admin API drops and lists them through it).
+  const machineOf = (e) => ({ id: e.machineId, name: e.name, pool: e.pool });
+  const registry = createRegistry({
+    pool,
+    writePool: writes,
+    log,
+    onEvent: (e) => {
+      if (e.type === 'machine.duplicate') audit.emit('machine.duplicate', { actor: `machine:${e.machineId}`, alert: true, machine: machineOf(e) });
+    },
+  });
+  registry.subscribe((change) => {
+    if (change.type === 'attach') audit.emit('machine.connect', { actor: `machine:${change.machineId}`, machine: machineOf(change) });
+    else if (change.type === 'detach') audit.emit('machine.disconnect', { actor: `machine:${change.machineId}`, machine: machineOf(change), reason: 'closed' });
+    else if (change.type === 'drop' && change.held) audit.emit('machine.disconnect', { actor: `machine:${change.machineId}`, machine: machineOf(change), reason: change.code });
+  });
+  // The records of resumable data channels (the channels table): read by both legs, written by the leader.
+  const records = createChannelRecords({ store: createChannelStore(pool, writes), log });
+  closers.push(() => records.close());
+  // Machines hold at most three quarters of the service listener's connections (http.mjs connectionShares).
+  const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts, records, maxMachines: service.shares?.machines });
+  service.upgrade(CONTROL_PATHS.machine, machineLeg.upgrade);
+  metrics.provide({ machinesConnected: () => registry.size });
+  closers.push(() => registry.close(), () => machineLeg.close());
+  // The worker leg and the data channels.
+  const workerLeg = createWorkerLeg({
+    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key), audit, leading: leader.isLeader, records,
+  });
+  service.upgrade(CONTROL_PATHS.connect, workerLeg.connect);
+  service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
+  // The capacity of the key's pools, as the admin API's pool list has it (admin.mjs listPools), on the replica that leads.
+  service.route('GET', CONTROL_PATHS.pools, poolsRoute({ db: pool, workerLeg, lookupClientKey: (key) => lookupClientKey(pool, key), log, leading: leader.isLeader }));
+  return {
+    registry,
+    workerLeg,
+    attachData() {
+      service.upgrade({ prefix: CONTROL_PATHS.data }, workerLeg.data);
+      metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
+      closers.push(() => workerLeg.close());
+    },
+    closeMachineLegs() {
+      machineLeg.close().catch((err) => log.error('could not close the machine legs', { error: err }));
+    },
+  };
+}
+
+/**
  * The listeners and their routes, without starting them.
  * @param {{ config: ReturnType<typeof loadConfig>, pool: any, healthPool?: any, log: ReturnType<typeof createLogger>,
  *   health?: { timeoutMs?: number, cacheMs?: number }, metrics?: { timeoutMs?: number, cacheMs?: number },
@@ -216,13 +272,13 @@ export function createControl({
   const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding });
   forwarding.attach(admin);
   const health = createHealth({ pool: healthPool, ...healthOptions });
-  // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read.
-  const metrics = createMetrics({ pool, audit: config.audit, ...metricsOptions });
+  // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read. With the
+  // machine side off its series are left out (metrics.mjs).
+  const metrics = createMetrics({ pool, audit: config.audit, machines: config.machines !== 'off', ...metricsOptions });
   // On every replica: the service listener's open connections, read at each scrape (RPA_CONTROL_SERVICE_MAX_CONNECTIONS).
   metrics.provide({ leader: () => leader.isLeader(), serviceConnections: () => service.connections() });
 
   service.route('GET', '/healthz', healthRoute(health));
-  service.route('POST', '/v1/enroll', enrollRoute({ pool: writes, config, log }));
   admin.route('GET', '/healthz', healthRoute(health));
   admin.route('GET', '/metrics', metricsRoute(metrics));
 
@@ -231,39 +287,12 @@ export function createControl({
   const audit = createAudit({ pool, settings: config.audit, log, leader });
   closers.push(() => audit.close());
   metrics.provide({ auditDelivered: () => audit.counters.delivered, auditFailures: () => audit.counters.failures });
-  // The machine leg; the registry holds its machines (the admin API drops and lists them through it).
-  const machineOf = (e) => ({ id: e.machineId, name: e.name, pool: e.pool });
-  const registry = createRegistry({
-    pool,
-    writePool: writes,
-    log,
-    onEvent: (e) => {
-      if (e.type === 'machine.duplicate') audit.emit('machine.duplicate', { actor: `machine:${e.machineId}`, alert: true, machine: machineOf(e) });
-    },
-  });
-  registry.subscribe((change) => {
-    if (change.type === 'attach') audit.emit('machine.connect', { actor: `machine:${change.machineId}`, machine: machineOf(change) });
-    else if (change.type === 'detach') audit.emit('machine.disconnect', { actor: `machine:${change.machineId}`, machine: machineOf(change), reason: 'closed' });
-    else if (change.type === 'drop' && change.held) audit.emit('machine.disconnect', { actor: `machine:${change.machineId}`, machine: machineOf(change), reason: change.code });
-  });
-  // The records of resumable data channels (the channels table): read by both legs, written by the leader.
-  const records = createChannelRecords({ store: createChannelStore(pool, writes), log });
-  closers.push(() => records.close());
-  // Machines hold at most three quarters of the service listener's connections (http.mjs connectionShares).
-  const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts, records, maxMachines: service.shares?.machines });
-  service.upgrade('/v1/machine', machineLeg.upgrade);
-  metrics.provide({ machinesConnected: () => registry.size });
-  closers.push(() => registry.close(), () => machineLeg.close());
-  // The worker leg and the data channels.
-  const workerLeg = createWorkerLeg({
-    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key), audit, leading: leader.isLeader, records,
-  });
-  service.upgrade('/v1/connect', workerLeg.connect);
-  service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
-  // The capacity of the key's pools, as the admin API's pool list has it (admin.mjs listPools), on the replica that leads.
-  service.route('GET', CONTROL_PATHS.pools, poolsRoute({ db: pool, workerLeg, lookupClientKey: (key) => lookupClientKey(pool, key), log, leading: leader.isLeader }));
+  // The machine side: enrollment, the machine leg, the worker leg and the data channels, the machine list and the
+  // pools' capacity. With RPA_CONTROL_MACHINES=off none of it is made: its paths are not registered, so the service
+  // listener answers them as a path that never existed (http.mjs), and nothing of it runs in the background.
+  const machineSide = config.machines === 'off' ? undefined : createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers });
   service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
-  const adminApi = adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
+  const adminApi = adminRoutes(admin, { pool: writes, config, log, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, audit });
   // Work queues (queues.mjs): the routes, the long poll and the sweeper on the replica that leads, the review routes.
   // queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
   const queues = createQueues({
@@ -276,22 +305,20 @@ export function createControl({
   queues.adminRoutes(admin, { ...adminApi, db: writes });
   closers.push(() => queues.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
-  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry, workerLeg, queues });
+  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, queues });
   if (consoleUi) closers.push(() => consoleUi.close());
-  service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
-  metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
-  closers.push(() => workerLeg.close());
+  if (machineSide) machineSide.attachData();
   // A replica that stops leading closes every connection at once (close code 1012, reason not_leader): machines and
-  // workers connect again and reach the replica that leads.
+  // workers connect again and reach the replica that leads, and waiting claims are answered not_leader.
   leader.subscribe((change) => {
     if (change.leading) {
       // The key the replicas prove forwarded callers' addresses with: made by the first leader that needs it.
       forwarding.ensureKey().catch((err) => log.warn('could not make the key for passing admin requests on', { error: err }));
       return;
     }
-    workerLeg.endAll();
+    machineSide?.workerLeg.endAll();
     queues.endAll();
-    machineLeg.close().catch((err) => log.error('could not close the machine legs', { error: err }));
+    machineSide?.closeMachineLegs();
   });
   const servers = { service: service.server, admin: admin.server };
   let closing;
@@ -324,7 +351,7 @@ export function createControl({
     health.stopping();
     // A planned stop gives the lease up first (the other replica takes over at its next try); from here on this replica
     // takes no request but /healthz and /metrics, and closing its connections is the same path as a failure.
-    await step(() => registry.flush(), closeTimeoutMs);
+    if (machineSide) await step(() => machineSide.registry.flush(), closeTimeoutMs);
     await step(() => leader.release(), closeTimeoutMs);
     // An upgraded socket is still a connection of its server, so nothing here waits for the servers' own close: it
     // would wait for the sockets only the onClose functions close.
@@ -343,7 +370,8 @@ export function createControl({
     metrics,
     service,
     admin,
-    registry,
+    /** The machine leg's registry; undefined with RPA_CONTROL_MACHINES=off. */
+    registry: machineSide?.registry,
     audit,
     leader,
     queues,
@@ -430,6 +458,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       trustedProxies: config.trustedProxies.length,
       requirePolicy: config.requirePolicy,
       approveNewMachines: config.approveNewMachines,
+      machines: config.machines,
       auditEndpoint: config.audit.endpoint?.host ?? null,
       schema: schema.current,
       leader: leader.isLeader(),

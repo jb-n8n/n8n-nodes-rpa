@@ -14,11 +14,15 @@ import { tokenPages } from './tokens.mjs';
  * Registers every page.
  * @param {{ route: Function, pool: any, config: any, log: any, registry: any, workerLeg: any, now: () => number, queues?: any }} deps
  *   pool: the console's database handle (the leader's checked writes in the service); queues: the work queues
- *   (queues.mjs createQueues): the Queues page is registered with them only
+ *   (queues.mjs createQueues): the Queues page is registered with them only; config.machines 'off'
+ *   (RPA_CONTROL_MACHINES=off): no Machines and no Enrollment tokens page, and the Client keys page makes keys for
+ *   queues only
  */
 export function consolePages(deps) {
-  machinePages(deps);
-  tokenPages(deps);
+  if (deps.config.machines !== 'off') {
+    machinePages(deps);
+    tokenPages(deps);
+  }
   keyPages(deps);
   if (deps.queues !== undefined) queuePages(deps);
   sessionPages(deps);

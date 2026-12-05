@@ -97,8 +97,8 @@ other unknown name is logged at error level and ignored, so the previous release
 settings during a rollback. The check applies to every name in RPA Control's environment. The compose stack
 (`docker-compose.yml`) passes RPA Control only the names it lists, never the rest of `.env` (other services' secrets are
 in it), so a name misspelt in `.env` never reaches RPA Control and nothing refuses it. After a change of `.env`, check
-the start-up line `started`, which lists the switches in force (`requirePolicy`, `approveNewMachines`), or the last
-line of `control machines`, which says whether new machines wait for approval.
+the start-up line `started`, which lists the switches in force (`requirePolicy`, `approveNewMachines`, and `machines`:
+`on` or `off`), or the last line of `control machines`, which says whether new machines wait for approval.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -117,6 +117,7 @@ line of `control machines`, which says whether new machines wait for approval.
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |
 | `RPA_CONTROL_APPROVE_NEW_MACHINES` | `1`: a newly enrolled machine, and a machine that moves to a new key, is `pending` until an admin approves it. With `0` a machine with a valid token joins at once (every enrollment is still an audit event with an alert). | `0` |
+| `RPA_CONTROL_MACHINES` | `on` or `off`. `off`: the machine side does not run, for an install that holds work queues only ([Machine side off](#machine-side-off)). Anything else is refused at start. | `on` |
 | `RPA_CONTROL_ADMIN_KEY_FILE` | A file holding the break-glass admin key for the admin API (`rpa_ak_` and 32 random bytes in base64url), or two keys on two lines while the key is changed ([Changing the admin key](#changing-the-admin-key)). Without it the admin key is off. | none |
 | `RPA_CONTROL_ADMIN_KEY_EXPIRES` | When the admin key stops working, an RFC 3339 time with a time zone (`2027-01-31T00:00:00Z`). Required with `RPA_CONTROL_ADMIN_KEY_FILE`. | none |
 | `RPA_CONTROL_AUDIT_URL` | The `https://` address audit events are delivered to, as signed JSON lines ([Audit delivery](#audit-delivery)). Refused with a user name, a password or a query: an address that holds a secret goes in a file. | none: events are stored, not delivered |
@@ -234,6 +235,10 @@ online and free, runs waiting, the longest wait) are on the admin API and the co
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries (requests) of this replica that failed since it started |
 
+With `RPA_CONTROL_MACHINES=off` a scrape has no `rpa_control_machines_connected`, `rpa_control_channels_open`,
+`rpa_control_runs_waiting`, `rpa_control_data_channel_open_timeouts_total` or `rpa_control_machines`: the series are
+absent, not `0` ([Machine side off](#machine-side-off)).
+
 ### Logs
 
 One JSON object per line on stdout. Requests are logged by listener, method, path, status and duration; `/healthz` and
@@ -330,6 +335,36 @@ or `lock_expired`) and since when, and how many are in review in all; never a pa
 403 `forbidden`, as on the queue routes. It is how the RPA node's List Review Items reads RPA Control, and through it
 RPA: Operations mails each item once when it goes to review. `src/review-route.mjs`; the protocol document has the
 answer.
+
+### Machine side off
+
+`RPA_CONTROL_MACHINES=off` runs RPA Control for work queues only, for example for browser bots with no Windows
+machine. The default, `on`, changes nothing. With `off` the machine side does not run:
+
+- **The service listener** has `/healthz`, the work queue routes, the review list and the audit intake. Enrollment
+  (`POST /v1/enroll`), the machine leg (`/v1/machine`), the worker leg (`/v1/connect`), data channels (`/v1/data/…`),
+  the machine list (`GET /v1/machines`) and pool capacity (`GET /v1/pools`) are not there. A request to any of them,
+  plain or WebSocket, gets exactly the answer of a path that never existed (`404` `not_found`), and RPA Control reads
+  nothing of it.
+- **Nothing of the machine side runs in the background.** Leadership stays: the replica that leads takes the queue
+  writes, the long poll and the sweeper, and delivers audit events.
+- **The admin API and the `control` command line** refuse `token`, `machines`, `pools`, `approve`, `release` and
+  `revoke` (and their `/v1/admin/tokens`, `/v1/admin/machines` and `/v1/admin/pools` routes) with `409`
+  `machines_off` and one sentence that names the setting. `key create --pools` and `key create --read-only` are
+  refused the same way. `key create --queues`, `key create --audit`, `queue create`, `item resolve`, `audit` and the
+  other `key` commands work as before. A key's open connections are always 0.
+- **The console** has no Machines and no Enrollment tokens page, and its Client keys form makes keys for queues, or
+  audit keys, only.
+- **`/metrics`** leaves the machine side's series out ([Metrics](#metrics)).
+
+Nothing is deleted and nothing is migrated. Machines, enrollment tokens and the pools of client keys stay in the
+database and do nothing. A client key made for pools and queues keeps its queues. Set `on` again (or remove the
+setting) and restart RPA Control, and they work as before.
+
+A Windows machine that is still enrolled when RPA Control restarts with `off` cannot connect: its connection is
+answered `404`. The RPA Supervisor on it keeps its key, logs `RPA Control at <address> did not take this machine:
+HTTP 404 not_found. It tries again in <n> ms.`, and tries again every 60 to 90 seconds. Once RPA Control runs with
+`on` again, the machine connects at its next try.
 
 ### Admin API
 
@@ -455,7 +490,7 @@ flow and PKCE; there are no local users. A user's role (`admin`, `operator` or `
 the ID token; a user with none gets "no access" and no session. Sessions are database rows (only the SHA-256 of the
 cookie's value is stored) that end after 30 minutes without a request or 8 hours after sign-in; every request that
 changes something needs the session's CSRF token. The pages are Machines, Enrollment tokens, Client keys, Queues and
-Sessions (`src/console/pages/`); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
+Sessions (`src/console/pages/`; no Machines or Enrollment tokens page with `RPA_CONTROL_MACHINES=off`); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
 audit events, with the console user as the actor and `via: "console"`. Setting it up with Entra ID or Keycloak, and
 what each role may do: [The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The
 source is `src/console/`; the console's own audit events are `console.sign-in`, `console.sign-in-refused`,
