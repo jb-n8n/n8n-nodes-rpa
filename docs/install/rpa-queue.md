@@ -61,8 +61,9 @@ What each part does:
   certificate of its private authority, which n8n's container has read-only.
 
 The command makes the **RPA Queue** credential and tests it. Its last lines say
-`RPA Queue is connected (credential "RPA Queue" (id …)). The test said: …`. Pick that credential on the RPA Queue Trigger
-and the work queue nodes of your workflows ([Many items and long work](../guides/long-work.md#work-queues)).
+`RPA Queue is connected (credential "RPA Queue" (id …)). The test said: …`. If the address is RPA Control's, the
+test says so, and the last lines give it as the reason. Pick that credential on the RPA Queue Trigger and the work
+queue nodes of your workflows ([Many items and long work](../guides/long-work.md#work-queues)).
 
 In the queue-mode stack (`docker-compose.queue.yml`), give the same command that stack's `-p` and `-f` flags. n8n's
 workers have the certificate there too.

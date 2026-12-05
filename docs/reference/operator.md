@@ -99,7 +99,8 @@ sentence before anything is sent. `--queue-ca-file <file>` adds the certificate 
 certificate, when n8n does not trust it already. The credential stores the key with that address (`rpa_ck_…@host`) and
 sends it nowhere else. Then the command tests it and says
 `RPA Queue is connected (credential "RPA Queue" (id …)). The test said: …`, or that it is not connected yet, with the
-reason. A credential your project has is kept as it is, and the command says so, as for RPA Control. With only `--url`,
+reason. When the address is RPA Control's, the reason says so ([Errors](errors.md#the-rpa-queue-credentials-test)).
+A credential your project has is kept as it is, and the command says so, as for RPA Control. With only `--url`,
 `--api-key`, `--no-api-key`, `--allow-http`, `--project-id`, `--reuse-project-credentials` or `--verbose` beside it,
 `--queue` does only this: no form, no key pair and no workflow. With `--control`, `--browser-url` or another option, the
 whole setup runs and makes the RPA Queue credential too. In a compose stack with RPA Queue as the service `rpa-queue`,
