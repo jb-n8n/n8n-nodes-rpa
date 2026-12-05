@@ -32,6 +32,23 @@
 // transaction-level advisory lock on that pair, so two claims of one watcher at once never hand out more than `limit`
 // together. Items are taken with FOR UPDATE SKIP LOCKED: twenty claimers at once never share one.
 //
+// Runs at once (targets.mjs). A queue of RPA Queue feeds one target, the browser service or a Windows pool, whose limit on
+// runs at once is shared by every queue that feeds it. A claim of such a queue then also takes a transaction-level
+// advisory lock on the target (after the watcher's, always in that order), counts the items in progress across the
+// target's queues (items_queue_status_idx), and hands out at most the limit minus that count, and at most what its
+// watcher has room for. Which queue a free place goes to: the queue whose next item (priority, then oldest, as inside a
+// queue) has been ready longest (items.ready_at: when it was added, the time it was deferred to, or when it became new
+// again). Only queues with a claim waiting that has room take part (a claim whose watcher holds its limit has none),
+// each for as many places as its claims have room; a queue keeps its turn for QUEUE_TARGETS.claimGraceMs after its last
+// claim with room ended, for the trigger's next poll, unless the claim's caller went away. So a queue with no claim
+// waiting never holds a place back. The places are shared out in that order, one at a time, and the claim takes those
+// that fall to its queue; the claims of the other queues were woken by what freed the places. Tries of one target's
+// claims run one after the other on this replica (no connection waits for the lock in vain), and the database lock keeps
+// two replicas from ever handing out more than the limit together. Whatever frees a place or changes the share-out (a
+// complete, a defer, a claim given back, a lock that ran out, a resolve, a raised limit, a queue that stops taking part)
+// wakes the waiting claims of every queue of the target. A lowered limit cancels nothing: nothing is handed out until
+// the count has fallen under it. A queue that feeds nothing (RPA Control's) is claimed as before.
+//
 // The long poll runs on the replica that leads (the other answers 503 not_leader before any of this runs) and holds no
 // database connection while it waits: a waiting claim is a promise in memory, woken when an item of its queue may have
 // become ready or one of its items left in_progress (an add, a complete, a defer, the sweeper, an admin's resolve), and
@@ -55,12 +72,13 @@
 // sets no limit of its own, and a defer without it defers as before.
 //
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
-// queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve, and queue.peek (written on its own). Events
+// queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve, queue.feeds.limit (a changed limit
+// on runs at once, targets.mjs), and queue.peek (written on its own). Events
 // and log lines name the queue, the item's id and reference, its status and attempt: never a payload, a result or an
 // error text, which are kept only in the item's own fields.
 import { timingSafeEqual } from 'node:crypto';
 import { ControlProtocolError } from '../protocol/errors.mjs';
-import { CONTROL_ERRORS, CONTROL_LIMITS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT } from '../protocol/limits.mjs';
+import { CONTROL_ERRORS, CONTROL_LIMITS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT, QUEUE_TARGETS } from '../protocol/limits.mjs';
 import {
   parseClientKey, parseItemPath, parseQueueAdd, parseQueueClaim, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueuePath,
   requestHeaders,
@@ -68,7 +86,8 @@ import {
 import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { foldName, foldSql } from './names.mjs';
-import { IMAGE_ROLE } from './role.mjs';
+import { IMAGE_ROLE, QUEUES_MOVED } from './role.mjs';
+import { FeedsRefusal, listTargets, parseFeeds, parseLimit, setTargetLimit, TARGET_TEXTS } from './targets.mjs';
 
 /**
  * The sweeper: how often a round runs on the replica that leads, and how much each of its three jobs (locks that ran
@@ -88,6 +107,51 @@ export const ADMIN_PAGE = 100;
  * while its own client key has one in progress (fairness between client keys: one key holds one of the two turns).
  */
 export const ADD_TURNS = 2;
+
+/** A target's items in progress, across its queues ($1, their names): on items_queue_status_idx, one range per queue. */
+export const TARGET_IN_PROGRESS_SQL = "SELECT count(*)::int AS n FROM items WHERE queue = ANY($1::text[]) AND status = 'in_progress'";
+/**
+ * The next items of the queues taking part ($1), at most $2 of each, in the order a claim takes them (items_claim_idx):
+ * what the share-out of a target's free places reads.
+ */
+export const TARGET_NEXT_SQL = `SELECT p.queue, h.id, h.priority, h.ready_at
+  FROM unnest($1::text[]) AS p(queue)
+ CROSS JOIN LATERAL (SELECT i.id, i.priority, i.ready_at FROM items i WHERE i.queue = p.queue AND i.status = 'new' ORDER BY i.priority DESC, i.id LIMIT $2) h`;
+
+/**
+ * How many of `free` places fall to `queue` when they are shared out one at a time between the queues taking part:
+ * each place goes to the queue whose next item has been ready longest (an older id first when two are equal), a queue
+ * taking at most its room. Stops once `queue` has `want`. rooms: queue (as stored) → room; next: the rows of
+ * TARGET_NEXT_SQL (queue, id, priority, ready_at).
+ * @returns {number}
+ */
+export function placesFor(queue, want, free, rooms, next) {
+  const lists = new Map();
+  for (const r of next) {
+    if (!rooms.has(r.queue)) continue;
+    if (!lists.has(r.queue)) lists.set(r.queue, []);
+    lists.get(r.queue).push(r);
+  }
+  for (const list of lists.values()) list.sort((a, b) => b.priority - a.priority || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  const taken = new Map();
+  let given = 0;
+  let mine = 0;
+  while (given < free && mine < want) {
+    let best;
+    for (const [q, list] of lists) {
+      const at = taken.get(q) ?? 0;
+      if (at >= list.length || at >= rooms.get(q)) continue;
+      const head = list[at];
+      const t = new Date(head.ready_at).getTime();
+      if (best === undefined || t < best.t || (t === best.t && BigInt(head.id) < BigInt(best.id))) best = { q, t, id: head.id };
+    }
+    if (best === undefined) break;
+    taken.set(best.q, (taken.get(best.q) ?? 0) + 1);
+    given++;
+    if (best.q === queue) mine++;
+  }
+  return mine;
+}
 
 /** The queue routes' messages for a role (role.mjs): those that name the service name the role's. */
 export function queueMessages(role) {
@@ -130,6 +194,8 @@ export const isItemId = (id) => typeof id === 'string' && ITEM_ID.test(id) && Bi
 export const RESOLVE_TO = Object.freeze(['new', 'done', 'failed']);
 /** The admin API's resolve, as its event names it: the admin key, reason admin. */
 const ADMIN_RESOLVE = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), reason: 'admin' });
+/** The admin API's change of a limit, as its event and the row name it: the admin key. */
+const ADMIN_LIMIT = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), createdBy: 'admin-key' });
 
 /** Whether two lock tokens are the same, in constant time for tokens of the same length. */
 function sameToken(stored, given) {
@@ -289,8 +355,9 @@ function sizeRefusal(err, field) {
  *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[] } | undefined>,
  *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
  *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number,
- *   crowded?: () => Promise<boolean>, role?: typeof IMAGE_ROLE }} options role: the service's (config.role), whose name
- *   the messages give (the image's unless given); pool: reads;
+ *   crowded?: () => Promise<boolean>, role?: typeof IMAGE_ROLE, claimGraceMs?: number }} options role: the service's
+ *   (config.role), whose name the messages give (the image's unless given); claimGraceMs: how long a queue keeps its turn
+ *   after its last claim with room ended (QUEUE_TARGETS.claimGraceMs; tests make it short); pool: reads;
  *   writes: the leader's checked writes (leader.mjs fenced); actor: who the sweeper's events name (the replica); now:
  *   the wall clock the defer window is checked against; sweepMs: how often the sweeper runs (0: only when sweep() is
  *   called); sweepLimits: a round's batch, batches and time per job (tests make them small); clock: the monotonic
@@ -300,9 +367,10 @@ function sizeRefusal(err, field) {
 export function createQueues({
   pool, writes, log, lookupClientKey, audit, leading = () => true, actor = () => 'replica:unknown', now = Date.now, sweepMs = SWEEP.intervalMs,
   sweepLimits = SWEEP, clock = () => performance.now(), crowded = async () => false, role = IMAGE_ROLE,
+  claimGraceMs = QUEUE_TARGETS.claimGraceMs,
 }) {
   const texts = queueMessages(role);
-  /** Waiting claims: { queue (folded name), wake(reason) }. */
+  /** Waiting claims: { queue (folded name), target (its name as stored, or undefined), wake(reason) }. */
   const waiters = new Set();
   /** Waiting claims per client key id. */
   const waitingByKey = new Map();
@@ -310,11 +378,126 @@ export function createQueues({
   const addTurns = createTurns(ADD_TURNS);
   let closed = false;
 
-  /** Wakes the claims waiting on a queue (its stored or folded name): an item may be ready, or a slot free. */
-  function notify(queue) {
+  /**
+   * Wakes the claims waiting on a queue (its stored or folded name), and with a target the claims of every queue that
+   * feeds it: an item may be ready, or a place free.
+   */
+  function notify(queue, target) {
     const folded = foldName(queue);
-    for (const w of [...waiters]) if (w.queue === folded) w.wake('ready');
+    for (const w of [...waiters]) if (w.queue === folded || (target != null && w.target === target)) w.wake('ready');
   }
+
+  /** Wakes the claims waiting on every queue of a target, but `except`. */
+  function wakeTarget(target, except) {
+    for (const w of [...waiters]) if (w !== except && w.target === target) w.wake('ready');
+  }
+
+  // ---- the share-out of a target's places (see the top): who takes part, on this replica, the one that leads
+
+  /**
+   * Per target: its seats (a claim waiting on one of its queues: { queue, key, room, waiter }, room what its watcher had
+   * room for at its last try) and its graces (a queue's turn kept after a claim with room ended: key → { queue, room,
+   * timer }). key: the queue, the client key and the watcher.
+   */
+  const shares = new Map();
+  const shareOf = (target) => {
+    let s = shares.get(target);
+    if (s === undefined) shares.set(target, (s = { seats: new Set(), graces: new Map() }));
+    return s;
+  };
+  const tidy = (target) => {
+    const s = shares.get(target);
+    if (s !== undefined && s.seats.size === 0 && s.graces.size === 0) shares.delete(target);
+  };
+
+  /** The room of each queue taking part in a target's share-out now: queue (as stored) → room, none of them 0. */
+  function roomsOf(target) {
+    const rooms = new Map();
+    const s = shares.get(target);
+    if (s === undefined) return rooms;
+    for (const seat of s.seats) if (seat.room > 0) rooms.set(seat.queue, (rooms.get(seat.queue) ?? 0) + seat.room);
+    for (const g of s.graces.values()) rooms.set(g.queue, (rooms.get(g.queue) ?? 0) + g.room);
+    return rooms;
+  }
+
+  /** A claim starts on a queue of a target: its seat, with the room of a grace it ends (its watcher's last poll). */
+  function sit(target, queue, key, waiter) {
+    const s = shareOf(target);
+    const grace = s.graces.get(key);
+    if (grace !== undefined) {
+      clearTimeout(grace.timer);
+      s.graces.delete(key);
+    }
+    const seat = { queue, key, room: grace?.room ?? 0, waiter };
+    s.seats.add(seat);
+    return seat;
+  }
+
+  /** A seat's room from its try; the target's other claims are woken when it drops to none (places they may take). */
+  function seatRoom(target, seat, room) {
+    const before = seat.room;
+    seat.room = Math.max(0, room);
+    if (before > 0 && seat.room === 0) wakeTarget(target, seat.waiter);
+  }
+
+  /**
+   * A claim ends: its seat goes. With room left (keep) and its caller still there, its queue keeps a turn for
+   * claimGraceMs. Room it gives up without taking items (taken: those its last try took) wakes the target's other claims.
+   */
+  function stand(target, seat, keep, taken) {
+    const s = shares.get(target);
+    if (s === undefined) return;
+    s.seats.delete(seat);
+    const old = s.graces.get(seat.key);
+    if (old !== undefined) clearTimeout(old.timer);
+    s.graces.delete(seat.key);
+    // Another claim of the same watcher on the queue still waits: it holds the queue's turn itself.
+    const seated = [...s.seats].some((other) => other.key === seat.key);
+    if (keep > 0 && !closed && !seated) {
+      const timer = setTimeout(() => {
+        if (s.graces.get(seat.key)?.timer !== timer) return;
+        s.graces.delete(seat.key);
+        tidy(target);
+        wakeTarget(target);
+      }, claimGraceMs);
+      timer.unref?.();
+      s.graces.set(seat.key, { queue: seat.queue, room: keep, timer });
+    } else {
+      tidy(target);
+    }
+    if (keep + taken < seat.room) wakeTarget(target, seat.waiter);
+  }
+
+  /** Every turn kept is dropped (a stop, or this replica stops leading). */
+  function dropGraces() {
+    for (const s of shares.values()) for (const g of s.graces.values()) clearTimeout(g.timer);
+    shares.clear();
+  }
+
+  /** Tries of one target's claims, one after the other on this replica: target → the end of the last try in line. */
+  const targetTries = new Map();
+  async function oneAtATime(target, fn) {
+    const before = targetTries.get(target) ?? Promise.resolve();
+    let done;
+    const mine = new Promise((resolve) => {
+      done = resolve;
+    });
+    const last = before.then(() => mine);
+    targetTries.set(target, last);
+    await before;
+    try {
+      return await fn();
+    } finally {
+      done();
+      if (targetTries.get(target) === last) targetTries.delete(target);
+    }
+  }
+
+  /**
+   * How many runs a target takes at once now: its limit. The one place a second, lower number joins it later (the live
+   * count of a pool's machines): the claim takes the smaller.
+   */
+  const placesOf = (target) => target.run_limit;
 
   /** The client key of a request, or throws Refused 401 (looked up before anything else of the request). */
   async function clientOf(req) {
@@ -340,10 +523,10 @@ export function createQueues({
 
   const reaches = (client, queue) => client.queues.some((q) => foldName(q) === foldName(queue));
 
-  /** The queue a path names, when the key reaches it: { name, max_attempts, visibility_s }, or throws 403. */
+  /** The queue a path names, when the key reaches it: { name, max_attempts, visibility_s, target }, or throws 403. */
   async function queueOf(client, name) {
     if (!reaches(client, name)) throw new Refused(403, 'forbidden', texts.forbidden);
-    const { rows } = await pool.query(`SELECT name, max_attempts, visibility_s FROM queues WHERE ${foldSql('name')} = $1`, [foldName(name)]);
+    const { rows } = await pool.query(`SELECT name, max_attempts, visibility_s, target FROM queues WHERE ${foldSql('name')} = $1`, [foldName(name)]);
     if (rows.length === 0) throw new Refused(403, 'forbidden', texts.forbidden);
     return rows[0];
   }
@@ -382,7 +565,8 @@ export function createQueues({
         let rows;
         try {
           ({ rows } = await c.query(
-            `INSERT INTO items (queue, reference, payload, priority, status, defer_until) VALUES ($1, $2, $3::jsonb, $4, $5, $6)
+            `INSERT INTO items (queue, reference, payload, priority, status, defer_until, ready_at)
+             VALUES ($1, $2, $3::jsonb, $4, $5, $6::timestamptz, COALESCE($6::timestamptz, now()))
              ON CONFLICT (queue, reference) WHERE reference IS NOT NULL DO NOTHING RETURNING id`,
             values,
           ));
@@ -406,44 +590,80 @@ export function createQueues({
 
   // ---- claiming
 
-  /** One try at a claim: the items handed out (none when nothing is ready or the watcher holds its limit). */
-  async function claimOnce(client, queue, request, granted) {
-    return inTransaction(writes, async (c) => {
-      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rpa-control queue watcher\n${client.id}\n${request.watcher}`]);
-      const held = await c.query(
-        "SELECT count(*)::int AS n FROM items WHERE claimed_by = $1 AND watcher = $2 AND status = 'in_progress'",
-        [client.id, request.watcher],
-      );
-      const room = Math.min(request.max, request.limit - held.rows[0].n);
-      if (room <= 0) return [];
-      const { rows } = await c.query(
-        `UPDATE items i SET status = 'in_progress', attempts = i.attempts + 1, lock_token = gen_random_uuid(),
-                locked_until = now() + make_interval(secs => $3), claimed_by = $4, watcher = $5, outcome = NULL, updated_at = now()
-          WHERE i.id IN (SELECT id FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT $2 FOR UPDATE SKIP LOCKED)
-          RETURNING i.id, i.reference, i.payload, i.priority, i.attempts, i.deferrals, i.lock_token::text AS lock_token, i.locked_until`,
-        [queue.name, room, granted, client.id, request.watcher],
-      );
-      rows.sort((a, b) => b.priority - a.priority || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
-      return rows.map((r) => ({
-        id: String(r.id),
-        ...(r.reference !== null ? { reference: r.reference } : {}),
-        payload: r.payload,
-        attempt: r.attempts,
-        deferrals: r.deferrals,
-        lockToken: r.lock_token,
-        lockedUntil: iso(r.locked_until),
-        lockSeconds: granted,
-      }));
-    });
+  /**
+   * One try at a claim: the items handed out (none when nothing is ready, the watcher holds its limit, or, for a queue
+   * that feeds a target, no place of the target falls to this queue). seat: the claim's seat in its target's share-out.
+   */
+  async function claimOnce(client, queue, request, granted, seat) {
+    if (queue.target == null) return inTransaction(writes, (c) => claimIn(c, client, queue, request, granted));
+    return oneAtATime(queue.target, () => inTransaction(writes, (c) => claimIn(c, client, queue, request, granted, seat)));
   }
 
-  /** Gives back the items of a claim whose answer never left: new again, the attempt and the lock undone. */
-  async function unclaim(items) {
+  /** The claim's statements, inside its transaction. */
+  async function claimIn(c, client, queue, request, granted, seat) {
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rpa-control queue watcher\n${client.id}\n${request.watcher}`]);
+    const held = await c.query(
+      "SELECT count(*)::int AS n FROM items WHERE claimed_by = $1 AND watcher = $2 AND status = 'in_progress'",
+      [client.id, request.watcher],
+    );
+    let room = Math.min(request.max, request.limit - held.rows[0].n);
+    if (seat !== undefined) seatRoom(queue.target, seat, room);
+    if (room <= 0) return [];
+    if (seat !== undefined) {
+      // The target's lock, always after the watcher's: its count and share-out are one at a time on every replica.
+      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rpa-queue target\n${queue.target}`]);
+      const target = (await c.query(
+        'SELECT t.name, t.run_limit, (SELECT array_agg(q.name) FROM queues q WHERE q.target = t.name) AS queues FROM queue_targets t WHERE t.name = $1',
+        [queue.target],
+      )).rows[0];
+      if (target === undefined) return [];
+      const busy = (await c.query(TARGET_IN_PROGRESS_SQL, [target.queues ?? []])).rows[0].n;
+      const free = placesOf(target) - busy;
+      if (free <= 0) return [];
+      const rooms = roomsOf(queue.target);
+      // This claim's own queue takes part with its room (its seat has it), whatever else holds.
+      rooms.set(queue.name, Math.max(rooms.get(queue.name) ?? 0, room));
+      for (const q of rooms.keys()) if (!(target.queues ?? []).includes(q)) rooms.delete(q);
+      const most = Math.min(free, Math.max(...rooms.values()));
+      const next = (await c.query(TARGET_NEXT_SQL, [[...rooms.keys()], most])).rows;
+      room = placesFor(queue.name, room, free, rooms, next);
+      if (room <= 0) {
+        // The free places fall to other queues: their claims may have waited for another reason, so they look again.
+        for (const q of rooms.keys()) if (q !== queue.name) notify(q);
+        return [];
+      }
+    }
+    const { rows } = await c.query(
+      `UPDATE items i SET status = 'in_progress', attempts = i.attempts + 1, lock_token = gen_random_uuid(),
+              locked_until = now() + make_interval(secs => $3), claimed_by = $4, watcher = $5, outcome = NULL, updated_at = now()
+        WHERE i.id IN (SELECT id FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT $2 FOR UPDATE SKIP LOCKED)
+        RETURNING i.id, i.reference, i.payload, i.priority, i.attempts, i.deferrals, i.lock_token::text AS lock_token, i.locked_until`,
+      [queue.name, room, granted, client.id, request.watcher],
+    );
+    rows.sort((a, b) => b.priority - a.priority || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+    return rows.map((r) => ({
+      id: String(r.id),
+      ...(r.reference !== null ? { reference: r.reference } : {}),
+      payload: r.payload,
+      attempt: r.attempts,
+      deferrals: r.deferrals,
+      lockToken: r.lock_token,
+      lockedUntil: iso(r.locked_until),
+      lockSeconds: granted,
+    }));
+  }
+
+  /**
+   * Gives back the items of a claim whose answer never left: new again, the attempt and the lock undone, ready since
+   * when they were before. Their places are free again: the claims of the queue's target are woken.
+   */
+  async function unclaim(queue, items) {
     await writes.query(
       `UPDATE items SET status = 'new', attempts = attempts - 1, lock_token = NULL, locked_until = NULL, claimed_by = NULL, watcher = NULL, updated_at = now()
         WHERE id = ANY($1::bigint[]) AND lock_token::text = ANY($2::text[]) AND status = 'in_progress'`,
       [items.map((i) => i.id), items.map((i) => i.lockToken)],
     );
+    notify(queue.name, queue.target);
   }
 
   /** A peek: up to max items that are new, the next ones a claim would take, unchanged and without a lock. */
@@ -470,6 +690,7 @@ export function createQueues({
     let wakeUp = () => {};
     const waiter = {
       queue: foldName(queue.name),
+      target: queue.target ?? undefined,
       wake(reason) {
         signalled = true;
         if (reason !== 'ready') ended ??= reason;
@@ -479,24 +700,33 @@ export function createQueues({
     const gone = () => waiter.wake('gone');
     res.once('close', gone);
     waiters.add(waiter);
+    // A queue that feeds a target takes part in its share-out while this claim waits with room; keep: the room it still
+    // has when it ends as answered (none when its caller went away, or on a stop), for its queue's turn after it.
+    const seat = queue.target == null ? undefined : sit(queue.target, queue.name, `${foldName(queue.name)}\n${client.id}\n${request.watcher}`, waiter);
+    let keep = 0;
+    let taken = 0;
     try {
       for (;;) {
         signalled = false;
         if (ended === 'not_leader') throw Object.assign(new Error('this replica stopped leading'), { code: 'not_leader' });
         if (ended === 'gone') return undefined;
         if (ended === 'closing') return [];
-        const items = await claimOnce(client, queue, request, granted);
+        const items = await claimOnce(client, queue, request, granted, seat);
         // The caller went away while the items were claimed: the answer never left, so nobody holds their tokens.
         // They are given back as they were, rather than left to run out into review.
         if (items.length > 0 && ended === 'gone') {
-          await unclaim(items).catch((err) => log.warn('could not give back the items of a claim whose caller left', { error: err }));
+          await unclaim(queue, items).catch((err) => log.warn('could not give back the items of a claim whose caller left', { error: err }));
           return undefined;
         }
         // The replica stopped leading while this try ran: with nothing claimed, the answer is 503 not_leader, as for
         // a claim that waited, and not an empty list. Items that were claimed are answered: their write went through.
         if (items.length === 0 && ended === 'not_leader') throw Object.assign(new Error('this replica stopped leading'), { code: 'not_leader' });
         const left = deadline - performance.now();
-        if (items.length > 0 || left <= 0 || ended !== undefined || closed) return items;
+        if (items.length > 0 || left <= 0 || ended !== undefined || closed) {
+          taken = items.length;
+          if (seat !== undefined && ended === undefined && !closed) keep = seat.room - items.length;
+          return items;
+        }
         // Before the first wait: a waiting claim holds its connection, and the listener's last ones are kept for short
         // requests. A wake meanwhile is kept in `signalled`.
         if (!waited) {
@@ -517,6 +747,7 @@ export function createQueues({
     } finally {
       waiters.delete(waiter);
       res.removeListener('close', gone);
+      if (seat !== undefined) stand(queue.target, seat, Math.max(0, keep), taken);
       const n = (waitingByKey.get(client.id) ?? 1) - 1;
       if (n > 0) waitingByKey.set(client.id, n);
       else waitingByKey.delete(client.id);
@@ -530,7 +761,7 @@ export function createQueues({
     if (!isItemId(id)) return undefined;
     const { rows } = await c.query(
       `SELECT i.id, i.queue, i.reference, i.status, i.attempts, i.deferrals, i.lock_token::text AS lock_token, i.locked_until, i.locked_until <= now() AS expired,
-              i.outcome, i.failure_kind, i.defer_until, q.max_attempts, q.visibility_s
+              i.outcome, i.failure_kind, i.defer_until, q.max_attempts, q.visibility_s, q.target
          FROM items i JOIN queues q ON q.name = i.queue WHERE i.id = $1 FOR UPDATE OF i`,
       [id],
     );
@@ -567,7 +798,7 @@ export function createQueues({
       try {
         ({ rows: [updated] } = await c.query(
           `UPDATE items SET status = $2, failure_kind = $3, outcome = $4, result = $5::jsonb, error = $6, locked_until = NULL, defer_until = NULL,
-                  updated_at = now()
+                  ready_at = CASE WHEN $2::text = 'new' THEN now() ELSE ready_at END, updated_at = now()
             WHERE id = $1 RETURNING id, queue, reference, status, attempts, deferrals, failure_kind, locked_until, defer_until`,
           [row.id, status, failureKind, request.outcome, request.result === undefined ? null : JSON.stringify(request.result), request.error ?? null],
         ));
@@ -587,11 +818,11 @@ export function createQueues({
       } else if (status === 'review') {
         await recordEvent(c, 'queue.item.review', { ...fields, reason: 'submitted', failureKind, alert: true });
       }
-      freed = row.queue;
+      freed = row;
       log.info('queue item completed', { queue: row.queue, item: String(row.id), outcome: request.outcome, status, attempt: row.attempts, lockRanOut });
       return itemAnswer(updated);
     });
-    if (freed !== undefined) notify(freed);
+    if (freed !== undefined) notify(freed.queue, freed.target);
     return answer;
   }
 
@@ -618,7 +849,7 @@ export function createQueues({
     const answer = await inTransaction(writes, async (c) => {
       const row = await lockedItem(c, client, id);
       if (!holds(row, request.lockToken)) throw lockLost();
-      freed = row.queue;
+      freed = row;
       if (request.maxDeferrals !== undefined && row.deferrals >= request.maxDeferrals) {
         // Deferred as often as its claimer allows: to review instead, with the attempt given back (nothing ran) and the
         // count as it is. The outcome deferred is the reason the review list and the console read; it also refuses a
@@ -636,14 +867,14 @@ export function createQueues({
         return itemAnswer(updated);
       }
       const { rows: [updated] } = await c.query(
-        `UPDATE items SET status = 'deferred', defer_until = $2, attempts = attempts - 1, deferrals = deferrals + 1, locked_until = NULL, outcome = NULL,
-                updated_at = now()
+        `UPDATE items SET status = 'deferred', defer_until = $2, ready_at = $2, attempts = attempts - 1, deferrals = deferrals + 1, locked_until = NULL,
+                outcome = NULL, updated_at = now()
           WHERE id = $1 RETURNING id, status, attempts, deferrals, failure_kind, locked_until, defer_until`,
         [row.id, request.until],
       );
       return itemAnswer(updated);
     });
-    notify(freed);
+    notify(freed.queue, freed.target);
     return answer;
   }
 
@@ -696,14 +927,15 @@ export function createQueues({
   // ---- the sweeper
 
   // The three jobs of a round. Each takes one batch in one statement and transaction and resolves to the queues of the
-  // items it moved (one entry per item; none for a deletion), so a job never holds rows longer than one batch.
+  // items it moved with their targets ({ queue, target }, one entry per item; none for a deletion), so a job never holds
+  // rows longer than one batch.
   const JOBS = {
     /** Locks that ran out: to review, with an alert event each, in the batch's own transaction. */
     review: () => inTransaction(writes, async (c) => {
       const { rows } = await c.query(
         `UPDATE items SET status = 'review', locked_until = NULL, updated_at = now()
           WHERE id IN (SELECT id FROM items WHERE status = 'in_progress' AND locked_until <= now() ORDER BY locked_until LIMIT $1 FOR UPDATE SKIP LOCKED)
-          RETURNING id, queue, reference, attempts`,
+          RETURNING id, queue, reference, attempts, (SELECT q.target FROM queues q WHERE q.name = items.queue) AS target`,
         [sweepLimits.batch],
       );
       for (const r of rows) {
@@ -711,15 +943,15 @@ export function createQueues({
           actor: actor(), queue: r.queue, item: { id: String(r.id), reference: r.reference ?? undefined }, status: 'review', attempt: r.attempts, reason: 'lock_expired', alert: true,
         });
       }
-      return rows.map((r) => r.queue);
+      return rows.map((r) => ({ queue: r.queue, target: r.target }));
     }),
     /** Deferred items whose time came: new again. */
     ready: async () => (await writes.query(
       `UPDATE items SET status = 'new', defer_until = NULL, updated_at = now()
         WHERE id IN (SELECT id FROM items WHERE status = 'deferred' AND defer_until <= now() ORDER BY defer_until LIMIT $1 FOR UPDATE SKIP LOCKED)
-        RETURNING queue`,
+        RETURNING queue, (SELECT q.target FROM queues q WHERE q.name = items.queue) AS target`,
       [sweepLimits.batch],
-    )).rows.map((r) => r.queue),
+    )).rows.map((r) => ({ queue: r.queue, target: r.target })),
     /** Done and failed items past their queue's retention: deleted (review is kept until a person decides). */
     deleted: async () => {
       const r = await writes.query(
@@ -742,11 +974,13 @@ export function createQueues({
     const started = clock();
     let items = 0;
     for (let batches = 0; batches < sweepLimits.batchesPerRound && leading(); ) {
-      const queues = await JOBS[name]();
+      const moved = await JOBS[name]();
       batches++;
-      items += queues.length;
-      for (const queue of new Set(queues)) if (queue) notify(queue);
-      if (queues.length < sweepLimits.batch || clock() - started >= sweepLimits.msPerJob) break;
+      items += moved.length;
+      const seen = new Map();
+      for (const m of moved) if (m?.queue) seen.set(m.queue, m.target);
+      for (const [queue, target] of seen) notify(queue, target);
+      if (moved.length < sweepLimits.batch || clock() - started >= sweepLimits.msPerJob) break;
     }
     return items;
   }
@@ -788,8 +1022,9 @@ export function createQueues({
   /**
    * Decides an item in review: new (claimed again, as its next attempt), done, or failed (its failure kind kept, else
    * system). In one transaction on `db`, the leader's checked writes: the item, locked FOR UPDATE, and the audit event
-   * queue.item.resolve with `by`'s fields and reason, as its last statement. A claim waiting on its queue is woken when
-   * it is new again. A claimer's late complete out of review is complete's, not this (reason late_complete).
+   * queue.item.resolve with `by`'s fields and reason, as its last statement. The claims waiting on its queue, and on
+   * every queue of its target, are woken. A claimer's late complete out of review is complete's, not this (reason
+   * late_complete).
    * @param {{ query: Function, connect: Function }} db
    * @param {string} id the item's id as a path holds it
    * @param {'new' | 'done' | 'failed'} to
@@ -802,7 +1037,10 @@ export function createQueues({
     if (!RESOLVE_TO.includes(to)) throw new TypeError(`an item is resolved to new, done or failed, not ${to}`);
     if (!isItemId(id)) return { error: 404, code: 'not_found', message: 'There is no such item.' };
     const result = await inTransaction(db, async (c) => {
-      const { rows } = await c.query('SELECT id, queue, reference, status, attempts, failure_kind FROM items WHERE id = $1 FOR UPDATE', [id]);
+      const { rows } = await c.query(
+        'SELECT id, queue, reference, status, attempts, failure_kind, (SELECT q.target FROM queues q WHERE q.name = items.queue) AS target FROM items WHERE id = $1 FOR UPDATE',
+        [id],
+      );
       const row = rows[0];
       if (row === undefined) return { error: 404, code: 'not_found', message: 'There is no such item.' };
       if (row.status !== 'review') return { error: 409, code: 'invalid_state', message: 'Only an item in review can be resolved.', queue: row.queue, status: row.status };
@@ -811,7 +1049,8 @@ export function createQueues({
       // back to review. Done and failed keep the count, as a record of what happened.
       const { rows: [updated] } = await c.query(
         `UPDATE items SET status = $2, failure_kind = $3, locked_until = NULL, defer_until = NULL,
-                deferrals = CASE WHEN $2::text = 'new' THEN 0 ELSE deferrals END, updated_at = now() WHERE id = $1
+                deferrals = CASE WHEN $2::text = 'new' THEN 0 ELSE deferrals END, ready_at = CASE WHEN $2::text = 'new' THEN now() ELSE ready_at END,
+                updated_at = now() WHERE id = $1
           RETURNING id, queue, reference, status, attempts, deferrals, failure_kind, error, created_at, updated_at, locked_until, defer_until`,
         [row.id, to, failureKind],
       );
@@ -819,16 +1058,38 @@ export function createQueues({
         ...by.fields, queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, from: 'review', to, attempt: row.attempts,
         reason: by.reason,
       });
-      return { item: updated };
+      return { item: updated, target: row.target };
     });
-    if (result.item?.status === 'new') notify(result.item.queue);
+    if (result.item !== undefined) notify(result.item.queue, result.target);
     return result;
   }
 
-  // ---- the admin API's review routes
+  // ---- a target's limit (the admin API's route and the console's page)
 
   /**
-   * Adds the review routes to the admin listener, behind the admin key (guarded, withBody: admin.mjs).
+   * Sets the limit on runs at once of what queues feed (targets.mjs setTargetLimit: its row, its audit event
+   * queue.feeds.limit), on `db`, the leader's checked writes. A raised limit wakes the claims of every queue of the
+   * target; a lowered one cancels nothing. Throws FeedsRefusal not_found.
+   * @param {{ connect: Function }} db
+   * @param {{ name: string }} feeds parsed (targets.mjs parseFeeds)
+   * @param {number} limit
+   * @param {{ fields: object, createdBy: string }} by the admin key, or a person signed in to the console
+   */
+  async function setLimit(db, feeds, limit, by) {
+    const set = await setTargetLimit(db, { feeds, limit, by });
+    if (set.changed) log.info('limit on runs at once changed', { feeds: set.feeds, from: set.from, to: set.limit });
+    if (set.changed && set.limit > set.from) wakeTarget(set.feeds);
+    return set;
+  }
+
+  // ---- the admin API's review routes, and what queues feed
+
+  /**
+   * Adds the review routes and the routes of what queues feed to the admin listener, behind the admin key (guarded,
+   * withBody: admin.mjs):
+   *   GET  /v1/admin/feeds                      each target: its limit, queues, items in progress and ready (targets.mjs)
+   *   POST /v1/admin/feeds  { feeds, limit }    sets a target's limit (setLimit)
+   * In RPA Control (no new queues) both are refused 409 queues_moved, after a body that is wrong in itself is refused 400.
    * @param {any} admin the admin listener
    * @param {{ guarded: Function, withBody: Function, db: { query: Function, connect: Function } }} api db: the writes the admin API uses
    */
@@ -876,6 +1137,23 @@ export function createQueues({
       if (result.error) return ctx.error(result.error, result.code, result.message);
       return ctx.json(200, { ...listed(result.item), queue: result.item.queue });
     })));
+    admin.route('GET', '/v1/admin/feeds', guarded('feeds.list', async (req, res, ctx) => {
+      if (!role.newQueues) return ctx.error(409, 'queues_moved', QUEUES_MOVED);
+      return ctx.json(200, { feeds: await listTargets(pool) });
+    }));
+    admin.route('POST', '/v1/admin/feeds', guarded('feeds.set', withBody(async (body, ctx) => {
+      const feeds = parseFeeds(body.feeds);
+      if (feeds === undefined) return ctx.error(400, 'invalid_message', TARGET_TEXTS.feeds(role.product));
+      const limit = typeof body.limit === 'number' ? parseLimit(body.limit) : undefined;
+      if (limit === undefined) return ctx.error(400, 'invalid_message', TARGET_TEXTS.limit);
+      if (!role.newQueues) return ctx.error(409, 'queues_moved', QUEUES_MOVED);
+      try {
+        return ctx.json(200, await setLimit(db, feeds, limit, ADMIN_LIMIT));
+      } catch (err) {
+        if (err instanceof FeedsRefusal) return ctx.error(err.status, err.code, err.message);
+        throw err;
+      }
+    })));
   }
 
   /** An item as the admin list shows it: never its payload or result. */
@@ -903,6 +1181,8 @@ export function createQueues({
     adminRoutes,
     /** resolve(db, id, to, by): decides an item in review (the console's Resolve). */
     resolve,
+    /** setLimit(db, feeds, limit, by): a target's limit on runs at once (the console's Queues page). */
+    setLimit,
     sweep,
     notify,
     /** Claims waiting now (all keys). */
@@ -916,12 +1196,14 @@ export function createQueues({
     /** A replica that stops leading: every waiting claim is answered 503 not_leader. */
     endAll() {
       for (const w of [...waiters]) w.wake('not_leader');
+      dropGraces();
     },
     /** The stop: the sweeper stops, and every waiting claim is answered at once with what it has (none). */
     async close() {
       closed = true;
       clearInterval(timer);
       for (const w of [...waiters]) w.wake('closing');
+      dropGraces();
       await running;
     },
   };
