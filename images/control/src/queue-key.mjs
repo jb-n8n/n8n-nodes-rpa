@@ -1,16 +1,19 @@
 // `entrypoint.sh queue-key <queue>[,<queue>...] [--name <name>] [--expires <RFC 3339 time>]`: a client key for work
-// queues, made inside the RPA Control container without the admin key, for example by an install step:
-// `docker compose exec control /opt/rpa-control/entrypoint.sh queue-key invoices`. In one transaction it makes each
-// queue named that does not exist yet, makes one client key that reaches exactly those queues and nothing else, and
-// writes its audit event (client-key.create, actor container-command, with queuesMade: the queues it made). It prints
-// the key, and only the key, on stdout, once, bound to the first of RPA_CONTROL_PUBLIC_HOSTS (rpa_ck_...@host, as
-// `control key create` prints it). Every other word goes to stderr. Exit codes: 0 done, 1 usage (a wrong argument), 2
-// refused (a setting, the schema, the database).
+// queues, made inside the RPA Queue container without the admin key, for example by an install step:
+// `/opt/rpa-queue/entrypoint.sh queue-key invoices`. In one transaction it makes each queue named that does not exist
+// yet, makes one client key that reaches exactly those queues and nothing else, and writes its audit event
+// (client-key.create, actor container-command, with queuesMade: the queues it made). It prints the key, and only the
+// key, on stdout, once, bound to the first of RPA_QUEUE_PUBLIC_HOSTS (rpa_ck_...@host, as `control key create` prints
+// it). Every other word goes to stderr. Exit codes: 0 done, 1 usage (a wrong argument), 2 refused (a setting, the
+// schema, the database, or the role).
+//
+// RPA Control makes no new queue and no key for queues (role.mjs newQueues): there it refuses at once with QUEUES_MOVED
+// and exit 2, before it reads a setting or opens a connection.
 //
 // What it may make: queues and a key for queues only. Never a pool, a read-only key, an audit key, an enrollment token,
 // a machine, an item or a revocation: those stay with the admin key and the console. It checks the key and its queues
 // with the admin API's own function (client-keys.mjs createClientKey: the name rule, MAX_KEY_SCOPE, duplicates, the
-// expiry) before anything is written, the same with the machine side on or off.
+// expiry) before anything is written.
 //
 // Why it may exist: whoever can run a command in this container can already read the database password file and write
 // any row. It grants nothing they do not have, and it leaves an audit event where a hand-written row leaves none. It
@@ -41,9 +44,10 @@ import { ConfigError, loadConfig } from './config.mjs';
 import { MigrationError, verifySchema } from './db.mjs';
 import { createLogger } from './log.mjs';
 import { foldName, foldSql } from './names.mjs';
+import { IMAGE_ROLE, QUEUES_MOVED } from './role.mjs';
 import { createPool } from './server.mjs';
 
-/** The actor of the audit event and the created_by of the key: a command run inside the RPA Control container. */
+/** The actor of the audit event and the created_by of the key: a command run inside the service's container. */
 export const QUEUE_KEY_ACTOR = 'container-command';
 export const QUEUE_KEY_USAGE = 'usage: entrypoint.sh queue-key <queue>[,<queue>...] [--name <name>] [--expires <RFC 3339 time>]';
 /** The key's name when --name is not given, as `control key create` names a key. */
@@ -101,10 +105,16 @@ async function makeQueues(client, names, made, kept) {
  * Runs the command. Resolves to the exit code: 0 done, 1 usage, 2 refused.
  * @param {string[]} argv the words after `queue-key`
  * @param {{ env?: Record<string, string | undefined>, readFile?: (path: string, maxBytes?: number) => string,
- *   out?: (line: string) => void, err?: (line: string) => void, now?: () => number }} [options] out: the key alone
- *   (stdout); err: every other line (stderr); env and readFile: the settings and their files (tests)
+ *   out?: (line: string) => void, err?: (line: string) => void, now?: () => number, role?: typeof IMAGE_ROLE }} [options]
+ *   out: the key alone (stdout); err: every other line (stderr); env and readFile: the settings and their files
+ *   (tests); role: the image's own unless given (tests)
  */
-export async function runQueueKey(argv, { env = process.env, readFile, out = (line) => process.stdout.write(`${line}\n`), err = (line) => process.stderr.write(`${line}\n`), now = Date.now } = {}) {
+export async function runQueueKey(argv, { env = process.env, readFile, out = (line) => process.stdout.write(`${line}\n`), err = (line) => process.stderr.write(`${line}\n`), now = Date.now, role = IMAGE_ROLE } = {}) {
+  // RPA Control: refused before anything else, so nothing is read and no transaction is opened.
+  if (!role.newQueues) {
+    err(QUEUES_MOVED);
+    return EXIT.refused;
+  }
   let request;
   try {
     request = parse(argv);
@@ -116,9 +126,9 @@ export async function runQueueKey(argv, { env = process.env, readFile, out = (li
   }
   let config;
   try {
-    config = loadConfig(env, readFile ? { readFile } : {});
+    config = loadConfig(env, { ...(readFile ? { readFile } : {}), role });
   } catch (e) {
-    err(e instanceof ConfigError ? e.message : 'cannot read the settings of RPA Control');
+    err(e instanceof ConfigError ? e.message : `cannot read the settings of ${role.product}`);
     return EXIT.refused;
   }
   // The pool's own errors (a connection the server ended) go to stderr by code and message, never to stdout.
@@ -138,7 +148,8 @@ export async function runQueueKey(argv, { env = process.env, readFile, out = (li
       queues: request.queues,
       expiresAt: request.expiresAt,
       now: now(),
-      machines: config.machines !== 'off',
+      machines: role.machines,
+      newQueues: role.newQueues,
       // queuesMade is filled by the guard, which runs first inside the transaction; the event, its last statement,
       // is written after it with these fields.
       by: { fields: { actor: QUEUE_KEY_ACTOR, queuesMade }, createdBy: QUEUE_KEY_ACTOR },
@@ -150,7 +161,7 @@ export async function runQueueKey(argv, { env = process.env, readFile, out = (li
     for (const name of queuesMade) err(`made work queue ${name}`);
     for (const name of kept) err(`kept work queue ${name}: it existed`);
     err(
-      `Client key ${key.name} (${key.id}) reaches the work queues ${key.queues.join(', ')} and nothing else, ${key.expiresAt ? `until ${key.expiresAt}` : 'with no expiry'}. It is on stdout, shown this once: paste it into the RPA Control credential in n8n.`,
+      `Client key ${key.name} (${key.id}) reaches the work queues ${key.queues.join(', ')} and nothing else, ${key.expiresAt ? `until ${key.expiresAt}` : 'with no expiry'}. It is on stdout, shown this once: paste it into the ${role.product} credential in n8n.`,
     );
     out(boundClientKey(key.secret, config.publicHosts[0]));
     return EXIT.ok;
@@ -159,7 +170,7 @@ export async function runQueueKey(argv, { env = process.env, readFile, out = (li
       err(`${e.message} Nothing was made.`);
       return EXIT.usage;
     }
-    err(`could not make the key: RPA Control's database refused or did not answer (${codeOf(e)}). No key was shown.`);
+    err(`could not make the key: ${role.product}'s database refused or did not answer (${codeOf(e)}). No key was shown.`);
     return EXIT.refused;
   } finally {
     await pool.end();

@@ -41,6 +41,7 @@ import { BlockList, isIP } from 'node:net';
 import { ipv6Groups, normalizeIp } from './address.mjs';
 import { serviceTlsOptions } from './config.mjs';
 import { redact } from './log.mjs';
+import { PRODUCT, setting } from './role.mjs';
 
 /**
  * Paths of the service listener: the machine leg, the worker leg, data channels, enrollment, queues, audit intake, the
@@ -107,9 +108,9 @@ export const MESSAGES = Object.freeze({
   not_found: 'There is nothing at this path on this listener.',
   method_not_allowed: 'This path does not take this method.',
   too_large: 'The request head has too many fields.',
-  internal_error: 'RPA Control could not answer this request.',
-  not_leader: 'This replica of RPA Control does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.',
-  too_many_connections: 'RPA Control keeps its last connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS) for short requests, and the others are in use; try again.',
+  internal_error: `${PRODUCT} could not answer this request.`,
+  not_leader: `This replica of ${PRODUCT} does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.`,
+  too_many_connections: `${PRODUCT} keeps its last connections (${setting('SERVICE_MAX_CONNECTIONS')}) for short requests, and the others are in use; try again.`,
 });
 
 /**
@@ -166,7 +167,7 @@ function forwardedHop(text) {
   return normalizeIp(t);
 }
 
-/** The trusted proxies of RPA_CONTROL_TRUSTED_PROXIES (addresses and CIDR ranges, as config.mjs checked them). */
+/** The trusted proxies of the TRUSTED_PROXIES setting (addresses and CIDR ranges, as config.mjs checked them). */
 export function proxyList(entries) {
   const list = new BlockList();
   for (const entry of entries) {

@@ -58,6 +58,7 @@ import { normalizeIp } from './address.mjs';
 import { MESSAGES, sendError } from './http.mjs';
 import { LEASE } from './leader.mjs';
 import { PREREAD_BODY, readBody } from './enroll.mjs';
+import { PRODUCT } from './role.mjs';
 
 /** Limits of passing an admin request on. Constants, not settings. */
 export const FORWARD = Object.freeze({
@@ -342,7 +343,7 @@ export function createAdminForwarding({
     const a = opened?.value;
     const headers = cleanHeaders(a?.h);
     if (!Number.isInteger(a?.s) || a.s < 200 || a.s > 599 || headers === undefined || typeof a.b !== 'string') {
-      if (got.status === 200) warn('answer', 'the replica named as the leader gave an answer that does not decrypt: it is not a replica of this RPA Control, or it does not share its database');
+      if (got.status === 200) warn('answer', `the replica named as the leader gave an answer that does not decrypt: it is not a replica of this ${PRODUCT}, or it does not share its database`);
       return notLeader(res);
     }
     return answerWith(req, res, { status: a.s, headers, body: Buffer.from(a.b, 'base64') });

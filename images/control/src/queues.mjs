@@ -68,6 +68,7 @@ import {
 import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { foldName, foldSql } from './names.mjs';
+import { PRODUCT } from './role.mjs';
 
 /**
  * The sweeper: how often a round runs on the replica that leads, and how much each of its three jobs (locks that ran
@@ -95,11 +96,11 @@ export const QUEUE_MESSAGES = Object.freeze({
   read_only_key: 'This client key is read-only: it only reads the machines and capacity of its pools.',
   lock_lost: 'The lock token is not this item\'s, there is no such item, or its lock ran out.',
   rate_limited: `This client key has ${QUEUE_NEXT.maxWaitingClaims} claims waiting already.`,
-  crowded: 'No item is ready, and RPA Control keeps its last connections for short requests, so this claim does not wait; try again.',
+  crowded: `No item is ready, and ${PRODUCT} keeps its last connections for short requests, so this claim does not wait; try again.`,
   too_large: 'The request body is larger than this route accepts.',
-  internal_error: 'RPA Control could not answer this request.',
-  defer_window: `until must be ${QUEUE_LIMITS.minDeferSeconds} seconds to ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of RPA Control's clock.`,
-  add_window: `deferUntil must be at most ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of RPA Control's clock.`,
+  internal_error: `${PRODUCT} could not answer this request.`,
+  defer_window: `until must be ${QUEUE_LIMITS.minDeferSeconds} seconds to ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of ${PRODUCT}'s clock.`,
+  add_window: `deferUntil must be at most ${QUEUE_LIMITS.maxDeferSeconds / 86_400} days ahead of ${PRODUCT}'s clock.`,
 });
 
 /**

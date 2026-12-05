@@ -14,6 +14,7 @@ import { changeMachine, consoleActor, listPools, MACHINE_ACTIONS } from '../../a
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole } from '../session.mjs';
 import { PAGE_SIZE, counted, empty, filters, listQuery, notice, pager, postButton, problem, time } from './ui.mjs';
+import { PRODUCT } from '../../role.mjs';
 
 const BASE = '/console/machines';
 /** The filter's states: value and label. */
@@ -133,10 +134,10 @@ export function machineConsequences(action, m, { connected, run }) {
   }
   const runText = run === undefined ? '' : html` Its run in progress (${run.bot === undefined ? 'a bot with no name' : html`bot ${run.bot}`}${run.version === undefined ? '' : html` version ${run.version}`}) ends, and n8n gets an unknown outcome for it.`;
   const connection = connected
-    ? html`It is connected now: its connection to RPA Control is closed.${runText}`
+    ? html`It is connected now: its connection to ${PRODUCT} is closed.${runText}`
     : html`It is not connected now, so no connection is closed.`;
   if (action === 'revoke') {
-    return html`<p>Revoking <strong>${m.name}</strong> (pool ${m.pool}) turns its key off for good: RPA Control never accepts that key again, and the name stays taken until someone releases it. ${connection}</p>
+    return html`<p>Revoking <strong>${m.name}</strong> (pool ${m.pool}) turns its key off for good: ${PRODUCT} never accepts that key again, and the name stays taken until someone releases it. ${connection}</p>
 <p>To use this computer again, release the name and enroll it again with a new enrollment token.</p>`;
   }
   return html`<p>Releasing <strong>${m.name}</strong> (pool ${m.pool}) frees its name: the next machine that enrolls with this name and a token for pool ${m.pool} takes it over. ${connection}</p>`;

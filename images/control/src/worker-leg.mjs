@@ -66,6 +66,7 @@ import { answerPing, CLOSE, createDataChannels, joinChannel, serverFrame, writeC
 import { refuseUpgrade } from './http.mjs';
 import { foldName } from './names.mjs';
 import { createPools } from './pools.mjs';
+import { PRODUCT } from './role.mjs';
 
 /** The limits of the worker leg: the protocol's constants, and the per-key caps (a choice of RPA Control). */
 export const WORKER_LEG_LIMITS = Object.freeze({
@@ -108,14 +109,14 @@ const MESSAGES = Object.freeze({
   invalid_message: 'The request does not follow the protocol.',
   resume: 'Resuming a data channel is not supported by this version.',
   too_large: 'A header of the request is too large.',
-  policy_invalid: 'RPA Control requires the policy hash of the instance (X-RPA-Policy-Hash).',
+  policy_invalid: `${PRODUCT} requires the policy hash of the instance (X-RPA-Policy-Hash).`,
   forbidden: 'This client key does not reach that machine or pool.',
   read_only: 'This client key is read-only: it only reads the machines and capacity of its pools.',
   machine_revoked: 'The machine was revoked.',
   no_free_machine: 'No machine was free.',
-  channel_unknown: 'RPA Control has no resumable channel of that id for this client key.',
-  internal_error: 'RPA Control could not answer this request.',
-  not_leader: 'This replica of RPA Control does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.',
+  channel_unknown: `${PRODUCT} has no resumable channel of that id for this client key.`,
+  internal_error: `${PRODUCT} could not answer this request.`,
+  not_leader: `This replica of ${PRODUCT} does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.`,
 });
 
 /**

@@ -28,6 +28,7 @@ import { CONTROL_LIMITS, AUDIT_LIMITS } from '../protocol/limits.mjs';
 import { matchesFormat, parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { redact } from './log.mjs';
+import { PRODUCT } from './role.mjs';
 
 /** The numbers of the intake that are RPA Control's own, not the protocol's. */
 export const AUDIT_INTAKE = Object.freeze({
@@ -188,7 +189,7 @@ export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered 
       key = await lookupClientKey(presented);
     } catch (err) {
       log.error('could not look up a client key', { error: err });
-      return ctx.error(500, 'internal_error', 'RPA Control could not answer this request.');
+      return ctx.error(500, 'internal_error', `${PRODUCT} could not answer this request.`);
     }
     if (!key) return ctx.error(401, 'unauthorized', UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
     if (!key.audit) return ctx.error(403, 'forbidden', 'This client key does not post audit events: make an audit key (control key create --audit).');
@@ -214,11 +215,11 @@ export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered 
       if (err?.code === '23514') return ctx.error(413, 'too_large', `An event is at most ${AUDIT_LIMITS.maxEventBytes} bytes as stored.`);
       if (typeof err?.code === 'string' && err.code.startsWith('22')) return ctx.error(400, 'invalid_message', 'An event holds a value that cannot be stored.');
       log.error('could not store audit events', { error: err, clientKeyId: key.id });
-      return ctx.error(500, 'internal_error', 'RPA Control could not answer this request.');
+      return ctx.error(500, 'internal_error', `${PRODUCT} could not answer this request.`);
     }
     if (result.busy !== undefined) {
       log.warn('an audit key has too many events waiting for delivery: its post was refused', { clientKeyId: key.id, waiting: result.busy, max: maxUndelivered });
-      return ctx.error(429, 'rate_limited', `This audit key has ${result.busy} events waiting for delivery, the most RPA Control keeps for one key: it takes more once the receiver has taken them.`, { 'Retry-After': String(AUDIT_INTAKE.retryAfterSeconds) });
+      return ctx.error(429, 'rate_limited', `This audit key has ${result.busy} events waiting for delivery, the most ${PRODUCT} keeps for one key: it takes more once the receiver has taken them.`, { 'Retry-After': String(AUDIT_INTAKE.retryAfterSeconds) });
     }
     return ctx.json(200, result);
   };
