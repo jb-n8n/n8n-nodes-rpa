@@ -12,8 +12,6 @@ export const RUN_TABLE = 'playwright_runs';
  */
 export const APPROVED_STEPS_WANTS = ['active', 'pending', 'versions', 'status', 'list'] as const;
 export type ApprovedStepsWant = (typeof APPROVED_STEPS_WANTS)[number];
-/** The Execute Workflow node (version 1.2) that calls RPA: Approved steps. */
-export const EXECUTE_WORKFLOW_NODE = { type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2 } as const;
 /**
  * Its parameters: the workflow by ID when known, else named and unpicked (the person picks it; until then n8n stops at
  * the node with its own message), and its two inputs, `name` (a literal or an n8n expression) and `want`. It runs once

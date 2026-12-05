@@ -1,5 +1,5 @@
 // The realistic Fiori shell, offline: its markup, the shipped XLSX writer and the realistic dispatch. The app itself runs on real
-// OpenUI5 in packages/engine/test/e2e-sap-ui5.test.ts (SANDBOX_UI5=1).
+// OpenUI5 in packages/engine/test/e2e-sap-ui5.browser.test.ts (SANDBOX_UI5=1).
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';

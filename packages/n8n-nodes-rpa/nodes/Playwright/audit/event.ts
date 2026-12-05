@@ -45,7 +45,6 @@ export const NODE_AUDIT_EVENTS = Object.freeze({
   'policy.refuse': 'the instance policy refused a credential, in any operation',
 });
 export type NodeAuditEvent = keyof typeof NODE_AUDIT_EVENTS;
-export type AuditOutcome = 'ok' | 'refused' | 'failed';
 
 /** The bot an event is about. Fields that are not known are null (or left out: keyFingerprint). */
 export interface AuditBot {
