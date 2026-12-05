@@ -4,7 +4,9 @@ For whoever sizes RPA Control: how many machines one RPA Control held under load
 machine costs in memory, how long a run took to open its channel, and how long the machines took to come back after
 the leader was lost; and, in [Work queues](#work-queues), how fast the work queues took and handed out items and what
 a restarted database or a lost leader did to them. These are numbers of measured runs, an example of what to expect
-and not a bound: the same test run twice on the same kind of host gives rates and times that differ by a tenth or so.
+and not a bound. Two runs of the same test on the same kind of host differ: the rates of the long phases by a few
+percent, and the short phases, the slowest percentiles and the times after a failure by half or more (50 claimers
+for 40 s took 468 items a second in one run and 682 in another). Read them as orders of size.
 
 ## What was measured
 
