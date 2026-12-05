@@ -162,7 +162,7 @@ its `auth`; an HTTP refusal is at most P for a machine (see Reconnecting). S is 
 | `unknown_type` | | | none | | | A parser's result only: a message of a type this version does not know (ignored). |
 | `too_large` | 413 | 1009 | any | B | S | Over a size limit. |
 | `unauthorized` | 401 | 4401 | service | B | S | A missing or wrong client key, or a machine signature that does not verify. |
-| `forbidden` | 403 | | service | P | S | The client key does not reach that machine or pool. An unknown machine or pool gets the same answer. |
+| `forbidden` | 403 | | service | P | S | The client key does not reach that machine or pool. An unknown machine or pool gets the same answer; a pool is known once a machine has enrolled in it. |
 | `policy_invalid` | 403 | | service | P | S | RPA Control requires a policy hash (see [Worker leg](#worker-leg)) and the worker sent none. |
 | `token_invalid` | 403 | | service | P | S | Enrollment: the token is unknown, expired or used up (one answer for all three). |
 | `proof_invalid` | 400 | | service | P | S | Enrollment: a proof does not verify. |
