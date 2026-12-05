@@ -252,3 +252,35 @@ describe('the workflows the import generates', () => {
     expect(readable(on, CREDENTIALS.redis)).toBe(true);
   });
 });
+
+describe('Steps From → An Approved Bot hides RPA Step Signing on Run Steps only', () => {
+  it('in version 1 and version 2, whatever Runs On; This Node\'s Input, Sign Steps and Import Steps show what they did', () => {
+    for (const v of [1, 2]) {
+      for (const runsOn of CHOICES) {
+        const input = slots({ operation: 'runSteps', runsOn }, v);
+        expect(input, `version ${v} ${runsOn}`).toContain('RPA Step Signing');
+        expect(slots({ operation: 'runSteps', runsOn, stepsFrom: 'input' }, v), `version ${v} ${runsOn}`).toEqual(input);
+        expect(slots({ operation: 'runSteps', runsOn, stepsFrom: 'approved' }, v), `version ${v} ${runsOn}`).toEqual(input.filter((n) => n !== 'RPA Step Signing'));
+      }
+      // A Steps From set by an expression (typed only, but a hand-written file may hold one) hides nothing.
+      expect(slots({ operation: 'runSteps', stepsFrom: '={{ "approved" }}' }, v)).toEqual(slots({ operation: 'runSteps' }, v));
+      // Steps From is a Run Steps field: n8n drops a value left on another operation, so it changes nothing there.
+      for (const operation of ['signSteps', 'importSteps']) expect(slots({ operation, stepsFrom: 'approved' }, v), `version ${v} ${operation}`).toEqual(slots({ operation }, v));
+    }
+  });
+
+  it('n8n neither keeps nor hands to the run an RPA Step Signing a stored node holds there; with This Node\'s Input it keeps and reads it', () => {
+    for (const v of [1, 2]) {
+      const before = savedNode({ operation: 'runSteps' }, TYPES, v);
+      const approved = savedNode({ operation: 'runSteps', stepsFrom: 'approved', botName: 'orders' }, TYPES, v);
+      expect(kept(approved), `version ${v}`).toEqual(kept(before).filter((t) => t !== CREDENTIALS.signing));
+      expect(readable(approved, CREDENTIALS.signing), `version ${v}`).toBe(false);
+      const input = savedNode({ operation: 'runSteps', stepsFrom: 'input' }, TYPES, v);
+      expect(kept(input), `version ${v}`).toEqual(kept(before));
+      expect(kept(input), `version ${v}`).toContain(CREDENTIALS.signing);
+      expect(readable(input, CREDENTIALS.signing), `version ${v}`).toBe(true);
+      // Sign Steps reads it as before.
+      expect(readable(savedNode({ operation: 'signSteps' }, TYPES, v), CREDENTIALS.signing), `version ${v}`).toBe(true);
+    }
+  });
+});

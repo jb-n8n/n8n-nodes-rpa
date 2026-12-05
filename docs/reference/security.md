@@ -172,7 +172,9 @@ signatures bind the app, not a Site Login.
 without a node before it: once per run it calls the workflow picked in **Approved Steps Workflow** (**RPA: Approved
 steps**) with the typed **Bot Name**, through n8n as an Execute Workflow node does, so n8n applies that workflow's
 **This workflow can be called by** and runs only a published one. The node never reads `playwright_steps` itself. The
-check is the same as for mapped steps, and signed steps are always required. The steps, the signature, the approver
+check is the same as for mapped steps, and signed steps are always required. The node has no RPA Step Signing slot in
+this mode and never reads one, also when a stored node holds one: an HMAC (0.2) approval is checked only with the Legacy
+HMAC Key of RPA Step Verification. The steps, the signature, the approver
 and the expected version now come from the same row, and the expected name is the Bot Name typed on the node, so no
 mapping can point at another node. Nothing in the row is believed before the check passes: an answer that is not one
 row of this bot stops the run with a configuration error that names what is wrong, never the row's content. As with

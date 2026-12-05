@@ -12,7 +12,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
   Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
   what every saved node means, so nothing changes for a workflow you have. The new configuration errors of this mode
-  are in the errors reference.
+  are in the errors reference. In this mode Run Steps has no RPA Step Signing slot and never reads that credential,
+  so the workflow that runs a bot holds no key that approves steps. An HMAC (0.2) approval is checked there with the
+  Legacy HMAC Key of RPA Step Verification only, and without it the run stops with a message that says what to do.
 - **Wait for a Free Browser Session (Seconds)** under Options on Run Steps and the quick operations. When every session
   of the browser service is in use, a browser run waits up to 300 seconds by default and at most 600. Max Seconds
   starts once the run has a session.
@@ -65,9 +67,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   answer, a freed session going to a waiting run, a stop with sessions open) and a sizing rule from them. The new
   workflow `browser-load` measures them weekly and on demand.
 - `make -C deploy check` also checks the alert rules, and needs `promtool` for it.
-- A Run Steps node set to **A Windows desktop app** no longer offers the options that do nothing there: Viewport, Login
-  Breaker Reset Key, Debug Trace, the row checks and Deliver Unconfirmed Rows. Import Steps set to it no longer offers
-  Viewport, Login Breaker Reset Key and Debug Trace. n8n leaves out the value of a hidden option, so a desktop node
+- A Run Steps node set to **A Windows desktop app** no longer offers the options that do nothing there: Viewport, Also
+  Allow These Sites, Allow Private Network, One-Time Code Workflow, Code Timeout, Login Breaker Reset Key, Debug
+  Trace, the row checks and Deliver Unconfirmed Rows. Import Steps set to it no longer offers Viewport, Login Breaker
+  Reset Key and Debug Trace, and still offers the others. n8n leaves out the value of a hidden option, so a desktop node
   saved with a row check or with Deliver Unconfirmed Rows, which was refused before, now runs without it.
 - Run Steps shows a hint when a run did not use the RPA Step Signing credential attached to it, and says to take it
   off the node.

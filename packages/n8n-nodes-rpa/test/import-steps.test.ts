@@ -266,10 +266,13 @@ describe('Import Steps: the description', () => {
   it('Import Steps offers One-Time Code Workflow and Code Timeout', () => {
     const wf = optionsFor('importSteps').find((o) => o.name === 'codeWorkflowId');
     const timeout = optionsFor('importSteps').find((o) => o.name === 'codeTimeout');
-    // The same entries as Run Steps: the same names, help, limits and rules.
-    expect(wf).toBe(optionsFor('runSteps').find((o) => o.name === 'codeWorkflowId'));
-    expect(timeout).toBe(optionsFor('runSteps').find((o) => o.name === 'codeTimeout'));
-    expect(wf).toMatchObject({ displayName: 'One-Time Code Workflow', type: 'workflowSelector', default: '', displayOptions: { show: { '/operation': ['runSteps', 'importSteps'] } } });
+    // The same entries as Run Steps: the same names, help, limits and rules. Run Steps' own is hidden on a desktop node;
+    // Import Steps' shows whatever its Runs On.
+    const but = (o: INodeProperties | undefined) => ({ ...o, displayOptions: undefined });
+    expect(but(wf)).toEqual(but(optionsFor('runSteps').find((o) => o.name === 'codeWorkflowId')));
+    expect(but(timeout)).toEqual(but(optionsFor('runSteps').find((o) => o.name === 'codeTimeout')));
+    expect(wf).toMatchObject({ displayName: 'One-Time Code Workflow', type: 'workflowSelector', default: '' });
+    for (const o of [wf, timeout]) expect(o?.displayOptions).toEqual({ show: { '/operation': ['importSteps'] } });
     expect(timeout).toMatchObject({ displayName: 'Code Timeout (Seconds)', type: 'number', default: 120, typeOptions: { minValue: 1, maxValue: 300 } });
   });
 
