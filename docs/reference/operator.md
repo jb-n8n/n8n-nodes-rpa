@@ -73,7 +73,7 @@ with none stops with what is missing. `--sample-site` makes the compose stack's 
 make its **RPA Site Login** in n8n first and add `--site-login "<its name>"`, with `--new-workflow` for a form of its
 own beside the first. `--allow-private-network` turns on **Allow Private Network** on **Import steps**.
 
-**RPA Control, for work queues and Windows machines: `--control`.** `setup --control <url> --control-key-file <file>`
+**RPA Control, for Windows machines: `--control`.** `setup --control <url> --control-key-file <file>`
 makes the **RPA Control** credential from RPA Control's address and the client key in the file (`control key create`
 made it: [RPA Control install](../install/rpa-control.md)); `--control-ca-file <file>` adds the
 certificate of the authority that made RPA Control's certificate, when n8n does not trust it already. The key never
@@ -88,7 +88,26 @@ is empty: the workflow the form hands over then runs each desktop bot **Through 
 Runner. `--control-pool <name>` gives the pool your client key was made for: it goes in **Options → Pool Name for the
 Workflow File**, only where that is empty, and the handed-over bots run on a free machine of that pool. Without it,
 **Pool Name** is left for you to fill in on that workflow's **Run steps**. The closing lines say which of these the
-form does ([Templates](templates.md#rpa-import-and-approve-a-bot)).
+form does ([Templates](templates.md#rpa-import-and-approve-a-bot)). Work queue nodes saved on 0.3.0 keep reaching their
+queues through this credential.
+
+**RPA Queue, for work queues: `--queue`.** `setup --queue <url>` makes the **RPA Queue** credential, which the RPA
+Queue Trigger (version 1.1) and the work queue nodes (version 2.1) of new workflows read. The client key comes from
+`queue-key` in the RPA Queue container, and reaches the command in the environment variable `RPA_QUEUE_KEY` or in a
+file for `--queue-key-file <file>`, never in a flag. Give it in one of the two: both, or neither, is refused with one
+sentence before anything is sent. `--queue-ca-file <file>` adds the certificate of the authority that made RPA Queue's
+certificate, when n8n does not trust it already. The credential stores the key with that address (`rpa_ck_…@host`) and
+sends it nowhere else. Then the command tests it and says
+`RPA Queue is connected (credential "RPA Queue" (id …)). The test said: …`, or that it is not connected yet, with the
+reason. A credential your project has is kept as it is, and the command says so, as for RPA Control. With only `--url`,
+`--api-key`, `--no-api-key`, `--allow-http`, `--project-id`, `--reuse-project-credentials` or `--verbose` beside it,
+`--queue` does only this: no form, no key pair and no workflow. With `--control`, `--browser-url` or another option, the
+whole setup runs and makes the RPA Queue credential too. In a compose stack with RPA Queue as the service `rpa-queue`,
+the key goes straight from `queue-key` into the command's environment:
+
+```sh
+RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem
+```
 
 **One Windows machine n8n connects to: `--windows`.** At a terminal it asks for that machine's **Connection Line**
 (`Paste the Connection Line, which starts with rpa-runner:// (not shown), or press Enter to skip:`), makes **RPA Desktop
