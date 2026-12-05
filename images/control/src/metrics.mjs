@@ -6,10 +6,11 @@
 // shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones.
 //
 // Live numbers (connected machines, open channels, waiting runs, opens a machine did not answer in time, audit
-// deliveries, the leader flag) come from the parts that hold them,
-// through provide(); until a part provides its number it is 0. Database numbers are read in one read-only transaction
-// whose statement_timeout (SET LOCAL, so it works through a pooler) and per-query driver timeout are timeoutMs; one
-// scrape's read at a time, reused for cacheMs. A read that fails or times out drops its connection.
+// deliveries, the leader flag, the service listener's open connections) come from the parts that hold them, through
+// provide(); until a part provides its number it is 0. The service listener's count is read at each scrape (a source
+// may answer with a promise); when it cannot be read its sample is left out rather than shown as 0. Database numbers
+// are read in one read-only transaction whose statement_timeout (SET LOCAL, so it works through a pooler) and
+// per-query driver timeout are timeoutMs; one scrape's read at a time, reused for cacheMs. A read that fails or times out drops its connection.
 //
 // The audit outbox keeps every event that was not delivered, for good, so its numbers are read through partial indexes
 // that hold only the rows counted (migrations 0001, 0005, 0010 and 0012), never by reading the whole table: a scrape costs
@@ -29,6 +30,7 @@ const HELP = {
   rpa_control_machines_connected: 'Machines with an authenticated machine leg on this replica.',
   rpa_control_channels_open: 'Data channels open on this replica.',
   rpa_control_runs_waiting: 'Worker connections waiting for a free machine on this replica.',
+  rpa_control_service_connections: 'Connections open on the service listener of this replica (RPA_CONTROL_SERVICE_MAX_CONNECTIONS holds at most).',
   rpa_control_data_channel_open_timeouts_total: 'Opens a machine did not answer with its data channel in time, on this replica since it started.',
   rpa_control_machines: 'Enrolled machines, by status.',
   rpa_control_queue_items: 'Work queue items not finished, by queue and status.',
@@ -47,11 +49,14 @@ const SOURCES = {
   machinesConnected: 'rpa_control_machines_connected',
   channelsOpen: 'rpa_control_channels_open',
   runsWaiting: 'rpa_control_runs_waiting',
+  serviceConnections: 'rpa_control_service_connections',
   openTimeouts: 'rpa_control_data_channel_open_timeouts_total',
   auditDelivered: 'rpa_control_audit_delivered_total',
   auditFailures: 'rpa_control_audit_delivery_failures_total',
   leader: 'rpa_control_leader',
 };
+/** The sources whose sample is left out, not shown as 0, when they give no number: a wrong count would mislead. */
+const LEFT_OUT_WHEN_UNREAD = new Set(['serviceConnections']);
 
 /**
  * The reads of the audit outbox, each through a partial index (see the top); `control audit` (audit.mjs) reads the same
@@ -156,8 +161,9 @@ export function createMetrics({ pool, audit, cacheMs = METRICS_DEFAULTS.cacheMs,
   return {
     /**
      * Gives the function a live number comes from: machinesConnected, channelsOpen, runsWaiting, openTimeouts,
-     * auditDelivered, auditFailures (counts) and leader (boolean). A source that throws or gives no number counts 0.
-     * @param {Partial<Record<keyof typeof SOURCES, () => number | boolean>>} sources
+     * auditDelivered, auditFailures, serviceConnections (counts) and leader (boolean). A function may answer with a
+     * promise. A source that throws or gives no number counts 0; serviceConnections then has no sample.
+     * @param {Partial<Record<keyof typeof SOURCES, () => number | boolean | Promise<number | undefined>>>} sources
      */
     provide(sources) {
       for (const [k, fn] of Object.entries(sources)) {
@@ -178,11 +184,12 @@ export function createMetrics({ pool, audit, cacheMs = METRICS_DEFAULTS.cacheMs,
       for (const [key, name] of Object.entries(SOURCES)) {
         let v;
         try {
-          v = live[key]();
+          v = await live[key]();
         } catch {
-          v = 0;
+          v = undefined;
         }
-        gauge(name, [['', v]]);
+        if (LEFT_OUT_WHEN_UNREAD.has(key) && !(Number.isInteger(v) && v >= 0)) gauge(name, []);
+        else gauge(name, [['', v ?? 0]]);
       }
       if (db) {
         const byStatus = new Map(db.machines.map((r) => [r.status, r.n]));

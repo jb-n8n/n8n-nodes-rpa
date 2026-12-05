@@ -218,7 +218,8 @@ export function createControl({
   const health = createHealth({ pool: healthPool, ...healthOptions });
   // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read.
   const metrics = createMetrics({ pool, audit: config.audit, ...metricsOptions });
-  metrics.provide({ leader: () => leader.isLeader() });
+  // On every replica: the service listener's open connections, read at each scrape (RPA_CONTROL_SERVICE_MAX_CONNECTIONS).
+  metrics.provide({ leader: () => leader.isLeader(), serviceConnections: () => service.connections() });
 
   service.route('GET', '/healthz', healthRoute(health));
   service.route('POST', '/v1/enroll', enrollRoute({ pool: writes, config, log }));

@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { connect } from 'node:net';
 import { auditStatus } from '../src/audit.mjs';
 import { migrate } from '../src/db.mjs';
 import { createMetrics, METRIC_NAMES, metricsRoute } from '../src/metrics.mjs';
@@ -225,6 +226,50 @@ test('GET /metrics of the service: with no audit address the pending and lag gau
     } finally {
       await control.close(100);
     }
+  }
+});
+
+test('GET /metrics of the service: rpa_control_service_connections is the service listener\'s open connections; a count that cannot be read leaves its sample out', async () => {
+  const { log } = memoryLog();
+  const control = createControl({ config: testConfig(), pool: fakePool(), log, deliverAudit: false });
+  await control.listen(LOOPBACK);
+  const { hostname, port } = new URL(control.address('service'));
+  const held = [];
+  try {
+    // Two connections that send nothing: open until the request head's limit (10 s), longer than this test.
+    for (let i = 0; i < 2; i++) {
+      held.push(await new Promise((resolve, reject) => {
+        const socket = connect(Number(port), hostname, () => resolve(socket));
+        socket.on('error', reject);
+      }));
+    }
+    // The listener counts each once it has accepted it.
+    const end = performance.now() + 3000;
+    while ((await control.service.connections()) < 2) {
+      assert.ok(performance.now() < end, 'the listener counts the two connections');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const r = await get(control.address('admin'), '/metrics');
+    assert.equal(r.status, 200);
+    const shown = value(parse(r.body), 'rpa_control_service_connections');
+    assert.ok(shown >= 2, `at least the two held connections: ${shown}`);
+    // Nothing else reaches the service listener here (the scrape is on the admin listener): the count is the same.
+    assert.equal(shown, await control.service.connections());
+  } finally {
+    for (const s of held) s.destroy();
+    await control.close(100);
+  }
+
+  const metrics = createMetrics({ pool: fakePool(), cacheMs: 0 });
+  assert.equal(value(parse(await metrics.render()), 'rpa_control_service_connections'), 0, 'until a listener provides it, 0');
+  metrics.provide({ serviceConnections: async () => 7 });
+  assert.equal(value(parse(await metrics.render()), 'rpa_control_service_connections'), 7, 'a count read at the scrape');
+  for (const unread of [async () => undefined, async () => { throw new Error('boom'); }, () => -1]) {
+    metrics.provide({ serviceConnections: unread });
+    const text = await metrics.render();
+    assert.equal(value(parse(text), 'rpa_control_service_connections'), undefined, 'no sample rather than a wrong number');
+    assert.match(text, /^# HELP rpa_control_service_connections Connections open on the service listener of this replica \(RPA_CONTROL_SERVICE_MAX_CONNECTIONS holds at most\)\.$/m);
+    assert.equal(value(parse(text), 'rpa_control_runs_waiting'), 0, 'the other numbers are still shown');
   }
 });
 

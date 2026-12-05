@@ -239,7 +239,8 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  * - upgrade(path | { prefix }, handler): handler(req, socket, head, ctx) for a WebSocket upgrade (GET only); ctx has
  *   path, query, address. Upgrades to other paths are refused with 404.
  * Throws at registration for a path of the other listener, a malformed path or a route registered twice.
- * With maxConnections: `shares` (connectionShares) and `crowded()`, which resolves to whether the listener's
+ * connections() resolves to the connections open on the listener (the server's own count; /metrics shows it). With
+ * maxConnections: `shares` (connectionShares) and `crowded()`, which resolves to whether the listener's
  * connections besides the caller's own fill all but the reserve; an upgrade is then refused 429 too_many_connections
  * with Retry-After before its handler runs. Without maxConnections, `shares` is undefined and crowded() resolves false.
  * While `leading()` is false, every route and upgrade but /healthz and /metrics is answered 503 not_leader with
@@ -343,17 +344,26 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   const tooManyHeaders = (req) => req.rawHeaders.length > 2 * limits.maxHeaders;
 
   /**
-   * Whether the connections other than the caller's own are at or above maxConnections - reserve. The count is the
-   * server's own (the one maxConnections is checked against: every accepted TCP connection, a TLS one from before its
-   * handshake), read without a lookup of any kind; getConnections answers on the next tick. A count that cannot be read
-   * is taken as crowded.
+   * The connections open on this listener: the server's own count (the one maxConnections is checked against: every
+   * accepted TCP connection, a TLS one from before its handshake), read without a lookup of any kind; getConnections
+   * answers on the next tick. undefined when it cannot be read.
+   * @returns {Promise<number | undefined>}
+   */
+  function connections() {
+    return new Promise((resolve) => {
+      server.getConnections((err, count) => resolve(!err && Number.isInteger(count) && count >= 0 ? count : undefined));
+    });
+  }
+
+  /**
+   * Whether the connections other than the caller's own are at or above maxConnections - reserve (connections()). A
+   * count that cannot be read is taken as crowded.
    * @returns {Promise<boolean>}
    */
-  function crowded() {
-    if (shares === undefined) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      server.getConnections((err, count) => resolve(Boolean(err) || !Number.isInteger(count) || count > maxConnections - shares.reserve));
-    });
+  async function crowded() {
+    if (shares === undefined) return false;
+    const count = await connections();
+    return count === undefined || count > maxConnections - shares.reserve;
   }
 
   // Every connection, and those still speaking HTTP (an upgraded socket leaves that set: it is its leg's). With TLS these
@@ -515,5 +525,5 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     for (const s of sockets) s.destroy();
   }
 
-  return { kind, server, route, upgrade, limits, drain, closeRemaining, shares, crowded };
+  return { kind, server, route, upgrade, limits, drain, closeRemaining, shares, crowded, connections };
 }

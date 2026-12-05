@@ -70,8 +70,10 @@ default 8,192), so that runs always have room: the next machine is refused with 
 are kept for short requests such as `/healthz`, an add or a complete, so that the health checks of the chart, the load
 balancer and compose are answered on a busy service: while the other connections are in use, a new WebSocket upgrade
 (a machine, a worker's connect, a data channel) is refused with `429` `too_many_connections` and `Retry-After: 1`, and
-a work queue claim that finds no item is answered `429` `rate_limited` at once instead of waiting. Limits per client
-address are part of the machine leg.
+a work queue claim that finds no item is answered `429` `rate_limited` at once instead of waiting. To see how close a
+replica is to the limit, watch `rpa_control_service_connections` against `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`, and
+`rpa_control_machines_connected` against three quarters of it ([Metrics](#metrics)). Limits per client address are
+part of the machine leg.
 
 **Database time limits.** Connecting (or waiting for a free pooled connection): 5 s. One query: 15 s, after which the
 connection is closed rather than reused (the health check uses 2 s, the metrics read 3 s). TCP keep-alive probes a
@@ -220,6 +222,7 @@ database cannot be read they are left out and `rpa_control_database_up` is `0`.
 | `rpa_control_machines_connected` | Machines with an authenticated connection to this replica |
 | `rpa_control_channels_open` | Data channels open on this replica |
 | `rpa_control_runs_waiting` | Workers waiting for a free machine on this replica |
+| `rpa_control_service_connections` | Connections open on the service listener of this replica, at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`; left out of a scrape when the count cannot be read |
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started; each one is also logged as `machine did not open its data channel` with the machine id |
 | `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
 | `rpa_control_queue_items{queue,status}` | Work queue items by queue and status (`new`, `deferred`, `in_progress`, `review`) |
