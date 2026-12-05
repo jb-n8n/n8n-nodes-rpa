@@ -137,6 +137,93 @@ locals {
     merge(v, var.control.resources == null ? {} : { resources = var.control.resources })
   ) if v != null }
 
+  # The chart's queue section, built as control's: null without queue, and audit, console and the database CA only when
+  # set. No machine values: the chart's queue section has none.
+  queue_peers = { for k, v in {
+    database_to = try(var.queue.database_to, [])
+    audit_to    = try(var.queue.audit.to, [])
+    idp_to      = try(var.queue.console.identity_provider_to, [])
+    } : k => [for p in v : merge(
+      p.cidr == null ? {} : { ipBlock = { cidr = p.cidr } },
+      p.pod_selector == null ? {} : { podSelector = { matchLabels = p.pod_selector } },
+      p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
+  )] }
+  queue_chart = var.queue == null ? null : merge({
+    enabled = true
+    image = {
+      repository = var.queue.image.repository
+      tag        = var.queue.image.tag
+      digest     = var.queue.image.digest
+    }
+    replicas    = var.queue.replicas
+    publicHosts = var.queue.public_hosts
+    tls         = { existingSecret = var.queue.tls_secret_name }
+    database = merge(
+      {
+        urlSecret        = { name = var.queue.database_url.secret_name, key = var.queue.database_url.key }
+        poolMax          = var.queue.database_pool_max
+        allowNewerSchema = var.queue.allow_newer_schema
+        migrate = {
+          enabled   = var.queue.migrate
+          urlSecret = { name = try(var.queue.migrate_url.secret_name, ""), key = try(var.queue.migrate_url.key, "url") }
+        }
+      },
+      var.queue.database_ca == null ? {} : {
+        caConfigMap = { name = var.queue.database_ca.config_map_name, key = var.queue.database_ca.key }
+      },
+    )
+    adminKey = {
+      existingSecret = try(var.queue.admin_key.secret_name, "")
+      key            = try(var.queue.admin_key.key, "admin-key")
+      expires        = try(var.queue.admin_key.expires, "")
+    }
+    networkPolicy = merge({
+      service = { from = [
+        for p in var.queue.service_from : merge(
+          { podSelector = { matchLabels = p.pod_selector } },
+          p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
+        )
+      ] }
+      admin = { from = [
+        for p in var.queue.admin_from : merge(
+          p.pod_selector == null ? {} : { podSelector = { matchLabels = p.pod_selector } },
+          p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
+        )
+      ] }
+      database = { to = local.queue_peers.database_to, port = var.queue.database_port }
+      }, var.queue.audit == null ? {} : {
+      audit = { to = local.queue_peers.audit_to }
+    })
+    serviceMonitor = var.queue.service_monitor
+    }, var.queue.audit == null ? {} : {
+    audit = merge(
+      {
+        url           = var.queue.audit.url
+        hmacKeySecret = { name = var.queue.audit.hmac_key.secret_name, key = var.queue.audit.hmac_key.key }
+      },
+      var.queue.audit.authorization == null ? {} : {
+        authorizationSecret = { name = var.queue.audit.authorization.secret_name, key = var.queue.audit.authorization.key }
+      },
+      var.queue.audit.ca == null ? {} : {
+        caConfigMap = { name = var.queue.audit.ca.config_map_name, key = var.queue.audit.ca.key }
+      },
+    )
+    }, var.queue.console == null ? {} : {
+    console = {
+      issuer             = var.queue.console.issuer
+      clientId           = var.queue.console.client_id
+      clientSecret       = { existingSecret = var.queue.console.client_secret.secret_name, key = var.queue.console.client_secret.key }
+      url                = var.queue.console.url
+      rolesClaim         = var.queue.console.roles_claim
+      roleMap            = var.queue.console.role_map
+      caConfigMap        = { name = try(var.queue.console.ca.config_map_name, ""), key = try(var.queue.console.ca.key, "ca.crt") }
+      identityProviderTo = local.queue_peers.idp_to
+    }
+  })
+  queue_values = { for k, v in { queue = local.queue_chart } : k => (
+    merge(v, var.queue.resources == null ? {} : { resources = var.queue.resources })
+  ) if v != null }
+
   chart_values = merge(
     {
       image = {
@@ -199,6 +286,7 @@ locals {
     },
     var.resources == null ? {} : { resources = var.resources },
     local.control_values,
+    local.queue_values,
     var.chart_repository != null ? {} : { global = { rpaChartDigest = local.local_chart_digest } },
   )
 }
