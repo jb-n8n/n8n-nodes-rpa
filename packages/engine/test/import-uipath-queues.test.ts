@@ -17,7 +17,7 @@ const run = (body: string): ImportResult => importSource('uipath', xaml(CARD + b
 const queueFlow = (r: ImportResult): FlowNode[] => (r.flow?.nodes ?? []).filter((n) => n.kind === 'queue' || n.kind === 'untranslated');
 /** The report items of the activities under test (their ids are one letter and a digit). */
 const items = (r: ImportResult): ImportItem[] => r.report.items.filter((i) => /: [A-Z]\d$/.test(i.at));
-const DUE = 'its due date was not imported: an RPA Control queue item has none, and the queue hands out the highest priority first, then the oldest';
+const DUE = 'its due date was not imported: a work queue item has none, and the queue hands out the highest priority first, then the oldest';
 
 describe('UiPath queue activities become the RPA node\'s work queue operations', () => {
   it('Add Queue Item: the queue, its reference, priority and time to defer to; the item information as the payload, never a secret-like value; the due date dropped and reported', () => {
@@ -53,7 +53,7 @@ describe('UiPath queue activities become the RPA node\'s work queue operations',
       { kind: 'queue', operation: 'add', activity: 'AddQueueItem', displayName: 'Add normal', queue: 'Invoices', priority: 50 },
       {
         kind: 'queue', operation: 'add', activity: 'BulkAddQueueItems', displayName: 'Bulk Add Queue Items', queue: 'Invoices',
-        note: 'UiPath added one item per row of dtInvoices: give this node one input item per row, and set Reference and Payload from the row. UiPath added all rows or none: RPA Control adds up to 100 items per request, each request all or nothing',
+        note: 'UiPath added one item per row of dtInvoices: give this node one input item per row, and set Reference and Payload from the row. UiPath added all rows or none: the queue service adds up to 100 items per request, each request all or nothing',
       },
     ]);
     expect(items(r).map((i) => [i.kind, i.reason])).toEqual([
@@ -178,14 +178,14 @@ describe('UiPath queue activities become the RPA node\'s work queue operations',
       `<ui:WaitQueueItem DisplayName="Wait for an item" QueueType="Invoices" ${id('R4')} />`,
     ].join(''));
     const refused: [string, string, string][] = [
-      ['AddTransactionItem', 'Add and start', 'it adds an item and starts working it in one call, which RPA Control has no call for: add the item with Add Queue Items, then claim it with the RPA Queue Trigger or Get Next Queue Item'],
-      ['GetQueueItems', 'List items', 'it lists a queue\'s items for a report, which the RPA node does not do: see the items in RPA Control'],
-      ['DeleteQueueItems', 'Delete items', 'it deletes queue items, which only an RPA Control admin does, never a workflow'],
+      ['AddTransactionItem', 'Add and start', 'it adds an item and starts working it in one call, which the work queues have no call for: add the item with Add Queue Items, then claim it with the RPA Queue Trigger or Get Next Queue Item'],
+      ['GetQueueItems', 'List items', 'it lists a queue\'s items for a report, which the RPA node does not do: see the items in the queue service'],
+      ['DeleteQueueItems', 'Delete items', 'it deletes queue items, which only an admin of the queue service does, never a workflow'],
       ['WaitQueueItem', 'Wait for an item', 'it waits for the next item: start the workflow with the RPA Queue Trigger instead, which starts one execution per item'],
     ];
     expect(queueFlow(r)).toEqual(refused.map(([activity, displayName, note]) => ({ kind: 'untranslated', activity, displayName, note })));
     expect(items(r)).toEqual<ImportItem[]>([
-      { at: 'Main.xaml: T1', kind: 'dropped', what: 'Progress', reason: 'RPA Control keeps no progress text for a queue item: its state and attempts show in RPA Control', notNeeded: true },
+      { at: 'Main.xaml: T1', kind: 'dropped', what: 'Progress', reason: 'A work queue keeps no progress text for an item: its state and attempts show in the queue service', notNeeded: true },
       ...refused.map(([activity, what, note], i): ImportItem => ({ at: `Main.xaml: R${i + 1}`, kind: 'untranslated', what, reason: `${activity}: ${note}` })),
     ]);
   });

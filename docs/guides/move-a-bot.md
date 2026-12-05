@@ -113,10 +113,10 @@ Zip the project folder (the one with `project.json`), or pick one `.xaml` workfl
   | Get Transaction Item | **Get Next Queue Item**: claims one item with its lock token. A workflow usually starts with the **RPA Queue Trigger** instead, one execution per item. |
   | Set Transaction Status | **Complete Queue Item**: Successful is **Done**, Failed with a business exception **Business Failure**, Failed with an application exception (UiPath's default) **System Failure**. A status or kind set by an expression, or no kind beside a property the import does not know, becomes a **System Failure** with **A Write May Have Gone Out** on: the item goes to review, never runs twice, until you set the outcome. |
   | Postpone Transaction Item | **Defer Queue Item**: gives the claimed item back until **Defer Until**, without counting the attempt. Do not complete the item after it. The due date is dropped and reported. |
-  | Set Transaction Progress | Dropped: RPA Control keeps no progress text. |
+  | Set Transaction Progress | Dropped: a work queue keeps no progress text. |
   | Add Transaction Item | Not translated: it adds and starts an item in one call. Add it, then claim it. |
-  | Get Queue Items | Not translated: a workflow does not list a queue's items. See them in RPA Control. |
-  | Delete Queue Items | Not translated: only an RPA Control admin deletes items. |
+  | Get Queue Items | Not translated: a workflow does not list a queue's items. See them on the **Queues** page of the queue service's console. |
+  | Delete Queue Items | Not translated: only an admin of the queue service deletes items. |
   | Wait Queue Item | Not translated: start the workflow with the **RPA Queue Trigger**. |
 
   A Set Transaction Status in a Catch branch is not imported, like the rest of the branch, so a failed run stops without

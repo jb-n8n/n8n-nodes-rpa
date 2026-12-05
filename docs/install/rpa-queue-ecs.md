@@ -212,7 +212,7 @@ tasks: `aws ecs update-service --cluster automation --service rpa-queue --force-
 
 ## Move the work queues from RPA Control
 
-On 0.3.0, RPA Control still serves the queues made in it before, for this release only. It makes no new queue. Move
+RPA Control still serves the queues it made on 0.3.0, for this release only. It makes no new queue. Move
 each queue to RPA Queue like this:
 
 1. Make the queue and its key in RPA Queue (step 5), and the credential in n8n (step 6).

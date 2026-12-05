@@ -125,7 +125,9 @@ more than 100 runs at once.
 How fast one RPA Control took and handed out [work queue](../../images/control/README.md#work-queues) items, what a
 backlog of a million cost, what more claimers, more queues, larger payloads and deferred items did, and what a
 restarted database and a killed leader did to the items in flight. Measurements on one runner, not promises: the same
-test on other hardware, another database host or another network gives other numbers.
+test on other hardware, another database host or another network gives other numbers. They were measured on RPA
+Control, before the work queues moved to RPA Queue. RPA Queue runs the same queue code, and the test now runs RPA
+Queue.
 
 ### The queue test
 
@@ -257,7 +259,7 @@ queues; and a leader killed while the sweeper or a large add was writing.
 
 The alert rules and the dashboard in [Monitoring](monitoring.md) read these metrics.
 
-- `rpa_control_queue_items{queue,status}`: a `new` count that grows is work arriving faster than the claimers take
+- `rpa_queue_items{queue,status}` (in RPA Control, `rpa_control_queue_items` for the queues it made on 0.3.0): a `new` count that grows is work arriving faster than the claimers take
   it; a `new` or `deferred` count that never falls while runs are refused points to a pool with no machine free; a
   `review` count that grows is work whose lock ran out (each is also an audit event `queue.item.review`, an alert).
 - Which pool is short: `/metrics` holds no pool name, so the numbers per pool are where a signed-in person or the
@@ -271,8 +273,8 @@ The alert rules and the dashboard in [Monitoring](monitoring.md) read these metr
 - The leader's memory against its limit.
 - `rpa_control_leader` (exactly one replica at `1`) and `rpa_control_database_up`.
 - In PostgreSQL: the dead tuples of `items` and its last autovacuum, as above, and the size of `items`.
-- RPA Control's log: `the queue sweeper failed` (the job that failed is named), `queue items went to review`, and
-  `machine did not open its data channel`.
+- RPA Queue's log: `the queue sweeper failed` (the job that failed is named) and `queue items went to review`. RPA
+  Control's log: `machine did not open its data channel`.
 
 ### Run the queue test
 

@@ -16,20 +16,25 @@ graph LR
   end
   MODEL["Chat model"]
   BROWSER["Browser service"]
-  CTRL["RPA Control: work queues, Windows machines"]
+  QUEUE["RPA Queue: work queues"]
+  CTRL["RPA Control: Windows machines"]
   SITES["Websites"]
   WIN["Windows Server machines"]
-  PG[("PostgreSQL")]
+  QPG[("PostgreSQL: RPA Queue's database")]
+  PG[("PostgreSQL: RPA Control's database")]
   SIEM["Your SIEM"]
   PERSON -- "approves every version" --> NODE
   NODE -- "repairs" --> MODEL
   NODE -- "token" --> BROWSER
   BROWSER --> SITES
+  NODE -- "queue client key" --> QUEUE
+  TRIG -- "queue client key" --> QUEUE
   NODE -- "client key" --> CTRL
-  TRIG -- "client key" --> CTRL
   CTRL ~~~ WIN
   WIN -- "dial out on 443, machine key" --> CTRL
+  QUEUE --> QPG
   CTRL --> PG
+  QUEUE -- "signed audit events" --> SIEM
   CTRL -- "signed audit events" --> SIEM
   SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
   style PAD fill:none,stroke:none
@@ -37,6 +42,8 @@ graph LR
 ```
 
 The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
+A workflow saved on 0.3.0 keeps its RPA Control credential on the queue nodes and the trigger, and reaches the queues
+RPA Control made on 0.3.0. That arrow is left out too.
 
 **A person** approves every version of a bot, on the import form or by email, before it runs as an approved version
 ([Steps, approval and self-healing](#steps-approval-and-self-healing)). With **Require Signed Steps** off (it is on by
@@ -59,8 +66,14 @@ steps call it ([What the AI sees](#what-the-ai-sees)). The repaired steps go to 
 **The browser service** runs Chromium behind a gate that checks a token. n8n opens a WebSocket to it with the address
 and token of the **RPA Browser** credential ([Browser bots](#browser-bots)).
 
-**RPA Control** is the control service: it holds the work queues and connects the Windows machines. It has two
-listeners:
+**RPA Queue** holds the work queues. n8n adds items and claims them with the RPA Queue credential. Every queue feeds
+the browser service or one Windows pool, with a limit on runs at once. RPA Queue has no machine side, and it does
+not connect to RPA Control. It is built from the same code as RPA Control, as a second image, with its own database,
+certificate, keys and settings (`RPA_QUEUE_*`). Its two listeners are those of RPA Control below, without the
+machines ([RPA Queue and RPA Control](../images/control/README.md)).
+
+**RPA Control** connects the Windows machines: enrollment, pools and the runs n8n opens on them. It makes no new work
+queue. It still serves the queues it made on 0.3.0, and this release is the last that does. It has two listeners:
 
 ```mermaid
 graph LR
@@ -74,7 +87,7 @@ graph LR
   PG[("PostgreSQL")]
   SIEM["Your SIEM"]
   IDP["Identity provider, OIDC"]
-  W -- "client key: queue items, desktop runs" --> SVC
+  W -- "client key: desktop runs" --> SVC
   ADM -- "admin key, or a console sign-in" --> ADMIN
   SVC ~~~ M
   M -- "dial out on 443, machine key" --> SVC
@@ -115,10 +128,10 @@ first look on one machine on n8n's network ([The direct connection](#the-direct-
 | Public keys | The **RPA Step Verification** credential, on every workflow that runs bots | Check a key-pair approval, never make one. While its Legacy HMAC Key is filled, whoever can use it can also make 0.2 approvals |
 | Client key (`rpa_ck_…`) | The **RPA Control** credential | Runs on its pools, and items of its queues for a workflow saved on 0.3.0, sent only to the address it is bound to |
 | Queue client key (`rpa_ck_…`, from `queue-key`) | The **RPA Queue** credential, on the work queue nodes and the RPA Queue Trigger of new workflows | Items of its queues, sent only to the address it is bound to |
-| Audit key | A file the instance policy names (`audit.clientKeyFile`) | Post the node's audit events to RPA Control, nothing else |
+| Audit key | A file the instance policy names (`audit.clientKeyFile`) | Post the node's audit events to RPA Queue or RPA Control, nothing else |
 | Enrollment token | A file the installer reads once | Enroll machines into one pool, as many as its uses (1 by default, 500 at most) |
 | Machine key (ECDSA P-256) | The Windows machine key store, not exportable | Prove the machine to RPA Control |
-| Admin key | A file on RPA Control's host (`RPA_CONTROL_ADMIN_KEY_FILE`), with an expiry | The admin commands, never from the command line |
+| Admin key | A file on each service's host (`RPA_QUEUE_ADMIN_KEY_FILE`, `RPA_CONTROL_ADMIN_KEY_FILE`), with an expiry | The admin commands of that service, never from the command line |
 | Runner token | The **Connection Line** in the **RPA Desktop Runner** credential | The direct connection to one runner |
 
 The full list, with what each key protects against: [Security](reference/security.md) and the
@@ -201,7 +214,7 @@ sequenceDiagram
   within **Wait for a Free Machine (Seconds)**, the item fails `busy` (`no_free_machine`). A run lasts at most 10
   minutes, the wait included.
 - **Client keys.** `control key create --pools <a,b>` makes the key for n8n, shown once and bound to RPA Control's
-  address; it reaches only the pools (and, with `--queues`, the queues) it names.
+  address; it reaches only the pools it names. A key for work queues is made in RPA Queue.
 - **A dropped connection.** A run resumes its data channel within its lease, and no step runs twice. Otherwise a drop
   after the steps were sent ends the item with an unknown outcome.
 - **Two replicas** share the database: one leads, the other stands by and takes over
@@ -247,8 +260,9 @@ Every step and its fields: [Steps](reference/steps.md); the shipped workflows: [
 
 ## Work queues
 
-A work queue is a named list of items in RPA Control, each with a payload. The RPA Queue Trigger (or **Get Next Queue
-Item**) claims items under a lock, and the workflow completes each one with **Complete Queue Item**.
+A work queue is a named list of items in RPA Queue, each with a payload. The RPA Queue Trigger (or **Get Next Queue
+Item**) claims items under a lock, and the workflow completes each one with **Complete Queue Item**. The queues RPA
+Control made on 0.3.0 work the same way, for this release.
 
 ```mermaid
 stateDiagram-v2
@@ -273,7 +287,7 @@ stateDiagram-v2
   `new`: a write may have gone out.
 - **Attempts.** An item is tried at most 3 times. Only a System Failure with nothing written goes back to `new`; with
   **A Write May Have Gone Out** on (the default unless Run Steps says nothing was written) it goes to `review`.
-- **Review.** A person decides each item in review: on the console's **Queues** page, or with
+- **Review.** A person decides each item in review: on the **Queues** page of the service's console, or with
   `control item resolve <id> --to new|done|failed`. `new` runs the item again, so a write may be made twice. A
   complete that arrives with the item's lock token after its lock ran out still counts, as from `in_progress`.
 - Done and failed items are deleted after 30 days; items in review stay until someone resolves them. Never put a
@@ -287,18 +301,19 @@ operations: [Work queues](reference/operations.md#work-queues); the statuses on 
 
 **The instance policy** is a file for the whole n8n (`RPA_POLICY_FILE`, or `RPA_POLICY`, on every n8n process) that
 workflow editors cannot change and that only makes the node stricter: which signing keys it trusts
-(`signing.trustedKeys`), whether nothing unapproved may write (`signing.required`), which browser services and RPA
-Control addresses it may use (`services.browser`, `services.control`), no direct desktop runners
+(`signing.trustedKeys`), whether nothing unapproved may write (`signing.required`), which browser services, RPA Queue
+and RPA Control addresses it may use (`services.browser`, `services.queue`, `services.control`), no direct desktop runners
 (`desktop.direct: false`), no failure evidence (`desktop.evidence: "off"`), the AI (`ai`) and the audit (`audit`). The
 browser service (`BROWSER_GATE_REQUIRE_POLICY=1`) and RPA Control (`RPA_CONTROL_REQUIRE_POLICY=1`) can refuse a caller
 that sends no policy hash ([Instance policy](reference/instance-policy.md)).
 
-**Audit events.** RPA Control writes an event in the same transaction as each change (enrollments, keys, tokens, runs,
-work queue items, console sign-ins) and delivers them to `RPA_CONTROL_AUDIT_URL` as JSON lines signed with an HMAC key
-(`X-RPA-Signature`), retried for up to 7 days. The RPA node sends its own events (approvals, imports, runs, refusals by
-the policy) to the policy's `audit.url`, or, with an audit key in `audit.clientKeyFile`, to RPA Control at
-`POST /v1/audit`, which delivers them with its own. With `audit.required`, an approval or a run does not happen unless
-its event was accepted ([Audit events](reference/audit-events.md)).
+**Audit events.** RPA Queue and RPA Control each write an event in the same transaction as each change: RPA Queue for
+work queues, their items, keys and console sign-ins, RPA Control for enrollments, keys, tokens, runs and console
+sign-ins. Each delivers its events to its audit address (`RPA_QUEUE_AUDIT_URL`, `RPA_CONTROL_AUDIT_URL`) as JSON lines
+signed with an HMAC key (`X-RPA-Signature`), retried for up to 7 days. The RPA node sends its own events (approvals,
+imports, runs, refusals by the policy) to the policy's `audit.url`, or, with an audit key in `audit.clientKeyFile`, to
+RPA Queue or RPA Control at `POST /v1/audit`, which delivers them with its own. With `audit.required`, an approval
+or a run does not happen unless its event was accepted ([Audit events](reference/audit-events.md)).
 
 ## The direct connection
 

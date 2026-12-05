@@ -82,7 +82,7 @@ export class Playwright implements INodeType {
       { name: 'rpaDesktopRunnerApi', displayName: 'RPA Desktop Runner', required: false, testedBy: 'desktopRunnerTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } } },
       // Desktop steps through RPA Control, the service the Windows machines dial out to, instead of a Desktop Runner reached
       // directly: shown when Desktop Connection is Through RPA Control, hidden by A browser. Only `hide` narrows it; the
-      // operations that only talk to RPA Control (List Machines, the work queues) join `show` (Desktop Connection is a Run
+      // operations that talk to it alone (List Machines, and the work queues before 2.1) join `show` (Desktop Connection is a Run
       // Steps field, so it hides nothing there). Literal lists: the lint rules read only string literals.
       // From version 2.1 the work queue operations and List Review Items take RPA Queue instead (the next entry): the
       // hidden field queueCredential holds rpaQueueApi exactly there (description/queues.ts QUEUE_CREDENTIAL_PROPERTIES),

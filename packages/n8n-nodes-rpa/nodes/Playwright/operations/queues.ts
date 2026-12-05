@@ -109,7 +109,7 @@ function heldItem(ctx: NodeContext, i: number): { id: string; lockToken: string 
 
 /**
  * Add Queue Items: one queue item per input item, sent in adds of up to 100 items (and 16 MiB) per queue, each one
- * transaction in RPA Control. An item whose reference the queue holds already comes out with `added: false` and the id
+ * transaction in the service. An item whose reference the queue holds already comes out with `added: false` and the id
  * of the item that holds it: reported, not an error. A refused add fails each of its items.
  */
 async function addItems(ctx: NodeContext, c: QueueClient): Promise<INodeExecutionData[]> {

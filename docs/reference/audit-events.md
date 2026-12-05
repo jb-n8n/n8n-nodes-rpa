@@ -359,7 +359,8 @@ stops (a restart, a worker scaled down) are lost, on either route, unless `requi
 not happen without its event accepted.
 
 **What sends no event.** Sign Steps' Check Only, List Machines and List Review Items, which only read; the work queue
-operations, since the work queue events (`queue.*`, see [Events](#events)) come from RPA Control alone; an n8n process
+operations, since the work queue events (`queue.*`, see [Events](#events)) come from the service that holds the queue
+alone, RPA Queue (or RPA Control, for the queues it made on 0.3.0); an n8n process
 whose policy is not valid (it runs nothing) or that has no policy (put the same policy on every process: a process
 without it carries no `policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
 workflow, a credential (such as an RPA Browser that points at another service), or a row of the `playwright_steps` or
@@ -372,7 +373,8 @@ names the browser service it drives.
 
 The instance policy's `audit` key names RPA Control's address and an audit key instead of a receiver and an HMAC key.
 RPA Control then delivers the node's events to the receiver of its own audit delivery, as it delivers its own events.
-To turn it on:
+RPA Queue takes the node's events the same way, with an audit key made on RPA Queue: in the steps below, read RPA
+Queue for RPA Control. To turn it on:
 
 1. Set up RPA Control's [audit delivery](../../images/control/README.md#audit-delivery), if it is not set up yet.
 2. Make an audit key: `control key create --audit` (in the RPA Control image, or `npx n8n-nodes-rpa control key create

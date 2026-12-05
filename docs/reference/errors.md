@@ -229,12 +229,13 @@ words. No message holds the client key.
 ### List Review Items
 
 List Review Items ([operations](operations.md#list-review-items)) fails with a configuration error, in List Machines'
-words ([above](#list-machines)), and two of its own. No message holds the client key.
+words ([above](#list-machines)), and two of its own. No message holds the client key. Each names the service the
+node's credential points at: RPA Queue, or RPA Control on a node saved on 0.3.0.
 
 | The message has | What it means | What to do |
 |---|---|---|
-| `has no review list (not_found)` | The RPA Control is older than the node and has no review list. | Update RPA Control to the version of the node. |
-| `refused the client key for the review list (forbidden)` | The RPA Control credential holds an audit key, which only posts audit events, or a read-only key, which only reads the machines and capacity of its pools. | Use a client key that names the queues (`control key create --queues …`). |
+| `has no review list (not_found)` | The service is older than the node and has no review list. | Update the service to the version of the node. |
+| `refused the client key for the review list (forbidden)` | The credential holds an audit key, which only posts audit events, or a read-only key, which only reads the machines and capacity of its pools. | Use a client key that names the queues, made in RPA Queue (`control key create --queues …` or `queue-key`). |
 
 ### The machine's route to RPA Control
 
@@ -275,23 +276,25 @@ changed nothing, by running it again with the setting. `rpa enroll` on an enroll
 
 The work queue operations and the RPA Queue Trigger ([operations](operations.md#work-queues)) fail with a code first:
 `<code>: <message>`. On the error output, `details` has `code`, `message`, `guidance`, and `queue` or `itemId`. No
-message holds a payload, a result, an error text, the lock token, the client key or any text of RPA Control's answer.
+message holds a payload, a result, an error text, the lock token, the client key or any text of the service's answer.
+Each message names the service the node's credential points at: RPA Queue, or RPA Control on a node saved on 0.3.0.
+This table says "the service" for both.
 A missing credential, an empty or bad field (Item ID, Lock Token, a payload that is not a JSON object), and an address
 the instance policy does not allow are configuration errors, found before anything is sent. An item from a test run of
 the trigger has no lock token: Complete, Extend and Defer refuse it.
 
 | Code | What it means | What to do |
 |---|---|---|
-| `lock_lost` | RPA Control no longer holds the item for this workflow: the lock token is not the item's, the item was completed with another outcome, claimed again or decided by a person, or its lock ran out before an extend or a defer. A complete that was sent again and is then answered `lock_lost` fails `outcome_unknown` instead. | Do not run the item's work again: RPA Control may have handed it to a person (review) or to another claimer. Check it in RPA Control. If it happens often, choose a longer **Lock Time**, or extend the lock while the bot runs (**Extend Queue Item Lock**). |
-| `outcome_unknown` | RPA Control did not answer: an add or a defer (sent once), or a complete or an extend after 3 tries; it may or may not have applied it. Or a complete sent again after a lost answer or a server error was answered `lock_lost`: the first send may have recorded the outcome, and the item may since have gone on to another attempt or another claimer. | Do not run the item's work again from this execution: check the item in RPA Control. An item whose outcome was not recorded goes to review when its lock runs out. Add items with a **Reference**, so adding them again skips the ones that were added. |
-| `forbidden` | The client key does not name the queue, or the queue does not exist. | Ask an RPA Control administrator to add the queue to the key's queues (`control key create --queues`). |
-| `unauthorized` | RPA Control did not accept the client key: revoked, expired, or made by another RPA Control. | Make a new key with `control key create` and paste it into the credential. |
-| `rate_limited` | The client key holds as many waiting claims as RPA Control allows: one key serves about 100 published queue triggers. | The trigger asks again by itself. Give some workflows another client key. |
-| `not_leader`, `internal_error` | RPA Control was not available. The operations ask again for about 15 seconds after `not_leader`, and Complete and Extend for up to 15 seconds after a server error as well; the trigger asks again by itself. | Try again. If it stays, RPA Control's log says why. |
-| `invalid_message`, `too_large` | RPA Control did not take the request: the node and RPA Control may be versions that do not match. | Update both to the same version. |
-| `not_found` | The RPA Control is older than the node and has no work queues. | Update RPA Control to the version of the node. |
-| `not_rpa_control` | Something else answers at the address, or it answered with a redirect, which is never followed. | Check the RPA Control URL: RPA Control's own address. |
-| `unreachable` | Nothing answered (Get Next Queue Item, which is not sent again: the items a lost claim took go to review when their lock runs out). | Check that RPA Control runs and the RPA Control URL. |
+| `lock_lost` | The service no longer holds the item for this workflow: the lock token is not the item's, the item was completed with another outcome, claimed again or decided by a person, or its lock ran out before an extend or a defer. A complete that was sent again and is then answered `lock_lost` fails `outcome_unknown` instead. | Do not run the item's work again: the service may have handed it to a person (review) or to another claimer. Check it in the service. If it happens often, choose a longer **Lock Time**, or extend the lock while the bot runs (**Extend Queue Item Lock**). |
+| `outcome_unknown` | The service did not answer: an add or a defer (sent once), or a complete or an extend after 3 tries; it may or may not have applied it. Or a complete sent again after a lost answer or a server error was answered `lock_lost`: the first send may have recorded the outcome, and the item may since have gone on to another attempt or another claimer. | Do not run the item's work again from this execution: check the item in the service. An item whose outcome was not recorded goes to review when its lock runs out. Add items with a **Reference**, so adding them again skips the ones that were added. |
+| `forbidden` | The client key does not name the queue, or the queue does not exist. | Ask an administrator of the service to add the queue to the key's queues (`control key create --queues`, on RPA Queue). |
+| `unauthorized` | The service did not accept the client key: revoked, expired, or made by another service. | Make a new key on RPA Queue with `control key create --queues` or `queue-key`, and paste it into the RPA Queue credential. |
+| `rate_limited` | The client key holds as many waiting claims as the service allows: one key serves about 100 published queue triggers. | The trigger asks again by itself. Give some workflows another client key. |
+| `not_leader`, `internal_error` | The service was not available. The operations ask again for about 15 seconds after `not_leader`, and Complete and Extend for up to 15 seconds after a server error as well; the trigger asks again by itself. | Try again. If it stays, the service's log says why. |
+| `invalid_message`, `too_large` | The service did not take the request: the node and the service may be versions that do not match. | Update both to the same version. |
+| `not_found` | The service is older than the node and has no work queues. | Update the service to the version of the node. |
+| `not_rpa_control` | Something else answers at the address, or it answered with a redirect, which is never followed. | Check the credential's URL: the service's own address. |
+| `unreachable` | Nothing answered (Get Next Queue Item, which is not sent again: the items a lost claim took go to review when their lock runs out). | Check that the service runs, and the credential's URL. |
 
 The trigger stops with the same messages; n8n shows them on the workflow and tries to start it again later
 ([RPA Queue Trigger](operations.md#rpa-queue-trigger)).

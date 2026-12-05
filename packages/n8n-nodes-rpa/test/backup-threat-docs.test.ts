@@ -249,10 +249,10 @@ describe('the threat model', () => {
   const text = flat(doc.threats);
 
   it('names the parts and the actors', () => {
-    for (const part of ['n8n with the RPA node', 'The browser service', 'RPA Control', 'The Windows machine', 'The identity provider', 'The SIEM', 'The chat model provider']) {
+    for (const part of ['n8n with the RPA node', 'The browser service', 'RPA Queue', 'RPA Control', 'The Windows machine', 'The identity provider', 'The SIEM', 'The chat model provider']) {
       expect(text, part).toContain(`**${part}**`);
     }
-    for (const actor of ['Workflow editor', 'Approver', 'n8n admin', 'RPA Control admin', "A machine's local user", 'The bot user', 'Someone on the network', 'Someone who can read a database']) {
+    for (const actor of ['Workflow editor', 'Approver', 'n8n admin', 'RPA Queue admin', 'RPA Control admin', "A machine's local user", 'The bot user', 'Someone on the network', 'Someone who can read a database']) {
       expect(text, actor).toContain(`**${actor}**`);
     }
   });
