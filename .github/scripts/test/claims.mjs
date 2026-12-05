@@ -36,6 +36,7 @@ export const CLAIMS = [
   ['deploy/terraform/*/*/tests/*.tftest.hcl', 'ci.yml', 'deploy', { run: 'make -C deploy $MAKE_TARGETS', make: 'terraform', recipe: 'terraform -chdir="$$root" test' }],
   ['deploy/terraform/*/*/tests/chart.sh', 'ci.yml', 'deploy', { run: 'make -C deploy $MAKE_TARGETS', make: 'terraform', recipe: '"$$root/tests/chart.sh"', executable: true }],
   ['deploy/helm/rpa-browser/tests/render.sh', 'ci.yml', 'deploy', { run: 'make -C deploy $MAKE_TARGETS', make: 'helm', recipe: 'helm/rpa-browser/tests/render.sh', executable: true }],
+  ['deploy/monitoring/*.test.yaml', 'ci.yml', 'deploy', { run: 'make -C deploy $MAKE_TARGETS', make: 'monitoring', recipe: 'promtool test rules monitoring/rpa-alerts.test.yaml' }],
   ['deploy/test/kind-e2e.sh', 'kind-e2e.yml', 'kind-e2e', { run: 'deploy/test/kind-e2e.sh', executable: true }],
   ['deploy/test/control-load.sh', 'load.yml', 'load', { run: 'bash deploy/test/control-load.sh' }],
   ['deploy/test/control-e2e.sh', 'ci.yml', 'control-e2e', { run: 'bash deploy/test/control-e2e.sh', notRequired: 'not a required check yet, and not a need of `test`: it gates pull requests once it has proved stable; until then a failure shows on the pull request without blocking it' }],

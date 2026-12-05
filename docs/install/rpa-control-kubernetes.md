@@ -525,8 +525,8 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
   with two lines in that file.
 - **What you see on a failover.** In the logs: the new leader logs `leading` with its `epoch`; a replica that stops
   leading logs `stopped leading` with a `reason` (`released`: a planned stop; `taken`: the other took over; `fenced`: it
-  could not renew in time). In the metrics: `rpa_control_leader` is 1 on the leader and 0 on the other; alert when its
-  sum over the two is not 1 for longer than 15 s. In the audit: one event `"event": "control.failover"` per takeover,
+  could not renew in time). In the metrics: `rpa_control_leader` is 1 on the leader and 0 on the other
+  ([alert](../reference/monitoring.md#rpacontrolnotoneleader)). In the audit: one event `"event": "control.failover"` per takeover,
   with the `reason` (`released`, or `expired` with `alert: true`) and the old and new holder and epoch
   ([audit events](../reference/audit-events.md)). More: [Two replicas](../../images/control/README.md#two-replicas)
   in RPA Control's README.

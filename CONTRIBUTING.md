@@ -19,7 +19,7 @@ pnpm test            # engine, node, eval, sandbox, gate, RPA Control, deploy sc
 pnpm -r typecheck
 pnpm -r lint
 pnpm acceptance      # offline; ANTHROPIC_API_KEY adds the live-model parts
-make -C deploy check # the Helm chart and the Terraform modules (needs terraform, helm, kubeconform; tflint optional)
+make -C deploy check # the Helm chart, the Terraform modules and the alert rules (needs terraform, helm, kubeconform, promtool; tflint optional)
 ```
 
 The Redis tests of the queue-mode breaker and lock run when `REDIS_URL` points at a test database (for example

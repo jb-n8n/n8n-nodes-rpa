@@ -7,8 +7,9 @@
 #   tflint     tflint --recursive with .tflint.hcl; skipped with a notice when tflint is not installed, unless
 #              REQUIRE_TFLINT=1 (CI sets it, so a missing tflint fails there)
 #   helm       the chart's render checks (helm lint, helm template | kubeconform, the policy asserts)
-# Needs terraform >= 1.11, helm, kubeconform and node; tflint optional locally. terraform init and kubeconform download
-# providers and schemas, so the first run needs the network.
+#   monitoring promtool check rules and promtool test rules on the alert rules in monitoring/
+# Needs terraform >= 1.11, helm, kubeconform, promtool and node; tflint optional locally. terraform init and kubeconform
+# download providers and schemas, so the first run needs the network.
 #
 # Terraform's working data (.terraform) goes to a cache outside the tree, one directory per module or example, so the
 # checks leave nothing to commit except the dependency lock files.
@@ -20,9 +21,9 @@ SHELL := /bin/bash
 TF_ROOTS := $(sort $(patsubst %/,%,$(wildcard terraform/modules/*/ terraform/examples/*/)))
 TF_DATA_ROOT ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/rpa-deploy-check$(CURDIR)
 
-.PHONY: check fmt terraform tflint helm
+.PHONY: check fmt terraform tflint helm monitoring
 
-check: fmt terraform tflint helm
+check: fmt terraform tflint helm monitoring
 	@echo "deploy check: all passed"
 
 fmt:
@@ -56,3 +57,8 @@ tflint:
 helm:
 	@echo "== helm chart"
 	helm/rpa-browser/tests/render.sh
+
+monitoring:
+	@echo "== monitoring rules"
+	promtool check rules monitoring/rpa-alerts.yaml
+	promtool test rules monitoring/rpa-alerts.test.yaml

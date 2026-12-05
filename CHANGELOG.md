@@ -16,6 +16,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Docs: an install of RPA Control for work queues alone, with no Windows machine, and with its database on the
   PostgreSQL server n8n already uses. RPA Control is described as the control service: it holds the work queues and
   connects the Windows machines.
+- Alert rules (`deploy/monitoring/rpa-alerts.yaml`) and a Grafana dashboard (`deploy/monitoring/rpa-dashboard.json`)
+  for the browser service and RPA Control: runs waiting for a browser session or a machine, no capacity, a refused
+  token, the leader, the database, the audit backlog. They are plain files for any Prometheus and Grafana, with no
+  chart value. The new page `docs/reference/monitoring.md` lists the metrics of both services, says what to do first
+  for each alert, and gives the CloudWatch expression for runs waiting on Amazon ECS.
 - RPA Control counts how often each work queue item was deferred (migration 0014) and shows the count wherever it shows
   attempts. A defer may name `maxDeferrals`: an item that was deferred that often already goes to review with the reason
   `deferred` and an alert, and keeps its attempt. "Run it again" sets the count back to 0.
@@ -45,6 +50,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Docs: measured numbers for the browser service on the capacity page (memory and CPU for each session, the busy
   answer, a freed session going to a waiting run, a stop with sessions open) and a sizing rule from them. The new
   workflow `browser-load` measures them weekly and on demand.
+- `make -C deploy check` also checks the alert rules, and needs `promtool` for it.
 - The load workflows start on their own branch prefixes: `load/queue**` for `queue-load`, `load/browser**` for
   `browser-load`.
 - A browser run that finds no free session within the wait fails with `busy` (`details.cause` `no_free_session`,
