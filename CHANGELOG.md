@@ -30,6 +30,12 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - `queue-work-items` defers a run refused for lack of capacity for 60 to 120 seconds, and sends the item to review after
   30 deferrals. The RPA: Operations mail names the reason `deferred`.
 
+### Removed
+
+- The setup command no longer updates an import form made by 0.1.0. It stops on such a form and changes nothing. Run
+  the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), or make a new form with
+  `--new-workflow`.
+
 ## 0.3.0 (2026-12-05)
 
 The node `n8n-nodes-rpa` 0.3.0, the images `ghcr.io/jb-n8n/rpa-browser:0.3.0` (Playwright 1.63.0) and, new,
