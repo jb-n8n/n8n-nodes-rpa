@@ -1,6 +1,8 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GROUP_VAR_GUIDANCE, GUIDANCE, TOTP_REFUSED_GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
+import {
+  CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GROUP_VAR_GUIDANCE, GUIDANCE, TOTP_REFUSED_GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_FREE_SESSION_GUIDANCE, NO_TOTP_SECRET_GUIDANCE,
+} from '../nodes/Playwright/errors.js';
 import { APPROVER } from './fixtures.js';
 import { NodeHelpers, NodeOperationError, type ICredentialDataDecryptedObject, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import {
@@ -152,7 +154,7 @@ describe('Run Steps: trust and engine input', () => {
     expect(input.script).toEqual(STEPS);
     expect(input.secrets).toEqual({ username: USER, password: PASS });
     expect(input.policy).toMatchObject({ startUrl: 'https://example.com/login', navHosts: ['example.com'], writeMode: 'fatal', allowPrivateNetwork: false });
-    expect(input.endpoint).toEqual(BROWSER);
+    expect(input.endpoint).toEqual({ ...BROWSER, sessionWaitMs: 300_000 });
     expect(input.repair).toBeUndefined();
     expect(input).toMatchObject({ budgetMs: 180_000, defaultStepTimeoutMs: 30_000, viewport: { width: 1280, height: 800 }, saveTrace: 'never', vars: {} });
   });
@@ -951,6 +953,68 @@ describe('Run Steps says when nothing was written (details.nothingWritten)', () 
     const [data] = await executeRunSteps(ctx({ continueOnFail: true }), engine);
     expect(details(data[0]).configError).toBe(true);
     expect('nothingWritten' in details(data[0])).toBe(false);
+  });
+});
+
+// Options → Wait for a Free Browser Session: the engine's session wait, before Max Seconds, and a run still waiting when
+// it ends is busy (no_free_session), shaped like a desktop run that found no free machine (no_free_machine).
+describe('Run Steps: Wait for a Free Browser Session', () => {
+  const NO_SESSION = 'No browser session of the browser service at wss://browser.example.net/pw was free within the wait of 300 s (no_free_session).';
+  const waitOf = async (options: Record<string, unknown>) => {
+    const engine = fakeEngine(() => scriptOk());
+    await executeRunSteps(ctx({ params: unsigned({}, options), credentials: BROWSER_ONLY }), engine);
+    return engine.calls[0].endpoint.sessionWaitMs;
+  };
+  it('is 300 seconds unless set, whole seconds from 0 to 600, and goes to the engine as sessionWaitMs', async () => {
+    expect(await waitOf({})).toBe(300_000);
+    expect(await waitOf({ waitForSession: 0 })).toBe(0);
+    expect(await waitOf({ waitForSession: 45 })).toBe(45_000);
+    expect(await waitOf({ waitForSession: '120' })).toBe(120_000);
+    expect(await waitOf({ waitForSession: 12.7 })).toBe(12_000);
+    // Out of range or not a number: clamped, or the default, as Max Seconds is.
+    expect(await waitOf({ waitForSession: 5000 })).toBe(600_000);
+    expect(await waitOf({ waitForSession: -5 })).toBe(0);
+    expect(await waitOf({ waitForSession: 'soon' })).toBe(300_000);
+  });
+  it('does not change Max Seconds: the engine starts the budget once the run has a session', async () => {
+    const engine = fakeEngine(() => scriptOk());
+    await executeRunSteps(ctx({ params: unsigned({}, { maxSeconds: 60, waitForSession: 600 }), credentials: BROWSER_ONLY }), engine);
+    expect(engine.calls[0]).toMatchObject({ budgetMs: 60_000, endpoint: { sessionWaitMs: 600_000 } });
+  });
+  it("the Site Login's lock lasts the wait, then Max Seconds, then the grace", async () => {
+    const ttls: number[] = [];
+    const base = memoryGuardStore();
+    const redis = async (): Promise<GuardStore> => ({ ...base, acquireLock: (key, ttl) => { ttls.push(ttl); return base.acquireLock(key, ttl); } });
+    const withRedis = { credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' } };
+    await executeRunSteps(ctx({ ...withRedis, params: params({}, { maxSeconds: 120, waitForSession: 200 }) }), fakeEngine(() => scriptOk()), { redis, executionsMode: 'queue' });
+    await executeRunSteps(ctx({ ...withRedis, params: params({}, { maxSeconds: 120 }) }), fakeEngine(() => scriptOk()), { redis, executionsMode: 'queue' });
+    expect(ttls).toEqual([200_000 + 120_000 + 60_000, 300_000 + 120_000 + 60_000]);
+  });
+  it('no free session within the wait: busy with cause no_free_session, nothing written, and guidance about capacity, never the credential', async () => {
+    const engine = fakeEngine(() => taskFail('busy', NO_SESSION, { cause: 'no_free_session' }));
+    const [data] = await executeRunSteps(ctx({ continueOnFail: true }), engine);
+    expect(errorOf(data[0])).toBe(`busy: ${NO_SESSION}`);
+    const d = details(data[0]);
+    expect(d).toMatchObject({ code: 'busy', cause: 'no_free_session', nothingWritten: true, submitted: false, message: NO_SESSION, guidance: NO_FREE_SESSION_GUIDANCE });
+    expect(d.controlError).toBeUndefined();
+    expect(NO_FREE_SESSION_GUIDANCE).toBe(
+      'Every session of the browser service was in use for the whole wait, so nothing ran: the browser service is at its limit. Run it later; if it keeps happening, raise Options → Wait for a Free Browser Session (at most 600 seconds), add browser capacity (more replicas or more sessions per replica), or start fewer runs at once.',
+    );
+    expect(NO_FREE_SESSION_GUIDANCE).not.toMatch(/credential|token/i);
+    const err = await executeRunSteps(ctx({}), engine).catch((e: unknown) => e);
+    expect((err as NodeOperationError).message).toBe(`busy: ${NO_SESSION}`);
+    expect((err as NodeOperationError).description).toBe(`busy: ${NO_FREE_SESSION_GUIDANCE}`);
+    expect((err as NodeOperationError).context).toMatchObject({ code: 'busy', cause: 'no_free_session', nothingWritten: true });
+  });
+  it('the other ways a browser is not there keep browser_unavailable and its guidance, with no cause', async () => {
+    for (const message of [
+      'The browser service at wss://browser.example.net/pw was shutting down and took no new browser session within the wait of 300 s. Run again once it is back, or run more than one replica of it.',
+      'Could not connect to the browser server at wss://browser.example.net/pw.',
+    ]) {
+      const [data] = await executeRunSteps(ctx({ continueOnFail: true }), fakeEngine(() => taskFail('browser_unavailable', message)));
+      expect(details(data[0])).toMatchObject({ code: 'browser_unavailable', guidance: GUIDANCE.browser_unavailable });
+      expect(details(data[0]).cause).toBeUndefined();
+    }
   });
 });
 

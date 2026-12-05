@@ -71,6 +71,12 @@ export interface FailureDetails extends IDataObject {
   controlError?: string;
   outcomeUnknown?: true;
   /**
+   * busy because every session of the browser service was still in use when Wait for a Free Browser Session ended
+   * (`no_free_session`): nothing ran, so `nothingWritten` is true beside it. The browser counterpart of `controlError`
+   * `no_free_machine`.
+   */
+  cause?: 'no_free_session';
+  /**
    * Present (true) only when the node knows that nothing was written: the item was refused before its run, or the run
    * reported that no write left (no submit, no write step) and its outcome is known. Absent whenever a write may have
    * gone out or the node cannot tell, so a workflow that completes a queue item treats its absence as "a write may have
@@ -88,7 +94,7 @@ export function markNothingWritten(item: { json: IDataObject }, error: NodeOpera
 /**
  * A failed run as a NodeOperationError: message `<code>: <message>`, its guidance (guidanceFor) as description. Its
  * context holds what an Error Workflow routes on, the RPA Control facts (machine, channel, controlError,
- * outcomeUnknown) included when the run went through it.
+ * outcomeUnknown) included when the run went through it, and the cause of a browser run refused for want of a session.
  */
 export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number): NodeOperationError {
   const message = `${d.code}: ${d.message}`;
@@ -101,6 +107,7 @@ export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number)
     ...(d.channel !== undefined ? { channel: d.channel } : {}),
     ...(d.controlError !== undefined ? { controlError: d.controlError } : {}),
     ...(d.outcomeUnknown ? { outcomeUnknown: true } : {}),
+    ...(d.cause !== undefined ? { cause: d.cause } : {}),
     ...(d.nothingWritten ? { nothingWritten: true } : {}),
     ...(d.evidence !== undefined ? { evidence: d.evidence } : {}),
   });

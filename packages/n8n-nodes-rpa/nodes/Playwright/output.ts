@@ -285,6 +285,8 @@ export async function failureItem(
     ...(full?.repairOff ? { repairOff: full.repairOff } : {}),
     ...(full?.evidence ? { evidence: full.evidence } : {}),
     ...(full?.noPicture ? { noPicture: full.noPicture } : {}),
+    // No free browser session within the wait: nothing ran, as with RPA Control's no_free_machine (Run Steps and the quick operations alike).
+    ...(full?.cause ? { cause: full.cause, nothingWritten: true as const } : {}),
   };
   return { json: errorJson(`${f.code}: ${message}`, message, d), pairedItem: paired, ...(binary ? { binary } : {}) };
 }
