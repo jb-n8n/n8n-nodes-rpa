@@ -61,7 +61,7 @@ test('the release notes install the tag\'s version in n8n, not the package name 
 test('images: a pre-release tag pushes its own version and sha-<commit>, never latest or a minor tag', () => {
   assert.ok(IMAGES.includes("tags: ['browser-v*']"));
   const metas = IMAGES.split(/\n\s+- name: /).filter((s) => s.includes('uses: docker/metadata-action@'));
-  assert.equal(metas.length, 2, 'rpa-browser and RPA Control');
+  assert.equal(metas.length, 3, 'rpa-browser, RPA Queue and RPA Control');
   for (const meta of metas) {
     assert.match(meta, /\n\s+flavor: latest=false\n/);
     const tags = /\n\s+tags: \|\n((?:[ \t]+type=.*(?:\n|$))+)/.exec(meta)?.[1].trim().split('\n').map((l) => l.trim());
