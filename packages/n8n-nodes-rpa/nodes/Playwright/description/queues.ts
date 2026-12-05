@@ -21,6 +21,12 @@ export const PAYLOAD_HINT =
 /** The lock time a claim asks for unless set: a bot run's wait for a machine (300 s by default) and its steps. */
 export const DEFAULT_LOCK_SECONDS = 900;
 
+/**
+ * The most Send to Review After (Deferrals) takes: the protocol's maxDeferrals (QUEUE_LIMITS in RPA Control's
+ * limits.mjs), which test/queues.test.ts holds this to.
+ */
+export const MAX_DEFERRALS_FIELD = 10_000;
+
 /** Where Complete, Extend and Defer find the item by default: the RPA Queue Trigger's item, by n8n's item pairing. */
 export const ITEM_ID_DEFAULT = "={{ $('RPA Queue Trigger').item.json.id }}";
 export const LOCK_TOKEN_DEFAULT = "={{ $('RPA Queue Trigger').item.json.lockToken }}";
@@ -211,6 +217,17 @@ export const queueProperties: INodeProperties[] = [
     default: '',
     required: true,
     description: 'When the item may be claimed again: 30 seconds to 30 days ahead. Its attempt is given back.',
+    displayOptions: only('deferQueueItem'),
+  },
+  {
+    displayName: 'Send to Review After (Deferrals)',
+    name: 'maxDeferrals',
+    type: 'number',
+    default: 0,
+    typeOptions: { minValue: 0, maxValue: MAX_DEFERRALS_FIELD, numberPrecision: 0 },
+    hint: 'The output\'s status says what happened: deferred, or review',
+    description:
+      'When the item was deferred this often already, RPA Control does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never. Needs RPA Control of this version or later.',
     displayOptions: only('deferQueueItem'),
   },
 ];

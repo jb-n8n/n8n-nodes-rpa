@@ -296,7 +296,8 @@ export const MACHINE_CLOSES = Object.freeze({
 
 /**
  * The statuses of a work queue item, as stored. deferred: its "not before" time is in the future; review: a person
- * decides (it failed after a write may have gone out, or its lock ran out with no result).
+ * decides (it failed after a write may have gone out, a defer found it deferred maxDeferrals times already, or its
+ * lock ran out with no result).
  */
 export const QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review']);
 /** What a failed item's failureKind says: a business rule refused it, or something broke. */
@@ -317,12 +318,13 @@ export const QUEUE_NEXT = Object.freeze({
  * too_large. A claim answer and an add request as a whole, in bytes. An add holds 1 to maxAddItems items; a reference
  * is 1 to maxReferenceChars characters (code points); a priority 0 to maxPriority (higher is claimed sooner). A defer
  * names a time minDeferSeconds to maxDeferSeconds ahead of RPA Control's clock; an add's deferUntil at most
- * maxDeferSeconds ahead. The review list (GET /v1/review) holds at most maxReviewItems items, the oldest in review first.
+ * maxDeferSeconds ahead, and may name a maxDeferrals of 1 to maxDeferrals (at the shortest defer, 10,000 deferrals are
+ * more than three days). The review list (GET /v1/review) holds at most maxReviewItems items, the oldest in review first.
  */
 export const QUEUE_LIMITS = Object.freeze({
   maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024,
   maxAddItems: 100, maxAddBytes: 16 * 1024 * 1024, maxReferenceChars: 256, maxPriority: 100, minDeferSeconds: 30, maxDeferSeconds: 30 * 24 * 3600,
-  maxReviewItems: 100,
+  maxReviewItems: 100, maxDeferrals: 10_000,
 });
 /**
  * POST /v1/audit: one event as JSON text, in bytes of UTF-8; events in one request; the request's body, in bytes. Over

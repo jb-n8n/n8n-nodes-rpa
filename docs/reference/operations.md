@@ -523,6 +523,7 @@ node's id. A claim whose answer was lost is not sent again: the items it took go
 | `queue` | The queue it came from. |
 | `reference` | Its reference, or `null`. |
 | `attempt` | Which attempt this is: 1 on its first claim. |
+| `deferrals` | How often the item was deferred: 0 until its first defer. Absent with an RPA Control older than the count. |
 | `lockToken` | What Complete, Extend and Defer send back. Never shown in a log. |
 | `lockedUntil`, `lockSeconds` | When its lock runs out (UTC), and the lock RPA Control granted. |
 | `payload` | The payload: the JSON value that was added (an object's names can come back in another order, a number as `1` for `1.0`). |
@@ -547,7 +548,7 @@ comes in is a Run Steps error item that says nothing was written (`details.nothi
 write left. A system failure with nothing written goes back to the queue while the queue's attempts (3 by default) are
 not used up.
 
-The item comes out as RPA Control answers it: `id`, `status`, `attempt`, and `failureKind` once it failed. A status or
+The item comes out as RPA Control answers it: `id`, `status`, `attempt`, `deferrals`, and `failureKind` once it failed. A status or
 failure kind this version does not know is passed on as it is. A complete whose answer was lost is sent again, up to 3
 times in all: RPA Control applies it once. When none was answered, the item fails `outcome_unknown`: do not run its
 work again. A complete answered with a server error (a 5xx, from RPA Control or from what is in front of it) is sent
@@ -558,7 +559,7 @@ on to another attempt or another claimer. Do not run its work again: the item's 
 ### Extend Queue Item Lock
 
 Keeps a claimed item locked for **Lock Time (Seconds)** from now (30 to 3,600, at most the queue's lock setting), for a
-bot that runs longer than its lock. It comes out with `id`, `status`, `attempt`, `lockedUntil` and `lockSeconds`. An
+bot that runs longer than its lock. It comes out with `id`, `status`, `attempt`, `deferrals`, `lockedUntil` and `lockSeconds`. An
 extend whose answer was lost is sent again, up to 3 times in all, and one answered with a server error for up to 15
 seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 
@@ -566,15 +567,22 @@ seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 
 Gives a claimed item back, not to be claimed before **Defer Until** (30 seconds to 30 days ahead), for example when a
 system it needs is closed, or when Run Steps was refused because nothing could take the run
-([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)). Its attempt is given back: its next claim has the same `attempt` number. It comes out with
-`id`, `status` (`deferred`), `attempt` and `deferUntil`. A defer is sent once: when its answer was lost it fails
+([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)). Its attempt is given back: its next claim has the same `attempt` number. Its
+`deferrals` count goes up by one. It comes out with `id`, `status` (`deferred`), `attempt`, `deferrals` and
+`deferUntil`.
+
+**Send to Review After (Deferrals)** (0 to 10,000, **0** by default: never): when the item was deferred this often
+already, RPA Control does not defer it but puts it in review, with the reason `deferred`, and gives its attempt back:
+nothing ran. It then comes out with `status` `review`. The work queue patterns set it to 30
+([Past the limit](../guides/long-work.md#past-the-limit-a-person-decides)). An RPA Control older than the field defers
+the item anyway; the node then fails saying that RPA Control must be updated to use the field. A defer is sent once: when its answer was lost it fails
 `outcome_unknown`, and an item that was not deferred goes to review when its lock runs out.
 
 ### List Review Items
 
 Lists the items in `review` of the queues the **RPA Control** credential's client key names, one item per queue item:
 the ones a person must decide. An item goes to review when its claimer reported a system failure after a write may
-have gone out, or when its lock ran out with no result. It asks RPA Control once, however many items come in, and has
+have gone out, when its workflow deferred it as often as it allows, or when its lock ran out with no result. It asks RPA Control once, however many items come in, and has
 no field of its own: the queues come from the key. It reads the oldest 100 at most; none in review gives no item, and
 the nodes after it do not run. No item holds a payload, a result or an error text. **RPA: Operations** uses it to
 mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)).
@@ -585,7 +593,8 @@ mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-o
 | `id` | The item's id. |
 | `reference` | The item's reference, or `null` when it has none. |
 | `attempt` | The attempt the item was on. |
-| `reason` | `submitted`: its claimer reported a system failure after a write may have gone out, so running it again may make that write twice. `lock_expired`: its lock ran out before its claimer reported a result. |
+| `deferrals` | How often the item was deferred, or `null` from an RPA Control older than the count. |
+| `reason` | `submitted`: its claimer reported a system failure after a write may have gone out, so running it again may make that write twice. `deferred`: its workflow deferred it as often as **Send to Review After** allows, so nothing ran on its last try and there is nothing to check first. `lock_expired`: its lock ran out before its claimer reported a result. |
 | `since` | When the item went to review, or when its claimer last reported on it since (UTC). |
 | `total` | How many items of the key's queues are in review, listed or not. |
 

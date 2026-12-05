@@ -5,7 +5,8 @@
 //   POST /v1/queues/<queue>/next      claims (or peeks at) items, waiting up to waitMs for one
 //   POST /v1/items/<id>/complete      done, business or system (tried again while attempts are left, unless submitted)
 //   POST /v1/items/<id>/extend        sets the lock from now again
-//   POST /v1/items/<id>/defer         gives the item back until a time, and its attempt with it
+//   POST /v1/items/<id>/defer         gives the item back until a time, and its attempt with it; counts the deferral;
+//                                     to review instead once it was deferred maxDeferrals times, when the defer names it
 //   GET  /v1/admin/queues/<queue>/items?status=<status>[&after=<id>]   the admin API: a queue's items by status
 //   GET  /v1/admin/items/<id>                                          one item, with its payload and result
 //   POST /v1/admin/items/<id>/resolve  { to: new | done | failed }      decides an item in review
@@ -45,8 +46,15 @@
 // holding no database connection. An add may be 16 MiB, and reading, decoding and
 // parsing it takes several times that in memory, so the turns, not the number of callers, bound what adds hold.
 //
+// Deferrals. Each defer raises the item's deferrals by one. A claim, a complete, an extend and the sweeper keep it; a
+// resolve to new (a person's "run it again") sets it back to 0, so the item gets its whole number of deferrals again.
+// The claimed item and every view of an item that shows its attempts show it. A defer may name maxDeferrals: when the
+// item was deferred that often already, it is not deferred again but goes to review (outcome deferred, reason
+// deferred), its attempt given back as a defer gives it, since nothing ran. The caller names the number; RPA Control
+// sets no limit of its own, and a defer without it defers as before.
+//
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
-// queue.item.review (reason submitted or lock_expired), queue.item.resolve, and queue.peek (written on its own). Events
+// queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve, and queue.peek (written on its own). Events
 // and log lines name the queue, the item's id and reference, its status and attempt: never a payload, a result or an
 // error text, which are kept only in the item's own fields.
 import { timingSafeEqual } from 'node:crypto';
@@ -94,14 +102,15 @@ export const QUEUE_MESSAGES = Object.freeze({
 
 /**
  * Why an item is in review, from its row (status review): `submitted` when its claimer reported a system failure after
- * a write may have gone out (outcome system), else `lock_expired` (its lock ran out with no result; outcome NULL). These
- * are the only two ways into review: an item whose attempts run out is failed, never in review. An item whose lock ran
- * out and whose claimer then reported a system failure after a write is `submitted`: what the claimer said is the
- * newer word (its audit trail keeps the one queue.item.review of the stay, lock_expired).
+ * a write may have gone out (outcome system); `deferred` when its claimer's defer found it deferred maxDeferrals times
+ * already (outcome deferred: nothing ran on its last try); else `lock_expired` (its lock ran out with no result;
+ * outcome NULL). These are the only three ways into review: an item whose attempts run out is failed, never in review.
+ * An item whose lock ran out and whose claimer then reported a system failure after a write is `submitted`: what the
+ * claimer said is the newer word (its audit trail keeps the one queue.item.review of the stay, lock_expired).
  * @param {{ outcome: string | null }} row
- * @returns {'submitted' | 'lock_expired'}
+ * @returns {'submitted' | 'deferred' | 'lock_expired'}
  */
-export const reviewReason = (row) => (row.outcome === 'system' ? 'submitted' : 'lock_expired');
+export const reviewReason = (row) => (row.outcome === 'system' ? 'submitted' : row.outcome === 'deferred' ? 'deferred' : 'lock_expired');
 
 const RETRY_AFTER = Object.freeze({ 'Retry-After': '1' });
 /** A database item id: a positive bigint written without a leading zero. Any other id of the format is no item. */
@@ -126,7 +135,7 @@ const iso = (d) => (d === null || d === undefined ? undefined : d.toISOString())
 
 /** What complete, extend and defer answer: the item as it now is. */
 function itemAnswer(row, lockSeconds) {
-  const answer = { id: String(row.id), status: row.status, attempt: row.attempts };
+  const answer = { id: String(row.id), status: row.status, attempt: row.attempts, deferrals: row.deferrals };
   if (row.failure_kind !== null && row.failure_kind !== undefined) answer.failureKind = row.failure_kind;
   if (row.status === 'in_progress') Object.assign(answer, { lockedUntil: iso(row.locked_until), lockSeconds });
   if (row.status === 'deferred') answer.deferUntil = iso(row.defer_until);
@@ -400,7 +409,7 @@ export function createQueues({
         `UPDATE items i SET status = 'in_progress', attempts = i.attempts + 1, lock_token = gen_random_uuid(),
                 locked_until = now() + make_interval(secs => $3), claimed_by = $4, watcher = $5, outcome = NULL, updated_at = now()
           WHERE i.id IN (SELECT id FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT $2 FOR UPDATE SKIP LOCKED)
-          RETURNING i.id, i.reference, i.payload, i.priority, i.attempts, i.lock_token::text AS lock_token, i.locked_until`,
+          RETURNING i.id, i.reference, i.payload, i.priority, i.attempts, i.deferrals, i.lock_token::text AS lock_token, i.locked_until`,
         [queue.name, room, granted, client.id, request.watcher],
       );
       rows.sort((a, b) => b.priority - a.priority || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
@@ -409,6 +418,7 @@ export function createQueues({
         ...(r.reference !== null ? { reference: r.reference } : {}),
         payload: r.payload,
         attempt: r.attempts,
+        deferrals: r.deferrals,
         lockToken: r.lock_token,
         lockedUntil: iso(r.locked_until),
         lockSeconds: granted,
@@ -428,10 +438,10 @@ export function createQueues({
   /** A peek: up to max items that are new, the next ones a claim would take, unchanged and without a lock. */
   async function peek(client, queue, request) {
     const { rows } = await pool.query(
-      "SELECT id, reference, payload, attempts FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT $2",
+      "SELECT id, reference, payload, attempts, deferrals FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT $2",
       [queue.name, request.max],
     );
-    const items = rows.map((r) => ({ id: String(r.id), ...(r.reference !== null ? { reference: r.reference } : {}), payload: r.payload, attempt: r.attempts + 1 }));
+    const items = rows.map((r) => ({ id: String(r.id), ...(r.reference !== null ? { reference: r.reference } : {}), payload: r.payload, attempt: r.attempts + 1, deferrals: r.deferrals }));
     audit.emit('queue.peek', { actor: `client-key:${client.id}`, queue: queue.name, watcher: request.watcher, items: items.map((i) => i.id) });
     return items;
   }
@@ -505,7 +515,7 @@ export function createQueues({
   async function lockedItem(c, client, id) {
     if (!isItemId(id)) return undefined;
     const { rows } = await c.query(
-      `SELECT i.id, i.queue, i.reference, i.status, i.attempts, i.lock_token::text AS lock_token, i.locked_until, i.locked_until <= now() AS expired,
+      `SELECT i.id, i.queue, i.reference, i.status, i.attempts, i.deferrals, i.lock_token::text AS lock_token, i.locked_until, i.locked_until <= now() AS expired,
               i.outcome, i.failure_kind, i.defer_until, q.max_attempts, q.visibility_s
          FROM items i JOIN queues q ON q.name = i.queue WHERE i.id = $1 FOR UPDATE OF i`,
       [id],
@@ -544,7 +554,7 @@ export function createQueues({
         ({ rows: [updated] } = await c.query(
           `UPDATE items SET status = $2, failure_kind = $3, outcome = $4, result = $5::jsonb, error = $6, locked_until = NULL, defer_until = NULL,
                   updated_at = now()
-            WHERE id = $1 RETURNING id, queue, reference, status, attempts, failure_kind, locked_until, defer_until`,
+            WHERE id = $1 RETURNING id, queue, reference, status, attempts, deferrals, failure_kind, locked_until, defer_until`,
           [row.id, status, failureKind, request.outcome, request.result === undefined ? null : JSON.stringify(request.result), request.error ?? null],
         ));
       } catch (err) {
@@ -578,7 +588,7 @@ export function createQueues({
       const granted = Math.min(request.lockSeconds, row.visibility_s);
       const { rows: [updated] } = await c.query(
         `UPDATE items SET locked_until = now() + make_interval(secs => $2), updated_at = now() WHERE id = $1
-          RETURNING id, status, attempts, failure_kind, locked_until, defer_until`,
+          RETURNING id, status, attempts, deferrals, failure_kind, locked_until, defer_until`,
         [row.id, granted],
       );
       return itemAnswer(updated, granted);
@@ -594,12 +604,29 @@ export function createQueues({
     const answer = await inTransaction(writes, async (c) => {
       const row = await lockedItem(c, client, id);
       if (!holds(row, request.lockToken)) throw lockLost();
+      freed = row.queue;
+      if (request.maxDeferrals !== undefined && row.deferrals >= request.maxDeferrals) {
+        // Deferred as often as its claimer allows: to review instead, with the attempt given back (nothing ran) and the
+        // count as it is. The outcome deferred is the reason the review list and the console read; it also refuses a
+        // complete with this token (lock_lost), as for any item whose outcome is recorded.
+        const { rows: [updated] } = await c.query(
+          `UPDATE items SET status = 'review', attempts = attempts - 1, locked_until = NULL, defer_until = NULL, outcome = 'deferred', updated_at = now()
+            WHERE id = $1 RETURNING id, status, attempts, deferrals, failure_kind, locked_until, defer_until`,
+          [row.id],
+        );
+        await recordEvent(c, 'queue.item.review', {
+          actor: `client-key:${client.id}`, queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, status: 'review',
+          attempt: row.attempts, deferrals: row.deferrals, reason: 'deferred', alert: true,
+        });
+        log.info('queue item deferred too often, to review', { queue: row.queue, item: String(row.id), attempt: row.attempts, deferrals: row.deferrals });
+        return itemAnswer(updated);
+      }
       const { rows: [updated] } = await c.query(
-        `UPDATE items SET status = 'deferred', defer_until = $2, attempts = attempts - 1, locked_until = NULL, outcome = NULL, updated_at = now()
-          WHERE id = $1 RETURNING id, status, attempts, failure_kind, locked_until, defer_until`,
+        `UPDATE items SET status = 'deferred', defer_until = $2, attempts = attempts - 1, deferrals = deferrals + 1, locked_until = NULL, outcome = NULL,
+                updated_at = now()
+          WHERE id = $1 RETURNING id, status, attempts, deferrals, failure_kind, locked_until, defer_until`,
         [row.id, request.until],
       );
-      freed = row.queue;
       return itemAnswer(updated);
     });
     notify(freed);
@@ -766,9 +793,12 @@ export function createQueues({
       if (row === undefined) return { error: 404, code: 'not_found', message: 'There is no such item.' };
       if (row.status !== 'review') return { error: 409, code: 'invalid_state', message: 'Only an item in review can be resolved.', queue: row.queue, status: row.status };
       const failureKind = to === 'failed' ? row.failure_kind ?? 'system' : null;
+      // Run it again (new): the item gets its whole number of deferrals again, or its next defer would send it straight
+      // back to review. Done and failed keep the count, as a record of what happened.
       const { rows: [updated] } = await c.query(
-        `UPDATE items SET status = $2, failure_kind = $3, locked_until = NULL, defer_until = NULL, updated_at = now() WHERE id = $1
-          RETURNING id, queue, reference, status, attempts, failure_kind, error, created_at, updated_at, locked_until, defer_until`,
+        `UPDATE items SET status = $2, failure_kind = $3, locked_until = NULL, defer_until = NULL,
+                deferrals = CASE WHEN $2::text = 'new' THEN 0 ELSE deferrals END, updated_at = now() WHERE id = $1
+          RETURNING id, queue, reference, status, attempts, deferrals, failure_kind, error, created_at, updated_at, locked_until, defer_until`,
         [row.id, to, failureKind],
       );
       await recordEvent(c, 'queue.item.resolve', {
@@ -800,7 +830,7 @@ export function createQueues({
       const queue = await pool.query(`SELECT name FROM queues WHERE ${foldSql('name')} = $1`, [foldName(m[1])]);
       if (queue.rows.length === 0) return ctx.error(404, 'not_found', 'There is no such queue.');
       const { rows } = await pool.query(
-        `SELECT id, reference, status, attempts, failure_kind, error, created_at, updated_at, locked_until, defer_until FROM items
+        `SELECT id, reference, status, attempts, deferrals, failure_kind, error, created_at, updated_at, locked_until, defer_until FROM items
           WHERE queue = $1 AND status = $2 AND id > $3 ORDER BY id LIMIT $4`,
         [queue.rows[0].name, status, after, ADMIN_PAGE + 1],
       );
@@ -812,7 +842,7 @@ export function createQueues({
       const m = ITEM.exec(ctx.path);
       if (!m || !isItemId(m[1])) return ctx.error(404, 'not_found', 'There is no such item.');
       const { rows } = await pool.query(
-        `SELECT id, queue, reference, status, attempts, failure_kind, error, created_at, updated_at, locked_until, defer_until, payload, result,
+        `SELECT id, queue, reference, status, attempts, deferrals, failure_kind, error, created_at, updated_at, locked_until, defer_until, payload, result,
                 priority, outcome, claimed_by, watcher FROM items WHERE id = $1`,
         [m[1]],
       );
@@ -841,6 +871,7 @@ export function createQueues({
       ...(r.reference !== null ? { reference: r.reference } : {}),
       status: r.status,
       attempts: r.attempts,
+      deferrals: r.deferrals,
       ...(r.failure_kind !== null ? { failureKind: r.failure_kind } : {}),
       ...(r.error !== null ? { error: r.error } : {}),
       createdAt: iso(r.created_at),

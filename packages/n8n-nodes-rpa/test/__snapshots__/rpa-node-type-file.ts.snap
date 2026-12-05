@@ -690,6 +690,13 @@ export interface PlaywrightV2Params {
  */
     deferUntil?: string | Expression<string>;
 /**
+ * When the item was deferred this often already, RPA Control does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never. Needs RPA Control of this version or later.
+ * @hint The output's status says what happened: deferred, or review
+ * @displayOptions.show { operation: ["deferQueueItem"] }
+ * @default 0
+ */
+    maxDeferrals?: number | Expression<number>;
+/**
  * Whether the login breaker, the run lock and the record of a failed AI repair are kept in Redis, so that every n8n worker shares them. Turn it on when n8n runs in queue mode and the node has a Site Login or AI Repair, then attach an RPA Redis credential.
  * @displayOptions.show { operation: ["runSteps", "importSteps"] }
  * @displayOptions.hide { runsOn: ["desktop"] }

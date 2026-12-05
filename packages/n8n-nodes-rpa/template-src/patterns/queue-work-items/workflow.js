@@ -1,19 +1,22 @@
 // Pattern queue-work-items: one Windows desktop bot that works the items of an RPA Control work queue, one execution
 // per item, and completes each one: done, a business failure or a system failure. The queue-add-items pattern fills the
-// queue. Workflow SDK code for the n8n MCP's create_workflow_from_code (npx n8n-nodes-rpa workflow new --pattern
-// queue-work-items --bot <name> writes it with the bot's name in BOT). The SDK's functions are globals there.
+// queue; queue-work-items-browser is the same workflow for browser steps, and the two share their blocks
+// (template-src/patterns/shared.js). Workflow SDK code for the n8n MCP's create_workflow_from_code (npx n8n-nodes-rpa
+// workflow new --pattern queue-work-items --bot <name> writes it with the bot's name in BOT). The SDK's functions are
+// globals there.
 //
-// The RPA Queue Trigger claims an item and starts one execution with it (its id, lockToken, reference, attempt and
-// payload). Every item a workflow claims must reach Complete Queue Item, so every node after the claim that can fail
-// sends its error output to Complete system failure: an item that is never completed goes to review when its lock runs
-// out. The one exception: a run refused because no machine was free, with nothing written, goes to Defer a minute,
-// which gives the item back with its attempt. Run steps runs the approved version of the desktop steps through RPA
-// Control, on a machine of a pool: its steps, Signature, Approved By and Expected Version come from the active row of
-// playwright_steps, which only a person's approval writes, as RPA: Approved steps returns it. Require Signed Steps stays on. RPA Control keeps each item's
-// outcome, error and attempts, so this workflow keeps no run log of its own.
+// The RPA Queue Trigger claims an item and starts one execution with it (its id, lockToken, reference, attempt,
+// deferrals and payload). Every item a workflow claims must reach Complete Queue Item, so every node after the claim
+// that can fail sends its error output to Complete system failure: an item that is never completed goes to review when
+// its lock runs out. The one exception: a run refused because no free machine or browser session took it, with nothing
+// written, goes to Defer a minute or two, which gives the item back with its attempt. After MAX_DEFERRALS deferrals (30
+// as it comes, the one number to change), RPA Control puts it in review instead (Send to Review After on that node),
+// with the reason that it was deferred too often and nothing ran, where a person runs it again.
 //
-// Item ID and Lock Token read the trigger's item with .first(): one execution holds one item, and Get active steps in
-// between is a call of another workflow, after which n8n's item pairing does not reach the trigger.
+// Run steps runs the approved version of the desktop steps through RPA Control, on a machine of a pool: its steps,
+// Signature, Approved By and Expected Version come from the active row of playwright_steps, which only a person's
+// approval writes, as RPA: Approved steps returns it. Require Signed Steps stays on. RPA Control keeps each item's
+// outcome, error, attempts and deferrals, so this workflow keeps no run log of its own.
 //
 // Fill in (workflow new lists these as data.fill): the queue and the RPA Control credential on the RPA Queue Trigger
 // (the same credential on every RPA node), RPA: Approved steps on Get active steps, the pool, RPA Step Verification
@@ -51,6 +54,9 @@ const getActiveSteps = node({
 });
 // [end shared: active steps]
 
+// [shared: queue item]
+// The item the RPA Queue Trigger claimed, read with .first(): one execution holds one item, and Get active steps in
+// between is a call of another workflow, after which n8n's item pairing does not reach the trigger.
 const ITEM_ID = expr(`{{ $('RPA Queue Trigger').first().json.id }}`);
 const LOCK_TOKEN = expr(`{{ $('RPA Queue Trigger').first().json.lockToken }}`);
 
@@ -61,7 +67,7 @@ const rpaQueueTrigger = trigger({
     name: 'RPA Queue Trigger',
     parameters: { queue: '', itemsAtOnce: 1 },
     credentials: { rpaControlApi: newCredential('RPA Control') },
-    notes: 'Claims one item of the queue per execution. Items at Once: how many run at the same time, at most the machines of the pool.',
+    notes: 'Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item.',
   },
 });
 
@@ -79,6 +85,7 @@ const extendLock = node({
     notes: 'One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.',
   },
 });
+// [end shared: queue item]
 
 const runSteps = node({
   type: 'n8n-nodes-rpa.playwright',
@@ -108,11 +115,19 @@ const runSteps = node({
   },
 });
 
+// [shared: queue outcomes]
+// How often an item may be deferred for lack of capacity before RPA Control puts it in review for a person (Send to
+// Review After on Defer a minute or two): the one number to change. Each deferral waits 60 to 120 seconds, so 30 is
+// more than half an hour without a free machine or browser session.
+const MAX_DEFERRALS = 30;
+
 // The codes of a Run Steps error that refused the run for lack of capacity, written once, in the condition below: busy,
-// when every machine of the pool, the desktop runner or the Site Login account was in use (RPA Control's
-// no_free_machine and runner_busy come out as busy). Such an item is deferred, its attempt given back, and only when the
-// error says nothing was written. browser_unavailable is not one: the same code says a wrong credential or a browser
-// service that is down, which waiting does not fix.
+// when no machine of the pool, no browser session, the desktop runner or the Site Login account was free within the
+// run's wait (details.cause no_free_machine or no_free_session; RPA Control's runner_busy comes out as busy too, and so
+// does a browser service that is shutting down when the wait ends). Such an item is deferred, its attempt given back,
+// and only when the error says nothing was written. browser_unavailable is not one: it says a wrong credential or a
+// browser service that cannot be reached, which waiting does not fix, so it is a system failure that counts an attempt
+// and an outage shows.
 const refusedForCapacity = node({
   type: 'n8n-nodes-base.if',
   version: 2.2,
@@ -131,20 +146,28 @@ const refusedForCapacity = node({
       },
       options: {},
     },
-    notes: 'True when Run steps was refused before it ran because no machine of the pool was free (code busy) and nothing was written.',
+    notes: 'True when Run steps was refused before it ran because no free machine or browser session took it (code busy) and nothing was written.',
   },
 });
 
-// A minute: RPA Control takes 30 seconds to 30 days ahead of its own clock, so a minute leaves room for a clock that
-// differs, and the item is tried again soon after a machine or an account is free.
-const deferAMinute = node({
+// A minute or two: RPA Control takes 30 seconds to 30 days ahead of its own clock, so the least, a minute, leaves room for
+// a clock that differs; up to a minute more at random, so that items deferred together do not come back together. Send
+// to Review After: once the item was deferred MAX_DEFERRALS times, RPA Control does not defer it again but puts it in
+// review, reason deferred (nothing ran on its last try), where the console, List Review Items and RPA: Operations say so
+// and a person runs it again; its output's status says review then.
+const deferAMinuteOrTwo = node({
   type: 'n8n-nodes-rpa.playwright',
   version: 2,
   config: {
-    name: 'Defer a minute',
-    parameters: { operation: 'deferQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, deferUntil: expr(`{{ $now.plus({ seconds: 60 }).toISO() }}`) },
+    name: 'Defer a minute or two',
+    parameters: {
+      operation: 'deferQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN,
+      deferUntil: expr(`{{ $now.plus({ seconds: 60 + Math.floor(Math.random() * 61) }).toISO() }}`),
+      maxDeferrals: MAX_DEFERRALS,
+    },
     credentials: { rpaControlApi: newCredential('RPA Control') },
-    notes: 'Gives the item back to the queue for a minute, with its attempt: a lack of capacity never fails an item.',
+    notesInFlow: true,
+    notes: `Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After ${MAX_DEFERRALS} deferrals (Send to Review After), RPA Control puts it in review instead, where a person runs it again.`,
   },
 });
 
@@ -206,7 +229,7 @@ const completeSystemFailure = node({
   },
 });
 
-const stopAndError = node({
+const stopFailedItem = node({
   type: 'n8n-nodes-base.stopAndError',
   version: 1,
   config: {
@@ -219,21 +242,23 @@ const stopAndError = node({
   },
 });
 
+const howItWorks = sticky(`### Every item reaches Complete
+- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.
+- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.
+- **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.
+- After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.
+- **Complete business failure** is final: the item is never tried again.
+- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
+- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
+// [end shared: queue outcomes]
+
 const fillIn = sticky(`### Fill in
 - **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every RPA node here). Items at Once: how many items run at the same time, at most the machines of the pool and the executions n8n runs at once for this workflow.
 - **Get active steps**: RPA: Approved steps, picked from the list.
 - **Run steps**: the pool of Windows machines in RPA Control, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.
 - **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.
 - **Complete system failure** (the person): see below.
-Never turn off Require Signed Steps: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 600, height: 520, position: [0, -560] });
-
-const howItWorks = sticky(`### Every item reaches Complete
-- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.
-- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.
-- **Refused for lack of capacity?**: when no machine of the pool was free, nothing ran. **Defer a minute** gives the item back with its attempt, so a pool that is short of machines never fails an item.
-- **Complete business failure** is final: the item is never tried again.
-- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
-- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 520, position: [640, -560] });
+Never turn off Require Signed Steps: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 600, height: 600, position: [0, -640] });
 
 export default workflow('rpa-pattern-queue-work-items', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
   .add(fillIn)
@@ -247,5 +272,5 @@ export default workflow('rpa-pattern-queue-work-items', `RPA bot: ${BOT}`, { exe
   .add(refusedByARule.output(0).to(completeBusinessFailure))
   .add(refusedByARule.output(1).to(completeDone))
   .add(runSteps.output(1).to(refusedForCapacity))
-  .add(refusedForCapacity.output(0).to(deferAMinute))
-  .add(refusedForCapacity.output(1).to(completeSystemFailure.to(stopAndError)));
+  .add(refusedForCapacity.output(0).to(deferAMinuteOrTwo))
+  .add(refusedForCapacity.output(1).to(completeSystemFailure.to(stopFailedItem)));

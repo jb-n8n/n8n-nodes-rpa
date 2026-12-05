@@ -1,5 +1,5 @@
 {
-  "description": "POST /v1/queues/<queue>/next: the 200 answer. parseQueueClaimAnswer(text). Each item with its id, its reference when it has one, its payload and its attempt (1 on its first claim); a claimed item with its lockToken, lockedUntil and lockSeconds, a peeked one with none of them. Times are RFC 3339 in UTC with milliseconds from the service clock; a client acts on lockSeconds, never on its own clock.",
+  "description": "POST /v1/queues/<queue>/next: the 200 answer. parseQueueClaimAnswer(text). Each item with its id, its reference when it has one, its payload, its attempt (1 on its first claim) and its deferrals (how often it was deferred: 0 or more, absent from an RPA Control older than the count); a claimed item with its lockToken, lockedUntil and lockSeconds, a peeked one with none of them. Times are RFC 3339 in UTC with milliseconds from the service clock; a client acts on lockSeconds, never on its own clock.",
   "cases": [
     {
       "name": "one claimed item",
@@ -3008,6 +3008,145 @@
         "error": {
           "code": "invalid_message",
           "field": "items.0.reference"
+        }
+      }
+    },
+    {
+      "name": "a claimed item with its deferrals",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {
+              "invoice": "A-17"
+            },
+            "attempt": 1,
+            "deferrals": 4,
+            "lockToken": "llllllllllllllllllll",
+            "lockedUntil": "2026-12-02T10:05:00.000Z",
+            "lockSeconds": 300
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "items": [
+            {
+              "id": "9001",
+              "payload": {
+                "invoice": "A-17"
+              },
+              "attempt": 1,
+              "deferrals": 4,
+              "lockToken": "llllllllllllllllllll",
+              "lockedUntil": "2026-12-02T10:05:00.000Z",
+              "lockSeconds": 300
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a peeked item with no deferral yet",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {},
+            "attempt": 1,
+            "deferrals": 0
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "items": [
+            {
+              "id": "9001",
+              "payload": {},
+              "attempt": 1,
+              "deferrals": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "deferrals -1",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {},
+            "attempt": 1,
+            "deferrals": -1
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.deferrals"
+        }
+      }
+    },
+    {
+      "name": "deferrals as a text",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {},
+            "attempt": 1,
+            "deferrals": "4"
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.deferrals"
+        }
+      }
+    },
+    {
+      "name": "deferrals of 2147483648",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {},
+            "attempt": 1,
+            "deferrals": 2147483648
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.deferrals"
+        }
+      }
+    },
+    {
+      "name": "claimed item: deferrals is checked before lockToken",
+      "message": {
+        "items": [
+          {
+            "id": "9001",
+            "payload": {},
+            "attempt": 1,
+            "deferrals": 1.5,
+            "lockToken": "a b",
+            "lockedUntil": "2026-12-02T10:05:00.000Z",
+            "lockSeconds": 300
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "items.0.deferrals"
         }
       }
     }
