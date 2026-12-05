@@ -2,9 +2,9 @@
 
 **For:** the platform operator who runs RPA Control on a cluster or on Amazon ECS. **What:** RPA Control with the Helm chart or the ECS module, from the database and the secrets to two replicas.
 
-RPA Control is the service your Windows machines dial out to; n8n asks it for a free machine and the run goes through
-it. [The compose install](rpa-control.md) runs it on one Docker host. This page runs it the way a cluster runs other
-services: with the `rpa-browser` Helm chart (or the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, which installs that chart) on
+RPA Control is the control service: it holds the work queues, which browser bots and desktop bots both use, and
+connects the Windows machines that run desktop bots. [The compose install](rpa-control.md) runs it on one Docker host.
+This page runs it the way a cluster runs other services: with the `rpa-browser` Helm chart (or the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, which installs that chart) on
 Kubernetes, and with the `aws-ecs-control` Terraform module on Amazon ECS ([Amazon ECS](#amazon-ecs), at the end).
 
 **One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `control.publicHosts`, which the
@@ -23,12 +23,12 @@ migration Job).
   are, and a release that does not turn it on upgrades in place.
 - **A CNI that enforces NetworkPolicy.** The chart's policies are what keep everything but the machines away from the
   service listener and everything but your named pods away from the admin listener.
-- **A PostgreSQL database for RPA Control alone**, reachable from the cluster, for example a managed one. RPA Control
-  is tested on PostgreSQL 16, 17 and 18; it uses nothing newer than PostgreSQL 13, so 13 to 15 should work but are not
-  tested. The chart does not run a database. For post-quantum key exchange on the link to it, use PostgreSQL 18 with
-  `ssl_groups` naming the hybrid group `X25519MLKEM768` first (for example `X25519MLKEM768:X25519:prime256v1`):
-  RPA Control's client offers it. On 16 and 17, which cannot select a hybrid group, that link works and stays
-  classical.
+- **A PostgreSQL database for RPA Control alone**, reachable from the cluster, for example a managed one. It may be on
+  the PostgreSQL server n8n uses, as a database and two roles of its own (section 2). RPA Control is tested on
+  PostgreSQL 16, 17 and 18; it uses nothing newer than PostgreSQL 13, so 13 to 15 should work but are not tested. The
+  chart does not run a database. For post-quantum key exchange on the link to it, use PostgreSQL 18 with `ssl_groups`
+  naming the hybrid group `X25519MLKEM768` first (for example `X25519MLKEM768:X25519:prime256v1`): RPA Control's
+  client offers it. On 16 and 17, which cannot select a hybrid group, that link works and stays classical.
 - **A DNS name** for the one address, and a way in for the machines on TCP 443: a `LoadBalancer` Service (TLS in the
   pod) or your ingress controller (TLS at the ingress). See [4. The values](#4-the-values).
 - **A certificate for that name**, from a public certificate authority or your own. Every Windows machine and n8n must
@@ -319,6 +319,25 @@ control:
 - `kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control audit` shows the backlog and
   the last delivery error, with the admin key on. Without it, the `rpa_control_audit_*` metrics show the backlog and
   the failures ([Audit events](../reference/audit-events.md)).
+
+### Work queues only
+
+RPA Control with no Windows machine holds the work queues of browser bots (pattern `queue-work-items-browser`). n8n is
+then its only client, so nothing outside the cluster needs to reach it:
+
+- Keep TLS in the pod with `control.service.type` at `ClusterIP`, the default, and no `loadBalancerSourceRanges`. Make
+  the one address resolve to the Service inside the cluster, as [TLS in the pod](#tls-in-the-pod) says for n8n. The
+  certificate must still be for that name, because n8n checks it.
+- The chart needs a peer in `control.networkPolicy.service.from` while `networkPolicy.enabled`. List n8n's pods there,
+  with the labels of `n8n.podSelector`.
+- The database may be on the PostgreSQL server n8n uses: make RPA Control's own database and roles there as in
+  [2. The database](#2-the-database), never n8n's database or its role, and point `control.database.urlSecret` and
+  `control.database.migrate.urlSecret` at their URLs (section 3). `control.networkPolicy.database.to` is that server.
+- Make queues and client keys with `control queue create <name>` and `control key create --queues <name>`
+  ([6. Admin commands](#6-admin-commands)). No enrollment token.
+
+On Amazon ECS the same install sets `load_balancer.allowed_cidrs` to an empty list and keeps `internal = true`, the
+default: only `n8n_security_group_ids` reach the load balancer.
 
 ## 5. Install
 

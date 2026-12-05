@@ -1,7 +1,7 @@
 // Runs inside the n8n container, as n8n's user, last (docker/test/n8n-compat.sh pipes it to `node -`): the documented
 // `setup --control` on n8n's command line way, where the setup command tests the RPA Control credential with the
 // installed node's own test (setup/control.mts loads credential-tests.js and control.js from n8n's nodes folder, outside
-// n8n's process). The stack has no RPA Control (it is the `desktop` profile, with its own database and certificate), so a
+// n8n's process). The stack has no RPA Control (it is the `control` profile, with its own database and certificate), so a
 // stand-in on this container's loopback answers as RPA Control answers that test: /healthz 200, and the worker leg
 // /v1/connect 400 invalid_message to a request with a client key. The setup command must say "RPA Control is connected"
 // and never "Whether RPA Control is connected is not known" (what it said when the node's test could not load here).

@@ -47,12 +47,13 @@ loops and decisions.
 
 - **Browser bots.** Sign in to a website, including one-time codes, then click, type, read tables and download files.
 
-- **Windows desktop bots.** Windows Server machines connect out to **RPA Control**, a service you host. n8n asks RPA
-  Control for a free machine from a pool, which is a named group of machines. No machine opens an inbound port, and
-  nobody needs to be signed in to the machine.
+- **Windows desktop bots.** Windows Server machines connect out to **RPA Control**, the control service you host. n8n
+  asks RPA Control for a free machine from a pool, which is a named group of machines. No machine opens an inbound
+  port, and nobody needs to be signed in to the machine.
 
 - **Work queues.** Add items to a queue in RPA Control, and the **RPA Queue Trigger** starts a workflow for each one.
-  An item that failed after it may have saved or sent something waits for a person instead of running again.
+  Work queues serve browser bots and desktop bots alike. An item that failed after it may have saved or sent something
+  waits for a person instead of running again.
 
 - **Approval before a run.** A person approves each version of a bot's steps, and the node checks the approval first.
   That check is on by default, and an [instance policy](docs/reference/instance-policy.md) can require it for every
@@ -99,8 +100,8 @@ and returns a report as a CSV file.
 
 ## How it works
 
-The RPA node drives a browser service for browser bots. For desktop bots and work queues it talks to RPA Control,
-which the Windows machines connect out to.
+The RPA node drives a browser service for browser bots. For work queues and desktop bots it talks to RPA Control, the
+control service: it holds the work queues and connects the Windows machines.
 
 ```mermaid
 graph LR
@@ -111,7 +112,7 @@ graph LR
   end
   MODEL["Chat model"]
   BROWSER["Browser service"]
-  CTRL["RPA Control"]
+  CTRL["RPA Control: work queues, Windows machines"]
   SITES["Websites"]
   WIN["Windows Server machines"]
   PG[("PostgreSQL")]
@@ -141,14 +142,14 @@ approval and a work queue item.
 - A **self-hosted n8n** 2.45 or later ([Compatibility](docs/reference/compatibility.md)), in the 2.x line, that allows
   unverified community packages.
 - For browser bots, a browser service. Use the `rpa-browser` image or a hosted browser service.
-- For desktop bots, Windows Server 2019 or later machines, and RPA Control with a PostgreSQL database.
+- For work queues, RPA Control with a PostgreSQL database. Desktop bots also need Windows Server 2019 or later machines.
 - For repair, a chat model connected to the node.
 
 **Install**
 
 1. Install the node in n8n and run its setup command.
 2. Add a browser for browser bots.
-3. Add RPA Control and the Windows package for desktop bots.
+3. Add RPA Control for work queues and desktop bots, and the Windows package for desktop bots.
 
 [Install](docs/install/README.md) lists every component with its release and commands. If n8n cannot connect to the
 browser, see [Where the browser runs](docs/install/README.md#where-the-browser-runs).
@@ -184,7 +185,7 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 | Page | Description |
 |---|---|
 | [Install](docs/install/README.md) | Requirements, and how to install each component |
-| [Desktop bots through RPA Control](docs/install/rpa-control.md) | Set up RPA Control with the compose stack |
+| [RPA Control: install](docs/install/rpa-control.md) | Set up RPA Control with the compose stack, for work queues and desktop bots |
 | [RPA Control on Kubernetes and Amazon ECS](docs/install/rpa-control-kubernetes.md) | Deploy with the Helm chart or the ECS module |
 | [The RPA Control console](docs/install/rpa-control-console.md) | The admin console, single sign-on and roles |
 | [n8n operator reference](docs/reference/operator.md) | Install and upgrade the node, the setup command, queue mode and n8n settings |

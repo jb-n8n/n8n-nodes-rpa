@@ -178,6 +178,6 @@ These parts have no setting for a mirror today:
 - **Settings → Community nodes → Install** in n8n installs from the npm registry. Use the tarball (section 4).
 - **`docker/n8n.Dockerfile`** installs the node's dependencies from `registry.npmjs.org`, with no setting for another
   registry. Build it on the mirror side and copy the image.
-- **The compose stack** (`docker-compose.yml`, [Desktop bots through RPA Control](rpa-control.md)) builds its images
+- **The compose stack** (`docker-compose.yml`, [RPA Control: install](rpa-control.md)) builds its images
   from the repository's source, with the internet. Inside the site, run the images from your registry with the chart
   or the Terraform modules (section 4).

@@ -196,7 +196,7 @@ backup does not replace delivery to a SIEM.
 
 1. If the old database can still be read, look at `control audit` first: events that wait there are lost with it.
    Let them be delivered if you can.
-2. Stop every replica of RPA Control: in the compose stack `docker compose --profile desktop stop control`; on
+2. Stop every replica of RPA Control: in the compose stack `docker compose --profile control stop control`; on
    Kubernetes scale its Deployment to 0. Runs that go through it end with an unknown outcome, and n8n does not run them
    again by itself. With work queues, also turn off in n8n the workflows that start with an **RPA Queue Trigger**, and
    turn them on again once the queues are checked ([What to do after the restore](#what-to-do-after-the-restore)).
@@ -212,7 +212,7 @@ backup does not replace delivery to a SIEM.
 4. Start RPA Control with the release the backup was made with, or a later one: the migration step brings an older
    schema up to date. A schema from a later release is refused unless you roll back one release with
    `RPA_CONTROL_ALLOW_NEWER_SCHEMA=1` ([Upgrade and roll back](../install/rpa-control-kubernetes.md#7-upgrade-and-roll-back)).
-   In the compose stack: `docker compose --profile desktop up -d`.
+   In the compose stack: `docker compose --profile control up -d`.
 5. The replica that starts first takes the lease from the row the backup holds, and records `control.failover`.
 
 ### What a restore to an earlier point does

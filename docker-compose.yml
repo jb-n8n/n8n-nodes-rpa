@@ -95,10 +95,12 @@ services:
     networks: [browser]
     # No published port: n8n reaches it on the compose network. docker-compose.dev.yml publishes it on 127.0.0.1.
 
-  # The `desktop` profile adds exactly these two services, for desktop bots through RPA Control (docs/install/rpa-control.md):
-  #   docker compose --profile desktop up -d
-  # Without the profile neither starts. The browser service above and RPA Control are separate containers on separate
-  # networks: a page that took over the browser cannot reach RPA Control or its database.
+  # The `control` profile adds exactly these two services: RPA Control, the control service (it holds the work queues
+  # and connects the Windows machines), and its database (docs/install/rpa-control.md):
+  #   docker compose --profile control up -d
+  # `desktop`, the profile's earlier name, starts the same two. Without a profile neither starts. The browser service
+  # above and RPA Control are separate containers on separate networks: a page that took over the browser cannot reach
+  # RPA Control or its database.
   control:
     # The RPA Control image (images/control). Its settings are the RPA_CONTROL_* variables of images/control/README.md,
     # and only those. No secret is in this file or in the environment: the database password, the TLS key and the admin
@@ -108,7 +110,7 @@ services:
     # -ControlUrl), it is RPA_CONTROL_PUBLIC_HOSTS below, and the RPA Control credential in n8n names it. RPA Control
     # serves TLS itself on that port with tls_cert.pem and tls_key.pem; n8n reaches the same address on the `control`
     # network (the alias below, the same port inside as outside). There is no plain-HTTP address for machines or n8n.
-    profiles: [desktop]
+    profiles: [control, desktop]
     build:
       context: images/control
     image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-control:local
@@ -127,7 +129,7 @@ services:
         secrets=/run/secrets/rpa-control
         if [ -n "$${RPA_CONTROL_AUDIT_URL:-}" ]; then
           if [ -z "$${RPA_CONTROL_AUDIT_HMAC_KEY_FILE:-}" ]; then
-            [ -f "$$secrets/audit_hmac_key" ] || { echo "cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in $$2/audit_hmac_key, which does not exist. Make it with openssl rand -hex 32 > $$2/audit_hmac_key && chmod 644 $$2/audit_hmac_key, then run docker compose --profile desktop up -d again" >&2; exit 1; }
+            [ -f "$$secrets/audit_hmac_key" ] || { echo "cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in $$2/audit_hmac_key, which does not exist. Make it with openssl rand -hex 32 > $$2/audit_hmac_key && chmod 644 $$2/audit_hmac_key, then run docker compose --profile control up -d again" >&2; exit 1; }
             export RPA_CONTROL_AUDIT_HMAC_KEY_FILE="$$secrets/audit_hmac_key"
           fi
           if [ -z "$${RPA_CONTROL_AUDIT_CA_FILE:-}" ] && [ -f "$$secrets/audit_ca.pem" ]; then export RPA_CONTROL_AUDIT_CA_FILE="$$secrets/audit_ca.pem"; fi
@@ -210,7 +212,7 @@ services:
 
   control-db:
     # RPA Control's own Postgres 16, in a named volume: not n8n's database, on a network only RPA Control is on.
-    profiles: [desktop]
+    profiles: [control, desktop]
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
     user: "70:70" # the image's postgres user, so the entrypoint needs no capabilities to switch to it
@@ -268,11 +270,11 @@ networks:
   browser: {} # n8n, the browser service, sandbox: n8n drives the browser, the browser opens the sandbox
   mail: {} # n8n, mailpit: the browser is not on this network
   sample-mail: {} # sandbox, mailpit: the sample site's code mails. Not n8n, not the browser
-  control: {} # n8n and RPA Control (desktop profile): n8n's workers reach the service listener at RPA_CONTROL_HOST; not the browser
-  control-db: {} # RPA Control and its database (desktop profile): nothing else
+  control: {} # n8n and RPA Control (control profile): n8n's workers reach the service listener at RPA_CONTROL_HOST; not the browser
+  control-db: {} # RPA Control and its database (control profile): nothing else
 
 volumes:
   n8n_data: {}
   sandbox_state: {}
-  control_db_data: {} # RPA Control's database (desktop profile): machine enrollments and queues, so protect it like n8n_data
+  control_db_data: {} # RPA Control's database (control profile): machine enrollments and queues, so protect it like n8n_data
   mailpit_data: {} # Mailpit's mail: approval emails hold approval links, so treat it like n8n_data

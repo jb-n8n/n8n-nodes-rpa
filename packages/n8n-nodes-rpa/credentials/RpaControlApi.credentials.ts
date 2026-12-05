@@ -15,7 +15,7 @@ export class RpaControlApi implements ICredentialType {
   properties: INodeProperties[] = [
     {
       displayName:
-        'RPA Control is the service your Windows machines connect to: the RPA node asks it for a machine or a pool. The client key RPA Control made for this n8n is stored with the address it belongs to, and this credential sends it nowhere else. The setup command makes this credential from the file that holds the key, for example: npx n8n-nodes-rpa setup --control https://rpa.example.com --control-key-file client.key',
+        'RPA Control is the control service: it holds the work queues and connects the Windows machines. The client key RPA Control made for this n8n is stored with the address it belongs to, and this credential sends it nowhere else. The setup command makes this credential from the file that holds the key, for example: npx n8n-nodes-rpa setup --control https://rpa.example.com --control-key-file client.key',
       name: 'about',
       type: 'notice',
       default: '',

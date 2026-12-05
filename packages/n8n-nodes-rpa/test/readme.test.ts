@@ -152,7 +152,7 @@ describe('the README', () => {
     const install = section(doc.install, '## Install the parts');
     for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
       'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
-      'ghcr.io/jb-n8n/rpa-control:0.3.0', 'docker compose --profile desktop up --build -d', '(windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
+      'ghcr.io/jb-n8n/rpa-control:0.3.0', 'docker compose --profile control up --build -d', '(windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
     for (const text of ['npx n8n-nodes-rpa@0.3.0', 'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`']) expect(doc.npm, text).toContain(text);
     expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
@@ -403,13 +403,13 @@ describe('the fleet guide (the MSI)', () => {
 });
 
 const adminCli = read('images/control/src/admin-cli.mjs');
-/** The admin command line's commands, from its usage text: token, machines, approve, ..., key create, key list, key revoke. */
+/** The admin command line's commands, from its usage text: token, machines, approve, ..., key create, key list, key revoke, queue create. */
 const commands = (/^export const USAGE = `([^`]*)`/m.exec(adminCli)?.[1] ?? '').split('\n').slice(1)
   .map((l) => /^ {2}([a-z][a-z |]*?)(?= <| --| \[| {2}|$)/.exec(l)?.[1]).filter((c): c is string => c !== undefined).flatMap((c) => c.split(' | '));
 const flags = [...(/const FLAGS = new Set\(\[([^\]]*)\]\)/.exec(adminCli)?.[1] ?? '').matchAll(/'(--[a-z]+)'/g)].map((m) => m[1]);
 /** Every `control <command> --option ...` a page runs is one the image has. */
 function expectControlCommands(page: string, atLeast: number) {
-  const used = [...page.matchAll(/(?:entrypoint\.sh |`)control ((?:key |token )?[a-z]+)((?: --[a-z]+ [^ `]+)*)/g)];
+  const used = [...page.matchAll(/(?:entrypoint\.sh |`)control ((?:key |token |queue |item )?[a-z]+)((?: --[a-z]+ [^ `]+)*)/g)];
   expect(used.length).toBeGreaterThanOrEqual(atLeast);
   for (const [text, command, options] of used) {
     expect(commands, text).toContain(command);
@@ -424,7 +424,7 @@ describe('the RPA Control install page', () => {
   const compose = read('docker-compose.yml');
 
   it('goes from nothing to a run, in the order an operator works, with the one address rule first', () => {
-    const order = ['**One address.**', '## 1. What you need', 'control-secrets/database_password', 'docker compose --profile desktop up --build -d',
+    const order = ['**One address.**', '## 1. What you need', 'control-secrets/database_password', 'docker compose --profile control up --build -d',
       'docker compose logs control control-db', 'RPA_CONTROL_ADMIN_KEY_FILE=', 'control token --pool erp', 'control key create --pools erp',
       '**+ → New credential → RPA Control**', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', '## 9. See it online',
       '**Through RPA Control**', '**Turn the admin key off**', '`control revoke <name>`', '`control release <name>`', '`control key revoke <id>`'];
@@ -442,7 +442,7 @@ describe('the RPA Control install page', () => {
     expectControlCommands(page, 8);
   });
 
-  it('names only settings and secret files that exist, and every setting the desktop profile reads from .env', () => {
+  it('names only settings and secret files that exist, and every setting the control profile reads from .env', () => {
     const named = new Set([...page.matchAll(/\bRPA_CONTROL_[A-Z_]+/g)].map((m) => m[0]));
     for (const name of named) expect(settingsText, name).toMatch(new RegExp(`\\b${name}\\b`));
     const control = /^ {2}control:\n(?: {4}.*\n|\n)+/m.exec(compose)?.[0] ?? '';
