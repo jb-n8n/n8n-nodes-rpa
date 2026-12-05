@@ -4,7 +4,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 [Semantic Versioning](https://semver.org/); until 1.0, a minor version may change behavior. The node is released with
 `v<version>` tags, the image with `browser-v<version>` tags, the Windows package with `desktop-v<version>` tags.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-05)
 
 The node `n8n-nodes-rpa` 0.3.0, the images `ghcr.io/jb-n8n/rpa-browser:0.3.0` (Playwright 1.63.0) and, new,
 `ghcr.io/jb-n8n/rpa-control:0.3.0`, and the Windows package: the GitHub Release `desktop-v0.3.0` with
@@ -27,7 +27,7 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   every pull request that changes what the check builds or runs, and every night, a job installs the package into that
   n8n, checks that it loaded the node and every credential, runs the setup command, imports the shipped workflows and
   runs the Hello world example. n8n's beta (2.50.5 that day) runs the same check and may fail: it is not supported
-  yet. Supported: self-hosted n8n 2.45 or later in the 2.x line; not n8n 3, not n8n Cloud ([Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md)). The
+  yet. Supported: self-hosted n8n 2.45 or later in the 2.x line. n8n 3 is not supported ([Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md)). The
   Windows package and the MSI are built, installed and driven in CI on GitHub's hosted `windows-latest` image (Windows
   build 10.0.26100).
 - **Not in 0.3, or not yet:**
@@ -722,6 +722,17 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
 
 ### Security
 
+- **A write control inside a web view is protected like any other (desktop runner).** In an app whose interface is a
+  WebView2 page, an action on a control the policy lists under `writeControls` could run without `write: true`, and AI
+  repair could act on it before approval: the page's elements belong to a helper process and the window to the app,
+  and the runner's two checks each looked at a different one. Both now count a helper process as the app it descends
+  from, and refuse where the helper cannot be told. Apps without helper processes (WinForms, Win32, WPF) were not
+  affected. The Windows package up to 0.2.0 is affected: upgrade the machines that run such an app
+  ([GHSA-9w7r-275c-7fmw](https://github.com/jb-n8n/n8n-nodes-rpa/security/advisories/GHSA-9w7r-275c-7fmw)). A web
+  view's write controls stay listed under the app's exe. New with this: AI repair's trial click on a step it added
+  (probe mode) clicks a command inside a web view only when the policy also lists a write control under the helper's
+  exe (`msedgewebview2.exe`), because a page can change without the app changing
+  ([Windows install](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows.md)).
 - **When a browser session does not close cleanly, the redirect guard keeps refusing the requests it holds** instead
   of letting them through.
 - **The desktop runner refuses to start when its policy lists a helper program in a folder that someone other than
@@ -798,7 +809,9 @@ at version 2. In this order:
    desktop import or repair that was waiting for approval. A browser bot with AI Repair on a German, French, Spanish
    or Japanese site may now stop at a control it clicked before, because its name reads as destructive: approve a step
    that clicks it. A bot whose name or start holds a control character no longer runs: import it again under a plain
-   name.
+   name. In an app whose interface is a web view (WebView2), a step that acts on a listed write control without
+   `write: true` is now refused, as in every other app: approve the step as a write. Upgrade the machines that run
+   such an app first (see [Security](#security)).
 7. **Upgrade the Windows machines one by one**, when it suits you, with the new release's `Get-Rpa.ps1` and the same
    `-User` and ports as the first install
    ([Upgrade and uninstall](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows.md#9-upgrade-and-uninstall)).

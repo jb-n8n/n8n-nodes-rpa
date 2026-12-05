@@ -371,6 +371,11 @@ and clipboard reads, from the machine-wide runtime (the runner and the installer
 }
 ```
 
+A button inside the web view is listed in `writeControls` under the app's `exe`, like any other: the runner treats the
+web view's helper process as the app it descends from. A page's content can change without the app changing, so AI
+repair's trial click on a step it added or retargeted (probe mode) clicks a command inside the web view only when the
+policy also lists a write control under `msedgewebview2.exe`; adding that entry is a deliberate extra step.
+
 A change only adds. To remove an entry, edit `C:\ProgramData\RPA Runner\policy.json` as an administrator, then end
 `RpaRunner.exe` if it runs (`Stop-Process -Name RpaRunner -Force -ErrorAction SilentlyContinue`: it starts again within
 10 seconds; in unattended mode with nobody signed in it does not run, and the next sign-in reads the new policy) and

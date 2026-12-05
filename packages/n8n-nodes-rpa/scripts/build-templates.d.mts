@@ -19,7 +19,7 @@ export interface Span { start: number; end: number; keys?: Map<string, Span>; it
 export declare function spans(text: string): Span;
 export declare function stampTemplate(text: string, stamp: { id: string; version: string }): string;
 export declare function stamped(version?: string): { template: string; file: string; before: string; after: string }[];
-export declare function shippedVersions(tags?: string[], at?: (version: string) => Record<string, any>): { before: string; after: string };
+export declare function shippedVersions(tags?: string[], at?: (version: string) => Record<string, any>, now?: string): { before: string; after: string };
 export declare function taggedReleases(): string[];
 export declare function releaseAt(version: string): Record<string, { name: string; nodes: Record<string, any>[]; connections: unknown }>;
 export declare const EDITOR_PAGE: { template: string; node: string; parameter: string };

@@ -76,7 +76,11 @@ the ERP Demo. The keys:
   element, the mouse landing on them, or the keyboard focus being on them. While any window of the run holds a write
   control, every key without `write: true` must be plain navigation (Tab, Shift+Tab, arrows, Home, End, PageUp,
   PageDown, Escape), and only Tab and Escape while a menu is open: Enter, Space, Alt, F10, Shift+F10 or a mnemonic
-  could reach the write control without targeting it.
+  could reach the write control without targeting it. A write control inside a web view is listed under the app's exe
+  (as **Allow this app…** proposes it): the runner treats the web view's helper process (`helperProcesses`) as the app
+  it descends from, so an entry naming the app, or the helper's exe, holds there too. A page's content can change
+  without the app changing, so probe mode clicks a command inside a web view only when the policy also lists a
+  write control under the helper's exe (`msedgewebview2.exe`); that extra entry is a deliberate step.
 - `gatedKeys`: key chords that need `write: true` (in any spelling: `ctrl+s` is `Ctrl+S`). List the app's save and
   post shortcuts here.
 - `maxFileBytes`: the largest file `file.retrieve` returns (default 20 MiB, at most 36 MiB).

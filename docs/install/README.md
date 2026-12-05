@@ -6,8 +6,7 @@ RPA Control and the Windows package.
 ## Requirements
 
 - A **self-hosted n8n** 2.45 or later ([Compatibility](../reference/compatibility.md)), in the 2.x line, that allows
-  unverified community packages. n8n Cloud cannot run this node: it depends on `playwright-core`, which n8n's
-  verification does not allow.
+  unverified community packages. The node depends on `playwright-core`, so it cannot be a verified community node.
 - For browser bots: a **browser service**: the `rpa-browser` image, this repository's compose stack, or a browser
   service of a provider that speaks the Playwright protocol.
 - For desktop bots through RPA Control: **Windows Server 2019 or later**, and RPA Control with a **PostgreSQL**

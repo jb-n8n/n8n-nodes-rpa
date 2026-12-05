@@ -355,7 +355,7 @@ public sealed class RunnerService
         {
             if (!_scope.IsRunProcess(run, receiver.ProcessId))
                 throw RpcErrors.PolicyRefused("the input would reach a window of another application");
-            CheckWriteControl(receiver, res.Window, write, mode, "the element under the pointer or with the keyboard focus");
+            CheckWriteControl(run, receiver, res.Window, write, mode, "the element under the pointer or with the keyboard focus");
             // Where the pointer lands; a repair-mode key (Escape) goes to the focused element, which is its target.
             if (mode == ActMode.Repair && action != ActionKind.Key) CheckRepairReceiver(receiver, element);
             if (mode == ActMode.Probe && action is ActionKind.Click or ActionKind.DoubleClick) CheckRepairReceiver(receiver, element);
@@ -401,7 +401,7 @@ public sealed class RunnerService
     /// re-resolve, so an element that comes back after it went away is checked the same way.</summary>
     private void CheckTarget(RunState run, IUiNode element, IUiNode window, ActionKind action, bool write, ActMode mode)
     {
-        CheckWriteControl(element, window, write, mode, "the target");
+        CheckWriteControl(run, element, window, write, mode, "the target");
         if (mode == ActMode.Repair)
         {
             if (action == ActionKind.Key) CheckRepairEscape(run, window);
@@ -489,6 +489,8 @@ public sealed class RunnerService
         var command = RunsCommand(element);
         if (command && InDialog(element, window))
             throw RpcErrors.PolicyRefused("the target runs a command in a dialog, whose buttons answer whatever it asks in any language; probe mode clicks there only tabs, list and tree items, and what opens a menu or ends in an ellipsis (...)");
+        // The element's own exe only: a match allows here. A web view's page can change without the app changing, so the
+        // app's entries do not vouch for it; its commands are probed only once an entry names the helper itself.
         var exe = _scope.ExeOf(element.ProcessId);
         // The engine parses this refusal's text (packages/engine/src/desktop/repair/session.ts, NO_WRITE_CONTROL_REFUSAL) to
         // say why an AI repair stopped, and a test reads this line: change the words and that regex together.
@@ -677,21 +679,37 @@ public sealed class RunnerService
     private bool RunHasWriteControl(RunState run)
     {
         if (_policy.WriteControls.Count == 0) return false;
-        return _scope.RunWindows(run, null).Any(WindowHasWriteControl);
+        return _scope.RunWindows(run, null).Any(w => WindowHasWriteControl(run, w));
     }
 
-    /// <summary>Whether the window or a descendant is a declared write control (an unreadable window counts as holding one).</summary>
-    private bool WindowHasWriteControl(IUiNode window)
+    /// <summary>Whether the window or a descendant is a declared write control (an unreadable window counts as holding one).
+    /// An entry counts for the window when it names the window's exe or an app it stands for (<see
+    /// cref="WindowScope.WriteControlExesOf"/>). An entry naming a helper process of the policy counts where a control
+    /// with its id runs in that helper (a web view's controls live in the helper under the app's window).</summary>
+    private bool WindowHasWriteControl(RunState run, IUiNode window)
     {
         if (_policy.WriteControls.Count == 0) return false;
         try
         {
-            var exe = _scope.ExeOf(window.ProcessId);
+            var exes = _scope.WriteControlExesOf(run, window.ProcessId);
             foreach (var w in _policy.WriteControls)
             {
-                if (!string.Equals(w.Exe, exe, StringComparison.OrdinalIgnoreCase)) continue;
-                if (string.Equals(window.AutomationId, w.AutomationId, StringComparison.Ordinal) ||
-                    window.FindDescendants(new Cond(null, w.AutomationId, null, null, null)).Count > 0) return true;
+                var sameId = new Cond(null, w.AutomationId, null, null, null);
+                if (exes.Any(e => string.Equals(w.Exe, e, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (string.Equals(window.AutomationId, w.AutomationId, StringComparison.Ordinal) ||
+                        window.FindDescendants(sameId).Count > 0) return true;
+                    continue;
+                }
+                if (!_policy.HelperProcesses.Any(h => string.Equals(w.Exe, h.Exe, StringComparison.OrdinalIgnoreCase))) continue;
+                // Fails closed: a control whose process cannot be identified (it ended, or access was denied) counts.
+                bool Held(IUiNode n)
+                {
+                    var pid = n.ProcessId;
+                    if (_processes.GetExePath(pid) is null || _scope.ExeOf(pid) is not { } exe) return true;
+                    return _scope.IsHelperProcess(pid) && string.Equals(exe, w.Exe, StringComparison.OrdinalIgnoreCase);
+                }
+                if (window.FindDescendants(sameId).Any(Held)) return true;
             }
         }
         catch (ElementGoneException)
@@ -741,15 +759,32 @@ public sealed class RunnerService
         return new Resolution(0, focused, top);
     }
 
+    /// <summary>The most ancestors <see cref="CheckWriteControl"/> walks from an element to its window (web pages nest deep).</summary>
+    public const int MaxWriteControlDepth = 256;
+
     /// <summary>An action on a declared write control (the element or any ancestor inside its window) needs write: true,
-    /// and is never allowed in repair mode.</summary>
-    private void CheckWriteControl(IUiNode element, IUiNode window, bool write, ActMode mode, string what)
+    /// and is never allowed in repair or probe mode. An entry holds when it names the element's own exe or an app it
+    /// stands for (a web view's helper process counts as the apps it descends from, <see
+    /// cref="WindowScope.WriteControlExesOf"/>, and as the app of the window that shows it). Fails closed: an element so deep that the walk does not meet its window
+    /// within <see cref="MaxWriteControlDepth"/> steps is refused unless the action is a write anyway.</summary>
+    private void CheckWriteControl(RunState run, IUiNode element, IUiNode window, bool write, ActMode mode, string what)
     {
+        // The names by process: most of the walk stays in one or two processes.
+        var byProcess = new Dictionary<int, IReadOnlyList<string>>();
         var cur = element;
-        for (var i = 0; i < 64 && cur is not null; i++)
+        for (var i = 0; i < MaxWriteControlDepth && cur is not null; i++)
         {
-            var exe = _scope.ExeOf(cur.ProcessId);
-            if (_policy.IsWriteControl(exe, cur.AutomationId))
+            if (!byProcess.TryGetValue(cur.ProcessId, out var exes))
+            {
+                exes = _scope.WriteControlExesOf(run, cur.ProcessId);
+                // A web view's browser process shared by several apps is the child of whichever started it first, so its
+                // chain may miss the app whose window shows the control: that window's names count too.
+                if (cur.ProcessId != window.ProcessId && _scope.IsHelperProcess(cur.ProcessId))
+                    exes = [.. exes, .. _scope.WriteControlExesOf(run, window.ProcessId)];
+                byProcess[cur.ProcessId] = exes;
+            }
+            var id = cur.AutomationId;
+            if (exes.Any(exe => _policy.IsWriteControl(exe, id)))
             {
                 if (mode == ActMode.Repair) throw RpcErrors.PolicyRefused($"{what} is a declared write control; repair mode never acts on it");
                 if (mode == ActMode.Probe) throw RpcErrors.PolicyRefused($"{what} is a declared write control; probe mode never acts on it");
@@ -759,6 +794,9 @@ public sealed class RunnerService
             if (cur.Id == window.Id) return;
             cur = cur.GetParent();
         }
+        // The walk ended before it checked the window (even when the next node is the window itself).
+        if (cur is not null && (!write || mode != ActMode.Step))
+            throw RpcErrors.PolicyRefused($"{what} is nested too deep to check against the policy's write controls");
     }
 
     /// <summary>

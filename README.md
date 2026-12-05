@@ -1,16 +1,23 @@
 # RPA for n8n
 
-RPA for n8n is robotic process automation as an n8n community node. A bot signs in to a website or a Windows desktop
-app the way a person would: it clicks, types, reads values and tables, and downloads files. Use it for the systems that
-have no API. A bot is a short list of **steps** that a person reads and approves; by default the node refuses to run
-steps that carry no approval. When a page or a window changes, a chat model can repair the steps, and a person
-approves the repair.
+RPA for n8n is a community node for robotic process automation. Bots sign in to websites and Windows desktop apps,
+then click, type, read values and tables, and download files. Use it to automate systems that have no API.
 
-> **Version 0.3.0**, for self-hosted n8n 2.45 or later. An open-source project (MIT), not an official n8n product.
-> Its parts: the node on npm (`n8n-nodes-rpa`), the images `ghcr.io/jb-n8n/rpa-browser:0.3.0` and
-> `ghcr.io/jb-n8n/rpa-control:0.3.0`, and the Windows package (GitHub Release `desktop-v0.3.0`).
+A bot is a short list of **steps**. A person reads and approves the steps, and by default the node refuses to run
+steps that have no approval. When a page or a window changes, a chat model can repair the steps, and a person approves
+the repair.
 
-The steps are a JSON document. You record them, import them from another tool, or write them:
+> **Version 0.3.0** for self-hosted n8n 2.45 or later. Open source under the MIT license.
+> This project is not an official n8n product.
+
+| Component | Release |
+|---|---|
+| Node | `n8n-nodes-rpa` on npm |
+| Browser image | `ghcr.io/jb-n8n/rpa-browser:0.3.0` |
+| RPA Control image | `ghcr.io/jb-n8n/rpa-control:0.3.0` |
+| Windows package | GitHub Release `desktop-v0.3.0` |
+
+Steps are a JSON document. You can record them, import them from another tool, or write them by hand.
 
 ```json
 {
@@ -30,29 +37,42 @@ The steps are a JSON document. You record them, import them from another tool, o
 }
 ```
 
-A step finds its target as a person does, by a label or a button's name, and says what it is for. The user name and
-the password are not in the steps: they come from an n8n credential. The **RPA** node runs the steps, and n8n's own
-nodes do the rest of the work: Excel, email, HTTP calls, loops and decisions.
+Each step finds its target by a label or a button name and states its intent. The user name and the password are not
+in the steps. They come from an n8n credential.
+
+The **RPA** node runs the steps. Standard n8n nodes handle the rest of the workflow, such as Excel, email, HTTP calls,
+loops and decisions.
 
 ## What you can do
 
-- **Browser bots.** Sign in to a website (with a one-time code too), click, type, read tables and download files.
-- **Windows desktop bots.** Your Windows Server machines dial out to **RPA Control**, a service you run, and n8n asks
-  it for a free machine from a pool (a named group of machines). No machine opens an inbound port, and nobody needs to
-  be signed in to it.
+- **Browser bots.** Sign in to a website, including one-time codes, then click, type, read tables and download files.
+
+- **Windows desktop bots.** Windows Server machines connect out to **RPA Control**, a service you host. n8n asks RPA
+  Control for a free machine from a pool, which is a named group of machines. No machine opens an inbound port, and
+  nobody needs to be signed in to the machine.
+
 - **Work queues.** Add items to a queue in RPA Control, and the **RPA Queue Trigger** starts a workflow for each one.
   An item that failed after it may have saved or sent something waits for a person instead of running again.
+
 - **Approval before a run.** A person approves each version of a bot's steps, and the node checks the approval first.
-  That check is on by default, and an [instance policy](docs/reference/instance-policy.md) can require it for every workflow.
-- **Repair with a check.** When a page or a window changed, a chat model repairs the steps; they run again from a
-  fresh start with every step that saves or sends held back, and a person approves the result as the next version.
-- **Bring the bots you have.** Import a UiPath project, a Chrome Recorder export, Playwright code or a recording made
-  with the RPA Recorder ([Move a bot](docs/guides/move-a-bot.md)).
+  That check is on by default, and an [instance policy](docs/reference/instance-policy.md) can require it for every
+  workflow.
+
+- **Repair with a check.** When a page or a window changes, a chat model repairs the steps. The repaired steps run
+  again from a fresh start, with every step that saves or sends held back. A person approves the result as the next
+  version.
+
+- **Import existing bots.** Import a UiPath project, a Chrome Recorder export, Playwright code, or a recording made
+  with the RPA Recorder. See [Move a bot](docs/guides/move-a-bot.md).
 
 ## Quick start
 
-Try a first browser bot on your computer: this repository's compose stack starts n8n with the node, a browser and a
-sample site. You need Docker with Compose and `openssl`:
+Run a first browser bot on your computer. The compose stack in this repository starts n8n with the node, a browser
+and a sample site.
+
+**Prerequisites:** Docker with Compose, and `openssl`.
+
+**1. Start the stack.**
 
 ```bash
 git clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa
@@ -60,18 +80,27 @@ test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl ra
 docker compose up --build -d
 ```
 
-Open http://localhost:5678 and create the owner account. Then run the setup command, which makes the form you import
-and approve bots on, and the sample site's sign-in as an n8n credential (**RPA Site Login (sample site)**):
+**2. Create the owner account.** Open http://localhost:5678 and follow the prompts.
+
+**3. Run the setup command.** It creates the form you use to import and approve bots. It also stores the sample
+site's sign-in as an n8n credential named **RPA Site Login (sample site)**.
 
 ```bash
 RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site
 ```
 
-Open the address it prints, upload `docs/samples/sandbox-line-items.steps.json`, read its steps and choose
-**Approve and sign**. Import the workflow file the form gives you into n8n and run it: it signs in to the sample site
-and returns a report as a CSV file. Each step, and what to do when one fails: [Your first browser bot](docs/guides/browser-bot.md).
+**4. Approve the sample bot.** Open the address the command prints, upload
+`docs/samples/sandbox-line-items.steps.json`, read the steps and choose **Approve and sign**.
+
+**5. Run it.** Import the workflow file the form gives you into n8n and run it. The bot signs in to the sample site
+and returns a report as a CSV file.
+
+[Your first browser bot](docs/guides/browser-bot.md) explains each step and what to do when one fails.
 
 ## How it works
+
+The RPA node drives a browser service for browser bots. For desktop bots and work queues it talks to RPA Control,
+which the Windows machines connect out to.
 
 ```mermaid
 graph LR
@@ -102,57 +131,125 @@ graph LR
   style PAD2 fill:none,stroke:none
 ```
 
-Every part, the keys each one holds and how a run, an approval and a work queue item go: [Architecture](docs/architecture.md).
+[Architecture](docs/architecture.md) describes every component, the keys each one holds, and the path of a run, an
+approval and a work queue item.
 
 ## Requirements and install
 
-RPA for n8n needs a **self-hosted n8n** 2.45 or later ([Compatibility](docs/reference/compatibility.md)), in the 2.x
-line, that allows unverified community packages; n8n Cloud cannot run it. You install the node and run its setup
-command, then add a browser for browser bots, or RPA Control and the Windows package for desktop bots. Every part, its
-release and its commands: [Install](docs/install/README.md). When n8n cannot connect to the browser:
-[Where the browser runs](docs/install/README.md#where-the-browser-runs).
+**Requirements**
+
+- A **self-hosted n8n** 2.45 or later ([Compatibility](docs/reference/compatibility.md)), in the 2.x line, that allows
+  unverified community packages.
+- For browser bots, a browser service. Use the `rpa-browser` image or a hosted browser service.
+- For desktop bots, Windows Server 2019 or later machines, and RPA Control with a PostgreSQL database.
+- For repair, a chat model connected to the node.
+
+**Install**
+
+1. Install the node in n8n and run its setup command.
+2. Add a browser for browser bots.
+3. Add RPA Control and the Windows package for desktop bots.
+
+[Install](docs/install/README.md) lists every component with its release and commands. If n8n cannot connect to the
+browser, see [Where the browser runs](docs/install/README.md#where-the-browser-runs).
 
 ## Documentation
 
-- **Build a bot:** [Your first browser bot](docs/guides/browser-bot.md), [Your first Windows desktop bot](docs/guides/desktop-bot.md),
-  [Record a bot](docs/guides/record-a-bot.md), [Move a bot](docs/guides/move-a-bot.md), [Many items and long work](docs/guides/long-work.md),
-  [One bot, many accounts](docs/guides/many-accounts.md), [AGENTS.md](AGENTS.md) for coding agents.
-- **Run the Windows machines:** [Windows guide](docs/install/windows.md), [Windows fleet and the MSI](docs/install/windows-fleet.md),
-  [Proxies](docs/install/windows-proxy.md), [Domain bot users](docs/install/windows-domain.md), [No internet access](docs/install/offline-mirror.md),
-  [Licensing note](docs/install/licensing.md), [Desktop support](docs/reference/desktop-support.md).
-- **Run the platform:** [Install](docs/install/README.md), [Desktop bots through RPA Control](docs/install/rpa-control.md),
-  [RPA Control on Kubernetes and Amazon ECS](docs/install/rpa-control-kubernetes.md), [The RPA Control console](docs/install/rpa-control-console.md),
-  [n8n operator reference](docs/reference/operator.md), [Backup and restore](docs/reference/backup-and-restore.md),
-  [Capacity](docs/reference/capacity.md), [Compatibility](docs/reference/compatibility.md).
-- **Review security:** [Architecture](docs/architecture.md), [Security](docs/reference/security.md), [Threat model](docs/reference/threat-model.md),
-  [Instance policy](docs/reference/instance-policy.md), [Audit events](docs/reference/audit-events.md), [AI data](docs/reference/ai-data.md),
-  [RPA Control protocol](docs/reference/rpa-control-protocol.md), [Limitations](docs/reference/limitations.md).
+### Build a bot
 
-Reference: [steps](docs/reference/steps.md), [errors](docs/reference/errors.md), [templates](docs/reference/templates.md),
-and [operations](docs/reference/operations.md): eight credentials, sixteen operations and the RPA Queue Trigger.
-What changed: [Changelog](CHANGELOG.md), and [upgrading from 0.2.0](CHANGELOG.md#upgrading-from-020).
+| Page | Description |
+|---|---|
+| [Your first browser bot](docs/guides/browser-bot.md) | Build, approve and schedule a first browser bot |
+| [Your first Windows desktop bot](docs/guides/desktop-bot.md) | Build a first bot in a Windows app, from install to an unattended run |
+| [Record a bot](docs/guides/record-a-bot.md) | Record work in a Windows app with the RPA Recorder |
+| [Move a bot](docs/guides/move-a-bot.md) | Import a bot from UiPath, a recording or Playwright code |
+| [Many items and long work](docs/guides/long-work.md) | Run many items, or work that is longer than one run |
+| [One bot, many accounts](docs/guides/many-accounts.md) | Sign in with many accounts from one approved bot |
+| [AGENTS.md](AGENTS.md) | Rules and workflow for coding agents that build bots |
+
+### Run the Windows machines
+
+| Page | Description |
+|---|---|
+| [Windows guide](docs/install/windows.md) | Install, the bot user, the `rpa` command, upgrades and troubleshooting |
+| [Windows fleet and the MSI](docs/install/windows-fleet.md) | Deploy the MSI with Intune or Configuration Manager |
+| [Proxies](docs/install/windows-proxy.md) | Machines behind a proxy, and a pinned CA for RPA Control |
+| [Domain bot users](docs/install/windows-domain.md) | Use an Active Directory domain user as the bot user |
+| [No internet access](docs/install/offline-mirror.md) | Install and upgrade from a mirror inside an offline site |
+| [Licensing note](docs/install/licensing.md) | Windows licensing questions for unattended automation |
+| [Desktop support](docs/reference/desktop-support.md) | Tested desktop technologies and what a bot can do with each |
+
+### Run the platform
+
+| Page | Description |
+|---|---|
+| [Install](docs/install/README.md) | Requirements, and how to install each component |
+| [Desktop bots through RPA Control](docs/install/rpa-control.md) | Set up RPA Control with the compose stack |
+| [RPA Control on Kubernetes and Amazon ECS](docs/install/rpa-control-kubernetes.md) | Deploy with the Helm chart or the ECS module |
+| [The RPA Control console](docs/install/rpa-control-console.md) | The admin console, single sign-on and roles |
+| [n8n operator reference](docs/reference/operator.md) | Install and upgrade the node, the setup command, queue mode and n8n settings |
+| [Backup and restore](docs/reference/backup-and-restore.md) | What each store holds, and how to back it up and restore it |
+| [Capacity](docs/reference/capacity.md) | Measured load numbers for sizing RPA Control and work queues |
+| [Compatibility](docs/reference/compatibility.md) | Supported n8n, browser, PostgreSQL and Windows versions |
+
+### Review security
+
+| Page | Description |
+|---|---|
+| [Architecture](docs/architecture.md) | Components, connections, and which component holds which key |
+| [Security](docs/reference/security.md) | What a run may do, what approval covers, and where keys and secrets live |
+| [Threat model](docs/reference/threat-model.md) | Trust boundaries, the main threats and the control for each |
+| [Instance policy](docs/reference/instance-policy.md) | The approval keys and services an n8n instance trusts |
+| [Audit events](docs/reference/audit-events.md) | The events RPA Control records and delivers to a SIEM |
+| [AI data](docs/reference/ai-data.md) | What the node sends to a chat model |
+| [RPA Control protocol](docs/reference/rpa-control-protocol.md) | The protocol between RPA Control, n8n and the Windows machines |
+| [Limitations](docs/reference/limitations.md) | What the product does not do, and its limits |
+
+### Reference
+
+| Page | Description |
+|---|---|
+| [Steps](docs/reference/steps.md) | Every step and its fields |
+| [Operations](docs/reference/operations.md) | The eight credentials, sixteen operations and the RPA Queue Trigger |
+| [Errors](docs/reference/errors.md) | Error codes and what to do about each |
+| [Templates](docs/reference/templates.md) | The workflows the package ships |
+| [Changelog](CHANGELOG.md) | Release notes, with [upgrading from 0.2.0](CHANGELOG.md#upgrading-from-020) |
 
 ## Limitations
 
-- **Self-hosted n8n 2.45 or later, in the 2.x line**, not n8n 3 or n8n Cloud.
-- **Approval is a default, and a policy makes it a rule.** A workflow editor can turn **Require Signed Steps** off, and
-  the quick operations run without approved steps; the instance policy's `signing.required` refuses both ([Instance policy](docs/reference/instance-policy.md#the-keys)).
-- **Windows apps:** Citrix and other remote displays, Java Swing and AWT apps, on-screen text recognition and SAP GUI
-  for Windows have no equivalent ([Desktop support](docs/reference/desktop-support.md#not-supported)).
-- **The Windows package is not code-signed.** Check `Get-Rpa.ps1` with `gh attestation verify` before it runs.
+- **Self-hosted n8n only.** Requires n8n 2.45 or later in the 2.x line. n8n 3 is not supported.
 
-[All limitations](docs/reference/limitations.md): the fixed limits, RPA Control, signatures, agents, browsers and secrets.
+- **Approval is a default, and a policy makes it a rule.** A workflow editor can turn **Require Signed Steps** off,
+  and the quick operations run without approved steps. Set `signing.required` in the instance policy to refuse both
+  ([Instance policy](docs/reference/instance-policy.md#the-keys)).
+
+- **Windows apps:** Citrix and other remote displays, Java Swing and AWT apps, on-screen text recognition and SAP GUI
+  for Windows are not supported ([Desktop support](docs/reference/desktop-support.md#not-supported)).
+
+- **The Windows package is not code-signed.** Verify `Get-Rpa.ps1` with `gh attestation verify` before you run it.
+
+[All limitations](docs/reference/limitations.md) covers the fixed limits, RPA Control, signatures, agents, browsers
+and secrets.
 
 ## Security
 
-What a run may do, what signing and approval cover, and the agent guards are in the
-[security reference](docs/reference/security.md). **RPA Step Signing** holds the private key that approves;
-**RPA Step Verification** holds the public keys that Run Steps checks, so a workflow that holds only that credential
-cannot approve. Report a vulnerability privately as [SECURITY.md](SECURITY.md) describes. Third-party software and its
-licences: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The [security reference](docs/reference/security.md) covers what a run may do, what signing and approval cover, and
+the agent guards.
+
+Approval uses two credentials. **RPA Step Signing** holds the private key that approves steps. **RPA Step
+Verification** holds the public keys that Run Steps checks. A workflow that holds only the verification credential
+cannot approve steps.
+
+Report a vulnerability privately as described in [SECURITY.md](SECURITY.md).
+
+Third-party software and its licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Contributing
 
-The repository holds the engine, the node, the sample site, the browser image, RPA Control, the deployment files, the
-Windows package, and the guide and skill for coding agents. [CONTRIBUTING.md](CONTRIBUTING.md) has the tools you need,
-every suite, the layout and the rules for changes. License: [MIT](LICENSE).
+This repository contains the engine, the node, the sample site, the browser image, RPA Control, the deployment files,
+the Windows package, and the guide and skill for coding agents.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) lists the tools you need, the test suites, the repository layout and the rules for
+changes.
+
+Licensed under [MIT](LICENSE).

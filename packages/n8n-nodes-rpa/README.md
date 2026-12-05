@@ -14,11 +14,11 @@ an official n8n product.
 
 ## Requirements
 
-- A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows unverified community packages. n8n Cloud cannot
-  run this node: it depends on `playwright-core`, which n8n's verification does not allow.
+- A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows unverified community packages. The node depends
+  on `playwright-core`, so it cannot be a verified community node.
 - For browser bots, a **browser service**: the `rpa-browser` image or a hosted browser.
 - For desktop bots, **RPA Control** (the image `ghcr.io/jb-n8n/rpa-control:0.3.0`) and Windows Server 2019 or later
-  machines that dial out to it; or one machine that n8n reaches directly, with its runner on TCP 8765.
+  machines that dial out to it. Alternatively, one machine that n8n reaches directly, with its runner on TCP 8765.
 
 ## Install
 
@@ -44,7 +44,7 @@ an official n8n product.
 
 | Credential | What it holds |
 |---|---|
-| **RPA Browser** | Where the browser runs: a browser server, a Chrome DevTools Protocol endpoint, or a local Chromium for development; its address and token |
+| **RPA Browser** | Where the browser runs: a browser server, a Chrome DevTools Protocol endpoint, or a local Chromium for development, with its address and token |
 | **RPA Site Login** | A site's username, password and TOTP secret, and the sites, pages and forms a run may use with them |
 | **RPA Secret Variables** | Passwords and other secrets the steps type as `{{var.name}}`, masked in every output, and the apps or sites they may be typed into |
 | **RPA Step Signing** | The Ed25519 private key that signs approved steps (or a 0.2 HMAC key). Keep it with the approvals |
@@ -81,7 +81,7 @@ The **RPA** node has sixteen operations.
 
 The **RPA Queue Trigger** starts the workflow once for each item of a work queue, with **Items at Once** (1 to 100) at
 the same time and a **Lock Time (Seconds)** of 900 by default. Every item a workflow claims must reach Complete Queue
-Item, on success and on failure; an item that is never completed goes to review when its lock runs out. List Machines,
+Item, on success and on failure. An item that is never completed goes to review when its lock runs out. List Machines,
 the work queue operations and the trigger use the RPA Control credential and no browser.
 
 ## Through RPA Control
@@ -111,7 +111,7 @@ package's `templates/` folder),
 [Move a bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/move-a-bot.md),
 [Many items and long work](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/guides/long-work.md).
 
-Coding agents: the package ships `AGENTS.md` and the builder skill `skills/rpa-bot-builder/SKILL.md`;
+Coding agents: the package ships `AGENTS.md` and the builder skill `skills/rpa-bot-builder/SKILL.md`.
 `npx n8n-nodes-rpa@0.3.0 guide` prints the guide, and `npx n8n-nodes-rpa@0.3.0 help` lists the offline commands.
 
 Security: [Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/security.md). Limitations:

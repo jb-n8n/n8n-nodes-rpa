@@ -1703,6 +1703,433 @@ public sealed class ServiceTests : IDisposable
         Assert.DoesNotContain("web view 2001", titles);
     }
 
+    // Write controls inside a web view: the page's elements belong to the helper process (msedgewebview2.exe), the window
+    // to the app. A write control listed under the app's exe (as the recorder proposes it), or under the helper's, holds.
+
+    private const string WebViewWritesNeedWrite = "policy_refused: the target is a declared write control and needs write: true";
+
+    /// <summary>A harness whose policy allows the app and the web view helper at <paramref name="files"/>' paths (keep
+    /// that harness until the test ends: it holds the file) and lists the given write controls.</summary>
+    private static Harness WebViewHarness(Harness files, string writeControls) => new($$"""
+        { "allowedApps": [{ "exe": "ErpDemo.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(files.AppPath)}} }],
+          "helperProcesses": [{ "exe": "msedgewebview2.exe", "pathPattern": {{System.Text.Json.JsonSerializer.Serialize(files.HelperPattern)}} }],
+          "writeControls": [{{writeControls}}] }
+        """);
+
+    private static string SaveControl(string exe) => $$"""{ "exe": "{{exe}}", "automationId": "btnSave" }""";
+
+    /// <summary>Begins a run with the app, and puts in front a window with a web view: a field, a Next button and a Save
+    /// button, all owned by helper process 2000 (a descendant of the app on the helper's path). <paramref name="embedded"/>:
+    /// the web view is a pane of an app window (the usual WebView2 app); otherwise a top-level window of the helper.</summary>
+    private static (FakeNode Window, FakeNode Save) BeginWithWebViewForm(Harness h, Harness files, bool embedded = true)
+    {
+        h.BeginWithApp();
+        h.Processes.Names[2000] = "msedgewebview2.exe";
+        h.Processes.Paths[2000] = files.HelperPath();
+        h.Processes.Parents[2000] = AppPid(h);
+        var view = new FakeNode("Pane", "Invoice", "", 2000);
+        view.Child("Edit", "Amount", "txtAmount")
+            .Child("Button", "Next", "btnNext")
+            .Child("Button", "Save", "btnSave");
+        FakeNode w;
+        if (embedded)
+        {
+            w = new FakeNode("Window", "Rechnung", "InvoiceForm", AppPid(h));
+            w.Add(view);
+        }
+        else
+        {
+            w = new FakeNode("Window", "Rechnung", "", 2000);
+            w.Add(view);
+        }
+        h.Desktop.Windows.Insert(0, w);
+        h.Desktop.Foreground = w;
+        return (w, view.Find("btnSave"));
+    }
+
+    [Theory]
+    [InlineData("ErpDemo.exe")]
+    [InlineData("msedgewebview2.exe")]
+    public void A_write_control_in_a_web_view_needs_write_true_and_is_never_repaired_or_probed(string listedExe)
+    {
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, SaveControl(listedExe));
+        var (_, save) = BeginWithWebViewForm(h, files);
+
+        var e = h.Err("act", Act(Id("btnSave"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(WebViewWritesNeedWrite, e["message"]!.GetValue<string>());
+        e = h.Err("act", Act(Id("btnSave"), "click", new { mode = "repair" }), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is a declared write control; repair mode never acts on it", e["message"]!.GetValue<string>());
+        e = h.Err("act", Probe(Id("btnSave")), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is a declared write control; probe mode never acts on it", e["message"]!.GetValue<string>());
+        Assert.Empty(h.Desktop.Performed);
+
+        // A click on another control that would land on the Save button.
+        h.Desktop.InputReceiver = save;
+        e = h.Err("act", Act(Id("btnNext"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the element under the pointer or with the keyboard focus is a declared write control and needs write: true", e["message"]!.GetValue<string>());
+        h.Desktop.InputReceiver = null;
+
+        h.Ok("act", Act(Id("btnSave"), "click", new { write = true }));
+        Assert.Equal("btnSave", h.Desktop.Performed[^1].Element.AutomationId);
+    }
+
+    [Theory]
+    [InlineData("ErpDemo.exe", true)]
+    [InlineData("ErpDemo.exe", false)]
+    [InlineData("msedgewebview2.exe", true)]
+    [InlineData("msedgewebview2.exe", false)]
+    public void Keys_in_a_web_view_need_write_true_while_it_holds_a_write_control(string listedExe, bool embedded)
+    {
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, SaveControl(listedExe));
+        BeginWithWebViewForm(h, files, embedded);
+
+        var e = h.Err("act", Act(Id("txtAmount"), "key", new { value = "Enter" }), RpcErrors.PolicyRefusedCode);
+        Assert.Contains("could reach a declared write control of this run and needs write: true", e["message"]!.GetValue<string>());
+        // A field of the app itself: the run's web view holds the write control all the same.
+        h.Desktop.Foreground = (FakeNode)h.Desktop.Windows.Single(w => w.AutomationId == "MainForm");
+        h.Err("act", Act(Id("txtUser"), "key", new { value = "Space" }), RpcErrors.PolicyRefusedCode);
+        h.Desktop.Foreground = h.Desktop.Windows[0];
+        foreach (var key in new[] { "Tab", "Shift+Tab", "Down", "Escape" }) h.Ok("act", Act(Id("txtAmount"), "key", new { value = key }));
+        h.Ok("act", Act(Id("txtAmount"), "key", new { value = "Enter", write = true }));
+    }
+
+    [Fact]
+    public void Without_a_write_control_in_the_run_keys_in_a_web_view_need_no_write_flag()
+    {
+        // The policy lists the button of another app only: nothing of this run is a write control (as before).
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, SaveControl("Other.exe"));
+        BeginWithWebViewForm(h, files);
+        h.Ok("act", Act(Id("txtAmount"), "key", new { value = "Enter" }));
+        h.Ok("act", Act(Id("btnSave"), "click"));
+    }
+
+    // Probe mode clicks a command inside a web view only when the policy lists a write control under the helper's own exe:
+    // a page's content can change without the app changing, so the app's entries do not vouch for it (as before).
+
+    private const string NoWebViewWriteControlsRefusal =
+        "policy_refused: the policy lists no write control of msedgewebview2.exe, so probe mode clicks only tabs, list and tree items, menu items that open a submenu, and buttons and menu items whose label ends in an ellipsis (...); list the app's write controls in the policy";
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("""{ "exe": "ErpDemo.exe", "automationId": "btnSave" }""")]
+    [InlineData("""{ "exe": "ErpDemo.exe", "automationId": "btnPost" }""")]
+    public void Probe_mode_clicks_no_command_in_a_web_view_while_the_policy_lists_only_the_apps_controls(string writeControls)
+    {
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, writeControls);
+        BeginWithWebViewForm(h, files);
+        var e = h.Err("act", Probe(Id("btnNext")), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(NoWebViewWriteControlsRefusal, e["message"]!.GetValue<string>());
+        Assert.Empty(h.Desktop.Performed);
+
+        // Once an entry names the helper, the web view's commands may be probed.
+        using var both = WebViewHarness(files, writeControls + (writeControls.Length > 0 ? ", " : "") + SaveControl("msedgewebview2.exe"));
+        BeginWithWebViewForm(both, files);
+        both.Ok("act", Probe(Id("btnNext")));
+        Assert.Equal("btnNext", both.Desktop.Performed[^1].Element.AutomationId);
+    }
+
+    [Fact]
+    public void Reading_a_write_control_in_a_web_view_needs_write_true_like_a_native_one()
+    {
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, SaveControl("ErpDemo.exe") + ", " + """{ "exe": "ErpDemo.exe", "automationId": "btnPost" }""");
+        BeginWithWebViewForm(h, files);
+        h.Desktop.Foreground = h.Desktop.Windows.Single(w => w.AutomationId == "MainForm");
+        h.Err("act", Act(Id("btnPost"), "read"), RpcErrors.PolicyRefusedCode);
+        h.Desktop.Foreground = h.Desktop.Windows[0];
+        var e = h.Err("act", Act(Id("btnSave"), "read"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(WebViewWritesNeedWrite, e["message"]!.GetValue<string>());
+        Assert.Equal("Save", h.Ok("act", Act(Id("btnSave"), "read", new { write = true }))["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_web_view_whose_app_cannot_be_told_counts_as_every_app_of_the_run()
+    {
+        // The launched process can no longer be inspected (it ended and its helper lives on): the helper's app cannot be
+        // told, so a write control of any allowed app of the run holds for it.
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, SaveControl("ErpDemo.exe"));
+        BeginWithWebViewForm(h, files, embedded: false);
+        var app = AppPid(h);
+        h.Processes.Names.Remove(app);
+        h.Processes.Paths.Remove(app);
+        var e = h.Err("act", Act(Id("btnSave"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(WebViewWritesNeedWrite, e["message"]!.GetValue<string>());
+        h.Err("act", Act(Id("txtAmount"), "key", new { value = "Enter" }), RpcErrors.PolicyRefusedCode);
+        // Probe mode does not take the guess as a listed write control: it refuses commands, naming no app.
+        e = h.Err("act", Probe(Id("btnNext")), RpcErrors.PolicyRefusedCode);
+        Assert.Contains("the policy lists no write control of msedgewebview2.exe", e["message"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void The_apps_of_a_helper_process_are_the_allowed_apps_on_its_parent_chain()
+    {
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, SaveControl("ErpDemo.exe"));
+        BeginWithWebViewForm(h, files);
+        var app = AppPid(h);
+        var scope = new Rpa.Runner.Core.Ui.WindowScope(h.Desktop, h.Processes, h.Policy);
+        var run = h.Runs.Get(Harness.RunId);
+        Assert.Equal(["ErpDemo.exe"], scope.AppExesOf(run, app));
+        Assert.Equal(["ErpDemo.exe"], scope.AppExesOf(run, 2000));
+        // A renderer under the web view's browser process: the chain passes the helper and reaches the app.
+        (h.Processes.Names[2002], h.Processes.Paths[2002], h.Processes.Parents[2002]) = ("msedgewebview2.exe", files.HelperPath(), 2000);
+        Assert.Equal(["ErpDemo.exe"], scope.AppExesOf(run, 2002));
+        // Another app's web view (same executable, not a descendant of the run): no app of the run.
+        h.Processes.Names[2001] = "msedgewebview2.exe";
+        h.Processes.Paths[2001] = files.HelperPath();
+        h.Processes.Parents[2001] = 9999;
+        Assert.Empty(scope.AppExesOf(run, 2001));
+        Assert.Empty(scope.AppExesOf(run, 4242));
+    }
+
+    /// <summary>A harness whose policy allows Launcher.exe and ErpDemo.exe (and the helper); the run launches Launcher.exe,
+    /// which starts ErpDemo.exe (pid 1500), which hosts a web view (helper 2000) with a field, a Save button and a tab.
+    /// <paramref name="embedded"/>: the web view is a pane of an ErpDemo.exe window; otherwise a window the helper owns
+    /// itself (a pop-up, a drop-down). Dispose the returned file harness when the test ends.</summary>
+    private static (Harness H, Harness Files) LauncherWithWebView(bool embedded, string writeControls)
+    {
+        var files = new Harness(helpers: true);
+        var launcher = Path.Combine(files.Root, "apps", "Launcher.exe");
+        File.WriteAllText(launcher, "fake");
+        var h = new Harness($$"""
+            { "allowedApps": [{ "exe": "Launcher.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(launcher)}} },
+                              { "exe": "ErpDemo.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(files.AppPath)}} }],
+              "helperProcesses": [{ "exe": "msedgewebview2.exe", "pathPattern": {{System.Text.Json.JsonSerializer.Serialize(files.HelperPattern)}} }],
+              "writeControls": [{{writeControls}}] }
+            """);
+        h.Begin();
+        h.Processes.NextName = "Launcher.exe";
+        var root = h.Ok("app.launch", new { runId = Harness.RunId, app = new { exe = "Launcher.exe" } })["pid"]!.GetValue<int>();
+        (h.Processes.Names[1500], h.Processes.Paths[1500], h.Processes.Parents[1500]) = ("ErpDemo.exe", files.AppPath, root);
+        (h.Processes.Names[2000], h.Processes.Paths[2000], h.Processes.Parents[2000]) = ("msedgewebview2.exe", files.HelperPath(), 1500);
+        h.Desktop.Windows.Add(new FakeNode("Window", "ERP", "MainForm", 1500));
+        var view = new FakeNode("Pane", "Invoice", "", 2000);
+        view.Child("Edit", "Amount", "txtAmount").Child("Button", "Save", "btnSave");
+        var tabs = new FakeNode("Tab", "", "", 2000);
+        tabs.Child("TabItem", "Freigabe", "tabFreigabe");
+        view.Add(tabs);
+        var w = new FakeNode("Window", "Rechnung", embedded ? "InvoiceForm" : "", embedded ? 1500 : 2000);
+        w.Add(view);
+        h.Desktop.Windows.Insert(0, w);
+        h.Desktop.Foreground = w;
+        return (h, files);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_web_view_of_an_app_a_launcher_started_counts_as_that_app(bool embedded)
+    {
+        // The helper descends from Launcher.exe through ErpDemo.exe; the controls are listed under ErpDemo.exe.
+        var (h, files) = LauncherWithWebView(embedded, SaveControl("ErpDemo.exe") + """, { "exe": "ErpDemo.exe", "automationId": "tabFreigabe" }""");
+        using var _ = files;
+        using var __ = h;
+
+        var e = h.Err("act", Act(Id("btnSave"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(WebViewWritesNeedWrite, e["message"]!.GetValue<string>());
+        e = h.Err("act", Act(Id("txtAmount"), "key", new { value = "Enter" }), RpcErrors.PolicyRefusedCode);
+        Assert.Contains("could reach a declared write control", e["message"]!.GetValue<string>());
+        // A key without a target while the focus is on the Save button.
+        h.Desktop.Focused = h.Desktop.Windows[0].Find("btnSave");
+        h.Err("act", new { runId = Harness.RunId, action = "key", value = "Space", timeoutMs = 0 }, RpcErrors.PolicyRefusedCode);
+        // A declared tab, which repair and probe mode would otherwise click.
+        e = h.Err("act", Act(Id("tabFreigabe"), "click", new { mode = "repair" }), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is a declared write control; repair mode never acts on it", e["message"]!.GetValue<string>());
+        e = h.Err("act", Probe(Id("tabFreigabe")), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is a declared write control; probe mode never acts on it", e["message"]!.GetValue<string>());
+        e = h.Err("act", Probe(Id("btnSave")), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is a declared write control; probe mode never acts on it", e["message"]!.GetValue<string>());
+        Assert.Empty(h.Desktop.Performed);
+
+        h.Ok("act", Act(Id("btnSave"), "click", new { write = true }));
+    }
+
+    [Fact]
+    public void A_helper_also_listed_as_an_allowed_app_still_counts_as_the_app_it_descends_from()
+    {
+        // allowedApps also names the helper's executable at its exact path: for write controls it stays a helper.
+        using var files = new Harness(helpers: true);
+        using var h = new Harness($$"""
+            { "allowedApps": [{ "exe": "ErpDemo.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(files.AppPath)}} },
+                              { "exe": "msedgewebview2.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(files.HelperPath())}} }],
+              "helperProcesses": [{ "exe": "msedgewebview2.exe", "pathPattern": {{System.Text.Json.JsonSerializer.Serialize(files.HelperPattern)}} }],
+              "writeControls": [{{SaveControl("ErpDemo.exe")}}] }
+            """);
+        BeginWithWebViewForm(h, files, embedded: false);
+        var e = h.Err("act", Act(Id("btnSave"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(WebViewWritesNeedWrite, e["message"]!.GetValue<string>());
+        h.Err("act", Act(Id("txtAmount"), "key", new { value = "Enter" }), RpcErrors.PolicyRefusedCode);
+    }
+
+    [Fact]
+    public void An_entry_naming_the_helper_gates_keys_only_where_the_control_is_in_a_helper()
+    {
+        // The policy lists a web view's control under the helper's exe; a native control of the app has the same id.
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, """{ "exe": "msedgewebview2.exe", "automationId": "btnSignIn" }""");
+        var w = h.BeginWithApp();
+        h.Ok("act", Act(Id("txtUser"), "key", new { value = "Enter" }));
+        h.Ok("act", Act(Id("btnSignIn"), "click"));
+        // The same id in a web view of the run: the key rule engages.
+        h.Processes.Names[2000] = "msedgewebview2.exe";
+        h.Processes.Paths[2000] = files.HelperPath();
+        h.Processes.Parents[2000] = AppPid(h);
+        var view = new FakeNode("Pane", "Sign-in page", "", 2000);
+        view.Child("Button", "Sign in", "btnSignIn");
+        w.Add(view);
+        var e = h.Err("act", Act(Id("txtUser"), "key", new { value = "Enter" }), RpcErrors.PolicyRefusedCode);
+        Assert.Contains("could reach a declared write control", e["message"]!.GetValue<string>());
+    }
+
+    /// <summary>Begins a run with a window whose web view holds a declared container (<c>invoiceForm</c>) with a button
+    /// <paramref name="depth"/> levels of groups below it.</summary>
+    private static void BeginWithNestedForm(Harness h, Harness files, int depth, string container = "invoiceForm")
+    {
+        h.BeginWithApp();
+        h.Processes.Names[2000] = "msedgewebview2.exe";
+        h.Processes.Paths[2000] = files.HelperPath();
+        h.Processes.Parents[2000] = AppPid(h);
+        var w = new FakeNode("Window", "Rechnung", "InvoiceForm", AppPid(h));
+        var form = new FakeNode("Group", "", container, 2000);
+        var cur = form;
+        for (var i = 0; i < depth; i++)
+        {
+            var g = new FakeNode("Group", "", "", 2000);
+            cur.Add(g);
+            cur = g;
+        }
+        cur.Child("Button", "Weiter", "deepBtn");
+        w.Add(form);
+        h.Desktop.Windows.Insert(0, w);
+        h.Desktop.Foreground = w;
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(70)]
+    [InlineData(250)]
+    public void A_control_deep_inside_a_declared_container_is_a_write_control(int depth)
+    {
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, """{ "exe": "ErpDemo.exe", "automationId": "invoiceForm" }""");
+        BeginWithNestedForm(h, files, depth);
+        var e = h.Err("act", Act(Id("deepBtn"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(WebViewWritesNeedWrite, e["message"]!.GetValue<string>());
+        h.Ok("act", Act(Id("deepBtn"), "click", new { write = true }));
+    }
+
+    [Fact]
+    public void A_target_nested_deeper_than_the_runner_checks_is_refused_unless_it_is_a_write()
+    {
+        // Nothing declared on the way, but the window is out of reach: whether a write control holds it cannot be told.
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, SaveControl("ErpDemo.exe"));
+        BeginWithNestedForm(h, files, 300, container: "");
+        var e = h.Err("act", Act(Id("deepBtn"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is nested too deep to check against the policy's write controls", e["message"]!.GetValue<string>());
+        e = h.Err("act", Act(Id("deepBtn"), "click", new { mode = "probe" }), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is nested too deep to check against the policy's write controls", e["message"]!.GetValue<string>());
+        h.Ok("act", Act(Id("deepBtn"), "click", new { write = true }));
+        // Within reach and nothing declared: as before.
+        using var shallow = WebViewHarness(files, SaveControl("ErpDemo.exe"));
+        BeginWithNestedForm(shallow, files, 200, container: "");
+        shallow.Ok("act", Act(Id("deepBtn"), "click"));
+
+        // The boundary. The button sits depth + 2 levels below its window (the groups, the form, then the window), and
+        // the walk checks MaxWriteControlDepth nodes: the button and its ancestors up to MaxWriteControlDepth - 1 levels.
+        const int lastChecked = RunnerService.MaxWriteControlDepth - 1 - 2;
+        using var deepest = WebViewHarness(files, SaveControl("ErpDemo.exe"));
+        BeginWithNestedForm(deepest, files, lastChecked, container: "");
+        deepest.Ok("act", Act(Id("deepBtn"), "click"));
+        // There the window itself is still checked: a declared window holds.
+        using var declared = WebViewHarness(files, """{ "exe": "ErpDemo.exe", "automationId": "InvoiceForm" }""");
+        BeginWithNestedForm(declared, files, lastChecked, container: "");
+        e = declared.Err("act", Act(Id("deepBtn"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(WebViewWritesNeedWrite, e["message"]!.GetValue<string>());
+        // One level deeper the window is out of reach, so the target is refused.
+        using var first = WebViewHarness(files, SaveControl("ErpDemo.exe"));
+        BeginWithNestedForm(first, files, lastChecked + 1, container: "");
+        e = first.Err("act", Act(Id("deepBtn"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal("policy_refused: the target is nested too deep to check against the policy's write controls", e["message"]!.GetValue<string>());
+        first.Ok("act", Act(Id("deepBtn"), "click", new { write = true }));
+    }
+
+    [Theory]
+    [InlineData("Other.exe")]
+    [InlineData("ErpDemo.exe")]
+    public void A_web_view_shown_in_another_apps_window_counts_as_that_app_too(string listedExe)
+    {
+        // One run launched ErpDemo.exe and Other.exe. The web view's browser process is shared (same user data folder),
+        // so it is a child of ErpDemo.exe, the app that started it first, while the control shows in Other.exe's window.
+        using var files = new Harness(helpers: true);
+        var otherPath = Path.Combine(files.Root, "apps", "Other.exe");
+        File.WriteAllText(otherPath, "fake");
+        using var h = new Harness($$"""
+            { "allowedApps": [{ "exe": "ErpDemo.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(files.AppPath)}} },
+                              { "exe": "Other.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(otherPath)}} }],
+              "helperProcesses": [{ "exe": "msedgewebview2.exe", "pathPattern": {{System.Text.Json.JsonSerializer.Serialize(files.HelperPattern)}} }],
+              "writeControls": [{{SaveControl(listedExe)}}] }
+            """);
+        h.BeginWithApp();
+        h.Processes.NextName = "Other.exe";
+        var other = h.Ok("app.launch", new { runId = Harness.RunId, app = new { exe = "Other.exe" } })["pid"]!.GetValue<int>();
+        (h.Processes.Names[2000], h.Processes.Paths[2000], h.Processes.Parents[2000]) = ("msedgewebview2.exe", files.HelperPath(), AppPid(h));
+        var w = new FakeNode("Window", "Other", "OtherForm", other);
+        var view = new FakeNode("Pane", "Page", "", 2000);
+        view.Child("Button", "Save", "btnSave");
+        w.Add(view);
+        h.Desktop.Windows.Insert(0, w);
+        h.Desktop.Foreground = w;
+
+        var e = h.Err("act", Act(Id("btnSave"), "click"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(WebViewWritesNeedWrite, e["message"]!.GetValue<string>());
+        h.Ok("act", Act(Id("btnSave"), "click", new { write = true }));
+    }
+
+    [Fact]
+    public void An_entry_naming_the_helper_counts_where_the_controls_process_cannot_be_identified()
+    {
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, """{ "exe": "msedgewebview2.exe", "automationId": "btnPay" }""");
+        var w = h.BeginWithApp();
+        // A native control of the app (an identified process that is no helper) with the same id: no gate (as on main).
+        w.Child("Button", "Pay", "btnPay");
+        h.Ok("act", Act(Id("txtUser"), "key", new { value = "Enter" }));
+        // The same id in a process that ended or cannot be opened (no exe name, no path): it counts as held.
+        var view = new FakeNode("Pane", "Checkout", "", 2000);
+        view.Child("Button", "Pay", "btnPay");
+        w.Add(view);
+        var e = h.Err("act", Act(Id("txtUser"), "key", new { value = "Enter" }), RpcErrors.PolicyRefusedCode);
+        Assert.Contains("could reach a declared write control", e["message"]!.GetValue<string>());
+        // Its name known but not its path (access denied): held as well.
+        h.Processes.Names[2000] = "msedgewebview2.exe";
+        h.Err("act", Act(Id("txtUser"), "key", new { value = "Enter" }), RpcErrors.PolicyRefusedCode);
+    }
+
+    [Fact]
+    public void Another_applications_web_view_gets_no_access_from_the_apps_write_controls()
+    {
+        using var files = new Harness(helpers: true);
+        using var h = WebViewHarness(files, SaveControl("ErpDemo.exe"));
+        h.BeginWithApp();
+        h.Processes.Names[2001] = "msedgewebview2.exe";
+        h.Processes.Paths[2001] = files.HelperPath();
+        h.Processes.Parents[2001] = 9999;
+        var other = new FakeNode("Window", "Other app", "", 2001);
+        other.Child("Edit", "Amount", "txtAmount").Child("Button", "Save", "btnSave");
+        h.Desktop.Windows.Add(other);
+        h.Err("act", Act(Id("btnSave"), "click", new { write = true }), RpcErrors.NotFoundCode);
+        h.Err("act", Act(Id("txtAmount"), "key", new { value = "Enter", write = true }), RpcErrors.NotFoundCode);
+        // Its Save button is not the run's, so the run's own keys stay ungated (as before).
+        h.Ok("act", Act(Id("txtUser"), "key", new { value = "Enter" }));
+        Assert.All(h.Desktop.Performed, op => Assert.NotEqual(2001, op.Element.ProcessId));
+    }
+
     // clipboard.read (policy clipboardRead).
 
     private const string Code = "988 374";

@@ -82,22 +82,26 @@ const SETUP_IN_STACK = 'RPA_BROWSER_TOKEN="$(sed -n \'s/^BROWSER_TOKEN=//p\' .en
 const TOKEN_REFUSED = 'The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.';
 
 describe('the README', () => {
-  it('is the way in: what it is and an example first, then its sections in order, at most 160 lines', () => {
+  it('is the way in: what it is and an example first, then its sections in order, at most 280 lines', () => {
     expect(doc.readme.match(/^## .+$/gm)).toEqual([
       'What you can do', 'Quick start', 'How it works', 'Requirements and install', 'Documentation', 'Limitations', 'Security', 'Contributing',
     ].map((h) => `## ${h}`));
-    // A landing page: the rest is in the docs pages it links.
-    expect(doc.readme.split('\n').length).toBeLessThanOrEqual(160);
+    // A landing page: the rest is in the docs pages it links. The Documentation tables, one page a row, are most of it.
+    expect(doc.readme.split('\n').length).toBeLessThanOrEqual(280);
     // Before the first section: what it is, in words an outside reader knows, and one steps document as an example.
     const top = doc.readme.slice(0, doc.readme.indexOf('\n## '));
     expect(top).toContain('robotic process automation');
     expect(top).toContain('not an official n8n product');
     expect(top).toContain('```json');
-    // The ways in are guides: the first line of the Documentation list links each, and AGENTS.md for coding agents.
-    const build = section(doc.readme, '## Documentation').split('\n- ')[1];
+    // Documentation is one table for each reader, in this order, and nothing in the README is joined with a semicolon.
+    expect(section(doc.readme, '## Documentation').match(/^### .+$/gm)).toEqual([
+      'Build a bot', 'Run the Windows machines', 'Run the platform', 'Review security', 'Reference',
+    ].map((h) => `### ${h}`));
+    expect(doc.readme).not.toContain(';');
+    // The ways in are guides: the first table links each, and AGENTS.md for coding agents.
+    const build = section(doc.readme, '### Build a bot');
     for (const way of ['(docs/guides/browser-bot.md)', '(docs/guides/desktop-bot.md)', '(docs/guides/move-a-bot.md)', '(AGENTS.md)']) expect(build, way).toContain(way);
-    expect(build).toMatch(/^\*\*Build a bot:\*\*/);
-    // The pages that hold what left the README are in its Documentation list.
+    // The pages that hold what left the README are in its Documentation tables.
     for (const page of ['(docs/install/README.md)', '(docs/reference/limitations.md)']) expect(section(doc.readme, '## Documentation'), page).toContain(page);
     expect(doc.readme).toContain('(AGENTS.md)');
     for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot', 'long-work']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
@@ -346,7 +350,7 @@ describe('the desktop bot guide and the Windows guide', () => {
   it('keeps the section numbers the installer, the credentials and the licensing note name', () => {
     const headings = doc.windows.match(/^## .+$/gm) ?? [];
     for (const h of ['## 4. Signing in', '## 6. Connect n8n', '## 10. Changing the tokens and the certificates']) expect(headings).toContain(h);
-    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(500); // 0.2.0: the script check (supply chain) and the system32 note (getting started) both added lines
+    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(505); // 0.2.0: the script check (supply chain) and the system32 note (getting started) both added lines; 0.3.0: the web view note under the policy
     for (const text of ['rpa connection', 'rpa status', 'rpa policy apply', '-Unattended', '-AutoSignIn', 'No sign-in mode was given, so this install is unattended']) {
       expect(doc.windows, text).toContain(text);
     }
