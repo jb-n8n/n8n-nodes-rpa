@@ -1260,10 +1260,24 @@ describe('RPA Queue credential', () => {
     const key = newKey();
     const config = (data: Record<string, string>) => () => rpaControlConfig(data, protocol, RPA_QUEUE);
     expect(config({ url: 'https://queue.example.com', clientKey: `${key}@queue.example.com` })()).toEqual({ origin: 'https://queue.example.com:443', wsOrigin: 'wss://queue.example.com:443', audience: 'queue.example.com:443' });
+    expect(config({ url: 'http://localhost:8080', clientKey: `${key}@localhost:8080` })().origin).toBe('http://localhost:8080');
+    const URL_REFUSED = "The RPA Queue URL in the RPA Queue credential is refused: give RPA Queue's host name with https://, such as https://queue.example.com. Plain http:// only for localhost and 127.0.0.1; no user name or password, IP address in another form than four decimal numbers, IPv6 address, path, query or fragment.";
+    expect(URL_REFUSED).not.toMatch(/wss:|ws:/);
+    // RPA Control's rule and text stay as they were: it takes wss:// and ws://, and says so.
+    expect(rpaControlConfig({ url: 'wss://rpa.example.com', clientKey: `${key}@rpa.example.com` }, protocol).origin).toBe('https://rpa.example.com:443');
+    expect(rpaControlConfig({ url: 'ws://localhost:8080', clientKey: `${key}@localhost:8080` }, protocol).origin).toBe('http://localhost:8080');
+    expect(RPA_CONTROL_URL_REFUSED).toBe(
+      "The RPA Control URL in the RPA Control credential is refused: give RPA Control's host name with https:// or wss://, such as https://rpa.example.com. Plain http:// and ws:// only for localhost and 127.0.0.1; no user name or password, IP address in another form than four decimal numbers, IPv6 address, path, query or fragment.",
+    );
+    expect(new RpaQueueApi().properties.map((p) => `${p.displayName} ${p.description ?? ''} ${p.placeholder ?? ''}`).join(' ')).not.toMatch(/wss:|ws:/);
     const refused: [Record<string, string>, string][] = [
       [{ url: '', clientKey: `${key}@queue.example.com` }, 'The RPA Queue credential needs the RPA Queue URL, such as https://queue.example.com.'],
-      [{ url: 'https://queue.example.com/v1', clientKey: `${key}@queue.example.com` },
-        "The RPA Queue URL in the RPA Queue credential is refused: give RPA Queue's host name with https:// or wss://, such as https://queue.example.com. Plain http:// and ws:// only for localhost and 127.0.0.1; no user name or password, IP address in another form than four decimal numbers, IPv6 address, path, query or fragment."],
+      [{ url: 'https://queue.example.com/v1', clientKey: `${key}@queue.example.com` }, URL_REFUSED],
+      // RPA Queue has no worker leg: no WebSocket address, whatever the host.
+      [{ url: 'wss://queue.example.com', clientKey: `${key}@queue.example.com` }, URL_REFUSED],
+      [{ url: 'WSS://queue.example.com:8443', clientKey: `${key}@queue.example.com:8443` }, URL_REFUSED],
+      [{ url: 'ws://localhost:8080', clientKey: `${key}@localhost:8080` }, URL_REFUSED],
+      [{ url: 'ws://127.0.0.1:8080', clientKey: `${key}@127.0.0.1:8080` }, URL_REFUSED],
       [{ url: 'https://queue.example.com', clientKey: '' }, 'The RPA Queue credential needs the Client Key that RPA Queue made for this n8n, with the address it belongs to: rpa_ck_…@queue.example.com.'],
       [{ url: 'https://queue.example.com', clientKey: key },
         'The Client Key in the RPA Queue credential needs the address of the RPA Queue it belongs to after it: write it as rpa_ck_…@queue.example.com (with :port when the port is not 443). The credential sends the key to that address only.'],

@@ -649,6 +649,16 @@ describe('instance policy: the rules', () => {
     expect(() => checkQueueAddress(control, at('https://queue.example.com', [FP_BROWSER]))).toThrow(refusal);
     expect(() => checkQueueAddress(control, at('https://queue.example.com', [FP_BROWSER]))).toThrow(InstancePolicyError);
     expect(`instance policy: ${queueAddressNotListed('https://queue.example.com')}`).toBe(refusal);
+    // services.control may list the host as wss:// (ws:// for localhost), as a 0.3.0 install may have written it for its
+    // RPA Control credential: the https:// (http://) RPA Queue address of that host is allowed, with that entry's pins.
+    const asWss = await valid({ services: { control: [{ url: 'wss://rpa.example.com', fingerprints: [FP_BROWSER] }, { url: 'ws://localhost:8080' }] } });
+    expect(() => checkQueueAddress(asWss, at('https://rpa.example.com', [FP_BROWSER]))).not.toThrow();
+    expect(() => checkQueueAddress(asWss, at('https://rpa.example.com'))).toThrow('and it pins none');
+    expect(() => checkQueueAddress(asWss, at('http://localhost:8080'))).not.toThrow();
+    expect(() => checkQueueAddress(asWss, at('https://rpa.example.com:8443', [FP_BROWSER]))).toThrow('must be listed in services.queue');
+    expect(() => checkQueueAddress(asWss, at('http://rpa.example.com'))).toThrow('must be listed in services.queue');
+    // services.control's own check of an RPA Control credential is unchanged: the scheme as listed.
+    expect(() => checkControlAddress(asWss, { url: 'wss://rpa.example.com', caFingerprints: [FP_BROWSER] })).not.toThrow();
     // An empty services.queue allows none, as an empty services.control does.
     const empty = await valid({ services: { queue: [] } });
     expect(() => checkQueueAddress(empty, at('https://queue.example.com'))).toThrow('is not one of the services.queue addresses');
@@ -661,6 +671,12 @@ describe('instance policy: the rules', () => {
     expect(() => checkControlAddress(s, { url: 'https://control.example.com' })).not.toThrow();
     const both = await valid({ services: { queue: [{ url: 'https://control.example.com' }], control: [{ url: 'https://rpa.example.com' }] } });
     expect(() => checkControlAddress(both, { url: 'https://control.example.com' })).toThrow('is not one of the services.control addresses');
+    // An install with RPA Queue and no RPA Control: "control": [] allows no RPA Control address; RPA Queue still decides by services.queue.
+    const noControl = await valid({ services: { queue: [{ url: 'https://queue.example.com' }], control: [] } });
+    for (const url of ['https://rpa.example.com', 'wss://rpa.example.com', 'https://queue.example.com', 'http://localhost:8080']) {
+      expect(() => checkControlAddress(noControl, { url }), url).toThrow('is not one of the services.control addresses');
+    }
+    expect(() => checkQueueAddress(noControl, { url: 'https://queue.example.com' })).not.toThrow();
   });
 
   it('with pinned fingerprints, every CA certificate of the RPA Control credential must be one of them', async () => {

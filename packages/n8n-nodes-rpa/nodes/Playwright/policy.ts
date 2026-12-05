@@ -927,9 +927,13 @@ export function checkQueueAddress(state: PolicyState, address: { url: string; ca
   const { queue, control } = s.policy.services;
   const pinned = address.caFingerprints ?? [];
   if (queue || !control) return checkService(queue, 'queue', 'RPA Queue', address.url, pinned);
+  // An RPA Queue address is https:// (http:// for localhost); services.control may list the same host as wss:// (ws://),
+  // as a 0.3.0 install may have written it for its RPA Control credential. Either form allows it, with that entry's pins.
   const origin = originOf(address.url);
-  if (origin === undefined || !control.some((e) => e.origin === origin)) throw new InstancePolicyError(queueAddressNotListed(origin));
-  checkService(control, 'control', 'RPA Queue', address.url, pinned);
+  const twin = origin?.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+  const entry = origin === undefined ? undefined : control.find((e) => e.origin === origin) ?? control.find((e) => e.origin === twin);
+  if (!entry) throw new InstancePolicyError(queueAddressNotListed(origin));
+  checkService([{ origin: origin!, fingerprints: entry.fingerprints }], 'control', 'RPA Queue', address.url, pinned);
 }
 
 /** The two settings of Run Steps that let unapproved steps run, as the node shows them. */

@@ -38,11 +38,16 @@ export interface RpaService {
   readonly example: string;
   /** What a refused Client Key adds about the setup command, which writes the field ('' when it does not make this credential). */
   readonly setupWrites: string;
+  /**
+   * Whether its URL may be wss:// or ws://: RPA Control's, whose worker leg is a WebSocket. RPA Queue has none, and its
+   * URL is https:// (http:// for localhost and 127.0.0.1) only.
+   */
+  readonly webSocket: boolean;
 }
 export const RPA_CONTROL: RpaService = Object.freeze({
-  credential: RPA_CONTROL_CREDENTIAL, name: 'RPA Control', policy: 'control', example: 'rpa.example.com', setupWrites: ', or let npx n8n-nodes-rpa setup --control write it',
+  credential: RPA_CONTROL_CREDENTIAL, name: 'RPA Control', policy: 'control', example: 'rpa.example.com', setupWrites: ', or let npx n8n-nodes-rpa setup --control write it', webSocket: true,
 });
-export const RPA_QUEUE: RpaService = Object.freeze({ credential: RPA_QUEUE_CREDENTIAL, name: 'RPA Queue', policy: 'queue', example: 'queue.example.com', setupWrites: '' });
+export const RPA_QUEUE: RpaService = Object.freeze({ credential: RPA_QUEUE_CREDENTIAL, name: 'RPA Queue', policy: 'queue', example: 'queue.example.com', setupWrites: '', webSocket: false });
 /** The service of an endpoint (rpaControlConfig names it); one made without it is RPA Control's. */
 export const serviceOf = (endpoint: { readonly service?: RpaService }): RpaService => endpoint.service ?? RPA_CONTROL;
 
@@ -170,7 +175,9 @@ export interface RpaControlEndpoint {
 
 /** What is said of a credential's field, by its service (RPA Control's texts are the constants below). */
 export const urlRefused = (s: RpaService) =>
-  `The ${s.name} URL in the ${s.name} credential is refused: give ${s.name}'s host name with https:// or wss://, such as https://${s.example}. Plain http:// and ws:// only for localhost and 127.0.0.1; no user name or password, IP address in another form than four decimal numbers, IPv6 address, path, query or fragment.`;
+  s.webSocket
+    ? `The ${s.name} URL in the ${s.name} credential is refused: give ${s.name}'s host name with https:// or wss://, such as https://${s.example}. Plain http:// and ws:// only for localhost and 127.0.0.1; no user name or password, IP address in another form than four decimal numbers, IPv6 address, path, query or fragment.`
+    : `The ${s.name} URL in the ${s.name} credential is refused: give ${s.name}'s host name with https://, such as https://${s.example}. Plain http:// only for localhost and 127.0.0.1; no user name or password, IP address in another form than four decimal numbers, IPv6 address, path, query or fragment.`;
 export const urlMissing = (s: RpaService) => `The ${s.name} credential needs the ${s.name} URL, such as https://${s.example}.`;
 export const keyMissing = (s: RpaService) => `The ${s.name} credential needs the Client Key that ${s.name} made for this n8n, with the address it belongs to: rpa_ck_…@${s.example}.`;
 export const keyUnbound = (s: RpaService) =>
@@ -263,6 +270,8 @@ export function rpaControlConfig(data: CredentialData, protocol: ControlProtocol
   const host = audience.slice(0, audience.lastIndexOf(':'));
   if (attempt(() => new URL(`http://${audience}`).hostname) !== host) throw new ConfigError(urlRefused(s));
   const scheme = url.slice(0, url.indexOf(':')).toLowerCase();
+  // RPA Queue has no worker leg: its URL is https:// (http:// for localhost and 127.0.0.1), never wss:// or ws://.
+  if (!s.webSocket && scheme !== 'https' && scheme !== 'http') throw new ConfigError(urlRefused(s));
   const tls = scheme === 'https' || scheme === 'wss';
 
   const stored = typeof data.clientKey === 'string' ? data.clientKey.trim() : '';
