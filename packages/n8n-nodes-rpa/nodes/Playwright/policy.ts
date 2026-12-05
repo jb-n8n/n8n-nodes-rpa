@@ -909,15 +909,27 @@ export function checkControlAddress(state: PolicyState, address: { url: string; 
   checkService(s.policy.services.control, 'control', 'RPA Control', address.url, address.caFingerprints ?? []);
 }
 
+/** What is said of an RPA Queue address when services.queue is absent and services.control is set and does not list it. */
+export const queueAddressNotListed = (origin: string | undefined) =>
+  `the RPA Queue credential's address${origin ? ` ${origin}` : ''} is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.`;
+
 /**
- * Refuses an RPA Queue address the policy's services.queue does not list, before anything connects, exactly as
- * checkControlAddress checks RPA Control: absent, any address; with pins on the address, every CA certificate the RPA
- * Queue credential trusts must be pinned.
+ * Refuses an RPA Queue address the policy does not allow, before anything connects. It never fails open on an upgrade:
+ * on 0.3.0 the work queues lived at RPA Control, so services.control also pinned where queue keys and payloads went.
+ * - services.queue set: the address must be one it lists (with pins on the address, every CA certificate the RPA Queue
+ *   credential trusts must be pinned), as checkControlAddress checks RPA Control.
+ * - services.queue absent and services.control set: the address must be one services.control lists, with its pins.
+ * - neither set: any address.
  */
 export function checkQueueAddress(state: PolicyState, address: { url: string; caFingerprints?: readonly string[] }): void {
   const s = usable(state);
   if (s.state !== 'valid') return;
-  checkService(s.policy.services.queue, 'queue', 'RPA Queue', address.url, address.caFingerprints ?? []);
+  const { queue, control } = s.policy.services;
+  const pinned = address.caFingerprints ?? [];
+  if (queue || !control) return checkService(queue, 'queue', 'RPA Queue', address.url, pinned);
+  const origin = originOf(address.url);
+  if (origin === undefined || !control.some((e) => e.origin === origin)) throw new InstancePolicyError(queueAddressNotListed(origin));
+  checkService(control, 'control', 'RPA Queue', address.url, pinned);
 }
 
 /** The two settings of Run Steps that let unapproved steps run, as the node shows them. */
