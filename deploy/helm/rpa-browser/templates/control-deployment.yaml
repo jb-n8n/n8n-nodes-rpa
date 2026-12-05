@@ -91,7 +91,7 @@ spec:
               protocol: TCP
           env:
             - name: RPA_CONTROL_PUBLIC_HOSTS
-              value: {{ join "," $c.publicHosts | quote }}
+              value: {{ include "rpa-browser.controlPublicHosts" . | quote }}
             - name: RPA_CONTROL_SERVICE_LISTEN
               value: "8080"
             # On the pod behind its NetworkPolicy (networkPolicy.enabled), else on the loopback only. The `control`
@@ -108,6 +108,12 @@ spec:
               value: {{ ternary "1" "0" $c.approveNewMachines | quote }}
             - name: RPA_CONTROL_REQUIRE_POLICY
               value: {{ ternary "1" "0" $c.requirePolicy | quote }}
+            {{- if eq (include "rpa-browser.controlMachines" .) "off" }}
+            # Work queues only (control.machines.enabled false): the machine side does not run. on, the default, is
+            # RPA Control's own default: nothing is set for it.
+            - name: RPA_CONTROL_MACHINES
+              value: "off"
+            {{- end }}
             {{- if eq $c.tls.mode "pod" }}
             # The service listener serves HTTPS and WSS itself.
             - name: RPA_CONTROL_TLS_CERT_FILE

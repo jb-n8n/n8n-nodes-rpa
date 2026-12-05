@@ -13,6 +13,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   or pool capacity. A request to one of those paths gets the answer of a path that does not exist. The admin API, the
   `control` commands and the console refuse enrollment tokens, machines, pools, and client keys for pools or
   read-only keys. The machine metrics are left out. Nothing is deleted, and the default, `on`, changes nothing.
+- The install routes can run RPA Control for work queues only. Compose passes `RPA_CONTROL_MACHINES` from `.env`. The
+  Helm chart has `control.machines.enabled` and the `k8s-browser` and `aws-ecs-control` modules have `machines`, all
+  `true` by default. With `false` only n8n connects, so the chart no longer asks for `control.publicHosts` (the one
+  address is the Service's name in the cluster, with no DNS rewrite) or `control.networkPolicy.service.from`, and the
+  ECS module no longer asks for `load_balancer`. Both refuse what only machines use: TLS at a proxy, an Ingress, a
+  load balancer open to address ranges, approval of new machines and the policy requirement. An install that does not
+  set the switch renders as before.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
   Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and

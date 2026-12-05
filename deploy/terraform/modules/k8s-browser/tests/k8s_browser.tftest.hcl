@@ -1098,6 +1098,182 @@ run "refuses_control_a_url_as_public_host" {
   expect_failures = [var.control]
 }
 
+# Work queues only (control.machines false): only n8n's pods connect, from inside the cluster. The module writes
+# control.machines only then; public_hosts and service_from may stay empty, and what only machines use is refused.
+run "control_for_work_queues_only" {
+  command = plan
+
+  variables {
+    control = {
+      machines        = false
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.this.values[0]).control.machines == { enabled = false } &&
+      yamldecode(helm_release.this.values[0]).control.publicHosts == [] &&
+      yamldecode(helm_release.this.values[0]).control.networkPolicy.service == { from = [] } &&
+      yamldecode(helm_release.this.values[0]).control.service == { type = "ClusterIP", annotations = {}, loadBalancerSourceRanges = [] } &&
+      yamldecode(helm_release.this.values[0]).control.tls == { mode = "pod", existingSecret = "rpa-control-tls" }
+    )
+    error_message = "Work queues only writes control.machines.enabled false, no public host and no peers: the chart takes the Service's cluster name and admits n8n's pods only."
+  }
+  assert {
+    condition     = output.control_address == "https://rpa-browser-control.automation.svc.cluster.local"
+    error_message = "Without public hosts, the one address of work queues only is the service listener's Service in the cluster."
+  }
+  assert {
+    condition = alltrue([
+      for k in keys(yamldecode(helm_release.this.values[0]).control) :
+      contains(keys(jsondecode(file("${helm_release.this.chart}/values.schema.json")).properties.control.properties), k)
+    ])
+    error_message = "A control value name the module writes is not in the chart's schema."
+  }
+}
+
+run "control_with_machines_writes_no_machines_value" {
+  command = plan
+
+  variables {
+    control = {
+      machines        = true
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+
+  assert {
+    condition     = !contains(keys(yamldecode(helm_release.this.values[0]).control), "machines")
+    error_message = "With the machine side (the default) the module writes no control.machines: the chart's default applies and the values stay as they were."
+  }
+  assert {
+    condition     = output.control_address == "https://rpa.example.com"
+    error_message = "With public hosts the one address is the first of them."
+  }
+}
+
+run "refuses_control_without_public_hosts_with_the_machine_side" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_work_queues_only_behind_a_load_balancer" {
+  command = plan
+  variables {
+    control = {
+      machines        = false
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_type    = "LoadBalancer"
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_work_queues_only_with_source_ranges" {
+  command = plan
+  variables {
+    control = {
+      machines                    = false
+      image                       = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      tls_secret_name             = "rpa-control-tls"
+      database_url                = { secret_name = "rpa-control-db" }
+      migrate                     = false
+      load_balancer_source_ranges = ["198.51.100.0/24"]
+      database_to                 = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_work_queues_only_with_tls_at_an_ingress" {
+  command = plan
+  variables {
+    control = {
+      machines     = false
+      image        = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts = ["rpa.example.com"]
+      tls_mode     = "proxy"
+      ingress      = { class_name = "nginx" }
+      database_url = { secret_name = "rpa-control-db" }
+      migrate      = false
+      service_from = [{ namespace_selector = { "kubernetes.io/metadata.name" = "ingress-nginx" } }]
+      database_to  = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_work_queues_only_with_approval_of_machines" {
+  command = plan
+  variables {
+    control = {
+      machines             = false
+      image                = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      tls_secret_name      = "rpa-control-tls"
+      database_url         = { secret_name = "rpa-control-db" }
+      migrate              = false
+      approve_new_machines = true
+      database_to          = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_work_queues_only_with_the_policy_hash_required" {
+  command = plan
+  variables {
+    control = {
+      machines        = false
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      require_policy  = true
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_work_queues_only_without_database_peers_behind_the_network_policy" {
+  command = plan
+  variables {
+    control = {
+      machines        = false
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+    }
+  }
+  expect_failures = [var.control]
+}
+
 run "refuses_extra_values_that_set_control" {
   command = plan
   variables {

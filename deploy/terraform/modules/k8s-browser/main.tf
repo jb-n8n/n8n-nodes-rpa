@@ -24,8 +24,9 @@ locals {
 
   # The chart's control section. Null without control; control_values then adds nothing, so a release that runs only the
   # browser service keeps its values (a for expression, not a conditional: the two branches' types differ).
-  # Audit delivery adds control.audit and control.networkPolicy.audit only when control.audit is set, and the console
-  # control.console only when control.console is set, so a release without them keeps its values.
+  # Audit delivery adds control.audit and control.networkPolicy.audit only when control.audit is set, the console
+  # control.console only when control.console is set, and work queues only control.machines only when machines is
+  # false, so a release without them keeps its values.
   control_chart = var.control == null ? null : merge({
     enabled = true
     image = {
@@ -101,6 +102,10 @@ locals {
       ] }
     })
     serviceMonitor = var.control.service_monitor
+    }, var.control.machines ? {} : {
+    # Work queues only (RPA_CONTROL_MACHINES=off). Written only when false, so a release with the machine side keeps
+    # its values.
+    machines = { enabled = false }
     }, var.control.audit == null ? {} : {
     audit = merge(
       {
