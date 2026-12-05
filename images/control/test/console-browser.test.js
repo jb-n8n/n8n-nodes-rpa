@@ -362,6 +362,8 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
       ('invoices', 'INV-1004', 'new', 0, NULL, NULL, '{}', now() - interval '5 minutes'),
       ('invoices', 'INV-0999', 'done', 1, 'done', NULL, '{}', now() - interval '1 day'),
       ('orders', 'PO-77', 'new', 0, NULL, NULL, '{}', now() - interval '3 minutes')`);
+    // One that its workflow deferred 30 times and then sent to review: nothing ran on its last try.
+    await pool.query("INSERT INTO items (queue, reference, status, attempts, deferrals, outcome, payload, created_at) VALUES ('invoices', 'INV-1002', 'review', 0, 30, 'deferred', '{}', now() - interval '45 minutes')");
     await page.goto(`${front.origin}/console/queues`);
     assert.match(await main(), /invoices[\s\S]*orders/);
     await shot(page, '08-queues');
@@ -369,7 +371,15 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
     await page.waitForURL(`${front.origin}/console/queues/review?queue=invoices`);
     assert.match(await main(), /<img src=x onerror=alert\(1\)>/, 'the reference, as text');
     assert.equal(await page.locator('main img').count(), 0, 'no image from a reference');
+    assert.match(await main(), /INV-1002[\s\S]*Deferred too often: nothing ran on its last try/, 'the deferred item with its reason');
     await shot(page, '09-queue-review');
+    // The resolve page of the deferred item says that nothing ran, and does not warn of a second write.
+    const deferred = (await pool.query("SELECT id::text AS id FROM items WHERE reference = 'INV-1002'")).rows[0].id;
+    await page.goto(`${front.origin}/console/items/${deferred}/resolve`);
+    assert.match(await main(), /deferred it 30 times because no machine or browser session was free/);
+    assert.doesNotMatch(await main(), /may do that write twice/);
+    await shot(page, '09b-resolve-deferred');
+    await page.goto(`${front.origin}/console/queues/review?queue=invoices`);
     const first = (await pool.query("SELECT id::text AS id FROM items WHERE reference = 'INV-1001'")).rows[0].id;
     await page.locator(`a[href="/console/items/${first}/resolve"]`).click();
     await page.waitForURL(`${front.origin}/console/items/${first}/resolve`);
