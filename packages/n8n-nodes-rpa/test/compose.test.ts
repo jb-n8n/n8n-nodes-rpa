@@ -111,7 +111,7 @@ describe('the compose stacks', () => {
     const example = read('.env.example');
     // Every published port of the stack and of its dev override: 127.0.0.1, a variable with today's port as its default.
     // n8n's may name another address of this computer (RPA_N8N_BIND_ADDRESS, default 127.0.0.1). RPA Control's is the
-    // exception, on every address for the machines (the desktop profile's test below), with its port from RPA_CONTROL_PORT.
+    // exception, on every address for the machines (the control profile's test below), with its port from RPA_CONTROL_PORT.
     const published = [...`${compose}\n${dev}`.matchAll(/^\s*- "([^"]*):(\d+)"/gm)].map((m) => [m[2] === '5678' ? m[1].replace(BIND, '127.0.0.1:') : m[1], m[2]]);
     expect(published.map(([, target]) => target).sort()).toEqual(['3000', '5678', '8025', '8080']);
     expect(compose).toContain(`- "${CONTROL_PORT}"`);
@@ -192,12 +192,15 @@ describe('the compose stacks', () => {
     expect(queueMailpit).toMatch(/^\s{4}ports:/m);
   });
 
-  it('the desktop profile adds exactly RPA Control and its database; the browser service stays in the default stack', () => {
+  it('the control profile adds exactly RPA Control and its database, and so does desktop, its earlier name; the browser service stays in the default stack', () => {
     const compose = read('docker-compose.yml');
     const services = /^services:\n((?:(?: {2}.*)?\n)+)/m.exec(compose)?.[1] ?? '';
     const names = [...services.matchAll(/^ {2}([a-z0-9-]+):$/gm)].map((m) => m[1]);
-    const inProfile = names.filter((name) => /^ {4}profiles: \[desktop\]$/m.test(service(compose, name)));
+    // Both names on both services, and no profile on any other: existing installs start the same two with `desktop`.
+    const inProfile = names.filter((name) => /^ {4}profiles: \[control, desktop\]$/m.test(service(compose, name)));
     expect(inProfile).toEqual(['control', 'control-db']);
+    expect(names.filter((name) => /^ {4}profiles:/m.test(service(compose, name)))).toEqual(['control', 'control-db']);
+    expect(compose).toContain('#   docker compose --profile control up -d\n');
     expect(names).toContain('browser');
     expect(service(compose, 'browser')).not.toMatch(/^ {4}profiles:/m);
     // The queue file adds no service of its own to the profile: it only changes what the two already have.
@@ -254,7 +257,7 @@ describe('the compose stacks', () => {
     }
   });
 
-  it('the desktop profile serves the one address https://RPA_CONTROL_HOST[:RPA_CONTROL_PORT]: TLS on that port, published, in RPA_CONTROL_PUBLIC_HOSTS, and the same address for n8n on the control network', () => {
+  it('the control profile serves the one address https://RPA_CONTROL_HOST[:RPA_CONTROL_PORT]: TLS on that port, published, in RPA_CONTROL_PUBLIC_HOSTS, and the same address for n8n on the control network', () => {
     const compose = read('docker-compose.yml');
     const control = service(compose, 'control');
     const setting = (name: string) => new RegExp(`^ {6}${name}: (.+)$`, 'm').exec(control)?.[1] ?? '';
@@ -279,7 +282,7 @@ describe('the compose stacks', () => {
     expect(service(compose, 'n8n')).toMatch(/^ {4}networks: \[browser, mail, control\]$/m);
   });
 
-  it('without RPA_CONTROL_HOST the default stack still starts, and the desktop profile refuses to start with a line that names it', () => {
+  it('without RPA_CONTROL_HOST the default stack still starts, and the control profile refuses to start with a line that names it', () => {
     const compose = read('docker-compose.yml');
     const control = service(compose, 'control');
     // A required variable (${RPA_CONTROL_HOST:?...}) would stop every `docker compose` command, with or without the profile.
