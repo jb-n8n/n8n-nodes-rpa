@@ -304,7 +304,7 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
     if (!p || approvalsSide.has(p) || shippedAs(w, MAY_USE_THE_TABLE) || !nodesOf(w).some(onTheTable)) continue;
     findings.push({
       code: 'steps_table_direct', workflow: refOf(w), project: projectRef(p),
-      sentence: `Workflow ${q(w.name, w.id)} in project ${q(projectName(p))} uses ${STEPS_TABLE} itself, so it gets that project's own table, which no approval writes, in place of the approved steps. Fix: in n8n, replace its Data Table node with an Execute Workflow node that calls RPA: Approved steps.`,
+      sentence: `Workflow ${q(w.name, w.id)} in project ${q(projectName(p))} uses ${STEPS_TABLE} itself, so it gets that project's own table, which no approval writes, in place of the approved steps. Fix: in n8n, delete its Data Table node and set Steps From on its Run Steps node to An Approved Bot, with the bot's name in Bot Name and RPA: Approved steps in Approved Steps Workflow.`,
     });
   }
   // A shipped Import Steps node that hands a bot over without the reader picked: that bot cannot get its approved steps.

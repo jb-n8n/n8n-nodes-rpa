@@ -11,7 +11,7 @@ import {
 import { API_KEY, HOME, n8n, type Wf } from './fixtures/fake-n8n-api.js';
 
 const OLD = '0.1.9';
-const keepOf = (key: ShippedWorkflow) => (t: Workflow, o: Workflow) => keptNodes(t, o, SHIPPED_WORKFLOWS[key].id);
+const keepOf = (key: ShippedWorkflow) => (t: Workflow, o: Workflow, notes?: string[]) => keptNodes(t, o, SHIPPED_WORKFLOWS[key].id, notes);
 const byName = (w: Workflow, name: string) => w.nodes.find((n) => n.name === name)!;
 const RPA = 'n8n-nodes-rpa.playwright';
 
@@ -140,6 +140,106 @@ describe('what counts as a change somebody made, and what an update keeps', () =
     expect(value(up, 'Retention days')).toBe(30);
   });
 
+  describe('a Run steps that runs an approved bot (Steps From → An Approved Bot) in this version', () => {
+    const bot: ShippedWorkflow = 'scheduledBot';
+    const to = loadShipped(bot);
+    const READER_PICKED = { __rl: true, mode: 'list', value: 'r-1', cachedResultName: 'RPA: Approved steps' };
+    const SIGNING = { id: 'c-sign', name: 'RPA Step Signing account' };
+    /** The 0.3.0 copy of the scheduled bot example: Get active steps calls RPA: Approved steps, its row mapped into Run steps. */
+    const was030 = () => {
+      const w = asInstalled(RELEASES['0.3.0'][SHIPPED_WORKFLOWS[bot].id], 'w-030');
+      for (const name of ['Get pending', 'Get active steps']) byName(w, name).parameters.workflowId = structuredClone(READER_PICKED);
+      return w;
+    };
+    const run = (nodes: Record<string, any>[]) => byName({ nodes, connections: {} }, 'Run steps');
+
+    it('the shape before Steps From becomes the new one: the workflow picked on Get active steps goes into Approved Steps Workflow, the name in Settings into Bot Name', () => {
+      const w = was030();
+      expect(byName(w, 'Run steps').parameters.signature).toMatch(/^=\{\{ \$\('Get active steps'\)/);
+      byName(w, 'Settings').parameters.assignments.assignments[0].value = 'my-feed';
+      const notes: string[] = [];
+      const nodes = keepOf(bot)(to, w, notes);
+      expect(nodes.map((n) => n.name)).toEqual(to.nodes.map((n) => n.name));
+      expect(nodes.map((n) => n.name)).not.toContain('Get active steps');
+      // The same picker value, id and cached name: never an expression.
+      expect(run(nodes).parameters).toMatchObject({ stepsFrom: 'approved', botName: 'my-feed', approvedStepsWorkflow: READER_PICKED });
+      for (const key of ['steps', 'requireSignedSteps', 'signature', 'approvedBy']) expect(run(nodes).parameters).not.toHaveProperty(key);
+      expect(run(nodes).parameters.options).not.toHaveProperty('expectedVersion');
+      expect(run(nodes).parameters.options).not.toHaveProperty('name');
+      // Settings keeps its name, and Get pending the workflow picked on it.
+      expect(byName({ nodes, connections: {} }, 'Settings').parameters.assignments.assignments[0].value).toBe('my-feed');
+      expect(byName({ nodes, connections: {} }, 'Get pending').parameters.workflowId).toEqual(READER_PICKED);
+      expect(notes).toEqual([]);
+      // As this version ships it, nothing picked yet: Bot Name as Settings has it, Approved Steps Workflow unpicked.
+      const fresh = keepOf(bot)(to, asInstalled(RELEASES['0.3.0'][SHIPPED_WORKFLOWS[bot].id], 'w-new'));
+      expect(run(fresh).parameters).toMatchObject({ botName: 'example-feed', approvedStepsWorkflow: run(to.nodes).parameters.approvedStepsWorkflow });
+    });
+
+    it('an expression is never carried into Approved Steps Workflow or Bot Name: they stay as shipped, and the notes say what to do', () => {
+      const w = was030();
+      byName(w, 'Get active steps').parameters.workflowId = { __rl: true, mode: 'id', value: "={{ $('Settings').item.json.reader }}" };
+      byName(w, 'Settings').parameters.assignments.assignments[0].value = "={{ $json.site }}-feed";
+      const notes: string[] = [];
+      const nodes = keepOf(bot)(to, w, notes);
+      expect(run(nodes).parameters.approvedStepsWorkflow).toEqual(run(to.nodes).parameters.approvedStepsWorkflow);
+      expect(run(nodes).parameters.botName).toBe('example-feed');
+      expect(notes).toEqual([
+        'pick RPA: Approved steps in "Run steps" → Approved Steps Workflow: "Get active steps" chose its workflow with an expression, which that field does not take, so it is empty now.',
+        '"Run steps" → Bot Name is "example-feed", as shipped: the bot\'s name was set with an expression, which Bot Name does not take. Type the bot\'s name there.',
+      ]);
+      // A whole expression in place of the picker, and an Options → Name that reads anything but a settings field, alike.
+      const other = was030();
+      byName(other, 'Get active steps').parameters.workflowId = '={{ $json.reader }}';
+      byName(other, 'Run steps').parameters.options.name = '={{ $json.name }}';
+      const said: string[] = [];
+      expect(run(keepOf(bot)(to, other, said)).parameters).toMatchObject({ botName: 'example-feed', approvedStepsWorkflow: run(to.nodes).parameters.approvedStepsWorkflow });
+      expect(said).toHaveLength(2);
+    });
+
+    it('a copy of the new shape keeps Approved Steps Workflow and Bot Name as set, which is no change; an expression there is not kept', () => {
+      const w = asInstalled(to, 'w-1');
+      Object.assign(byName(w, 'Run steps').parameters, { botName: 'my-feed', approvedStepsWorkflow: { __rl: true, mode: 'id', value: 'r-2' } });
+      const notes: string[] = [];
+      const nodes = keepOf(bot)(to, w, notes);
+      expect(run(nodes).parameters).toMatchObject({ botName: 'my-feed', approvedStepsWorkflow: { __rl: true, mode: 'id', value: 'r-2' } });
+      expect(differences(w, { nodes, connections: to.connections })).toBeUndefined();
+      expect(notes).toEqual([]);
+      byName(w, 'Run steps').parameters.approvedStepsWorkflow = { __rl: true, mode: 'id', value: '={{ $json.reader }}' };
+      const after = keepOf(bot)(to, w, notes);
+      expect(run(after).parameters.approvedStepsWorkflow).toEqual(run(to.nodes).parameters.approvedStepsWorkflow);
+      expect(notes).toEqual(['pick RPA: Approved steps in "Run steps" → Approved Steps Workflow: it held an expression, which that field does not take, so it is empty now.']);
+    });
+
+    it('RPA Step Signing is not carried onto that Run steps (its slot is hidden there), and the notes say so; its other credentials are', () => {
+      const w = was030();
+      const browser = byName(w, 'Run steps').credentials.playwrightBrowserApi;
+      byName(w, 'Run steps').credentials = { ...byName(w, 'Run steps').credentials, playwrightScriptSigningApi: SIGNING };
+      const notes: string[] = [];
+      const nodes = keepOf(bot)(to, w, notes);
+      expect(run(nodes).credentials).toEqual({ playwrightBrowserApi: browser });
+      expect(notes).toEqual(['"Run steps" no longer holds the RPA Step Signing credential "RPA Step Signing account": with Steps From on An Approved Bot it has no such slot, and it never read it there.']);
+      // The same on a copy of the new shape that holds one.
+      const now = asInstalled(to, 'w-2');
+      byName(now, 'Run steps').credentials = { playwrightScriptSigningApi: SIGNING };
+      const said: string[] = [];
+      expect(run(keepOf(bot)(to, now, said))).not.toHaveProperty('credentials');
+      expect(said).toHaveLength(1);
+    });
+
+    it('RPA: One-time sign-in code of 0.3.0: Get app steps\' workflow and the name in Settings → appSteps go to Read the code from the app', () => {
+      const code: ShippedWorkflow = 'oneTimeCode';
+      const w = asInstalled(RELEASES['0.3.0'][SHIPPED_WORKFLOWS[code].id], 'w-code');
+      byName(w, 'Get app steps').parameters.workflowId = structuredClone(READER_PICKED);
+      byName(w, 'Settings').parameters.assignments.assignments.find((a: any) => a.name === 'appSteps').value = 'my-authenticator';
+      const notes: string[] = [];
+      const t1 = loadShipped(code);
+      const nodes = keepOf(code)(t1, w, notes);
+      expect(nodes.map((n) => n.name)).toEqual(t1.nodes.map((n) => n.name));
+      expect(byName({ nodes, connections: {} }, 'Read the code from the app').parameters).toMatchObject({ stepsFrom: 'approved', botName: 'my-authenticator', approvedStepsWorkflow: READER_PICKED });
+      expect(notes).toEqual([]);
+    });
+  });
+
   it('an update keeps the Approved Steps Workflow picked on an Import Steps node, and is no change for it', () => {
     const entry: ShippedWorkflow = 'codingAgentAccess';
     const te = loadShipped(entry);
@@ -210,6 +310,30 @@ describe('syncShipped against n8n: every shipped workflow the setup command sync
     expect(out).toContain(`Kept "RPA: Approve by email" (id w-mine) as it is, at version ${OLD}.`);
     expect(out).not.toContain('w-theirs');
     expect(out).not.toContain('w-arch');
+  });
+
+  it('the scheduled bot example of the shape before Steps From: updated to the new shape, and what could not be kept is said', async () => {
+    const id = SHIPPED_WORKFLOWS.scheduledBot.id;
+    // 0.3.0's copy, as an older stamp: Get active steps calls RPA: Approved steps by an expression, Run steps holds RPA Step Signing.
+    const before = withStamp(RELEASES['0.3.0'][id], { id, version: OLD });
+    const w = asInstalled(before, 'w-feed', { active: true });
+    byName(w, 'Get pending').parameters.workflowId = { __rl: true, mode: 'list', value: 'r-1', cachedResultName: 'RPA: Approved steps' };
+    byName(w, 'Get active steps').parameters.workflowId = { __rl: true, mode: 'id', value: '={{ $json.reader }}' };
+    byName(w, 'Run steps').credentials = { ...byName(w, 'Run steps').credentials, playwrightScriptSigningApi: { id: 'c-sign', name: 'RPA Step Signing account' } };
+    const fake = await n8n({ workflows: [w] });
+    const client = clientOf(fake.url);
+    const said = await syncShipped({ client, workflows: await list(client), home: HOME }, ['scheduledBot'], { releases: { ...RELEASES, [OLD]: { [id]: before } } });
+    expect(said).toEqual([`Updated "${w.name}" (id w-feed) from version ${OLD} to ${PACKAGE_VERSION}.`]);
+    const after = fake.state.workflows.find((x) => x.id === 'w-feed')!;
+    const t = loadShipped('scheduledBot');
+    expect(after.nodes.map((n: any) => n.name)).toEqual(t.nodes.map((n) => n.name));
+    expect(byName(after, 'Run steps').parameters).toMatchObject({ stepsFrom: 'approved', botName: 'example-feed', approvedStepsWorkflow: byName(t, 'Run steps').parameters.approvedStepsWorkflow });
+    expect(byName(after, 'Run steps').credentials).not.toHaveProperty('playwrightScriptSigningApi');
+    expect(byName(after, 'Get pending').parameters.workflowId).toMatchObject({ value: 'r-1' });
+    expect(after.active).toBe(true);
+    const out = lines.join('');
+    expect(out).toContain(`Note: in "${w.name}" (id w-feed), pick RPA: Approved steps in "Run steps" → Approved Steps Workflow: "Get active steps" chose its workflow with an expression, which that field does not take, so it is empty now.\n`);
+    expect(out).toContain(`Note: in "${w.name}" (id w-feed), "Run steps" no longer holds the RPA Step Signing credential "RPA Step Signing account": with Steps From on An Approved Bot it has no such slot, and it never read it there.\n`);
   });
 
   it('found by its stamp under another name, by its name without one; not a workflow that only shares a name or a copied node', async () => {
