@@ -86,6 +86,8 @@ test('a replica that does not lead answers every request but /healthz and /metri
     };
     await refused(service, '/v1/enroll', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
     await refused(service, '/v1/machines', { headers: { Authorization: 'Bearer rpa_ck_x' } });
+    // The pools' capacity: never this replica's own empty numbers.
+    await refused(service, '/v1/pools', { headers: { Authorization: 'Bearer rpa_ck_x' } });
     await refused(admin, '/v1/admin/tokens');
     await refused(admin, '/v1/admin/machines/PC-01/revoke', { method: 'POST' });
     await refused(admin, '/v1/admin/pools');
@@ -107,6 +109,7 @@ test('a replica that does not lead answers every request but /healthz and /metri
 
     state.leading = true;
     assert.equal((await get(service, '/v1/machines')).status, 401, 'the leader serves (no key: 401)');
+    assert.equal((await get(service, '/v1/pools')).status, 401, 'the leader serves the pools too (no key: 401)');
     assert.match((await get(admin, '/metrics')).body, /^rpa_control_leader 1$/m);
   } finally {
     await control.close(0);

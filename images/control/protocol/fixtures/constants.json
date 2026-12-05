@@ -14,7 +14,8 @@
     "items": "/v1/items/",
     "machines": "/v1/machines",
     "audit": "/v1/audit",
-    "review": "/v1/review"
+    "review": "/v1/review",
+    "pools": "/v1/pools"
   },
   "secretPrefixes": {
     "enrollmentToken": "rpa_et_",
@@ -850,7 +851,8 @@
       "paths.items",
       "paths.machines",
       "paths.audit",
-      "paths.review"
+      "paths.review",
+      "paths.pools"
     ]
   }
 }

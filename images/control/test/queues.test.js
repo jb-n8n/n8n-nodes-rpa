@@ -52,6 +52,7 @@ async function withQueues(fn) {
     const key = (await createClientKey(pool, { name: 'n8n', queues: ['Invoices', 'ORDERS'], by: ADMIN_KEY_ACTOR })).secret;
     const other = (await createClientKey(pool, { name: 'other', queues: ['orders'], by: ADMIN_KEY_ACTOR })).secret;
     const auditKey = (await createClientKey(pool, { name: 'siem', audit: true, by: ADMIN_KEY_ACTOR })).secret;
+    const readOnlyKey = (await createClientKey(pool, { name: 'scaler', pools: ['finance'], readOnly: true, by: ADMIN_KEY_ACTOR })).secret;
     const mem = memoryLog();
     const control = createControl({ config: config(), pool, log: mem.log });
     await control.listen(LOOPBACK);
@@ -80,7 +81,7 @@ async function withQueues(fn) {
     const events = (name) => pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = $1 ORDER BY seq", [name]).then((r) => r.rows.map((x) => x.event));
     const adminCall = (method, path, body) => call(admin, method, path, { auth: ADMIN_KEY, body });
     try {
-      await fn({ pool, control, key, other, auditKey, post, addItems, claimItems, item, events, adminCall, call, service, admin, mem });
+      await fn({ pool, control, key, other, auditKey, readOnlyKey, post, addItems, claimItems, item, events, adminCall, call, service, admin, mem });
     } finally {
       await control.close(0);
     }
@@ -150,6 +151,32 @@ test('an audit key is refused 403 by name on every queue route, and changes noth
       const r = await post(path, body, auditKey);
       assert.deepEqual([r.status, r.json], [403, { error: 'forbidden', message: 'This client key is an audit key: it only posts audit events.' }], path);
     }
+    const rows = (await pool.query('SELECT status, lock_token::text AS token FROM items ORDER BY id')).rows;
+    assert.deepEqual(rows, [{ status: 'in_progress', token: c.lockToken }]);
+    assert.equal((await pool.query("SELECT 1 FROM audit_outbox WHERE event->>'event' = 'queue.peek'")).rows.length, 0);
+  });
+});
+
+test('a read-only key is refused 403 by name on every queue route and on the review list, and changes nothing', { skip: dbSkip }, async () => {
+  await withQueues(async ({ post, call, service, addItems, claimItems, readOnlyKey, pool }) => {
+    await addItems([{ payload: {} }]);
+    const [c] = await claimItems();
+    const forbidden = { error: 'forbidden', message: 'This client key is read-only: it only reads the machines and capacity of its pools.' };
+    const calls = [
+      ['/v1/queues/invoices/items', { items: [{ payload: {} }] }],
+      ['/v1/queues/invoices/next', { max: 1, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 1 }],
+      ['/v1/queues/invoices/next', { max: 1, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 1, peek: true }],
+      ['/v1/queues/nope/items', 'not even a body'],
+      [`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done' }],
+      [`/v1/items/${c.id}/extend`, { lockToken: c.lockToken, lockSeconds: 60 }],
+      [`/v1/items/${c.id}/defer`, { lockToken: c.lockToken, until: ahead(600) }],
+    ];
+    for (const [path, body] of calls) {
+      const r = await post(path, body, readOnlyKey);
+      assert.deepEqual([r.status, r.json], [403, forbidden], path);
+    }
+    const review = await call(service, 'GET', '/v1/review', { auth: readOnlyKey });
+    assert.deepEqual([review.status, review.json], [403, forbidden]);
     const rows = (await pool.query('SELECT status, lock_token::text AS token FROM items ORDER BY id')).rows;
     assert.deepEqual(rows, [{ status: 'in_progress', token: c.lockToken }]);
     assert.equal((await pool.query("SELECT 1 FROM audit_outbox WHERE event->>'event' = 'queue.peek'")).rows.length, 0);
@@ -701,6 +728,37 @@ test('an audit key is refused 403 by name on every queue route, before its path 
     }
     assert.equal(QUEUE_MESSAGES.audit_key, 'This client key is an audit key: it only posts audit events.');
     assert.equal(looked.length, cases.length);
+  } finally {
+    await queues.close();
+  }
+});
+
+test('a read-only key is refused 403 by name on every queue route, before its path or body is read', async () => {
+  const untouched = { query: () => assert.fail('no database read'), connect: () => assert.fail('no database write') };
+  const queues = createQueues({
+    pool: untouched, writes: untouched, log: memoryLog().log, audit: { emit: () => assert.fail('no event') }, sweepMs: 0,
+    // Its lists name a queue all the same (the database never holds such a key): the refusal is by kind, not by an empty list.
+    lookupClientKey: async () => ({ id: '00000000-0000-4000-8000-000000000002', name: 'scaler', pools: [], queues: ['invoices'], audit: false, readOnly: true, readPools: ['finance'] }),
+  });
+  const secret = issueSecret('clientKey').secret;
+  try {
+    for (const [handler, path] of [
+      [queues.queueRoute, '/v1/queues/invoices/items'],
+      [queues.queueRoute, '/v1/queues/invoices/next'],
+      [queues.itemRoute, '/v1/items/1/complete'],
+      [queues.itemRoute, '/v1/items/1/extend'],
+      [queues.itemRoute, '/v1/items/1/defer'],
+    ]) {
+      const req = { rawHeaders: ['Authorization', `Bearer ${secret}`], headers: { authorization: `Bearer ${secret}` }, on: () => assert.fail('body read'), once: () => assert.fail('body read') };
+      const answers = [];
+      await handler(req, { headersSent: false, destroyed: false, once: () => assert.fail('waited') }, {
+        path,
+        error: (status, code, message) => answers.push({ status, code, message }),
+        json: () => assert.fail('answered 200'),
+      });
+      assert.deepEqual(answers, [{ status: 403, code: 'forbidden', message: QUEUE_MESSAGES.read_only_key }], path);
+    }
+    assert.equal(QUEUE_MESSAGES.read_only_key, 'This client key is read-only: it only reads the machines and capacity of its pools.');
   } finally {
     await queues.close();
   }

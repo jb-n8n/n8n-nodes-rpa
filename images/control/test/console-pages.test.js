@@ -738,3 +738,29 @@ test('client keys: an audit key made with the form reaches no pool or queue, is 
     assert.match((await page(base, '/console/client-keys', a)).body, /<td>audit events only<\/td>/);
   });
 });
+
+test('client keys: a read-only key made with the form reads its pools only, is shown once and listed as such', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withPages(async ({ base, pool, signedIn }) => {
+    const a = await signedIn('admin');
+    const form = (await page(base, '/console/client-keys', a)).body;
+    assert.match(form, /<input id="read-only" name="readOnly" type="checkbox" value="on" aria-describedby="read-only-help">/);
+    assert.match(form, /Reads the machines and capacity of its pools only \(GET \/v1\/machines, GET \/v1\/pools\): pools, no queues/);
+    const fields = { name: 'scaler', pools: 'finance, hr', queues: '', readOnly: 'on', expires: '', once: onceOf(form) };
+    for (const [refused, what] of [[{ queues: 'invoices' }, 'a read-only key with a queue'], [{ pools: '' }, 'a read-only key with no pool'], [{ audit: 'on' }, 'a read-only audit key']]) {
+      const r = await post(base, '/console/client-keys', a, { ...fields, ...refused });
+      assertPage(r, 400, what);
+      assert.match(r.body, /<input id="read-only" name="readOnly" type="checkbox" value="on" checked aria-describedby="read-only-help">/, 'the box stays ticked');
+    }
+    const made = await post(base, '/console/client-keys', a, fields);
+    assertPage(made, 201, 'the read-only key, shown');
+    assert.match(made.body, /The read-only key <strong>scaler<\/strong> is made, for pools finance, hr: it reads their machines and capacity and nothing else\./);
+    const key = made.body.match(/rpa_ck_[A-Za-z0-9_-]{43}@rpa\.example\.com/)[0];
+    assert.equal(made.body.split(key).length - 1, 1);
+    // Its pools are kept apart from the pools a key reaches (migration 0015).
+    const { rows } = await pool.query('SELECT audit, pools, queues, read_pools FROM client_keys');
+    assert.deepEqual(rows, [{ audit: false, pools: [], queues: [], read_pools: ['finance', 'hr'] }]);
+    assert.match((await page(base, '/console/client-keys', a)).body, /<td>finance, hr<br><span class="muted">read-only<\/span><\/td>/);
+    const [event] = await events(pool, 'client-key.create');
+    assert.deepEqual([event.clientKey.pools, event.clientKey.readOnly], [['finance', 'hr'], true]);
+  });
+});

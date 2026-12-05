@@ -85,6 +85,16 @@ test('an audit key is refused 403 by name, as on the queue routes, and a key tha
   }, { keys });
 });
 
+test('a read-only key is refused 403 by name, whatever its lists hold, with no query', async () => {
+  const readOnly = newSecret('clientKey');
+  const keys = { [readOnly]: { id: 'r', queues: ['invoices'], pools: [], audit: false, readOnly: true, readPools: ['finance'] } };
+  await withRoute(async ({ base, queries }) => {
+    const refused = await ask(base, { Authorization: `Bearer ${readOnly}` });
+    assert.deepEqual([refused.status, refused.json], [403, { error: 'forbidden', message: QUEUE_MESSAGES.read_only_key }]);
+    assert.deepEqual(queries, []);
+  }, { keys });
+});
+
 const ADMIN_KEY = issueSecret('adminKey').secret;
 const DB_URL = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`;
 const config = () => loadConfig(

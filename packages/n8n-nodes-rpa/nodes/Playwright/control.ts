@@ -638,7 +638,7 @@ export async function listRpaControlReviewItems(endpoint: RpaControlEndpoint, pr
   const read = await readControlList(endpoint, protocol, protocol.paths.review, MAX_REVIEW_LIST_BYTES, (body) => reviewItemsOf(body, max), {
     list: 'the review list',
     missing: NO_REVIEW_LIST,
-    forbidden: (at) => `RPA Control at ${at} refused the client key for the review list (forbidden): it is an audit key, which only posts audit events. Use a client key that names the queues.`,
+    forbidden: (at) => `RPA Control at ${at} refused the client key for the review list (forbidden): it is an audit key, which only posts audit events, or a read-only key, which only reads pools. Use a client key that names the queues.`,
   }, options);
   return read.ok ? { ok: true, items: read.value } : read;
 }

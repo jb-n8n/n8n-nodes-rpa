@@ -41,6 +41,7 @@ const FLAGS = {
   pools: { type: 'string' },
   queues: { type: 'string' },
   audit: { type: 'boolean' },
+  'read-only': { type: 'boolean' },
   expires: { type: 'string' },
   value: { type: 'string' },
   to: { type: 'string' },
@@ -302,10 +303,14 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
       const valueOf = (v: Json) => ({ id: v.id, createdAt: v.createdAt, expiresAt: v.expiresAt ?? null, expired: v.expired === true, connections: Number(v.connections ?? 0) });
       const clientKeys = (r.json.clientKeys as Json[]).map((k) => ({
-        id: k.id, name: k.name, pools: k.pools, queues: k.queues, ...(k.audit === true ? { audit: true } : {}), createdAt: k.createdAt, expiresAt: k.expiresAt, revokedAt: k.revokedAt,
+        id: k.id, name: k.name, pools: k.pools, queues: k.queues, ...(k.audit === true ? { audit: true } : {}), ...(k.readOnly === true ? { readOnly: true } : {}),
+        createdAt: k.createdAt, expiresAt: k.expiresAt, revokedAt: k.revokedAt,
         ...(Array.isArray(k.values) ? { values: (k.values as Json[]).map(valueOf) } : {}),
       }));
-      const rows = clientKeys.map((k) => [k.id, k.name, k.audit ? 'audit events only' : `pools ${(k.pools ?? []).join(',') || '-'}`, k.audit ? '' : `queues ${(k.queues ?? []).join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].map((v) => printable(String(v))));
+      const rows = clientKeys.map((k) => [
+        k.id, k.name, k.audit ? 'audit events only' : `pools ${(k.pools ?? []).join(',') || '-'}`, k.audit ? '' : k.readOnly ? 'read-only' : `queues ${(k.queues ?? []).join(',') || '-'}`,
+        k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active',
+      ].map((v) => printable(String(v))));
       const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
       // A key with two values (a rotation under way): the old and the new value, each with its open connections.
       const valueLine = (v: ReturnType<typeof valueOf>, which: string) => {
@@ -373,16 +378,19 @@ async function perform(command: string, origin: string, keys: string[], sub: str
         text: `Client key ${printable(String(k.name))} (${printable(String(k.id))}) is revoked since ${printable(k.revokedAt)}. Workers that use it are refused from now on, and its connections on the replica that answered were ended.`,
       };
     }
-    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create [--pools <p,…>] [--queues <q,…>] (or --audit), control key list, control key rotate <id>, control key revoke <id> [--value <value id>].', CONTROL_USAGE);
+    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create [--pools <p,…>] [--queues <q,…>] (or --audit, or --read-only --pools <p,…>), control key list, control key rotate <id>, control key revoke <id> [--value <value id>].', CONTROL_USAGE);
     const pools = nameList(values.pools);
     const queues = nameList(values.queues);
     const audit = values.audit === true;
+    const readOnly = values['read-only'] === true;
     if (!pools || !queues) return usageError(command, `--pools and --queues take names separated by commas, each ${NAME_RULE}.`, CONTROL_USAGE);
+    if (audit && readOnly) return usageError(command, 'control key create takes --audit or --read-only, not both: a key is an audit key or a read-only key.', CONTROL_USAGE);
     if (audit && pools.length + queues.length > 0) return usageError(command, 'control key create --audit takes no --pools or --queues: an audit key only posts audit events.', CONTROL_USAGE);
+    if (readOnly && (pools.length === 0 || queues.length > 0)) return usageError(command, 'control key create --read-only needs --pools and takes no --queues: a read-only key reads the machines and capacity of pools only.', CONTROL_USAGE);
     if (!audit && pools.length + queues.length === 0) return usageError(command, 'Give --pools, --queues or both: a client key reaches at least one pool or queue (or --audit for an audit key).', CONTROL_USAGE);
-    const name = values.name ?? (audit ? 'n8n-audit' : 'n8n');
+    const name = values.name ?? (audit ? 'n8n-audit' : readOnly ? 'read-only' : 'n8n');
     if (!NAME.test(name)) return usageError(command, `--name needs ${NAME_RULE}.`, CONTROL_USAGE);
-    const body: Json = { name, pools, queues, ...(audit ? { audit: true } : {}) };
+    const body: Json = { name, pools, queues, ...(audit ? { audit: true } : {}), ...(readOnly ? { readOnly: true } : {}) };
     if (values.expires !== undefined) {
       body.expiresAt = expiry(values.expires);
       if (!body.expiresAt) return usageError(command, '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30).', CONTROL_USAGE);
@@ -402,6 +410,19 @@ async function perform(command: string, origin: string, keys: string[], sub: str
         clientKey,
       ].join('\n');
       return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: [], queues: [], audit: true, expiresAt: k.expiresAt, clientKey } }, text };
+    }
+    if (readOnly) {
+      // A replica of an older version leads (an upgrade under way): it made a key for the pools, not a read-only one.
+      if (k.readOnly !== true) {
+        return failed(command, 'KEY_NOT_READ_ONLY', 'RPA Control made a client key that is not read-only, so it is not shown: the replica that leads runs an older version.', 'Revoke the key it made (control key list shows it), and make the read-only key again once every replica of RPA Control runs this version.');
+      }
+      const text = [
+        `Read-only key "${printable(String(k.name))}" for pools ${pools.join(', ')}${k.expiresAt ? `, valid until ${printable(String(k.expiresAt))}` : ''}: it reads the machines and capacity of those pools (GET /v1/machines, GET /v1/pools) and nothing else.`,
+        'It is shown this once (RPA Control keeps only its hash). Give it to the tool that reads them: the tool sends the part before the @ as a bearer token to the address after it.',
+        '',
+        clientKey,
+      ].join('\n');
+      return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: k.pools, queues: [], readOnly: true, expiresAt: k.expiresAt, clientKey } }, text };
     }
     const text = [
       `Client key "${printable(String(k.name))}" for pools ${pools.join(', ') || 'none'} and queues ${queues.join(', ') || 'none'}${k.expiresAt ? `, valid until ${printable(String(k.expiresAt))}` : ''}.`,

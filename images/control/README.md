@@ -288,11 +288,20 @@ that key may use (name, pool, status, version, online, busy, last seen and the p
 for the RPA node's List Machines. It never takes the admin key, shows nothing of another pool, and holds no machine id,
 key or address. `src/machines-route.mjs`; the protocol document has the answer.
 
+`GET /v1/pools` beside it, with the same client key: the capacity of the key's pools now, in the fields of
+`GET /v1/admin/pools` (below), at most one entry per pool the key names, from the replica that leads. It is for a tool
+that powers machines on and off. Give such a tool a read-only key (`control key create --read-only --pools <a,b>`, or
+**Read-only key** in the console): it reads these two lists of its pools and is refused `403` `forbidden` on every other
+route. Its pools are kept apart from the pools a key reaches (`client_keys.read_pools`, migration 0015), so a route
+that does not know it, and the previous release after a rollback, see a key that reaches nothing. No log line or
+metric names a pool. [Pool capacity](../../docs/reference/rpa-control-protocol.md#pool-capacity) in the protocol
+document has the answer.
+
 ### Work queues
 
 `POST /v1/queues/<queue>/items` (add), `/v1/queues/<queue>/next` (claim, or peek) and `/v1/items/<id>/complete`,
 `/extend` and `/defer` on the service listener, with a client key that names the queue (an audit key, which only posts
-audit events, is refused 403 `forbidden` by name) ([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
+audit events, and a read-only key are refused 403 `forbidden` by name) ([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
 replica that leads. A waiting claim holds no database connection: it waits in memory and is tried again when an item
 of its queue may be ready. At most two adds are read and worked at once, so that a few adds of up to 16 MiB cannot
 use up the replica's memory. The turns are shared fairly between client keys: one key holds at most one of them. The
@@ -317,7 +326,7 @@ that went out may be made twice; `done` and `failed` end it.
 
 `GET /v1/review` on the service listener, with a client key: the items in `review` of the queues that key names, the
 oldest first and at most 100, each with its queue, id, reference, attempt, deferrals, reason (`submitted`, `deferred`
-or `lock_expired`) and since when, and how many are in review in all; never a payload, a result or an error text. An audit key is refused
+or `lock_expired`) and since when, and how many are in review in all; never a payload, a result or an error text. An audit key or a read-only key is refused
 403 `forbidden`, as on the queue routes. It is how the RPA node's List Review Items reads RPA Control, and through it
 RPA: Operations mails each item once when it goes to review. `src/review-route.mjs`; the protocol document has the
 answer.
@@ -330,7 +339,7 @@ out; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them, and
 `approveNewMachines`, whether a new machine waits for approval; POST
 `machines/<name>/approve`, `release` or `revoke`), `pools` (GET, below), `client-keys` (GET: each key with its values and each value's open
-connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
+connections; POST `{name, pools, queues, audit?, readOnly?, expiresAt?}` (`audit: true` with no pools or queues: an audit key; `readOnly: true` with pools and no queues: a read-only key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
 `queues` (GET, POST `{name}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
 100 at a time by id, with `next` when there are more, each with its reference, attempts, deferrals, failure kind,
@@ -418,6 +427,7 @@ no other (the service checks the rest when it starts). In the Compose stack, whe
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --audit
+docker compose exec control /opt/rpa-control/entrypoint.sh control key create --read-only --pools finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 docker compose exec control /opt/rpa-control/entrypoint.sh control pools
 docker compose exec control /opt/rpa-control/entrypoint.sh control key rotate <id>
@@ -554,7 +564,7 @@ Rules for writing a migration:
 - Machine and queue names are unique without regard to ASCII case (A to Z only; `0003_names_ascii_case.sql`), on
   `translate(name, 'A..Z', 'a..z')` and not `lower()`, which follows the database's collation. That migration covers
   `machines.name` and `queues.name` only. Pool names (on `machines`, `tokens` and `client_keys`) and the names in
-  `client_keys.pools` and `client_keys.queues` are not covered by the database: later service code compares them
+  `client_keys.pools`, `client_keys.read_pools` and `client_keys.queues` are not covered by the database: later service code compares them
   and must use `foldName` and `foldSql` from `src/names.mjs`. An item's `queue` is the stored spelling of the queue
   (an exact foreign key). A database that already holds two names differing only in case makes that migration stop
   with `MigrationError` code `name_clash`, naming them (at most two names per group and 20 groups; control

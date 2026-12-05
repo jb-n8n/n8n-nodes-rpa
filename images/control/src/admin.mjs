@@ -16,7 +16,8 @@
 //   POST /v1/admin/machines/<name>/revoke          -> revoked (its key is never accepted again), connection dropped
 //   GET  /v1/admin/client-keys                     the client keys with their values and each value's open connections
 //                                                  here (never a key or hash)
-//   POST /v1/admin/client-keys                     { name, pools, queues, audit?, expiresAt? } -> 201, the key shown this once
+//   POST /v1/admin/client-keys                     { name, pools, queues, audit?, readOnly?, expiresAt? } -> 201, the key
+//                                                  shown this once
 //   POST /v1/admin/client-keys/<id>/rotate         { expiresAt? } -> 201, the key's second value shown this once
 //   POST /v1/admin/client-keys/<id>/values/<value id>/revoke
 //                                                  ends one value at once and the connections it opened here
@@ -416,10 +417,12 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     'POST',
     '/v1/admin/client-keys',
     guarded('client-keys.create', withBody(async (body, ctx) => {
-      const made = await createClientKey(pool, { name: body.name, pools: body.pools, queues: body.queues, audit: body.audit, expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now() });
+      const made = await createClientKey(pool, {
+        name: body.name, pools: body.pools, queues: body.queues, audit: body.audit, readOnly: body.readOnly, expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now(),
+      });
       log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
       return ctx.json(201, {
-        id: made.id, name: made.name, pools: made.pools, queues: made.queues, audit: made.audit, expiresAt: made.expiresAt, valueId: made.values[0].id,
+        id: made.id, name: made.name, pools: made.pools, queues: made.queues, audit: made.audit, readOnly: made.readOnly, expiresAt: made.expiresAt, valueId: made.values[0].id,
         clientKey: boundClientKey(made.secret, config.publicHosts[0]),
       });
     })),

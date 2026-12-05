@@ -124,6 +124,39 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(JSON.parse(j.out).data.clientKeys[0]).toMatchObject({ id: 'k-2', audit: true });
   });
 
+  it('key create --read-only: a read-only key for pools and no queue, printed once for the tool that reads them; listed as such', async () => {
+    const bound = `${CLIENT_KEY}@rpa.example.com`;
+    let readOnlyAnswer = true;
+    answer = (q) => (q.method === 'GET'
+      ? { status: 200, body: { clientKeys: [{ id: 'k-3', name: 'scaler', pools: ['finance', 'hr'], queues: [], audit: false, readOnly: true, createdAt: '2026-12-03T00:00:00.000Z', expiresAt: null, revokedAt: null }] } }
+      : { status: 201, body: { id: 'k-3', name: 'read-only', pools: ['finance', 'hr'], queues: [], audit: false, ...(readOnlyAnswer ? { readOnly: true } : {}), expiresAt: null, clientKey: bound } });
+    const r = await control('key', 'create', '--read-only', '--pools', 'finance,hr', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen[0].body).toEqual({ name: 'read-only', pools: ['finance', 'hr'], queues: [], readOnly: true });
+    expect(count(r.out, bound)).toBe(1);
+    expect(r.out).toContain('Read-only key "read-only" for pools finance, hr: it reads the machines and capacity of those pools (GET /v1/machines, GET /v1/pools) and nothing else.');
+    const j = await control('key', 'create', '--read-only', '--pools', 'finance', '--name', 'scaler', '--json', ...auth());
+    expect(seen[1].body).toEqual({ name: 'scaler', pools: ['finance'], queues: [], readOnly: true });
+    expect(JSON.parse(j.out)).toMatchObject({ ok: true, command: 'control key create', data: { readOnly: true, queues: [], clientKey: bound } });
+    for (const extra of [[], ['--queues', 'q'], ['--pools', 'finance', '--queues', 'q'], ['--pools', 'finance', '--audit']]) {
+      expect((await control('key', 'create', '--read-only', ...extra, ...auth())).code, extra.join(' ')).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(2);
+    // An answer that is not a read-only key (a replica of an older version leads, and made a key for the pools): the key
+    // is not shown, also with --json.
+    readOnlyAnswer = false;
+    for (const extra of [[], ['--json']]) {
+      const refused = await control('key', 'create', '--read-only', '--pools', 'finance', ...extra, ...auth());
+      expect(refused.code, extra.join(' ')).toBe(EXIT.problems);
+      expect(refused.out + refused.err).not.toContain(CLIENT_KEY);
+      expect(refused.out + refused.err).toContain('not read-only, so it is not shown');
+    }
+    const listed = await control('key', 'list', ...auth());
+    expect(listed.out).toMatch(/^k-3  scaler  pools finance,hr  read-only\s+active$/m);
+    const lj = await control('key', 'list', '--json', ...auth());
+    expect(JSON.parse(lj.out).data.clientKeys[0]).toMatchObject({ id: 'k-3', readOnly: true, pools: ['finance', 'hr'] });
+  });
+
   it('queue create: the queue name alone, on the admin API, and how a client key reaches it; anything else is refused before it is sent', async () => {
     answer = () => ({ status: 201, body: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' } });
     const r = await control('queue', 'create', 'invoices', ...auth());
