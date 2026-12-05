@@ -177,7 +177,9 @@ Its files need no backup. The private key of its authority is never written, so 
 but a new one is one command: `docker compose run --rm rpa-queue-init init --new-certificate`, then paste the new
 `ca.pem` into the CA Certificate field of the RPA Queue credential
 ([A new certificate](../install/rpa-queue.md#5-a-new-certificate)). The database password stays in its volume beside
-the database it was set up with. Client keys are bound to the name `rpa-queue`, which a new stack keeps.
+the database it was set up with. Client keys are bound to the name `rpa-queue`, which a new stack keeps. The admin key
+in `rpa-queue-secrets` needs no backup either: it always has an end, and a new one is made the same way
+([The admin key](../install/rpa-queue.md#7-the-admin-key)).
 
 ## RPA Control's database
 

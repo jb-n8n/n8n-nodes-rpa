@@ -414,8 +414,10 @@ describe('RPA Queue in the compose stacks', () => {
       expect(names, name).toContain(name);
       const block = service(compose, name);
       expect(block, name).not.toMatch(/^ {4}(profiles|ports):/m);
-      // Nothing from .env: the only variable is the project name in the image's tag.
-      expect([...block.matchAll(/\$\{([A-Z0-9_]+)/g)].map((m) => m[1]).filter((v) => v !== 'COMPOSE_PROJECT_NAME'), name).toEqual([]);
+      // Nothing a default start needs from .env: the project name in the image's tag, and in RPA Queue the admin key's two
+      // optional settings, empty unless set (below).
+      const optional = name === 'rpa-queue' ? ['RPA_QUEUE_ADMIN_KEY_FILE', 'RPA_QUEUE_ADMIN_KEY_EXPIRES'] : [];
+      expect([...block.matchAll(/\$\{([A-Z0-9_]+)/g)].map((m) => m[1]).filter((v) => v !== 'COMPOSE_PROJECT_NAME'), name).toEqual(optional);
     }
     // `queue` alone is n8n's own queue mode (docker-compose.queue.yml): RPA Queue's names all start with rpa-queue.
     const own = [...names, ...[...topLevel(compose, 'networks').matchAll(/^ {2}([a-z0-9_-]+):/gm)].map((m) => m[1]),
@@ -529,6 +531,45 @@ describe('RPA Queue in the compose stacks', () => {
     }
     expect(queueMounts(service(queue, 'n8n'))).toEqual([]);
     expect(service(queue, 'n8n')).not.toMatch(/^ {4}volumes:/m);
+  });
+
+  it('its admin key: off unless .env sets both, a file in rpa-queue-secrets mounted read-only in RPA Queue only, and no default start needs it', () => {
+    const rpaQueue = service(compose, 'rpa-queue');
+    const env = envOf(rpaQueue);
+    for (const name of ['RPA_QUEUE_ADMIN_KEY_FILE', 'RPA_QUEUE_ADMIN_KEY_EXPIRES']) {
+      // Empty when .env does not set it, which RPA Queue reads as unset (the key is then off); the value of .env when it does.
+      expect(env[name], name).toBe(`\${${name}:-}`);
+      expect(substitute(env[name], {})).toBe('');
+      expect(substitute(env[name], { [name]: 'x' })).toBe('x');
+    }
+    // The only settings .env reaches, and no audit delivery: RPA Queue's networks have no route to a collector.
+    expect(Object.entries(env).filter(([, v]) => v.includes('${')).map(([n]) => n)).toEqual(['RPA_QUEUE_ADMIN_KEY_FILE', 'RPA_QUEUE_ADMIN_KEY_EXPIRES']);
+    expect(Object.keys(env).filter((n) => n.includes('AUDIT'))).toEqual([]);
+    // No default value names the folder, and no entrypoint looks for a file in it: an empty folder starts the stack.
+    expect(Object.values(env).filter((v) => v.includes('/run/secrets/rpa-queue'))).toEqual([]);
+    for (const name of QUEUE_SERVICES) expect(service(compose, name), name).not.toMatch(/^ {4}entrypoint:/m);
+    // The folder of the checkout, read-only, never made by Docker (as root on Linux) when it is missing.
+    expect(rpaQueue).toContain('      - type: bind\n        source: ./rpa-queue-secrets\n        target: /run/secrets/rpa-queue\n        read_only: true\n'
+      + '        bind:\n          create_host_path: false');
+    // In RPA Queue only: never n8n, its workers, the database, init or any other service, in either stack.
+    for (const file of [compose, queue]) {
+      for (const name of serviceNames(file)) {
+        if (file === compose && name === 'rpa-queue') continue;
+        expect(service(file, name), name).not.toMatch(/rpa-queue-secrets|\/run\/secrets\/rpa-queue/);
+      }
+    }
+    // The folder is in the repository, its content is not, and no build context sends it.
+    expect(read('rpa-queue-secrets/.gitignore').split('\n')).toEqual(expect.arrayContaining(['*', '!.gitignore']));
+    expect(read('.gitignore').split('\n')).toEqual(expect.arrayContaining(['/rpa-queue-secrets/*', '!/rpa-queue-secrets/.gitignore']));
+    expect(read('.dockerignore').split('\n')).toContain('rpa-queue-secrets');
+    // Off in .env.example, as two commented lines to uncomment, the file the page makes.
+    const example = read('.env.example');
+    expect(example).toMatch(/^# RPA_QUEUE_ADMIN_KEY_FILE=\/run\/secrets\/rpa-queue\/admin_key$/m);
+    expect(example).toMatch(/^# RPA_QUEUE_ADMIN_KEY_EXPIRES=\S+$/m);
+    const page = read('docs/install/rpa-queue.md');
+    expect(page).toContain('RPA_QUEUE_ADMIN_KEY_FILE=/run/secrets/rpa-queue/admin_key\n');
+    expect(page).toContain(" > rpa-queue-secrets/admin_key\nchmod 644 rpa-queue-secrets/admin_key\n");
+    expect(page).toContain('docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to new\n');
   });
 
   it('the setup command\'s compose example names what the stack has: the service rpa-queue, https://rpa-queue and the CA certificate where n8n mounts it', () => {

@@ -107,7 +107,8 @@ services:
   # made. Three services: rpa-queue-init makes the first-run files once (a database password, a private certificate
   # authority and one certificate for rpa-queue) in three named volumes, then rpa-queue-db and rpa-queue start with them.
   # Nothing is typed by hand: no secret is in this file, in .env or in the environment. It publishes no port: n8n (and
-  # its workers) reach it at https://rpa-queue on the `rpa-queue` network, and nothing else reaches it.
+  # its workers) reach it at https://rpa-queue on the `rpa-queue` network, and nothing else reaches it. Its admin key is
+  # optional and off by default: a file a person puts in ./rpa-queue-secrets, and two lines in .env.
   rpa-queue-init:
     # The RPA Queue image's `init` (images/control/README.md, First-run files: init), at each `up`: it makes what is
     # missing and keeps what is there, so the database password and the authority n8n trusts never change on their own.
@@ -128,8 +129,9 @@ services:
 
   rpa-queue:
     # The RPA Queue image (images/control, target queue). Its settings are the RPA_QUEUE_* variables of
-    # images/control/README.md, and only those; none comes from .env. The database password and the TLS certificate and
-    # key are files rpa-queue-init made, mounted read-only; the service refuses a secret in the environment.
+    # images/control/README.md, and only those; only the admin key's two come from .env. The database password and the
+    # TLS certificate and key are files rpa-queue-init made, mounted read-only; the service refuses a secret in the
+    # environment.
     build:
       context: images/control
       target: queue
@@ -160,9 +162,25 @@ services:
       RPA_QUEUE_SERVICE_LISTEN: "443"
       RPA_QUEUE_TLS_CERT_FILE: /var/lib/rpa-queue/tls/tls_cert.pem
       RPA_QUEUE_TLS_KEY_FILE: /var/lib/rpa-queue/tls/tls_key.pem
+      # The break-glass admin key for the admin command line (`docker compose exec rpa-queue
+      # /opt/rpa-queue/entrypoint.sh control item resolve <id> --to new`): off unless both are set in .env (.env.example).
+      # The key is the file admin_key in ./rpa-queue-secrets, mounted below; the setting names its path, never the key.
+      RPA_QUEUE_ADMIN_KEY_FILE: ${RPA_QUEUE_ADMIN_KEY_FILE:-}
+      RPA_QUEUE_ADMIN_KEY_EXPIRES: ${RPA_QUEUE_ADMIN_KEY_EXPIRES:-}
+      # No audit delivery to a SIEM here: RPA Queue's networks are internal, so it has no route to a collector. Its
+      # audit events stay in its database (docs/install/rpa-queue.md, Audit events).
     volumes:
       - rpa_queue_tls:/var/lib/rpa-queue/tls:ro
       - rpa_queue_database:/var/lib/rpa-queue/database:ro
+      # The folder for the admin key: rpa-queue-secrets of this checkout, in the repository with only its .gitignore, so
+      # it exists from the clone on, belongs to the person who cloned it, and its content is never committed
+      # (.dockerignore keeps it out of every build). Read-only, and in this service only. The stack starts with it empty.
+      - type: bind
+        source: ./rpa-queue-secrets
+        target: /run/secrets/rpa-queue
+        read_only: true
+        bind:
+          create_host_path: false # a missing folder stops the start with a clear error, never a folder made as root
     # No published port.
     depends_on:
       rpa-queue-init: { condition: service_completed_successfully }
