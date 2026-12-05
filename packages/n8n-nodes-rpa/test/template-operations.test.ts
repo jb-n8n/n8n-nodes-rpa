@@ -69,7 +69,7 @@ describe('operations.json: one workflow, three parts, one alert node', () => {
     expect(chain('Every day')).toEqual([
       'Every day', 'Retention days', 'Cutoff', 'Create steps table for retention', 'Create run log table', 'Delete old runs', 'All step rows', 'Step rows to delete', 'Delete step rows', 'Retention done',
     ]);
-    expect(chain('Every 5 minutes')).toEqual(['Every 5 minutes', 'Create steps table', 'List machines', 'List review items', 'Approved versions', 'What changed', 'Send alert']);
+    expect(chain('Every 5 minutes')).toEqual(['Every 5 minutes', 'Pools that follow demand', 'Create steps table', 'List machines', 'List review items', 'Approved versions', 'What changed', 'Send alert']);
     expect(chain('When a bot workflow fails')).toEqual(['When a bot workflow fails', 'Failed run', 'Send alert']);
   });
 
@@ -108,6 +108,8 @@ describe('operations.json: one workflow, three parts, one alert node', () => {
     expect(set.content).toContain('Error Workflow');
     expect(set.content).toMatch(/replace \*\*Send alert\*\* with a Slack, Microsoft Teams, PagerDuty or HTTP Request node/);
     expect(sticky(t, 'Change if you need').content).toContain('`retentionDays` in **Retention days**');
+    expect(sticky(t, 'Change if you need').content).toContain('`poolsThatFollowDemand` in **Pools that follow demand**: the pools whose machines are powered off on purpose');
+    expect(sticky(t, 'About this workflow').content).toContain('A machine of a pool in **Pools that follow demand** is not mailed when it goes offline or comes back.');
   });
 });
 
@@ -205,9 +207,13 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
   beforeEach(() => {
     staticData = {};
   });
-  const check = (machines: Json[], approved: Json[] = [{}], review: Json[] = []) => runCode('What changed', approved, { 'List machines': machines.length ? machines : [{}], 'List review items': review.length ? review : [{}] }, staticData);
-  const one = async (machines: Json[], approved?: Json[], review?: Json[]) => {
-    const out = await check(machines, approved, review);
+  /** The item Pools that follow demand gives: as shipped, no pool. */
+  const NO_POOLS: Json = { poolsThatFollowDemand: '' };
+  const check = (machines: Json[], approved: Json[] = [{}], review: Json[] = [], demand: Json = NO_POOLS) => runCode('What changed', approved, {
+    'Pools that follow demand': [demand], 'List machines': machines.length ? machines : [{}], 'List review items': review.length ? review : [{}],
+  }, staticData);
+  const one = async (machines: Json[], approved?: Json[], review?: Json[], demand?: Json) => {
+    const out = await check(machines, approved, review, demand);
     expect(out.length).toBeLessThanOrEqual(1);
     return out[0] as { subject: string; text: string; began: number; ended: number; open: number } | undefined;
   };
@@ -234,6 +240,64 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
     expect(await one([machine('win-01')])).toBeUndefined();
     // Never seen at all.
     expect((await one([machine('win-02', { online: false, lastSeen: null })]))?.text).toContain('Machine win-02 (pool finance) is offline, last seen never.');
+  });
+
+  it('Pools that follow demand: one text field, empty by default, set before the check and read by What changed by its name', () => {
+    const n = byName(t, 'Pools that follow demand');
+    expect(n).toMatchObject({ type: 'n8n-nodes-base.set', typeVersion: 3.4, parameters: { options: {} } });
+    expect((n.parameters.assignments as { assignments: unknown[] }).assignments).toEqual([expect.objectContaining({ name: 'poolsThatFollowDemand', value: '', type: 'string' })]);
+    expect(String(byName(t, 'What changed').parameters.jsCode)).toContain("$('Pools that follow demand').first()?.json?.poolsThatFollowDemand");
+  });
+
+  describe('a pool whose machines are powered off on purpose (Pools that follow demand)', () => {
+    const away = { online: false, lastSeen: ago(60) };
+    const offlineLine = (name: string) => `- Machine ${name} (pool finance) is offline, last seen ${ago(60)}.`;
+
+    it('its machine offline for an hour is not mailed, nor when it comes back; a machine of another pool still is', async () => {
+      const demand = { poolsThatFollowDemand: 'night' };
+      const out = await one([machine('win-01', { pool: 'night', ...away }), machine('win-02', away)], undefined, undefined, demand);
+      expect(out?.text).toBe(`Began (1):\n${offlineLine('win-02')}\n\nOpen now: 1.`);
+      expect(await one([machine('win-01', { pool: 'night' }), machine('win-02', away)], undefined, undefined, demand)).toBeUndefined();
+      expect(Object.keys(staticData.open as Json)).toEqual(['offline:win-02']);
+    });
+
+    it('names compare as RPA Control compares them: without ASCII case, spaces around each name and empty entries left out', async () => {
+      const machines = [machine('win-01', { pool: 'Night-Shift', ...away }), machine('win-02', { pool: 'weekend.pool', ...away }), machine('win-03', away)];
+      expect(await one(machines, undefined, undefined, { poolsThatFollowDemand: ' night-shift , ,WEEKEND.POOL,, FINANCE ' })).toBeUndefined();
+      expect(staticData.open).toEqual({});
+      // A name is a whole entry: part of a name, or a name with a space inside, is another pool.
+      expect((await one(machines, undefined, undefined, { poolsThatFollowDemand: 'night, weekend pool, fin' }))?.began).toBe(3);
+    });
+
+    it('every other check still holds for its machines: an older version, an enrollment waiting, different runner policies', async () => {
+      const out = await one([
+        machine('win-01', { ...away, version: '0.1.9' }), machine('win-02', { policyHash: 'b'.repeat(64) }), machine('win-03'),
+        machine('win-09', { status: 'pending', online: false, lastSeen: null, version: null, policyHash: null }),
+      ], undefined, undefined, { poolsThatFollowDemand: 'finance' });
+      expect(out?.text).toBe([
+        'Began (3):', `- Machine win-01 (pool finance) runs version 0.1.9, older than this package's ${PACKAGE_VERSION}.`,
+        '- Machine win-09 (pool finance) waits for its enrollment to be approved in RPA Control.',
+        '- Pool finance: its machines hold 2 different runner policies. Not the one most of them hold: win-02.', '', 'Open now: 3.',
+      ].join('\n'));
+    });
+
+    it('an offline state open when its pool is listed closes without a mail, its other states stay; off the list, it is a state again', async () => {
+      const off = machine('win-01', { ...away, version: '0.1.9' });
+      expect((await one([off]))?.began).toBe(2);
+      expect(await one([off], undefined, undefined, { poolsThatFollowDemand: 'finance' })).toBeUndefined();
+      expect(Object.keys(staticData.open as Json)).toEqual(['version:win-01']);
+      expect((await one([off]))?.text).toBe(`Began (1):\n${offlineLine('win-01')}\n\nOpen now: 2.`);
+      // Listed again while it is back online: closed without a mail too.
+      expect(await one([machine('win-01', { version: '0.1.9' })], undefined, undefined, { poolsThatFollowDemand: 'finance' })).toBeUndefined();
+      expect(Object.keys(staticData.open as Json)).toEqual(['version:win-01']);
+    });
+
+    it('an empty, missing or non-text value changes nothing: the offline machine is mailed', async () => {
+      for (const demand of [NO_POOLS, { poolsThatFollowDemand: ' , ' }, {}, { poolsThatFollowDemand: null }, { poolsThatFollowDemand: ['finance'] }, { poolsThatFollowDemand: 7 }]) {
+        staticData.open = {};
+        expect((await one([machine('win-01', away)], undefined, undefined, demand))?.text, JSON.stringify(demand)).toBe(`Began (1):\n${offlineLine('win-01')}\n\nOpen now: 1.`);
+      }
+    });
   });
 
   it('an older version: below this package\'s, a pre-release before its release; ends when it is updated', async () => {
@@ -536,11 +600,13 @@ describe('npx n8n-nodes-rpa setup --alerts <address>', () => {
     expect((await alerts(fake.url, '--alerts', 'ops-team@example.com')).code).toBe(0);
     const [w] = operationsOf(fake);
     (nodeOf(w, 'Retention days').parameters.assignments.assignments[0] as { value: number }).value = 30;
+    (nodeOf(w, 'Pools that follow demand').parameters.assignments.assignments[0] as { value: string }).value = 'night, weekend';
     const r = await alerts(fake.url, '--alerts', 'night-shift@example.com');
     expect(r.code, r.out).toBe(0);
     expect(operationsOf(fake)).toHaveLength(1);
     expect(nodeOf(w, 'Send alert').parameters.toEmail).toBe('night-shift@example.com');
     expect(nodeOf(w, 'Retention days').parameters.assignments.assignments[0].value).toBe(30);
+    expect(nodeOf(w, 'Pools that follow demand').parameters.assignments.assignments[0].value).toBe('night, weekend');
     // What it deletes, as the workflow it published says: the operator's 30 days.
     expect(r.stdout).toContain('  It also deletes run rows, and rejected or superseded step rows, older than 30 days, every day at 3:00 (Retention days in the workflow).');
     expect(fake.posts().slice(-2).map((p) => `${p.method} ${p.path}`)).toEqual([`PUT /api/v1/workflows/${w.id}`, `POST /api/v1/workflows/${w.id}/activate`]);

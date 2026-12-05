@@ -7,7 +7,7 @@
 //   at a terminal. Without a terminal it asks nothing and keeps it, as the setup command does with every question.
 //
 // What a person is meant to set is not a change, and an update keeps it (keptNodes): the credentials on each node, a
-// node's webhook id (its address), the values of the workflow's settings node, what its "Set once" note asks for. What
+// node's webhook id (its address), the values of the workflow's settings nodes, what its notes ask for. What
 // n8n itself changes is not a change either (differences): node ids and positions, a parameter n8n's editor leaves out
 // when it holds its default, and the defaults n8n's editor fills into a filter. Name, settings, tags and the published
 // state are never compared, and an update keeps them.
@@ -112,10 +112,13 @@ export function differences(have: Pick<Workflow, 'nodes' | 'connections'>, want:
   return added.length || removed.length || changed.length || connections ? { added, removed, changed, connections } : undefined;
 }
 
-/** The nodes whose values (a Set node's fields) are the person's to set, by stamp id: each one's Set once note says so. */
+/**
+ * The nodes whose values (a Set node's fields) are the person's to set, by stamp id: the workflow's Set once note says
+ * so, or in RPA: Operations its Change if you need note.
+ */
 const SETTINGS_NODES: Record<string, string[]> = {
   'import-and-approve-a-bot': ['Settings'], 'approve-by-email': ['Settings'], 'one-time-sign-in-code': ['Settings'], 'example-scheduled-bot': ['Settings'],
-  'example-connection-check': ['Site to check'], operations: ['Retention days'], 'coding-agent-access': ['Set by setup'],
+  'example-connection-check': ['Site to check'], operations: ['Retention days', 'Pools that follow demand'], 'coding-agent-access': ['Set by setup'],
 };
 /**
  * On an RPA node, what a person sets: who approves, the switch for queue mode, and the options for their own network,
@@ -243,7 +246,7 @@ export async function askToUpdate(workflow: Workflow, verdict: Extract<Verdict, 
 }
 
 /** What an update of a workflow keeps (keptNodes), in words. */
-export const KEPT = "its name, id and settings, the credentials on its nodes, and what its Set once note has you set (the settings node's values, approvers, mail addresses, the workflow picked on an Execute Workflow node, the schedule, a node you turned on)";
+export const KEPT = "its name, id and settings, the credentials on its nodes, and what its notes have you set (the values of its settings nodes, approvers, mail addresses, the workflow picked on an Execute Workflow node, the schedule, a node you turned on)";
 
 /** A name as an exact pattern, with anything in brackets after it (a copy's or a dated name). */
 const exactly = (name: string) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `\\${c}`);

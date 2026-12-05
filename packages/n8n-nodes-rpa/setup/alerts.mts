@@ -1,10 +1,10 @@
 // `npx n8n-nodes-rpa setup --alerts <address>`: makes sure "RPA: Operations" (templates/operations.json) is in this run's
 // project with the address on its one alert node, Send alert, and publishes it. It asks nothing. On a workflow that is
 // there it sets only the address, and fills an empty credential slot; everything else stays as the operator left it
-// (retentionDays, a Send alert replaced by another node). The credentials it puts in place are ones the project already
-// uses with the shipped workflows: the SMTP account on the mail nodes of RPA: Approve by email, and the project's only
-// RPA Control credential on List machines and List review items (on List review items, the one List machines has). It
-// makes no credential, and reads no secret. One an older version shipped is first brought up to this version
+// (retentionDays, poolsThatFollowDemand, a Send alert replaced by another node). The credentials it puts in place are
+// ones the project already uses with the shipped workflows: the SMTP account on the mail nodes of RPA: Approve by email,
+// and the project's only RPA Control credential on List machines and List review items (on List review items, the one
+// List machines has). It makes no credential, and reads no secret. One an older version shipped is first brought up to this version
 // (sync.mts), as every setup run does; one somebody changed is asked about first.
 import { readFileSync } from 'node:fs';
 import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
