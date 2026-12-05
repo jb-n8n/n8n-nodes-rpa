@@ -27,7 +27,7 @@
         -640
       ],
       "parameters": {
-        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.\n- **Deferred too often?**: after 30 deferrals (the number in its condition), **Complete to review** sends the item to review with why, where a person runs it again once a machine or browser session is free.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.",
+        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.\n- After 30 deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.",
         "color": 7,
         "width": 600,
         "height": 600
@@ -170,7 +170,7 @@
       "typeVersion": 2,
       "position": [
         1120,
-        704
+        608
       ],
       "parameters": {
         "operation": "completeQueueItem",
@@ -304,101 +304,28 @@
       "notes": "True when Run steps was refused before it ran because no free machine or browser session took it (code busy) and nothing was written."
     },
     {
-      "id": "6383a129-73a4-4c01-92c0-deac7606abf7",
-      "name": "Deferred too often?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        1120,
-        384
-      ],
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "strict",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "deferral-limit",
-              "leftValue": "={{ ($('RPA Queue Trigger').first().json.deferrals ?? 0) >= 30 }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      },
-      "notes": "True when the item was deferred as often as the number in this condition allows: it goes to review with why, instead of another deferral."
-    },
-    {
-      "id": "92b12351-9097-45b3-b3a3-263ee310aa7a",
-      "name": "Complete to review",
-      "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
-      "position": [
-        1344,
-        288
-      ],
-      "parameters": {
-        "operation": "completeQueueItem",
-        "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
-        "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
-        "outcome": "system",
-        "errorText": "={{ 'No free machine or browser session after ' + (($('RPA Queue Trigger').first().json.deferrals ?? 0) + 1) + ' tries over more than ' + ($('RPA Queue Trigger').first().json.deferrals ?? 0) + ' minutes, so nothing ran.' + ' Run it again once one is free.' }}",
-        "submitted": true,
-        "shippedWorkflow": {
-          "id": "pattern-queue-work-items",
-          "version": "0.3.0"
-        }
-      },
-      "credentials": {},
-      "notes": "Sends the item to review with why, where a person runs it again once a machine or browser session is free. A Write May Have Gone Out is on because that is how a workflow sends an item to review: nothing ran.",
-      "notesInFlow": true
-    },
-    {
-      "id": "251ba784-269f-4e83-a1cf-6cc4218f6d93",
-      "name": "Stop: in review",
-      "type": "n8n-nodes-base.stopAndError",
-      "typeVersion": 1,
-      "position": [
-        1568,
-        288
-      ],
-      "parameters": {
-        "errorType": "errorMessage",
-        "errorMessage": "={{ 'Queue item ' + $json.id + ' is in ' + $json.status + ': ' + 'No free machine or browser session after ' + (($('RPA Queue Trigger').first().json.deferrals ?? 0) + 1) + ' tries over more than ' + ($('RPA Queue Trigger').first().json.deferrals ?? 0) + ' minutes, so nothing ran.' + ' A person runs it again once one is free (Run it again on the Queues page of RPA Control\\'s console).' }}"
-      },
-      "notes": "Ends the execution as failed, so the item that waited too long shows in Executions and an Error Workflow runs."
-    },
-    {
       "id": "9d2a21eb-9cb1-4ab6-9730-6287ac139522",
       "name": "Defer a minute or two",
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        1344,
-        480
+        1120,
+        384
       ],
       "parameters": {
         "operation": "deferQueueItem",
         "queueItemId": "={{ $('RPA Queue Trigger').first().json.id }}",
         "lockToken": "={{ $('RPA Queue Trigger').first().json.lockToken }}",
         "deferUntil": "={{ $now.plus({ seconds: 60 + Math.floor(Math.random() * 61) }).toISO() }}",
+        "maxDeferrals": 30,
         "shippedWorkflow": {
           "id": "pattern-queue-work-items",
           "version": "0.3.0"
         }
       },
       "credentials": {},
-      "notes": "Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item."
+      "notes": "Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After 30 deferrals (Send to Review After), RPA Control puts it in review instead, where a person runs it again.",
+      "notesInFlow": true
     },
     {
       "id": "7294d600-773b-4c9f-a320-2f8bb680a512",
@@ -407,7 +334,7 @@
       "typeVersion": 1,
       "position": [
         1344,
-        704
+        608
       ],
       "parameters": {
         "errorType": "errorMessage",
@@ -508,7 +435,7 @@
       "main": [
         [
           {
-            "node": "Deferred too often?",
+            "node": "Defer a minute or two",
             "type": "main",
             "index": 0
           }
@@ -516,35 +443,6 @@
         [
           {
             "node": "Complete system failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Deferred too often?": {
-      "main": [
-        [
-          {
-            "node": "Complete to review",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Defer a minute or two",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Complete to review": {
-      "main": [
-        [
-          {
-            "node": "Stop: in review",
             "type": "main",
             "index": 0
           }

@@ -43,9 +43,10 @@ describe('the patterns\' shared blocks', () => {
   it('the queue workers share everything but Run steps and their Fill in: one number, MAX_DEFERRALS, 30 as it comes', () => {
     const outcomes = blocks.get('queue outcomes')!;
     expect(outcomes.match(/^const MAX_DEFERRALS = (\d+);$/m)?.[1]).toBe('30');
-    // The condition and the sticky read the constant; neither writes the number itself.
-    expect(outcomes).toContain('.json.deferrals ?? 0) >= ${MAX_DEFERRALS} }}');
-    expect(outcomes).toContain('after ${MAX_DEFERRALS} deferrals (the number in its condition)');
+    // The Defer node's Send to Review After, its note and the sticky read the constant; none writes the number itself.
+    expect(outcomes).toContain('      maxDeferrals: MAX_DEFERRALS,\n');
+    expect(outcomes).toContain('After ${MAX_DEFERRALS} deferrals (Send to Review After), RPA Control puts it in review instead');
+    expect(outcomes).toContain('After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**)');
     const [desktop, browser] = ['queue-work-items', 'queue-work-items-browser'].map((n) => patterns.find((p) => p.name === n)!.code);
     const own = (code: string) => code.replace(/^\/\/ \[shared: ([^\]\n]+)\][\s\S]*?^\/\/ \[end shared: \1\]$/gm, '');
     // Each defines only the bot's name, Run steps, its Fill in sticky and the workflow outside the shared blocks.

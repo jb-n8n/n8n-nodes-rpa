@@ -448,14 +448,6 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
   const LOCK_TOKEN = "={{ $('RPA Queue Trigger').first().json.lockToken }}";
   /** The two patterns that work the queue: desktop steps through RPA Control, and browser steps. */
   const WORKERS = ['queue-work-items', 'queue-work-items-browser'];
-  /** What a node after the claim reads: its own input ($json), and the trigger's item ($('RPA Queue Trigger').first().json). */
-  const claimedScope = (trigger: Record<string, unknown>, json: Record<string, unknown> = {}) => ({
-    $json: json,
-    $: (node: string) => {
-      expect(node).toBe('RPA Queue Trigger');
-      return { first: () => ({ json: trigger }) };
-    },
-  });
   /** The one condition of an If node: its expression and operator. */
   const conditionOf = (n: Node) => {
     const c = n.parameters.conditions as { combinator: string; conditions: { leftValue: string; operator: { type: string; operation: string } }[] };
@@ -464,7 +456,10 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(c.conditions[0].operator).toMatchObject({ type: 'boolean', operation: 'true' });
     return c.conditions[0].leftValue;
   };
-  const QUEUE_DEFERS = 'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; after 30 deferrals (MAX_DEFERRALS in the code) it goes to review with why, where a person runs it again.';
+  const QUEUE_DEFERS =
+    'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; '
+    + 'after 30 deferrals (MAX_DEFERRALS in the code, Send to Review After on Defer a minute or two) RPA Control puts it in review, with the reason that it was deferred too often and nothing ran, where a person runs it again. '
+    + 'That needs RPA Control of this version or later: an older one defers it however often, and Defer a minute or two fails saying so.';
 
   it('queue-add-items: on a schedule or by hand, Get work (the person\'s, off until picked) gives one queue item per row, each with its reference', () => {
     const w = flowOf('queue-add-items');
@@ -554,15 +549,20 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(atOnce('queue-work-items')).toContain('At most the number of machines in the pool and the executions n8n runs at once for this workflow');
     expect(atOnce('queue-work-items-browser')).toContain('At most the browser sessions of the browser service, the Site Login accounts the items use (a second run of one account at the same time is refused busy, and the item deferred)');
     const control = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.field === 'credentials.rpaControlApi')!.why;
-    expect(control('queue-work-items')).toContain('Bind the same one on Run steps, Extend lock, Defer a minute or two, Complete done, Complete business failure, Complete system failure and Complete to review.');
+    expect(control('queue-work-items')).toContain('Bind the same one on Run steps, Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure.');
     expect(control('queue-work-items-browser')).toContain('Run steps runs on the browser service and does not use it.');
   });
 
-  it.each(WORKERS)('%s: every claimed item reaches Complete Queue Item: done, a business failure, a system failure, or review after too many deferrals', (name) => {
+  it.each(WORKERS)('%s: every claimed item reaches Complete Queue Item (done, a business failure, a system failure) or Defer a minute or two', (name) => {
     const w = flowOf(name);
     const completes = rpaNodes(w).filter((n) => n.parameters.operation === 'completeQueueItem');
     expect(completes.map((n) => [n.name, n.parameters.outcome]).sort()).toEqual([
-      ['Complete business failure', 'business'], ['Complete done', 'done'], ['Complete system failure', 'system'], ['Complete to review', 'system'],
+      ['Complete business failure', 'business'], ['Complete done', 'done'], ['Complete system failure', 'system'],
+    ]);
+    // Eleven nodes and the two stickies: nothing but the queue, the steps and the outcomes.
+    expect(w.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort()).toEqual([
+      'Complete business failure', 'Complete done', 'Complete system failure', 'Defer a minute or two', 'Extend lock', 'Get active steps', 'RPA Queue Trigger',
+      'Refused by a business rule?', 'Refused for lack of capacity?', 'Run steps', 'Stop and Error',
     ]);
     // Each finds the item by the trigger's, with .first(): one execution holds one item.
     for (const n of [...completes, byName(w, 'Extend lock'), byName(w, 'Defer a minute or two')]) expect(n.parameters, n.name).toMatchObject({ queueItemId: ITEM_ID, lockToken: LOCK_TOKEN });
@@ -578,17 +578,13 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     for (const n of ['Extend lock', 'Run steps']) expect(byName(w, n).onError, n).toBe('continueErrorOutput');
     expect(targets(w, 'Extend lock', 1)).toEqual(['Complete system failure']);
     expect(targets(w, 'Run steps', 1)).toEqual(['Refused for lack of capacity?']);
-    expect(targets(w, 'Refused for lack of capacity?', 0)).toEqual(['Deferred too often?']);
+    expect(targets(w, 'Refused for lack of capacity?', 0)).toEqual(['Defer a minute or two']);
     expect(targets(w, 'Refused for lack of capacity?', 1)).toEqual(['Complete system failure']);
-    // A lack of capacity: deferred while the item has deferrals left, else to review.
-    expect(targets(w, 'Deferred too often?', 0)).toEqual(['Complete to review']);
-    expect(targets(w, 'Deferred too often?', 1)).toEqual(['Defer a minute or two']);
     // A Complete or a Defer that fails stops the execution (n8n's default): its error is the outcome not recorded, and the
     // item goes to review when its lock runs out.
     for (const n of [...completes, byName(w, 'Defer a minute or two')]) expect(n.onError, n.name).toBeUndefined();
     expect(targets(w, 'Complete system failure')).toEqual(['Stop and Error']);
-    expect(targets(w, 'Complete to review')).toEqual(['Stop: in review']);
-    for (const n of ['Complete done', 'Complete business failure', 'Defer a minute or two', 'Stop and Error', 'Stop: in review']) expect(targets(w, n), n).toEqual([]);
+    for (const n of ['Complete done', 'Complete business failure', 'Defer a minute or two', 'Stop and Error']) expect(targets(w, n), n).toEqual([]);
     // Nothing is left without an outcome: every node but the stickies is on the way from the trigger.
     const reached = new Set<string>(['RPA Queue Trigger']);
     for (let grew = true; grew; ) {
@@ -619,13 +615,13 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(sticky).toContain('**If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.');
     const fill = PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.node === 'Complete system failure')!;
     expect(fill).toMatchObject({ field: 'submitted', decidedBy: 'person' });
-    expect(fill.why).toContain('A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and Complete to review sends it to a person after too many deferrals.');
+    expect(fill.why).toContain('A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and RPA Control puts it in review after too many deferrals.');
     // The execution ends as failed, with the item and what RPA Control made of it.
     const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { id: 'qi-7', status: 'new', attempt: 1 } });
     expect(message).toBe('Queue item qi-7 failed. RPA Control recorded a system failure and set it to new (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Control.');
   });
 
-  it.each(WORKERS)('%s: a run refused for lack of capacity, with nothing written, is deferred 60 to 120 seconds with its attempt while the item has had fewer than 30 deferrals; nothing else is', async (name) => {
+  it.each(WORKERS)('%s: a run refused for lack of capacity, with nothing written, is deferred 60 to 120 seconds with its attempt, and RPA Control sends it to review after 30 deferrals; nothing else is deferred', async (name) => {
     const w = flowOf(name);
     const rule = byName(w, 'Refused for lack of capacity?');
     expect(rule).toMatchObject({ type: 'n8n-nodes-base.if', typeVersion: 2.2 });
@@ -654,58 +650,42 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     // A configuration error item has no code; a failure of Extend lock never comes here.
     expect(refused({ error: 'Pool is empty.', details: { configError: true, nothingWritten: true } })).toBe(false);
     expect(refused({})).toBe(false);
-    // The item's deferrals, as the claim handed them out: below 30, deferred again; at 30, to review. None (an RPA
-    // Control older than the count): deferred, as before.
-    const limit = byName(w, 'Deferred too often?');
-    expect(limit).toMatchObject({ type: 'n8n-nodes-base.if', typeVersion: 2.2 });
-    const tooOften = conditionOf(limit);
-    expect(tooOften).toBe("={{ ($('RPA Queue Trigger').first().json.deferrals ?? 0) >= 30 }}");
-    const atLimit = (trigger: Record<string, unknown>) => evaluate(tooOften, claimedScope(trigger));
-    expect([atLimit({}), atLimit({ deferrals: 0 }), atLimit({ deferrals: 29 }), atLimit({ deferrals: 30 }), atLimit({ deferrals: 31 })]).toEqual([false, false, false, true, true]);
-    expect(limit.notes).toBe('True when the item was deferred as often as the number in this condition allows: it goes to review with why, instead of another deferral.');
     // Defer a minute or two: the trigger's item, given back until 60 seconds and up to 60 more at random from now, so
     // that items deferred together do not come back together. RPA Control takes 30 s ahead of its own clock at the
     // least: a minute leaves room for a clock that differs.
     const defer = byName(w, 'Defer a minute or two');
-    expect(defer.parameters).toEqual(expect.objectContaining({ operation: 'deferQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, deferUntil: '={{ $now.plus({ seconds: 60 + Math.floor(Math.random() * 61) }).toISO() }}' }));
+    expect(defer.parameters).toEqual(expect.objectContaining({
+      operation: 'deferQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, deferUntil: '={{ $now.plus({ seconds: 60 + Math.floor(Math.random() * 61) }).toISO() }}', maxDeferrals: 30,
+    }));
     const now = Date.parse('2026-12-04T10:00:00.000Z');
     const $now = { plus: ({ seconds }: { seconds: number }) => ({ toISO: () => new Date(now + seconds * 1000).toISOString() }) };
     const ahead = (random: number) => Date.parse(String(evaluate(String(defer.parameters.deferUntil), { $now, Math: { floor: Math.floor, random: () => random } }))) - now;
     expect([ahead(0), ahead(0.5), ahead(0.999999)]).toEqual([60_000, 90_000, 120_000]);
     const { minDeferSeconds } = (await loadControlProtocol()).queue.limits;
     expect(ahead(0)).toBeGreaterThanOrEqual(2 * minDeferSeconds * 1000);
-    expect(String(defer.notes)).toBe('Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item.');
+    expect(defer).toMatchObject({
+      notesInFlow: true,
+      notes: 'Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After 30 deferrals (Send to Review After), RPA Control puts it in review instead, where a person runs it again.',
+    });
+    // Send to Review After: RPA Control takes the defer as the node sends it, with maxDeferrals 30 (in its range), and
+    // decides there: deferred below it, review at it, with the reason deferred. The node's own field takes the number.
+    const protocol = await loadControlProtocol();
+    expect(protocol.queue.parseDefer(JSON.stringify({ lockToken: 'tok', until: '2026-12-04T10:01:00.000Z', maxDeferrals: defer.parameters.maxDeferrals })))
+      .toEqual({ lockToken: 'tok', until: '2026-12-04T10:01:00.000Z', maxDeferrals: 30 });
+    expect(Number(defer.parameters.maxDeferrals)).toBeLessThanOrEqual(protocol.queue.limits.maxDeferrals);
+    // The Defer node is the end of its branch: an item RPA Control put in review raises its own alert (the audit event,
+    // RPA: Operations' mail), and nothing after it would add to that.
+    expect(targets(w, 'Defer a minute or two')).toEqual([]);
     // The pattern says it: its summary, the sticky, the fills.
     const p = PATTERNS.find((x) => x.name === name)!;
     expect(p.summary).toContain(QUEUE_DEFERS);
     const sticky = String(byName(w, 'Every item reaches Complete').parameters.content);
     expect(sticky).toContain('**Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.');
+    expect(sticky).toContain('After 30 deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.');
     expect(p.fill.find((f) => f.field === 'credentials.rpaControlApi')!.why).toContain('Defer a minute or two');
-  });
-
-  it.each(WORKERS)('%s: past 30 deferrals the item goes to review, where a person sees why: no free machine or browser session after N tries over more than M minutes', async (name) => {
-    const w = flowOf(name);
-    const review = byName(w, 'Complete to review') as Node & { notesInFlow?: boolean };
-    // A system failure with A Write May Have Gone Out on: RPA Control's one way for a claimer to put an item in review.
-    expect(review.parameters).toMatchObject({ operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'system', submitted: true });
-    const said = 'No free machine or browser session after 31 tries over more than 30 minutes, so nothing ran.';
-    const error = evaluate(String(review.parameters.errorText), claimedScope({ deferrals: 30 }));
-    expect(error).toBe(`${said} Run it again once one is free.`);
-    // The words follow the count the claim gave, whatever the limit is set to.
-    expect(evaluate(String(review.parameters.errorText), claimedScope({ deferrals: 5 }))).toBe('No free machine or browser session after 6 tries over more than 5 minutes, so nothing ran. Run it again once one is free.');
-    // RPA Control takes the complete as the node sends it: a system failure after a write may have gone out, with that error.
-    const protocol = await loadControlProtocol();
-    expect(protocol.queue.parseComplete(JSON.stringify({ lockToken: 'tok', outcome: 'system', error, submitted: true }))).toEqual({ lockToken: 'tok', outcome: 'system', error, submitted: true });
-    expect(review.notesInFlow).toBe(true);
-    expect(review.notes).toBe('Sends the item to review with why, where a person runs it again once a machine or browser session is free. A Write May Have Gone Out is on because that is how a workflow sends an item to review: nothing ran.');
-    // The execution ends as failed with the same words, so it shows in Executions and an Error Workflow runs.
-    const stop = byName(w, 'Stop: in review');
-    expect(stop.type).toBe('n8n-nodes-base.stopAndError');
-    const item = { id: 'qi-9', status: 'review', attempt: 1, deferrals: 30, failureKind: 'system' };
-    expect(evaluate(String(stop.parameters.errorMessage), claimedScope({ deferrals: 30 }, item)))
-      .toBe(`Queue item qi-9 is in review: ${said} A person runs it again once one is free (Run it again on the Queues page of RPA Control's console).`);
-    const sticky = String(byName(w, 'Every item reaches Complete').parameters.content);
-    expect(sticky).toContain('**Deferred too often?**: after 30 deferrals (the number in its condition), **Complete to review** sends the item to review with why, where a person runs it again once a machine or browser session is free.');
+    // No node writes the review's words itself: no error text of its own, and no Complete Queue Item that sends an item
+    // to review although nothing ran.
+    expect(JSON.stringify(w)).not.toMatch(/tries over more than|Complete to review|Deferred too often/);
   });
 
   it('every code Run Steps gives is decided, a lack of capacity or not, so a new capacity refusal is not forgotten', () => {

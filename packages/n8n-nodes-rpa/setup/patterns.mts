@@ -122,11 +122,12 @@ const QUEUE = (other: string, node = 'Add queue items'): Fill => ({
 /** The RPA Control credential of a queue pattern. */
 const CONTROL = (node: string, what: string): Fill => ({ node, field: 'credentials.rpaControlApi', why: bindById('rpaControlApi', what), decidedBy: 'agent' });
 /** The nodes of a queue worker pattern that use the RPA Control credential, besides the trigger. */
-const QUEUE_NODES = 'Extend lock, Defer a minute or two, Complete done, Complete business failure, Complete system failure and Complete to review';
+const QUEUE_NODES = 'Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure';
 /** What a queue worker pattern does with a run refused for lack of capacity, said once for both. */
 const QUEUE_DEFERS =
   'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; '
-  + 'after 30 deferrals (MAX_DEFERRALS in the code) it goes to review with why, where a person runs it again.';
+  + 'after 30 deferrals (MAX_DEFERRALS in the code, Send to Review After on Defer a minute or two) RPA Control puts it in review, with the reason that it was deferred too often and nothing ran, where a person runs it again. '
+  + 'That needs RPA Control of this version or later: an older one defers it however often, and Defer a minute or two fails saying so.';
 /** The variables of a queue worker's Run steps: read from the item's payload. */
 const QUEUE_VARIABLES: Fill = {
   node: 'Run steps',
@@ -145,7 +146,7 @@ const QUEUE_RULE: Fill = {
 const QUEUE_SUBMITTED: Fill = {
   node: 'Complete system failure',
   field: 'submitted',
-  why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and Complete to review sends it to a person after too many deferrals. The person decides.',
+  why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and RPA Control puts it in review after too many deferrals. The person decides.',
   decidedBy: 'person',
 };
 

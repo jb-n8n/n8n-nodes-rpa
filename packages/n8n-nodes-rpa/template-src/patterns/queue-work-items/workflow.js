@@ -10,7 +10,8 @@
 // that can fail sends its error output to Complete system failure: an item that is never completed goes to review when
 // its lock runs out. The one exception: a run refused because no free machine or browser session took it, with nothing
 // written, goes to Defer a minute or two, which gives the item back with its attempt. After MAX_DEFERRALS deferrals (30
-// as it comes, the one number to change), Complete to review sends it to a person with why instead.
+// as it comes, the one number to change), RPA Control puts it in review instead (Send to Review After on that node),
+// with the reason that it was deferred too often and nothing ran, where a person runs it again.
 //
 // Run steps runs the approved version of the desktop steps through RPA Control, on a machine of a pool: its steps,
 // Signature, Approved By and Expected Version come from the active row of playwright_steps, which only a person's
@@ -115,8 +116,9 @@ const runSteps = node({
 });
 
 // [shared: queue outcomes]
-// How often an item may be deferred for lack of capacity before it goes to a person: the one number to change. Each
-// deferral waits 60 to 120 seconds, so 30 is more than half an hour without a free machine or browser session.
+// How often an item may be deferred for lack of capacity before RPA Control puts it in review for a person (Send to
+// Review After on Defer a minute or two): the one number to change. Each deferral waits 60 to 120 seconds, so 30 is
+// more than half an hour without a free machine or browser session.
 const MAX_DEFERRALS = 30;
 
 // The codes of a Run Steps error that refused the run for lack of capacity, written once, in the condition below: busy,
@@ -148,32 +150,11 @@ const refusedForCapacity = node({
   },
 });
 
-// The item's deferrals, as RPA Control counts them and the claim handed them out (none from an RPA Control older than
-// the count: 0, so it is deferred as before). At MAX_DEFERRALS, the next refusal sends it to a person instead.
-const deferredTooOften = node({
-  type: 'n8n-nodes-base.if',
-  version: 2.2,
-  config: {
-    name: 'Deferred too often?',
-    parameters: {
-      conditions: {
-        options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
-        conditions: [{
-          id: 'deferral-limit',
-          leftValue: expr(`{{ ($('RPA Queue Trigger').first().json.deferrals ?? 0) >= ${MAX_DEFERRALS} }}`),
-          rightValue: '',
-          operator: { type: 'boolean', operation: 'true', singleValue: true },
-        }],
-        combinator: 'and',
-      },
-      options: {},
-    },
-    notes: 'True when the item was deferred as often as the number in this condition allows: it goes to review with why, instead of another deferral.',
-  },
-});
-
 // A minute or two: RPA Control takes 30 seconds to 30 days ahead of its own clock, so the least, a minute, leaves room for
-// a clock that differs; up to a minute more at random, so that items deferred together do not come back together.
+// a clock that differs; up to a minute more at random, so that items deferred together do not come back together. Send
+// to Review After: once the item was deferred MAX_DEFERRALS times, RPA Control does not defer it again but puts it in
+// review, reason deferred (nothing ran on its last try), where the console, List Review Items and RPA: Operations say so
+// and a person runs it again; its output's status says review then.
 const deferAMinuteOrTwo = node({
   type: 'n8n-nodes-rpa.playwright',
   version: 2,
@@ -182,42 +163,11 @@ const deferAMinuteOrTwo = node({
     parameters: {
       operation: 'deferQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN,
       deferUntil: expr(`{{ $now.plus({ seconds: 60 + Math.floor(Math.random() * 61) }).toISO() }}`),
-    },
-    credentials: { rpaControlApi: newCredential('RPA Control') },
-    notes: 'Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item.',
-  },
-});
-
-// Past the deferrals allowed: a system failure with A Write May Have Gone Out on, the one way a workflow puts an item in
-// review, where a person decides. Nothing ran: its error text says so, and why.
-const DEFERRALS = `($('RPA Queue Trigger').first().json.deferrals ?? 0)`;
-const NO_CAPACITY = `'No free machine or browser session after ' + (${DEFERRALS} + 1) + ' tries over more than ' + ${DEFERRALS} + ' minutes, so nothing ran.'`;
-const completeToReview = node({
-  type: 'n8n-nodes-rpa.playwright',
-  version: 2,
-  config: {
-    name: 'Complete to review',
-    parameters: {
-      operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'system',
-      errorText: expr(`{{ ${NO_CAPACITY} + ' Run it again once one is free.' }}`),
-      submitted: true,
+      maxDeferrals: MAX_DEFERRALS,
     },
     credentials: { rpaControlApi: newCredential('RPA Control') },
     notesInFlow: true,
-    notes: 'Sends the item to review with why, where a person runs it again once a machine or browser session is free. A Write May Have Gone Out is on because that is how a workflow sends an item to review: nothing ran.',
-  },
-});
-
-const stopInReview = node({
-  type: 'n8n-nodes-base.stopAndError',
-  version: 1,
-  config: {
-    name: 'Stop: in review',
-    parameters: {
-      errorType: 'errorMessage',
-      errorMessage: expr(`{{ 'Queue item ' + $json.id + ' is in ' + $json.status + ': ' + ${NO_CAPACITY} + ' A person runs it again once one is free (Run it again on the Queues page of RPA Control\\'s console).' }}`),
-    },
-    notes: 'Ends the execution as failed, so the item that waited too long shows in Executions and an Error Workflow runs.',
+    notes: `Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After ${MAX_DEFERRALS} deferrals (Send to Review After), RPA Control puts it in review instead, where a person runs it again.`,
   },
 });
 
@@ -296,7 +246,7 @@ const howItWorks = sticky(`### Every item reaches Complete
 - **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.
 - **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.
 - **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.
-- **Deferred too often?**: after ${MAX_DEFERRALS} deferrals (the number in its condition), **Complete to review** sends the item to review with why, where a person runs it again once a machine or browser session is free.
+- After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.
 - **Complete business failure** is final: the item is never tried again.
 - **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
 - **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
@@ -322,7 +272,5 @@ export default workflow('rpa-pattern-queue-work-items', `RPA bot: ${BOT}`, { exe
   .add(refusedByARule.output(0).to(completeBusinessFailure))
   .add(refusedByARule.output(1).to(completeDone))
   .add(runSteps.output(1).to(refusedForCapacity))
-  .add(refusedForCapacity.output(0).to(deferredTooOften))
-  .add(deferredTooOften.output(0).to(completeToReview.to(stopInReview)))
-  .add(deferredTooOften.output(1).to(deferAMinuteOrTwo))
+  .add(refusedForCapacity.output(0).to(deferAMinuteOrTwo))
   .add(refusedForCapacity.output(1).to(completeSystemFailure.to(stopFailedItem)));
