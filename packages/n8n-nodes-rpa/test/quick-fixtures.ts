@@ -13,7 +13,7 @@ export const BROWSER = { playwrightBrowserApi: { mode: 'local', headless: true }
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 export const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 /** Options every quick operation shows (quick ops + all browser ops + all operations). */
-export const QUICK_COMMON_OPTIONS = ['waitUntil', 'waitFor', 'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'saveTrace', 'maxItems'];
+export const QUICK_COMMON_OPTIONS = ['waitUntil', 'waitFor', 'timeout', 'maxSeconds', 'waitForSession', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'saveTrace', 'maxItems'];
 
 /** Node parameters of a quick operation as the editor saves them. */
 export function quickParams(operation: string, fields: IDataObject = {}, options: IDataObject = {}): IDataObject {

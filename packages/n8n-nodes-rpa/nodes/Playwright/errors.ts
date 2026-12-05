@@ -71,6 +71,13 @@ export interface FailureDetails extends IDataObject {
   controlError?: string;
   outcomeUnknown?: true;
   /**
+   * Why a run was refused busy for lack of capacity, the same field for both kinds of run: `no_free_session` when the
+   * browser service took no session within Wait for a Free Browser Session, `no_free_machine` when RPA Control had no
+   * free machine within Wait for a Free Machine (beside `controlError`, which stays). Nothing ran, so `nothingWritten`
+   * is true beside it.
+   */
+  cause?: 'no_free_session' | 'no_free_machine';
+  /**
    * Present (true) only when the node knows that nothing was written: the item was refused before its run, or the run
    * reported that no write left (no submit, no write step) and its outcome is known. Absent whenever a write may have
    * gone out or the node cannot tell, so a workflow that completes a queue item treats its absence as "a write may have
@@ -88,7 +95,7 @@ export function markNothingWritten(item: { json: IDataObject }, error: NodeOpera
 /**
  * A failed run as a NodeOperationError: message `<code>: <message>`, its guidance (guidanceFor) as description. Its
  * context holds what an Error Workflow routes on, the RPA Control facts (machine, channel, controlError,
- * outcomeUnknown) included when the run went through it.
+ * outcomeUnknown) included when the run went through it, and the cause of a run refused for want of a browser session or a machine.
  */
 export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number): NodeOperationError {
   const message = `${d.code}: ${d.message}`;
@@ -101,6 +108,7 @@ export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number)
     ...(d.channel !== undefined ? { channel: d.channel } : {}),
     ...(d.controlError !== undefined ? { controlError: d.controlError } : {}),
     ...(d.outcomeUnknown ? { outcomeUnknown: true } : {}),
+    ...(d.cause !== undefined ? { cause: d.cause } : {}),
     ...(d.nothingWritten ? { nothingWritten: true } : {}),
     ...(d.evidence !== undefined ? { evidence: d.evidence } : {}),
   });

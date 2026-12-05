@@ -12,7 +12,8 @@ export const LIST_REVIEW_NEEDS_CONTROL_CREDENTIAL = 'This operation reads RPA Co
 /**
  * List Review Items: one item per work queue item in review, where a person decides it, of the queues the RPA Control
  * credential's client key names (RPA Control scopes the list by the key; the node filters nothing and holds no admin
- * key): queue, id, reference, attempt, reason (submitted or lock_expired), since, and total (how many are in review in
+ * key): queue, id, reference, attempt, deferrals (null from an RPA Control older than the count), reason (submitted,
+ * deferred or lock_expired), since, and total (how many are in review in
  * those queues, listed or not: the list holds the oldest, at most 100). Never a payload, a result or an error text. It
  * asks once, whatever the number of input items; none in review gives no item. The address must be one the instance
  * policy allows (services.control), as for List Machines.

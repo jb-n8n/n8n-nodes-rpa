@@ -14,7 +14,9 @@ import { aiPolicyFor } from '../policy.js';
 import { executionPolicy } from '../policy-gate.js';
 import { configErrorItem, dataItem, failureItem, OUTPUT_NOT_BUILT, repairedStepsItem } from '../output.js';
 import { codeSettingsFor } from './codeWorkflow.js';
-import { browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData } from './common.js';
+import {
+  browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, readSessionWaitMs, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData,
+} from './common.js';
 import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopSession, runDesktopStepsItem } from './runDesktopSteps.js';
 import { ONE_SESSION } from '../description/runSteps.js';
 import {
@@ -91,7 +93,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   // Routed by the steps' own (signed) surface: desktop steps run on the desktop runner, never in a browser.
   if (p.steps.kind === 'steps' && engine.isDesktopDocument(p.steps.raw)) return await runDesktopStepsItem(ctx, engine, i, p, deps, trail);
   try {
-    endpoint = await browserEndpoint(ctx, i, BROWSER_STEPS_NEED_BROWSER_CREDENTIAL);
+    endpoint = { ...(await browserEndpoint(ctx, i, BROWSER_STEPS_NEED_BROWSER_CREDENTIAL)), sessionWaitMs: readSessionWaitMs(ctx, i) };
     // A CDP connection cannot read downloaded files: stored steps with a download, or a first run asked for an Expected File.
     refuseCdpDownload(engine, endpoint, (p.steps.kind === 'steps' && hasDownloadStep(p.steps.raw)) || (p.steps.kind === 'empty' && p.aiRepair && expectedDownload(engine, p.expectedFile) !== undefined));
     if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));
@@ -132,13 +134,16 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   };
 
   const budgetMs = p.common.maxSeconds * 1000;
+  // The wait for a free browser session comes before the budget (the engine starts Max Seconds once it has a session):
+  // the Site Login's lock is held through both.
+  const heldMs = budgetMs + (endpoint.sessionWaitMs ?? 0);
   let policy: PortalPolicy;
   let guardFor: ((store: GuardStore) => GuardSpec) | undefined;
   try {
     policy = policyFor({
       siteLogin, url: p.startUrl || undefined, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, operation: 'runSteps',
     });
-    guardFor = siteLogin && siteLoginId ? siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, budgetMs) : undefined;
+    guardFor = siteLogin && siteLoginId ? siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, heldMs) : undefined;
   } catch (error) {
     if (error instanceof UrlPolicyError) return failure({ code: 'policy_violation', message: error.message });
     return configError(errorMessage(error), id.name);

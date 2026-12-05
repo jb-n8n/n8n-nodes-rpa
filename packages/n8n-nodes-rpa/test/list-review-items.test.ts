@@ -15,7 +15,7 @@ import { harness } from './harness.js';
 
 const newKey = () => `rpa_ck_${randomBytes(32).toString('base64url')}`;
 
-interface Item { queue: string; id: string; reference?: string; attempt: number; reason: string; since: string }
+interface Item { queue: string; id: string; reference?: string; attempt: number; deferrals?: number; reason: string; since: string }
 const item = (id: string, over: Partial<Item> = {}): Item => ({ queue: 'invoices', id, reference: `INV-${id}`, attempt: 2, reason: 'lock_expired', since: '2026-12-03T09:30:00.000Z', ...over });
 
 interface Seen { method: string; path: string; authorization?: string }
@@ -74,13 +74,25 @@ describe('List Review Items', () => {
     expect(fields).toEqual(['operation']);
   });
 
-  it('outputs one item per item in review: queue, id, reference (null when none), attempt, reason, since and total', async () => {
+  it('outputs one item per item in review: queue, id, reference (null when none), attempt, deferrals (null when RPA Control does not send it), reason, since and total', async () => {
     const key = newKey();
-    const control = await fakeControl({ [key]: { items: [item('42'), item('43', { reference: undefined, reason: 'submitted', attempt: 1, queue: 'orders' })], total: 7 } });
+    const control = await fakeControl({
+      [key]: {
+        items: [
+          item('42', { deferrals: 0 }), item('43', { reference: undefined, reason: 'submitted', attempt: 1, queue: 'orders', deferrals: 2 }),
+          item('44', { reason: 'deferred', attempt: 0, deferrals: 30 }), item('45'), item('46', { deferrals: -1 }),
+        ],
+        total: 7,
+      },
+    });
     const [data] = await run(control.credential(key));
     expect(data.map((i) => i.json)).toEqual([
-      { queue: 'invoices', id: '42', reference: 'INV-42', attempt: 2, reason: 'lock_expired', since: '2026-12-03T09:30:00.000Z', total: 7 },
-      { queue: 'orders', id: '43', reference: null, attempt: 1, reason: 'submitted', since: '2026-12-03T09:30:00.000Z', total: 7 },
+      { queue: 'invoices', id: '42', reference: 'INV-42', attempt: 2, deferrals: 0, reason: 'lock_expired', since: '2026-12-03T09:30:00.000Z', total: 7 },
+      { queue: 'orders', id: '43', reference: null, attempt: 1, deferrals: 2, reason: 'submitted', since: '2026-12-03T09:30:00.000Z', total: 7 },
+      { queue: 'invoices', id: '44', reference: 'INV-44', attempt: 0, deferrals: 30, reason: 'deferred', since: '2026-12-03T09:30:00.000Z', total: 7 },
+      // An RPA Control older than the count, and a count that is not one: null.
+      { queue: 'invoices', id: '45', reference: 'INV-45', attempt: 2, deferrals: null, reason: 'lock_expired', since: '2026-12-03T09:30:00.000Z', total: 7 },
+      { queue: 'invoices', id: '46', reference: 'INV-46', attempt: 2, deferrals: null, reason: 'lock_expired', since: '2026-12-03T09:30:00.000Z', total: 7 },
     ]);
     expect(Object.keys(data[0].json)).toEqual([...CONTROL_REVIEW_FIELDS]);
     expect(data.every((i) => i.pairedItem !== undefined)).toBe(true);

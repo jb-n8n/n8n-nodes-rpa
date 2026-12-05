@@ -315,7 +315,7 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
   });
 
   /** A List Review Items item, as the node gives it (CONTROL_REVIEW_FIELDS). */
-  const inReview = (id: string, over: Json = {}): Json => ({ queue: 'invoices', id, reference: `INV-${id}`, attempt: 2, reason: 'lock_expired', since: ago(1), total: 1, ...over });
+  const inReview = (id: string, over: Json = {}): Json => ({ queue: 'invoices', id, reference: `INV-${id}`, attempt: 2, deferrals: 0, reason: 'lock_expired', since: ago(1), total: 1, ...over });
   const decide = (id: string) => `Decide it on the console's Queues page, or with: control item resolve ${id} --to new|done|failed`;
 
   it('an item in review: mailed once when it goes to review, with its queue, id, reference, attempt, why and how to decide it; closed without a mail', async () => {
@@ -335,6 +335,18 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
   it('a system failure after a write says that "new" may make the write twice; an item with no reference names none', async () => {
     const out = await one([machine('win-01')], undefined, [inReview('7', { reason: 'submitted', reference: null, attempt: 1 })]);
     expect(out?.text).toBe(`Began (1):\n- Item 7 of queue invoices went to review on attempt 1: its bot reported a system failure after a write may have gone out, so "new" may make that write twice. ${decide('7')}\n\nOpen now: 1.`);
+  });
+
+  it('an item deferred too often says nothing ran and there is nothing to check first; a reason the text does not know is named as it is', async () => {
+    const out = await one([machine('win-01')], undefined, [inReview('9', { reason: 'deferred', attempt: 0, deferrals: 30 })]);
+    expect(out?.text).toBe(`Began (1):\n- Item 9 (reference INV-9) of queue invoices went to review: its workflow deferred it 30 times because no machine or browser session was free, and then gave up: nothing ran on its last try, so there is nothing to check before "new" runs it again. ${decide('9')}\n\nOpen now: 1.`);
+    staticData.open = {};
+    const once = await one([machine('win-01')], undefined, [inReview('10', { reason: 'deferred', attempt: 0, deferrals: 1 })]);
+    expect(once?.text).toContain('its workflow deferred it 1 time because');
+    staticData.open = {};
+    const unknown = await one([machine('win-01')], undefined, [inReview('11', { reason: 'paused' })]);
+    expect(unknown?.text).toContain('went to review on attempt 2: RPA Control gave the reason paused.');
+    expect(unknown?.text).not.toContain('lock ran out');
   });
 
   it('a backlog: 250 items to review at once is one mail of 50 lines that says how many wait; the rest are mailed as those are decided, and the state holds the listed 100 only', async () => {

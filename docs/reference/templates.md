@@ -612,11 +612,14 @@ hand in the editor).
   disk is not in the machine list: RPA Control refuses its second connection and writes the audit event
   `machine.duplicate`, marked `alert: true`, for your audit receiver to alert on ([Audit events](audit-events.md)).
 - **A work queue item in review**, in the same check and the same mail: an item a person must decide, because its bot
-  reported a system failure after a write may have gone out (`submitted`) or its lock ran out before its bot reported a
-  result (`lock_expired`). **List review items** reads the items in review of the queues the client key names (the
-  oldest 100: [List Review Items](operations.md#list-review-items)). Each is mailed once, when it shows up, with its
-  queue, id, reference, attempt and reason, and the two ways to decide it: the console's **Queues** page, or
+  reported a system failure after a write may have gone out (`submitted`), its workflow deferred it as often as it
+  allows and gave up (`deferred`), or its lock ran out before its bot reported a result (`lock_expired`). **List review
+  items** reads the items in review of the queues the client key names (the oldest 100:
+  [List Review Items](operations.md#list-review-items)). Each is mailed once, when it shows up, with its queue, id,
+  reference, attempt and reason, and the two ways to decide it: the console's **Queues** page, or
   `control item resolve <id> --to new|done|failed`. For `submitted`, the line says that `new` may make the write twice.
+  For `deferred`, it says how many times the item was deferred, that nothing ran on its last try, and that there is
+  nothing to check before `new` runs it again. A reason the mail does not know is named as RPA Control gives it.
   Nothing is mailed when it leaves review. When more than 100 are in review, the mail says how many, and the others are
   mailed as the oldest are decided. An item whose claimer reports late, after it went to review, can leave the oldest
   100 and is mailed once more, with its new reason, when it comes back. When **List review items** cannot read RPA

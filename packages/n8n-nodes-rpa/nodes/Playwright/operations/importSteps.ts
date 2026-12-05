@@ -634,7 +634,8 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   let ran: GuardedResult<Ran>;
   try {
     if (siteLogin && siteLoginId) {
-      const guard = siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, budgetMs + TOTP_WAIT_MS)(await openGuardStore(ctx, i, deps));
+      // The engine's wait for a free browser session (SESSION_WAIT_MS: Import Steps sets none) comes before the budget.
+      const guard = siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, engine.SESSION_WAIT_MS + budgetMs + TOTP_WAIT_MS)(await openGuardStore(ctx, i, deps));
       ran = await runGuarded<Ran>(ctx, {
         guard,
         // Given back when the try did not reach the sign-in (nothing typed): no step ran, or a step before it or the
@@ -780,9 +781,10 @@ async function adoptAll(
   // The instance policy's ai: the engine runs a draft without AI repair when it says "off" (effectiveAi).
   const aiPolicy = aiPolicyFor(await executionPolicy(ctx));
   const budgetMs = p.common.maxSeconds * 1000;
-  // An adoption runs the draft and then proves it with its own budget, and may wait for a fresh TOTP window before each:
-  // the lock lasts that long.
-  const guardFor = siteLogin && siteLoginId ? siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, 2 * budgetMs + 2 * TOTP_WAIT_MS) : undefined;
+  // An adoption waits for a free browser session (SESSION_WAIT_MS, before the run's budget), runs the draft and then
+  // proves it with its own budget (its wait inside it), and may wait for a fresh TOTP window before each: the lock
+  // lasts that long.
+  const guardFor = siteLogin && siteLoginId ? siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, engine.SESSION_WAIT_MS + 2 * budgetMs + 2 * TOTP_WAIT_MS) : undefined;
   const signal = ctx.getExecutionCancelSignal();
   const outcomes: DraftOutcome[] = [];
   /** Set once a step list failed on its one-time code: the item's later step lists sign in no more. */

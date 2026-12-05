@@ -74,7 +74,7 @@ test('the queue pages write hostile queue names and references escaped, with no 
   const list = htmlText(queuesBody({ queues: [queue], total: 1, query: firstPage, nowMs: NOW }));
   assertEscaped(list, 'queues');
   assert.ok(list.includes(`href="/console/queues/review?queue=${new URLSearchParams({ queue: HOSTILE }).toString().slice('queue='.length).replace(/'/g, '&#39;')}"`), 'the name goes into the link encoded');
-  const item = { id: '42', reference: HOSTILE, attempt: 1, reason: 'submitted', since: '2026-12-03T10:00:00.000Z' };
+  const item = { id: '42', reference: HOSTILE, attempt: 1, deferrals: 0, reason: 'submitted', since: '2026-12-03T10:00:00.000Z' };
   assertEscaped(htmlText(reviewBody({ queue: { name: HOSTILE }, items: [item], total: 1, query: firstPage, session: admin })), 'review');
   assertEscaped(htmlText(resolveBody({ ...item, queue: HOSTILE }, { csrf: admin.csrf, retentionDays: 30 })), 'resolve');
   assertEscaped(renderPage(`In review in ${HOSTILE}`, ''), 'the title');
@@ -99,33 +99,38 @@ test('the list: each status counted up to 10,000, the oldest ready item\'s age i
   assert.match(htmlText(queuesBody({ queues: [], total: 0, query: { ...firstPage, prefix: 'x' } })), /No queue matches this search/);
 });
 
-test('in review: why in words, the latest known reason; only an admin gets Resolve, and resolving is the admin\'s right', () => {
+test('in review: why in words, the latest known reason, the deferrals beside the attempt; only an admin gets Resolve, and resolving is the admin\'s right', () => {
   assert.equal(CONSOLE_RIGHTS['items.resolve'], 'admin');
   // Every right there is: one that no page uses is not kept, so none grants anything by accident.
   assert.deepEqual(Object.keys(CONSOLE_RIGHTS).sort(), [
     'client-keys.create', 'client-keys.revoke', 'client-keys.revoke-value', 'client-keys.rotate', 'items.resolve', 'machines.approve', 'machines.release',
     'machines.revoke', 'queues.create', 'sessions.end', 'tokens.create', 'tokens.revoke', 'view',
   ]);
-  assert.deepEqual(REVIEW_REASONS, { submitted: 'Failed after a write may have gone out', lock_expired: 'Its lock ran out with no result' });
+  assert.deepEqual(REVIEW_REASONS, {
+    submitted: 'Failed after a write may have gone out', deferred: 'Deferred too often: nothing ran on its last try', lock_expired: 'Its lock ran out with no result',
+  });
   const items = [
-    { id: '7', reference: 'INV-7', attempt: 2, reason: 'submitted', since: '2026-12-03T10:00:00.000Z' },
-    { id: '8', reference: null, attempt: 1, reason: 'lock_expired', since: '2026-12-03T10:05:00.000Z' },
+    { id: '7', reference: 'INV-7', attempt: 2, deferrals: 3, reason: 'submitted', since: '2026-12-03T10:00:00.000Z' },
+    { id: '8', reference: null, attempt: 1, deferrals: 0, reason: 'lock_expired', since: '2026-12-03T10:05:00.000Z' },
+    { id: '9', reference: 'INV-9', attempt: 0, deferrals: 30, reason: 'deferred', since: '2026-12-03T10:10:00.000Z' },
   ];
-  const body = (session) => htmlText(reviewBody({ queue: { name: 'invoices' }, items, total: 2, query: firstPage, session }));
+  const body = (session) => htmlText(reviewBody({ queue: { name: 'invoices' }, items, total: 3, query: firstPage, session }));
   for (const session of [viewer, operator]) {
     assert.doesNotMatch(body(session), /\/resolve|>Actions<|method="post"/, session.role);
     assert.match(body(session), /resolving an item needs the admin role/);
   }
   const a = body(admin);
-  assert.match(a, /<th scope="row"><code>7<\/code><\/th><td>INV-7<\/td><td>2<\/td><td>Failed after a write may have gone out<\/td><td><time datetime="2026-12-03T10:00:00.000Z">/);
-  assert.match(a, /<th scope="row"><code>8<\/code><\/th><td><span class="muted">none<\/span><\/td><td>1<\/td><td>Its lock ran out with no result<\/td>/);
+  assert.match(a, /<th scope="col">Attempt<\/th><th scope="col">Deferrals<\/th><th scope="col">Why<\/th>/);
+  assert.match(a, /<th scope="row"><code>7<\/code><\/th><td>INV-7<\/td><td>2<\/td><td>3<\/td><td>Failed after a write may have gone out<\/td><td><time datetime="2026-12-03T10:00:00.000Z">/);
+  assert.match(a, /<th scope="row"><code>8<\/code><\/th><td><span class="muted">none<\/span><\/td><td>1<\/td><td>0<\/td><td>Its lock ran out with no result<\/td>/);
+  assert.match(a, /<th scope="row"><code>9<\/code><\/th><td>INV-9<\/td><td>0<\/td><td>30<\/td><td>Deferred too often: nothing ran on its last try<\/td>/);
   assert.match(a, /<a href="\/console\/items\/7\/resolve">Resolve<span class="visually-hidden"> item 7<\/span><\/a>/);
   assert.match(a, /The reason is the latest known one/);
   assert.doesNotMatch(a, /method="post"/, 'the list changes nothing: Resolve opens a page first');
 });
 
 test('the resolve page says what each choice does, and warns that running the item again may repeat the write', () => {
-  const submitted = { id: '7', queue: 'invoices', reference: 'INV-7', attempt: 2, reason: 'submitted', since: '2026-12-03T10:00:00.000Z' };
+  const submitted = { id: '7', queue: 'invoices', reference: 'INV-7', attempt: 2, deferrals: 3, reason: 'submitted', since: '2026-12-03T10:00:00.000Z' };
   const [again, done, failed] = resolveChoices(submitted).map(([to, label, text]) => [to, label, htmlText(text)]);
   assert.deepEqual([again[0], again[1], done[0], done[1], failed[0], failed[1]], ['new', 'Run it again', 'done', 'Mark it done', 'failed', 'Mark it failed']);
   assert.match(again[2], /as attempt 3\. <strong>The run said a write may have gone out, so running the item again may do that write twice\.<\/strong>/);
@@ -133,6 +138,8 @@ test('the resolve page says what each choice does, and warns that running the it
   assert.match(failed[2], /Nothing runs it again, and it counts as a system failure/);
   const page = htmlText(resolveBody(submitted, { csrf: admin.csrf, retentionDays: 30 }));
   assert.match(page, /The run reported a system failure after a write may have gone out/);
+  assert.match(page, /<dt>Attempt<\/dt><dd>2<\/dd><dt>Deferrals<\/dt><dd>3<\/dd><dt>Why<\/dt>/);
+  assert.match(page, /may hold the change already\. Check the target system first, then choose\./);
   for (const to of ['new', 'done', 'failed']) {
     assert.match(page, new RegExp(`<form class="inline" method="post" action="/console/items/7/resolve"><input type="hidden" name="csrf" value="${admin.csrf}"><input type="hidden" name="to" value="${to}"><button type="submit"[^>]* aria-describedby="choice-${to}">`), to);
   }
@@ -142,6 +149,15 @@ test('the resolve page says what each choice does, and warns that running the it
   assert.match(expired, /The run's result is unknown: it may have done all, part or none of its work/);
   assert.match(expired, /<strong>The run's result is unknown, so running the item again may repeat work it did\.<\/strong>/);
   assert.doesNotMatch(expired, /write twice/);
+  assert.match(expired, /Check the target system first, then choose\./);
+  // Deferred too often: nothing ran on its last try, so there is nothing to check first, and no warning.
+  const deferred = { ...submitted, attempt: 0, deferrals: 30, reason: 'deferred' };
+  const late = htmlText(resolveBody(deferred, { csrf: admin.csrf, retentionDays: 1 }));
+  assert.match(late, /<dt>Attempt<\/dt><dd>0<\/dd><dt>Deferrals<\/dt><dd>30<\/dd><dt>Why<\/dt><dd>Deferred too often: nothing ran on its last try<\/dd>/);
+  assert.match(late, /Its workflow deferred it 30 times because no machine or browser session was free, and then gave up\. Nothing ran on its last try, so there is nothing to check in the target system first\. Run it again once a machine or browser session is free\./);
+  assert.doesNotMatch(late, /Check the target system first|write twice|<strong>/);
+  assert.match(htmlText(resolveChoices(deferred)[0][2]), /as attempt 1\. Nothing ran on its last try, and it may be deferred as often again\./);
+  assert.match(htmlText(resolveBody({ ...deferred, deferrals: 1 }, { csrf: admin.csrf, retentionDays: 1 })), /deferred it 1 time because/);
   assert.match(STYLESHEET, /ul\.choices\{/);
 });
 
@@ -275,21 +291,24 @@ test('queues: the counts per status and the oldest ready item, 100 to a page by 
   });
 });
 
-test('queues: a queue\'s items in review with why and since when; no payload, result, error text or lock token on any page', { skip: dbSkip, timeout: 60_000 }, async (t) => {
+test('queues: a queue\'s items in review with why (a deferred one too) and since when; no payload, result, error text or lock token on any page', { skip: dbSkip, timeout: 60_000 }, async (t) => {
   await withQueuePages(async (env) => {
     const { base, pool, signedIn } = env;
     const { submitted, expired, tokens } = await twoInReview(env);
+    // A third, deferred 30 times before its workflow's defer sent it to review (outcome deferred, its attempt given back).
+    const deferred = (await pool.query("INSERT INTO items (queue, reference, status, attempts, deferrals, outcome) VALUES ('invoices', 'INV-3', 'review', 0, 30, 'deferred') RETURNING id::text AS id")).rows[0];
     // An item of the hostile queue, in review, with a hostile reference (written directly: the add route refuses it).
     const hostile = (await pool.query("INSERT INTO items (queue, reference, status, attempts, outcome, failure_kind, payload) VALUES ($1, $1, 'review', 1, 'system', 'system', $2) RETURNING id::text AS id", [HOSTILE, JSON.stringify({ m: MARKER })])).rows[0].id;
     const v = await signedIn('viewer');
     const a = await signedIn('admin');
     const list = await page(base, '/console/queues', v);
-    assert.match(list.body, /<a href="\/console\/queues\/review\?queue=invoices">2<span/);
+    assert.match(list.body, /<a href="\/console\/queues\/review\?queue=invoices">3<span/);
     const review = await page(base, '/console/queues/review?queue=INVOICES', v);
     assertPage(review, 200, 'in review, the name without regard to case');
-    assert.match(review.body, /<h1>In review in invoices \(2\)<\/h1>/);
-    assert.match(review.body, new RegExp(`<code>${submitted.id}</code></th><td>INV-1</td><td>1</td><td>Failed after a write may have gone out</td><td><time`));
-    assert.match(review.body, new RegExp(`<code>${expired.id}</code></th><td>INV-2</td><td>1</td><td>Its lock ran out with no result</td><td><time`));
+    assert.match(review.body, /<h1>In review in invoices \(3\)<\/h1>/);
+    assert.match(review.body, new RegExp(`<code>${submitted.id}</code></th><td>INV-1</td><td>1</td><td>0</td><td>Failed after a write may have gone out</td><td><time`));
+    assert.match(review.body, new RegExp(`<code>${expired.id}</code></th><td>INV-2</td><td>1</td><td>0</td><td>Its lock ran out with no result</td><td><time`));
+    assert.match(review.body, new RegExp(`<code>${deferred.id}</code></th><td>INV-3</td><td>0</td><td>30</td><td>Deferred too often: nothing ran on its last try</td><td><time`));
     assert.doesNotMatch(review.body, /\/resolve/, 'no Resolve for a viewer');
     const forAdmin = await page(base, '/console/queues/review?queue=invoices', a);
     assert.match(forAdmin.body, new RegExp(`<a href="/console/items/${submitted.id}/resolve">Resolve`));
@@ -298,8 +317,13 @@ test('queues: a queue\'s items in review with why and since when; no payload, re
     assertEscaped(hostileReview.body, 'a hostile queue and reference');
     const confirm = await page(base, `/console/items/${hostile}/resolve`, a);
     assertEscaped(confirm.body, 'the resolve page of a hostile item');
+    const confirmSubmitted = await page(base, `/console/items/${submitted.id}/resolve`, a);
+    assert.match(confirmSubmitted.body, /<dt>Attempt<\/dt><dd>1<\/dd><dt>Deferrals<\/dt><dd>0<\/dd>/);
+    const confirmDeferred = await page(base, `/console/items/${deferred.id}/resolve`, a);
+    assert.match(confirmDeferred.body, /<dt>Attempt<\/dt><dd>0<\/dd><dt>Deferrals<\/dt><dd>30<\/dd><dt>Why<\/dt><dd>Deferred too often: nothing ran on its last try<\/dd>/);
+    assert.match(confirmDeferred.body, /there is nothing to check in the target system first/);
     for (const [where, r] of [['list', list], ['review', review], ['review (admin)', forAdmin], ['hostile', hostileReview], ['confirm', confirm],
-      ['confirm (submitted)', await page(base, `/console/items/${submitted.id}/resolve`, a)], ['confirm (expired)', await page(base, `/console/items/${expired.id}/resolve`, a)]]) {
+      ['confirm (submitted)', confirmSubmitted], ['confirm (deferred)', confirmDeferred], ['confirm (expired)', await page(base, `/console/items/${expired.id}/resolve`, a)]]) {
       assert.ok(!r.body.includes(MARKER), `${where}: no payload, result or error text`);
       for (const token of tokens) assert.ok(!r.body.includes(token), `${where}: no lock token`);
     }

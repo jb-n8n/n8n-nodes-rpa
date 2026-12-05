@@ -36,8 +36,13 @@ export const PLAYWRIGHT_VERSION = '1.63.0';
 export const CONNECT_TIMEOUT_MS = 10_000;
 /** The same for an endpoint with a certificate fingerprint: its machine may sign a user in before it answers (5 to 16 s measured). */
 const PINNED_CONNECT_TIMEOUT_MS = 60_000;
-/** How long a Browser Server connection waits for a free session by default (BrowserEndpoint.sessionWaitMs). */
+/**
+ * How long a Browser Server connection waits for a free session when the caller sets no wait (BrowserEndpoint.sessionWaitMs):
+ * the places where a person waits at a form (Import Steps, Test connection). Run Steps and the quick operations set their own.
+ */
 export const SESSION_WAIT_MS = 60_000;
+/** After the gate's busy or draining answer the engine asks again after about this long (±20 % jitter, no growth). */
+const SESSION_RETRY_MS = 1_000;
 /** The longest Session.idle() waits for pending address checks. */
 const IDLE_MAX_MS = 2_000;
 /** The longest the redirect watchdog waits for the redirect guard's word on a hop that writes. */
@@ -51,8 +56,9 @@ export class BrowserUnavailableError extends Error {
 }
 
 /**
- * The browser service's gate had no free session for the whole session wait, or the run was cancelled or
- * ran out of time while waiting. The gate checks the token before capacity, so the token was accepted.
+ * The browser service's gate took no session for the whole session wait (its last answer busy or draining, which the
+ * lanes report alike: the code busy, cause no_free_session), or the run was cancelled or ran out of time while waiting.
+ * The gate checks the token before capacity, so the token was accepted.
  */
 export class NoFreeSessionError extends BrowserUnavailableError {
   constructor(message: string) {
@@ -444,8 +450,11 @@ const GATE_POLICY_REQUIRED = /\s403\b[^\n]*\n\s*rpa-browser policy_invalid\b/;
 const GATE_NO_SESSION = /\s503\b[^\n]*\n\s*rpa-browser (?:busy|draining)\b/;
 const gateHasNoSession = (err: unknown) => GATE_NO_SESSION.test(err instanceof Error ? err.message : String(err));
 
-/** The backoff before the next connect: 1 s, 2 s, 4 s, then 5 s each time, ±20 % jitter. `random` is in [0, 1]. */
-const backoffMs = (attempt: number, random: number) => Math.round(([1000, 2000, 4000][attempt] ?? 5000) * (0.8 + 0.4 * random));
+/**
+ * The pause before the next connect: SESSION_RETRY_MS ±20 % (0.8 to 1.2 s), the same each time, so a freed session is
+ * taken within about a second and runs that wait together spread out instead of asking in step. `random` is in [0, 1].
+ */
+const retryMs = (random: number) => Math.round(SESSION_RETRY_MS * (0.8 + 0.4 * random));
 
 /** Resolves after `ms`, or as soon as the signal aborts. */
 const sleepUnlessAborted = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
@@ -465,10 +474,15 @@ export interface SessionWaitSeams {
   random?: () => number;
 }
 
+/** The endpoint's session wait in ms: sessionWaitMs when it is a number (0 or more), else SESSION_WAIT_MS. */
+const sessionWaitOf = (e: Pick<BrowserEndpoint, 'sessionWaitMs'>): number =>
+  typeof e.sessionWaitMs === 'number' && Number.isFinite(e.sessionWaitMs) ? Math.max(0, e.sessionWaitMs) : SESSION_WAIT_MS;
+
 /**
- * connect(), and for a Browser Server endpoint whose gate has no free session, connect again with backoff. The
- * sleeps never add up to more than the session wait, nor run past the run's deadline or its cancellation; then the
- * session wait fails with noFreeBrowserSession. Every other error is thrown at once, as before.
+ * connect(), and for a Browser Server endpoint whose gate has no free session, connect again about every second
+ * (retryMs). The sleeps never run past the session wait, nor past `deadlineMs` when one is given, and stop at once when
+ * the run is cancelled; then the wait fails with NoFreeSessionError (busy or draining alike). A wait of 0 is one
+ * attempt. Every other error is thrown at once, as before.
  */
 async function connectWaiting(
   e: BrowserEndpoint, policy: PortalPolicy, pins: Map<string, string>,
@@ -478,17 +492,16 @@ async function connectWaiting(
   const sleep = opts.seams?.sleep ?? sleepUnlessAborted;
   const random = opts.seams?.random ?? Math.random;
   const started = now();
-  const wait = typeof e.sessionWaitMs === 'number' && Number.isFinite(e.sessionWaitMs) ? Math.max(0, e.sessionWaitMs) : SESSION_WAIT_MS;
-  const end = Math.min(started + wait, opts.deadlineMs ?? Infinity);
+  const end = Math.min(started + sessionWaitOf(e), opts.deadlineMs ?? Infinity);
   const noSession = () => new NoFreeSessionError(noFreeBrowserSession(shownEndpoint(e.wsUrl), Math.round((now() - started) / 1000)));
-  for (let attempt = 0; ; attempt++) {
+  for (;;) {
     try {
       return await connect(e, policy, pins, opts.connectServer);
     } catch (err) {
       if (e.mode !== 'playwright' || !gateHasNoSession(err)) throw err;
       const left = end - now();
       if (left <= 0 || opts.signal?.aborted) throw noSession();
-      await sleep(Math.min(backoffMs(attempt, Math.min(1, Math.max(0, random()))), left), opts.signal);
+      await sleep(Math.min(retryMs(Math.min(1, Math.max(0, random()))), left), opts.signal);
       // Cancelled during the sleep: no further connect (the lanes report the cancellation).
       if (opts.signal?.aborted) throw noSession();
     }

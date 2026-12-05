@@ -6,8 +6,8 @@
 // so this asks for the right a claim needs; a key that names no queue gets an empty list.
 //
 // The answer: `items`, the oldest in review first, at most QUEUE_LIMITS.maxReviewItems, each with its queue, id,
-// reference (when it has one), attempt, reason (reviewReason: submitted or lock_expired) and since (when the item last
-// changed); and `total`, how many items of those queues are in review. Never a payload, a result or an error text.
+// reference (when it has one), attempt, deferrals, reason (reviewReason: submitted, deferred or lock_expired) and since (when the
+// item last changed); and `total`, how many items of those queues are in review. Never a payload, a result or an error text.
 import { QUEUE_LIMITS } from '../protocol/limits.mjs';
 import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { foldName, foldSql } from './names.mjs';
@@ -39,7 +39,7 @@ export function reviewRoute({ pool, lookupClientKey, log }) {
     // The queues the key names, as stored: the index on (queue, status, id) serves both reads.
     const queues = `SELECT name FROM queues WHERE ${foldSql('name')} = ANY($1::text[])`;
     const { rows } = await pool.query(
-      `SELECT id, queue, reference, attempts, outcome, updated_at FROM items
+      `SELECT id, queue, reference, attempts, deferrals, outcome, updated_at FROM items
         WHERE status = 'review' AND queue IN (${queues}) ORDER BY updated_at, id LIMIT $2`,
       [named, QUEUE_LIMITS.maxReviewItems],
     );
@@ -49,6 +49,7 @@ export function reviewRoute({ pool, lookupClientKey, log }) {
       id: String(r.id),
       ...(r.reference !== null ? { reference: r.reference } : {}),
       attempt: r.attempts,
+      deferrals: r.deferrals,
       reason: reviewReason(r),
       since: new Date(r.updated_at).toISOString(),
     }));

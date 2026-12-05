@@ -822,7 +822,8 @@
     "maxPriority": 100,
     "minDeferSeconds": 30,
     "maxDeferSeconds": 2592000,
-    "maxReviewItems": 100
+    "maxReviewItems": 100,
+    "maxDeferrals": 10000
   },
   "auditLimits": {
     "maxEventBytes": 65536,

@@ -225,7 +225,7 @@ export const desktopConnectionProperties: INodeProperties[] = [
     default: WAIT_FOR_MACHINE_DEFAULT_S,
     typeOptions: { minValue: 0, maxValue: WAIT_FOR_MACHINE_MAX_S, numberPrecision: 0 },
     description:
-      'How long the run waits when every machine it may use is busy, at most 3,600 seconds. If none is free by then, nothing runs and the item fails with no_free_machine. The steps still get Options → Max Seconds after the wait, within 10 minutes in all.',
+      'How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less.',
     displayOptions: desktopConnection({ desktopConnection: ['control'] }),
   },
   {
