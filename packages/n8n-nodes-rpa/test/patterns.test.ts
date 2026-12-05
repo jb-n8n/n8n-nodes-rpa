@@ -15,6 +15,7 @@ import { loadControlProtocol } from '../nodes/Playwright/control.js';
 import { causeOf, GUIDANCE, NO_FREE_MACHINE_GUIDANCE } from '../nodes/Playwright/guidance.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { repairStopFields } from '../nodes/Playwright/operations/runDesktopSteps.js';
+import { RpaQueueTrigger } from '../nodes/RpaQueueTrigger/RpaQueueTrigger.node.js';
 import { SIGNING_REQUIRED_DESKTOP_REPAIR } from '../nodes/Playwright/policy.js';
 import { approvedStepsCall, approvedStepsPicker, RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { builderOf, patternJson, readPatterns } from '../scripts/build-patterns.mjs';
@@ -52,6 +53,8 @@ const ALL = [...NAMES, ...QUEUE_NAMES].sort();
 /** The patterns whose workflow runs the bot's steps: every one but queue-add-items. */
 const RUNS_STEPS = ALL.filter((n) => n !== 'queue-add-items');
 const TRIGGER = 'n8n-nodes-rpa.rpaQueueTrigger';
+/** The trigger's own most for Items at Once, as its field says: the queue patterns set it, so the queue's limit on runs at once decides. */
+const ITEMS_AT_ONCE_MOST = new RpaQueueTrigger().description.properties.find((p) => p.name === 'itemsAtOnce')?.typeOptions?.maxValue;
 /** Each pattern's workflow name: the bot's, and queue-add-items' after it. */
 const workflowName = (name: string, bot: string) => (name === 'queue-add-items' ? `RPA bot: ${bot}, add to queue` : `RPA bot: ${bot}`);
 const BOT = 'line-item export';
@@ -563,8 +566,8 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
   it.each(WORKERS)('%s: the RPA Queue Trigger claims one item per execution; Extend lock, then Run steps with the approved steps', (name) => {
     const w = flowOf(name);
     const trigger = byName(w, 'RPA Queue Trigger');
-    expect(trigger).toMatchObject({ type: TRIGGER, typeVersion: 1.1, parameters: { queue: '', itemsAtOnce: 1 } });
-    expect(trigger.notes).toBe('Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item.');
+    expect(trigger).toMatchObject({ type: TRIGGER, typeVersion: 1.1, parameters: { queue: '', itemsAtOnce: ITEMS_AT_ONCE_MOST } });
+    expect(trigger.notes).toBe("Claims one item of the queue per execution. The queue's limit on runs at once decides how many run at the same time: set when the queue was made, changed with control feeds set. Lower Items at Once only to keep this workflow below it. A run that finds no free machine or browser session defers its item.");
     // No other trigger: an item comes only from a claim.
     expect(w.nodes.filter((n) => /trigger/i.test(n.type)).map((n) => n.name)).toEqual(['RPA Queue Trigger']);
     expect(targets(w, 'RPA Queue Trigger')).toEqual(['Extend lock']);
@@ -586,6 +589,16 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(built.find((p) => p.name === name)!.code).not.toMatch(/rpaDesktopRunnerApi/);
     // It keeps no run log of its own: RPA Control keeps each item's outcome, error, attempts and deferrals.
     expect(JSON.stringify(w)).not.toContain(RUN_TABLE);
+  });
+
+  it('both queue workers set Items at Once to the trigger\'s own most, so the queue\'s limit on runs at once decides how many run', () => {
+    expect(ITEMS_AT_ONCE_MOST).toBeTypeOf('number');
+    for (const name of WORKERS) {
+      const p = built.find((x) => x.name === name)!;
+      expect(p.code, name).toContain(`parameters: { queue: '', itemsAtOnce: ${ITEMS_AT_ONCE_MOST} },`);
+      expect(byName(JSON.parse(p.before) as Flow, 'RPA Queue Trigger').parameters.itemsAtOnce, name).toBe(ITEMS_AT_ONCE_MOST);
+      expect(byName(flowOf(name), 'RPA Queue Trigger').parameters.itemsAtOnce, name).toBe(ITEMS_AT_ONCE_MOST);
+    }
   });
 
   it('queue-work-items runs desktop steps through RPA Control on a pool; queue-work-items-browser runs browser steps with the Site Login they were approved with', () => {
@@ -619,8 +632,9 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
       'Run steps options.codeWorkflowId', ...END_FILLS,
     ]);
     const atOnce = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.field === 'itemsAtOnce')!.why;
-    expect(atOnce('queue-work-items')).toContain('At most the number of machines in the pool and the executions n8n runs at once for this workflow');
-    expect(atOnce('queue-work-items-browser')).toContain('At most the browser sessions of the browser service, the Site Login accounts the items use (a second run of one account at the same time is refused busy, and the item deferred)');
+    for (const name of WORKERS) expect(atOnce(name), name).toContain(`${ITEMS_AT_ONCE_MOST} as it comes, the most there is, so the queue's limit on runs at once decides (set when the queue was made, changed with control feeds set).`);
+    expect(atOnce('queue-work-items')).toContain('That limit should be at most the machines of the pool and the executions n8n runs at once');
+    expect(atOnce('queue-work-items-browser')).toContain('such as to the Site Login accounts the items use when they are fewer (a second run of one account at the same time is refused busy, and the item deferred)');
     const queue = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.field === 'credentials.rpaQueueApi')!.why;
     expect(queue('queue-work-items')).toContain('Bind the same one on Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure. Run steps reads RPA Control instead.');
     expect(queue('queue-work-items-browser')).toContain('Bind the same one on Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure. Run steps runs on the browser service and does not use it.');

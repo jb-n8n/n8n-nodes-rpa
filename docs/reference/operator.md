@@ -345,8 +345,8 @@ session or machine. These n8n settings matter for runs that last minutes.
   for as long as the wait option allows, and then fail `busy` with nothing written.
 - **More workers do not add sessions.** If your n8n adds workers when its queue grows, the new workers start more RPA
   runs, and those wait for the same sessions or machines. Bound the runs in flight with a
-  [work queue](../guides/long-work.md), with Items at Once at or below the sessions or machines you have, and let the
-  browser service scale on its own figure ([Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)).
+  [work queue](../guides/long-work.md), with its limit on runs at once at or below the sessions or machines you have,
+  and let the browser service scale on its own figure ([Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)).
 - **Execution timeout.** If you set `EXECUTIONS_TIMEOUT`, keep it above the same longest run. n8n cancels an execution
   that passes it.
 

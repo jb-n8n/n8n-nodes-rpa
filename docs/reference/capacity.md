@@ -212,7 +212,9 @@ commit `f1140a14`: its weekly phases
   size in the database, and as much again for its result, until retention deletes it: a million items of 64 KiB
   with results as large are about 130 GB. A claim's answer is held in the leader's memory while it is sent: 16
   claims of 50 items of 256 KiB at once took the leader to 596 MiB. Keep payloads to what the bot needs (a
-  reference to a document, not the document), and claim large items a few at a time.
+  reference to a document, not the document), and claim large items a few at a time. A claim of the RPA Queue Trigger
+  takes up to 50 items, as many as the limit on runs at once and its **Items at Once** leave room for: with the work
+  queue patterns' 100, the limit decides, and a lower Items at Once claims fewer.
 - **Many queues share the one leader.** 19 queues drained at once at 566 items a second in all, and an item added to
   a quiet 20th queue was claimed after 3 s instead of 8 ms. No queue starved another.
 - **A deferred item is handed out after its time, never before, and how long after depends on how many fall due

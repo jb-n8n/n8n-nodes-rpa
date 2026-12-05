@@ -112,9 +112,9 @@ const rpaQueueTrigger = trigger({
   version: 1.1,
   config: {
     name: 'RPA Queue Trigger',
-    parameters: { queue: '', itemsAtOnce: 1 },
+    parameters: { queue: '', itemsAtOnce: 100 },
     credentials: { rpaQueueApi: newCredential('RPA Queue') },
-    notes: 'Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item.',
+    notes: "Claims one item of the queue per execution. The queue's limit on runs at once decides how many run at the same time: set when the queue was made, changed with control feeds set. Lower Items at Once only to keep this workflow below it. A run that finds no free machine or browser session defers its item.",
   },
 });
 // [end shared: queue item]

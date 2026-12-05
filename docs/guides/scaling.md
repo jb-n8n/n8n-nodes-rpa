@@ -36,10 +36,11 @@ purpose: more n8n workers would not run it sooner.
 ## Work queues for bursts
 
 For work that comes in bursts, put it in a work queue and let a workflow work it at a fixed rate. The patterns
-`queue-work-items` (desktop steps) and `queue-work-items-browser` (browser steps) build that workflow. Its **Items at
-Once** says how many items run at the same time: keep it at or below the machines or sessions you have. An item that
-finds no free machine or session is deferred and tried again later, and after 30 deferrals a person reviews it. See
-[Many items and long work](long-work.md#how-many-items-at-once).
+`queue-work-items` (desktop steps) and `queue-work-items-browser` (browser steps) build that workflow. The queue's
+limit on runs at once says how many items run at the same time, across every queue and workflow that feeds the same
+browser service or pool: keep it at or below the machines or sessions you have. **Items at Once** on the trigger is 100
+in the patterns, so the limit decides. An item that finds no free machine or session is deferred and tried again later,
+and after 30 deferrals a person reviews it. See [Many items and long work](long-work.md#how-many-items-at-once).
 
 The queues live in RPA Queue. A queue names what it feeds when you make it: `browser` or `pool:<name>`. The first
 queue that feeds a thing sets its limit on runs at once, and every queue that feeds it shares that limit. Set it to
