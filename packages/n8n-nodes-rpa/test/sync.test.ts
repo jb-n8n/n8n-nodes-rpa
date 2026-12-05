@@ -119,6 +119,27 @@ describe('what counts as a change somebody made, and what an update keeps', () =
     expect(byName({ nodes, connections: {} }, 'Sign steps')).toMatchObject({ id: was.id, credentials: was.credentials });
   });
 
+  it('an update of RPA: Operations keeps both its settings, Retention days and Pools that follow demand; one of 0.3.0 gets the pools empty', () => {
+    const ops: ShippedWorkflow = 'operations';
+    const to = loadShipped(ops);
+    const value = (nodes: Record<string, any>[], name: string) => byName({ nodes, connections: {} }, name).parameters.assignments.assignments[0].value;
+    const w = asInstalled(older(ops), 'w-1');
+    byName(w, 'Retention days').parameters.assignments.assignments[0].value = 30;
+    byName(w, 'Pools that follow demand').parameters.assignments.assignments[0].value = 'night, weekend';
+    const nodes = keepOf(ops)(to, w);
+    expect(value(nodes, 'Retention days')).toBe(30);
+    expect(value(nodes, 'Pools that follow demand')).toBe('night, weekend');
+    // What a person sets there is no change somebody made.
+    expect(differences(w, { nodes: keepOf(ops)(older(ops), w), connections: older(ops).connections })).toBeUndefined();
+    // 0.3.0 shipped no Pools that follow demand: the update adds it as this version has it, empty, and keeps the rest.
+    const was = asInstalled(RELEASES['0.3.0'][SHIPPED_WORKFLOWS[ops].id], 'w-2');
+    byName(was, 'Retention days').parameters.assignments.assignments[0].value = 30;
+    const up = keepOf(ops)(to, was);
+    expect(up.map((n) => n.name)).toEqual(to.nodes.map((n) => n.name));
+    expect(value(up, 'Pools that follow demand')).toBe('');
+    expect(value(up, 'Retention days')).toBe(30);
+  });
+
   it('an update keeps the Approved Steps Workflow picked on an Import Steps node, and is no change for it', () => {
     const entry: ShippedWorkflow = 'codingAgentAccess';
     const te = loadShipped(entry);

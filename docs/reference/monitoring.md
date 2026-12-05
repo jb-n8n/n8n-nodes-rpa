@@ -221,8 +221,9 @@ First find those log lines, then check that machine: its runner service and its 
 
 ## What RPA: Operations covers instead
 
-The workflow [RPA: Operations](templates.md#rpa-operations) mails a machine that is offline for over 5 minutes and each
-work queue item in review. These have no alert here, so one condition is reported once. The audit events marked
+The workflow [RPA: Operations](templates.md#rpa-operations) mails a machine that is offline for over 5 minutes (but not
+one of a pool you list in its **Pools that follow demand**, whose machines are powered off on purpose) and each work
+queue item in review. These have no alert here, so one condition is reported once. The audit events marked
 `alert: true`, such as `machine.enroll` and `machine.duplicate`, are for your audit receiver to alert on
 ([Audit events](audit-events.md#events)).
 
