@@ -13,6 +13,15 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   or pool capacity. A request to one of those paths gets the answer of a path that does not exist. The admin API, the
   `control` commands and the console refuse enrollment tokens, machines, pools, and client keys for pools or
   read-only keys. The machine metrics are left out. Nothing is deleted, and the default, `on`, changes nothing.
+- RPA Control: `entrypoint.sh init` makes the first-run files of a single-host stack: a database password, and a
+  private certificate authority with one server certificate (default name `rpa-control`, or each `--host`). The
+  authority's private key is never written, so nothing can sign a second certificate under it. A second run changes
+  nothing, a half-made set is refused with what to do, and `init --new-certificate` renews.
+- RPA Control: `entrypoint.sh queue-key <queue>[,<queue>…]`, run inside the container, makes the work queues that do
+  not exist yet and one client key that reaches those queues and nothing else, with the admin key off. It prints the
+  key alone on stdout and writes a `client-key.create` audit event with the actor `container-command`. Whoever can run
+  a command in the container can already read the database password, so this is no new right. Pools, read-only keys,
+  audit keys, tokens and machines stay with the admin key and the console.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
   Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
