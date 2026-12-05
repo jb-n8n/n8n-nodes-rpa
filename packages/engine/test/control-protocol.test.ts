@@ -165,7 +165,7 @@ describe('rpa-control/1 constants and builders', () => {
     expect(CONTROL_WORKER_LIMITS).not.toHaveProperty('maxPreAuthMessageBytes');
   });
 
-  it('cannot build a resume, which version 1 refuses', () => {
+  it('does not build a resume: the control client builds one itself, for a resumable channel', () => {
     const run: ControlRunMetadata = { workflowId: 'w1', executionId: '7', mode: 'run', hash: 'b'.repeat(64) };
     const withResume = { pool: 'finance', resume: 'a'.repeat(32), clientKey: KEY, run } as ControlConnectOptions;
     expect(outcome(() => controlConnectRequest(withResume))).toEqual({ error: { code: 'invalid_message', field: 'resume' } });

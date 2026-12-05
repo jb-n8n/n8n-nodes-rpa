@@ -1301,10 +1301,10 @@ that RPA Control signs with a key the machine trusts).
 ## For implementers
 
 The three implementations are `images/control/protocol/` (RPA Control, Node.js, no dependencies),
-`packages/engine/src/desktop/control-protocol.ts` (the engine, which is published on its own and so carries its own
-copy) and `desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs` (the RPA Supervisor, C#). The machine
-side implements everything except the work queues and the audit intake (`constants.json` lists those keys under
-`machineSide.without`).
+`packages/engine/src/desktop/control-protocol.ts` (the engine: a typed copy of the worker leg, the error answers and
+the names and limits) and `desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs` (the RPA Supervisor, C#).
+The RPA node loads RPA Control's own copy for the work queues. The machine side implements everything except the work
+queues and the audit intake (`constants.json` lists those keys under `machineSide.without`).
 
 The shared cases are in `images/control/protocol/fixtures/`: every message kind has a file of cases, each with an input
 and either the value a parser must return or the code and field it must refuse with; `constants.json` holds the names,
@@ -1315,7 +1315,7 @@ data channel open or an enrollment again after `503` `not_leader` (RPA Control a
 neither), and `audience.json` the
 audience a machine derives from a URL (RPA Control and the RPA Supervisor; a worker never derives one). The keys in `signatures.json` were
 made for the fixtures only, and every secret in the fixtures is a synthetic value. The work queue cases are in
-`fixtures/queue/`, which RPA Control and the engine run and the RPA Supervisor does not. Each implementation runs every
+`fixtures/queue/`, which RPA Control runs and the other two do not. Each implementation runs every
 file it implements:
 
 ```
