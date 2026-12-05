@@ -44,7 +44,7 @@ The node's version is not part of what is signed. The node's **Settings** tab na
 | **Wait for Element** | none | An element waited for before acting. |
 | **Timeout (Seconds)** | 30 | Per step. |
 | **Max Seconds** | 180 | The whole run, at most 600. It starts once the run has a browser session. |
-| **Wait for a Free Browser Session (Seconds)** | 300 | How long the run waits when every session of the browser service is in use, 0 to 600. 0 means one try and no waiting. The wait does not count against **Max Seconds**. If no session is free by then, nothing runs and the item fails `busy` with `(no_free_session)`. Cancelling the execution stops the wait at once. |
+| **Wait for a Free Browser Session (Seconds)** | 300 | How long the run waits when every session of the browser service is in use, 0 to 600. 0 means one try and no waiting. The wait does not count against **Max Seconds**. If no session is free by then, nothing runs and the item fails `busy` with `(no_free_session)`. Cancelling the execution stops the wait at once. A browser service that scales counts the runs waiting and starts new replicas meanwhile. On Amazon ECS that takes several minutes, so set 600 for runs that should wait for it ([Amazon ECS](../deploy/aws-ecs.md)). |
 | **Viewport** | 1280 x 800 | Width 320 to 3840, height 240 to 2160. |
 | **Also Allow These Sites** | empty | Other hosts the page may open or load files from, separated by commas. No wildcards. |
 | **Allow Private Network** | off | Allow addresses on your own network for the allowed sites. Set it directly: an expression is refused. |

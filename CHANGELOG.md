@@ -27,6 +27,17 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Changed
 
+- The browser service scales on sessions in use plus runs waiting, over capacity. Before, it scaled on sessions in use
+  alone, which never reads above full, so a burst of runs added replicas slowly. The Helm chart's KEDA query and the
+  ECS module's target tracking both use the new figure, with no new setting. Runs waiting are the gate's capacity
+  refusals per second. The gate's CloudWatch line adds `CapacityRefusals`. On ECS a scale-out takes several minutes:
+  set Wait for a Free Browser Session to 600 for runs that should wait for it.
+- Docs: n8n worker settings for long runs (shutdown time, concurrency, execution timeout) in the operator reference.
+- Docs: measured numbers for the browser service on the capacity page (memory and CPU for each session, the busy
+  answer, a freed session going to a waiting run, a stop with sessions open) and a sizing rule from them. The new
+  workflow `browser-load` measures them weekly and on demand.
+- The load workflows start on their own branch prefixes: `load/queue**` for `queue-load`, `load/browser**` for
+  `browser-load`.
 - A browser run that finds no free session within the wait fails with `busy` (`details.cause` `no_free_session`,
   `details.nothingWritten` `true`, audited as refused). Before, it failed with `browser_unavailable` after 60 seconds. A
   workflow that branches on `browser_unavailable` to catch a full browser service must branch on `busy`. A browser

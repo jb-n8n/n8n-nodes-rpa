@@ -1,6 +1,6 @@
 # aws-ecs-browser
 
-A Terraform module that attaches the RPA browser service to an existing n8n on Amazon ECS. It runs the `rpa-browser` image (Playwright's run-server behind the token gate) as an ECS service in an existing cluster, behind an internal Network Load Balancer, and scales it on session utilisation. Each task serves a fixed number of browser sessions, protects itself from scale-in while sessions are open, and drains when it stops.
+A Terraform module that attaches the RPA browser service to an existing n8n on Amazon ECS. It runs the `rpa-browser` image (Playwright's run-server behind the token gate) as an ECS service in an existing cluster, behind an internal Network Load Balancer, and scales it on sessions in use plus runs waiting. Each task serves a fixed number of browser sessions, protects itself from scale-in while sessions are open, and drains when it stops.
 
 n8n's workers connect to the service through the RPA Browser credential in Browser Server mode. Chromium never runs inside an n8n task.
 
@@ -16,7 +16,7 @@ n8n's workers connect to the service through the RPA Browser credential in Brows
   - an execution role and a task role, each with an inline policy only
 - **Service and scaling:**
   - the ECS service: private subnets, no public IP, deployment circuit breaker with rollback
-  - an Application Auto Scaling target and a target tracking policy on session utilisation
+  - an Application Auto Scaling target and a target tracking policy on sessions in use plus runs waiting
 
 ## Requirements
 
@@ -114,7 +114,7 @@ Add `--project-id <id>` to create the credential and the workflows in that n8n p
 | `sessions_per_task` | `number` | `4` | Sessions per task, 1 to 64 (`BROWSER_GATE_MAX_SESSIONS`). |
 | `min_tasks` | `number` | `1` | Fewest tasks (at least 1). |
 | `max_tasks` | `number` | `10` | Most tasks. |
-| `target_utilization_percent` | `number` | `70` | Session utilisation target tracking holds. |
+| `target_utilization_percent` | `number` | `70` | The demand target tracking holds: `100 × (sessions in use + runs waiting) / capacity` (see [Scaling](#scaling)). |
 | `max_run_seconds` | `number` | `600` | Longest run, 1 to 86400. It sets the gate's drain (`BROWSER_GATE_DRAIN_SECONDS`), the default deregistration delay (+60, at most 3600) and the listener idle timeout (+60, 60 to 6000). |
 | `require_policy` | `bool` | `false` | Refuse a browser session that sends no instance policy hash (`BROWSER_GATE_REQUIRE_POLICY`), so an n8n worker started without its policy reaches no browser. See [Services that require a policy](../../../../docs/reference/instance-policy.md#services-that-require-a-policy). |
 | `deregistration_delay_seconds` | `number` | `null` | The NLB's deregistration delay, 0 to 3600. `null` means `max_run_seconds + 60`, at most 3600. Shorter scales in and deploys faster: protection, not this delay, keeps busy tasks running. The scale-in cooldown is `max(300, delay + 180)`. |
@@ -169,18 +169,30 @@ The listener's TCP idle timeout is `max_run_seconds + 60` (60 to 6000), so a qui
 
 ### Scaling
 
-The gate writes one CloudWatch EMF line a minute to stdout (`BROWSER_GATE_EMF=on`). The awslogs driver ships it, and CloudWatch Logs turns it into two metrics:
+The service scales on sessions in use plus runs waiting. A run that finds every session in use waits up to its **Options → Wait for a Free Browser Session** (300 s by default, at most 600) and asks again about once a second. The gate answers each of those asks `busy`, so the busy refusals per second are about the number of runs waiting.
 
-- namespace `RPA/Browser`, metrics `SessionsActive` and `SessionsCapacity`
+The gate writes one CloudWatch EMF line a minute to stdout (`BROWSER_GATE_EMF=on`). The awslogs driver ships it, and CloudWatch Logs turns it into three metrics:
+
+- namespace `RPA/Browser`, metrics `SessionsActive`, `SessionsCapacity` and `CapacityRefusals` (the busy refusals since the task's previous line)
 - one dimension, `ServiceName = <cluster>/<name>` (`BROWSER_GATE_SERVICE_NAME`)
 
-Target tracking holds `100 * active / capacity` at `target_utilization_percent`. Here `active` and `capacity` are those two metrics with the statistic `Sum`.
+Target tracking holds `100 * (active + refused / 60) / capacity` at `target_utilization_percent`. Here `active`, `capacity` and `refused` are those three metrics with the statistic `Sum` over one minute, so `refused / 60` is the refusals per second. The figure goes above 100 while runs wait, so one scale-out can add the tasks they need. A node older than this release asks less often while it waits, so for its runs the waiting figure reads low.
 
-- **Why `Sum`, not `SUM()`.** Every task writes to the same series (the only dimension is the service), so `Sum` over the 1-minute period adds up every task's datapoints. The expression is then `100*SUM(active)/SUM(capacity)` across tasks. The metric math function `SUM()` would be wrong here: on a single series it returns one scalar for the whole query window ([metric math functions](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html)).
-- **Why the ratio holds.** Both values come from the same line. So if one task's line lands twice in a minute, or not at all, it moves both sums together and the ratio stays a true utilisation.
-- **Deregistering tasks still count.** Until SIGTERM, which comes only after the deregistration delay, the gate doesn't know its task is leaving. Its `SessionsCapacity` still counts while it gets no new sessions. For that window utilisation reads low: a second scale-in could overshoot, and scale-out lags a little. So the scale-in cooldown is `max(300, deregistration delay + 180)`: 840 s by default. Scale-out isn't held by that cooldown; its own cooldown is 60 s.
-- **Draining tasks**, after SIGTERM, report 0 and 0 and drop out of both sums.
-- **When every task is draining**, capacity sums to 0. CloudWatch drops a datapoint that divides by zero, so target tracking sees missing data and does nothing until a serving task reports.
+- **Why `Sum`, not `SUM()`.** Every task writes to the same series (the only dimension is the service), so `Sum` over the 1-minute period adds up every task's datapoints. The expression is then `100*(SUM(active)+SUM(refused)/60)/SUM(capacity)` across tasks. The metric math function `SUM()` would be wrong here: on a single series it returns one scalar for the whole query window ([metric math functions](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html)).
+- **Why the figure holds.** All three values come from the same line, and each line's refusals are the ones since the task's previous line, so no refusal is lost or counted twice. If one task's line lands twice in a minute, that minute has its sessions and capacity twice and the refusals of two lines. If it lands in no minute, that minute has none of the three. So the three move together, and the figure stays true as long as the refusals spread over the tasks about evenly, as they do when every task is full.
+- **Missing values.** Metric math treats a missing value as 0. A gate image older than this release writes no `CapacityRefusals`, so with only such tasks the figure is the session utilisation it was before.
+- **Deregistering tasks still count.** Until SIGTERM, which comes only after the deregistration delay, the gate doesn't know its task is leaving. Its `SessionsCapacity` still counts while it gets no new sessions. For that window the figure reads low: a second scale-in could overshoot, and scale-out lags a little. So the scale-in cooldown is `max(300, deregistration delay + 180)`: 840 s by default. Scale-out isn't held by that cooldown; its own cooldown is 60 s.
+- **Draining tasks**, after SIGTERM, report 0, 0 and 0 and drop out of all three sums.
+- **When every task is draining**, or no task writes in a minute, capacity sums to 0. CloudWatch drops a datapoint that divides by zero, so target tracking sees missing data and does nothing until a serving task reports.
+
+**How long a scale-out takes.** Several minutes, in this order:
+
+1. The gates write their lines once a minute, and the policy reads one-minute sums, so a minute ends before its figure exists.
+2. The high alarm that target tracking creates for the policy must see the figure above the target for its evaluation periods, one minute each. AWS creates and manages that alarm: `aws cloudwatch describe-alarms --alarm-name-prefix TargetTracking-service/<cluster>/<name>` shows its periods.
+3. The policy raises the desired count. ECS starts Fargate tasks, which pull the image and start the gate and the browser.
+4. The load balancer sends a task sessions once two health checks 10 s apart have passed.
+
+That can take longer than the default wait of 300 s. Set **Wait for a Free Browser Session** to 600 on the nodes whose runs should ride through a scale-out, so they wait for the new task instead of failing `busy`.
 
 ECS only stops unprotected tasks, so scale-in waits for sessions to end.
 
@@ -224,7 +236,7 @@ Each fact below was checked on 2026-10-22 against the provider changelogs, the p
 | Fargate `stopTimeout` at most 120 s; `privileged` not supported on Fargate | AWS | [ContainerDefinition](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerDefinition.html) |
 | `capabilities` supported on Fargate (`add` only from platform 1.4.0); `sharedMemorySize` not supported on Fargate | AWS | [LinuxParameters](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_LinuxParameters.html) |
 | Fargate 1.4.0 pulls images, reads secrets and ships logs through the task ENI | AWS | [Fargate task networking](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-networking.html) |
-| Metric math: `SUM()` of one series is a scalar; a division by zero drops the datapoint | AWS | [Using metric math](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html) |
+| Metric math: `SUM()` of one series is a scalar; in arithmetic a missing value is 0 (checked on 2026-12-05); a division by zero drops the datapoint | AWS | [Using metric math](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html) |
 | Fargate task sizes: the CPU/memory pairs `memory` is validated against (32768 CPU isn't offered by the module) | AWS | [Fargate task CPU and memory](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html#fargate-tasks-size) |
 | awslogs `mode = "non-blocking"` with `max-buffer-size` | AWS | [Route logs to CloudWatch (example)](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/specify-log-config.html) |
 
@@ -248,7 +260,7 @@ These go on the runbook's first-apply checklist:
 `make -C deploy check` runs `terraform fmt`, `init -backend=false`, `validate` and `terraform test` here. `terraform test` runs plan-only against a mocked AWS provider and the real random provider. Overrides make IDs, ARNs and the NLB DNS name known at plan. It asserts:
 - the security group rules: ingress, egress, DNS and metrics, plus a structural check that no other rule resources, inline rules or all-protocol rules exist
 - the drain settings: deregistration delay (default, capped and set), connection termination, unhealthy-target termination, the health check, the idle timeout, `stopTimeout` and the gate's drain time
-- the scaling policy: the expression, both metrics, their dimension and statistic, the target, and the scale-in cooldown formula
+- the scaling policy: the expression, the three metrics, their dimension and statistic, the target, and the scale-in cooldown formula
 - the log driver's non-blocking mode and buffer size, and the Fargate CPU/memory pairs
 
 The security group rules for `n8n_security_group_ids` and `platform_egress_prefix_list_ids` are keyed by position, so IDs created in the same root (unknown at plan) work. `terraform test` can't pass an unknown value between runs ("Reference to unknown value"), so this was checked in a scratch root instead: with an ID from a `terraform_data` resource, the plan succeeds, while `toset(...)` keys fail with "Invalid for_each argument".

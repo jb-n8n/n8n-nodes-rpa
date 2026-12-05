@@ -91,7 +91,7 @@ The credential's **Test** button runs on n8n's main pod, which this selector doe
 
 **The gate token never enters Terraform state.** An ephemeral `random_password` generates it at plan and apply time. `kubernetes_secret_v1.data_wo` writes it, a write-only argument (Kubernetes provider 3.2.1 or later). To rotate it, raise `data_wo_revision` and apply, restart the browser pods, then put the new token in the RPA Browser credential (the configure script leaves an existing credential as it is). `browser_token_command` reads the token from the cluster into your shell, never into Terraform.
 
-**Scaling.** The browser scales on CPU through the metrics-server that n8n's module installs (`hpa-cpu`). To scale on session use with KEDA, which n8n's module also installs, you need a Prometheus that scrapes port 9464. Then set `autoscaling.prometheus_server` and `metrics_from` on the browser module; see its README.
+**Scaling.** The browser scales on CPU through the metrics-server that n8n's module installs (`hpa-cpu`). To scale on sessions in use plus runs waiting with KEDA, which n8n's module also installs, you need a Prometheus that scrapes port 9464. Then set `autoscaling.prometheus_server` and `metrics_from` on the browser module; see its README.
 
 ## Outputs
 

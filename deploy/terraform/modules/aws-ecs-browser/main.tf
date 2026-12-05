@@ -1,7 +1,7 @@
 # Attaches the RPA browser service to an existing ECS cluster next to n8n: one task definition running the rpa-browser
-# image (Playwright's run-server behind the token gate), one service behind an internal NLB, scaled on session
-# utilisation. The gate's ECS helpers are on: task scale-in protection while sessions are open and EMF
-# metric lines on stdout for scaling.
+# image (Playwright's run-server behind the token gate), one service behind an internal NLB, scaled on sessions in use
+# plus runs waiting, over capacity (scaling.tf). The gate's ECS helpers are on: task scale-in protection while sessions
+# are open and EMF metric lines on stdout for scaling.
 #
 # Drain on ECS: scale-in and deployments skip tasks the gate protects; that is what keeps busy tasks running. A task that
 # does stop is first deregistered from the target group (no new connections; open ones are never cut, as

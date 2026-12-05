@@ -1,0 +1,5 @@
+# On top of keda.yaml: a scrape interval of 1m30s. The KEDA query's rate window for runs waiting is five intervals, so
+# 450s here (75s at the default 15s), and the PodMonitor scrapes at the same interval.
+metrics:
+  podMonitor:
+    interval: 1m30s

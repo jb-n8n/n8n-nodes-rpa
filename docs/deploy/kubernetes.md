@@ -173,7 +173,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
 Every RPA run holds one browser session from its first step to its last, and each session is its own Chromium.
 
 - **Start at 4 sessions per pod on 2 vCPU and 4 GiB**, the chart's defaults (`sessionsPerReplica: 4`, requests `cpu: 2`, `memory: 4Gi`, memory limit `4Gi`, no CPU limit: a throttled browser times out). Then measure with your real sites:
-  - Hold 4 sessions on one pod with real workflows (or the load test in section 10) and watch `kubectl top pod` or your dashboards. Memory is usually the limit. Keep the peak under about 75 % of the limit; if it goes over, lower `sessionsPerReplica` or raise memory.
+  - Hold 4 sessions on one pod with real workflows (or the load test in section 10) and watch `kubectl top pod` or your dashboards. Watch both: heavy sites run out of memory first, and on a light page the measured limit was CPU ([Capacity: Browser service](../reference/capacity.md#browser-service)). Keep the peak under about 75 % of the limit; if it goes over, lower `sessionsPerReplica` or raise memory.
   - CPU peaks while pages load. Keep the CPU request at about what 4 loading pages use, so the scheduler places pods where they fit.
 - **`/tmp`** (`tmpVolume.sizeLimit`, 2Gi) holds Chromium's profiles, downloads and caches. A pod that writes more than the limit is **evicted at once, with no drain**, and its sessions end. Raise it for runs that download large files. With `tmpVolume.medium: Memory` it counts against the memory limit.
 - **Capacity on both sides.** Total sessions = `autoscaling.max × sessionsPerReplica` (40 by default). n8n can start at most `workers × worker concurrency` RPA runs at once; keep that at or below the browser's capacity. A run that finds every session in use waits up to **Options → Wait for a Free Browser Session** (300 s unless set, at most 600), asking again about every second, then fails `busy` (`no_free_session`) with nothing written, so excess runs fail rather than hang. The wait comes before the run's **Max Seconds**, and a run that waits holds its n8n worker slot.
@@ -210,15 +210,23 @@ Every RPA run holds one browser session from its first step to its last, and eac
 
 | Mode | When | Signal |
 |---|---|---|
-| `keda` | Default once a Prometheus is set (`autoscaling.prometheus.serverAddress` in the chart, `autoscaling.prometheus_server` in the module) | Session utilisation: `sum(active) / sum(capacity)` over this release's pods that aren't draining, target 0.7 |
+| `keda` | Default once a Prometheus is set (`autoscaling.prometheus.serverAddress` in the chart, `autoscaling.prometheus_server` in the module) | Demand: sessions in use plus runs waiting, over capacity, target 0.7 (see below) |
 | `hpa-cpu` | Default without Prometheus | CPU at 70 % of the request |
 | `none` | Fixed size | `replicas` (in the module, `autoscaling.min`) |
 
-**Runs that wait for a new pod.** With room on the nodes, a new pod usually serves within a few minutes of the
-release filling up (KEDA polls every 15 s, then the pod starts and turns Ready). The default **Options → Wait for a
-Free Browser Session** of 300 s covers that, so runs that meet a full release wait for the new pod instead of failing
-`busy`. When the cluster must add a node first, the scale-out takes longer: raise the wait, up to 600 s, on the nodes
-that may meet it.
+**How `keda` scales.** The service scales on sessions in use plus runs waiting. A run that finds every session in use
+waits up to its **Options → Wait for a Free Browser Session** and asks again about once a second. The gate answers each
+ask `busy` and counts it in `rpa_browser_refused_total{reason="capacity"}`, so the refusals per second are about the
+number of runs waiting. KEDA's query is `(sessions in use + capacity refusals per second) / capacity` over this
+release's pods. Draining pods count neither sessions nor capacity. The figure goes above 1 while runs wait, so one step
+can add the pods they need. A node older than this release asks less often while it waits, so for its runs the waiting
+figure reads low. The chart's README has the exact query.
+
+**Runs that wait for a new pod.** A run waits up to its **Wait for a Free Browser Session** while new pods start. With
+room on the nodes, a new pod usually serves within a few minutes of the release filling up (KEDA polls every 15 s, then
+the pod starts and turns Ready). The default wait of 300 s covers that, so runs that meet a full release wait for the
+new pod instead of failing `busy`. When the cluster must add a node first, the scale-out takes longer: raise the wait,
+up to 600 s, on the nodes that may meet it.
 
 The chart runs at least two pods by default (`replicas: 2`, `autoscaling.min: 2`). The `k8s-browser` module and the
 examples default to one (`autoscaling.min = 1`, `min_replicas`, `browser_min_replicas`): set 2 so that a pod that
@@ -227,7 +235,8 @@ restarts or drains leaves another serving.
 KEDA details that matter:
 - **`metrics_from` is required** while the NetworkPolicy is on: it must admit your Prometheus pods to port 9464, or the scrape is blocked and KEDA sees nothing. The module and the chart refuse an empty list in that case.
 - The query selects the labels `namespace` and `app_kubernetes_io_instance`. `pod_monitor_enabled` writes both; a scrape config of your own must write the same two.
-- `ignoreNullValues` is `false`: with no samples, or every pod draining (0 / 0), the scaler reports an error and KEDA keeps the current replica count. It never scales in on missing data, but it doesn't scale out either until samples come back.
+- The rate window for runs waiting is five scrape intervals: 75 s at the PodMonitor's 15 s (`metrics.podMonitor.interval` in the chart). If you scrape another way, set that value to your scrape interval.
+- `ignoreNullValues` is `false`: with no samples, or every pod draining (capacity 0), the result is empty, the scaler reports an error and KEDA keeps the current replica count. It never scales in on missing data, but it doesn't scale out either until samples come back. With no refusal samples alone the waiting term is 0, so an idle release still scales on its sessions in use.
 - With Amazon Managed Prometheus, pass a `TriggerAuthentication` with pod identity as `autoscaling.authentication_ref`, and set `autoscaling.prometheus_extra_metadata`:
 
   ```hcl
@@ -287,7 +296,7 @@ These were checked against documentation, schemas and renders, or on kind, but n
 - [ ] **The credential type is accepted by the public API.** `configure-n8n.mjs` creates the credential without a schema error.
 - [ ] **Pool routing** (managed example): a manual run of a workflow in a pool-assigned project lands on a pool worker. If it doesn't, admit every n8n pod (section 5).
 - [ ] **The managed example's first apply:** the `vpc-cni` add-on adoption with `OVERWRITE` leaves pod networking working (pods keep getting IPs, nodes stay Ready), and the token Secret written through `data_wo` exists with a `token` key of 48 characters, while `terraform state show` holds no value for it.
-- [ ] **KEDA scales on the session query**: `threshold: "0.7"` with `metricType: Value` gives the expected replica count in the load test.
+- [ ] **KEDA scales on the demand query**: `threshold: "0.7"` with `metricType: Value` gives the expected replica count in the load test.
 - [ ] **No samples keeps the count**: stop Prometheus scraping briefly (or set an impossible label); the ScaledObject reports an error and the replica count stays.
 - [ ] **Cilium only:** a deny over the pod range in `egress_except_cidrs` doesn't also block DNS to kube-dns. Cilium's CIDR rules are meant to match only destinations outside the cluster; confirm that names still resolve in the browser pod. Also confirm a name in `egress_fqdns` loads and a name outside it doesn't.
 - [ ] **Evictions wait for the drain:** drain a node that runs a browser pod with a session open; the pod stays Terminating until the session ends. With cluster-autoscaler, check `--max-graceful-termination-sec` first.
