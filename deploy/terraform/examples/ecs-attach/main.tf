@@ -1,6 +1,6 @@
 # Attaches the RPA browser service to an n8n that already runs on Amazon ECS (queue mode, in a VPC with private
 # subnets). Fill in the variables (a terraform.tfvars file, or -var), then terraform init and apply. After the apply,
-# run the configure_command output to create the RPA Browser credential and import the templates.
+# run the configure_command output, the setup command, to create the RPA Browser credential and the import form.
 terraform {
   required_version = ">= 1.11"
 

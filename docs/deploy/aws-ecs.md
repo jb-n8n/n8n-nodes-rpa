@@ -12,7 +12,6 @@ What's in the repository:
 |---|---|
 | [`deploy/terraform/modules/aws-ecs-browser`](../../deploy/terraform/modules/aws-ecs-browser) | The Terraform module. Its README has every input, the security group table and the provider facts. |
 | [`deploy/terraform/examples/ecs-attach`](../../deploy/terraform/examples/ecs-attach) | An example root module that calls it. |
-| [`deploy/scripts/configure-n8n.mjs`](../../deploy/scripts/configure-n8n.mjs) | Creates the RPA Browser credential and imports the templates through n8n's public API. |
 
 ## 1. Before you start
 
@@ -23,7 +22,7 @@ What's in the repository:
   - The templates name the node by its package (`n8n-nodes-rpa.playwright`). If an imported template shows an unknown node, the package is missing on that task, or the templates come from a different version: import them from the installed version (the package's `templates/` folder, or the repository at its `v<version>` tag).
 - **An existing ECS cluster** with Fargate, in n8n's VPC, and the security group IDs of n8n's tasks.
 - **Outbound HTTPS from the private subnets**, through a NAT gateway or VPC endpoints, to the image registry, Secrets Manager and CloudWatch Logs. On Fargate the task reaches all three through its own network interface, so the module opens 443 to `platform_egress_cidrs` for them.
-- **Tools:** Terraform 1.11 or later, the AWS CLI, `node` 22 or later and `openssl`. The steps run from a checkout of
+- **Tools:** Terraform 1.11 or later, the AWS CLI, `node` 22.12 or later (for `npx`) and `openssl`. The steps run from a checkout of
   this repository at the version's tag (`git clone --branch v<version> https://github.com/jb-n8n/n8n-nodes-rpa`).
 
 ## 2. Choose your path
@@ -109,30 +108,32 @@ Targets turn `healthy` once `/healthz` answers 200. The gate's log (CloudWatch L
 
 ## 6. Configure n8n
 
-`configure-n8n.mjs` creates the **RPA Browser** credential (Browser Server mode, the endpoint, the token, Private Network Endpoint on for a `ws://` endpoint) and imports the templates. It is idempotent: it skips a credential or workflow with the same name and says so.
+The setup command creates the **RPA Browser** credential (Browser Server mode, the endpoint, the token, Private Network Endpoint on for a `ws://` endpoint) and the import form **RPA: Import and approve a bot** with that credential on it. It runs the API key way, as queue mode needs ([The setup command](../reference/operator.md#the-setup-command)). Run it again at any time: it reuses what your project has and says so.
 
-1. In n8n, create an API key as the owner or an admin: **Settings → n8n API**. Listing credentials, which the script needs to stay idempotent, is limited to those roles.
-2. From the repository root, put both secrets into your shell's environment without typing them into a command line:
+1. In n8n, create an API key as the owner or an admin: **Settings → n8n API → Create API key**, with **Scopes** on **All** and the shortest expiry ([how](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Revoke it when the command is done.
+2. From the repository root, put both secrets into your shell's environment without typing them into a command line, then run the command with the version of the RPA node in your n8n (**Settings → Community nodes**) in place of `<version>`:
 
    ```sh
    read -rs N8N_API_KEY && export N8N_API_KEY          # paste the key, then Enter
    export RPA_BROWSER_TOKEN="$(aws secretsmanager get-secret-value --region <region> \
      --secret-id "$(terraform -chdir=deploy/terraform/examples/ecs-attach output -raw token_secret_arn)" \
      --query SecretString --output text)"
-   node deploy/scripts/configure-n8n.mjs --n8n-url https://n8n.example.com \
-     --endpoint "$(terraform -chdir=deploy/terraform/examples/ecs-attach output -raw browser_endpoint)"
+   npx n8n-nodes-rpa@<version> setup --url https://n8n.example.com \
+     --browser-url "$(terraform -chdir=deploy/terraform/examples/ecs-attach output -raw browser_endpoint)"
    unset N8N_API_KEY RPA_BROWSER_TOKEN
    ```
 
-   `terraform output -raw configure_command` prints the same `node` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The script reads both secrets from the environment only and never prints them.
-3. Add `--project-id <id>` to create the credential and the workflows in the project that will run RPA workflows rather than in your personal project; the id is in the project's URL in n8n (`/projects/<id>/...`). Use an `https://` n8n URL: the script warns when the key and the token would cross the network unencrypted.
-4. The script stops early, with the reason, when the node package isn't installed (the credential type is unknown to n8n). When the API key can't list credentials, or a credential with the same name but another type exists, it makes no credential, still imports the templates, prints `NOT DONE:` with the reason and exits with 1.
+   `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The command reads both secrets from the environment only and never prints them.
+
+Add `--project-id <id>` to work in the project that will run RPA workflows rather than in your personal project; the id is in the project's URL in n8n (`/projects/<id>/...`). If the **RPA Site Login** of the site you'll automate is in n8n already, add `--site-login "<its name>"` to put it on the import form. Use an `https://` n8n URL: the command refuses `http://` to another machine, because the key and the token would cross the network unencrypted.
+
+The command stops early, with the reason, when the node package isn't installed (n8n doesn't know the credential type). An RPA Browser your project has already keeps its address and token: at a terminal the command asks whether to replace those two, and tests the new ones first.
 
 To set the credential up by hand instead: **+ → New credential → RPA Browser**, Mode **Browser Server**, Endpoint URL from `terraform output -raw browser_endpoint` (`ws://<internal NLB>:3000/`), the token, **Private Network Endpoint** on.
 
 ## 7. First day
 
-1. **Connection check.** Open **RPA example: Connection check**, pick the **RPA Browser** credential on the RPA node, replace the URL in **Site to check** with the login page of the site you'll automate, and run it. The screenshot proves the whole path: n8n to the load balancer, the browser's egress, DNS and TLS. If it fails:
+1. **Connection check.** Import [`example-connection-check.json`](../../packages/n8n-nodes-rpa/templates/example-connection-check.json) into a new workflow of the project you set up in section 6 (**⋯ → Import → From File**, [Templates](../reference/templates.md)). Pick the **RPA Browser** credential on the RPA node, replace the URL in **Site to check** with the login page of the site you'll automate, and run it. The screenshot proves the whole path: n8n to the load balancer, the browser's egress, DNS and TLS. If it fails:
 
    | Message | Cause |
    |---|---|
@@ -142,8 +143,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | `busy: No browser session of the browser service at ... was free within the wait of 300 s (no_free_session).` | Every session was in use for the run's whole **Wait for a Free Browser Session**: add capacity (section 8), or let runs wait for a new task (section 10). |
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, or DNS (`vpc_dns_cidrs` for custom resolvers; the `ecs-attach` example doesn't expose it, so add it to the example's `module` block). |
 
-2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your VPC doesn't have: point it at a table on a page of your own, or remove it.
-3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with the setup command run the API key way, as queue mode needs ([how](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)), and an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)); with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
+2. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#3-import-the-sample-bot-and-approve-it) from step 3, on the import form whose address the setup command printed, with an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)), and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The form needs the site's **RPA Site Login**: if you left out `--site-login` in section 6, make it in n8n (the guide's **Your own site** paragraph), then run the command of section 6 again with `--site-login "<its name>"` (and a new API key if you revoked the first). The sticky notes on each workflow list the credentials to pick.
 
 ## 8. Sizing
 
@@ -258,7 +258,7 @@ These were checked against AWS and provider documentation and with mocked `terra
 - [ ] **The NLB's health checks reach the targets** through the NLB security group: targets turn `healthy`.
 - [ ] **AWS accepts the `cpu`/`memory` pair** you chose (the module checks the documented pairs, not AWS itself).
 - [ ] **Deployments take about the deregistration delay extra** per batch, and scale-in about that long per task.
-- [ ] **The credential type is accepted by the public API**: `configure-n8n.mjs` creates the credential without a schema error.
+- [ ] **The credential type is accepted by the public API**: the setup command creates the credential without a schema error.
 - [ ] **A long quiet stretch in a run isn't cut**: the listener's TCP idle timeout is `max_run_seconds + 60`.
 
 Settled while building, for reference:

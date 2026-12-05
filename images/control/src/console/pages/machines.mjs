@@ -1,13 +1,16 @@
-// The Machines page: every enrolled machine, 100 to a page, with its pool, state, version, when it was last seen and
-// the run in progress; search by the start of the name, filter by state. Actions (admin.mjs changeMachine, the same
+// The Machines page: above the machines, the pools (admin.mjs listPools, the function the admin API's pool list calls):
+// each pool's active machines, those online and free now, the runs waiting for one of its machines and the longest
+// wait, the first 100 by name. Then every enrolled machine, 100 to a page, with its pool, state, version, when it was
+// last seen and the run in progress; search by the start of the name, filter by state. Every role that sees the page
+// sees both: the pools are counts, and name no client key, workflow or run. Actions (admin.mjs changeMachine, the same
 // function as the admin API's and so the `control` command's): approve (operator), release (operator) and revoke
 // (admin). Release and revoke first show a page of their own that says exactly what will happen. Approve is a button
 // on the list; its address opened in the address bar (a GET) shows a confirm page as the other two do.
 //
-//   GET  /console/machines                                  the list (viewer)
+//   GET  /console/machines                                  the pools and the list (viewer)
 //   GET  /console/machines/<name>/(approve|release|revoke)  the confirm page (the action's role)
 //   POST /console/machines/<name>/(approve|release|revoke)
-import { changeMachine, consoleActor, MACHINE_ACTIONS } from '../../admin.mjs';
+import { changeMachine, consoleActor, listPools, MACHINE_ACTIONS } from '../../admin.mjs';
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole } from '../session.mjs';
 import { PAGE_SIZE, counted, empty, filters, listQuery, notice, pager, postButton, problem, time } from './ui.mjs';
@@ -51,6 +54,40 @@ function runCell(run) {
   const bot = run.bot === undefined ? 'a bot with no name' : html`bot <strong>${run.bot}</strong>`;
   const version = run.version === undefined ? '' : html` version ${run.version}`;
   return html`${bot}${version}, since ${time(run.since)}`;
+}
+
+/** A wait in words: "12 s", "3 min 5 s", "1 h 20 min". */
+export function waited(ms) {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 === 0 ? `${m} min` : `${m} min ${s % 60} s`;
+  const h = Math.floor(m / 60);
+  return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
+}
+
+/**
+ * The Pools table, above the machines: the first PAGE_SIZE pools by name (listPools's order), and a line that says how
+ * many more there are and where all are listed. Read-only.
+ * @param {{ pools: any[] }} data
+ */
+export function poolsBody({ pools }) {
+  const heading = html`<h2>Pools</h2>`;
+  if (pools.length === 0) return html`${heading}<p class="empty">No pool yet: a pool exists once a machine has enrolled in it.</p>`;
+  const shown = pools.slice(0, PAGE_SIZE);
+  const rows = shown.map((p) => {
+    const forMachine = p.runsWaitingForMachine > 0 ? html`<br><span class="muted">${p.runsWaitingForMachine} for one machine</span>` : '';
+    const wait = p.longestWaitMs === null ? html`<span class="muted">none</span>` : waited(p.longestWaitMs);
+    return html`<tr><th scope="row">${p.pool}</th><td>${p.active}</td><td>${p.online}</td><td>${p.free}</td><td>${p.runsWaiting}${forMachine}</td><td>${wait}</td></tr>`;
+  });
+  const more = pools.length > shown.length
+    ? html`<p class="muted">The first ${shown.length} of ${pools.length} pools, by name. <code>control pools</code> lists them all.</p>`
+    : '';
+  return html`${heading}<div class="scroll"><table>
+<caption>Pools, by name: the active machines of each, those online and free now, the runs waiting for one of its machines, and how long the longest of them has waited.</caption>
+<thead><tr><th scope="col">Pool</th><th scope="col">Machines (active)</th><th scope="col">Online</th><th scope="col">Free</th><th scope="col">Runs waiting</th><th scope="col">Longest wait</th></tr></thead>
+<tbody>${rows}</tbody>
+</table></div>${more}`;
 }
 
 /**
@@ -114,7 +151,9 @@ export function machinePages({ route, pool, log, registry, workerLeg }) {
     const query = listQuery(ctx.query, { states: MACHINE_STATES.map(([v]) => v) });
     if (query.problem) return ctx.page(400, 'Machines', problem(html`<p>${query.problem}</p><p><a href="${BASE}">Show all machines</a></p>`), { current: BASE });
     const { total, machines } = await registry.page({ prefix: query.prefix, state: query.state, limit: PAGE_SIZE, offset: query.offset });
-    return ctx.page(200, counted('Machines', total), machinesBody({ machines, total, runs: workerLeg.runs(), query, session: ctx.session }), { current: BASE });
+    const pools = await listPools({ db: pool, workerLeg });
+    const body = html`${poolsBody({ pools })}<h2>Machines</h2>${machinesBody({ machines, total, runs: workerLeg.runs(), query, session: ctx.session })}`;
+    return ctx.page(200, counted('Machines', total), body, { current: BASE });
   });
 
   /** The machine a path names, with what is live: { machine, connected, run } or undefined. */

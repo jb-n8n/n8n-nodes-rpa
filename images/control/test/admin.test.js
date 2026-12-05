@@ -447,10 +447,13 @@ test('a client key is handed out once, bound to the public host name; only the b
   }
 });
 
-/** A worker's connect to the service listener with a client key, waiting for a machine in the pool: the open socket or the refusal. */
-async function workerConnect(service, key) {
+/**
+ * A worker's connect to the service listener with a client key, waiting for a machine in the pool (or as query says):
+ * the open socket or the refusal.
+ */
+async function workerConnect(service, key, query = 'pool=Finance&waitMs=60000') {
   try {
-    const { conn } = await openWebSocket(`${service}/v1/connect?pool=Finance&waitMs=60000`, {
+    const { conn } = await openWebSocket(`${service}/v1/connect?${query}`, {
       headers: { Authorization: `Bearer ${key}`, 'X-RPA-Run': encodeRunMetadata({ workflowId: 'wf1', executionId: 'ex1', mode: 'run', hash: 'a'.repeat(64) }) },
     });
     const w = { conn, closed: new Promise((resolve) => conn.on('close', resolve)) };
@@ -467,6 +470,48 @@ const addClientKey = async (pool, name) => {
   const id = (await pool.query("INSERT INTO client_keys (hash, name, pools, created_by) VALUES ($1, $2, '{Finance}', 'test') RETURNING id", [hash, name])).rows[0].id;
   return { id, secret };
 };
+
+test('the pool list: each pool with a machine pending or active or a run waiting, its active machines, those online and free here, the runs waiting and the longest wait', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ control, admin, service, pool, mem }) => {
+    await addMachine(pool, 'PC-01');
+    await addMachine(pool, 'PC-02', 'pending');
+    const insert = (name, poolName, status) => pool.query('INSERT INTO machines (name, pool, public_key, status) VALUES ($1, $2, $3, $4) RETURNING id::text AS id', [name, poolName, `key-of-${name}`, status]).then((r) => r.rows[0].id);
+    const hr = await insert('HR-01', 'HR', 'active');
+    // A pool whose only machine was revoked, with nothing waiting: not listed.
+    await insert('OLD-01', 'Gone', 'revoked');
+    const row = (p) => [p.pool, p.active, p.online, p.free, p.runsWaiting, p.runsWaitingForMachine, p.longestWaitMs];
+    const before = await call(admin, 'GET', '/v1/admin/pools', { key: ADMIN_KEY });
+    assert.equal(before.status, 200);
+    assert.equal(before.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(before.json.pools.map(row), [['Finance', 1, 0, 0, 0, 0, null], ['HR', 1, 0, 0, 0, 0, null]]);
+
+    // HR-01 connected and free; in Finance, where no machine is online, one run waits for the pool and one for PC-01.
+    await attachLeg(control, pool, hr, []);
+    control.registry.heartbeat(hr, { version: '0.4.0', busy: false });
+    const key = await addClientKey(pool, 'n8n');
+    const byPool = await workerConnect(service, key.secret);
+    const byMachine = await workerConnect(service, key.secret, 'machine=PC-01&waitMs=60000');
+    assert.ok(byPool.conn && byMachine.conn, 'both wait');
+    const r = await call(admin, 'GET', '/v1/admin/pools', { key: ADMIN_KEY });
+    assert.equal(r.status, 200);
+    const [finance, hrRow] = r.json.pools;
+    assert.deepEqual(Object.keys(finance), ['pool', 'active', 'online', 'free', 'runsWaiting', 'runsWaitingForMachine', 'longestWaitMs']);
+    assert.deepEqual(row({ ...finance, longestWaitMs: 'n' }), ['Finance', 1, 0, 0, 2, 1, 'n']);
+    assert.ok(Number.isSafeInteger(finance.longestWaitMs) && finance.longestWaitMs >= 0 && finance.longestWaitMs < 60_000, `${finance.longestWaitMs}`);
+    assert.deepEqual(row(hrRow), ['HR', 1, 1, 1, 0, 0, null]);
+    assert.equal(r.json.pools.length, 2);
+
+    // Every read is a key.use event, and a pool name is in no log line.
+    const { rows } = await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'key.use' ORDER BY seq");
+    assert.deepEqual(rows.map((x) => x.event.action), ['pools.list', 'pools.list']);
+    for (const name of ['Finance', 'Gone']) assert.ok(!mem.text().includes(name), `${name} is in no log line`);
+    // Without the admin key: 401 and no numbers.
+    const refused = await call(admin, 'GET', '/v1/admin/pools', { key: issueSecret('clientKey').secret });
+    assert.deepEqual([refused.status, refused.json.error, refused.json.pools], [401, 'unauthorized', undefined]);
+    byPool.conn.destroy();
+    byMachine.conn.destroy();
+  });
+});
 
 test('revoking a client key needs the admin key: a refused request changes nothing', { skip: dbSkip }, async () => {
   await withDatabaseControl(async ({ admin, pool }) => {

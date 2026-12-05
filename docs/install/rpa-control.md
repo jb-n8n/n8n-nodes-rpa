@@ -232,6 +232,10 @@ docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 Under the header line `NAME  POOL  STATUS  CONNECTION  LAST SEEN`, the machine's line reads
 `<name>  erp  active  online  <time>`. The last line says whether new machines wait for approval.
 
+`control pools` shows each pool with its active machines, how many are online and free now, the runs waiting for one
+of its machines and how long the longest of them has waited (the console shows the same on its Machines page). A pool
+whose runs wait while no machine is free needs more machines.
+
 ## 10. Run a bot through it
 
 1. On the Windows machine, allow ERP Demo, the sample app ([Allow ERP Demo](windows.md#7-run-the-sample)).

@@ -143,6 +143,9 @@ test('the resolve page says what each choice does, and warns that running the it
   for (const to of ['new', 'done', 'failed']) {
     assert.match(page, new RegExp(`<form class="inline" method="post" action="/console/items/7/resolve"><input type="hidden" name="csrf" value="${admin.csrf}"><input type="hidden" name="to" value="${to}"><button type="submit"[^>]* aria-describedby="choice-${to}">`), to);
   }
+  // Running again an item that may have written something is the dangerous choice, and styled so.
+  const runAgain = (danger) => new RegExp(`<input type="hidden" name="to" value="new"><button type="submit"${danger ? ' class="danger"' : ''} aria-describedby="choice-new">Run it again</button>`);
+  assert.match(page, runAgain(true));
   assert.match(page, /deleted after the queue's retention time \(30 days\)/);
   assert.match(page, /<a href="\/console\/queues\/review\?queue=invoices">Cancel<\/a>/);
   const expired = htmlText(resolveBody({ ...submitted, reason: 'lock_expired' }, { csrf: admin.csrf, retentionDays: 1 }));
@@ -150,12 +153,16 @@ test('the resolve page says what each choice does, and warns that running the it
   assert.match(expired, /<strong>The run's result is unknown, so running the item again may repeat work it did\.<\/strong>/);
   assert.doesNotMatch(expired, /write twice/);
   assert.match(expired, /Check the target system first, then choose\./);
+  assert.match(expired, runAgain(true));
   // Deferred too often: nothing ran on its last try, so there is nothing to check first, and no warning.
   const deferred = { ...submitted, attempt: 0, deferrals: 30, reason: 'deferred' };
   const late = htmlText(resolveBody(deferred, { csrf: admin.csrf, retentionDays: 1 }));
   assert.match(late, /<dt>Attempt<\/dt><dd>0<\/dd><dt>Deferrals<\/dt><dd>30<\/dd><dt>Why<\/dt><dd>Deferred too often: nothing ran on its last try<\/dd>/);
   assert.match(late, /Its workflow deferred it 30 times because no machine or browser session was free, and then gave up\. Nothing ran on its last try, so there is nothing to check in the target system first\. Run it again once a machine or browser session is free\./);
   assert.doesNotMatch(late, /Check the target system first|write twice|<strong>/);
+  // Nothing ran on its last try: running it again is the safe choice, with no danger style.
+  assert.match(late, runAgain(false));
+  assert.doesNotMatch(late, /class="danger"/);
   assert.match(htmlText(resolveChoices(deferred)[0][2]), /as attempt 1\. Nothing ran on its last try, and it may be deferred as often again\./);
   assert.match(htmlText(resolveBody({ ...deferred, deferrals: 1 }, { csrf: admin.csrf, retentionDays: 1 })), /deferred it 1 time because/);
   assert.match(STYLESHEET, /ul\.choices\{/);

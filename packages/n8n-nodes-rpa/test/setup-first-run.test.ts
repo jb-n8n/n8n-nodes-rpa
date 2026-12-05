@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runnerNoTcpAnswer } from '../../engine/src/messages.js';
 import { open, TEMPLATE, PLAIN_KEY, API_KEY, EXPIRING_KEY, FINGERPRINT, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
-import { ENV, setup, basicSetup, Fake, ENTRY_NAME, formsOf, credsOf, readerPicked, firstPost, credOf, signingKeyOf, keyParts, publicOf, fingerprintOf, KEY_ID, expectKeyPair, count, expectNoSecrets, template, imports, plain, lines } from './setup-helpers.js';
+import { ENV, setup, basicSetup, Fake, ENTRY_NAME, formsOf, credsOf, readerPicked, firstPost, credOf, signingKeyOf, keyParts, publicOf, fingerprintOf, keyIdOf, expectKeyPair, count, expectNoSecrets, template, imports, plain, lines } from './setup-helpers.js';
 
 describe('npx n8n-nodes-rpa setup', () => {
   it("first run: the form opens with n8n's sign-in: no form login is made; the signing key and the workflow, published", async () => {
@@ -23,7 +23,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     // The private key on Sign steps only; Import steps passes the public keys on, so no workflow that runs a bot holds a key that approves.
     expect(node('Sign steps').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
     expect(node('Import steps').credentials).toEqual({ rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
-    expect(stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${KEY_ID}, fingerprint ${fingerprintOf(signing.data.privateKey)}. Its private key is in "RPA Step Signing" (id ${signing.id}), on "Sign steps" only; n8n never shows it. Its public key is in "RPA Step Verification" (id ${verify.id}), which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing). If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust ${fingerprintOf(signing.data.privateKey)} --policy-file <the policy file>\n`);
+    expect(stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${keyIdOf(signing.data.privateKey)}, fingerprint ${fingerprintOf(signing.data.privateKey)}. Its private key is in "RPA Step Signing" (id ${signing.id}), on "Sign steps" only; n8n never shows it. Its public key is in "RPA Step Verification" (id ${verify.id}), which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing). If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust ${fingerprintOf(signing.data.privateKey)} --policy-file <the policy file>\n`);
     expect(stdout).not.toContain('BEGIN PUBLIC KEY');
     expect(node('Sign steps').parameters).toMatchObject({ approverAllowlist: 'ops@example.com', approvalFormPage: 'Review and approve' });
     expect(String(node('Sign steps').parameters.approverFrom)).toContain("'basicAuth' ? 'approvedBy' : 'formSignIn'");
@@ -132,7 +132,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     expect(count(out, form.data.password)).toBe(1);
     expect(stdout).toMatch(new RegExp(`Password: +${form.data.password} +\\(shown once: keep it in your password manager\\)`));
     for (const part of keyParts(signing.data.privateKey)) expect(out).not.toContain(part);
-    expect(stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${KEY_ID}, fingerprint ${fingerprintOf(signing.data.privateKey)}.`);
+    expect(stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${keyIdOf(signing.data.privateKey)}, fingerprint ${fingerprintOf(signing.data.privateKey)}.`);
     expect(stdout).toMatch(/Next: open the address below \(with the host and port you open n8n with, if they differ\) and sign in with the user name and password above\. Upload a bot file/);
     for (const name of ['RPA import form', 'RPA Step Signing', 'RPA Step Verification', 'RPA: Import and approve a bot']) expect(stdout).toMatch(new RegExp(`created .*${name}`));
     expect(out).not.toMatch(/Note:|WARNING/);
@@ -224,7 +224,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const yes = await runAtTerminal(['setup', '--verbose', '--url', fake.url, '--replace-signing-key'], ENV, [[/Type REPLACE/, 'REPLACE']]);
     expect(yes.code, yes.out).toBe(0);
     const replaced = signingKeyOf(fake);
-    expect(credOf(fake, 'playwrightScriptSigningApi').data).toMatchObject({ keyType: 'ed25519', keyId: KEY_ID });
+    expect(credOf(fake, 'playwrightScriptSigningApi').data).toMatchObject({ keyType: 'ed25519', keyId: keyIdOf(signingKeyOf(fake)) });
     expect(replaced).not.toBe(key);
     expect(patches()).toBe(1);
     for (const part of [...keyParts(key), ...keyParts(replaced)]) expect(yes.out).not.toContain(part);
@@ -232,7 +232,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     // RPA Step Verification is never changed (its old keys keep the old approvals running): the run says to add the new
     // public key there, and prints it.
     expect(credOf(fake, 'rpaStepVerifyApi').data).toEqual(verifyBefore);
-    expect(yes.out).toContain(`  Public key: add it to "RPA Step Verification" (id ${credOf(fake, 'rpaStepVerifyApi').id}) → Public Keys in n8n (Key ID ${KEY_ID}, Use This Instance)`);
+    expect(yes.out).toContain(`  Public key: add it to "RPA Step Verification" (id ${credOf(fake, 'rpaStepVerifyApi').id}) → Public Keys in n8n (Key ID ${keyIdOf(replaced)}, Use This Instance)`);
     expect(yes.out).toContain(publicOf(replaced).trim().split('\n').map((l) => `    ${l}`).join('\n'));
 
     const both = await runAtTerminal(['setup', '--verbose', '--url', fake.url, '--replace-signing-key', '--show-signing-key'], ENV, [[/Type REPLACE/, 'REPLACE']]);

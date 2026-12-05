@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { open, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
-import { ENV, setup, Fake, besideForm, formsOf, credsOf, cliForms, cliCreds, signingKeyOf, keyParts, publicOf, fingerprintOf, KEY_ID, count, expectNoSecrets, DESKTOP_HAND, REPLACE_QUESTION, lineIn, trials, template, cliRoots, cleanCliRoots, cliN8n, CliFake, imports, WAIT_LINE, callsSinceLastPublish, expectFilesGone, plain, lines } from './setup-helpers.js';
+import { ENV, setup, Fake, besideForm, formsOf, credsOf, cliForms, cliCreds, signingKeyOf, keyParts, publicOf, fingerprintOf, keyIdOf, count, expectNoSecrets, DESKTOP_HAND, REPLACE_QUESTION, lineIn, trials, template, cliRoots, cleanCliRoots, cliN8n, CliFake, imports, WAIT_LINE, callsSinceLastPublish, expectFilesGone, plain, lines } from './setup-helpers.js';
 
 afterEach(cleanCliRoots);
 
@@ -83,9 +83,9 @@ describe("setup through n8n's own command line, with no API key", () => {
     const s = f.state();
     const signing = s.credentials.find((c) => c.type === 'playwrightScriptSigningApi')!;
     const browser = s.credentials.find((c) => c.type === 'playwrightBrowserApi')!;
-    expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: KEY_ID });
+    expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: keyIdOf(signing.data.privateKey) });
     const verify = s.credentials.find((c) => c.type === 'rpaStepVerifyApi')!;
-    expect(verify.data).toEqual({ keys: { values: [{ keyId: KEY_ID, publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
+    expect(verify.data).toEqual({ keys: { values: [{ keyId: keyIdOf(signing.data.privateKey), publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
     expect(browser.data).toEqual({ mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true });
     expect(s.credentials.find((c) => c.id === 'c-site')!.data, 'never read or changed').toEqual(SITE.data);
     const [wf] = s.workflows.filter(besideForm);
@@ -101,7 +101,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     expect(r.stdout.trimEnd().split('\n').at(-1)).toBe(`  Address:    ${f.url}/form/rpa-import`);
     expect(r.out).not.toMatch(/API key you gave|Revoke/);
     // The same signing key line as the API key way.
-    expect(r.stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${KEY_ID}, fingerprint ${fingerprintOf(signing.data.privateKey)}.`);
+    expect(r.stdout).toContain(`  Signing key: a key pair made by this run, Key ID ${keyIdOf(signing.data.privateKey)}, fingerprint ${fingerprintOf(signing.data.privateKey)}.`);
     // Secrets: in no argument, not in the children's environment, files 0600 in 0700 and removed.
     for (const c of s.calls) {
       expect(c.secretsInEnv, c.command).toEqual([]);
@@ -482,9 +482,9 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     // The key pair replaces the HMAC key in place; its public key goes into a new RPA Step Verification.
     expect(credsOf(fake).map((c) => c.type)).toEqual(['playwrightScriptSigningApi', 'rpaStepVerifyApi']);
     const [key, verify] = credsOf(fake);
-    expect(key).toMatchObject({ id: 'c-010', name: 'RPA Step Signing account', data: { keyType: 'ed25519', keyId: KEY_ID } });
+    expect(key).toMatchObject({ id: 'c-010', name: 'RPA Step Signing account', data: { keyType: 'ed25519', keyId: keyIdOf(key.data.privateKey) } });
     expect(key.data).not.toHaveProperty('secretKey');
-    expect(verify.data).toEqual({ keys: { values: [{ keyId: KEY_ID, publicKey: publicOf(key.data.privateKey), use: 'instance' }] } });
+    expect(verify.data).toEqual({ keys: { values: [{ keyId: keyIdOf(key.data.privateKey), publicKey: publicOf(key.data.privateKey), use: 'instance' }] } });
     expect(JSON.parse(fake.state.requests.find((q) => q.method === 'PATCH')!.body).name).toBe('RPA Step Signing account');
     for (const part of keyParts(key.data.privateKey)) expect(yes.out).not.toContain(part);
     expect(yes.out).not.toContain(KEY_010.data.secretKey);

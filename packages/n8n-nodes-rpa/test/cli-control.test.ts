@@ -184,6 +184,32 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(seen).toHaveLength(4);
   });
 
+  it('pools: the admin API\'s pool list in columns under a header, the runs waiting for one machine, the longest wait in seconds; only the fields shown are passed on', async () => {
+    const pools = [
+      { pool: 'finance', active: 4, online: 3, free: 0, runsWaiting: 5, runsWaitingForMachine: 2, longestWaitMs: 125_400, extra: 'not passed on' },
+      { pool: 'hr', active: 2, online: 2, free: 2, runsWaiting: 0, runsWaitingForMachine: 0, longestWaitMs: null },
+    ];
+    let body: unknown = { pools };
+    answer = () => ({ status: 200, body });
+    const r = await control('pools', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['GET /v1/admin/pools']);
+    expect(r.out).toBe([
+      'POOL     ACTIVE  ONLINE  FREE  WAITING                LONGEST WAIT',
+      'finance  4       3       0     5 (2 for one machine)  125 s',
+      'hr       2       2       2     0                      none',
+      '',
+    ].join('\n'));
+    const json = await control('pools', '--json', ...auth());
+    expect(JSON.parse(json.out)).toEqual({ ok: true, command: 'control pools', data: { pools: pools.map(({ extra, ...p }) => p) } });
+    body = { pools: [] };
+    expect((await control('pools', ...auth())).out).toBe('No pool yet: a pool exists once a machine has enrolled in it.\n');
+    expect((await control('pools', 'finance', ...auth())).code).toBe(EXIT.usage);
+    expect(seen).toHaveLength(3);
+    answer = () => ({ status: 401, body: { error: 'unauthorized', message: 'no' } });
+    expect((await control('pools', ...auth())).code).toBe(EXIT.problems);
+  });
+
   it('names follow RPA Control\'s rule, the protocol\'s name format: what the service accepts is sent, what it refuses is not', async () => {
     const { pattern, accept, refuse } = (JSON.parse(readFileSync(new URL('../../../images/control/protocol/fixtures/constants.json', import.meta.url), 'utf8')) as {
       formats: { name: { pattern: string; accept: string[]; refuse: string[] } };

@@ -35,7 +35,7 @@ Run one test file with `pnpm --filter n8n-rpa-engine exec vitest run <file>` or
 | Eval | `pnpm --filter n8n-rpa-eval test` | The eval's fixtures and leak detectors. `pnpm --filter n8n-rpa-eval start` runs the live heal-rate eval (needs `ANTHROPIC_API_KEY`). |
 | Sandbox and gate | `pnpm --filter n8n-rpa-sandbox test`, `pnpm --filter n8n-rpa-gate test` | The sample site and the browser's token gate. |
 | RPA Control | `pnpm --filter n8n-rpa-control test` | RPA Control: its protocol, the console and the work queues. The database tests run when `RPA_CONTROL_TEST_DATABASE_URL` names a PostgreSQL (and `RPA_CONTROL_TEST_APP_DATABASE_URL` the runtime role); without it they are skipped. |
-| Deploy script | `node --test "deploy/scripts/test/*.test.mjs"` | `deploy/scripts/configure-n8n.mjs` against a fake n8n API, and `deploy/scripts/desktop-testbed.sh` against fake terraform, aws and curl (one test needs `pwsh`). |
+| Deploy script | `node --test "deploy/scripts/test/*.test.mjs"` | `deploy/scripts/desktop-testbed.sh` against fake terraform, aws and curl (one test needs `pwsh`). |
 | Acceptance | `pnpm acceptance` | The acceptance criteria through the templates. |
 | Desktop | see [`desktop/README.md`](desktop/README.md#building-and-testing) | The runner, the recorder and the installer (.NET and Pester). |
 
@@ -54,7 +54,7 @@ is synthetic.
 **Layout.** `packages/engine` (the engine, bundled into the node), `packages/n8n-nodes-rpa` (the node, its credentials
 and templates), `packages/eval` (the heal-rate eval and acceptance tests), `sandbox/portal` (the sample site),
 `images/browser` (the `rpa-browser` image: run-server, token gate, supervisor), `images/control` (RPA Control),
-`docker/` (the n8n image), `deploy/` (Helm chart, Terraform, the configure script), `desktop/` (the Windows runner,
+`docker/` (the n8n image), `deploy/` (Helm chart, Terraform), `desktop/` (the Windows runner,
 recorder, policy tool and installer), `AGENTS.md` and `skills/` (the guide and skill for coding agents) and `docs/`
 (guides, reference, install and deploy runbooks).
 

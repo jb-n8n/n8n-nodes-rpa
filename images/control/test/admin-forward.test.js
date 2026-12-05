@@ -68,6 +68,8 @@ function sharedDatabase() {
       return { rows: [{ name: v[0], created_at: new Date(0) }] };
     }
     if (text.includes('FROM queues')) return { rows: [{ name: 'invoices', created_at: new Date(0) }] };
+    // The pool list's read of the machines table (admin.mjs listPools): two active machines of Finance.
+    if (text.includes('FROM machines GROUP BY')) return { rows: [{ key: 'finance', pool: 'Finance', active: 2, enrolled: 2 }] };
     if (text.includes('INSERT INTO client_keys')) {
       // The row as RETURNING gives it: one value, no expiry, nothing revoked.
       const at = new Date(0);
@@ -178,6 +180,30 @@ test('an admin request to the replica that does not lead is answered by the lead
     // The service listener does not pass anything on.
     const svc = await call(b.control.address('service'), 'GET', '/v1/machines', { headers: { Authorization: 'Bearer rpa_ck_x' } });
     assert.deepEqual([svc.status, JSON.parse(svc.text).error], [503, 'not_leader']);
+  } finally {
+    await closeAll(a, b);
+  }
+});
+
+test('the pool list asked of the replica that does not lead comes from the leader, with the machines and waits the leader holds', async () => {
+  const db = sharedDatabase();
+  const a = await replica(db, 'a', { leading: true });
+  const b = await replica(db, 'b');
+  const leg = () => ({ send() {}, end() {}, probe: async () => false });
+  try {
+    leads(db, a);
+    // A holds a free machine of Finance. B holds one of another pool: an answer of B's own would show it.
+    a.control.registry.attach({ machineId: 'm-a', name: 'PC-A', pool: 'Finance', leg: leg() }, a.control.registry.dropCount('m-a'));
+    a.control.registry.heartbeat('m-a', { version: '0.4.0', busy: false });
+    b.control.registry.attach({ machineId: 'm-b', name: 'PC-B', pool: 'Other', leg: leg() }, b.control.registry.dropCount('m-b'));
+    b.control.registry.heartbeat('m-b', { version: '0.4.0', busy: false });
+    const r = await call(b.admin, 'GET', '/v1/admin/pools');
+    assert.equal(r.status, 200);
+    assert.deepEqual(JSON.parse(r.text), { pools: [{ pool: 'Finance', active: 2, online: 1, free: 1, runsWaiting: 0, runsWaitingForMachine: 0, longestWaitMs: null }] });
+    assert.equal(a.requests(), 1, 'the leader ran it');
+    // With no leader to pass it on to, B refuses: never its own numbers.
+    db.row = undefined;
+    assert.deepEqual(notLeader(await call(b.admin, 'GET', '/v1/admin/pools')), [503, '1', 'not_leader']);
   } finally {
     await closeAll(a, b);
   }

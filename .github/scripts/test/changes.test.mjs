@@ -52,7 +52,7 @@ const CASES = [
   ["the installer (the desktop runner module's Terraform test reads it)", ['desktop/installer/Install-Rpa.ps1'], only('packages', 'deploy')],
   ['the Helm chart', ['deploy/helm/rpa-browser/values.yaml'], only('packages', 'deploy')],
   ['the alert rules and the dashboard (promtool in make -C deploy check)', ['deploy/monitoring/rpa-alerts.yaml', 'deploy/monitoring/rpa-dashboard.json'], only('packages', 'deploy')],
-  ['a deploy script', ['deploy/scripts/configure-n8n.mjs'], only('packages', 'deploy')],
+  ['a deploy script', ['deploy/scripts/desktop-testbed.sh'], only('packages', 'deploy')],
   ["the browser image's Dockerfile", ['images/browser/Dockerfile'], only('packages', 'browser_image', 'images')],
   ['the gate', ['images/browser/gate/gate.mjs'], only('engine', 'acceptance', 'packages', 'browser_image', 'images', 'n8n_image')],
   ["the browser server's package.json (the engine pins the same playwright)", ['images/browser/server/package.json'], only('engine', 'packages', 'browser_image', 'images')],

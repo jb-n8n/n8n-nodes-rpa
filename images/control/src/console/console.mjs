@@ -338,7 +338,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
     const s = ctx.session;
     return ctx.page(200, 'Console', html`${await waitingLine(pool)}<dl><dt>Signed in as</dt><dd>${s.name}</dd><dt>Role</dt><dd>${s.role}</dd></dl>
 <ul>
-<li><a href="/console/machines">Machines</a>: approve, release and revoke machines, and see what they run.</li>
+<li><a href="/console/machines">Machines</a>: which pool has machines free and runs waiting; approve, release and revoke machines, and see what they run.</li>
 <li><a href="/console/tokens">Enrollment tokens</a>: make a token for new machines of a pool, or end one.</li>
 <li><a href="/console/client-keys">Client keys</a>: the keys n8n uses to reach RPA Control.</li>
 ${queues === undefined ? '' : html`<li><a href="/console/queues">Queues</a>: the work queues, their items in each status, and the items in review.</li>

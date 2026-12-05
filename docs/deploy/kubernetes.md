@@ -14,7 +14,6 @@ What's in the repository:
 | [`deploy/terraform/modules/k8s-browser`](../../deploy/terraform/modules/k8s-browser) | A Terraform module that installs the chart with one `helm_release`. |
 | [`deploy/terraform/examples/eks-attach`](../../deploy/terraform/examples/eks-attach) | Attach: the browser service next to an n8n you already run on EKS. |
 | [`deploy/terraform/examples/eks-managed-terraform-aws-n8n`](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n) | Managed: n8n on EKS with n8n's own Terraform module, plus the browser service and a worker pool for RPA. |
-| [`deploy/scripts/configure-n8n.mjs`](../../deploy/scripts/configure-n8n.mjs) | Creates the RPA Browser credential and imports the templates through n8n's public API. |
 | [`deploy/test/kind-e2e.sh`](../../deploy/test/kind-e2e.sh) | The chart end to end on a throwaway kind cluster: the session limit and the drain on pod deletion. |
 
 ## 1. Before you start
@@ -24,7 +23,7 @@ What's in the repository:
   - **From npm:** install `n8n-nodes-rpa` once under **Settings → Community nodes**, and set `N8N_REINSTALL_MISSING_PACKAGES=true` (in n8n's module: `n8n_reinstall_missing_packages = true`) so every pod that starts later installs it too. It is an unverified community package (it depends on `playwright-core`), so n8n must allow installing unverified packages. Loading it needs `N8N_COMMUNITY_PACKAGES_ENABLED=true`.
   - **Or a custom image** with the package baked in, from [`docker/n8n.Dockerfile`](../../docker/n8n.Dockerfile) (build context: the repository root): push it to your registry and run it as n8n's image for the main pods, the workers and the webhook processors. It keeps the npm install out of pod start. The package is in the image's `~/.n8n/nodes`, so it loads in the workers and webhook processors that n8n's chart starts with `command: ["n8n"]`, past the image's entrypoint; where a volume is mounted on `~/.n8n`, the entrypoint copies it into the volume on every start. If your image's tag is not an n8n version, set the task runner sidecar's tag to the n8n version inside it (2.45.3; in n8n's module: `n8n_task_runner_image_tag`). To build it from the release tarball instead of the source, download and check `n8n-nodes-rpa-<version>.tgz` from the [GitHub Release](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (`gh attestation verify n8n-nodes-rpa-<version>.tgz --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/publish.yml --source-ref refs/tags/v<version>`, and its SHA-256) and add `--build-arg RPA_PACKAGE=release --build-context rpa-release=<directory holding only the tarball>` to `docker build`.
   - The templates name the node by its package (`n8n-nodes-rpa.playwright`). If an imported template shows an unknown node, the package is missing on that pod, or the templates come from a different version: import them from the installed version (the package's `templates/` folder, or the repository at its `v<version>` tag).
-- **Tools:** Terraform 1.11 or later, `kubectl`, `helm` (3 or 4), `node` 22 or later and `openssl`. On EKS, the AWS CLI as well: the providers get cluster tokens from `aws eks get-token`. The steps run from a checkout of this repository at the
+- **Tools:** Terraform 1.11 or later, `kubectl`, `helm` (3 or 4), `node` 22.12 or later (for `npx`) and `openssl`. On EKS, the AWS CLI as well: the providers get cluster tokens from `aws eks get-token`. The steps run from a checkout of this repository at the
   version's tag (`git clone --branch v<version> https://github.com/jb-n8n/n8n-nodes-rpa`).
 - **A CNI that enforces NetworkPolicy.** Without one, the browser's NetworkPolicy is accepted and silently ignored. On EKS, turn on the VPC CNI's network policy agent (see [Security notes](#9-security-notes)). Calico and Cilium also enforce it.
 - **For scaling on session use (KEDA):** KEDA, and a Prometheus that scrapes port 9464 of the browser pods. Without them the chart scales on CPU (`hpa-cpu`), which needs metrics-server.
@@ -134,28 +133,30 @@ Each pod is Ready once `/healthz` answers `200`. The gate's log names its sessio
 
 ## 6. Configure n8n
 
-`configure-n8n.mjs` creates the **RPA Browser** credential (Browser Server mode, the endpoint, the token, Private Network Endpoint on for a `ws://` endpoint) and imports the templates. It is idempotent: it skips a credential or workflow with the same name and says so.
+The setup command creates the **RPA Browser** credential (Browser Server mode, the endpoint, the token, Private Network Endpoint on for a `ws://` endpoint) and the import form **RPA: Import and approve a bot** with that credential on it. It runs the API key way, as queue mode needs ([The setup command](../reference/operator.md#the-setup-command)). Run it again at any time: it reuses what your project has and says so.
 
-1. In n8n, create an API key as the owner or an admin: **Settings → n8n API**. Listing credentials, which the script needs to stay idempotent, is limited to those roles.
-2. From the repository root, put both secrets into your shell's environment without typing them into a command line:
+1. In n8n, create an API key as the owner or an admin: **Settings → n8n API → Create API key**, with **Scopes** on **All** and the shortest expiry ([how](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Revoke it when the command is done.
+2. From the repository root, put both secrets into your shell's environment without typing them into a command line, then run the command with the version of the RPA node in your n8n (**Settings → Community nodes**) in place of `<version>`:
 
    ```sh
    read -rs N8N_API_KEY && export N8N_API_KEY          # paste the key, then Enter
    export RPA_BROWSER_TOKEN="$(kubectl -n rpa-browser get secret rpa-browser-token -o jsonpath='{.data.token}' | base64 -d)"
-   node deploy/scripts/configure-n8n.mjs --n8n-url https://n8n.example.com \
-     --endpoint "$(terraform -chdir=deploy/terraform/examples/eks-attach output -raw browser_endpoint)"
+   npx n8n-nodes-rpa@<version> setup --url https://n8n.example.com \
+     --browser-url "$(terraform -chdir=deploy/terraform/examples/eks-attach output -raw browser_endpoint)"
    unset N8N_API_KEY RPA_BROWSER_TOKEN
    ```
 
-   `terraform output -raw configure_command` prints the same `node` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The managed example also has `browser_token_command`, which prints the `export RPA_BROWSER_TOKEN=...` line. The script reads both secrets from the environment only and never prints them.
-3. Add `--project-id <id>` to create the credential and the workflows in the project that will run RPA workflows rather than in your personal project; the id is in the project's URL in n8n (`/projects/<id>/...`). Use an `https://` n8n URL: the script warns when the key and the token would cross the network unencrypted.
-4. The script stops early, with the reason, when the node package isn't installed (the credential type is unknown to n8n). When the API key can't list credentials, or a credential with the same name but another type exists, it makes no credential, still imports the templates, prints `NOT DONE:` with the reason and exits with 1.
+   `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The managed example also has `browser_token_command`, which prints the `export RPA_BROWSER_TOKEN=...` line. The command reads both secrets from the environment only and never prints them.
+
+Add `--project-id <id>` to work in the project that will run RPA workflows rather than in your personal project; the id is in the project's URL in n8n (`/projects/<id>/...`). If the **RPA Site Login** of the site you'll automate is in n8n already, add `--site-login "<its name>"` to put it on the import form. Use an `https://` n8n URL: the command refuses `http://` to another machine, because the key and the token would cross the network unencrypted.
+
+The command stops early, with the reason, when the node package isn't installed (n8n doesn't know the credential type). An RPA Browser your project has already keeps its address and token: at a terminal the command asks whether to replace those two, and tests the new ones first.
 
 To set the credential up by hand instead: **+ → New credential → RPA Browser**, Mode **Browser Server**, Endpoint URL `ws://rpa-browser.rpa-browser.svc.cluster.local:3000/`, the token, **Private Network Endpoint** on.
 
 ## 7. First day
 
-1. **Connection check.** Open **RPA example: Connection check**, pick the **RPA Browser** credential on the RPA node, replace the URL in **Site to check** with the login page of the site you'll automate, and run it. The screenshot proves the whole path: n8n to the browser service, the browser's egress rules, DNS and TLS. If it fails:
+1. **Connection check.** Import [`example-connection-check.json`](../../packages/n8n-nodes-rpa/templates/example-connection-check.json) into a new workflow of the project you set up in section 6 (**⋯ → Import → From File**, [Templates](../reference/templates.md)). Pick the **RPA Browser** credential on the RPA node, replace the URL in **Site to check** with the login page of the site you'll automate, and run it. The screenshot proves the whole path: n8n to the browser service, the browser's egress rules, DNS and TLS. If it fails:
 
    | Message | Cause |
    |---|---|
@@ -165,8 +166,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | `busy: No browser session of the browser service at ... was free within the wait of 300 s (no_free_session).` | Every session was in use for the run's whole **Wait for a Free Browser Session**: add capacity (section 8), or check that the scaler adds pods (section 10). |
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, `egress_except_cidrs`, or DNS (NodeLocal DNSCache, section 9). The examples set `egress_except_cidrs` from the VPC's and the cluster's ranges (`vpc_cidrs` in `eks-attach`). |
 
-2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your cluster doesn't have: point it at a table on a page of your own, or remove it.
-3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with the setup command run the API key way, as queue mode needs ([how](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)), and an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)); with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
+2. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#3-import-the-sample-bot-and-approve-it) from step 3, on the import form whose address the setup command printed, with an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)), and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The form needs the site's **RPA Site Login**: if you left out `--site-login` in section 6, make it in n8n (the guide's **Your own site** paragraph), then run the command of section 6 again with `--site-login "<its name>"` (and a new API key if you revoked the first). The sticky notes on each workflow list the credentials to pick.
 
 ## 8. Sizing
 
@@ -295,7 +295,7 @@ These were checked against documentation, schemas and renders, or on kind, but n
 
 - [ ] **NetworkPolicy is enforced.** From a pod that isn't an n8n worker, the gate's port times out: `kubectl -n n8n run np-check --rm -it --restart=Never --image=busybox:1.37 -- nc -zv -w 5 rpa-browser.rpa-browser.svc.cluster.local 3000`. From a worker, the connection check works.
 - [ ] **The pod selector matches.** `kubectl -n n8n get pods --show-labels` shows the selector's labels on the workers (for worker pools: `app.kubernetes.io/component=worker-group`, `n8n.io/worker-pool=rpa`).
-- [ ] **The credential type is accepted by the public API.** `configure-n8n.mjs` creates the credential without a schema error.
+- [ ] **The credential type is accepted by the public API.** The setup command creates the credential without a schema error.
 - [ ] **Pool routing** (managed example): a manual run of a workflow in a pool-assigned project lands on a pool worker. If it doesn't, admit every n8n pod (section 5).
 - [ ] **The managed example's first apply:** the `vpc-cni` add-on adoption with `OVERWRITE` leaves pod networking working (pods keep getting IPs, nodes stay Ready), and the token Secret written through `data_wo` exists with a `token` key of 48 characters, while `terraform state show` holds no value for it.
 - [ ] **KEDA scales on the demand query**: `threshold: "0.7"` with `metricType: Value` gives the expected replica count in the load test.

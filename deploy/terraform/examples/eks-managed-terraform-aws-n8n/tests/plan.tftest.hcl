@@ -30,7 +30,7 @@ run "plans_with_n8n_module_checks_passing" {
   }
   assert {
     condition     = startswith(output.browser_token_command, "export RPA_BROWSER_TOKEN=")
-    error_message = "browser_token_command must export the token, so the configure script (a child process) sees it."
+    error_message = "browser_token_command must export the token, so the setup command (a child process) sees it."
   }
   assert {
     condition     = output.n8n_settings.rpa_browser_credential.mode == "playwright"

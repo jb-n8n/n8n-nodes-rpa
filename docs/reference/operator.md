@@ -269,9 +269,9 @@ Chromium does not run in an n8n pod or task. Each replica serves a fixed number 
 session use (ECS, or Kubernetes with KEDA and Prometheus) or on CPU, and drains open sessions on scale-in. Session use
 is the sessions in use plus the runs waiting for one. The Helm chart is `deploy/helm/rpa-browser`. The Terraform modules are [`deploy/terraform/modules/k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) and
 [`deploy/terraform/modules/aws-ecs-browser`](../../deploy/terraform/modules/aws-ecs-browser/README.md), and `deploy/terraform/examples/` has examples. After `terraform apply`,
-`deploy/scripts/configure-n8n.mjs` creates the RPA Browser credential through n8n's public API and imports the
-templates, with `N8N_API_KEY` and `RPA_BROWSER_TOKEN` in the environment. Then run `example-connection-check.json`
-against your login page. `deploy/test/kind-e2e.sh` runs the chart on a throwaway kind cluster. The runbooks:
+the setup command with `--browser-url` creates the RPA Browser credential through n8n's public API
+([with an API key](#no-shell-on-n8ns-machine-with-an-api-key)), with `N8N_API_KEY` and `RPA_BROWSER_TOKEN` in the
+environment. Then import `example-connection-check.json` and run it against your login page. `deploy/test/kind-e2e.sh` runs the chart on a throwaway kind cluster. The runbooks:
 [`docs/deploy/kubernetes.md`](../deploy/kubernetes.md) and [`docs/deploy/aws-ecs.md`](../deploy/aws-ecs.md).
 
 **Traces and Slow Motion.** The `trace` binary is a Playwright trace: open it with

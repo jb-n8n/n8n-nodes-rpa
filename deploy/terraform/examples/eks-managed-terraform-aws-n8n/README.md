@@ -47,20 +47,20 @@ Then do these in order:
 
 1. Configure kubectl with `terraform output -raw kubectl_config_command`.
 2. Open n8n (`terraform output -raw n8n_url`) and create an API key under **Settings → n8n API** as the owner or an admin. Install `n8n-nodes-rpa` under **Settings → Community nodes** first, unless your n8n image has it baked in (Requirements).
-3. From the repository root, export the token and the API key without typing either into the command line (shell history), then run the configure script:
+3. From the repository root, export the token and the API key without typing either into the command line (shell history), then run the setup command (Node.js 22.12 or later), with the version of the RPA node in your n8n in place of `<version>`:
 
    ```sh
    eval "$(terraform -chdir=deploy/terraform/examples/eks-managed-terraform-aws-n8n output -raw browser_token_command)"   # exports RPA_BROWSER_TOKEN
    read -rs N8N_API_KEY && export N8N_API_KEY   # paste the API key; nothing is echoed
-   node deploy/scripts/configure-n8n.mjs \
-     --n8n-url "$(terraform -chdir=deploy/terraform/examples/eks-managed-terraform-aws-n8n output -raw n8n_url)" \
-     --endpoint "$(terraform -chdir=deploy/terraform/examples/eks-managed-terraform-aws-n8n output -raw browser_endpoint)"
+   npx n8n-nodes-rpa@<version> setup \
+     --url "$(terraform -chdir=deploy/terraform/examples/eks-managed-terraform-aws-n8n output -raw n8n_url)" \
+     --browser-url "$(terraform -chdir=deploy/terraform/examples/eks-managed-terraform-aws-n8n output -raw browser_endpoint)"
    unset N8N_API_KEY RPA_BROWSER_TOKEN
    ```
 
-   `terraform output -raw configure_command` prints the same `node` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The script creates the **RPA Browser** credential (Browser Server mode, Private Network Endpoint on) and imports the templates. Add `--project-id <id>` to create them in the project that will run RPA workflows instead of your personal project; the project id is in the project's URL in n8n (`/projects/<id>/...`).
+   `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The command creates the **RPA Browser** credential (Browser Server mode, Private Network Endpoint on) and the import form, the API key way ([how](../../../../docs/reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Add `--project-id <id>` to work in the project that will run RPA workflows instead of your personal project; the project id is in the project's URL in n8n (`/projects/<id>/...`).
 4. Assign each project that runs RPA workflows to the `rpa` pool: **Project → Settings → Worker Pools**. n8n lists a pool there only while one of its workers runs, which is why `rpa_pool_min_replicas` defaults to 1.
-5. Open **RPA example: Connection check** in that project (move it there if you ran step 3 without `--project-id`). Pick the credential, replace the URL in **Site to check** with your login page, and run it. The screenshot proves the network path, the egress rules and TLS.
+5. In that project, import [`example-connection-check.json`](../../../../packages/n8n-nodes-rpa/templates/example-connection-check.json) into a new workflow (**⋯ → Import → From File**). Pick the credential, replace the URL in **Site to check** with your login page, and run it. The screenshot proves the network path, the egress rules and TLS.
 
 ## What the example sets
 
@@ -89,7 +89,7 @@ The credential's **Test** button runs on n8n's main pod, which this selector doe
 
 **The browser's egress** is `browser_allowed_egress_cidrs` on 80 and 443, plus DNS to kube-dns. Three ranges are cut out: the VPC CIDR (nodes, pods, the database and Redis), and `10.100.0.0/16` and `172.20.0.0/16`, the service ranges EKS picks when none is set. The metadata addresses are always cut out.
 
-**The gate token never enters Terraform state.** An ephemeral `random_password` generates it at plan and apply time. `kubernetes_secret_v1.data_wo` writes it, a write-only argument (Kubernetes provider 3.2.1 or later). To rotate it, raise `data_wo_revision` and apply, restart the browser pods, then put the new token in the RPA Browser credential (the configure script leaves an existing credential as it is). `browser_token_command` reads the token from the cluster into your shell, never into Terraform.
+**The gate token never enters Terraform state.** An ephemeral `random_password` generates it at plan and apply time. `kubernetes_secret_v1.data_wo` writes it, a write-only argument (Kubernetes provider 3.2.1 or later). To rotate it, raise `data_wo_revision` and apply, restart the browser pods, then put the new token in the RPA Browser credential (the setup command keeps an existing credential's token unless you answer y at a terminal). `browser_token_command` reads the token from the cluster into your shell, never into Terraform.
 
 **Scaling.** The browser scales on CPU through the metrics-server that n8n's module installs (`hpa-cpu`). To scale on sessions in use plus runs waiting with KEDA, which n8n's module also installs, you need a Prometheus that scrapes port 9464. Then set `autoscaling.prometheus_server` and `metrics_from` on the browser module; see its README.
 
@@ -102,7 +102,7 @@ The credential's **Test** button runs on n8n's main pod, which this selector doe
 | `browser_endpoint` | `ws://rpa-browser.rpa-browser.svc.cluster.local:3000/` |
 | `browser_token_command` | Reads the gate token into `RPA_BROWSER_TOKEN`. |
 | `n8n_settings` | Queue mode, the RPA Browser credential settings, the node package and notes. |
-| `configure_command` | The `deploy/scripts/configure-n8n.mjs` invocation (`--n8n-url`, `--endpoint`). It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment and never carries them. |
+| `configure_command` | The setup command (`--url`, `--browser-url`), with `<version>` to replace by the version of the RPA node in your n8n. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment and never carries them. |
 
 ## Checks
 

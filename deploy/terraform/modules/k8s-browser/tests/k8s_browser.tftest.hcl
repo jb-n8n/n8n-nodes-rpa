@@ -297,8 +297,8 @@ run "the_endpoint_output_uses_the_service_dns_name" {
     error_message = "n8n_settings carries notes."
   }
   assert {
-    condition     = output.configure_command == "node deploy/scripts/configure-n8n.mjs --n8n-url '<n8n URL>' --endpoint 'ws://browsers.automation.svc.cluster.local:3000/'"
-    error_message = "configure_command runs configure-n8n.mjs with the endpoint."
+    condition     = output.configure_command == "npx 'n8n-nodes-rpa@<version>' setup --url '<n8n URL>' --browser-url 'ws://browsers.automation.svc.cluster.local:3000/'"
+    error_message = "configure_command runs the setup command with the endpoint."
   }
 }
 
@@ -315,8 +315,8 @@ run "node_package_and_n8n_url_overrides" {
     error_message = "node_package_name overrides the package name."
   }
   assert {
-    condition     = output.configure_command == "node deploy/scripts/configure-n8n.mjs --n8n-url 'https://n8n.example.com' --endpoint 'ws://rpa-browser.automation.svc.cluster.local:3000/'"
-    error_message = "n8n_url goes into configure_command."
+    condition     = output.configure_command == "npx '@acme/n8n-nodes-rpa@<version>' setup --url 'https://n8n.example.com' --browser-url 'ws://rpa-browser.automation.svc.cluster.local:3000/'"
+    error_message = "node_package_name and n8n_url go into configure_command."
   }
 }
 
@@ -339,7 +339,7 @@ run "no_output_contains_a_token_value" {
   assert {
     # Both secrets are exported in the shell beforehand (the notes show how); the command never names them, not even as
     # placeholders to fill in, so neither value ever lands on a command line or in shell history.
-    condition     = !strcontains(output.configure_command, "N8N_API_KEY") && !strcontains(output.configure_command, "RPA_BROWSER_TOKEN") && startswith(output.configure_command, "node deploy/scripts/configure-n8n.mjs ")
+    condition     = !strcontains(output.configure_command, "N8N_API_KEY") && !strcontains(output.configure_command, "RPA_BROWSER_TOKEN") && startswith(output.configure_command, "npx 'n8n-nodes-rpa@<version>' setup ")
     error_message = "configure_command assumes N8N_API_KEY and RPA_BROWSER_TOKEN are exported and never inlines them."
   }
   assert {

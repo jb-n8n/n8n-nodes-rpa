@@ -27,7 +27,7 @@ openssl rand -hex 32 | tr -d '\n' \
   | kubectl -n <namespace> create secret generic rpa-browser-token --from-file=token=/dev/stdin
 ```
 
-Then pass its name as `token_secret_name`. Don't add a `kubernetes_secret` data source to look the token up: that copies it into state. the RPA Browser credential in n8n gets the same token; [Configure n8n](#configure-n8n) shows how to pass it without Terraform.
+Then pass its name as `token_secret_name`. Don't add a `kubernetes_secret` data source to look the token up: that copies it into state. The RPA Browser credential in n8n gets the same token; [Configure n8n](#configure-n8n) shows how to pass it without Terraform.
 
 ## Example
 
@@ -75,18 +75,18 @@ output "rpa_browser" {
 
 ## Configure n8n
 
-After `terraform apply`, export the n8n API key and the token in your shell, then run `terraform output -raw configure_command` (exported from your root module) from the repository root. It creates the RPA Browser credential and imports the templates through n8n's public API. The command reads both secrets from the environment and never carries them.
+After `terraform apply`, export the n8n API key and the token in your shell, then run the command `terraform output -raw configure_command` prints (exported from your root module), with the version of the RPA node in your n8n in place of `<version>`. It is the setup command, the API key way ([how](../../../../docs/reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)): it creates the RPA Browser credential and the import form through n8n's public API. It reads both secrets from the environment and never carries them.
 
 Read the token straight from the Secret rather than pasting it, so it never lands in your shell history. Escape dots in the key for kubectl's jsonpath; `n8n_settings.notes` prints this line with the dots already escaped:
 
 ```sh
 read -rs N8N_API_KEY && export N8N_API_KEY   # paste the key, then Enter; nothing is echoed
 export RPA_BROWSER_TOKEN="$(kubectl -n n8n get secret rpa-browser-token -o jsonpath='{.data.token}' | base64 -d)"
-node deploy/scripts/configure-n8n.mjs --n8n-url 'https://n8n.example.com' --endpoint 'ws://rpa-browser.n8n.svc.cluster.local:3000/'   # = configure_command
+npx 'n8n-nodes-rpa@<version>' setup --url 'https://n8n.example.com' --browser-url 'ws://rpa-browser.n8n.svc.cluster.local:3000/'   # = configure_command
 unset N8N_API_KEY RPA_BROWSER_TOKEN
 ```
 
-Add `--project-id <id>` to create the credential and the workflows in that n8n project instead of your personal one.
+Add `--project-id <id>` to work in that n8n project instead of your personal one.
 
 ## RPA Control
 
@@ -179,7 +179,7 @@ The variable's description lists every field. What to create first, the TLS choi
 | `extra_values` | `list(string)` | `[]` | More chart values as YAML maps, merged after the module's own (for example `nodeSelector`, `tolerations` or `podDisruptionBudget`). They may not set `fullnameOverride`, `nameOverride`, `token`, `n8n`, `networkPolicy`, `egress` or `control`. Those are module inputs, and the endpoint output depends on the names. |
 | `control` | `object` | `null` | RPA Control in the same release; see [RPA Control](#rpa-control). |
 | `timeout_seconds` | `number` | `600` | How long Helm waits for the rollout. |
-| `node_package_name` | `string` | `"n8n-nodes-rpa"` | The RPA node package, for `n8n_settings`. |
+| `node_package_name` | `string` | `"n8n-nodes-rpa"` | The RPA node package, for `n8n_settings` and `configure_command`. |
 | `n8n_url` | `string` | `null` | n8n's base URL for `configure_command`. If it is `null`, the command has a placeholder. |
 
 ## Outputs
@@ -188,7 +188,7 @@ The variable's description lists every field. What to create first, the TLS choi
 |---|---|
 | `browser_endpoint` | `ws://<release_name>.<namespace>.svc.cluster.local:3000/` |
 | `n8n_settings` | An object with four fields; see the list below this table. |
-| `configure_command` | The `deploy/scripts/configure-n8n.mjs` invocation (`--n8n-url`, `--endpoint`). It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment, so export them first; it never carries them, not even as placeholders. |
+| `configure_command` | The setup command, `npx '<node_package_name>@<version>' setup` with `--url` and `--browser-url`: put the version of the RPA node in your n8n in place of `<version>`. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment, so export them first; it never carries them, not even as placeholders. |
 | `autoscaling_mode` | The scaling mode the chart uses: `keda`, `hpa-cpu` or `none`. |
 | `control_address` | With `control`: the one address, `https://<first public host>`, for the machines and the RPA Control credential. `null` without it. |
 
