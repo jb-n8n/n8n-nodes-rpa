@@ -185,9 +185,6 @@ services:
       RPA_CONTROL_APPROVE_NEW_MACHINES: ${RPA_CONTROL_APPROVE_NEW_MACHINES:-}
       RPA_CONTROL_REQUIRE_POLICY: ${RPA_CONTROL_REQUIRE_POLICY:-}
       RPA_CONTROL_TRUSTED_PROXIES: ${RPA_CONTROL_TRUSTED_PROXIES:-}
-      # on (the default, also when unset) or off: off runs RPA Control for work queues only, with no machine side
-      # (docs/install/rpa-control.md, Work queues only).
-      RPA_CONTROL_MACHINES: ${RPA_CONTROL_MACHINES:-}
     volumes:
       - type: bind
         source: ${RPA_CONTROL_SECRETS_DIR:-./control-secrets}

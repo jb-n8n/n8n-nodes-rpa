@@ -336,7 +336,7 @@ are released under one version. */}}
 Who reaches the service listener besides n8n's pods, as a JSON list of NetworkPolicy peers: control.networkPolicy.service.from
 as given; when it is empty, control.service.loadBalancerSourceRanges as ipBlocks, but only where the two are one rule:
 TLS in the pod, a Service of type LoadBalancer and externalTrafficPolicy Local, so the pod sees each machine's own
-address. In any other case an empty list stays empty (and the validation refuses it, unless the machine side is off).
+address. In any other case an empty list stays empty (and the validation refuses it).
 */}}
 {{- define "rpa-browser.controlServiceFrom" -}}
 {{- $c := .Values.control -}}
@@ -359,23 +359,6 @@ address. In any other case an empty list stays empty (and the validation refuses
 {{- define "rpa-browser.controlAuditPort" -}}
 {{- $parts := trimPrefix "https://" .Values.control.audit.url | splitList "/" | first | splitList ":" -}}
 {{- ternary (last $parts) "443" (eq (len $parts) 2) -}}
-{{- end -}}
-
-{{/* on or off (RPA_CONTROL_MACHINES): off when control.machines.enabled is false, work queues only. */}}
-{{- define "rpa-browser.controlMachines" -}}
-{{- ternary "off" "on" (eq (dig "machines" "enabled" true .Values.control) false) -}}
-{{- end -}}
-
-{{/*
-The public hosts, comma-separated (RPA_CONTROL_PUBLIC_HOSTS): control.publicHosts, or with the machine side off and none
-given, the service listener's Service in the cluster, the only address n8n's pods need.
-*/}}
-{{- define "rpa-browser.controlPublicHosts" -}}
-{{- $hosts := .Values.control.publicHosts | default list -}}
-{{- if and (empty $hosts) (eq (include "rpa-browser.controlMachines" .) "off") -}}
-{{- $hosts = list (printf "%s.%s.svc.cluster.local" (include "rpa-browser.controlName" .) .Release.Namespace) -}}
-{{- end -}}
-{{- join "," $hosts -}}
 {{- end -}}
 
 {{/* The host of the first public host, without its port: the Ingress's host. */}}
@@ -418,27 +401,8 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- if gt (len (include "rpa-browser.fullname" .)) 47 -}}
 {{- fail "control.enabled needs a release name (or fullnameOverride) of at most 47 characters: RPA Control's objects add -control-migrate to it" -}}
 {{- end -}}
-{{- $machines := include "rpa-browser.controlMachines" . -}}
-{{- if and (empty $c.publicHosts) (eq $machines "on") -}}
+{{- if empty $c.publicHosts -}}
 {{- fail "control.publicHosts is required: the host names the machines dial, the first one being the one address (https://<host>), for example [rpa.example.com]" -}}
-{{- end -}}
-{{- if eq $machines "off" -}}
-{{- /* Work queues only: n8n's pods are the only clients, inside the cluster. What only machines use is refused. */ -}}
-{{- if ne $c.tls.mode "pod" -}}
-{{- fail "control.machines.enabled false needs control.tls.mode pod: only n8n's pods connect then, from inside the cluster, so RPA Control serves TLS to them itself and its NetworkPolicy admits them, with no proxy or Ingress in front" -}}
-{{- end -}}
-{{- if ne $c.service.type "ClusterIP" -}}
-{{- fail "control.service.type must be ClusterIP with control.machines.enabled false: only n8n's pods connect, from inside the cluster, so nothing outside it needs a load balancer" -}}
-{{- end -}}
-{{- if $c.service.loadBalancerSourceRanges -}}
-{{- fail "control.service.loadBalancerSourceRanges is for the machines' ranges, and control.machines.enabled is false: remove it" -}}
-{{- end -}}
-{{- if $c.approveNewMachines -}}
-{{- fail "control.approveNewMachines needs the machine side: with control.machines.enabled false no machine enrolls, so remove it" -}}
-{{- end -}}
-{{- if $c.requirePolicy -}}
-{{- fail "control.requirePolicy needs the machine side: the policy hash is checked on a run's connection to a machine, which control.machines.enabled false turns off, so remove it" -}}
-{{- end -}}
 {{- end -}}
 {{- $_ = required "control.database.urlSecret.name is required: an existing Secret whose key holds the runtime role's postgres:// URL (the chart mounts it as RPA_CONTROL_DATABASE_URL_FILE)" $c.database.urlSecret.name -}}
 {{- if $c.database.migrate.enabled -}}
@@ -489,8 +453,7 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* With the machine side off, n8n's pods (admitted without being listed) may be the only peer. */ -}}
-{{- if and (eq $machines "on") (empty (include "rpa-browser.controlServiceFrom" . | fromJsonArray)) -}}
+{{- if empty (include "rpa-browser.controlServiceFrom" . | fromJsonArray) -}}
 {{- fail (ternary "control.networkPolicy.service.from is required while networkPolicy.enabled: the machines' or the load balancer's address ranges (n8n's pods are admitted already; with service.type LoadBalancer and externalTrafficPolicy Local, control.service.loadBalancerSourceRanges serves for it)" "control.networkPolicy.service.from is required while networkPolicy.enabled: your ingress controller's pods, the only peer of the plain service listener" (eq $c.tls.mode "pod")) -}}
 {{- end -}}
 {{- include "rpa-browser.namedPeers" (dict "peers" ($c.networkPolicy.admin.from | default list) "what" "control.networkPolicy.admin.from") -}}

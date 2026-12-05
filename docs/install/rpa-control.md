@@ -341,17 +341,8 @@ machines of steps 5, 8 and 9. Follow the steps above with these changes:
 - **Step 1.** No Windows machine, and nothing outside Docker connects to RPA Control: n8n reaches it by its name on the
   stack's `control` network. The name needs no DNS record, but the certificate must still be for it, because n8n
   checks it.
-- **Step 2.** Also add these two lines to `.env`:
-
-  ```
-  RPA_CONTROL_BIND_ADDRESS=127.0.0.1
-  RPA_CONTROL_MACHINES=off
-  ```
-
-  The port is then published on the host's loopback only, and no other computer reaches it. `off` turns RPA Control's
-  machine side off: it takes no enrollment and no machine connection, and makes no enrollment token, no key for pools
-  and no read-only key. The work queues, the review list and the audit trail work as before
-  ([Machine side off](../../images/control/README.md#machine-side-off)).
+- **Step 2.** Also add `RPA_CONTROL_BIND_ADDRESS=127.0.0.1` to `.env`. The port is then published on the host's
+  loopback only, and no other computer reaches it.
 - **Step 5.** Make a queue instead of an enrollment token:
 
   ```sh

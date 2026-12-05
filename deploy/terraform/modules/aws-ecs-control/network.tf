@@ -68,8 +68,7 @@ resource "aws_security_group" "task" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "lb_from_machines" {
-  # None with machines = false (work queues only), which refuses allowed_cidrs.
-  for_each = toset(coalesce(var.load_balancer.allowed_cidrs, []))
+  for_each = toset(var.load_balancer.allowed_cidrs)
 
   security_group_id = aws_security_group.lb.id
   description       = "Machines to RPA Control"
