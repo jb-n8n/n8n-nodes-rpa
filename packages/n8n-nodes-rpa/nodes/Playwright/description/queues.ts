@@ -1,4 +1,5 @@
 import type { INodeProperties, INodePropertyOptions } from 'n8n-workflow';
+import { definedTwice } from './runSteps.js';
 
 /** The work queue operations, in menu order (after List Machines): each talks only to the queue service. */
 export const QUEUE_OPERATIONS = ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem'] as const;
@@ -15,15 +16,19 @@ const BEFORE_2_1 = { '@version': [{ _cnd: { lt: 2.1 } }] };
  * Its only reader is the RPA Control slot's `hide` (Playwright.node.ts): n8n joins the keys of `show` with AND and those
  * of `hide` with OR, so "a queue operation on version 2.1" takes a field of its own. The RPA Control slot cannot be split
  * instead: n8n reads a credential through the first entry of its type, and that entry must show wherever RPA Control is
- * read (Run Steps and List Machines on every version, the queue operations before 2.1).
+ * read (Run Steps and List Machines on every version, the queue operations before 2.1). Two definitions, the work queue
+ * operations and List Review Items, as runSteps.ts definedTwice says why.
  */
-export const QUEUE_CREDENTIAL_PROPERTY: INodeProperties = {
-  displayName: 'Queue Credential',
-  name: 'queueCredential',
-  type: 'hidden',
-  default: 'rpaQueueApi',
-  displayOptions: { show: { operation: [...QUEUE_SERVICE_OPERATIONS], ...FROM_2_1 } },
-};
+export const QUEUE_CREDENTIAL_PROPERTIES: INodeProperties[] = definedTwice(
+  {
+    displayName: 'Queue Credential',
+    name: 'queueCredential',
+    type: 'hidden',
+    default: 'rpaQueueApi',
+    displayOptions: { show: { operation: [...QUEUE_SERVICE_OPERATIONS], ...FROM_2_1 } },
+  },
+  [{ operation: [...QUEUE_OPERATIONS] }, { operation: ['listReviewItems'] }],
+);
 
 /** A field as version 2 and earlier show it, and as version 2.1 shows it with texts that name RPA Queue. */
 function byVersion(field: INodeProperties, from21: Partial<INodeProperties>): INodeProperties[] {
@@ -104,7 +109,7 @@ const only = (...operation: QueueOperation[]) => ({ show: { operation: [...opera
 const HELD = ['completeQueueItem', 'extendQueueItem', 'deferQueueItem'] as const;
 
 export const queueProperties: INodeProperties[] = [
-  QUEUE_CREDENTIAL_PROPERTY,
+  ...QUEUE_CREDENTIAL_PROPERTIES,
   ...byVersion({
     displayName: 'Queue',
     name: 'queue',

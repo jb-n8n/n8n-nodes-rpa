@@ -85,8 +85,10 @@ export class Playwright implements INodeType {
       // operations that only talk to RPA Control (List Machines, the work queues) join `show` (Desktop Connection is a Run
       // Steps field, so it hides nothing there). Literal lists: the lint rules read only string literals.
       // From version 2.1 the work queue operations and List Review Items take RPA Queue instead (the next entry): the
-      // hidden field queueCredential holds rpaQueueApi exactly there (description/queues.ts QUEUE_CREDENTIAL_PROPERTY),
+      // hidden field queueCredential holds rpaQueueApi exactly there (description/queues.ts QUEUE_CREDENTIAL_PROPERTIES),
       // and hides this slot. Before 2.1 that field is absent, so a node saved on 0.3.0 shows and reads RPA Control as it did.
+      // Every field this slot hides on is defined twice (description/runSteps.ts definedTwice), so that n8n's rule for
+      // which credentials a node uses agrees with what the node reads (test/credential-slots.test.ts).
       { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'], queueCredential: ['rpaQueueApi'] } } },
       // RPA Queue, the work queue service: version 2.1 and later, on the work queue operations and List Review Items only
       // (config.ts QUEUE_CREDENTIAL_VERSION). Never beside RPA Control: the entry above hides there. n8n's type for a
