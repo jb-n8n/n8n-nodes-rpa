@@ -10,6 +10,7 @@ namespace Rpa.Runner.Core.Ui;
 /// executable is in the policy's allowedApps, or by a descendant that is one of the policy's helperProcesses (a web
 /// view's browser process). Child and owned windows of such a process (its dialogs, menus and pop-ups) are top-level
 /// windows of the same process, so they count. Named OS surfaces are ignored: never acted on, never a reason to refuse.
+/// For the policy's write controls a helper process of the run counts as the apps it descends from (<see cref="AppExesOf"/>).
 /// </summary>
 public sealed class WindowScope
 {
@@ -108,6 +109,77 @@ public sealed class WindowScope
         lock (_warned) first = _warned.Add(note);
         if (first) _log?.Warn(note);
         return false;
+    }
+
+    /// <summary>Whether the process runs one of the policy's helper executables on its path pattern (whoever started it).</summary>
+    public bool IsHelperProcess(int pid) => _policy.IsHelperPath(_processes.GetExePath(pid));
+
+    /// <summary>
+    /// The allowed apps a process of the run stands for. For a helper process of the run (a web view's), whose elements
+    /// belong to the helper while the policy names the app: every allowed app on its parent chain up to the process the
+    /// run launched (the app that hosts it, and a launcher that started that app), even when the helper's executable is
+    /// also an allowed app. When the chain does not reach a launched process or holds no allowed app, every app of the
+    /// run (<see cref="RunAppExes"/>). For an allowed app's process of the run: its own exe name. Empty for a process
+    /// that is not the run's. A reused parent id can only add names, never take the launched process's away.
+    /// </summary>
+    public IReadOnlyList<string> AppExesOf(RunState run, int pid)
+    {
+        var path = _processes.GetExePath(pid);
+        var launched = run.Processes;
+        if (_policy.IsHelperPath(path))
+        {
+            if (!launched.Contains(pid) && !_processes.IsDescendantOf(pid, launched)) return [];
+            var names = new List<string>();
+            var reached = launched.Contains(pid);
+            var cur = pid;
+            for (var i = 0; i < 32 && !reached; i++)
+            {
+                if (_processes.GetParentPid(cur) is not int parent || parent == cur) break;
+                if (_policy.IsAllowedPath(_processes.GetExePath(parent)) && _processes.GetExeName(parent) is { } name) names.Add(name);
+                reached = launched.Contains(parent);
+                cur = parent;
+            }
+            if (!reached || names.Count == 0) names.AddRange(RunAppExes(run));
+            return names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        if (_policy.IsAllowedPath(path) && (launched.Contains(pid) || _processes.IsDescendantOf(pid, launched)))
+            return _processes.GetExeName(pid) is { } own ? [own] : [];
+        return [];
+    }
+
+    /// <summary>The exe names of the run's allowed apps: those it launched and their descendants that show a window. When
+    /// none can be told, every allowed app's of the policy (so a check that tries them all never runs out of names).</summary>
+    public IReadOnlyList<string> RunAppExes(RunState run)
+    {
+        var launched = run.Processes;
+        var pids = new HashSet<int>(launched);
+        foreach (var w in _desktop.GetTopLevelWindows())
+        {
+            try { pids.Add(w.ProcessId); }
+            catch (ElementGoneException) { }
+        }
+        var names = pids
+            .Where(pid => _policy.IsAllowedPath(_processes.GetExePath(pid)) && (launched.Contains(pid) || _processes.IsDescendantOf(pid, launched)))
+            .Select(pid => _processes.GetExeName(pid))
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return names.Count > 0 ? names : _policy.AllowedApps.Select(a => a.Exe).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// The exe names a write control's entry may name for an element of the process: its own and the apps it stands for
+    /// (<see cref="AppExesOf"/>), so an entry naming either holds. Fails closed: a helper process that is not the run's
+    /// gets every app of the run. Only for checks where a match refuses; never for one where a match allows.
+    /// </summary>
+    public IReadOnlyList<string> WriteControlExesOf(RunState run, int pid)
+    {
+        var names = new List<string>();
+        if (ExeOf(pid) is { } own) names.Add(own);
+        var apps = AppExesOf(run, pid);
+        if (apps.Count > 0) names.AddRange(apps);
+        else if (IsHelperProcess(pid)) names.AddRange(RunAppExes(run));
+        return names;
     }
 
     public bool IsOsSurface(IUiNode window)
