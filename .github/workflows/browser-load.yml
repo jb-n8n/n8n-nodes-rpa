@@ -4,7 +4,7 @@
 # sessions working and after they close, the time to a usable page, the gate's busy answer at the limit, a waiting
 # client against a session that closes, a SIGTERM with sessions open, and the gate's counters against what the clients
 # were answered. The numbers of the Browser service section of docs/reference/capacity.md come from a run of this
-# workflow. Not a check of pull requests, so it adds no minute to their round: on demand, on a push to a branch load/**,
+# workflow. Not a check of pull requests, so it adds no minute to their round: on demand, on a push to a branch load/browser**,
 # and once a week. Fails only when an invariant broke (a session above the limit, a connection accepted while draining,
 # a session cut by the drain, counters that do not add up) or the measurement could not be made; times, memory and CPU
 # are reported in the run's summary and in the artifact browser-load (the table and the JSON). Uses no repository
@@ -14,7 +14,7 @@ name: browser-load
 
 on:
   push:
-    branches: ['load/**']
+    branches: ['load/browser**']
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:

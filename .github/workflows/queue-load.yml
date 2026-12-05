@@ -2,8 +2,8 @@
 # drained, long polls at the cap, a backlog of a million, claimers that die, PostgreSQL restarted and the leader killed in
 # the middle of a drain, the retention sweep under volume. The numbers of the Work queues section of
 # docs/reference/capacity.md come from a run of this workflow. Not a check of pull requests, so it adds no minute to
-# their round: on demand, on a push to a branch load/**, and once a week. The weekly run measures the weekly phases; a
-# push to a branch load/** measures the limits (knee, multi, defer, payload: see queue-load.mjs) on a stack of their
+# their round: on demand, on a push to a branch load/queue**, and once a week. The weekly run measures the weekly phases; a
+# push to a branch load/queue** measures the limits (knee, multi, defer, payload: see queue-load.mjs) on a stack of their
 # own; on demand, the input phases names them (empty: the weekly ones). Fails only when an invariant broke (an item
 # lost, handed out twice or left in progress, a count that does not add up); rates and latencies are reported in the
 # run's summary and in the artifact queue-load (the table and the JSON). Uses no repository secrets: every key, password
@@ -12,7 +12,7 @@ name: queue-load
 
 on:
   push:
-    branches: ['load/**']
+    branches: ['load/queue**']
   schedule:
     - cron: "41 4 * * 1"
   workflow_dispatch:

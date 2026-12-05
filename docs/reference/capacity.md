@@ -266,7 +266,7 @@ queues; and a leader killed while the sweeper or a large add was writing.
 
 ### Run the queue test
 
-Run the workflow `queue-load` from the Actions tab; it also runs once a week and on a push to a branch `load/**`.
+Run the workflow `queue-load` from the Actions tab; it also runs once a week and on a push to a branch `load/queue**`.
 Started by hand it takes `phases`: empty for the weekly phases, `knee,multi,defer,payload` for the limits.
 `images/control/test/load/queue-load.sh` runs it on a host with Docker, Node.js 22 and OpenSSL. `RPA_QLOAD_FILL`,
 `RPA_QLOAD_DEEP`, `RPA_QLOAD_DEAD`, `RPA_QLOAD_FAILURE_ITEMS` and `RPA_QLOAD_RETENTION_S` set the sizes,
@@ -340,8 +340,8 @@ The workflow `browser-load` (`.github/workflows/browser-load.yml`, which runs
   fits the default 4 sessions with plenty of room. Raise it with the sessions, at about 60 for each.
 - **Memory after the sessions close.** The browsers end with their sessions, but the replica stayed at 306 MiB
   instead of the 122 MiB it started with, 90 s later too. The rest was held by the replica's two Node.js processes,
-  most of it by the larger one. Of three runs of the same test, it had fallen back (to 162 MiB) by then in one only.
-  Leave room for it in the limit.
+  most of it by the larger one. Of four runs of the same test, it had fallen back by then in two (to 162 MiB in one of
+  them). Leave room for it in the limit.
 - **A freed session goes to a waiting run within about a second.** The RPA node asks again about every second when
   the gate answers busy. The waiting run got its session 0.5 s after the close at the median, 0.9 s at the most.
   A full replica answers one more connection at once, so a run that waits costs the replica next to nothing.
@@ -362,7 +362,7 @@ replica had 2 CPUs on a shared runner. Other hardware gives other numbers.
 
 ### Run the browser test
 
-Run the workflow `browser-load` from the Actions tab; it also runs once a week and on a push to a branch `load/**`.
+Run the workflow `browser-load` from the Actions tab; it also runs once a week and on a push to a branch `load/browser**`.
 `images/browser/test/load/browser-load.sh` runs it on a host with Docker, Node.js 22 and OpenSSL, after
 `pnpm install`. `RPA_BLOAD_STEP_S` sets how long each number of sessions works (30 s), `RPA_BLOAD_IMAGE` a prebuilt
 image to measure. It prints the table and writes it with a JSON file of every number.
