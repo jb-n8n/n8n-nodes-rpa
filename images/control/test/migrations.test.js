@@ -808,3 +808,33 @@ test('the case rule is the same in a database with a Turkish ICU locale', { skip
     "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'tr-TR' LOCALE 'C' ENCODING 'UTF8'",
   );
 });
+
+// ---- 0014: how often a work queue item was deferred -----------------------------------------------------------------
+
+test('0014: every item of the previous release counts 0 deferrals; its insert and its defer still run and leave the count; none goes below 0', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await releaseUpTo(13) });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    await q("INSERT INTO queues (name) VALUES ('invoices')");
+    await q("INSERT INTO items (queue, reference) VALUES ('invoices', 'r-new')");
+    await q("INSERT INTO items (queue, reference, status, defer_until) VALUES ('invoices', 'r-deferred', 'deferred', now() + interval '1 hour')");
+    await q("INSERT INTO items (queue, reference, status, attempts, outcome, failure_kind) VALUES ('invoices', 'r-review', 'review', 1, 'system', 'system')");
+    await q(`INSERT INTO items (queue, reference, status, attempts, lock_token, locked_until, claimed_by, watcher)
+             VALUES ('invoices', 'r-held', 'in_progress', 1, gen_random_uuid(), now() + interval '10 minutes', gen_random_uuid(), 'w1')`);
+
+    const r = await migrate(pool, { schema });
+    assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(13));
+    const counts = async () => (await q('SELECT reference, deferrals FROM items ORDER BY id')).rows.map((x) => [x.reference, x.deferrals]);
+    assert.deepEqual(await counts(), [['r-new', 0], ['r-deferred', 0], ['r-review', 0], ['r-held', 0]]);
+
+    // The previous release's statements name no deferrals: its insert and its defer run as they did, and leave the count.
+    await q("INSERT INTO items (queue, reference, payload, priority, status, defer_until) VALUES ('invoices', 'r-old', '{}'::jsonb, 0, 'new', NULL)");
+    await q(`UPDATE items SET status = 'deferred', defer_until = now() + interval '1 minute', attempts = attempts - 1, locked_until = NULL, outcome = NULL,
+             updated_at = now() WHERE reference = 'r-held'`);
+    assert.deepEqual(await counts(), [['r-new', 0], ['r-deferred', 0], ['r-review', 0], ['r-held', 0], ['r-old', 0]]);
+    const column = (await q("SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'items' AND column_name = 'deferrals'")).rows;
+    assert.deepEqual(column, [{ data_type: 'integer', is_nullable: 'NO', column_default: '0' }]);
+    await assert.rejects(q("UPDATE items SET deferrals = -1 WHERE reference = 'r-new'"), (e) => e.code === '23514' && e.constraint === 'items_deferrals_nonnegative');
+    await assert.rejects(q("UPDATE items SET deferrals = NULL WHERE reference = 'r-new'"), { code: '23502' });
+  });
+});

@@ -304,10 +304,14 @@ export function watcherOf(workflowId: string | undefined, nodeId: string | undef
   return `${clean(workflowId, 'unsaved')}:${clean(nodeId, 'node')}`.slice(0, 128);
 }
 
-/** A claimed or peeked item as an n8n item's json: the queue it came from, then the protocol's fields. */
+/**
+ * A claimed or peeked item as an n8n item's json: the queue it came from, then the protocol's fields. deferrals (how
+ * often the item was deferred) only when RPA Control sends it: one older than the count does not.
+ */
 export function queueItemJson(queue: string, item: QueueItem, peeked = false): IDataObject {
   return {
     id: item.id, queue, reference: item.reference ?? null, attempt: item.attempt,
+    ...(item.deferrals !== undefined ? { deferrals: item.deferrals } : {}),
     ...(item.lockToken !== undefined ? { lockToken: item.lockToken, lockedUntil: item.lockedUntil, lockSeconds: item.lockSeconds } : {}),
     ...(peeked ? { peeked: true } : {}),
     payload: item.payload as IDataObject,

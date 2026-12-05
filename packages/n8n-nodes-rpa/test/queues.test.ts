@@ -199,6 +199,14 @@ describe('Get Next Queue Item', () => {
     ]);
   });
 
+  it('an item\'s deferrals come out after its attempt, as RPA Control sends them; an RPA Control older than the count sends none', async () => {
+    const c = await control(() => ok({ items: [claimed('d1', { deferrals: 30 }), claimed('d2', { deferrals: 0 }), claimed('d3')] }));
+    const [out] = await run('getNextQueueItem', c, newClientKey(), { queue: 'invoices', maxItems: 3 });
+    expect(out.map((o) => o.json.deferrals)).toEqual([30, 0, undefined]);
+    expect(Object.keys(out[0].json).slice(0, 5)).toEqual(['id', 'queue', 'reference', 'attempt', 'deferrals']);
+    expect(out[2].json).not.toHaveProperty('deferrals');
+  });
+
   it('an empty queue gives no item', async () => {
     const c = await control(() => ok({ items: [] }));
     expect(await run('getNextQueueItem', c, newClientKey(), { queue: 'invoices' })).toEqual([[]]);
@@ -461,12 +469,12 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
   });
 
   it('Defer sends the lock token and the time in UTC, and is sent once', async () => {
-    const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferUntil: at('2026-12-10T09:00:00Z') }));
+    const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 1, deferUntil: at('2026-12-10T09:00:00Z') }));
     const [out] = await run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T10:00:00+01:00' });
     const protocol = await loadControlProtocol();
     expect(c.seen[0].path).toBe(`/v1/items/${ITEM}/defer`);
     expect(protocol.queue.parseDefer(c.seen[0].text)).toEqual({ lockToken: TOKEN, until: '2026-12-10T09:00:00.000Z' });
-    expect(out[0].json).toMatchObject({ status: 'deferred', deferUntil: at('2026-12-10T09:00:00Z') });
+    expect(out[0].json).toMatchObject({ status: 'deferred', deferrals: 1, deferUntil: at('2026-12-10T09:00:00Z') });
 
     const lost = await control(() => 'drop');
     const [items] = await run('deferQueueItem', lost, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z' }, { continueOnFail: true });

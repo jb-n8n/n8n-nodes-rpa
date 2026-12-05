@@ -334,6 +334,8 @@ export interface ControlQueueItem {
   reference?: string;
   payload: Record<string, unknown>;
   attempt: number;
+  /** How often the item was deferred; absent from an RPA Control older than the count. */
+  deferrals?: number;
   lockToken?: string;
   lockedUntil?: string;
   lockSeconds?: number;
@@ -346,6 +348,8 @@ export interface ControlQueueItemAnswer {
   id: string;
   status: ControlQueueItemStatus;
   attempt: number;
+  /** How often the item was deferred; absent from an RPA Control older than the count. */
+  deferrals?: number;
   failureKind?: ControlFailureKind;
   lockedUntil?: string;
   lockSeconds?: number;
@@ -730,6 +734,8 @@ const REFERENCE_REFUSED = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const isReference: Check<string> = (v): v is string => typeof v === 'string' && !REFERENCE_REFUSED.test(v)
   && [...v].length >= 1 && [...v].length <= CONTROL_QUEUE_LIMITS.maxReferenceChars;
 const isLockSeconds = integer(CONTROL_QUEUE_NEXT.minLockSeconds, CONTROL_QUEUE_NEXT.maxLockSeconds);
+/** An item's deferrals: how often it was deferred, 0 or more. */
+const isDeferrals = integer(0, CONTROL_LIMITS.maxRunVersion);
 const oneOf = <T extends string>(list: readonly T[]): Check<T> => (v): v is T => (list as readonly unknown[]).includes(v);
 
 /** The body of POST /v1/queues/<queue>/items: 1 to maxAddItems items, at most maxAddBytes in all. */
@@ -790,6 +796,8 @@ function queueItem(item: unknown, at: number): ControlQueueItem {
   const reference = optional(item, 'reference', isReference, p);
   const payload = jsonObject(item, 'payload', CONTROL_QUEUE_LIMITS.maxPayloadBytes, p);
   const attempt = field(item, 'attempt', integer(1, CONTROL_LIMITS.maxRunVersion), p);
+  // How often the item was deferred; absent from an RPA Control older than the count.
+  const deferrals = optional(item, 'deferrals', isDeferrals, p);
   // A claimed item holds a lock (all three fields); a peeked one holds none.
   const locked = LOCK_FIELDS.some((f) => Object.hasOwn(item, f));
   const lock = locked ? {
@@ -797,7 +805,7 @@ function queueItem(item: unknown, at: number): ControlQueueItem {
     lockedUntil: field(item, 'lockedUntil', isTime, p),
     lockSeconds: field(item, 'lockSeconds', isLockSeconds, p),
   } : {};
-  return defined({ id, reference, payload, attempt, ...lock });
+  return defined({ id, reference, payload, attempt, deferrals, ...lock });
 }
 
 /** The 200 answer of a claim: up to maxItems items, none when nothing was ready within waitMs. */
@@ -839,7 +847,8 @@ export function parseQueueDefer(text: unknown): ControlQueueDefer {
 }
 
 /**
- * The 200 answer of complete, extend and defer: the item's status and attempt, its lock while in_progress (the lock
+ * The 200 answer of complete, extend and defer: the item's status and attempt, its deferrals (absent from an RPA Control
+ * older than the count), its lock while in_progress (the lock
  * fields but the token), its failureKind once failed or in review by a failure, its time while deferred. status and
  * failureKind are open enumerations: a value this version does not know, in the queueEnumValue format, is kept as given
  * (a newer RPA Control applied the write; the client reports what it says).
@@ -852,6 +861,7 @@ export function parseQueueItemAnswer(text: unknown): ControlQueueItemAnswer {
     id,
     status,
     attempt: field(a, 'attempt', integer(0, CONTROL_LIMITS.maxRunVersion)),
+    deferrals: optional(a, 'deferrals', isDeferrals),
     failureKind: optional(a, 'failureKind', str(F.queueEnumValue)),
     lockedUntil: status === 'in_progress' ? field(a, 'lockedUntil', isTime) : undefined,
     lockSeconds: status === 'in_progress' ? field(a, 'lockSeconds', isLockSeconds) : undefined,

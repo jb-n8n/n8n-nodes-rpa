@@ -154,8 +154,8 @@ test('both ways into review: a system failure after a write is submitted, a lock
     const r = await review();
     assert.equal(r.status, 200);
     assert.deepEqual(r.json.items.map(({ since, ...rest }) => rest), [
-      { queue: 'invoices', id: a.id, reference: 'INV-1', attempt: 1, reason: 'submitted' },
-      { queue: 'invoices', id: b.id, attempt: 1, reason: 'lock_expired' },
+      { queue: 'invoices', id: a.id, reference: 'INV-1', attempt: 1, deferrals: 0, reason: 'submitted' },
+      { queue: 'invoices', id: b.id, attempt: 1, deferrals: 0, reason: 'lock_expired' },
     ]);
     assert.equal(r.json.total, 2);
     for (const i of r.json.items) {

@@ -1,6 +1,6 @@
 // The Queues page: each work queue, 100 to a page by name, with how many items it holds in each status and when its
 // oldest ready item was added; search by the start of the name. A queue's items in review: id, reference, attempt,
-// why it is in review and since when, 100 to a page. An admin resolves an item in review to new, done or failed,
+// deferrals (how often a workflow deferred it), why it is in review and since when, 100 to a page. An admin resolves an item in review to new, done or failed,
 // after a page that says what each choice does (queues.mjs resolve, the function the admin API's route calls: one
 // implementation, the audit event queue.item.resolve naming the person, via: console, reason: console).
 //
@@ -91,7 +91,7 @@ export async function pageQueues(db, { prefix = '', limit, offset }) {
 /** The statement of a queue's items in review, oldest first: { text, values }. Never the payload, result, error or token. */
 export function reviewQuery(queue, { limit, offset }) {
   return {
-    text: "SELECT id::text AS id, reference, attempts, outcome, updated_at FROM items WHERE queue = $1 AND status = 'review' ORDER BY id LIMIT $2 OFFSET $3",
+    text: "SELECT id::text AS id, reference, attempts, deferrals, outcome, updated_at FROM items WHERE queue = $1 AND status = 'review' ORDER BY id LIMIT $2 OFFSET $3",
     values: [queue, limit, offset],
   };
 }
@@ -105,7 +105,7 @@ export async function pageReview(db, queue, { limit, offset }) {
 }
 
 /** An item in review as the pages show it. */
-const reviewed = (r) => ({ id: r.id, reference: r.reference, attempt: r.attempts, reason: reviewReason(r), since: r.updated_at.toISOString() });
+const reviewed = (r) => ({ id: r.id, reference: r.reference, attempt: r.attempts, deferrals: r.deferrals, reason: reviewReason(r), since: r.updated_at.toISOString() });
 
 /** The queue of a name, as stored ({ name, retentionDays }), or undefined. Names are compared without ASCII case. */
 export async function findQueue(db, name) {
@@ -113,10 +113,10 @@ export async function findQueue(db, name) {
   return rows[0] === undefined ? undefined : { name: rows[0].name, retentionDays: rows[0].retention_days };
 }
 
-/** An item as the resolve page shows it: { id, queue, reference, status, attempt, reason, since }, or undefined. */
+/** An item as the resolve page shows it: { id, queue, reference, status, attempt, deferrals, reason, since }, or undefined. */
 export async function findItem(db, id) {
   if (!isItemId(id)) return undefined;
-  const { rows } = await db.query('SELECT id::text AS id, queue, reference, status, attempts, outcome, updated_at FROM items WHERE id = $1', [id]);
+  const { rows } = await db.query('SELECT id::text AS id, queue, reference, status, attempts, deferrals, outcome, updated_at FROM items WHERE id = $1', [id]);
   const r = rows[0];
   if (r === undefined) return undefined;
   return { ...reviewed(r), queue: r.queue, status: r.status };
@@ -176,14 +176,14 @@ export function queuesBody({ queues, total, query, nowMs = Date.now() }) {
 export function reviewBody({ queue, items, total, query, session }) {
   const canResolve = hasRole(session.role, CONSOLE_RIGHTS['items.resolve']);
   const rows = items.map((i) => html`<tr>
-<th scope="row"><code>${i.id}</code></th><td>${i.reference ?? html`<span class="muted">none</span>`}</td><td>${i.attempt}</td><td>${REVIEW_REASONS[i.reason]}</td><td>${time(i.since)}</td>
+<th scope="row"><code>${i.id}</code></th><td>${i.reference ?? html`<span class="muted">none</span>`}</td><td>${i.attempt}</td><td>${i.deferrals}</td><td>${REVIEW_REASONS[i.reason]}</td><td>${time(i.since)}</td>
 ${canResolve ? html`<td class="actions"><a href="/console/items/${i.id}/resolve">Resolve<span class="visually-hidden"> item ${i.id}</span></a></td>` : ''}
 </tr>`);
   const table = items.length === 0
     ? empty(false, 'No item of this queue is in review.', '', total)
     : html`<div class="scroll"><table>
 <caption>Items of ${queue.name} in review, oldest first: a person decides what happens to each. The reason is the latest known one. An item's payload is never shown here.</caption>
-<thead><tr><th scope="col">ID</th><th scope="col">Reference</th><th scope="col">Attempt</th><th scope="col">Why</th><th scope="col">In review since</th>${canResolve ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
+<thead><tr><th scope="col">ID</th><th scope="col">Reference</th><th scope="col">Attempt</th><th scope="col">Deferrals</th><th scope="col">Why</th><th scope="col">In review since</th>${canResolve ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
 </table></div>`;
   const note = canResolve ? '' : html`<p class="muted">You can look; resolving an item needs the admin role.</p>`;
@@ -208,7 +208,7 @@ export function resolveBody(item, { csrf, retentionDays }) {
     ? html`The run reported a system failure after a write may have gone out: the target system may hold the change already.`
     : html`Its lock ran out before the run reported anything. The run's result is unknown: it may have done all, part or none of its work.`;
   const choices = resolveChoices(item).map(([to, label, text]) => html`<li>${postButton({ action: `/console/items/${item.id}/resolve`, label, csrf, fields: { to }, danger: to === 'new', describedBy: `choice-${to}` })} <span id="choice-${to}">${text}</span></li>`);
-  return html`<dl><dt>Queue</dt><dd>${item.queue}</dd><dt>Reference</dt><dd>${item.reference ?? html`<span class="muted">none</span>`}</dd><dt>Attempt</dt><dd>${item.attempt}</dd><dt>Why</dt><dd>${REVIEW_REASONS[item.reason]}</dd><dt>In review since</dt><dd>${time(item.since)}</dd></dl>
+  return html`<dl><dt>Queue</dt><dd>${item.queue}</dd><dt>Reference</dt><dd>${item.reference ?? html`<span class="muted">none</span>`}</dd><dt>Attempt</dt><dd>${item.attempt}</dd><dt>Deferrals</dt><dd>${item.deferrals}</dd><dt>Why</dt><dd>${REVIEW_REASONS[item.reason]}</dd><dt>In review since</dt><dd>${time(item.since)}</dd></dl>
 <p>${why} Check the target system first, then choose.</p>
 <ul class="choices">${choices}</ul>
 <p class="muted">Done and failed items are deleted after the queue's retention time (${retentionDays} ${retentionDays === 1 ? 'day' : 'days'}).</p>

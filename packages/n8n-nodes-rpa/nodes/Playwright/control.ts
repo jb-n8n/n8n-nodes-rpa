@@ -46,6 +46,8 @@ export interface QueueItem {
   reference?: string;
   payload: Record<string, unknown>;
   attempt: number;
+  /** How often the item was deferred; absent from an RPA Control older than the count. */
+  deferrals?: number;
   lockToken?: string;
   lockedUntil?: string;
   lockSeconds?: number;
@@ -55,6 +57,8 @@ export interface QueueItemState {
   id: string;
   status: string;
   attempt: number;
+  /** How often the item was deferred; absent from an RPA Control older than the count. */
+  deferrals?: number;
   failureKind?: string;
   lockedUntil?: string;
   lockSeconds?: number;
