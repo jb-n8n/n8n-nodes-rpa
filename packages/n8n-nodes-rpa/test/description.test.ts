@@ -321,7 +321,7 @@ describe('Run Steps and Sign Steps fields', () => {
       displayName: 'Approved Steps Workflow', type: 'workflowSelector', default: '', noDataExpression: true, displayOptions: { show: { '/operation': ['importSteps'] } },
     });
     expect(option('approvedStepsWorkflowId').description).toBe(
-      'The workflow RPA: Approved steps, which returns the approved version of a bot. The workflow Import Steps writes calls it to get the steps it runs, instead of reading the steps table itself, so that it can run in another project than the approvals. The setup command sets it. Empty: the written workflow names it on its call node, to be picked there. Must be set directly, not with an expression.',
+      'The workflow RPA: Approved steps, which returns the approved version of a bot. The workflow Import Steps writes calls it to get the steps it runs, instead of reading the steps table itself, so that it can run in another project than the approvals. The setup command sets it. Empty: the written workflow names it on each node that calls it, to be picked there. Must be set directly, not with an expression.',
     );
     // It sits after the One-Time Code Workflow and its timeout, the other workflow Import Steps hands on.
     const names = optionEntries.map((o) => o.name);

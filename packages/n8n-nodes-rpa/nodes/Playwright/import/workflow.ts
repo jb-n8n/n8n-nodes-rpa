@@ -1,11 +1,13 @@
 // The workflow around an import's steps, delivered as JSON for n8n's "Import from file": a UiPath project's flow, an RPA
 // recording's one desktop node, or, for the other sources, one browser or desktop pair per step list. It starts with a
 // manual trigger and a Schedule Trigger that is switched off (set the time, then publish).
-// Each browser sequence n becomes Get active steps (playwright_steps, name <name>-n) feeding Run steps with signed steps
-// required and AI Repair off, so the workflow runs as generated: no Chat model credential and no approval workflow to
-// pick first; the Run steps note says how to add self-repair. Each desktop sequence n becomes Get active steps feeding a Run steps on
-// the RPA Desktop Runner credential, with signed steps required, AI Repair off (the note says how to add it, as for
-// browser steps) and the variables its steps type, empty for the user to fill in (secrets from a secret source). Everything else follows a fixed table of n8n 2.41 node types. Text from the project is
+// Each browser sequence n becomes one Run steps with Steps From set to An Approved Bot (Bot Name <name>-n, Approved Steps
+// Workflow RPA: Approved steps): the node gets the newest approved version itself and runs it only once its approval
+// checks out. AI Repair is off, so the workflow runs as generated: no Chat model credential and no approval workflow to
+// pick first; the Run steps note says how to add self-repair. Each desktop sequence n becomes such a Run steps on
+// the RPA Desktop Runner credential, AI Repair off (the note says how to add it, as for browser steps) and the variables
+// its steps type, empty for the user to fill in (secrets from a secret source). A step list whose name the node cannot
+// take as Bot Name keeps a Get active steps before its Run steps (approvedSteps). Everything else follows a fixed table of n8n 2.41 node types. Text from the project is
 // never evaluated: it goes into literal parameters only when n8n cannot read it as an expression, and otherwise into
 // notes and stickies as text. The RPA credentials the import was given are attached by id and name (opts.credentials),
 // so the file needs nothing picked; without them the desktop runner is named by name only. With an RPA Control credential
@@ -17,7 +19,7 @@ import { CREDENTIALS, NODE_VERSION, normalizeHost } from '../config.js';
 import { RPA_CONTROL_CREDENTIAL } from '../control.js';
 import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT } from '../description/queues.js';
 import { RPA_NODE_TYPE } from '../node-type.js';
-import { APPROVED_STEPS_WORKFLOW, approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS } from '../rows.js';
+import { APPROVED_STEPS_WORKFLOW, approvedStepsCall, approvedStepsPicker, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS } from '../rows.js';
 import { SHIPPED_WORKFLOWS } from '../shipped-workflows.js';
 import { STEP_VERIFY_CREDENTIAL } from '../step-credentials.js';
 
@@ -71,8 +73,9 @@ export interface BuildWorkflowOptions {
   /** The import's One-Time Code Workflow: each browser Run steps takes its code from it too. */
   codeWorkflow?: { id: string; timeoutSeconds: number };
   /**
-   * Import Steps' Approved Steps Workflow (RPA: Approved steps), by ID: each Get active steps calls it for the newest
-   * approved row. Not given: the call names the workflow, unpicked, and the note Set once says to pick it there.
+   * Import Steps' Approved Steps Workflow (RPA: Approved steps), by ID: each Run steps' Approved Steps Workflow, which it
+   * calls for the newest approved version. Not given: the field names the workflow, unpicked, and the note Set once says
+   * to pick it there.
    */
   approvedStepsWorkflow?: string;
   /**
@@ -189,7 +192,7 @@ const T = {
   sticky: ['n8n-nodes-base.stickyNote', 1],
   dataTable: ['n8n-nodes-base.dataTable', 1.1],
   executeWorkflow: ['n8n-nodes-base.executeWorkflow', 1.2],
-  // Version 2: Signature and Approved By (mapped from the row) on the node's Settings tab, RPA Redis behind a switch.
+  // Version 2: Signature and Approved By (when mapped from a row) on the node's Settings tab, RPA Redis behind a switch.
   rpa: [RPA_NODE_TYPE, NODE_VERSION],
   awsS3: ['n8n-nodes-base.awsS3', 2],
   extractFromFile: ['n8n-nodes-base.extractFromFile', 1.1],
@@ -209,13 +212,17 @@ const BRANCH = 200;
 const HTTP_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']);
 const MAX_NAME = 95;
 const APPROVE_WORKFLOW = SHIPPED_WORKFLOWS.approveByEmail.name;
-/** The nodes one browser pair draws: Get active steps and Run steps (and Get accounts with its note, for many accounts). */
-const PAIR_NODES = 2;
+/**
+ * The nodes one browser step list draws: its Run steps, Get accounts with its note for many accounts, and Get active steps
+ * before them when its name cannot be Bot Name (approvedSteps).
+ */
+const RUN_NODES = 1;
+const GET_NODES = 1;
 const ACCOUNTS_NODES = 2;
 /** The node a many-accounts bot reads its accounts with. */
 const GET_ACCOUNTS = 'Get accounts';
-/** The nodes one desktop pair draws: Get active steps, Run steps and the variables sticky. */
-const DESKTOP_PAIR_NODES = 3;
+/** One desktop step list draws its Run steps, the variables sticky, and Get active steps as a browser one does. */
+const VARIABLES_NODES = 1;
 /**
  * The flow is drawn until the workflow has this many nodes; every activity after that is counted into one grey sticky
  * pointing at the report. A project of 190,000 activities would otherwise give a workflow file of hundreds of MiB.
@@ -245,13 +252,19 @@ function code(s: string | undefined, max = 300): string {
  */
 export const jsName = (name: string): string => `'${name.replace(/[^A-Za-z0-9 _.,:()-]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}'`;
 /**
- * What a Run steps reads from its Get active steps row, by that node's name and not from its own input item: a node put
- * between the two (the accounts of a many-accounts bot, a spreadsheet's rows) changes the input, never the row.
+ * What a Run steps of the shape before Steps From (a step list whose name cannot be Bot Name) reads from its Get active
+ * steps row, by that node's name and not from its own input item: a node put between the two (the accounts of a
+ * many-accounts bot, a spreadsheet's rows) changes the input, never the row.
  */
 export const fromRow = (get: string, field: 'steps' | 'signature' | 'approvedBy' | 'version'): string =>
   field === 'steps' ? `={{ $(${jsName(get)}).first().json.steps ?? '' }}` : `={{ $(${jsName(get)}).first().json.${field} }}`;
 /** A literal parameter value, unless it could be or become an expression (a leading "=", or "{{" anywhere): then none. */
 const literal = (v: string | undefined): string | undefined => (v !== undefined && v !== '' && !v.startsWith('=') && !v.includes('{{') ? v : undefined);
+/**
+ * Whether a step list's name can be Run Steps' Bot Name: the node takes Bot Name only as a literal and refuses text that
+ * n8n could read as an expression (a "{{" anywhere), as `literal` does.
+ */
+const botNameFits = (name: string): boolean => literal(name) !== undefined;
 /** A variable's name as the steps can state it ({{var.name}}). */
 const PLAIN_NAME = /^[A-Za-z0-9_]+$/;
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? '';
@@ -422,7 +435,12 @@ export const FAILURE_SENTENCE =
  */
 export const STOP_MESSAGE =
   `={{ ((rows) => (${FAILURE_SENTENCE})(rows[0]) + (rows.length > 1 ? ' ' + (rows.length - 1) + ' more failed (' + rows.slice(1, 6).map((x) => x.code || 'config_error').join(', ') + (rows.length > 6 ? ', …' : '') + '): the run log has each one, with its account.' : ''))($('${LOG.failed}').all().map((i) => i.json)) }}`;
-const RUNS_ONCE = 'Run steps runs once for all items here, not once per item, because Get active steps has Execute Once on.';
+/**
+ * What an If or loop sticky says of the items that reach a Run steps: it has Execute Once on, or, for many accounts,
+ * Get accounts has it (Run steps then runs once per account).
+ */
+const RUNS_ONCE = 'Run steps runs once for all items here, not once per item, because it has Execute Once on.';
+const ACCOUNTS_ONCE = 'Get accounts reads the accounts once for all items here, not once per item, because it has Execute Once on. Run steps then runs once per account.';
 /** The binary property Run steps gives the draft's last top-level download or expected file (file_<index>, see the engine's binaryName). */
 function downloadProperty(draft: Draft | DesktopDraft): string | undefined {
   const steps = draft.script.steps as unknown as Record<string, unknown>[];
@@ -650,7 +668,7 @@ class Builder {
     return candidate;
   }
   /**
-   * The name of a Run steps: the name of its step list, as Get active steps and the run log name it: the name typed on
+   * The name of a Run steps: the name of its step list, as its Bot Name and the run log name it: the name typed on
    * the form, never the recording's or the file's. A UiPath project's sequence is named after its step list too
    * (`<name>-<n>`), never after its first activity.
    */
@@ -683,8 +701,9 @@ class Builder {
   }
   /** The nodes a flow node draws itself, its If or loop body aside. */
   private cost(n: FlowNode): number {
-    if (n.kind === 'browser') return this.drafts.has(draftOf(this.prefix, n)) ? PAIR_NODES + (this.accounts ? ACCOUNTS_NODES : 0) : 1;
-    if (n.kind === 'desktop') return this.desktopDrafts.has(draftOf(this.prefix, n)) ? DESKTOP_PAIR_NODES : 1;
+    const get = (draftName: string) => (botNameFits(draftName) ? 0 : GET_NODES);
+    if (n.kind === 'browser') return this.drafts.has(draftOf(this.prefix, n)) ? RUN_NODES + get(draftOf(this.prefix, n)) + (this.accounts ? ACCOUNTS_NODES : 0) : 1;
+    if (n.kind === 'desktop') return this.desktopDrafts.has(draftOf(this.prefix, n)) ? RUN_NODES + get(draftOf(this.prefix, n)) + VARIABLES_NODES : 1;
     return n.kind === 'if' ? 2 : 1;
   }
   /** A working node in the next column: every open end connects to it, and it is the only open end after it. */
@@ -784,11 +803,18 @@ class Builder {
   }
 
   /**
-   * Get active steps: the newest active version of the step list `draftName`, from RPA: Approved steps (never from the
-   * steps table here: it may be in another project), connected after `tails`. Without the workflow's ID the call names
-   * it unpicked, and the note Set once says where to pick it.
+   * Where the Run steps of the step list `draftName` gets its approved steps, from RPA: Approved steps (never from the
+   * steps table here: it may be in another project). Steps From → An Approved Bot: Bot Name is the step list's name,
+   * typed, and Approved Steps Workflow RPA: Approved steps, by its ID when the import named it, else unpicked (the note
+   * Set once says where to pick it). The node calls it itself, once per run, and checks the approval: nothing is drawn
+   * before it. A name the node cannot take as Bot Name (botNameFits) keeps the shape before Steps From: Get active steps,
+   * drawn here after `tails`, with the row mapped into Steps, Signature, Approved By and Options → Expected Version.
+   * Returns Run steps' parameters for it, its options, and the open ends and column the next node takes.
    */
-  private getActiveSteps(draftName: string, tails: Tail[], x: number, y: number): string {
+  private approvedSteps(draftName: string, tails: Tail[], x: number, y: number): { parameters: Record<string, unknown>; options: Record<string, unknown>; tails: Tail[]; x: number } {
+    if (botNameFits(draftName)) {
+      return { parameters: { stepsFrom: 'approved', botName: draftName, approvedStepsWorkflow: approvedStepsPicker(this.approvedStepsWorkflow) }, options: {}, tails, x };
+    }
     const get = this.unique(`Get active steps (${draftName})`);
     this.add(T.executeWorkflow, get, [x, y], approvedStepsCall(this.approvedStepsWorkflow, draftName, 'active'), {
       executeOnce: true,
@@ -796,19 +822,31 @@ class Builder {
     });
     this.connect(tails, get);
     this.getNodes.push(get);
-    return get;
+    return {
+      parameters: { steps: fromRow(get, 'steps'), requireSignedSteps: true, signature: fromRow(get, 'signature'), approvedBy: fromRow(get, 'approvedBy') },
+      options: { name: draftName, expectedVersion: fromRow(get, 'version') },
+      tails: [{ node: get, output: 0 }],
+      x: x + STEP,
+    };
   }
   /** The Get active steps nodes drawn, each a call of RPA: Approved steps. */
   readonly getNodes: string[] = [];
+  /** The Run steps that get their approved steps themselves (Steps From → An Approved Bot). */
+  readonly approvedRuns: string[] = [];
   /** The ID of RPA: Approved steps the calls carry, or undefined: then each call is unpicked. */
   get approvedStepsPicked(): boolean {
     return Boolean(this.approvedStepsWorkflow);
+  }
+  /** What an If or loop sticky says of the items that reach its Run steps (Execute Once). */
+  get runsOnce(): string {
+    return this.accounts ? ACCOUNTS_ONCE : RUNS_ONCE;
   }
 
   /**
    * Get accounts: a Data Table read of every row, with no table picked and switched off, so the workflow runs as handed
    * over (once, with the Site Login's fallback account) until a person picks the accounts' table and turns it on. A
-   * gold note above it says so. Connected after `tails`.
+   * gold note above it says so. Connected after `tails`. Execute Once: it reads the table once, however many items
+   * reach it.
    */
   private getAccounts(tails: Tail[], x: number, y: number): string {
     const name = this.unique(GET_ACCOUNTS);
@@ -819,6 +857,7 @@ class Builder {
       returnAll: true,
     }, {
       disabled: true,
+      executeOnce: true,
       notes: 'One item per account. Off until you pick the table that holds your accounts and turn it on.',
     });
     this.connect(tails, name);
@@ -834,9 +873,9 @@ class Builder {
   }
 
   /**
-   * A desktop sequence: Get active steps → Run steps on the RPA Desktop Runner credential (by type), signed steps
-   * required, AI Repair off, the draft's variables empty for the user (secret ones noted), and a gold sticky saying what
-   * to fill in and how the steps get approved. A sequence without a draft is a grey sticky.
+   * A desktop sequence: Run steps with its approved steps (approvedSteps) on the RPA Desktop Runner credential (by type),
+   * Execute Once on, AI Repair off, the draft's variables empty for the user (secret ones noted), and a gold sticky saying
+   * what to fill in and how the steps get approved. A sequence without a draft is a grey sticky.
    */
   private desktopPair(n: Extract<FlowNode, { kind: 'desktop' }>, tails: Tail[], x: number, y: number): Walked {
     const draftName = draftOf(this.prefix, n);
@@ -846,9 +885,9 @@ class Builder {
       return this.untranslatedSticky(tails, x, y, n.displayName, 'Desktop steps', `no step list named ${draftName} was built, so there are no steps to run`);
     }
     this.desktopDraftNames.push(draftName);
-    const get = this.getActiveSteps(draftName, tails, x, y);
+    const from = this.approvedSteps(draftName, tails, x, y);
     const run = this.runName(draftName);
-    const runX = x + STEP;
+    const runX = from.x;
     const secret = new Set(draft.secretVariables);
     const start = nonSecretStart(draft.startValues, draft.secretVariables);
     /** The start values the workflow writes: those n8n would not read as an expression. */
@@ -871,13 +910,12 @@ class Builder {
       operation: 'runSteps',
       runsOn: 'desktop',
       ...connection,
-      steps: fromRow(get, 'steps'),
-      requireSignedSteps: true,
-      signature: fromRow(get, 'signature'),
-      approvedBy: fromRow(get, 'approvedBy'),
+      ...from.parameters,
       aiRepair: false,
-      options: { name: draftName, expectedVersion: fromRow(get, 'version'), ...this.runOptions(false), ...this.variablesOption(draft.variables, secret, start) },
+      options: { ...from.options, ...this.runOptions(false), ...this.variablesOption(draft.variables, secret, start) },
     }, {
+      // Once for all the items that reach it, as when a Get active steps before it had Execute Once on.
+      executeOnce: true,
       onError: 'continueErrorOutput',
       credentials: creds.credentials,
       notes: [
@@ -885,7 +923,8 @@ class Builder {
         ...REPAIR_HOW_TO('the app'),
       ].join('\n'),
     });
-    this.connect([{ node: get, output: 0 }], run);
+    this.connect(from.tails, run);
+    if (from.parameters.stepsFrom === 'approved') this.approvedRuns.push(run);
     this.desktopRunNodes.push(run);
     this.allRuns.push(run);
     if (plainVars.length || secret.size) {
@@ -900,7 +939,7 @@ class Builder {
       this.sticky(`Fill in the variables (${draftName})`, content, COLOUR.gold, [runX - 80, y + 160], 320, Math.max(260, noteSize(content, 320).height));
     }
     this.lastFile = downloadProperty(draft);
-    return { tails: [{ node: run, output: 0 }], x: x + 2 * STEP };
+    return { tails: [{ node: run, output: 0 }], x: runX + STEP };
   }
 
   private one(n: FlowNode, tails: Tail[], x: number, y: number): Walked {
@@ -913,12 +952,12 @@ class Builder {
           return this.untranslatedSticky(tails, x, y, n.displayName, 'Browser steps', `no step list named ${draftName} was built, so there are no steps to run`);
         }
         this.draftNames.push(draftName);
-        const get = this.getActiveSteps(draftName, tails, x, y);
-        // Many accounts: Get accounts between the two, and a password change's new password from each account's item.
-        const accounts = this.accounts ? this.getAccounts([{ node: get, output: 0 }], x + STEP, y) : undefined;
+        const from = this.approvedSteps(draftName, tails, x, y);
+        // Many accounts: Get accounts before Run steps, and a password change's new password from each account's item.
+        const accounts = this.accounts ? this.getAccounts(from.tails, from.x, y) : undefined;
         const perAccount = new Set(accounts ? passwordChangeVariables(draft.script) : []);
         const run = this.runName(draftName);
-        const runX = x + (accounts ? 2 : 1) * STEP;
+        const runX = from.x + (accounts ? STEP : 0);
         const all = stepVariables(draft.script);
         const vars = { all: all.all, secret: all.secret.filter((v) => !perAccount.has(v)) };
         const typedInto = vars.secret.length ? secretTypedInto(draft.script, false) : '';
@@ -929,16 +968,16 @@ class Builder {
         this.add(T.rpa, run, [runX, y], {
           operation: 'runSteps',
           runsOn: 'browser',
-          steps: fromRow(get, 'steps'),
-          requireSignedSteps: true,
-          signature: fromRow(get, 'signature'),
-          approvedBy: fromRow(get, 'approvedBy'),
+          ...from.parameters,
           aiRepair: false,
           options: {
-            name: draftName, expectedVersion: fromRow(get, 'version'), ...this.codeOptions(), ...this.runOptions(true), ...this.idPatternOption(draftName),
+            ...from.options, ...this.codeOptions(), ...this.runOptions(true), ...this.idPatternOption(draftName),
             ...this.variablesOption(vars.all, new Set(vars.secret), {}, perAccount),
           },
         }, {
+          // Once for all the items that reach it, as when a Get active steps before it had Execute Once on; once per
+          // account when Get accounts gives them (Get accounts has Execute Once on then).
+          ...(accounts ? {} : { executeOnce: true }),
           onError: 'continueErrorOutput',
           ...(Object.keys(creds.credentials).length ? { credentials: creds.credentials } : {}),
           notes: [
@@ -946,7 +985,8 @@ class Builder {
             ...REPAIR_HOW_TO('the site'),
           ].join('\n'),
         });
-        this.connect([{ node: accounts ?? get, output: 0 }], run);
+        this.connect(accounts ? [{ node: accounts, output: 0 }] : from.tails, run);
+        if (from.parameters.stepsFrom === 'approved') this.approvedRuns.push(run);
         this.runNodes.push(run);
         this.allRuns.push(run);
         this.lastFile = downloadProperty(draft);
@@ -1052,7 +1092,7 @@ class Builder {
         }, { notes: `UiPath condition: ${line(n.expression, 1000)}` });
         this.connect(tails, name);
         this.others += 1;
-        const once = this.hasBrowser([n.then, n.else]) ? ` ${RUNS_ONCE}` : '';
+        const once = this.hasBrowser([n.then, n.else]) ? ` ${this.runsOnce}` : '';
         this.sticky(`Fill in the condition: ${name}`,
           `### Fill in the condition (gold)\nUiPath tested ${code(n.expression)}. Write it as conditions on **${md(name)}**. Until then the condition is empty and every item goes to true.${once}`,
           COLOUR.gold, [x - 60, y + 110], 220, 220);
@@ -1071,7 +1111,7 @@ class Builder {
         const body = this.walk(n.body, tails, x, y);
         const end = Math.max(body.x, x + STEP);
         this.sticky(`Loop: ${line(n.displayName, 80) || 'For Each'}`,
-          `### Loop: ${md(n.displayName, 120)} (grey)\nUiPath looped over ${code(n.expression)}. n8n runs each node once per item, so the loop's body is inline here. Make sure the items that reach it are the ones to loop over.${this.hasBrowser([n.body]) ? ` ${RUNS_ONCE}` : ''}`,
+          `### Loop: ${md(n.displayName, 120)} (grey)\nUiPath looped over ${code(n.expression)}. n8n runs each node once per item, so the loop's body is inline here. Make sure the items that reach it are the ones to loop over.${this.hasBrowser([n.body]) ? ` ${this.runsOnce}` : ''}`,
           // Room below the row for a pair's labels.
           COLOUR.grey, [x - 60, y - 160 - BRANCH * d], end - x, 330 + 2 * BRANCH * d + (this.hasBrowser([n.body]) ? 270 : 0));
         return { tails: body.tails, x: end };
@@ -1187,7 +1227,7 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
   b.reserve('About this import', 'Set once');
   let start: Tail[] = [{ node: 'Run the bot', output: 0 }, { node: 'On a schedule', output: 0 }];
   // A flow with a Run steps keeps a run log: its table is made when missing, first, as the templates do. The approved
-  // steps come from RPA: Approved steps (Get active steps), never from the steps table: this workflow makes no steps table.
+  // steps come from RPA: Approved steps (each Run steps calls it), never from the steps table: this workflow makes no steps table.
   const logged = b.hasBrowser([flow.nodes]);
   if (logged) {
     b.reserve(...Object.values(LOG));
@@ -1240,6 +1280,7 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
     ? `- ${SECRET_VARIABLES}: n8n selects the one named ${code(SECRET_VARIABLES_NAME)} on the Run steps that name its variables when exactly one has that name; otherwise make one, or add these to the one you have for this app or site, and pick it there. Copy these into it. Type each value there, never in this workflow.\n${secretBlock([...b.secretVariables].slice(0, 10), [...b.secretTargets].slice(0, 10))}`
     : '';
   const toPick = [
+    b.approvedRuns.length && !b.approvedStepsPicked ? `- The workflow **${APPROVED_STEPS_WORKFLOW}** (Approved Steps Workflow, From list): ${listed(b.approvedRuns)}. Until it is picked the bot stops there.` : '',
     b.getNodes.length && !b.approvedStepsPicked ? `- The workflow **${APPROVED_STEPS_WORKFLOW}** (Workflow, From list): ${listed(b.getNodes)}. Until it is picked the bot stops there.` : '',
     browserCreds.missing.length ? `- ${and(browserCreds.missing.map((l) => `**${l}**`))}: ${listed(b.runNodes)}` : '',
     desktopCreds.missing.length ? `- ${and(desktopCreds.missing.map((l) => `**${l}**`))}: ${listed(b.desktopRunNodes)}` : '',

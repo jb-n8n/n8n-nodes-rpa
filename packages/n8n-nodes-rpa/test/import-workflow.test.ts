@@ -22,12 +22,13 @@ const NODE_TYPE = `${PACKAGE.name}.playwright`;
 const STICKY = 'n8n-nodes-base.stickyNote';
 const COLOUR = { green: 4, gold: 2, grey: 7 } as const;
 /**
- * The only n8n expressions a generated workflow holds: the signed row Run steps reads from its own Get active steps, and
- * the claimed item's id and lock token a Complete or Defer reads from its Get Next Queue Item, each by that node's name
- * (escaped by jsName). UiPath text never becomes one.
+ * The only n8n expressions a generated workflow holds: the signed row a Run steps of the shape before Steps From reads
+ * from its own Get active steps (only for a step list whose name Bot Name cannot take), and the claimed item's id and
+ * lock token a Complete or Defer reads from its Get Next Queue Item, each by that node's name (escaped by jsName).
+ * UiPath text never becomes one.
  */
 const OWN_EXPRESSION = /^=\{\{ \$\('(?:[A-Za-z0-9 _.,:()-]|\\u[0-9a-f]{4})*'\)\.first\(\)\.json\.(?:steps \?\? ''|signature|approvedBy|version|id|lockToken) \}\}$/;
-/** Run steps' four values, read from the Get active steps named `get`. */
+/** Run steps' four values, read from the Get active steps named `get` (the shape before Steps From). */
 const rowRead = (get: string) => ({ steps: fromRow(get, 'steps'), signature: fromRow(get, 'signature'), approvedBy: fromRow(get, 'approvedBy'), expectedVersion: fromRow(get, 'version') });
 /** S3's Input Binary Field: the name Run steps gave its last file, with the imported draft's name as the fallback. */
 const FILE_EXPRESSION = /^=\{\{ \$json\.files\?\.at\(-1\)\?\.binaryProperty \?\? 'file_\d+' \}\}$/;
@@ -40,6 +41,14 @@ const LOG_EXPRESSIONS = [LOG_RUN_ROW, LOG_FAILED_ROW, STOP_MESSAGE];
 const ITEM_EXPRESSION = /^=\{\{ \$json\.[A-Za-z0-9_]+ \}\}$/;
 const own = (v: string) => OWN_EXPRESSION.test(v) || LOG_EXPRESSIONS.includes(v) || FILE_EXPRESSION.test(v) || ITEM_EXPRESSION.test(v);
 const LOG_NODES = ['Create run log table', 'Log run', 'Write run row', 'Log failed run', 'Write failed run row', 'Stop and Error'];
+/** What Steps From → An Approved Bot hides on Run Steps: a generated Run steps of that shape never writes it. */
+const HIDDEN_WHEN_APPROVED = ['steps', 'requireSignedSteps', 'unsignedNotice', 'signature', 'approvedBy'];
+const HIDDEN_OPTIONS_WHEN_APPROVED = ['name', 'expectedVersion', 'allowUnsignedWrites'];
+/** Run steps' parameters for the step list `name`: An Approved Bot, RPA: Approved steps unpicked, or picked by `id`. */
+const approvedBot = (name: string, id?: string) => ({
+  stepsFrom: 'approved', botName: name,
+  approvedStepsWorkflow: id ? { __rl: true, mode: 'id', value: id } : { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
+});
 const REPAIR_NOTE = 'To let it repair itself when the site changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.';
 
 // ---- the UiPath fixture project, imported through the engine ----
@@ -122,21 +131,41 @@ function lint(w: WorkflowJson): void {
     expect(n.type, n.name).toBe(NODE_TYPE);
     for (const c of Object.values(n.credentials)) expect(Object.keys(c).sort(), n.name).toEqual(['id', 'name']);
   }
-  // The only node an expression names ($('…')) is the Get active steps that feeds a Run steps, its name escaped (jsName).
+  // The only node an expression names ($('…')) is a Get active steps that feeds a Run steps, its name escaped (jsName).
   // The run log's own expressions name two nodes of the generator's: Create run log table and Log failed run.
   for (const n of w.nodes) for (const [, v] of strings(n.parameters)) if (v.startsWith('=') && /\$\(/.test(v) && !LOG_EXPRESSIONS.includes(v)) expect(v).toMatch(OWN_EXPRESSION);
-  // Each Run steps reads its row from the Get active steps before it. (The work queue operations run no steps.)
+  // Each Run steps runs an approved bot: Steps From → An Approved Bot, the step list's name typed in Bot Name (never an
+  // expression), RPA: Approved steps in Approved Steps Workflow, and nothing An Approved Bot hides. Execute Once on, as
+  // the Get active steps before it had, except after Get accounts (which has it): once per account. Only a step list
+  // whose name Bot Name cannot take (it holds "{{") reads its row from the Get active steps before it, as before Steps
+  // From. (The work queue operations run no steps.)
+  const into = (name: string) => Object.entries(w.connections).filter(([, c]) => c.main?.some((out) => out.some((t) => t.node === name))).map(([from]) => from);
   for (const n of w.nodes.filter((x) => x.type === NODE_TYPE && x.parameters.operation === 'runSteps')) {
-    const into = (name: string) => Object.entries(w.connections).filter(([, c]) => c.main?.some((out) => out.some((t) => t.node === name))).map(([from]) => from);
     let feeds = into(n.name);
+    const afterAccounts = feeds.length === 1 && /^Get accounts( \d+)?$/.test(feeds[0]);
+    if (afterAccounts) expect(byName(w, feeds[0]).executeOnce, feeds[0]).toBe(true);
+    const p = n.parameters as { stepsFrom?: string; botName?: unknown; approvedStepsWorkflow?: unknown; steps: string; signature: string; approvedBy: string; options: Record<string, string> };
+    if (p.stepsFrom === 'approved') {
+      expect(typeof p.botName, n.name).toBe('string');
+      expect(String(p.botName), n.name).not.toMatch(/^=|\{\{/);
+      expect(p.approvedStepsWorkflow, n.name).toMatchObject({ __rl: true });
+      expect(String((p.approvedStepsWorkflow as { value: unknown }).value), n.name).not.toMatch(/^=|\{\{/);
+      for (const key of HIDDEN_WHEN_APPROVED) expect(n.parameters, `${n.name}: ${key}`).not.toHaveProperty(key);
+      for (const key of HIDDEN_OPTIONS_WHEN_APPROVED) expect(p.options, `${n.name}: options.${key}`).not.toHaveProperty(key);
+      expect(n.executeOnce, n.name).toBe(afterAccounts ? undefined : true);
+      if (afterAccounts) feeds = into(feeds[0]);
+      for (const f of feeds) expect(f, n.name).not.toMatch(/^Get active steps \(/);
+      continue;
+    }
     expect(feeds, n.name).toHaveLength(1);
     // A many-accounts bot reads its accounts between the two: the row is still the Get active steps' before it.
-    if (/^Get accounts( \d+)?$/.test(feeds[0])) feeds = into(feeds[0]);
+    if (afterAccounts) feeds = into(feeds[0]);
     expect(feeds, n.name).toHaveLength(1);
     expect(byName(w, feeds[0]).name, n.name).toMatch(/^Get active steps \(/);
-    const p = n.parameters as { steps: string; signature: string; approvedBy: string; options: { expectedVersion: string } };
     expect({ steps: p.steps, signature: p.signature, approvedBy: p.approvedBy, expectedVersion: p.options.expectedVersion }, n.name).toEqual(rowRead(feeds[0]));
   }
+  // A Get active steps is drawn only for a step list whose name Bot Name cannot take.
+  for (const g of w.nodes.filter((x) => /^Get active steps \(/.test(x.name))) expect(g.name, g.name).toMatch(/\{\{/);
   // On an n8n without the Data Tables (another n8n the file is moved to), each is made before anything reads or writes it.
   expect(tablesNotMadeFirst(w)).toEqual([]);
   // Naming: only stored identifiers say Playwright.
@@ -188,7 +217,7 @@ function lint(w: WorkflowJson): void {
 }
 
 describe('buildWorkflow', () => {
-  it('the SAP project becomes a workflow with Get active steps → Run steps → S3 upload', () => {
+  it('the SAP project becomes a workflow with Run steps (An Approved Bot) → S3 upload', () => {
     const { json: w, drafts } = imported();
     lint(w);
     expect(drafts.map((d) => d.name)).toEqual(['sap-report-1']);
@@ -212,7 +241,6 @@ describe('buildWorkflow', () => {
       ['Run the bot', 'n8n-nodes-base.manualTrigger'],
       ['On a schedule', 'n8n-nodes-base.scheduleTrigger'],
       ['Create run log table', 'n8n-nodes-base.dataTable'],
-      ['Get active steps (sap-report-1)', 'n8n-nodes-base.executeWorkflow'],
       ['sap-report-1', NODE_TYPE],
       ['Upload line items to S3', 'n8n-nodes-base.awsS3'],
       ['If many line items', 'n8n-nodes-base.if'],
@@ -227,13 +255,12 @@ describe('buildWorkflow', () => {
       ['Stop and Error', 'n8n-nodes-base.stopAndError'],
     ]);
     expect(targets(w, 'Run the bot')).toEqual([['Create run log table']]);
-    expect(targets(w, 'Create run log table')).toEqual([['Get active steps (sap-report-1)']]);
+    expect(targets(w, 'Create run log table')).toEqual([['sap-report-1']]);
     // The Schedule Trigger starts the same nodes, and is off until a person sets the time.
     expect(targets(w, 'On a schedule')).toEqual([['Create run log table']]);
     expect(byName(w, 'On a schedule')).toMatchObject({ disabled: true, parameters: { rule: { interval: [{ field: 'days', triggerAtHour: 6 }] } } });
     expect(byName(w, 'On a schedule').notes).toBe('Set the time, then turn this node on and publish the workflow. Until then the bot runs only when you click Execute.');
     expect(content(byName(w, 'About this import'))).toContain('- **Run the bot** runs it now. **On a schedule** is off: set the time, turn it on, publish.');
-    expect(targets(w, 'Get active steps (sap-report-1)')).toEqual([['sap-report-1']]);
     // Data (0) feeds the next node and the run log; there is no repair branch; the error output feeds the failure log.
     expect(targets(w, 'sap-report-1')).toEqual([['Upload line items to S3', 'Log run'], ['Log failed run']]);
     expect(targets(w, 'Upload line items to S3')).toEqual([['If many line items']]);
@@ -243,28 +270,23 @@ describe('buildWorkflow', () => {
     expect(targets(w, 'Notify the region')).toEqual([['Read Range']]);
     expect(targets(w, 'Read Range')).toEqual([]);
 
-    // Get active steps: a call of RPA: Approved steps for the newest active row of the draft's name, as in the scheduled
-    // bot example (one item even before approval). Without the workflow's ID (no Approved Steps Workflow on the import),
-    // the call names it, unpicked, and Set once says where to pick it. The workflow reads no steps table itself.
-    const get = byName(w, 'Get active steps (sap-report-1)');
-    expect(get).toMatchObject({ executeOnce: true });
-    expect(get.parameters).toEqual(approvedStepsCall(undefined, 'sap-report-1', 'active'));
-    expect(get.parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' });
-    expect(get.parameters.workflowInputs).toMatchObject({ mappingMode: 'defineBelow', value: { name: 'sap-report-1', want: 'active' } });
-    expect(content(w.nodes[1])).toContain('- The workflow **RPA: Approved steps** (Workflow, From list): **Get active steps (sap-report-1)**. Until it is picked the bot stops there.');
+    // Run steps: Steps From → An Approved Bot. It asks RPA: Approved steps for the newest approved version of the
+    // draft's name itself, once per run (Execute Once), and checks its approval: no node reads it before. Without the
+    // workflow's ID (no Approved Steps Workflow on the import), Approved Steps Workflow names it, unpicked, and Set once
+    // says where to pick it. The workflow reads no steps table itself. AI Repair off (it runs as generated).
+    expect(w.nodes.some((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toBe(false);
+    expect(content(w.nodes[1])).toContain('- The workflow **RPA: Approved steps** (Approved Steps Workflow, From list): **sap-report-1**. Until it is picked the bot stops there.');
+    expect(content(w.nodes[1])).not.toContain('(Workflow, From list)');
     expect(JSON.stringify(w)).not.toContain(STEPS_TABLE);
-    // Run steps: signed steps from that row, Name and Expected Version, AI Repair off (it runs as generated).
-    expect(byName(w, 'sap-report-1').parameters).toEqual({
+    const run = byName(w, 'sap-report-1');
+    expect(run.executeOnce).toBe(true);
+    expect(run.parameters).toEqual({
       operation: 'runSteps',
       runsOn: 'browser',
-      // Read from Get active steps by its name, so a node put between the two (one item per account) changes nothing.
-      steps: "={{ $('Get active steps (sap-report-1)').first().json.steps ?? '' }}",
-      requireSignedSteps: true,
-      signature: "={{ $('Get active steps (sap-report-1)').first().json.signature }}",
-      approvedBy: "={{ $('Get active steps (sap-report-1)').first().json.approvedBy }}",
+      ...approvedBot('sap-report-1'),
       aiRepair: false,
       // The run variables the steps type, empty for the person to fill in (none is secret here).
-      options: { name: 'sap-report-1', expectedVersion: "={{ $('Get active steps (sap-report-1)').first().json.version }}", variables: { values: [{ name: 'company', value: '' }, { name: 'from', value: '' }, { name: 'to', value: '' }] } },
+      options: { variables: { values: [{ name: 'company', value: '' }, { name: 'from', value: '' }, { name: 'to', value: '' }] } },
     });
     expect(byName(w, 'sap-report-1').notes).toMatch(/sap-report-1/);
     // Allow Private Network is not set (this import had it off): the note says when a person may need it.
@@ -292,7 +314,7 @@ describe('buildWorkflow', () => {
     expect((cred.parameters as { color: number }).color).toBe(COLOUR.green);
     expect(content(cred)).toContain('UiPath credential `SAP_Login`: the RPA Site Login on the Run steps node(s) holds that login. n8n never copies a UiPath credential. Pick one there.');
     expect(cred.position[0]).toBeGreaterThan(byName(w, 'Run the bot').position[0]);
-    expect(cred.position[0]).toBeLessThan(get.position[0]);
+    expect(cred.position[0]).toBeLessThan(run.position[0]);
 
     // The loop is inline, with a sticky naming the original loop around its body.
     const loop = byName(w, 'Loop: For Each region');
@@ -300,7 +322,7 @@ describe('buildWorkflow', () => {
     expect(loop.position[0]).toBeLessThan(byName(w, 'Notify the region').position[0]);
 
     // Left to right: each working node in the main line sits right of the one before it.
-    const line = ['Run the bot', 'Create run log table', 'Get active steps (sap-report-1)', 'sap-report-1', 'Upload line items to S3', 'If many line items', 'Notify the region', 'Read Range'];
+    const line = ['Run the bot', 'Create run log table', 'sap-report-1', 'Upload line items to S3', 'If many line items', 'Notify the region', 'Read Range'];
     const xs = line.map((n) => byName(w, n).position[0]);
     expect([...xs].sort((a, b) => a - b)).toEqual(xs);
     expect(new Set(xs).size).toBe(xs.length);
@@ -478,11 +500,10 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
     } as unknown as INodeTypes;
     const workflow = new Workflow({ nodes: structuredClone(w.nodes) as unknown as INode[], connections: w.connections as unknown as IConnections, nodeTypes, active: false });
     const run = workflow.getNode('sap-report-1');
-    expect(run?.parameters).toMatchObject({
-      operation: 'runSteps', runsOn: 'browser', requireSignedSteps: true, aiRepair: false,
-      steps: fromRow('Get active steps (sap-report-1)', 'steps'), signature: fromRow('Get active steps (sap-report-1)', 'signature'), approvedBy: fromRow('Get active steps (sap-report-1)', 'approvedBy'),
-      options: { name: 'sap-report-1', expectedVersion: fromRow('Get active steps (sap-report-1)', 'version') },
-    });
+    // n8n keeps Steps From, Bot Name and Approved Steps Workflow as written; nothing that An Approved Bot hides is there.
+    expect(run?.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'browser', ...approvedBot('sap-report-1'), aiRepair: false });
+    for (const key of ['steps', 'signature', 'approvedBy']) expect(run?.parameters, key).not.toHaveProperty(key);
+    for (const key of HIDDEN_OPTIONS_WHEN_APPROVED) expect(run?.parameters.options, `options.${key}`).not.toHaveProperty(key);
     for (const [from, byType] of Object.entries(w.connections)) {
       expect(workflow.getNode(from)).not.toBeNull();
       for (const outs of Object.values(byType)) for (const out of outs ?? []) for (const c of out) expect(workflow.getNode(c.node)).not.toBeNull();
@@ -614,7 +635,7 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
     expect(byName(desktop(['password'], { credentials: { desktopRunner: runner } }), 'd').credentials).toEqual({ rpaDesktopRunnerApi: runner, ...SV });
   });
 
-  it('a Site Login\'s own form hands over a place for the accounts: Get accounts (off, no table picked) between Get active steps and Run steps, with a gold note; a new password from each account\'s item', () => {
+  it('a Site Login\'s own form hands over a place for the accounts: Get accounts (off, no table picked, Execute Once) before Run steps, with a gold note; a new password from each account\'s item', () => {
     const SIGN = { intent: 'Sign in', signIn: { username: { label: 'User' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' },
       changePassword: { detect: { text: 'Expired' }, new: [{ label: 'New password' }], submit: { role: 'button', name: 'Save' }, value: '{{var.newPassword}}' } } };
     const PIN = { intent: 'Type the PIN', fill: { field: { label: 'PIN' }, value: '{{var.pin}}', secret: true } };
@@ -625,14 +646,17 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
     lint(many);
     // One account (the default): as before, no Get accounts, the new password a secret to copy.
     expect(plain.nodes.some((n) => n.name === 'Get accounts')).toBe(false);
-    expect(plain.connections['Get active steps (bot)'].main).toEqual([[{ node: 'bot', type: 'main', index: 0 }]]);
+    expect(plain.connections['Create run log table'].main).toEqual([[{ node: 'bot', type: 'main', index: 0 }]]);
+    expect(byName(plain, 'bot').executeOnce).toBe(true);
     expect(content(byName(plain, 'Set once'))).toContain('Name: newPassword');
-    // Many accounts: Get accounts, a Data Table read of every row, no table picked, switched off, wired between the two.
+    // Many accounts: Get accounts, a Data Table read of every row, no table picked, switched off, wired before Run steps.
+    // It reads the table once (Execute Once), and Run steps runs once per account it gives.
     expect(byName(many, 'Get accounts')).toMatchObject({
-      type: 'n8n-nodes-base.dataTable', disabled: true,
+      type: 'n8n-nodes-base.dataTable', disabled: true, executeOnce: true,
       parameters: { resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'list', value: '' }, returnAll: true },
     });
-    expect(many.connections['Get active steps (bot)'].main).toEqual([[{ node: 'Get accounts', type: 'main', index: 0 }]]);
+    expect(byName(many, 'bot').executeOnce).toBeUndefined();
+    expect(many.connections['Create run log table'].main).toEqual([[{ node: 'Get accounts', type: 'main', index: 0 }]]);
     expect(many.connections['Get accounts'].main).toEqual([[{ node: 'bot', type: 'main', index: 0 }]]);
     expect(byName(many, 'Get accounts').position[0]).toBeLessThan(byName(many, 'bot').position[0]);
     const note = byName(many, 'Your accounts (Get accounts)');
@@ -651,7 +675,7 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
     expect(desk.nodes.some((n) => n.name === 'Get accounts')).toBe(false);
   });
 
-  it('Run steps reads the signed row from its Get active steps by name: a node put between them changes nothing, and a name cannot break out', () => {
+  it('Run steps runs its step list as an approved bot, by name; a name Bot Name cannot take reads the signed row from its Get active steps by name, and cannot break out', () => {
     /** Evaluates one of Run steps' values as n8n does, with `$` giving each node's first item and `$json` the node's own input. */
     const read = (expression: string, nodes: Record<string, object>, input: object): unknown =>
       new Function('$', '$json', `return (${expression.slice(4, -3)});`)((name: string) => {
@@ -659,39 +683,50 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
         return { first: () => ({ json: nodes[name] }) };
       }, input);
     const row = { name: 'bot', version: 3, steps: '{"steps":[]}', signature: 'sig', approvedBy: 'owner@example.com' };
+    // Every source: Steps From → An Approved Bot, the step list's name typed in Bot Name. The node asks RPA: Approved
+    // steps itself, so nothing is drawn before it and no expression reads a row.
     for (const source of ['steps', 'chrome', 'recording', 'uipath'] as const) {
       const w = buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'bot', draft: 'bot' }]), [draft('bot')], { name: 'bot', source });
-      const p = byName(w, 'bot').parameters as { steps: string; signature: string; approvedBy: string; options: { expectedVersion: string } };
-      // Each account's item (the many-accounts shape) is Run steps' input: the four values still come from the row.
-      for (const account of [{ username: 'summit-ops', password: 'x' }, { username: 'lakeside-ops', password: 'y' }]) {
-        const nodes = { 'Get active steps (bot)': row };
-        expect([p.steps, p.signature, p.approvedBy, p.options.expectedVersion].map((e) => read(e, nodes, account)), source).toEqual([row.steps, 'sig', 'owner@example.com', 3]);
-      }
-      // Before a version is approved, Get active steps gives one empty item: Steps is empty, as before.
-      expect(read(p.steps, { 'Get active steps (bot)': {} }, {})).toBe('');
+      lint(w);
+      expect(byName(w, 'bot').parameters, source).toMatchObject(approvedBot('bot'));
+      expect(w.nodes.filter((n) => n.name.startsWith('Get active steps')), source).toEqual([]);
     }
-    // A name with quotes, a backslash, "$", "{{" and "}}" stays one string: the expression names exactly that node.
+    // A name with quotes, a backslash, "$", "{{" and "}}": Bot Name refuses text with "{{" (n8n could read it as an
+    // expression), so this step list keeps the shape before Steps From. The expression names exactly that node.
     const odd = `it's a \\ $bot }} {{ $env.X }} 'x'`;
     const w = buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'Run', draft: odd }]), [draft(odd)], { name: 'odd', source: 'steps' });
     lint(w);
     const get = `Get active steps (${odd})`;
-    expect(byName(w, get).type).toBe('n8n-nodes-base.executeWorkflow');
+    expect(byName(w, get)).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', executeOnce: true });
     // Its name goes to RPA: Approved steps as it is, a literal (no "="): n8n reads no expression in it.
     expect((byName(w, get).parameters as { workflowInputs: { value: { name: string } } }).workflowInputs.value.name).toBe(odd);
+    expect(content(byName(w, 'Set once'))).toContain('- The workflow **RPA: Approved steps** (Workflow, From list): **Get active steps (');
+    expect(content(byName(w, 'Set once'))).not.toContain('(Approved Steps Workflow, From list)');
     // The Run steps is named after its step list, whatever the flow calls it.
-    const p = byName(w, odd).parameters as { signature: string };
+    const oddRun = byName(w, odd);
+    expect(oddRun.parameters).not.toHaveProperty('stepsFrom');
+    expect(oddRun.parameters).not.toHaveProperty('botName');
+    expect(oddRun.parameters.requireSignedSteps).toBe(true);
+    const p = oddRun.parameters as { steps: string; signature: string; approvedBy: string; options: { name: string; expectedVersion: string } };
+    expect(p.options.name).toBe(odd);
+    // Each account's item (the many-accounts shape) would be Run steps' input: the four values still come from the row.
+    for (const account of [{ username: 'summit-ops', password: 'x' }, { username: 'lakeside-ops', password: 'y' }]) {
+      expect([p.steps, p.signature, p.approvedBy, p.options.expectedVersion].map((e) => read(e, { [get]: row }, account))).toEqual([row.steps, 'sig', 'owner@example.com', 3]);
+    }
+    // Before a version is approved, Get active steps gives one empty item: Steps is empty, as before.
+    expect(read(p.steps, { [get]: {} }, {})).toBe('');
     expect(p.signature).not.toContain('}} {{');
     expect(p.signature).not.toContain("'x'");
-    expect(read(p.signature, { [get]: row }, {})).toBe('sig');
     expect(jsName('Get active steps (sap-report-1)')).toBe("'Get active steps (sap-report-1)'");
-    // A desktop Run steps reads the same way.
+    // A desktop Run steps runs an approved bot the same way, Execute Once on.
     const desktop = {
       name: 'd', writeCandidates: [], variables: [], secretVariables: [],
       script: { surface: 'desktop' as const, name: 'd', version: 1, app: { exe: 'App.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ name: 'x' }] } } }] },
     };
     const d = buildWorkflow({ name: 'd', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'Desk', draft: 'd' }] }, [], { name: 'd', desktopDrafts: [desktop], source: 'recording' });
-    const dp = byName(d, 'd').parameters as { signature: string; options: { expectedVersion: string } };
-    expect(read(dp.options.expectedVersion, { 'Get active steps (d)': row }, { username: 'a' })).toBe(3);
+    lint(d);
+    expect(byName(d, 'd')).toMatchObject({ executeOnce: true, parameters: { runsOn: 'desktop', ...approvedBot('d') } });
+    expect(d.nodes.filter((n) => n.name.startsWith('Get active steps'))).toEqual([]);
   });
 
   it('a browser node without its draft, an empty flow, long and duplicate names', () => {
@@ -886,27 +921,35 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
       expect(runOptions(buildWorkflow(flow, [draft('m-1'), draft('m-2')], { name: 'm', codeWorkflow: { id, timeoutSeconds: 120 } }), 'm-1')).not.toHaveProperty('codeWorkflowId');
     }
   });
-  it('the Approved Steps Workflow of the import is the workflow every Get active steps calls, by ID; without it each call is unpicked and Set once names it', () => {
+  it('the Approved Steps Workflow of the import is the workflow every Run steps calls, by ID; without it each is unpicked and Set once names it', () => {
     const flow = flowOf([{ kind: 'browser', sequence: 1, displayName: 'Log in' }, { kind: 'browser', sequence: 2, displayName: 'Export' }]);
-    const gets = ['Get active steps (m-1)', 'Get active steps (m-2)'];
+    const runs = ['m-1', 'm-2'];
     const set = buildWorkflow(flow, [draft('m-1'), draft('m-2')], { name: 'm', approvedStepsWorkflow: 'wf-approved-1' });
     lint(set);
-    for (const [i, get] of gets.entries()) {
-      expect(byName(set, get)).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
-      expect(byName(set, get).parameters).toEqual(approvedStepsCall('wf-approved-1', `m-${i + 1}`, 'active'));
-      expect(byName(set, get).parameters.workflowId).toEqual({ __rl: true, mode: 'id', value: 'wf-approved-1' });
+    for (const run of runs) {
+      expect(byName(set, run).parameters).toMatchObject(approvedBot(run, 'wf-approved-1'));
+      expect(byName(set, run).parameters.approvedStepsWorkflow).toEqual({ __rl: true, mode: 'id', value: 'wf-approved-1' });
     }
+    expect(set.nodes.some((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toBe(false);
     expect(content(byName(set, 'Set once'))).not.toContain('RPA: Approved steps');
     // Without it (an import form the setup command did not set up), or with an ID that would read as an expression:
-    // the calls name the workflow unpicked, n8n stops there with its own message until it is picked, and Set once says so.
+    // Approved Steps Workflow names the workflow unpicked, Run steps stops there with its own message until it is
+    // picked, and Set once says so.
     for (const approvedStepsWorkflow of [undefined, '', '={{ $json.id }}', 'a{{ b }}']) {
       const w = buildWorkflow(flow, [draft('m-1'), draft('m-2')], { name: 'm', approvedStepsWorkflow });
       lint(w);
-      for (const get of gets) expect(byName(w, get).parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' });
-      expect(content(byName(w, 'Set once'))).toContain(`- The workflow **RPA: Approved steps** (Workflow, From list): **${gets[0]}**, **${gets[1]}**. Until it is picked the bot stops there.`);
+      for (const run of runs) expect(byName(w, run).parameters.approvedStepsWorkflow).toEqual({ __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' });
+      expect(content(byName(w, 'Set once'))).toContain(`- The workflow **RPA: Approved steps** (Approved Steps Workflow, From list): **${runs[0]}**, **${runs[1]}**. Until it is picked the bot stops there.`);
       // Never a read of the steps table in its place.
       expect(JSON.stringify(w)).not.toContain(STEPS_TABLE);
     }
+    // A step list whose name Bot Name cannot take keeps its Get active steps, which calls the same workflow by ID.
+    const odd = 'm {{ 2 }}';
+    const kept = buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'Run', draft: odd }]), [draft(odd)], { name: 'm', approvedStepsWorkflow: 'wf-approved-1' });
+    lint(kept);
+    expect(byName(kept, `Get active steps (${odd})`)).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
+    expect(byName(kept, `Get active steps (${odd})`).parameters).toEqual(approvedStepsCall('wf-approved-1', odd, 'active'));
+    expect(content(byName(kept, 'Set once'))).not.toContain('RPA: Approved steps');
   });
 
   it('the run options the import was proven with go to every Run steps: Max Seconds when not the default, Also Allow These Sites on browser steps', () => {
@@ -1004,34 +1047,47 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
       lint(w);
       const run = w.nodes.find((n) => n.type === NODE_TYPE)!;
       expect(run.parameters).not.toHaveProperty('goal');
-      // The Name is a literal (it never starts with "="), so n8n reads it as text.
-      expect((run.parameters.options as { name: string }).name).toBe(`${name}-1`);
+      // A name that holds "{{" is never Bot Name (the node takes only a literal there): that step list keeps Options →
+      // Name, a literal (it never starts with "="), so n8n reads it as text. Any other name is Bot Name, typed.
+      if (name === 'c') {
+        expect(run.parameters).toMatchObject({ stepsFrom: 'approved', botName: 'c-1' });
+        expect(run.parameters.options).not.toHaveProperty('name');
+      } else {
+        expect(run.parameters).not.toHaveProperty('botName');
+        expect((run.parameters.options as { name: string }).name).toBe(`${name}-1`);
+      }
     }
   });
 
-  it('the cap counts a browser pair as its two nodes and never draws half of one', () => {
-    const total = 300;
+  it('the cap counts each browser step list as the nodes it draws and never draws part of one', () => {
+    const total = 600;
     const flow = flowOf(Array.from({ length: total }, (_, i): FlowNode => ({ kind: 'browser', sequence: i + 1, displayName: `Browser ${i + 1}` })));
     const w = buildWorkflow(flow, Array.from({ length: total }, (_, i) => draft(`cap-${i + 1}`)), { name: 'cap' });
     lint(w);
-    // The two triggers, the six run log nodes and 246 pairs of two nodes (Get active steps and Run steps): a 247th would
-    // take the workflow past MAX_WORKFLOW_NODES (a pair is never drawn by half).
+    // The two triggers, the six run log nodes and 492 Run steps (each runs an approved bot: no node before it): a 493rd
+    // would take the workflow past MAX_WORKFLOW_NODES.
     const runs = w.nodes.filter((n) => n.type === NODE_TYPE);
-    expect(runs).toHaveLength(246);
-    expect(w.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toHaveLength(246);
+    expect(runs).toHaveLength(492);
+    expect(w.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toHaveLength(0);
     expect(w.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable')).toHaveLength(3);
     expect(working(w)).toHaveLength(MAX_WORKFLOW_NODES);
     expect(w.nodes.length).toBeLessThanOrEqual(MAX_WORKFLOW_NODES + 3);
-    expect(content(byName(w, '54 more activities'))).toContain('see the report');
-    // After a pair that did not fit, nothing smaller is drawn out of order.
+    expect(content(byName(w, '108 more activities'))).toContain('see the report');
+    // A step list whose name Bot Name cannot take draws two nodes (Get active steps and Run steps): never one of them.
+    const odd = (i: number): FlowNode => ({ kind: 'browser', sequence: i + 1, displayName: `Odd ${i}`, draft: `odd {{ ${i} }}` });
+    const pairs = buildWorkflow(flowOf(Array.from({ length: 300 }, (_, i) => odd(i))), Array.from({ length: 300 }, (_, i) => draft(`odd {{ ${i} }}`)), { name: 'odd' });
+    expect(pairs.nodes.filter((n) => n.type === NODE_TYPE)).toHaveLength(246);
+    expect(pairs.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toHaveLength(246);
+    expect(working(pairs)).toHaveLength(MAX_WORKFLOW_NODES);
+    // After a step list that did not fit, nothing smaller is drawn out of order.
     const mixed = buildWorkflow(flowOf([
-      ...Array.from({ length: 491 }, (_, i): FlowNode => ({ kind: 'wait', seconds: 1, displayName: `W ${i}` })),
+      ...Array.from({ length: 492 }, (_, i): FlowNode => ({ kind: 'wait', seconds: 1, displayName: `W ${i}` })),
       { kind: 'browser', sequence: 1, displayName: 'Too big' },
       { kind: 'wait', seconds: 1, displayName: 'Small' },
     ]), [draft('mx-1')], { name: 'mx' });
     lint(mixed);
     expect(mixed.nodes.map((n) => n.name)).not.toContain('Small');
-    expect(mixed.nodes.map((n) => n.name)).not.toContain('Get active steps (mx-1)');
+    expect(mixed.nodes.map((n) => n.name)).not.toContain('mx-1');
     // No Run steps drawn: no tables either, and the triggers start the flow.
     expect(mixed.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable')).toEqual([]);
     expect(targets(mixed, 'Run the bot')).toEqual([['W 0']]);
@@ -1100,11 +1156,11 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
     const w = build({ verify, desktopRunner: runner, control }, 'erp');
     lint(w);
     const run = byName(w, 'm-2');
-    expect(run.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', requireSignedSteps: true, aiRepair: false });
+    expect(run.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', ...approvedBot('m-2', 'wf-approved'), aiRepair: false });
     expect(run.credentials).toEqual({ rpaControlApi: control, rpaStepVerifyApi: verify });
     expect(JSON.stringify(w)).not.toContain('rpaDesktopRunnerApi');
     expect(run.notes).toContain('Runs the signed desktop steps m-2 on a free Windows machine of the pool erp, Through RPA Control. RPA Control and RPA Step Verification are picked for you: check them. The import form passes on an RPA Desktop Runner too: to reach that one machine directly instead, set Desktop Connection to Direct and pick it.');
-    // The approval is checked as before: signed steps only, read from RPA: Approved steps (lint checks the row).
+    // The approval is checked as before: Run steps runs only the approved version RPA: Approved steps gives (lint checks it).
     // A browser Run steps is not touched; the work queue node gets the same RPA Control.
     expect(byName(w, 'm-1').parameters).not.toHaveProperty('desktopConnection');
     expect(byName(w, 'm-1').credentials).toEqual({ rpaStepVerifyApi: verify });
@@ -1151,15 +1207,15 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
   it('every run writes the run log, and a failed run still ends as failed: Create run log table → … → Run steps → Log run, error → Log failed run → Stop and Error', () => {
     const w = buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'bot', draft: 'bot' }]), [draft('bot')], { name: 'bot', source: 'chrome' });
     lint(w);
-    // Small: 6 nodes before the run log (two stickies, two triggers, Get active steps, Run steps), 12 with it. No steps
-    // table: Get active steps asks RPA: Approved steps, which reads the table where the approvals are.
+    // Small: 5 nodes before the run log (two stickies, two triggers, Run steps), 11 with it. No steps table: Run steps
+    // asks RPA: Approved steps itself, which reads the table where the approvals are.
     expect(w.nodes.map((n) => n.name)).toEqual([
-      'About this import', 'Set once', 'Run the bot', 'On a schedule', 'Create run log table', 'Get active steps (bot)', 'bot',
+      'About this import', 'Set once', 'Run the bot', 'On a schedule', 'Create run log table', 'bot',
       'Log run', 'Write run row', 'Log failed run', 'Write failed run row', 'Stop and Error',
     ]);
     expect(targets(w, 'Run the bot')).toEqual([['Create run log table']]);
     expect(targets(w, 'On a schedule')).toEqual([['Create run log table']]);
-    expect(targets(w, 'Create run log table')).toEqual([['Get active steps (bot)']]);
+    expect(targets(w, 'Create run log table')).toEqual([['bot']]);
     expect(targets(w, 'bot')).toEqual([['Log run'], ['Log failed run']]);
     expect(targets(w, 'Log run')).toEqual([['Write run row']]);
     expect(targets(w, 'Log failed run')).toEqual([['Write failed run row']]);
@@ -1295,7 +1351,7 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
       { kind: 'http', url: 'https://api.example.com/', displayName: 'Call' },
     ]), [draft('u-1')], { name: 'u', desktopDrafts: [desktop] });
     expect(w.nodes.filter((n) => LOG_NODES.includes(n.name)).map((n) => n.name)).toEqual(LOG_NODES);
-    expect(targets(w, 'u-1')).toEqual([['Get active steps (u-2)', 'Log run'], ['Log failed run']]);
+    expect(targets(w, 'u-1')).toEqual([['u-2', 'Log run'], ['Log failed run']]);
     expect(targets(w, 'u-2')).toEqual([['Call', 'Log run'], ['Log failed run']]);
     expect(byName(w, 'u-2').onError).toBe('continueErrorOutput');
     const lowest = Math.max(...w.nodes.filter((n) => !LOG_NODES.includes(n.name) && n.type !== STICKY).map((n) => n.position[1]));

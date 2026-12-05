@@ -393,7 +393,7 @@ describe('Import Steps: execution', () => {
     expect(file).toMatchObject({ mimeType: 'application/json', fileName: 'sap-report.workflow.json' });
     const workflow = JSON.parse(Buffer.from(String(file?.data), 'base64').toString('utf8')) as { name: string; nodes: { name: string }[] };
     expect(workflow.name).toBe('sap-report (imported from UiPath)');
-    expect(workflow.nodes.map((n) => n.name)).toContain('Get active steps (sap-report-2)');
+    expect(workflow.nodes.map((n) => n.name)).toContain('sap-report-2');
   });
 
   it('the UiPath fixture project, uploaded as a zip, adopts its browser sequence and returns the workflow', async () => {
