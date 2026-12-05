@@ -469,7 +469,7 @@ inside the RPA Queue container, next to the service, with the admin key off (RPA
 [Two images](#two-images)):
 
 ```sh
-docker compose exec queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 4
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 4
 ```
 
 In one transaction it makes each queue named that does not exist yet, feeding what `--feeds` names (with `--limit` the
@@ -599,10 +599,10 @@ The work queues and their keys are made in RPA Queue, with the same `control` co
 (RPA Control refuses both, see [Two images](#two-images)):
 
 ```sh
-docker compose exec queue /opt/rpa-queue/entrypoint.sh control queue create invoices --feeds browser --limit 4
-docker compose exec queue /opt/rpa-queue/entrypoint.sh control feeds list
-docker compose exec queue /opt/rpa-queue/entrypoint.sh control key create --queues invoices
-docker compose exec queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to failed
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control queue create invoices --feeds browser --limit 4
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control feeds list
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control key create --queues invoices
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to failed
 ```
 
 From another computer that reaches the admin listener (a tunnel or `kubectl port-forward`), `npx n8n-nodes-rpa control`

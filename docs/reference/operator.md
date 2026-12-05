@@ -103,8 +103,9 @@ reason. A credential your project has is kept as it is, and the command says so,
 `--api-key`, `--no-api-key`, `--allow-http`, `--project-id`, `--reuse-project-credentials` or `--verbose` beside it,
 `--queue` does only this: no form, no key pair and no workflow. With `--control`, `--browser-url` or another option, the
 whole setup runs and makes the RPA Queue credential too. In a compose stack with RPA Queue as the service `rpa-queue`,
-the key goes straight from `queue-key` into the command's environment. A new queue names what it feeds, here the
-browser service, and the first queue that feeds it gives the most runs at once, here the stack's four browser
+the key goes straight from `queue-key` into the command's environment
+([RPA Queue: install](../install/rpa-queue.md#2-make-a-queue-and-connect-n8n)). A new queue names what it feeds, here
+the browser service, and the first queue that feeds it gives the most runs at once, here the stack's four browser
 sessions:
 
 ```sh

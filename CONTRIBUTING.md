@@ -123,8 +123,8 @@ the workflows cut out the section whose heading starts `## <version>` and do not
   under the dist-tag `latest` (`next` for a prerelease such as `v0.3.0-rc.1`); once it has, a last job with no
   checkout attests the same tarball and its SBOM and creates the GitHub Release `v<version>` with the tarball, its
   SHA-256, the SBOM (`n8n-nodes-rpa-<version>.cdx.json`) and the notes.
-- **The `rpa-browser` and `rpa-control` images**, `.github/workflows/browser-image.yml`, from a `browser-v<version>`
-  tag; both carry that version. The browser image's Playwright
+- **The `rpa-browser`, `rpa-queue` and `rpa-control` images**, `.github/workflows/browser-image.yml`, from a
+  `browser-v<version>` tag; all three carry that version. The browser image's Playwright
   version must equal the node's `playwright-core`.
 - **The Windows package**, `.github/workflows/desktop-release.yml`, from a `desktop-v<version>` tag, where `<version>`
   is the `<Version>` in `desktop/Directory.Build.props` (`X.Y.Z`, or `X.Y.0-beta.N` for a pre-release, which makes the

@@ -1,7 +1,12 @@
 # RPA for n8n reference stack: n8n with the community node, a pinned browser server (playwright run-server) behind a token gate, the
-# sandbox, and Mailpit for approval emails. Every service has its own network namespace: the browser cannot reach
-# n8n's loopback. Three networks: `browser` (n8n, the browser service, sandbox), `mail` (n8n, mailpit) and `sample-mail`
-# (sandbox, mailpit: the sample site's code mails). The browser is on neither mail network, so a compromised page cannot
+# sandbox, Mailpit for approval emails, and RPA Queue, the work queue service, with its database. Every service has its
+# own network namespace: the browser cannot reach n8n's loopback. Six networks: `browser` (n8n, the browser service,
+# sandbox), `mail` (n8n, mailpit), `sample-mail` (sandbox, mailpit: the sample site's code mails), `rpa-queue` (n8n and
+# RPA Queue), `rpa-queue-db` (RPA Queue and its database) and `rpa-queue-init` (rpa-queue-init alone). The three RPA
+# Queue networks are internal: no route out, and nothing else is on them, so the browser, the sample site, Mailpit and
+# RPA Control have no path to RPA Queue or its database, and RPA Queue none to them. The control profile adds two more
+# (`control`, `control-db`, below).
+# The browser is on neither mail network, so a compromised page cannot
 # read approval links from Mailpit. The sample site can reach Mailpit, so it is a test-only part of the stack: leave it
 # out of any stack that sends real approval mail. The browser can still reach n8n:5678 on `browser`
 # (n8n has to connect to it); for production, add an egress firewall that lets the browser reach only the sites runs
@@ -60,7 +65,10 @@ services:
       # The exports folder: files a workflow writes with Write File to Disk under /home/node/.n8n-files land in this
       # folder of your checkout (RPA_EXPORTS_DIR in .env, default ./exports). n8n writes as the image's user, uid 1000.
       - ${RPA_EXPORTS_DIR:-./exports}:/home/node/.n8n-files
-    networks: [browser, mail, control]
+      # RPA Queue's CA certificate, which rpa-queue-init made: public, for the RPA Queue credential (the setup command's
+      # --queue-ca-file /run/rpa-queue/ca.pem). Read-only, and nothing else of RPA Queue's: not its key, not its password.
+      - rpa_queue_ca:/run/rpa-queue:ro
+    networks: [browser, mail, control, rpa-queue]
     <<: *hardened
 
   browser:
@@ -95,8 +103,115 @@ services:
     networks: [browser]
     # No published port: n8n reaches it on the compose network. docker-compose.dev.yml publishes it on 127.0.0.1.
 
-  # The `control` profile adds exactly these two services: RPA Control, the control service (it holds the work queues
-  # and connects the Windows machines), and its database (docs/install/rpa-control.md):
+  # RPA Queue, the work queue service (docs/install/rpa-queue.md), starts with the stack and stays empty until a queue is
+  # made. Three services: rpa-queue-init makes the first-run files once (a database password, a private certificate
+  # authority and one certificate for rpa-queue) in three named volumes, then rpa-queue-db and rpa-queue start with them.
+  # Nothing is typed by hand: no secret is in this file, in .env or in the environment. It publishes no port: n8n (and
+  # its workers) reach it at https://rpa-queue on the `rpa-queue` network, and nothing else reaches it. Its admin key is
+  # optional and off by default: a file a person puts in ./rpa-queue-secrets, and two lines in .env.
+  rpa-queue-init:
+    # The RPA Queue image's `init` (images/control/README.md, First-run files: init), at each `up`: it makes what is
+    # missing and keeps what is there, so the database password and the authority n8n trusts never change on their own.
+    # Its image is the one rpa-queue builds, never pulled. As the image's user, on a read-only root, on an internal
+    # network that nothing else is on, so it has no route out and nothing to reach.
+    image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-queue:local
+    pull_policy: never
+    command: ["init"]
+    restart: "no"
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - rpa_queue_tls:/var/lib/rpa-queue/tls
+      - rpa_queue_database:/var/lib/rpa-queue/database
+      - rpa_queue_ca:/var/lib/rpa-queue/ca
+    networks: [rpa-queue-init]
+    <<: *hardened
+
+  rpa-queue:
+    # The RPA Queue image (images/control, target queue). Its settings are the RPA_QUEUE_* variables of
+    # images/control/README.md, and only those; only the admin key's two come from .env. The database password and the
+    # TLS certificate and key are files rpa-queue-init made, mounted read-only; the service refuses a secret in the
+    # environment.
+    build:
+      context: images/control
+      target: queue
+    image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-queue:local
+    restart: unless-stopped
+    # migrate-and-serve applies the schema, then serves. One database role does both here (a single-host stack), as for
+    # RPA Control below.
+    command: ["migrate-and-serve"]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # The same limits as RPA Control below: the same service code.
+    mem_limit: 1g
+    pids_limit: 256
+    # The service listens on 443 as the image's non-root user, so its address needs no port. This lets an unprivileged
+    # process bind ports from 443 up, in this container's own network namespace only.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "443"
+    environment:
+      # The one address, https://rpa-queue: its name on the `rpa-queue` network, the name in its certificate, and the
+      # address the client keys of queue-key are bound to.
+      RPA_QUEUE_PUBLIC_HOSTS: rpa-queue
+      RPA_QUEUE_DATABASE_URL: postgres://rpa_queue@rpa-queue-db:5432/rpa_queue
+      RPA_QUEUE_DATABASE_PASSWORD_FILE: /var/lib/rpa-queue/database/database_password
+      # The service listener serves HTTPS itself with rpa-queue-init's certificate. The admin listener stays plain HTTP
+      # on the container's own loopback (127.0.0.1:8081, the default): reach it with `docker compose exec rpa-queue ...`.
+      RPA_QUEUE_SERVICE_LISTEN: "443"
+      RPA_QUEUE_TLS_CERT_FILE: /var/lib/rpa-queue/tls/tls_cert.pem
+      RPA_QUEUE_TLS_KEY_FILE: /var/lib/rpa-queue/tls/tls_key.pem
+      # The break-glass admin key for the admin command line (`docker compose exec rpa-queue
+      # /opt/rpa-queue/entrypoint.sh control item resolve <id> --to new`): off unless both are set in .env (.env.example).
+      # The key is the file admin_key in ./rpa-queue-secrets, mounted below; the setting names its path, never the key.
+      RPA_QUEUE_ADMIN_KEY_FILE: ${RPA_QUEUE_ADMIN_KEY_FILE:-}
+      RPA_QUEUE_ADMIN_KEY_EXPIRES: ${RPA_QUEUE_ADMIN_KEY_EXPIRES:-}
+      # No audit delivery to a SIEM here: RPA Queue's networks are internal, so it has no route to a collector. Its
+      # audit events stay in its database (docs/install/rpa-queue.md, Audit events).
+    volumes:
+      - rpa_queue_tls:/var/lib/rpa-queue/tls:ro
+      - rpa_queue_database:/var/lib/rpa-queue/database:ro
+      # The folder for the admin key: rpa-queue-secrets of this checkout, in the repository with only its .gitignore, so
+      # it exists from the clone on, belongs to the person who cloned it, and its content is never committed
+      # (.dockerignore keeps it out of every build). Read-only, and in this service only. The stack starts with it empty.
+      - type: bind
+        source: ./rpa-queue-secrets
+        target: /run/secrets/rpa-queue
+        read_only: true
+        bind:
+          create_host_path: false # a missing folder stops the start with a clear error, never a folder made as root
+    # No published port.
+    depends_on:
+      rpa-queue-init: { condition: service_completed_successfully }
+      rpa-queue-db: { condition: service_healthy }
+    networks: [rpa-queue, rpa-queue-db]
+
+  rpa-queue-db:
+    # RPA Queue's own Postgres 16, in a named volume: not n8n's database and not RPA Control's, on a network only RPA
+    # Queue is on. Its password is rpa-queue-init's, read when the volume is made.
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    restart: unless-stopped
+    user: "70:70" # the image's postgres user, so the entrypoint needs no capabilities to switch to it
+    environment:
+      POSTGRES_USER: rpa_queue
+      POSTGRES_DB: rpa_queue
+      POSTGRES_PASSWORD_FILE: /var/lib/rpa-queue/database/database_password
+    volumes:
+      - rpa_queue_db_data:/var/lib/postgresql/data
+      - rpa_queue_database:/var/lib/rpa-queue/database:ro
+    depends_on:
+      rpa-queue-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rpa_queue -d rpa_queue"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [rpa-queue-db]
+    <<: *hardened
+
+  # The `control` profile adds exactly these two services: RPA Control, the control service (it connects the Windows
+  # machines, and serves the work queues made on 0.3.0 for this release), and its database (docs/install/rpa-control.md):
   #   docker compose --profile control up -d
   # `desktop`, the profile's earlier name, starts the same two. Without a profile neither starts. The browser service
   # above and RPA Control are separate containers on separate networks: a page that took over the browser cannot reach
@@ -272,9 +387,19 @@ networks:
   sample-mail: {} # sandbox, mailpit: the sample site's code mails. Not n8n, not the browser
   control: {} # n8n and RPA Control (control profile): n8n's workers reach the service listener at RPA_CONTROL_HOST; not the browser
   control-db: {} # RPA Control and its database (control profile): nothing else
+  rpa-queue: # n8n (and its workers) and RPA Queue: n8n reaches https://rpa-queue; internal, so no route out
+    internal: true
+  rpa-queue-db: # RPA Queue and its database: nothing else; internal
+    internal: true
+  rpa-queue-init: # rpa-queue-init alone: internal, and nothing else is on it
+    internal: true
 
 volumes:
   n8n_data: {}
   sandbox_state: {}
-  control_db_data: {} # RPA Control's database (control profile): machine enrollments and queues, so protect it like n8n_data
+  control_db_data: {} # RPA Control's database (control profile): machine enrollments and the queues made on 0.3.0, so protect it like n8n_data
+  rpa_queue_db_data: {} # RPA Queue's database: the work queues and their items, so protect it like n8n_data
+  rpa_queue_tls: {} # RPA Queue's certificate and its private key (rpa-queue-init): read by RPA Queue only
+  rpa_queue_database: {} # RPA Queue's database password (rpa-queue-init): read by RPA Queue and rpa-queue-db
+  rpa_queue_ca: {} # the CA certificate n8n trusts for RPA Queue (rpa-queue-init): public, read by n8n
   mailpit_data: {} # Mailpit's mail: approval emails hold approval links, so treat it like n8n_data

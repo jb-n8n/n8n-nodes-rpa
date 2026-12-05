@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The node on one n8n version, end to end, with the compose stack (docker-compose.yml): builds docker/n8n.Dockerfile on
 # n8nio/n8n:<version> (the package packed from this checkout, installed in n8n's nodes folder as a community package
-# is), starts it with the stack's browser and sample site, and checks that
+# is), starts it with the stack's browser, sample site and RPA Queue, and checks that
 #   1. n8n itself loaded the RPA node and every credential the package lists (n8n's own node and credential types);
 #   2. the setup command, run where n8n runs, makes the signing key, the browser credential, the sample site's login,
 #      the import form and the agent entry;
@@ -21,14 +21,22 @@
 #   6. the step editor of RPA: Import and approve a bot on two copies of the form, the one setup made and a second
 #      made as setup makes another: both publish, and each copy's editor address answers 200 with the shipped page in
 #      n8n's sandbox (docker/test/n8n-compat-editor.mjs, inside the container: the second copy is left in place);
-#   7. last, `setup --control` on n8n's command line way tests the RPA Control credential with the installed node's own
+#   7. `setup --control` on n8n's command line way tests the RPA Control credential with the installed node's own
 #      test, loaded outside n8n's process, against a stand-in on the container's loopback that answers as RPA Control
-#      does (the stack has no RPA Control): it says connected, never "not known" (docker/test/n8n-compat-control.mjs).
+#      does (the stack has no RPA Control): it says connected, never "not known" (docker/test/n8n-compat-control.mjs);
+#   8. last, RPA Queue of the default stack as docs/install/rpa-queue.md runs it: healthy with no port on the host;
+#      queue-key makes a new queue that feeds the browser service and prints a client key bound to https://rpa-queue;
+#      `setup --queue` on n8n's command line way, with that key in RPA_QUEUE_KEY and the CA certificate rpa-queue-init
+#      made, makes the RPA Queue credential and says it is connected, over TLS on the stack's rpa-queue network; a
+#      workflow with the installed node adds an item to the queue and a second claims and completes it
+#      (docker/test/n8n-compat-queue.mjs, inside the container); the key is in no output of the command and no log of
+#      n8n or RPA Queue; and the browser and sample site containers reach rpa-queue:443 neither by name nor by address.
 # Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
 # Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
 # COMPAT_SANDBOX_PORT and COMPAT_MAILPIT_PORT, the ports published on 127.0.0.1 (default 51078, 51080, 51025);
 # COMPAT_KEEP=1 leaves the stack running. Secrets (the browser token, the encryption key, the owner's password) are
-# made here, kept in a temporary env file and never printed. Needs docker with compose, node, curl, openssl and util-linux's script.
+# made here, kept in a temporary env file and never printed; RPA Queue's client key is kept in a variable only, masked
+# on GitHub Actions, and never printed. Needs docker with compose, node, curl, openssl and util-linux's script.
 set -euo pipefail
 
 version="${1:?usage: $0 <n8n version, such as 2.49.9>}"
@@ -67,7 +75,7 @@ mkdir -p "$tmp/exports"
 
 echo "== n8n $version: build"
 docker build -q -f docker/n8n.Dockerfile --build-arg "N8N_IMAGE=n8nio/n8n:$version" -t "$project/n8n:local" . >/dev/null
-compose build -q browser sandbox
+compose build -q browser sandbox rpa-queue
 compose up -d --no-build --quiet-pull
 
 base="http://127.0.0.1:$port"
@@ -180,5 +188,70 @@ compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-editor.mj
 
 echo "== n8n $version: setup --control tests RPA Control with the installed node's own test"
 compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-control.mjs
+
+echo "== n8n $version: RPA Queue: queue-key, setup --queue, a workflow adds an item and another claims and completes it"
+queue_logs() { compose logs --no-color --tail 40 rpa-queue-init rpa-queue-db rpa-queue >&2 || true; }
+queue_id="$(compose ps -q rpa-queue)"
+[ -n "$queue_id" ] || { echo "FAIL: the stack started no RPA Queue" >&2; queue_logs; exit 1; }
+queue_health() { docker inspect -f '{{.State.Health.Status}}' "$queue_id" 2>/dev/null || true; }
+for _ in $(seq 1 60); do
+  [ "$(queue_health)" = healthy ] && break
+  sleep 2
+done
+[ "$(queue_health)" = healthy ] || { echo "FAIL: RPA Queue is not healthy (last: $(queue_health)). The logs of its three services:" >&2; queue_logs; exit 1; }
+# Only n8n reaches it, on the rpa-queue network: nothing is published on the host.
+[ -z "$(docker port "$queue_id")" ] || { echo "FAIL: RPA Queue publishes a port on the host: $(docker port "$queue_id" | tr '\n' ' ')" >&2; exit 1; }
+# A client key for a new queue that feeds the browser service, with the stack's browser sessions at once (4, the gate's
+# BROWSER_GATE_MAX_SESSIONS): queue-key prints the key alone on stdout, its other lines on stderr (into this log; they
+# hold no secret). The key is kept in a variable only, masked on GitHub Actions before anything else uses it, and goes
+# from there into the environment of the setup process, as the documented command pipes it there.
+queue_name=compat-invoices
+queue_key="$(compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key "$queue_name" --feeds browser --limit 4)" || { echo "FAIL: queue-key did not make a key" >&2; queue_logs; exit 1; }
+if [ -n "${GITHUB_ACTIONS:-}" ] && [ -n "$queue_key" ]; then printf '::add-mask::%s\n' "$queue_key"; fi
+[[ "$queue_key" =~ ^rpa_ck_[A-Za-z0-9_-]+@rpa-queue$ ]] || { echo "FAIL: queue-key printed no client key bound to rpa-queue" >&2; exit 1; }
+queue_secret="${queue_key%@*}"
+# The documented command, with the CA certificate rpa-queue-init made, mounted read-only in n8n's container. The setup
+# command makes the RPA Queue credential and tests it with the installed node's own test, from n8n's container to
+# https://rpa-queue: over TLS, with that authority alone.
+status=0
+queue_out="$(RPA_QUEUE_KEY="$queue_key" compose exec -T -e RPA_QUEUE_KEY n8n node "$cli" setup --no-api-key --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem 2>&1)" || status=$?
+printed=0
+case "$queue_out" in *"$queue_secret"*) printed=1 ;; esac
+queue_out="${queue_out//"$queue_secret"/[client key]}"
+[ "$status" -eq 0 ] || { echo "FAIL: setup --queue exited $status:" >&2; tail -n 40 <<<"$queue_out" >&2; exit 1; }
+[ "$printed" -eq 0 ] || { echo "FAIL: setup --queue printed the client key" >&2; exit 1; }
+connected="$(grep -m 1 '^RPA Queue is connected (credential ' <<<"$queue_out" || true)"
+[ -n "$connected" ] || { echo "FAIL: setup --queue did not say that RPA Queue is connected:" >&2; tail -n 40 <<<"$queue_out" >&2; exit 1; }
+echo "RPA Queue: $connected"
+# Two workflows with the installed node, on that credential: one adds an item, the other claims and completes it.
+COMPAT_QUEUE="$queue_name" compose exec -T -e COMPAT_QUEUE n8n node --input-type=module - <docker/test/n8n-compat-queue.mjs || { queue_logs; exit 1; }
+# The key is in no log of the stack: n8n's (the setup command, the two runs), RPA Queue's and its database's. Into a
+# file first, read by grep whole (a pipe into grep -q could end the reader early and hide a match).
+compose logs --no-color n8n rpa-queue-init rpa-queue-db rpa-queue >"$tmp/stack.log" 2>&1 || true
+leaked=0
+grep -qF -- "$queue_secret" "$tmp/stack.log" && leaked=1
+rm -f "$tmp/stack.log"
+[ "$leaked" -eq 0 ] || { echo "FAIL: the client key is in the log of n8n or of RPA Queue" >&2; exit 1; }
+echo "RPA Queue: the client key is in no log of n8n, RPA Queue or its database"
+unset queue_key queue_secret queue_out connected printed leaked
+# The browser service and the sample site have no path to RPA Queue: not by its name (they are on no network of its)
+# and not by any of its addresses. Each tries every one at once, 3 seconds at most, and prints what answered.
+queue_addresses="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$queue_id")"
+for from in browser sandbox; do
+  # shellcheck disable=SC2086 # one argument per address
+  reached="$(compose exec -T "$from" node -e '
+    const net = require("node:net");
+    const tries = process.argv.slice(1).map((host) => new Promise((done) => {
+      const s = net.connect({ host, port: 443 });
+      const end = (ok) => { s.destroy(); done(ok ? host : ""); };
+      s.setTimeout(3000, () => end(false));
+      s.on("connect", () => end(true));
+      s.on("error", () => end(false));
+    }));
+    Promise.all(tries).then((r) => console.log(r.filter(Boolean).join(" ") || "none"));
+  ' rpa-queue $queue_addresses)" || { echo "FAIL: could not try RPA Queue from the $from container" >&2; exit 1; }
+  [ "$reached" = none ] || { echo "FAIL: the $from container reaches RPA Queue on 443 at: $reached" >&2; exit 1; }
+done
+echo "RPA Queue: the browser and the sample site reach rpa-queue:443 neither by name nor at $(wc -w <<<"$queue_addresses" | tr -d ' ') address(es)"
 
 echo "== n8n $version: passed"
