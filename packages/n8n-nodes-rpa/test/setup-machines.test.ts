@@ -1,4 +1,4 @@
-// `npx n8n-nodes-rpa setup`, split from the former setup.test.ts: the RPA Desktop Runner's Connection Line and Windows machines,
+// `npx n8n-nodes-rpa setup`: the RPA Desktop Runner's Connection Line and Windows machines,
 // the way through n8n's own command line, the RPA Step Signing and RPA Browser found by type, the shorter output and --sample-site.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

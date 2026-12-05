@@ -4,7 +4,7 @@
 // bundle imports nothing but Node's built-ins, and the installed node's files it loads at run time (setup/control.mts
 // and setup/runner.mts: the RPA Control and RPA Desktop Runner tests on n8n's command line way) load and run with
 // n8n-workflow refused. Runs against dist, which the package "test" script builds first (`pnpm test:unit` leaves this
-// file out); setup.test.ts runs fakes of those files, so this is where a real one that needs n8n is caught.
+// file out); the setup-*.test.ts files run fakes of those files, so this is where a real one that needs n8n is caught.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';

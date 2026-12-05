@@ -1,6 +1,6 @@
 // The template "RPA: 5 Import a bot" as RPA 0.1.0 shipped it (git show v0.1.0:packages/n8n-nodes-rpa/templates/5-import-a-bot.json):
 // its nodes other than sticky notes, by name, type, version and parameters, and its connections. The setup command
-// tells a form 0.1.0 made from one a person changed by this (template.mts madeBy010). test/setup.test.ts checks it
+// tells a form 0.1.0 made from one a person changed by this (template.mts madeBy010). test/setup-forms.test.ts checks it
 // against the tag when the repository has it. Never edited by hand.
 export const TEMPLATE_010: { nodes: Record<string, any>[]; connections: Record<string, any> } = {
   "nodes": [

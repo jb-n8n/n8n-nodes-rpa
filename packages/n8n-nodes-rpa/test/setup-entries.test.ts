@@ -1,4 +1,4 @@
-// `npx n8n-nodes-rpa setup`, split from the former setup.test.ts: the agent entry "RPA: Coding agent access" and RPA: Approved steps.
+// `npx n8n-nodes-rpa setup`: the agent entry "RPA: Coding agent access" and RPA: Approved steps.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { updatedNodes } from '../setup/template.mjs';

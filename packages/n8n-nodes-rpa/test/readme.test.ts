@@ -294,7 +294,7 @@ describe('the browser bot guide', () => {
     // The output block ends with the address, alone on its line.
     const block = /```text\n([\s\S]*?)```/.exec(setup)?.[1] ?? '';
     expect(block.trimEnd().split('\n').at(-1)).toBe('  Address:    http://localhost:5678/form/rpa-import');
-    // Ten lines, and the one that says it waits for the running n8n (test/setup.test.ts, the guide's command).
+    // Ten lines, and the one that says it waits for the running n8n (test/setup-first-run.test.ts, the guide's command).
     expect(block.split('\n').filter(Boolean).length).toBeLessThanOrEqual(11);
     expect(doc.browserBot).not.toContain('Connect a Windows machine');
     // A real site's Site Login is made by a person, under Your own site.

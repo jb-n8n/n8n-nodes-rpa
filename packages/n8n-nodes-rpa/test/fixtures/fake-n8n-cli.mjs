@@ -1,4 +1,4 @@
-// A fake of n8n 2.45's command line for test/setup.test.ts: the commands the setup command uses, on a JSON state file
+// A fake of n8n 2.45's command line for the setup tests (test/setup-*.test.ts): the commands the setup command uses, on a JSON state file
 // (FAKE_N8N_STATE) instead of a database, with n8n's own output lines. It records each call's arguments, which of the setup
 // command's secrets its environment held (it must hold none), and the mode of each file it imported from. Each call moves
 // the setup command's made-up clock on, when the run has one.

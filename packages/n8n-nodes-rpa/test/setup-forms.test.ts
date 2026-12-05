@@ -1,4 +1,4 @@
-// `npx n8n-nodes-rpa setup`, split from the former setup.test.ts: the import form this command made, found and brought
+// `npx n8n-nodes-rpa setup`: the import form this command made, found and brought
 // up to date (also one RPA 0.1.0 made), its empty slots and the form's hiding from the n8n MCP.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';

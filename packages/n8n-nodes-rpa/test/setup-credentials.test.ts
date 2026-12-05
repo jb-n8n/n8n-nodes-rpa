@@ -1,4 +1,4 @@
-// `npx n8n-nodes-rpa setup`, split from the former setup.test.ts: --browser-url, --control and --replace-signing-key.
+// `npx n8n-nodes-rpa setup`: --browser-url, --control and --replace-signing-key.
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

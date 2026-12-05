@@ -54,7 +54,7 @@ describe('the entry: its trigger and settings', () => {
     expect(trigger.type).toBe('n8n-nodes-base.webhook');
     // execute_workflow starts Schedule, Webhook, Form and Chat triggers only, and pins this node's data.
     expect(trigger.parameters).toMatchObject({ httpMethod: 'POST', authentication: 'headerAuth', responseMode: 'onReceived' });
-    // No credential in the template: the setup command makes the header's random value and picks it (setup.test.ts).
+    // No credential in the template: the setup command makes the header's random value and picks it (setup-entries.test.ts).
     expect(trigger).not.toHaveProperty('credentials');
     const triggers = t.nodes.filter((n) => /trigger|webhook|form/i.test(n.type) && !/stickyNote/.test(n.type));
     expect(triggers.map((n) => n.name)).toEqual(['Agent request']);
