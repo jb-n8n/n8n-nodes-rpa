@@ -130,6 +130,13 @@ test('what a queue feeds and the limit: their forms, the refusals in one sentenc
   assert.equal(TARGET_TEXTS.limitNeeded('browser', 'limit'), 'Nothing feeds browser yet, so limit must come with it: the most runs at once, a whole number from 1 to 10000.');
   assert.equal(TARGET_TEXTS.limitDiffers('browser', 4), 'browser takes 4 runs at once already: a new queue keeps that, and feeds set changes it.');
   assert.equal(TARGET_TEXTS.notFound('pool:hr'), 'Nothing feeds pool:hr yet: it gets its limit when the first queue that feeds it is made.');
+  // The docs say the turn and the range as the code has them.
+  const doc = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8').replace(/\s+/g, ' ');
+  for (const path of ['images/control/README.md', 'docs/reference/rpa-control-protocol.md']) {
+    assert.ok(doc(path).includes(`its turn for ${QUEUE_TARGETS.claimGraceMs / 1000} seconds after its last`), `${path}: the turn`);
+  }
+  assert.ok(doc('images/control/README.md').includes(`(\`--limit <n>\`, 1 to ${QUEUE_TARGETS.maxRunsAtOnce.toLocaleString('en-US')})`));
+  assert.ok(doc('docs/reference/monitoring.md').includes('`rpa_queue_feeds_limit`, the limit on runs at once'));
 });
 
 test('RPA Control refuses the feeds routes with 409 queues_moved, after a body wrong in itself is answered 400', async () => {
