@@ -46,16 +46,18 @@ export const keyParts = (pem: string) => [pem.trim(), ...pem.split('\n').filter(
 /** The public key (SPKI PEM) of a private key, and its fingerprint as signing.trustedKeys lists it. */
 export const publicOf = (pem: string) => createPublicKey(pem).export({ type: 'spki', format: 'pem' }).toString();
 export const fingerprintOf = (pem: string) => createHash('sha256').update(createPublicKey(pem).export({ type: 'spki', format: 'der' })).digest('hex');
-/** What a key pair made on a run of today is named. */
-export const KEY_ID = `approvals-${new Date().toISOString().slice(0, 10)}`;
+/** The Key ID a key pair made today by a run gets, from the private key stored: the date and the first 6 hex characters of the fingerprint. */
+export const keyIdOf = (privateKey: string) => `approvals-${new Date().toISOString().slice(0, 10)}-${fingerprintOf(privateKey).slice(0, 6)}`;
+/** The form of a Key ID made today, for output of a key pair that was never stored. */
+export const KEY_ID_TODAY = new RegExp(`approvals-${new Date().toISOString().slice(0, 10)}-[0-9a-f]{6}`);
 /** RPA Step Signing and RPA Step Verification as a first run makes them: a key pair, and its public key. */
 export function expectKeyPair(fake: Fake) {
   const signing = credOf(fake, 'playwrightScriptSigningApi');
   expect(Object.keys(signing.data).sort()).toEqual(['keyId', 'keyType', 'privateKey']);
-  expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: KEY_ID });
+  expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: keyIdOf(signing.data.privateKey) });
   expect(signing.data.privateKey).toMatch(/^-----BEGIN PRIVATE KEY-----\n[\s\S]+\n-----END PRIVATE KEY-----\n$/);
   const verify = credOf(fake, 'rpaStepVerifyApi');
-  expect(verify.data).toEqual({ keys: { values: [{ keyId: KEY_ID, publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
+  expect(verify.data).toEqual({ keys: { values: [{ keyId: keyIdOf(signing.data.privateKey), publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
   return { signing, verify };
 }
 export const count = (text: string, part: string) => text.split(part).length - 1;

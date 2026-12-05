@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { redactor, say, Stop } from './io.mjs';
 import { clean } from './n8n-api.mjs';
-import { type KeyPair, keyIdFor, newKeyPair, privateKeyParts, signingData, verifyData } from './keypair.mjs';
+import { type KeyPair, newKeyPair, privateKeyParts, signingData, verifyData } from './keypair.mjs';
 import { FORM, SIGNING, VERIFY } from './options.mjs';
 import { credential, ownerProject, type Ref, replaceData } from './ownership.mjs';
 import { holdersNow, keyNotReplaced, moveHolders, stillHolding } from './replace-key.mjs';
@@ -23,7 +23,7 @@ export async function makeCredentials(ctx: RunContext, finds: Finds, decided: De
   // The secrets made here are registered at once: from now on no output can print them by mistake.
   let formPassword: string | undefined = basic ? newPassword() : undefined;
   // A key pair: its private key goes into RPA Step Signing only, never into output (each part is registered).
-  let madeKey: KeyPair | undefined = newKeyPair(keyIdFor(new Date()));
+  let madeKey: KeyPair | undefined = newKeyPair(new Date());
   redactor.add(formPassword);
   for (const part of privateKeyParts(madeKey.privateKey)) redactor.add(part);
   const of = (spec: { name: string }) => found.get(spec.name) ?? { others: [] };

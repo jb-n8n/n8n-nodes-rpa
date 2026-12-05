@@ -14,6 +14,6 @@ output "n8n_settings" {
 }
 
 output "configure_command" {
-  description = "Creates the RPA Browser credential and imports the templates (run from the repository root after exporting N8N_API_KEY and RPA_BROWSER_TOKEN; n8n_settings.notes shows how)."
+  description = "The setup command: creates the RPA Browser credential and the import form (put the RPA node's version in place of <version>; export N8N_API_KEY and RPA_BROWSER_TOKEN first, as n8n_settings.notes shows)."
   value       = module.rpa_browser.configure_command
 }

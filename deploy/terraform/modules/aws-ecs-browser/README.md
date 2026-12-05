@@ -82,17 +82,17 @@ output "rpa_browser" {
 }
 ```
 
-After `terraform apply`, export the n8n API key and the token in your shell, then run `terraform output -raw configure_command` (exported from your root module) from the repository root. It creates the RPA Browser credential and imports the templates through n8n's public API. The command reads both secrets from the environment and never carries them:
+After `terraform apply`, export the n8n API key and the token in your shell, then run the command `terraform output -raw configure_command` prints (exported from your root module), with the version of the RPA node in your n8n in place of `<version>`. It is the setup command, the API key way ([how](../../../../docs/reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)): it creates the RPA Browser credential and the import form through n8n's public API. It reads both secrets from the environment and never carries them:
 
 ```sh
 read -rs N8N_API_KEY && export N8N_API_KEY   # paste the key, then Enter; nothing is echoed
 export RPA_BROWSER_TOKEN="$(aws secretsmanager get-secret-value --region <region> \
   --secret-id "$(terraform output -raw token_secret_arn)" --query SecretString --output text)"
-node deploy/scripts/configure-n8n.mjs --n8n-url 'https://n8n.example.com' --endpoint '<browser_endpoint>'   # = configure_command
+npx 'n8n-nodes-rpa@<version>' setup --url 'https://n8n.example.com' --browser-url '<browser_endpoint>'   # = configure_command
 unset N8N_API_KEY RPA_BROWSER_TOKEN
 ```
 
-Add `--project-id <id>` to create the credential and the workflows in that n8n project instead of your personal one.
+Add `--project-id <id>` to work in that n8n project instead of your personal one.
 
 ## Inputs
 
@@ -123,7 +123,7 @@ Add `--project-id <id>` to create the credential and the workflows in that n8n p
 | `launch_type` | `string` | `"FARGATE"` | `FARGATE` or `EC2` (see Security notes). |
 | `log_retention_days` | `number` | `30` | Log retention. |
 | `tags` | `map(string)` | `{}` | Tags for every resource. |
-| `node_package_name` | `string` | `"n8n-nodes-rpa"` | The RPA node package, for `n8n_settings`. |
+| `node_package_name` | `string` | `"n8n-nodes-rpa"` | The RPA node package, for `n8n_settings` and `configure_command`. |
 | `n8n_url` | `string` | `null` | n8n's base URL for `configure_command`. If it is `null`, the command has a placeholder. |
 
 ## Outputs
@@ -135,7 +135,7 @@ Add `--project-id <id>` to create the credential and the workflows in that n8n p
 | `security_group_id` | The tasks' security group. |
 | `load_balancer_security_group_id` | The NLB's security group. Allow TCP 3000 to it if n8n's egress is restricted. |
 | `n8n_settings` | `executions_mode = "queue"`; `rpa_browser_credential = { mode = "playwright", endpoint, token_secret = <secret ARN> }` (`playwright` is the stored value of Browser Server mode); `node_package`; `notes`. |
-| `configure_command` | The `deploy/scripts/configure-n8n.mjs` invocation (`--n8n-url`, `--endpoint`). It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment, so export them first; it never carries them, not even as placeholders. |
+| `configure_command` | The setup command, `npx '<node_package_name>@<version>' setup` with `--url` and `--browser-url`: put the version of the RPA node in your n8n in place of `<version>`. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment, so export them first; it never carries them, not even as placeholders. |
 
 ## How it works
 
