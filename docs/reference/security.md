@@ -168,6 +168,19 @@ set, its version equals it. Left empty, any signed version runs. An edited row i
 fails `script_untrusted` and nothing runs; the message names the reason ([Errors](errors.md#messages)). Desktop
 signatures bind the app, not a Site Login.
 
+**Run Steps that gets the bot itself.** With **Steps From** set to **An Approved Bot**, Run Steps gets the steps
+without a node before it: once per run it calls the workflow picked in **Approved Steps Workflow** (**RPA: Approved
+steps**) with the typed **Bot Name**, through n8n as an Execute Workflow node does, so n8n applies that workflow's
+**This workflow can be called by** and runs only a published one. The node never reads `playwright_steps` itself. The
+check is the same as for mapped steps, and signed steps are always required. The steps, the signature, the approver
+and the expected version now come from the same row, and the expected name is the Bot Name typed on the node, so no
+mapping can point at another node. Nothing in the row is believed before the check passes: an answer that is not one
+row of this bot stops the run with a configuration error that names what is wrong, never the row's content. As with
+an Expected Version mapped from the row, an older approved version that still verifies runs if the row names it:
+Revoked Versions on RPA Step Verification is what keeps older versions from running. `check layout` does not count
+such a Run Steps node as a caller of **RPA: Approved steps**: when its callers are a list, add the bot's workflow to it
+by hand.
+
 **What the instance id in an approval does.** It guards against mistakes between environments: rows copied from a
 test n8n to production, or a backup restored onto the wrong n8n, do not run there, even when both trust the same key
 pair. It is not a wall against someone who runs another n8n with a copy of the `playwright_steps` table and the public

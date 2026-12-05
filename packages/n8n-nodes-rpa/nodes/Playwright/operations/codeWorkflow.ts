@@ -35,7 +35,15 @@ export function codeWorkflowOptions(ctx: NodeContext, opt: (name: string) => unk
  * expression refused. The ID the workflow Import Steps writes calls for its approved steps, '' when not set.
  */
 export function approvedStepsWorkflowOption(ctx: NodeContext): string {
-  const raw = literalRaw(ctx, 'options.approvedStepsWorkflowId', 'Approved Steps Workflow', (r) => {
+  return literalWorkflowId(ctx, 'options.approvedStepsWorkflowId', 'Approved Steps Workflow');
+}
+
+/**
+ * A workflow picker read as One-Time Code Workflow is: a literal, an expression refused. The workflow ID, '' when not
+ * set. Run Steps' Approved Steps Workflow (Steps From → An Approved Bot) is read with it.
+ */
+export function literalWorkflowId(ctx: NodeContext, path: string, label: string): string {
+  const raw = literalRaw(ctx, path, label, (r) => {
     const id = workflowIdOf(r);
     return id === undefined || isExpressionText(id);
   });

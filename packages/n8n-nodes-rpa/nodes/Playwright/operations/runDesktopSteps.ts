@@ -16,7 +16,8 @@ import { configErrorItem, dataItem, desktopRepairedStepsJson, failureItem, OUTPU
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
 import { allowedControl, allowedDirectRunner, executionPolicy } from '../policy-gate.js';
 import { aiPolicyFor, policyHashOf, SIGNING_REQUIRED_DESKTOP_REPAIR, signingRequiredFor } from '../policy.js';
-import { credentialId, errorMessage, literalBoolean, NO_MODEL, safeParam, slotNote } from './common.js';
+import { nameBeforeSteps, type ApprovedBot } from './approvedBot.js';
+import { credentialId, errorMessage, literalBoolean, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
 import {
   approvalHints, approvalKeys, checkApprovalRequired, readDesktopConnection, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type ApprovalKeys,
@@ -346,12 +347,13 @@ async function sessionOutcome(ctx: NodeContext, i: number, id: Identity, r: Desk
  * another machine or another app. Any refusal refuses the whole session, naming the item. AI Repair and steps that
  * return a file are refused. Each item gets its audit start before the session connects (an item whose start is not
  * accepted under audit.required is left out) with `session`: a random id, the number of items and the item's number.
- * The caller sends each item's end. Never throws.
+ * The caller sends each item's end. Never throws. `approved`: with Steps From → An Approved Bot, the one answer of the
+ * Approved Steps Workflow every item reads its steps from (readRunStepsParams).
  */
-export async function runDesktopSession(ctx: NodeContext, engine: Engine, count: number): Promise<SessionItem[]> {
+export async function runDesktopSession(ctx: NodeContext, engine: Engine, count: number, approved?: ApprovedBot): Promise<SessionItem[]> {
   const trails = Array.from({ length: count }, () => new RunTrail(ctx));
   const ready: ReadyItem[] = [];
-  const nameOf = (i: number): string | null => ready[i]?.id.name ?? safeParam(ctx, i, 'options.name');
+  const nameOf = (i: number): string | null => ready[i]?.id.name ?? nameBeforeSteps(ctx, i);
   const refuseAll = (at: number, message: string): SessionItem[] =>
     trails.map((trail, i) => ({ trail, outcome: sessionConfigError(ctx, i, i === at ? message : ONE_SESSION_NOT_STARTED(at + 1), nameOf(i)) }));
   try {
@@ -361,7 +363,7 @@ export async function runDesktopSession(ctx: NodeContext, engine: Engine, count:
   }
   for (let i = 0; i < count; i++) {
     try {
-      let p = readRunStepsParams(ctx, i);
+      let p = readRunStepsParams(ctx, i, approved);
       // The instance policy's signing.required first: before a secret credential is read or a machine reached.
       await checkApprovalRequired(ctx, p);
       p = await withSecretVariables(ctx, i, p);

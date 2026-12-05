@@ -13,9 +13,10 @@ import { lazyChatModel } from '../model.js';
 import { aiPolicyFor } from '../policy.js';
 import { executionPolicy } from '../policy-gate.js';
 import { configErrorItem, dataItem, failureItem, OUTPUT_NOT_BUILT, repairedStepsItem } from '../output.js';
+import { approvedBotFor, FROM_APPROVED_BOT, nameBeforeSteps, STEPS_FROM, type ApprovedBot } from './approvedBot.js';
 import { codeSettingsFor } from './codeWorkflow.js';
 import {
-  browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, readSessionWaitMs, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData,
+  browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, readSessionWaitMs, refuseCdpDownload, SITE_LOGIN_NO_ID, siteLoginData,
 } from './common.js';
 import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopSession, runDesktopStepsItem } from './runDesktopSteps.js';
 import { ONE_SESSION } from '../description/runSteps.js';
@@ -37,8 +38,12 @@ export type ItemOutcome =
 /** Test seam for the guard store: the Redis factory and how the n8n execution mode is read. */
 export type RunStepsDeps = GuardStoreDeps;
 
-/** The bot's name for an item refused before its steps were read: the steps' own name, else Options → Name. */
+/**
+ * The bot's name for an item refused before its steps were read: the steps' own name, else Options → Name. With Steps
+ * From → An Approved Bot, Bot Name (the approved steps carry that name, or they do not run).
+ */
 function stepsNameOf(ctx: NodeContext, i: number): string | null {
+  if (rawParameter(ctx, STEPS_FROM) === FROM_APPROVED_BOT) return nameBeforeSteps(ctx, i);
   try {
     const raw = ctx.getNodeParameter('steps', i, null);
     const doc = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
@@ -47,7 +52,7 @@ function stepsNameOf(ctx: NodeContext, i: number): string | null {
   } catch {
     // Steps that do not parse: Options → Name.
   }
-  return safeParam(ctx, i, 'options.name');
+  return nameBeforeSteps(ctx, i);
 }
 
 /** The key-pair fingerprint a run's start event names: of the key whose approval verifies, when one does. */
@@ -56,7 +61,7 @@ export function fingerprintOf(engine: Engine, raw: unknown, trust: TaskInput['tr
   return fp ? { keyFingerprint: fp } : {};
 }
 
-async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps, trail?: RunTrail): Promise<ItemOutcome> {
+async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps, trail?: RunTrail, approved?: ApprovedBot): Promise<ItemOutcome> {
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
   /**
@@ -83,12 +88,12 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   try {
     // An empty id would key every id-less Site Login together ("site-login:") and bind signatures to nothing.
     if (siteLoginId === '') throw new ConfigError(SITE_LOGIN_NO_ID);
-    p = readRunStepsParams(ctx, i);
+    p = readRunStepsParams(ctx, i, approved);
     // The instance policy's signing.required first: before a secret credential is read, a browser or a machine reached.
     await checkApprovalRequired(ctx, p);
     p = await withSecretVariables(ctx, i, p);
   } catch (error) {
-    return configError(errorMessage(error), safeParam(ctx, i, 'options.name'));
+    return configError(errorMessage(error), nameBeforeSteps(ctx, i));
   }
   // Routed by the steps' own (signed) surface: desktop steps run on the desktop runner, never in a browser.
   if (p.steps.kind === 'steps' && engine.isDesktopDocument(p.steps.raw)) return await runDesktopStepsItem(ctx, engine, i, p, deps, trail);
@@ -99,7 +104,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));
     keys = await approvalKeys(ctx, engine, i, p);
   } catch (error) {
-    return configError(errorMessage(error), safeParam(ctx, i, 'options.name'));
+    return configError(errorMessage(error), nameBeforeSteps(ctx, i));
   }
 
   const id = stepsIdentity(engine, p.steps, p.name);
@@ -272,9 +277,11 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
   const shape = (data: INodeExecutionData[], repaired: INodeExecutionData[]) => (withRepaired ? [data, repaired] : [data]);
   const refused = checkMaxItems(ctx, items);
   if (refused) return shape(refused, []);
+  // Steps From → An Approved Bot: one call of the Approved Steps Workflow for every item (undefined: the node's input).
+  const approved = await approvedBotFor(ctx);
   // One Session for All Items (any saved value but off; an expression is refused inside): one desktop session for every item.
   const oneSession = rawParameter(ctx, ONE_SESSION);
-  if (oneSession !== undefined && oneSession !== false) return shape(await executeOneSession(ctx, engine, items.length), []);
+  if (oneSession !== undefined && oneSession !== false) return shape(await executeOneSession(ctx, engine, items.length, approved), []);
   const data: INodeExecutionData[] = [];
   const repaired: INodeExecutionData[] = [];
   for (let i = 0; i < items.length; i++) {
@@ -282,14 +289,14 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
     // The item's audit events (audit/event.ts): its start inside, its end or refusal here, whatever the outcome.
     const trail = new RunTrail(ctx);
     try {
-      outcome = await runStepsItem(ctx, engine, i, deps, trail);
+      outcome = await runStepsItem(ctx, engine, i, deps, trail, approved);
     } catch (error) {
       // runStepsItem turns every expected problem into an outcome. Anything else (an output builder or n8n helper that
       // throws) becomes a configuration error item, as in executeQuickOp: never a throw under continue-on-fail, where n8n
       // would copy the input items to Data as if they had succeeded.
       const message = errorMessage(error);
       const thrown = error instanceof NodeOperationError ? error : configNodeError(ctx.getNode(), message, i);
-      outcome = { kind: 'error', item: configErrorItem(message, safeParam(ctx, i, 'options.name'), [{ item: i }]), error: thrown };
+      outcome = { kind: 'error', item: configErrorItem(message, nameBeforeSteps(ctx, i), [{ item: i }]), error: thrown };
     }
     // Before the item's output exists and before an error stops the execution: Continue On Fail changes nothing here.
     await trail.end(outcome.kind === 'error' ? { ok: false, item: outcome.item } : { ok: true, ...(outcome.data ? { data: outcome.data } : {}) }, stepsNameOf(ctx, i));
@@ -309,8 +316,8 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
  * out before the session connected; then the items in order, as executeRunSteps outputs them. Without Continue On Fail
  * the first failed item's error stops the execution, as it does for items run one by one.
  */
-async function executeOneSession(ctx: NodeContext, engine: Engine, count: number): Promise<INodeExecutionData[]> {
-  const ran = await runDesktopSession(ctx, engine, count);
+async function executeOneSession(ctx: NodeContext, engine: Engine, count: number, approved?: ApprovedBot): Promise<INodeExecutionData[]> {
+  const ran = await runDesktopSession(ctx, engine, count, approved);
   for (const [i, { outcome, trail }] of ran.entries()) {
     await trail.end(outcome.kind === 'error' ? { ok: false, item: outcome.item } : { ok: true, ...(outcome.data ? { data: outcome.data } : {}) }, stepsNameOf(ctx, i));
   }

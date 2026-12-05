@@ -8,6 +8,7 @@ import type { Engine } from '../engine.js';
 import { executionPolicy, secretCredential } from '../policy-gate.js';
 import { acceptHmacUntilFor, checkSigningRequired, trustedKeysFor, type PolicyState } from '../policy.js';
 import { instanceKeyPems, plainBotName, STEP_VERIFY_CREDENTIAL, stepVerifyConfig } from '../step-credentials.js';
+import { FROM_APPROVED_BOT, NO_APPROVED_VERSION, readStepsFrom, type ApprovedBot } from './approvedBot.js';
 import { codeWorkflowOptions } from './codeWorkflow.js';
 import {
   asBoolean, asNumber, asString, clamp, credentialId, errorMessage, field, isExpressionText, isObject, literalBoolean, literalString, rawParameter, readCommonOptions,
@@ -178,11 +179,49 @@ export function expectedDownload(engine: Pick<Engine, 'MIME'>, v: unknown): Down
   return { ...(mime.length ? { mime } : {}), check };
 }
 
-export function readRunStepsParams(ctx: NodeContext, i: number): RunStepsParams {
+/** Unreachable: executeRunSteps asks the Approved Steps Workflow before it reads an item. */
+const BOT_NOT_FETCHED = 'Steps From is An Approved Bot, but the approved version was not fetched.';
+
+/**
+ * The steps and their approval as Steps From says: from the node's fields (This Node's Input), or, with An Approved Bot,
+ * from the row the Approved Steps Workflow answered (approvedBotFor). Then the expected name is Bot Name and the expected
+ * version the row's, and the caller requires signed steps and refuses unsigned writes: the row is believed only once the
+ * engine's approval check passes. No row is a first run with AI Repair on, else a configuration error.
+ */
+function stepsAndApproval(
+  fromBot: boolean, opt: (name: string) => unknown, get: (name: string, fallback: unknown) => unknown, aiRepair: boolean, bot: ApprovedBot | undefined,
+): Pick<RunStepsParams, 'steps' | 'signature' | 'approvedBy' | 'name' | 'expectedVersion'> {
+  if (!fromBot) {
+    const expectedVersion = expectedVersionOption(opt('expectedVersion'));
+    return {
+      steps: parseStepsParam(get('steps', '')),
+      signature: asString(get('signature', '')).trim(),
+      approvedBy: asString(get('approvedBy', '')).trim(),
+      name: asString(opt('name')).trim(),
+      ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+    };
+  }
+  if (!bot) throw new ConfigError(BOT_NOT_FETCHED);
+  if (bot.kind === 'refused') throw new ConfigError(bot.message);
+  if (bot.kind === 'none') {
+    if (!aiRepair) throw new ConfigError(NO_APPROVED_VERSION(bot.name));
+    return { steps: { kind: 'empty' }, signature: '', approvedBy: '', name: bot.name };
+  }
+  return { steps: { kind: 'steps', raw: bot.raw }, signature: bot.signature, approvedBy: bot.approvedBy, name: bot.name, expectedVersion: bot.version };
+}
+
+/**
+ * Run Steps' parameters for item `i`. `bot`: with Steps From → An Approved Bot, what the Approved Steps Workflow answered
+ * (approvedBotFor, once per run of the node); then Require Signed Steps is on and Allow Unsigned Writes off whatever the
+ * stored fields hold (the node hides them), and Steps, Signature, Approved By, Options → Name and Expected Version are
+ * not read.
+ */
+export function readRunStepsParams(ctx: NodeContext, i: number, bot?: ApprovedBot): RunStepsParams {
   const get = (name: string, fallback: unknown): unknown => ctx.getNodeParameter(name, i, fallback);
+  const fromBot = readStepsFrom(ctx) === FROM_APPROVED_BOT;
   // Literal-only switches first: an expression in any of them stops the item before anything else is read.
-  const requireSignedSteps = literalBoolean(ctx, i, 'requireSignedSteps', 'Require Signed Steps', true);
-  const allowUnsignedWrites = literalBoolean(ctx, i, 'options.allowUnsignedWrites', 'Allow Unsigned Writes', false);
+  const requireSignedSteps = fromBot ? true : literalBoolean(ctx, i, 'requireSignedSteps', 'Require Signed Steps', true);
+  const allowUnsignedWrites = fromBot ? false : literalBoolean(ctx, i, 'options.allowUnsignedWrites', 'Allow Unsigned Writes', false);
   const deliverUnconfirmed = literalBoolean(ctx, i, 'options.deliverUnconfirmed', 'Deliver Unconfirmed Rows', false);
   // Literal and the same for every item: a per-item key would reset the login breaker item by item.
   const breakerResetKey = literalString(ctx, 'options.breakerResetKey', 'Login Breaker Reset Key');
@@ -201,13 +240,13 @@ export function readRunStepsParams(ctx: NodeContext, i: number): RunStepsParams 
   const rawGoal = rawParameter(ctx, 'goal');
   const goalKey = isExpressionText(rawGoal) ? String(rawGoal).trim() : goal;
   const output = outputOption(opt);
-  const expectedVersion = expectedVersionOption(opt('expectedVersion'));
+  const { steps, signature, approvedBy, name, expectedVersion } = stepsAndApproval(fromBot, opt, get, aiRepair, bot);
   return {
-    steps: parseStepsParam(get('steps', '')),
+    steps,
     startUrl: asString(get('startUrl', '')).trim(),
     requireSignedSteps,
-    signature: asString(get('signature', '')).trim(),
-    approvedBy: asString(get('approvedBy', '')).trim(),
+    signature,
+    approvedBy,
     aiRepair,
     goal,
     goalKey,
@@ -215,7 +254,7 @@ export function readRunStepsParams(ctx: NodeContext, i: number): RunStepsParams 
     ...(output ? { output } : {}),
     vars: variablesOption(opt('variables')),
     secretVars: [],
-    name: asString(opt('name')).trim(),
+    name,
     ...(expectedVersion !== undefined ? { expectedVersion } : {}),
     allowUnsignedWrites,
     deliverUnconfirmed,

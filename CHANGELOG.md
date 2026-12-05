@@ -8,6 +8,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Added
 
+- Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
+  Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
+  Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
+  what every saved node means, so nothing changes for a workflow you have. The new configuration errors of this mode
+  are in the errors reference.
 - **Wait for a Free Browser Session (Seconds)** under Options on Run Steps and the quick operations. When every session
   of the browser service is in use, a browser run waits up to 300 seconds by default and at most 600. Max Seconds
   starts once the run has a session.

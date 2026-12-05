@@ -138,6 +138,11 @@ const LITERAL = 'Must be set directly, not with an expression.';
  * which have no Runs On. n8n leaves out the value of a hidden option, also before a run.
  */
 const NOT_ON_DESKTOP = { '/runsOn': ['desktop'] };
+/**
+ * The hide rule of Name, Expected Version and Allow Unsigned Writes on Run Steps with Steps From → An Approved Bot: the
+ * node then takes the name from Bot Name and the version from the approved row, and never allows unsigned writes.
+ */
+const WITH_APPROVED_BOT = { '/stepsFrom': ['approved'] };
 
 /** The ID Pattern description text. */
 export const ID_PATTERN_OPTION: INodeProperties = {
@@ -279,7 +284,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: '',
     placeholder: 'invoices-example',
     description: 'Names the step list. Required for a first run (empty steps with AI Repair on). With signed steps, it must equal the signed name.',
-    displayOptions: only(['runSteps']),
+    displayOptions: { ...only(['runSteps']), hide: WITH_APPROVED_BOT },
   },
   {
     displayName: 'Expected Version',
@@ -288,7 +293,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: '',
     placeholder: '3',
     description: 'With signed steps, the signed version must equal this whole number. Map it from the newest active row, so an edited version column fails.',
-    displayOptions: only(['runSteps']),
+    displayOptions: { ...only(['runSteps']), hide: WITH_APPROVED_BOT },
   },
   {
     displayName: 'Allow Unsigned Writes',
@@ -298,7 +303,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     noDataExpression: true,
     description: `Whether unsigned steps may sign in, submit a form or download through a form. With this on, whoever can set the steps drives the Site Login and, on a login page that copies typed values into the page, can read its password out through step outcomes. Turn it on only when everyone who can set the steps is trusted with that credential. ${LITERAL}`,
     builderHint: { propertyHint: 'Keep it off. A coding agent never turns it on: a person approves every version of the steps instead.' },
-    displayOptions: only(['runSteps']),
+    displayOptions: { ...only(['runSteps']), hide: WITH_APPROVED_BOT },
   },
   {
     displayName: 'Deliver Unconfirmed Rows',

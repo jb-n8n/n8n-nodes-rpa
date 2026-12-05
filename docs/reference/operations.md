@@ -128,14 +128,16 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **Runs On** | Which credentials the node asks for: **Browser and desktop apps** (every slot, the default in version 1), **A browser** (the default in version 2) or **A Windows desktop app**. It does not decide where the steps run. The steps do. See [Runs On](#runs-on). |
 | **Desktop Connection**, **Machine or Pool**, **Wait for a Free Machine (Seconds)** | How desktop steps reach a Windows machine: directly, or through RPA Control. See [Through RPA Control](#through-rpa-control). Hidden when Runs On is **A browser**. |
 | **One Session for All Items** | Desktop steps, off by default, typed in: every input item runs in one session on one machine, with one sign-in and one start of the app, and the steps once per item with that item's **Options → Variables**. Everything else must be the same for every item. The session stops at the first failed item; the items after it fail `not_started` ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). Hidden when Runs On is **A browser**. |
-| **Steps (JSON)** | A step document or a bare array of steps. Usually mapped from a Data Table row: `{{ $json.steps }}`. Empty means a first run, which needs AI Repair. |
+| **Steps From** | Typed in. **This Node's Input** (the default, and what a node saved before this field does): Steps, Signature and Approved By are set on the node, usually mapped from the node before it. **An Approved Bot**: the node gets the bot's newest approved version itself. See [Steps from an approved bot](#steps-from-an-approved-bot). |
+| **Bot Name**, **Approved Steps Workflow** | With **An Approved Bot** only, both typed in: the name the bot was approved under, and the workflow **RPA: Approved steps**. |
+| **Steps (JSON)** | A step document or a bare array of steps. Usually mapped from a Data Table row: `{{ $json.steps }}`. Empty means a first run, which needs AI Repair. Hidden with **An Approved Bot**. |
 | **Start URL** | Browser steps only. Required without a Site Login, and it sets the allowed site. With a Site Login it must be on the credential's sites. Hidden when Runs On is **A Windows desktop app**. |
-| **Require Signed Steps** | On by default. **Signature** and **Approved By** must be present and verify, or the run fails `script_untrusted` before anything opens. Turn it off only for steps you typed here. |
-| **Signature**, **Approved By** | From the signed row, mapped from the same item as the steps. In version 2 they are on the node's **Settings** tab, as the import sets them. |
+| **Require Signed Steps** | On by default. **Signature** and **Approved By** must be present and verify, or the run fails `script_untrusted` before anything opens. Turn it off only for steps you typed here. Hidden with **An Approved Bot**, which always requires signed steps. |
+| **Signature**, **Approved By** | From the signed row, mapped from the same item as the steps. In version 2 they are on the node's **Settings** tab, as the import sets them. Hidden with **An Approved Bot**. |
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
 | **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
-| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. When Runs On is **A Windows desktop app**, the options shown are Name, Expected Version, Variables, Allow Unsigned Writes, One-Time Code Workflow, Code Timeout, Timeout, Max Seconds, Also Allow These Sites, Allow Private Network and Max Items, and with AI Repair also Max Agent Actions, Max LLM Tokens, Show the Model Screenshots and AI Repair Reset Key ([Runs On](#runs-on)). |
+| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. **An Approved Bot** hides Name, Expected Version and Allow Unsigned Writes. When Runs On is **A Windows desktop app**, the options shown are Name, Expected Version, Variables, Allow Unsigned Writes, One-Time Code Workflow, Code Timeout, Timeout, Max Seconds, Also Allow These Sites, Allow Private Network and Max Items, and with AI Repair also Max Agent Actions, Max LLM Tokens, Show the Model Screenshots and AI Repair Reset Key ([Runs On](#runs-on)). |
 
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
 **Desktop Connection** is **Through RPA Control**), **RPA Site Login** (optional,
@@ -154,6 +156,23 @@ The Data item's `confirmed` says whether the rows were counted against a total: 
 (**Options → Stated Total Pattern (Regex)**) and it matched the rows read, or after an AI repair whose proof passed.
 `false` is not a failure: a run that reads no rows, downloads a file, runs desktop steps, or reads rows with no total
 to check them against says `false` and succeeds. A count that does not match fails the run (`incomplete`).
+
+### Steps from an approved bot
+
+With **Steps From** set to **An Approved Bot**, Run Steps needs no node before it to get the steps. Once per run of
+the node, whatever the number of items, it calls the workflow picked in **Approved Steps Workflow** with the
+**Bot Name** and `want` `active`, as an Execute Workflow node does: that workflow's **This workflow can be called by**
+must let this workflow in, and it must be published. It takes the steps, the signature, the approver and the version
+from the row it answers and checks them as it checks mapped steps: the steps must carry the bot's name, the row's
+version and a valid approval. Signed steps are always required, and unsigned writes never allowed.
+
+- No approved version yet: with AI Repair on, the run is a first run, as with empty Steps. With AI Repair off, it is a
+  configuration error that says to approve a version on the import form or to check **Bot Name**.
+- An answer that is not one row of this bot, or a workflow that cannot be run, is a configuration error that says
+  what is wrong, and nothing runs ([Errors](errors.md#messages)).
+
+Desktop steps, **Through RPA Control** and **One Session for All Items** work the same way: every item runs the one
+approved version the workflow answered. What Run Steps outputs does not change.
 
 ### Runs On
 

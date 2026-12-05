@@ -148,15 +148,15 @@ describe('Run Steps and Sign Steps fields', () => {
         .filter((p) => !p.displayOptions?.show?.aiRepair)
         .map((p) => p.name);
     };
-    expect(shown(1, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
+    expect(shown(1, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
     expect(shown(1, true)).toEqual([]);
     // Version 2: Signature and Approved By, which the import sets, are on the node's Settings tab; the Redis switch is new.
-    expect(shown(2, false)).toEqual(['runsOn', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    expect(shown(2, false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
     expect(shown(2, true)).toEqual(['signature', 'approvedBy']);
     expect(field('requireSignedSteps')).toMatchObject({ displayName: 'Require Signed Steps', type: 'boolean', default: true, noDataExpression: true });
     expect(field('aiRepair')).toMatchObject({ displayName: 'AI Repair', type: 'boolean', default: false });
     expect(field('goal').displayOptions?.show).toEqual({ operation: ['runSteps'], aiRepair: [true] });
-    expect(field('unsignedNotice')).toMatchObject({ type: 'notice', displayName: UNSIGNED_NOTICE, displayOptions: { show: { operation: ['runSteps'], requireSignedSteps: [false] } } });
+    expect(field('unsignedNotice')).toMatchObject({ type: 'notice', displayName: UNSIGNED_NOTICE, displayOptions: { show: { operation: ['runSteps'], requireSignedSteps: [false] }, hide: { stepsFrom: ['approved'] } } });
     expect(UNSIGNED_NOTICE).toBe('Unsigned steps run as written. Only turn this off for steps you typed here.');
     expect(field('steps')).toMatchObject({ displayName: 'Steps (JSON)', type: 'json', default: '' });
   });
