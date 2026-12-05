@@ -47,8 +47,8 @@ of their own` (or the other way round).
 
 **What RPA Queue refuses:** every path and command of the machine side ([Machine side off](#machine-side-off)).
 
-**What RPA Control refuses:** a new work queue and a client key that reaches one. `control queue create` (and
-`POST /v1/admin/queues`), `control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`), the
+**What RPA Control refuses:** a new work queue and a client key that reaches one. `control queue create` and
+`control feeds` (and `POST /v1/admin/queues`, `/v1/admin/feeds`), `control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`), the
 console's key form with queues, and `entrypoint.sh queue-key` get `409` `queues_moved` (`queue-key`: exit 2, before it
 reads a setting) and the sentence `Work queues live in RPA Queue now: RPA Control makes no new queue and no client key
 that reaches one, and serves the queues made before for this release only.` The admin API refuses after the admin key
