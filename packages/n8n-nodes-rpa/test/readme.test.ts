@@ -1036,7 +1036,7 @@ describe('the compatibility page', () => {
     expect(read('deploy/terraform/examples/eks-managed-terraform-aws-n8n/variables.tf')).toMatch(new RegExp(`default {5}= "${minimum.replace('.', '\\.')}\\.\\d+"`));
     // No page, runbook or message states another minimum.
     const files = ['README.md', 'AGENTS.md', 'packages/n8n-nodes-rpa/README.md', 'deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md',
-      'deploy/scripts/configure-n8n.mjs', 'packages/n8n-nodes-rpa/setup/setup.mts',
+      'packages/n8n-nodes-rpa/setup/setup.mts',
       ...['docs', 'docs/guides', 'docs/reference', 'docs/install', 'docs/deploy']
         .flatMap((d) => readdirSync(new URL(`${d}/`, root)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`))];
     for (const file of files) {
@@ -1106,7 +1106,7 @@ describe('the operator guide', () => {
     const s = section(doc.operator, '## Where the browser runs');
     const at = s.slice(s.indexOf('**Deploy at scale.**')).replace(/\s+/g, ' ');
     for (const text of ['`deploy/`', '`deploy/helm/rpa-browser`', '`deploy/terraform/modules/k8s-browser`', '`deploy/terraform/modules/aws-ecs-browser`', '`deploy/terraform/examples/`',
-      '`deploy/scripts/configure-n8n.mjs`', 'N8N_API_KEY', 'RPA_BROWSER_TOKEN', '`example-connection-check.json`', 'queue mode', '`deploy/test/kind-e2e.sh`',
+      'the setup command', '`--browser-url`', 'N8N_API_KEY', 'RPA_BROWSER_TOKEN', '`example-connection-check.json`', 'queue mode', '`deploy/test/kind-e2e.sh`',
       '[`docs/deploy/kubernetes.md`](../deploy/kubernetes.md)', '[`docs/deploy/aws-ecs.md`](../deploy/aws-ecs.md)',
       'scales on session use (ECS, or Kubernetes with KEDA and Prometheus) or on CPU']) expect(at, text).toContain(text);
   });

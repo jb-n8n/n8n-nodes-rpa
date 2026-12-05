@@ -286,7 +286,7 @@ variable "tags" {
 }
 
 variable "node_package_name" {
-  description = "The RPA community node package n8n installs, for n8n_settings."
+  description = "The RPA community node package n8n installs, for n8n_settings and configure_command."
   type        = string
   default     = "n8n-nodes-rpa"
 }

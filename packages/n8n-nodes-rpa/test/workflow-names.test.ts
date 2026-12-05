@@ -67,12 +67,10 @@ describe('the shipped workflows\' names', () => {
   });
 
   it('no public file names a workflow by its numbered name, but the one list of those names and what is history', () => {
-    // Where the old names belong: the list in code (and the deploy script's own, in a script with no dependencies, with its
-    // test), this test, the changelog, and what 0.1.0 shipped or described (kept as it was).
+    // Where the old names belong: the list in code, this test, the changelog, and what 0.1.0 shipped or described (kept
+    // as it was).
     const ALLOWED = new Set([
       'packages/n8n-nodes-rpa/nodes/Playwright/shipped-workflows.ts',
-      'deploy/scripts/configure-n8n.mjs',
-      'deploy/scripts/test/configure-n8n.test.mjs',
       'packages/n8n-nodes-rpa/test/workflow-names.test.ts',
       'CHANGELOG.md',
       // What each release shipped, as its tag has it (0.2.0's workflows carry their names up to 0.2.0).
