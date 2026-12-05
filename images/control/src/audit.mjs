@@ -77,7 +77,7 @@ export const AUDIT_EVENTS = Object.freeze({
   'machine.duplicate': 'a second connection for a connected machine was refused (a cloned disk)',
   'token.create': 'an admin made an enrollment token',
   'token.revoke': 'an admin ended an enrollment token',
-  'client-key.create': 'an admin made a client key',
+  'client-key.create': 'an admin made a client key, or queue-key made one for work queues inside the container (actor container-command)',
   'client-key.revoke': 'an admin revoked a client key',
   'client-key.rotate': 'an admin made the second value of a client key',
   'client-key.revoke-value': 'an admin ended one value of a client key',
