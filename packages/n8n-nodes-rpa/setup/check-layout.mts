@@ -20,7 +20,8 @@
 // (this n8n's default decides, which the API does not show) goes under "Could not check", and its callers are not judged.
 //
 // --fix, the callers: each workflow that calls RPA: Approved steps of the approvals side (an Execute Workflow node that
-// picks it) and is not let in goes on its list of callers; its setting becomes "workflows in a list", every id on the list
+// picks it, or a Run Steps node with Steps From → An Approved Bot that picks it in Approved Steps Workflow: callers.mts
+// calledIds) and is not let in goes on its list of callers; its setting becomes "workflows in a list", every id on the list
 // stays, and every workflow that calls it and was let in before goes on it too (setup/callers.mts idsToAdd, the rule
 // setup --profile enterprise follows). It never chooses "any workflow", never takes a caller off, never adds a workflow
 // that does not call it, and never writes a copy's list. The reader is read again just before its write and read back after.

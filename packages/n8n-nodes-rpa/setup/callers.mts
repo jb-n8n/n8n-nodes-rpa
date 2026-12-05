@@ -5,13 +5,23 @@
 // Without a setting, the instance's default (N8N_WORKFLOW_CALLER_POLICY_DEFAULT_OPTION) decides, which n8n's API does not
 // show: then nothing here judges or writes. Shared by `setup --profile enterprise`, which puts the callers
 // it installs in another project on the list, and `check layout`, which finds callers that may not call it and, with
-// --fix, puts them on the list. Nothing here ever chooses "any workflow" or takes an id off the list.
+// --fix, puts them on the list. A caller is a workflow with an Execute Workflow node that picks it, or with a Run Steps
+// node that picks it in Approved Steps Workflow (Steps From → An Approved Bot): calledIds. Nothing here ever chooses
+// "any workflow" or takes an id off the list.
+import { RPA_NODE_TYPE } from '../nodes/Playwright/node-type.js';
 import { SHIPPED_WORKFLOWS, stampOf } from '../nodes/Playwright/shipped-workflows.js';
 import { ownerProject } from './ownership.mjs';
 
 export const LIST = 'workflowsFromAList';
 export const ANY = 'any';
 const EXECUTE_WORKFLOW = 'n8n-nodes-base.executeWorkflow';
+/**
+ * Run Steps' Steps From value that makes the node call its Approved Steps Workflow, and that field's name, as
+ * operations/approvedBot.ts names them (FROM_APPROVED_BOT, APPROVED_STEPS_WORKFLOW): written here so that the setup
+ * command does not load the node's operations. test/cli-check-layout.test.ts pins them to the node's.
+ */
+export const FROM_APPROVED_BOT = 'approved';
+export const APPROVED_STEPS_WORKFLOW = 'approvedStepsWorkflow';
 
 type Json = Record<string, any>;
 
@@ -80,13 +90,25 @@ export function callersOf(reader: Json, workflows: Json[]): Caller[] {
     .map((w) => ({ id: String(w.id), sameProject: at !== undefined && ownerProject(w, 'workflow') === at }));
 }
 
-/** The workflow ids an Execute Workflow node of `w` (turned on, from n8n's database, picked not by an expression) calls. */
+/** The workflow id a workflow picker holds (a plain id, or the picker's { __rl, value }), not an expression; else undefined. */
+function pickedId(v: any): string | undefined {
+  const id = typeof v === 'string' ? v : v?.__rl === true || typeof v?.value === 'string' ? v.value : undefined;
+  return typeof id === 'string' && id.trim() && !id.startsWith('=') ? id.trim() : undefined;
+}
+
+/**
+ * The workflow ids the nodes of `w` (turned on) call: an Execute Workflow node's workflow from n8n's database, and the
+ * Approved Steps Workflow of a Run Steps node with Steps From → An Approved Bot, which the node calls itself as an
+ * Execute Workflow node does (operations/approvedBot.ts; it takes that field and Steps From only as literals). Never a
+ * workflow picked by an expression.
+ */
 export function calledIds(w: Json): string[] {
   const nodes: Json[] = Array.isArray(w?.nodes) ? w.nodes : [];
-  const ids = nodes.filter((n) => n?.type === EXECUTE_WORKFLOW && n.disabled !== true && (n.parameters?.source ?? 'database') === 'database').map((n) => {
-    const v = n.parameters?.workflowId;
-    const id = typeof v === 'string' ? v : v?.__rl === true || typeof v?.value === 'string' ? v.value : undefined;
-    return typeof id === 'string' && id.trim() && !id.startsWith('=') ? id.trim() : undefined;
+  const ids = nodes.filter((n) => n && n.disabled !== true).map((n) => {
+    if (n.type === EXECUTE_WORKFLOW) return (n.parameters?.source ?? 'database') === 'database' ? pickedId(n.parameters?.workflowId) : undefined;
+    if (n.type !== RPA_NODE_TYPE || n.parameters?.operation !== 'runSteps' || n.parameters?.stepsFrom !== FROM_APPROVED_BOT) return undefined;
+    const id = pickedId(n.parameters?.[APPROVED_STEPS_WORKFLOW]);
+    return id !== undefined && !id.includes('{{') ? id : undefined;
   });
   return [...new Set(ids.filter((x): x is string => x !== undefined))];
 }
