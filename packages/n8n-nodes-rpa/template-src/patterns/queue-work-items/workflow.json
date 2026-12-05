@@ -11,7 +11,7 @@
         -640
       ],
       "parameters": {
-        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every RPA node here). Items at Once: how many items run at the same time, at most the machines of the pool and the executions n8n runs at once for this workflow.\n- **Get active steps**: RPA: Approved steps, picked from the list.\n- **Run steps**: the pool of Windows machines in RPA Control, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nNever turn off Require Signed Steps: the bot runs only what a person approved.",
+        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every RPA node here). Items at Once: how many items run at the same time, at most the machines of the pool and the executions n8n runs at once for this workflow.\n- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\n- **Run steps**: the pool of Windows machines in RPA Control, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nKeep Steps From on An Approved Bot: the bot runs only what a person approved.",
         "color": 4,
         "width": 600,
         "height": 600
@@ -27,7 +27,7 @@
         -640
       ],
       "parameters": {
-        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.\n- After 30 deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.",
+        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.\n- After 30 deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Complete done cannot reach RPA Control, say), the execution fails and the item goes to review when its lock runs out.",
         "color": 7,
         "width": 600,
         "height": 600
@@ -50,69 +50,12 @@
       "notes": "Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item."
     },
     {
-      "id": "26117443-e94d-4e82-8992-33b79e0b3981",
-      "name": "Get active steps",
-      "type": "n8n-nodes-base.executeWorkflow",
-      "typeVersion": 1.2,
-      "position": [
-        224,
-        320
-      ],
-      "parameters": {
-        "source": "database",
-        "workflowId": {
-          "__rl": true,
-          "mode": "list",
-          "value": "",
-          "cachedResultName": "RPA: Approved steps"
-        },
-        "workflowInputs": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "name": "__BOT_NAME__",
-            "want": "active"
-          },
-          "matchingColumns": [],
-          "schema": [
-            {
-              "id": "name",
-              "displayName": "name",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string",
-              "removed": false
-            },
-            {
-              "id": "want",
-              "displayName": "want",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string",
-              "removed": false
-            }
-          ],
-          "attemptToConvertTypes": false,
-          "convertFieldsToString": true
-        },
-        "mode": "once",
-        "options": {
-          "waitForSubWorkflow": true
-        }
-      },
-      "notes": "The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.",
-      "executeOnce": true
-    },
-    {
       "id": "f3f148af-d56a-4fab-9c9e-098a5eb53a46",
       "name": "Extend lock",
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        448,
+        224,
         320
       ],
       "parameters": {
@@ -136,7 +79,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        672,
+        448,
         240
       ],
       "parameters": {
@@ -145,15 +88,16 @@
         "desktopConnection": "control",
         "controlTarget": "pool",
         "pool": "",
-        "steps": "={{ $('Get active steps').first().json.steps ?? '' }}",
-        "requireSignedSteps": true,
-        "signature": "={{ $('Get active steps').first().json.signature }}",
-        "approvedBy": "={{ $('Get active steps').first().json.approvedBy }}",
-        "aiRepair": false,
-        "options": {
-          "name": "__BOT_NAME__",
-          "expectedVersion": "={{ $('Get active steps').first().json.version }}"
+        "stepsFrom": "approved",
+        "botName": "__BOT_NAME__",
+        "approvedStepsWorkflow": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
         },
+        "aiRepair": false,
+        "options": {},
         "shippedWorkflow": {
           "id": "pattern-queue-work-items",
           "version": "0.3.0"
@@ -169,7 +113,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        1120,
+        896,
         608
       ],
       "parameters": {
@@ -194,7 +138,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        896,
+        672,
         96
       ],
       "parameters": {
@@ -229,7 +173,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        1120,
+        896,
         0
       ],
       "parameters": {
@@ -252,7 +196,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        1120,
+        896,
         192
       ],
       "parameters": {
@@ -274,7 +218,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        896,
+        672,
         432
       ],
       "parameters": {
@@ -309,7 +253,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        1120,
+        896,
         384
       ],
       "parameters": {
@@ -333,7 +277,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        1344,
+        1120,
         608
       ],
       "parameters": {
@@ -345,17 +289,6 @@
   ],
   "connections": {
     "RPA Queue Trigger": {
-      "main": [
-        [
-          {
-            "node": "Get active steps",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Get active steps": {
       "main": [
         [
           {

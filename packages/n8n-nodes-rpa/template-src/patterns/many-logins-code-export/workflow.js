@@ -5,9 +5,9 @@
 //
 // The loop over the logins: Get accounts gives one item per login, and Run steps runs the items one after the other,
 // each signed in as its own account (the RPA Site Login's Username, Password and TOTP Secret are expressions that read
-// the item: docs/guides/many-accounts.md). Every login runs the same approved steps: Steps, Signature, Approved By and
-// Expected Version come from the active row of playwright_steps, as RPA: Approved steps returns it. Require Signed
-// Steps stays on.
+// the item: docs/guides/many-accounts.md). Every login runs the same approved steps: with Steps From set to An Approved
+// Bot, Run steps asks RPA: Approved steps for the active row of playwright_steps once per run, and runs it only once its
+// approval checks out.
 //
 // The passwords travel in the items, so this workflow saves no execution data, and Get accounts is the person's to fill:
 // never read the table it reads, and never fetch a whole execution of this workflow. Read failures from the run log.
@@ -15,7 +15,7 @@
 // Fill in (workflow new lists these as data.fill): the time on On a schedule; Get accounts (the person); the RPA
 // credentials on Run steps, each bound by its id; Options → One-Time Code Workflow on Run steps (a literal, never an
 // expression); one variable per optional export in Options → Variables; where Write the export puts the files; and RPA:
-// Approved steps on Get active steps.
+// Approved steps in Run steps' Approved Steps Workflow.
 
 const BOT = '__BOT_NAME__';
 
@@ -55,34 +55,12 @@ const createRunLogTable = node({
 });
 // [end shared: run log table]
 
-// [shared: active steps]
-// The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
-const APPROVED_STEPS_INPUTS = [
-  { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
-  { id: 'want', displayName: 'want', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
-];
-// The newest approved version of the bot, from RPA: Approved steps: one row with its signed steps, or one empty item
-// until a version is approved.
-const getActiveSteps = node({
-  type: 'n8n-nodes-base.executeWorkflow',
-  version: 1.2,
-  config: {
-    name: 'Get active steps',
-    parameters: {
-      source: 'database',
-      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
-      workflowInputs: {
-        mappingMode: 'defineBelow', value: { name: BOT, want: 'active' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
-        attemptToConvertTypes: false, convertFieldsToString: true,
-      },
-      mode: 'once',
-      options: { waitForSubWorkflow: true },
-    },
-    executeOnce: true,
-    notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
-  },
-});
-// [end shared: active steps]
+// [shared: approved steps]
+// RPA: Approved steps, the workflow the setup command made, picked by its id. Run steps (Steps From: An Approved Bot)
+// calls it itself, once per run, for the newest approved version of the bot named in Bot Name, and runs that version
+// only once its approval checks out. The bot never reads playwright_steps.
+const APPROVED_STEPS_WORKFLOW = { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' };
+// [end shared: approved steps]
 
 // One item per login. The person picks the Data Table that holds the logins (or puts their own database node here) and
 // turns this node on: it holds passwords. Until then the bot runs once, with the Site Login's fallback account.
@@ -105,14 +83,11 @@ const runSteps = node({
     parameters: {
       operation: 'runSteps',
       runsOn: 'browser',
-      steps: expr(`{{ $('Get active steps').first().json.steps ?? '' }}`),
-      requireSignedSteps: true,
-      signature: expr(`{{ $('Get active steps').first().json.signature }}`),
-      approvedBy: expr(`{{ $('Get active steps').first().json.approvedBy }}`),
+      stepsFrom: 'approved',
+      botName: BOT,
+      approvedStepsWorkflow: APPROVED_STEPS_WORKFLOW,
       aiRepair: false,
       options: {
-        name: BOT,
-        expectedVersion: expr(`{{ $('Get active steps').first().json.version }}`),
         // The workflow that returns each login's one-time code (RPA: One-time sign-in code), picked by its id: never an
         // expression.
         codeWorkflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: One-time sign-in code' },
@@ -131,13 +106,14 @@ const runSteps = node({
   },
 });
 
-// Each file a login downloaded, as its own item, then written to n8n's file folder as <login>_<file name>.
+// Each file a login downloaded, as its own item, then written to n8n's file folder as <login>_<file name>. Each item
+// keeps the login, and the bot's name, version and hash that ran, for the run log.
 const oneItemPerFile = node({
   type: 'n8n-nodes-base.splitOut',
   version: 1.1,
   config: {
     name: 'One item per file',
-    parameters: { fieldToSplitOut: 'files', include: 'selectedOtherFields', fieldsToInclude: 'account', options: { includeBinary: true } },
+    parameters: { fieldToSplitOut: 'files', include: 'selectedOtherFields', fieldsToInclude: 'account, name, version, hash', options: { includeBinary: true } },
   },
 });
 const writeTheExport = node({
@@ -159,7 +135,7 @@ const writeTheExport = node({
 });
 
 // A file Write the export could not write, as a run log row (code config_error, as `explain` reads it): n8n gives the
-// input item (the login and its file) with the error. The run goes on: the failed logins' branch comes after and ends it.
+// input item (the login, its file, and the name, version and hash of the steps that ran) with the error. The run goes on: the failed logins' branch comes after and ends it.
 const logFailedExport = node({
   type: 'n8n-nodes-base.set',
   version: 3.4,
@@ -167,7 +143,7 @@ const logFailedExport = node({
     name: 'Log failed export',
     parameters: {
       mode: 'raw',
-      jsonOutput: expr(`{{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $('Get active steps').first().json.name ?? '', code: 'config_error', message: ('Write the export did not write ' + ($json.files?.fileName || 'the file') + ' of ' + ($json.account || 'the login') + ': ' + (typeof $json.error === 'string' ? $json.error : String($json.error?.message ?? $json.message ?? 'n8n gave no reason'))).slice(0, 1000), guidance: "Check Write the export's File Path and Name: n8n's file folder (/home/node/.n8n-files in n8n's Docker image), or a folder that is there in it, where n8n may write. It makes no folder.", file: $json.files?.fileName ?? '', account: $json.account ?? '', lane: null, version: $('Get active steps').first().json.version ?? null, hash: $('Get active steps').first().json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}`),
+      jsonOutput: expr(`{{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: 'config_error', message: ('Write the export did not write ' + ($json.files?.fileName || 'the file') + ' of ' + ($json.account || 'the login') + ': ' + (typeof $json.error === 'string' ? $json.error : String($json.error?.message ?? $json.message ?? 'n8n gave no reason'))).slice(0, 1000), guidance: "Check Write the export's File Path and Name: n8n's file folder (/home/node/.n8n-files in n8n's Docker image), or a folder that is there in it, where n8n may write. It makes no folder.", file: $json.files?.fileName ?? '', account: $json.account ?? '', lane: null, version: $json.version ?? null, hash: $json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}`),
       options: {},
     },
     notes: 'The row Write failed export row writes to playwright_runs for each file Write the export could not write.',
@@ -241,7 +217,7 @@ const fillIn = sticky(`### Fill in
 - **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.
 - **Run steps → Options → Variables**: one per optional export, true or false from the login's row.
 - **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.
-- **Get active steps**: RPA: Approved steps, picked from the list.
+- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.
 Executions are not saved: the passwords are in their items. Read failures from playwright_runs.`, [], { name: 'Fill in', color: 4, width: 520, height: 360, position: [0, -440] });
 
 // No execution data is kept: the passwords are in the items (docs/guides/many-accounts.md, What it means for secrets).
@@ -254,7 +230,6 @@ export default workflow('rpa-pattern-many-logins-code-export', `RPA bot: ${BOT}`
   .add(fillIn)
   .add(runNow)
   .to(createRunLogTable)
-  .to(getActiveSteps)
   .to(getAccounts)
   .to(runSteps)
   .add(onASchedule)

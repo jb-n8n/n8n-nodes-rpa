@@ -11,7 +11,7 @@
         -440
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Verification.\n- **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.\n- **Run steps → Options → Variables**: one per optional export, true or false from the login's row.\n- **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.\n- **Get active steps**: RPA: Approved steps, picked from the list.\nExecutions are not saved: the passwords are in their items. Read failures from playwright_runs.",
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Verification.\n- **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.\n- **Run steps → Options → Variables**: one per optional export, true or false from the login's row.\n- **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.\n- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\nExecutions are not saved: the passwords are in their items. Read failures from playwright_runs.",
         "color": 4,
         "width": 520,
         "height": 360
@@ -108,69 +108,12 @@
       "notes": "Creates the run log playwright_runs when it is missing."
     },
     {
-      "id": "e56783ba-1867-4889-939e-2fc187a94511",
-      "name": "Get active steps",
-      "type": "n8n-nodes-base.executeWorkflow",
-      "typeVersion": 1.2,
-      "position": [
-        448,
-        192
-      ],
-      "parameters": {
-        "source": "database",
-        "workflowId": {
-          "__rl": true,
-          "mode": "list",
-          "value": "",
-          "cachedResultName": "RPA: Approved steps"
-        },
-        "workflowInputs": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "name": "__BOT_NAME__",
-            "want": "active"
-          },
-          "matchingColumns": [],
-          "schema": [
-            {
-              "id": "name",
-              "displayName": "name",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string",
-              "removed": false
-            },
-            {
-              "id": "want",
-              "displayName": "want",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string",
-              "removed": false
-            }
-          ],
-          "attemptToConvertTypes": false,
-          "convertFieldsToString": true
-        },
-        "mode": "once",
-        "options": {
-          "waitForSubWorkflow": true
-        }
-      },
-      "notes": "The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.",
-      "executeOnce": true
-    },
-    {
       "id": "851754c5-d147-4eb7-8232-3e5d38f80801",
       "name": "Get accounts",
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        672,
+        448,
         192
       ],
       "parameters": {
@@ -192,20 +135,22 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        896,
+        672,
         192
       ],
       "parameters": {
         "operation": "runSteps",
         "runsOn": "browser",
-        "steps": "={{ $('Get active steps').first().json.steps ?? '' }}",
-        "requireSignedSteps": true,
-        "signature": "={{ $('Get active steps').first().json.signature }}",
-        "approvedBy": "={{ $('Get active steps').first().json.approvedBy }}",
+        "stepsFrom": "approved",
+        "botName": "__BOT_NAME__",
+        "approvedStepsWorkflow": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approved steps"
+        },
         "aiRepair": false,
         "options": {
-          "name": "__BOT_NAME__",
-          "expectedVersion": "={{ $('Get active steps').first().json.version }}",
           "codeWorkflowId": {
             "__rl": true,
             "mode": "list",
@@ -257,7 +202,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1120,
+        896,
         0
       ],
       "parameters": {
@@ -273,7 +218,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1344,
+        1120,
         0
       ],
       "parameters": {
@@ -426,13 +371,13 @@
       "type": "n8n-nodes-base.splitOut",
       "typeVersion": 1.1,
       "position": [
-        1120,
+        896,
         192
       ],
       "parameters": {
         "fieldToSplitOut": "files",
         "include": "selectedOtherFields",
-        "fieldsToInclude": "account",
+        "fieldsToInclude": "account, name, version, hash",
         "options": {
           "includeBinary": true
         }
@@ -444,7 +389,7 @@
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1.1,
       "position": [
-        1344,
+        1120,
         192
       ],
       "parameters": {
@@ -462,12 +407,12 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1568,
+        1344,
         192
       ],
       "parameters": {
         "mode": "raw",
-        "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $('Get active steps').first().json.name ?? '', code: 'config_error', message: ('Write the export did not write ' + ($json.files?.fileName || 'the file') + ' of ' + ($json.account || 'the login') + ': ' + (typeof $json.error === 'string' ? $json.error : String($json.error?.message ?? $json.message ?? 'n8n gave no reason'))).slice(0, 1000), guidance: \"Check Write the export's File Path and Name: n8n's file folder (/home/node/.n8n-files in n8n's Docker image), or a folder that is there in it, where n8n may write. It makes no folder.\", file: $json.files?.fileName ?? '', account: $json.account ?? '', lane: null, version: $('Get active steps').first().json.version ?? null, hash: $('Get active steps').first().json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}",
+        "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $json.name ?? '', code: 'config_error', message: ('Write the export did not write ' + ($json.files?.fileName || 'the file') + ' of ' + ($json.account || 'the login') + ': ' + (typeof $json.error === 'string' ? $json.error : String($json.error?.message ?? $json.message ?? 'n8n gave no reason'))).slice(0, 1000), guidance: \"Check Write the export's File Path and Name: n8n's file folder (/home/node/.n8n-files in n8n's Docker image), or a folder that is there in it, where n8n may write. It makes no folder.\", file: $json.files?.fileName ?? '', account: $json.account ?? '', lane: null, version: $json.version ?? null, hash: $json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}",
         "options": {}
       },
       "notes": "The row Write failed export row writes to playwright_runs for each file Write the export could not write."
@@ -478,7 +423,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1792,
+        1568,
         192
       ],
       "parameters": {
@@ -633,7 +578,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1120,
+        896,
         384
       ],
       "parameters": {
@@ -649,7 +594,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        1344,
+        1120,
         384
       ],
       "parameters": {
@@ -804,7 +749,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        1568,
+        1344,
         384
       ],
       "parameters": {
@@ -827,17 +772,6 @@
       ]
     },
     "Create run log table": {
-      "main": [
-        [
-          {
-            "node": "Get active steps",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Get active steps": {
       "main": [
         [
           {

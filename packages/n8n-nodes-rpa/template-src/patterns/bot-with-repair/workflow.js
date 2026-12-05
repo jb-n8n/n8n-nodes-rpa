@@ -2,8 +2,8 @@
 // log. Workflow SDK code for the n8n MCP's create_workflow_from_code (npx n8n-nodes-rpa workflow new --pattern
 // bot-with-repair --bot <name> writes it with the bot's name in BOT). The SDK's functions are globals there.
 //
-// Run steps runs the approved version of the bot (the active row of playwright_steps, as RPA: Approved steps returns it;
-// Require Signed Steps stays on). When the page no longer matches, the chat model repairs the run and a fresh browser proves the repaired steps.
+// Run steps runs the approved version of the bot (Steps From: An Approved Bot, so it asks RPA: Approved steps for the
+// active row of playwright_steps and runs it only once its approval checks out). When the page no longer matches, the chat model repairs the run and a fresh browser proves the repaired steps.
 // They come out on Repaired Steps and never run until a person approves them: Approve steps hands them to RPA:
 // Approve by email, which the person set up, and does not wait. This workflow signs nothing. While a repaired version
 // waits for a decision (Get pending), AI Repair stays off, so each run does not repair again; a run that fails meanwhile
@@ -15,7 +15,7 @@
 //
 // Fill in (workflow new lists these as data.fill): the time on On a schedule; the RPA credentials on Run steps, each
 // bound by its id; the Goal on Run steps; the chat model's credential; RPA: Approve by email on Approve steps; RPA:
-// Approved steps on Get pending and Get active steps.
+// Approved steps on Get pending and in Run steps' Approved Steps Workflow.
 
 const BOT = '__BOT_NAME__';
 
@@ -55,35 +55,18 @@ const createRunLogTable = node({
 });
 // [end shared: run log table]
 
-// [shared: active steps]
-// The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
+// [shared: approved steps]
+// RPA: Approved steps, the workflow the setup command made, picked by its id. Run steps (Steps From: An Approved Bot)
+// calls it itself, once per run, for the newest approved version of the bot named in Bot Name, and runs that version
+// only once its approval checks out. The bot never reads playwright_steps.
+const APPROVED_STEPS_WORKFLOW = { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' };
+// [end shared: approved steps]
+
+// The inputs of RPA: Approved steps: the bot's name and want.
 const APPROVED_STEPS_INPUTS = [
   { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
   { id: 'want', displayName: 'want', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
 ];
-// The newest approved version of the bot, from RPA: Approved steps: one row with its signed steps, or one empty item
-// until a version is approved.
-const getActiveSteps = node({
-  type: 'n8n-nodes-base.executeWorkflow',
-  version: 1.2,
-  config: {
-    name: 'Get active steps',
-    parameters: {
-      source: 'database',
-      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
-      workflowInputs: {
-        mappingMode: 'defineBelow', value: { name: BOT, want: 'active' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
-        attemptToConvertTypes: false, convertFieldsToString: true,
-      },
-      mode: 'once',
-      options: { waitForSubWorkflow: true },
-    },
-    executeOnce: true,
-    notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
-  },
-});
-// [end shared: active steps]
-
 // Repaired versions waiting for a person's decision: while one has not expired, AI Repair is off on Run steps.
 const getPending = node({
   type: 'n8n-nodes-base.executeWorkflow',
@@ -92,7 +75,7 @@ const getPending = node({
     name: 'Get pending',
     parameters: {
       source: 'database',
-      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
+      workflowId: APPROVED_STEPS_WORKFLOW,
       workflowInputs: {
         mappingMode: 'defineBelow', value: { name: BOT, want: 'pending' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
         attemptToConvertTypes: false, convertFieldsToString: true,
@@ -123,16 +106,17 @@ const runSteps = node({
     parameters: {
       operation: 'runSteps',
       runsOn: 'browser',
-      steps: expr(`{{ $('Get active steps').first().json.steps ?? '' }}`),
-      requireSignedSteps: true,
-      signature: expr(`{{ $('Get active steps').first().json.signature }}`),
-      approvedBy: expr(`{{ $('Get active steps').first().json.approvedBy }}`),
+      stepsFrom: 'approved',
+      botName: BOT,
+      approvedStepsWorkflow: APPROVED_STEPS_WORKFLOW,
       aiRepair: expr(`{{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}`),
       // What the bot is for, in plain words: the chat model reads it when it repairs the steps.
       goal: '',
-      options: { name: BOT, expectedVersion: expr(`{{ $('Get active steps').first().json.version }}`) },
+      options: {},
     },
     subnodes: { model: chatModel },
+    // Once, whatever number of rows Get pending gives.
+    executeOnce: true,
     // Bind each by its id (list_credentials), never by type alone: the signature binds the Site Login's id.
     credentials: {
       playwrightBrowserApi: newCredential('RPA Browser'),
@@ -232,8 +216,8 @@ const fillIn = sticky(`### Fill in
 - **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Verification; and the Goal, in plain words.
 - **Chat model**: the model provider's credential.
 - **Approve steps**: RPA: Approve by email, picked from the list.
-- **Get pending** and **Get active steps**: RPA: Approved steps, picked from the list.
-Repaired steps never run until a person approves them there. Never turn off Require Signed Steps.
+- **Get pending**, and **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.
+Repaired steps never run until a person approves them there. Keep Steps From on An Approved Bot.
 AI repair repairs a download only in steps with one download step: steps with several run without it.`, [], { name: 'Fill in', color: 4, width: 480, height: 320, position: [0, -400] });
 
 export default workflow('rpa-pattern-bot-with-repair', `RPA bot: ${BOT}`, { executionOrder: 'v1' })
@@ -241,7 +225,6 @@ export default workflow('rpa-pattern-bot-with-repair', `RPA bot: ${BOT}`, { exec
   .add(runNow)
   .to(createRunLogTable)
   .to(getPending)
-  .to(getActiveSteps)
   .to(runSteps)
   .add(onASchedule)
   .to(createRunLogTable)

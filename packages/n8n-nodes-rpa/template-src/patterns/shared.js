@@ -44,34 +44,12 @@ const createRunLogTable = node({
 });
 // [end shared: run log table]
 
-// [shared: active steps]
-// The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
-const APPROVED_STEPS_INPUTS = [
-  { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
-  { id: 'want', displayName: 'want', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
-];
-// The newest approved version of the bot, from RPA: Approved steps: one row with its signed steps, or one empty item
-// until a version is approved.
-const getActiveSteps = node({
-  type: 'n8n-nodes-base.executeWorkflow',
-  version: 1.2,
-  config: {
-    name: 'Get active steps',
-    parameters: {
-      source: 'database',
-      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' },
-      workflowInputs: {
-        mappingMode: 'defineBelow', value: { name: BOT, want: 'active' }, matchingColumns: [], schema: APPROVED_STEPS_INPUTS,
-        attemptToConvertTypes: false, convertFieldsToString: true,
-      },
-      mode: 'once',
-      options: { waitForSubWorkflow: true },
-    },
-    executeOnce: true,
-    notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
-  },
-});
-// [end shared: active steps]
+// [shared: approved steps]
+// RPA: Approved steps, the workflow the setup command made, picked by its id. Run steps (Steps From: An Approved Bot)
+// calls it itself, once per run, for the newest approved version of the bot named in Bot Name, and runs that version
+// only once its approval checks out. The bot never reads playwright_steps.
+const APPROVED_STEPS_WORKFLOW = { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approved steps' };
+// [end shared: approved steps]
 
 // [shared: run log]
 // The run log's rows: only the columns the table has (a table made by an earlier version has fewer).
@@ -123,8 +101,8 @@ const stopAndError = node({
 // [end shared: run log]
 
 // [shared: queue item]
-// The item the RPA Queue Trigger claimed, read with .first(): one execution holds one item, and Get active steps in
-// between is a call of another workflow, after which n8n's item pairing does not reach the trigger.
+// The item the RPA Queue Trigger claimed, read with .first(): one execution holds one item, read the same way by every
+// node after the trigger, however n8n pairs the items between.
 const ITEM_ID = expr(`{{ $('RPA Queue Trigger').first().json.id }}`);
 const LOCK_TOKEN = expr(`{{ $('RPA Queue Trigger').first().json.lockToken }}`);
 
@@ -289,5 +267,5 @@ const howItWorks = sticky(`### Every item reaches Complete
 - After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.
 - **Complete business failure** is final: the item is never tried again.
 - **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
-- **If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
+- **If this workflow fails before the item is completed** (Complete done cannot reach RPA Control, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
 // [end shared: queue outcomes]
