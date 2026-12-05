@@ -414,9 +414,28 @@ export interface PlaywrightV2Params {
  */
     oneSessionForAllItems?: boolean;
 /**
+ * Where the steps this node runs come from
+ * @displayOptions.show { operation: ["runSteps"] }
+ * @default input
+ */
+    stepsFrom?: 'input' | 'approved';
+/**
+ * The name the bot was approved under. Type it in: an expression is refused.
+ * @displayOptions.show { operation: ["runSteps"], stepsFrom: ["approved"] }
+ * @required when the displayOptions conditions above match
+ */
+    botName?: string;
+/**
+ * The workflow RPA: Approved steps, which returns the newest approved version of a bot. The node calls it once per run, and its setting This workflow can be called by decides whether this workflow may. Must be set directly, not with an expression.
+ * @displayOptions.show { operation: ["runSteps"], stepsFrom: ["approved"] }
+ * @required when the displayOptions conditions above match
+ */
+    approvedStepsWorkflow?: { __rl: true; mode: 'list' | 'id'; value: string | number; cachedResultName?: string; cachedResultUrl?: string };
+/**
  * A step document { name?, version?, startUrl?, steps: [...] } or a bare array of steps, as JSON text or an object. Map it from an item with an expression, for example {{ $json.steps }}. Empty means a first run, which needs AI Repair.
  * @hint Verbs and JSON shape: docs/reference/steps.md in the repository
  * @displayOptions.show { operation: ["runSteps"] }
+ * @displayOptions.hide { stepsFrom: ["approved"] }
  */
     steps?: IDataObject | string | Expression<string>;
 /**
@@ -429,17 +448,20 @@ export interface PlaywrightV2Params {
  * Whether the steps must carry a valid Signature and Approved By from Sign Steps. Must be set directly, not with an expression.
  * @builderHint Keep it on: a person approves every version. A coding agent never turns it off, never turns on Allow Unsigned Writes, and never types steps here.
  * @displayOptions.show { operation: ["runSteps"] }
+ * @displayOptions.hide { stepsFrom: ["approved"] }
  * @default true
  */
     requireSignedSteps?: boolean;
 /**
  * The signature Sign Steps recorded, for example {{ $json.signature }}. A non-empty signature is always checked, even with Require Signed Steps off.
  * @displayOptions.show { operation: ["runSteps"] }
+ * @displayOptions.hide { stepsFrom: ["approved"] }
  */
     signature?: string | Expression<string>;
 /**
  * Who approved the steps, as Sign Steps recorded it, for example {{ $json.approvedBy }}
  * @displayOptions.show { operation: ["runSteps"] }
+ * @displayOptions.hide { stepsFrom: ["approved"] }
  */
     approvedBy?: string | Expression<string>;
 /**
@@ -926,15 +948,18 @@ export interface PlaywrightV2Params {
   };
     /** Names the step list. Required for a first run (empty steps with AI Repair on). With signed steps, it must equal the signed name.
      * @displayOptions.show { /operation: ["runSteps"] }
+     * @displayOptions.hide { /stepsFrom: ["approved"] }
      */
     name?: string | Expression<string>;
     /** With signed steps, the signed version must equal this whole number. Map it from the newest active row, so an edited version column fails.
      * @displayOptions.show { /operation: ["runSteps"] }
+     * @displayOptions.hide { /stepsFrom: ["approved"] }
      */
     expectedVersion?: string | Expression<string>;
     /** Whether unsigned steps may sign in, submit a form or download through a form. With this on, whoever can set the steps drives the Site Login and, on a login page that copies typed values into the page, can read its password out through step outcomes. Turn it on only when everyone who can set the steps is trusted with that credential. Must be set directly, not with an expression.
      * @builderHint Keep it off. A coding agent never turns it on: a person approves every version of the steps instead.
      * @displayOptions.show { /operation: ["runSteps"] }
+     * @displayOptions.hide { /stepsFrom: ["approved"] }
      * @default false
      */
     allowUnsignedWrites?: boolean;

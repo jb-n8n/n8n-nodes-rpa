@@ -1,0 +1,421 @@
+// Run Steps → Steps From → An Approved Bot: the node asks the Approved Steps Workflow (RPA: Approved steps) for the bot's
+// newest approved version itself, once per run of the node, with the mechanism One-Time Code Workflow uses (n8n's
+// executeWorkflow, so the called workflow's caller policy applies), and runs the row through the same approval check
+// as steps mapped in. A stored node without the field takes its steps from its input, as before.
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  NodeHelpers, Workflow, type ExecuteWorkflowData, type IDataObject, type IExecuteWorkflowInfo, type INode, type INodeExecutionData, type INodeProperties, type INodeTypes,
+} from 'n8n-workflow';
+import { checkTrust, signScript, type Script, type TaskInput } from 'n8n-rpa-engine';
+import { resetGuardsForTests } from '../nodes/Playwright/guard.js';
+import { approvedBotFor } from '../nodes/Playwright/operations/approvedBot.js';
+import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
+import { readRunStepsParams } from '../nodes/Playwright/operations/runStepsParams.js';
+import { Playwright } from '../nodes/Playwright/Playwright.node.js';
+import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
+import { APPROVER } from './fixtures.js';
+import { harness, type HarnessOptions } from './harness.js';
+import { runParameters } from './n8n-harness.js';
+
+afterEach(() => resetGuardsForTests());
+
+// Golden strings are written out here on purpose (tests assert them verbatim, not through the constants).
+const KEY = 'approved-bot-signing-key-0123456789abcdef';
+const BROWSER = { mode: 'playwright', wsUrl: 'wss://browser.example.net/pw', token: 'tok-approved-1' };
+const SITE_LOGIN = { loginUrl: 'https://example.com/login', username: 'site-user-1', password: 'site-pass-1' };
+const CREDS = { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: SITE_LOGIN, playwrightScriptSigningApi: { secretKey: KEY } };
+const IDS = { playwrightBrowserApi: 'browser-1', playwrightSiteLoginApi: 'site-a', playwrightScriptSigningApi: 'sign-1' };
+const STEPS: Script = {
+  name: 'orders', version: 4, startUrl: 'https://example.com/list',
+  steps: [
+    { intent: 'Open the list', goto: 'https://example.com/list' },
+    { intent: 'Read the orders', extract: { scope: { css: 'main' }, idPattern: 'ORD-\\d{4}' } },
+  ],
+};
+const sign = (doc: unknown, siteLoginId: string | undefined = 'site-a') => signScript(doc, KEY, { approvedBy: APPROVER, ...(siteLoginId ? { siteLoginId } : {}) }).signature;
+/** The row RPA: Approved steps answers for want 'active': name, version, steps (JSON text), signature and approvedBy. */
+const ROW = { name: 'orders', version: 4, steps: JSON.stringify(STEPS), signature: sign(STEPS), approvedBy: APPROVER };
+const PICKED = { __rl: true, mode: 'list', value: 'wf-approved', cachedResultName: 'RPA: Approved steps' };
+const GOAL = 'Read every order; IDs look like ORD-1001.';
+const STUB_MODEL = { bindTools: () => ({ invoke: async () => ({ content: 'done', tool_calls: [] }) }) };
+
+const params = (over: Record<string, unknown> = {}, options: Record<string, unknown> = {}): Record<string, unknown> => ({
+  operation: 'runSteps', stepsFrom: 'approved', botName: 'orders', approvedStepsWorkflow: PICKED, startUrl: '', aiRepair: false, goal: '',
+  options: { saveTrace: 'never', ...options }, ...over,
+});
+
+type Sub = (info: IExecuteWorkflowInfo, items: INodeExecutionData[] | undefined) => Promise<ExecuteWorkflowData>;
+const answering = (items: INodeExecutionData[]): Sub => async () => ({ executionId: 'sub-1', data: [items] });
+const rowItem = (over: Record<string, unknown> = {}): INodeExecutionData => ({ json: { ...ROW, ...over } as IDataObject });
+const failing = (message: string): Sub => async () => { throw new Error(message); };
+
+function ctx(sub: Sub, over: Partial<HarnessOptions> = {}) {
+  const calls: { info: IExecuteWorkflowInfo; items: INodeExecutionData[] | undefined }[] = [];
+  const h = harness({
+    params: params(), credentials: CREDS, credentialIds: IDS, continueOnFail: true,
+    executeWorkflow: async (info, items) => { calls.push({ info, items }); return sub(info, items); },
+    ...over,
+  });
+  return { h, calls };
+}
+/** An engine whose browser run is the real trust gate: a refusal is the script_untrusted failure, anything else runs. */
+const gateEngine = () => fakeEngine((input: TaskInput) => {
+  const gate = checkTrust(input.script, input.trust, { policy: input.policy, firstRun: false });
+  return gate.ok ? scriptOk({ name: 'orders', version: 4 }) : taskFail('script_untrusted', gate.message);
+});
+const errorOf = (item: INodeExecutionData) => item.json.error as string | undefined;
+const details = (item: INodeExecutionData) => item.json.details as IDataObject;
+const UNFIT = (what: string) => `The Approved Steps Workflow did not answer with an approved version of this bot: ${what}. Check that Approved Steps Workflow is RPA: Approved steps.`;
+const NOT_RUN = (why: string) => `The Approved Steps Workflow could not be run: ${why}.`;
+
+describe('Steps From: the fields, in version 1 and version 2', () => {
+  const d = new Playwright().description;
+  const nodeTypes = { getByName: () => new Playwright(), getByNameAndVersion: () => new Playwright(), getKnownTypes: () => ({}) } as unknown as INodeTypes;
+  /** The fields n8n shows for a Run Steps node of this version (Goal and the other AI Repair fields left out), by tab. */
+  const shown = (typeVersion: number, parameters: Record<string, unknown>, settings: boolean) => {
+    const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0] as [number, number], parameters: { operation: 'runSteps', ...parameters } };
+    const loaded = new Workflow({ nodes: [n], connections: {}, active: false, nodeTypes }).getNode('RPA')!;
+    return d.properties
+      .filter((p) => p.name !== 'operation' && p.type !== 'notice' && p.type !== 'hidden' && !!p.isNodeSetting === settings)
+      .filter((p) => NodeHelpers.displayParameter(loaded.parameters, p, loaded, d))
+      .filter((p) => !p.displayOptions?.show?.aiRepair)
+      .map((p) => p.name);
+  };
+  const optionEntries = (d.properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[];
+  const offered = (typeVersion: number, parameters: Record<string, unknown>): string[] => {
+    const stored: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0], parameters: { operation: 'runSteps', ...parameters } };
+    const root = runParameters(stored);
+    return [...new Set(optionEntries.filter((o) => NodeHelpers.displayParameter({}, o, stored, d, root)).map((o) => o.name))];
+  };
+  const field = (name: string) => d.properties.find((p) => p.name === name)!;
+
+  it('Steps From is typed, This Node\'s Input by default, with two values', () => {
+    expect(field('stepsFrom')).toMatchObject({
+      displayName: 'Steps From', type: 'options', noDataExpression: true, default: 'input', description: 'Where the steps this node runs come from',
+      options: [
+        { name: "This Node's Input", value: 'input', description: 'Steps, Signature and Approved By are set on this node, usually mapped from a node before it' },
+        { name: 'An Approved Bot', value: 'approved', description: 'The node gets the newest approved version of the bot from the Approved Steps Workflow, and runs it only if its approval checks out' },
+      ],
+      displayOptions: { show: { operation: ['runSteps'] } },
+    });
+    expect(field('botName')).toMatchObject({
+      displayName: 'Bot Name', type: 'string', noDataExpression: true, required: true, default: '',
+      description: 'The name the bot was approved under. Type it in: an expression is refused.', displayOptions: { show: { operation: ['runSteps'], stepsFrom: ['approved'] } },
+    });
+    expect(field('approvedStepsWorkflow')).toMatchObject({
+      displayName: 'Approved Steps Workflow', type: 'workflowSelector', noDataExpression: true, required: true, default: '',
+      description: 'The workflow RPA: Approved steps, which returns the newest approved version of a bot. The node calls it once per run, and its setting This workflow can be called by decides whether this workflow may. Must be set directly, not with an expression.',
+      displayOptions: { show: { operation: ['runSteps'], stepsFrom: ['approved'] } },
+    });
+  });
+
+  it('a node without the field shows what it showed, with Steps From first; An Approved Bot shows Bot Name and the workflow instead of Steps, Require Signed Steps, Signature and Approved By', () => {
+    expect(shown(1, {}, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
+    expect(shown(1, { stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'options']);
+    expect(shown(1, { stepsFrom: 'approved' }, true)).toEqual([]);
+    // Version 2: Signature and Approved By are on the Settings tab, and go there too.
+    expect(shown(2, {}, false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    expect(shown(2, {}, true)).toEqual(['signature', 'approvedBy']);
+    expect(shown(2, { stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    expect(shown(2, { stepsFrom: 'approved' }, true)).toEqual([]);
+    // The notice of unsigned steps goes with Require Signed Steps.
+    expect(field('unsignedNotice').displayOptions).toEqual({ show: { operation: ['runSteps'], requireSignedSteps: [false] }, hide: { stepsFrom: ['approved'] } });
+  });
+
+  it('An Approved Bot does not offer Options → Name, Expected Version and Allow Unsigned Writes; This Node\'s Input offers them as before', () => {
+    for (const v of [1, 2]) {
+      for (const name of ['name', 'expectedVersion', 'allowUnsignedWrites']) {
+        expect(offered(v, {}), `version ${v}`).toContain(name);
+        expect(offered(v, { stepsFrom: 'input' }), `version ${v}`).toContain(name);
+        expect(offered(v, { stepsFrom: 'approved' }), `version ${v}`).not.toContain(name);
+      }
+      // Nothing else changes.
+      expect(offered(v, { stepsFrom: 'approved' }), `version ${v}`).toEqual(offered(v, {}).filter((n) => !['name', 'expectedVersion', 'allowUnsignedWrites'].includes(n)));
+    }
+  });
+
+  it('a stored node of either version without the field reads its steps from its fields and calls no workflow', async () => {
+    const old = { operation: 'runSteps', steps: STEPS, startUrl: '', requireSignedSteps: true, signature: ROW.signature, approvedBy: APPROVER, aiRepair: false, goal: '', options: { name: 'orders', expectedVersion: '4' } };
+    for (const typeVersion of [1, 2]) {
+      // Without executeWorkflow in the harness, a call would throw.
+      const h = harness({ params: old, credentials: CREDS, credentialIds: IDS, typeVersion });
+      expect(await approvedBotFor(h)).toBeUndefined();
+      expect(readRunStepsParams(h, 0)).toEqual(readRunStepsParams(harness({ params: { ...old, stepsFrom: 'input' }, credentials: CREDS, credentialIds: IDS, typeVersion }), 0));
+      const engine = gateEngine();
+      const [data] = await executeRunSteps(h, engine);
+      expect(errorOf(data[0])).toBeUndefined();
+      expect(engine.calls[0].trust).toMatchObject({ required: true, signature: ROW.signature, expect: { name: 'orders', version: 4, siteLoginId: 'site-a' } });
+    }
+  });
+});
+
+describe('Steps From → An Approved Bot: the fetch', () => {
+  it('calls the picked workflow once per run with { name, want: active }, however many items, and runs the row\'s steps through the approval check', async () => {
+    const { h, calls } = ctx(answering([rowItem()]), { items: [{ json: { a: 1 } }, { json: { a: 2 } }, { json: { a: 3 } }] });
+    const engine = gateEngine();
+    const [data] = await executeRunSteps(h, engine);
+    expect(calls).toEqual([{ info: { id: 'wf-approved' }, items: [{ json: { name: 'orders', want: 'active' } }] }]);
+    expect(data.map(errorOf)).toEqual([undefined, undefined, undefined]);
+    expect(engine.calls).toHaveLength(3);
+    for (const input of engine.calls) {
+      expect(input.script).toEqual(STEPS);
+      expect(input.trust).toMatchObject({
+        required: true, signature: ROW.signature, approvedBy: APPROVER, allowUnsignedWrites: false, expect: { name: 'orders', version: 4, siteLoginId: 'site-a' },
+      });
+    }
+    // The output is what a run of mapped steps gives: the run's name and version.
+    expect(data[0].json).toMatchObject({ name: 'orders', version: 4 });
+  });
+
+  it('a workflow picked by ID, and a plain ID, are called the same way', async () => {
+    for (const approvedStepsWorkflow of [{ __rl: true, mode: 'id', value: ' wf-approved ' }, 'wf-approved']) {
+      const { h, calls } = ctx(answering([rowItem()]), { params: params({ approvedStepsWorkflow }) });
+      await executeRunSteps(h, gateEngine());
+      expect(calls.map((c) => c.info)).toEqual([{ id: 'wf-approved' }]);
+    }
+  });
+
+  it('the row\'s version may arrive as text of digits, as a Data Table number can', async () => {
+    const { h } = ctx(answering([rowItem({ version: ' 4 ' })]));
+    const engine = gateEngine();
+    const [data] = await executeRunSteps(h, engine);
+    expect(errorOf(data[0])).toBeUndefined();
+    expect(engine.calls[0].trust.expect).toMatchObject({ version: 4 });
+  });
+
+  it('what the node holds in its hidden fields is never read: the steps, the signature and the name come from the row, signed steps are required and unsigned writes refused', async () => {
+    const other = { ...STEPS, name: 'other', steps: [{ intent: 'Open', goto: 'https://example.com/other' }] };
+    const stale = params(
+      { steps: other, requireSignedSteps: false, signature: sign(other), approvedBy: 'someone@example.com' },
+      { name: 'other', expectedVersion: '9', allowUnsignedWrites: true },
+    );
+    const { h } = ctx(answering([rowItem()]), { params: stale });
+    const engine = gateEngine();
+    const [data] = await executeRunSteps(h, engine);
+    expect(errorOf(data[0])).toBeUndefined();
+    expect(engine.calls[0].script).toEqual(STEPS);
+    expect(engine.calls[0].trust).toMatchObject({ required: true, signature: ROW.signature, approvedBy: APPROVER, allowUnsignedWrites: false, expect: { name: 'orders', version: 4 } });
+  });
+
+  it('Bot Name and Approved Steps Workflow are typed: an expression in either is refused before any call', async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ botName: '={{ $json.bot }}' }, 'Bot Name must be set directly, not with an expression.'],
+      [{ approvedStepsWorkflow: { __rl: true, mode: 'id', value: '={{ $json.workflow }}' } }, 'Approved Steps Workflow must be set directly, not with an expression.'],
+      [{ approvedStepsWorkflow: '={{ $json.workflow }}' }, 'Approved Steps Workflow must be set directly, not with an expression.'],
+      [{ stepsFrom: '={{ "approved" }}' }, 'Steps From must be set directly, not with an expression.'],
+    ];
+    for (const [over, message] of cases) {
+      const p = params(over);
+      const { h, calls } = ctx(answering([rowItem()]), { params: { ...p, botName: 'orders' }, rawParameters: p });
+      const engine = gateEngine();
+      const [data] = await executeRunSteps(h, engine);
+      expect(errorOf(data[0]), message).toBe(message);
+      expect(calls, message).toHaveLength(0);
+      expect(engine.calls, message).toHaveLength(0);
+    }
+  });
+
+  it('an empty Bot Name or Approved Steps Workflow, and an unknown Steps From, are configuration errors', async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ botName: '  ' }, 'Bot Name is empty: type the name the bot was approved under.'],
+      [{ approvedStepsWorkflow: { __rl: true, mode: 'list', value: '' } }, 'Approved Steps Workflow is empty: pick the workflow RPA: Approved steps.'],
+      [{ approvedStepsWorkflow: '' }, 'Approved Steps Workflow is empty: pick the workflow RPA: Approved steps.'],
+      [{ stepsFrom: 'table' }, "Steps From must be This Node's Input or An Approved Bot."],
+    ];
+    for (const [over, message] of cases) {
+      const { h, calls } = ctx(answering([rowItem()]), { params: params(over) });
+      const [data] = await executeRunSteps(h, gateEngine());
+      expect(errorOf(data[0]), message).toBe(message);
+      expect(details(data[0]), message).toMatchObject({ configError: true, code: null, nothingWritten: true });
+      expect(calls, message).toHaveLength(0);
+    }
+  });
+});
+
+describe('Steps From → An Approved Bot: what it refuses', () => {
+  const run = async (sub: Sub, over: Partial<HarnessOptions> = {}) => {
+    const { h, calls } = ctx(sub, over);
+    const engine = gateEngine();
+    const [data] = await executeRunSteps(h, engine);
+    return { data, engine, calls };
+  };
+
+  it('no approved version yet (no item, or the one empty item n8n gives), with AI Repair off: a configuration error that says what to do, nothing runs', async () => {
+    for (const sub of [answering([]), answering([{ json: {} }]), async () => ({ executionId: 'sub-1', data: [] }) as ExecuteWorkflowData]) {
+      const { data, engine } = await run(sub);
+      expect(errorOf(data[0])).toBe('No version of the bot "orders" is approved yet: approve one with the import form, or check Bot Name.');
+      expect(details(data[0])).toMatchObject({ configError: true, code: null, name: 'orders', nothingWritten: true });
+      expect(engine.calls).toHaveLength(0);
+    }
+  });
+
+  it('no approved version yet, with AI Repair on: a first run, as with empty Steps, named Bot Name', async () => {
+    const engine = fakeEngine(() => agentOk());
+    const { h } = ctx(answering([{ json: {} }]), { model: STUB_MODEL, params: params({ aiRepair: true, goal: GOAL }, { idPattern: 'ORD-\\d{4}' }) });
+    await executeRunSteps(h, engine);
+    expect(engine.calls).toHaveLength(1);
+    expect(engine.calls[0].script).toBeNull();
+    expect(engine.calls[0].repair).toMatchObject({ goal: GOAL, name: 'orders' });
+    expect(engine.calls[0].trust).toMatchObject({ required: true, signature: '', allowUnsignedWrites: false });
+  });
+
+  it('more than one item is refused, naming how many', async () => {
+    const { data, engine } = await run(answering([rowItem(), rowItem({ version: 3 })]));
+    expect(errorOf(data[0])).toBe(UNFIT('it returned 2 items, and returns one at most'));
+    expect(engine.calls).toHaveLength(0);
+  });
+
+  it('a row for another bot is refused, without its name', async () => {
+    const { data, engine } = await run(answering([rowItem({ name: 'payroll-export' })]));
+    expect(errorOf(data[0])).toBe(UNFIT('its answer is for another bot'));
+    expect(JSON.stringify(data)).not.toContain('payroll-export');
+    expect(engine.calls).toHaveLength(0);
+  });
+
+  it('a field missing, empty or not text, or a version that is not a whole number: names the field, never the content', async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ name: undefined }, 'its answer has no name field of text'],
+      [{ name: 7 }, 'its answer has no name field of text'],
+      [{ steps: undefined }, 'its answer has no steps field of text'],
+      [{ steps: { steps: STEPS.steps } }, 'its answer has no steps field of text'],
+      [{ signature: '' }, 'its answer has no signature field of text'],
+      [{ signature: 12345 }, 'its answer has no signature field of text'],
+      [{ approvedBy: null }, 'its answer has no approvedBy field of text'],
+      [{ version: undefined }, 'its answer has no version field of a whole number'],
+      [{ version: 'four-secret' }, 'its answer has no version field of a whole number'],
+      [{ version: 4.5 }, 'its answer has no version field of a whole number'],
+      [{ version: -4 }, 'its answer has no version field of a whole number'],
+      [{ steps: '{"steps": [ secret-looking text' }, 'its steps field is not a step document with steps'],
+      [{ steps: '[]' }, 'its steps field is not a step document with steps'],
+      [{ steps: '{"name":"orders","steps":[]}' }, 'its steps field is not a step document with steps'],
+      [{ steps: '"secret-looking text"' }, 'its steps field is not a step document with steps'],
+    ];
+    for (const [over, what] of cases) {
+      const { data, engine } = await run(answering([rowItem(over)]));
+      expect(errorOf(data[0]), what).toBe(UNFIT(what));
+      expect(details(data[0]), what).toMatchObject({ configError: true, name: 'orders' });
+      expect(JSON.stringify(data), what).not.toMatch(/secret-looking|four-secret/);
+      expect(engine.calls, what).toHaveLength(0);
+    }
+  });
+
+  it('a workflow n8n will not run: the node\'s own sentence for each case, never the other workflow\'s error text', async () => {
+    const cases: [string, string][] = [
+      ['Workflow is not active and cannot be executed.', 'it is not published: open it and click Publish'],
+      ['The sub-workflow (wf-approved) cannot be called by this workflow', "its setting This workflow can be called by does not let this workflow call it: add this workflow's ID to its list"],
+      ['Target workflow ID wf-approved may not be called', "its setting This workflow can be called by does not let this workflow call it: add this workflow's ID to its list"],
+      ['Workflow does not exist.', 'it was not found: pick it again'],
+      ['Workflow timed out after 30 seconds', 'it did not answer within 60 seconds'],
+      ['Node "Rows of the name" failed: row 17 holds pw3.secret-looking', 'it stopped with an error: open its executions to see why'],
+    ];
+    for (const [thrown, why] of cases) {
+      const { data, engine, calls } = await run(failing(thrown));
+      expect(errorOf(data[0]), thrown).toBe(NOT_RUN(why));
+      expect(details(data[0]), thrown).toMatchObject({ configError: true, code: null, name: 'orders', nothingWritten: true });
+      expect(JSON.stringify(data), thrown).not.toContain('secret-looking');
+      expect(calls, thrown).toHaveLength(1);
+      expect(engine.calls, thrown).toHaveLength(0);
+    }
+  });
+
+  it('a workflow that does not answer in time is refused, without waiting for it any longer', async () => {
+    const h = harness({ params: params(), credentials: CREDS, credentialIds: IDS, executeWorkflow: () => new Promise<ExecuteWorkflowData>(() => undefined) });
+    expect(await approvedBotFor(h, 20)).toEqual({ kind: 'refused', name: 'orders', message: NOT_RUN('it did not answer within 60 seconds') });
+  });
+
+  it('every item is refused with the same message, and without Continue On Fail the first one stops the node', async () => {
+    const { data } = await run(failing('Workflow does not exist.'), { items: [{ json: {} }, { json: {} }] });
+    expect(data.map(errorOf)).toEqual([NOT_RUN('it was not found: pick it again'), NOT_RUN('it was not found: pick it again')]);
+    const { h } = ctx(failing('Workflow does not exist.'), { continueOnFail: false });
+    await expect(executeRunSteps(h, gateEngine())).rejects.toThrow(NOT_RUN('it was not found: pick it again'));
+  });
+
+  it('a tampered row is refused by the approval check: changed steps, or a version that is not the signed one', async () => {
+    const changed = { ...STEPS, steps: [...STEPS.steps, { intent: 'Open the admin page', goto: 'https://example.com/admin' }] };
+    const edited = await run(answering([rowItem({ steps: JSON.stringify(changed) })]));
+    expect(details(edited.data[0])).toMatchObject({ code: 'script_untrusted' });
+    const older = await run(answering([rowItem({ version: 5 })]));
+    expect(older.engine.calls[0].trust.expect).toMatchObject({ version: 5 });
+    expect(details(older.data[0])).toMatchObject({ code: 'script_untrusted' });
+    // A row with no signature check at all is never run: the signature field is required text.
+    const unsigned = await run(answering([rowItem({ signature: '' })]));
+    expect(unsigned.engine.calls).toHaveLength(0);
+  });
+});
+
+describe('Steps From → An Approved Bot: desktop steps', () => {
+  const DESKTOP = {
+    surface: 'desktop', name: 'erp-orders', version: 2, app: { exe: 'ErpDemo.exe' },
+    steps: [{ intent: 'Search', fill: { field: { uia: { path: [{ controlType: 'Edit', automationId: 'q' }] } }, value: 'ACME' } }],
+  };
+  const DESKTOP_ROW = { name: 'erp-orders', version: 2, steps: JSON.stringify(DESKTOP), signature: sign(DESKTOP, undefined), approvedBy: APPROVER };
+  const RUNNER = { url: 'wss://runner.example.com:8765', token: 'runner-token-1', fingerprint: 'ab'.repeat(32) };
+  const DESKTOP_CREDS = { rpaDesktopRunnerApi: RUNNER, playwrightScriptSigningApi: { secretKey: KEY } };
+  const desktopParams = (over: Record<string, unknown> = {}) => params({ runsOn: 'desktop', botName: 'erp-orders', ...over });
+  /** An engine whose desktop run is the real desktop trust gate. */
+  const desktopEngine = () => {
+    const base = fakeEngine(() => scriptOk());
+    const seen: { script: unknown; trust: TaskInput['trust'] }[] = [];
+    const engine = {
+      ...base,
+      seen,
+      runDesktopTask: async (input: { script: unknown; trust: TaskInput['trust'] }) => {
+        seen.push(input);
+        const gate = base.checkDesktopTrust(input.script, input.trust);
+        return taskFail(gate.ok ? 'incomplete' : 'script_untrusted', gate.ok ? 'approval accepted' : gate.message) as never;
+      },
+    };
+    return engine;
+  };
+
+  it('a desktop row runs on the desktop runner with the same approval settings', async () => {
+    const engine = desktopEngine();
+    const { h, calls } = ctx(answering([{ json: DESKTOP_ROW }]), { params: desktopParams(), credentials: DESKTOP_CREDS, credentialIds: {} });
+    const [data] = await executeRunSteps(h, engine);
+    expect(calls).toHaveLength(1);
+    expect(errorOf(data[0])).toBe('incomplete: approval accepted');
+    expect(engine.seen[0].script).toEqual(DESKTOP);
+    expect(engine.seen[0].trust).toMatchObject({ required: true, signature: DESKTOP_ROW.signature, approvedBy: APPROVER, allowUnsignedWrites: false, expect: { name: 'erp-orders', version: 2 } });
+    // Tampered: another app.
+    const tampered = desktopEngine();
+    const bad = ctx(answering([{ json: { ...DESKTOP_ROW, steps: JSON.stringify({ ...DESKTOP, app: { exe: 'Other.exe' } }) } }]), { params: desktopParams(), credentials: DESKTOP_CREDS, credentialIds: {} });
+    const [refused] = await executeRunSteps(bad.h, tampered);
+    expect(details(refused[0])).toMatchObject({ code: 'script_untrusted' });
+  });
+
+  it('Through RPA Control the row\'s desktop steps take the RPA Control path (here: its credential is asked for)', async () => {
+    const { h } = ctx(answering([{ json: DESKTOP_ROW }]), {
+      params: desktopParams({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp' }), credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, credentialIds: {},
+    });
+    const [data] = await executeRunSteps(h, desktopEngine());
+    expect(errorOf(data[0])).toBe('These are desktop steps (surface "desktop") and Desktop Connection is Through RPA Control: attach an RPA Control credential.');
+  });
+
+  it('One Session for All Items: one call for the whole session, and every item runs the row\'s steps', async () => {
+    const sessions: { script: unknown; trust: TaskInput['trust']; items: unknown[] }[] = [];
+    const engine = {
+      ...fakeEngine(() => scriptOk()),
+      runDesktopSession: async (input: { script: unknown; trust: TaskInput['trust']; items: unknown[] }) => {
+        sessions.push(input);
+        return input.items.map(() => taskFail('incomplete', 'session ran')) as never;
+      },
+    };
+    const { h, calls } = ctx(answering([{ json: DESKTOP_ROW }]), {
+      params: desktopParams({ oneSessionForAllItems: true }), credentials: DESKTOP_CREDS, credentialIds: {}, items: [{ json: {} }, { json: {} }],
+    });
+    const [data] = await executeRunSteps(h, engine);
+    expect(calls).toHaveLength(1);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].script).toEqual(DESKTOP);
+    expect(sessions[0].items).toHaveLength(2);
+    expect(sessions[0].trust).toMatchObject({ required: true, signature: DESKTOP_ROW.signature, expect: { name: 'erp-orders', version: 2 } });
+    expect(data.map(errorOf)).toEqual(['incomplete: session ran', 'incomplete: session ran']);
+  });
+
+  it('One Session for All Items with no approved version: every item refused, the first with the reason', async () => {
+    const { h } = ctx(answering([]), { params: desktopParams({ oneSessionForAllItems: true }), credentials: DESKTOP_CREDS, credentialIds: {}, items: [{ json: {} }, { json: {} }] });
+    const [data] = await executeRunSteps(h, { ...fakeEngine(() => scriptOk()), runDesktopSession: async () => { throw new Error('no session expected'); } });
+    expect(errorOf(data[0])).toBe('No version of the bot "erp-orders" is approved yet: approve one with the import form, or check Bot Name.');
+    expect(errorOf(data[1])).toBe('One Session for All Items did not start: item 1 was refused, so no item ran.');
+  });
+});

@@ -151,10 +151,65 @@ function signedFields(): INodeProperties[] {
     },
   ];
   return [
-    ...fields.map((f) => ({ ...f, displayOptions: { show: { ...runSteps.show, ...VERSION_1 } } })),
-    ...fields.map((f) => ({ ...f, isNodeSetting: true, displayOptions: { show: { ...runSteps.show, ...VERSION_2_ON } } })),
+    ...fields.map((f) => ({ ...f, displayOptions: { show: { ...runSteps.show, ...VERSION_1 }, ...FROM_INPUT } })),
+    ...fields.map((f) => ({ ...f, isNodeSetting: true, displayOptions: { show: { ...runSteps.show, ...VERSION_2_ON }, ...FROM_INPUT } })),
   ];
 }
+
+/**
+ * Steps From → An Approved Bot hides what the node then fills in itself from the approved row (operations/approvedBot.ts):
+ * Steps, Require Signed Steps (always on), its notice, Signature and Approved By (both versions), and Options → Name,
+ * Expected Version and Allow Unsigned Writes (always off). The run reads none of them in that mode.
+ */
+const FROM_INPUT = { hide: { stepsFrom: ['approved'] } };
+const fromApprovedBot = { show: { operation: ['runSteps'], stepsFrom: ['approved'] } };
+/** Steps From and the two fields An Approved Bot shows. Typed, never an expression: item data never picks the bot. */
+const stepsFromProperties: INodeProperties[] = [
+  {
+    displayName: 'Steps From',
+    name: 'stepsFrom',
+    type: 'options',
+    noDataExpression: true,
+    default: 'input',
+    options: [
+      {
+        name: "This Node's Input",
+        value: 'input',
+        description: 'Steps, Signature and Approved By are set on this node, usually mapped from a node before it',
+      },
+      {
+        name: 'An Approved Bot',
+        value: 'approved',
+        description: 'The node gets the newest approved version of the bot from the Approved Steps Workflow, and runs it only if its approval checks out',
+      },
+    ],
+    description: 'Where the steps this node runs come from',
+    displayOptions: runSteps,
+  },
+  {
+    displayName: 'Bot Name',
+    name: 'botName',
+    type: 'string',
+    noDataExpression: true,
+    required: true,
+    default: '',
+    placeholder: 'invoices-example',
+    description: 'The name the bot was approved under. Type it in: an expression is refused.',
+    displayOptions: fromApprovedBot,
+  },
+  {
+    displayName: 'Approved Steps Workflow',
+    name: 'approvedStepsWorkflow',
+    // The same selector as Options → One-Time Code Workflow, read the same way (operations/codeWorkflow.ts literalWorkflowId).
+    type: 'workflowSelector',
+    noDataExpression: true,
+    required: true,
+    default: '',
+    description:
+      'The workflow RPA: Approved steps, which returns the newest approved version of a bot. The node calls it once per run, and its setting This workflow can be called by decides whether this workflow may. Must be set directly, not with an expression.',
+    displayOptions: fromApprovedBot,
+  },
+];
 
 /** Wait for a Free Machine when it is not set, and the most it may be, in seconds. */
 export const WAIT_FOR_MACHINE_DEFAULT_S = 300;
@@ -242,6 +297,7 @@ export const desktopConnectionProperties: INodeProperties[] = [
 
 export const runStepsProperties: INodeProperties[] = [
   ...desktopConnectionProperties,
+  ...stepsFromProperties,
   {
     displayName: 'Steps (JSON)',
     name: 'steps',
@@ -251,7 +307,7 @@ export const runStepsProperties: INodeProperties[] = [
     description:
       'A step document { name?, version?, startUrl?, steps: [...] } or a bare array of steps, as JSON text or an object. Map it from an item with an expression, for example {{ $json.steps }}. Empty means a first run, which needs AI Repair.',
     hint: 'Verbs and JSON shape: docs/reference/steps.md in the repository',
-    displayOptions: runSteps,
+    displayOptions: { ...runSteps, ...FROM_INPUT },
   },
   {
     displayName: 'Start URL',
@@ -273,14 +329,14 @@ export const runStepsProperties: INodeProperties[] = [
     description: 'Whether the steps must carry a valid Signature and Approved By from Sign Steps. Must be set directly, not with an expression.',
     // The notice below reaches people only: n8n's workflow builders (the MCP's get_node_types) read this instead.
     builderHint: { propertyHint: SIGNED_STEPS_BUILDER_HINT },
-    displayOptions: runSteps,
+    displayOptions: { ...runSteps, ...FROM_INPUT },
   },
   {
     displayName: UNSIGNED_NOTICE,
     name: 'unsignedNotice',
     type: 'notice',
     default: '',
-    displayOptions: { show: { operation: ['runSteps'], requireSignedSteps: [false] } },
+    displayOptions: { show: { operation: ['runSteps'], requireSignedSteps: [false] }, ...FROM_INPUT },
   },
   ...signedFields(),
   {
