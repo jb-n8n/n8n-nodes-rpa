@@ -202,7 +202,8 @@ export async function findClientKey(db, id) {
  * /v1/machines, GET /v1/pools, machines-route.mjs). Its pools are stored in read_pools (migration 0015). Without the
  * machine side (machines: false, RPA Queue) a key that names pools or is read-only is refused with ClientKeyError
  * machines_off; where no new queue is made (newQueues: false, RPA Control) a key that names queues is refused with
- * ClientKeyError queues_moved; both before anything is written. The callers pass their role's (role.mjs); the defaults
+ * ClientKeyError queues_moved; both after the request's own checks (a request wrong in itself is a
+ * ClientKeyRequestError in either role) and before anything is written. The callers pass their role's (role.mjs); the defaults
  * allow both, for the tests that make keys directly.
  * @param {{ connect: Function }} pool
  * @param {{ name: unknown, pools?: unknown, queues?: unknown, audit?: unknown, readOnly?: unknown, expiresAt?: unknown,
@@ -217,14 +218,15 @@ export async function createClientKey(pool, { name, pools: poolList, queues: que
   const queues = names(queueList, 'queues');
   if (typeof audit !== 'boolean') throw new ClientKeyRequestError('audit', 'audit must be true or false.');
   if (typeof readOnly !== 'boolean') throw new ClientKeyRequestError('readOnly', 'readOnly must be true or false.');
-  if (!machines && (pools.length > 0 || readOnly === true)) throw new ClientKeyError('machines_off');
-  if (!newQueues && queues.length > 0) throw new ClientKeyError('queues_moved');
   if (audit && readOnly) throw new ClientKeyRequestError('readOnly', 'A key is an audit key or a read-only key, not both.');
   if (audit && pools.length + queues.length > 0) throw new ClientKeyRequestError('audit', 'An audit key only posts audit events: give it no pools and no queues.');
   if (readOnly && queues.length > 0) throw new ClientKeyRequestError('queues', 'A read-only key reads the machines and capacity of pools only: give it no queues.');
   if (readOnly && pools.length === 0) throw new ClientKeyRequestError('pools', 'A read-only key reads the machines and capacity of at least one pool: give pools.');
   if (!audit && pools.length + queues.length === 0) throw new ClientKeyRequestError('pools', 'A client key reaches at least one pool or queue: give pools, queues or both (or make an audit key).');
   const expires = expiry(expiresAt, now);
+  // The role's refusals come after the request's own rules: a request that is wrong in itself is 400 in either image.
+  if (!machines && (pools.length > 0 || readOnly)) throw new ClientKeyError('machines_off');
+  if (!newQueues && queues.length > 0) throw new ClientKeyError('queues_moved');
   const { secret, hash } = issueSecret('clientKey');
   const key = await inTransaction(pool, async (client) => {
     await guarded(guard, client);

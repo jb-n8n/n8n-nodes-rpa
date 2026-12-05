@@ -66,7 +66,10 @@ import { answerPing, CLOSE, createDataChannels, joinChannel, serverFrame, writeC
 import { refuseUpgrade } from './http.mjs';
 import { foldName } from './names.mjs';
 import { createPools } from './pools.mjs';
-import { PRODUCT } from './role.mjs';
+import { ROLES } from './role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
 
 /** The limits of the worker leg: the protocol's constants, and the per-key caps (a choice of RPA Control). */
 export const WORKER_LEG_LIMITS = Object.freeze({

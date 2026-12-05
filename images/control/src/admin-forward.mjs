@@ -55,10 +55,10 @@ import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { duplexPair } from 'node:stream';
 import { normalizeIp } from './address.mjs';
-import { MESSAGES, sendError } from './http.mjs';
+import { httpMessages, sendError } from './http.mjs';
 import { LEASE } from './leader.mjs';
 import { PREREAD_BODY, readBody } from './enroll.mjs';
-import { PRODUCT } from './role.mjs';
+import { IMAGE_ROLE } from './role.mjs';
 
 /** Limits of passing an admin request on. Constants, not settings. */
 export const FORWARD = Object.freeze({
@@ -242,14 +242,17 @@ function exchange(options, body, { timeoutMs, maxBytes, request }) {
  * Forwarding for the admin listener (http.mjs createListener's `forwarding`; server.mjs registers its route).
  * @param {{ pool: { query: Function }, writes: { query: Function }, log: any,
  *   leader: { holder: string | null, readonly epoch: number | null }, maxBodyBytes: number, now?: () => number,
- *   timeoutMs?: number, times?: typeof LEASE, request?: typeof httpRequest, acceptTarget?: (target: { host: string, port: number }, ownPort: number) => boolean }} options
+ *   timeoutMs?: number, times?: typeof LEASE, request?: typeof httpRequest, acceptTarget?: (target: { host: string, port: number }, ownPort: number) => boolean,
+ *   role?: typeof IMAGE_ROLE }} options role: the service's (config.role), whose name its messages give (the image's unless given);
  *   pool: reads (the leader row, the key); writes: the leader's checked writes (leader.fenced), for making the key;
  *   leader: this replica's name and the epoch it leads under; maxBodyBytes: the admin API's body limit; now: the wall
  *   clock of the envelopes (tests move it); acceptTarget: targetAllowed (tests on one host allow the loopback)
  */
 export function createAdminForwarding({
   pool, writes, log, leader, maxBodyBytes, now = Date.now, timeoutMs = FORWARD.timeoutMs, times = LEASE, request = httpRequest, acceptTarget = targetAllowed,
+  role = IMAGE_ROLE,
 }) {
+  const texts = httpMessages(role);
   /** The keys, once read (the shared key never changes). */
   let keys;
   /** The admin listener's server (attach) and its port. */
@@ -301,7 +304,7 @@ export function createAdminForwarding({
 
   function notLeader(res) {
     res.shouldKeepAlive = false;
-    sendError(res, 503, 'not_leader', MESSAGES.not_leader, NOT_LEADER_HEADERS);
+    sendError(res, 503, 'not_leader', texts.not_leader, NOT_LEADER_HEADERS);
   }
 
   /** Writes an answer passed back (status, headers without hop-by-hop ones, body). */
@@ -343,7 +346,7 @@ export function createAdminForwarding({
     const a = opened?.value;
     const headers = cleanHeaders(a?.h);
     if (!Number.isInteger(a?.s) || a.s < 200 || a.s > 599 || headers === undefined || typeof a.b !== 'string') {
-      if (got.status === 200) warn('answer', `the replica named as the leader gave an answer that does not decrypt: it is not a replica of this ${PRODUCT}, or it does not share its database`);
+      if (got.status === 200) warn('answer', `the replica named as the leader gave an answer that does not decrypt: it is not a replica of this ${role.product}, or it does not share its database`);
       return notLeader(res);
     }
     return answerWith(req, res, { status: a.s, headers, body: Buffer.from(a.b, 'base64') });

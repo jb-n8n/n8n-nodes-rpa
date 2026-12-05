@@ -3,7 +3,7 @@
 // formatting characters as U+FFFD, so a machine, pool, bot or user name can neither add markup nor reorder the text
 // around it. Pages have no script and no inline style (the Content-Security-Policy allows neither): the look is the
 // stylesheet's alone, and a state is always written as a word, never shown by a colour only.
-import { PRODUCT } from '../role.mjs';
+import { IMAGE_ROLE } from '../role.mjs';
 
 const RAW = Symbol('html');
 /** Text already safe for HTML (made by html``). */
@@ -53,7 +53,7 @@ export const QUEUES_SECTION = '/console/queues';
  * the navigation (`current`: the section's path, marked aria-current) and a sign-out button. machines: false leaves the
  * machine side's sections out of it; queues: false leaves the Queues section out.
  */
-export function renderPage(title, body, { session, current, machines = true, queues = true } = {}) {
+export function renderPage(title, body, { session, current, machines = true, queues = true, product = IMAGE_ROLE.product } = {}) {
   const sections = SECTIONS.filter((s) => (machines || !MACHINE_SECTIONS.includes(s.path)) && (queues || s.path !== QUEUES_SECTION));
   const nav = session
     ? html`<nav aria-label="Console"><ul>${sections.map((s) => html`<li><a href="${s.path}"${s.path === current ? html` aria-current="page"` : ''}>${s.label}</a></li>`)}</ul></nav>
@@ -64,11 +64,11 @@ export function renderPage(title, body, { session, current, machines = true, que
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} - ${PRODUCT}</title>
+<title>${title} - ${product}</title>
 <link rel="stylesheet" href="/console/console.css">
 </head>
 <body>
-<header><a class="home" href="/console">${PRODUCT}</a>${nav}</header>
+<header><a class="home" href="/console">${product}</a>${nav}</header>
 <main>
 <h1>${title}</h1>
 ${body}

@@ -30,7 +30,10 @@ import { nameKey, parseEnrollRequest, signedText, verifySignature } from '../pro
 import { recordEvent } from './audit.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { spendTokenUse } from './tokens.mjs';
-import { PRODUCT } from './role.mjs';
+import { ROLES } from './role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
 
 /** The messages of enrollment's refusals: fixed text, never a value the caller sent. */
 export const ENROLL_MESSAGES = Object.freeze({

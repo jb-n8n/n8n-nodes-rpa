@@ -143,16 +143,25 @@ test('RPA Control: a client key that reaches a queue is refused 409 queues_moved
   });
 });
 
-test('createClientKey: with newQueues false a key with queues is queues_moved before the database; the name rule speaks first', async () => {
+test('createClientKey: with newQueues false a key with queues is queues_moved before the database; a request wrong in itself is 400 first', async () => {
   const noDatabase = { connect: () => assert.fail('the database was asked') };
-  for (const request of [{ queues: ['invoices'] }, { pools: ['finance'], queues: ['invoices'] }, { readOnly: true, pools: ['finance'], queues: ['q'] }]) {
+  for (const request of [{ queues: ['invoices'] }, { pools: ['finance'], queues: ['invoices'] }, { audit: false, queues: ['q'], expiresAt: '2999-01-01T00:00:00.000Z' }]) {
     await assert.rejects(
       createClientKey(noDatabase, { name: 'k', ...request, by: ADMIN_KEY_ACTOR, newQueues: false }),
       (err) => err.code === 'queues_moved' && err.status === 409 && err.message === QUEUES_MOVED,
       JSON.stringify(request),
     );
   }
-  await assert.rejects(createClientKey(noDatabase, { name: '-bad', queues: ['invoices'], by: ADMIN_KEY_ACTOR, newQueues: false }), (err) => err.code === 'invalid_message' && err.field === 'name');
+  // The request's own rules speak first, in either image: a wrong name, a read-only key with queues, an audit key with
+  // queues, an expiry in the past.
+  for (const [request, field] of [
+    [{ name: '-bad', queues: ['invoices'] }, 'name'],
+    [{ name: 'k', readOnly: true, pools: ['finance'], queues: ['q'] }, 'queues'],
+    [{ name: 'k', audit: true, queues: ['q'] }, 'audit'],
+    [{ name: 'k', queues: ['q'], expiresAt: '2000-01-01T00:00:00.000Z' }, 'expiresAt'],
+  ]) {
+    await assert.rejects(createClientKey(noDatabase, { ...request, by: ADMIN_KEY_ACTOR, newQueues: false }), (err) => err.code === 'invalid_message' && err.field === field, JSON.stringify(request));
+  }
   // RPA Queue's refusal of pools comes before: a key for pools and queues there is machines_off.
   await assert.rejects(createClientKey(noDatabase, { name: 'k', pools: ['finance'], queues: ['q'], by: ADMIN_KEY_ACTOR, machines: false, newQueues: true }), (err) => err.code === 'machines_off');
 });
@@ -302,7 +311,12 @@ test('the console of RPA Control with a queue made before: the Queues page and i
 
 test('the console of RPA Queue: the Queues page without a deprecation line, also with no queue; the key form has the Queues field', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withConsole({ role: ROLES.queue }, async ({ page }) => {
-    assert.match((await page('/console')).body, /href="\/console\/queues"/);
+    const home = (await page('/console')).body;
+    assert.match(home, /href="\/console\/queues"/);
+    // The page names the service of the config the console was started with: what the RPA Queue image shows.
+    assert.match(home, /<title>Console - RPA Queue<\/title>/);
+    assert.match(home, /the keys n8n uses to reach RPA Queue\./);
+    assert.ok(!home.includes('RPA Control'), 'no word of RPA Control');
     const list = await page('/console/queues');
     assert.equal(list.status, 200, list.body.slice(0, 300));
     assert.ok(!list.body.includes(QUEUES_DEPRECATED));

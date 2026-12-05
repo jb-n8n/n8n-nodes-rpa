@@ -18,7 +18,10 @@
 import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { listPools } from './admin.mjs';
 import { foldName } from './names.mjs';
-import { PRODUCT } from './role.mjs';
+import { ROLES } from './role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
 
 const UNAUTHORIZED = 'The client key is not valid.';
 
