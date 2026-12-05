@@ -1,0 +1,27 @@
+{{- include "rpa-browser.validate" . }}
+{{- if .Values.queue.enabled }}
+# The service listener: n8n's HTTPS address inside the cluster (443, TLS in the pod), https://<release>-queue.<namespace>
+# .svc.cluster.local unless queue.publicHosts names another. ClusterIP only: no load balancer, no Ingress, no proxy, and
+# its NetworkPolicy admits n8n's pods only. With two replicas both are endpoints, never sticky: the one that does not
+# lead answers 503 not_leader with Retry-After: 1 and n8n retries.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rpa-browser.fullname" . }}-queue
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.componentLabels" (dict "root" . "key" "queue" "component" "queue") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "rpa-browser.componentSelectorLabels" (dict "root" . "key" "queue") | nindent 4 }}
+  ports:
+    - name: service
+      port: 443
+      targetPort: service
+      protocol: TCP
+{{- if .Values.networkPolicy.enabled }}
+---
+{{- include "rpa-browser.componentAdminService" (dict "root" . "key" "queue") }}
+{{- end }}
+{{- end }}

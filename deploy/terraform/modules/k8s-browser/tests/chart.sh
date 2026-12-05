@@ -63,6 +63,10 @@ for vars in "$HERE"/values/*.tfvars; do
       expect "the collector's Authorization value as a file" 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE'; expect "the console" 'RPA_CONTROL_OIDC_ISSUER'
       expect "RPA Control by the browser's tag" 'image: "ghcr.io/jb-n8n/rpa-control:1.63.0"$'
       expect "the source ranges as the service listener's peers" 'cidr: 198.51.100.0/24' ;;
-    *) refuse "RPA Control without control" 'rpa-control' ;;
+    queue) expect "the RPA Queue Deployment" '^  name: rpa-browser-queue$'; expect "its migration Job" '^  name: rpa-browser-queue-migrate$'
+      expect "RPA Queue by the browser's tag" 'image: "ghcr.io/jb-n8n/rpa-queue:1.63.0"$'; expect "TLS in the pod" 'RPA_QUEUE_TLS_CERT_FILE'
+      expect "the Service's name as the address" 'value: "rpa-browser-queue.rpa.svc.cluster.local"'; expect "audit delivery" 'RPA_QUEUE_AUDIT_URL'
+      expect "RPA Control beside it" '^  name: rpa-browser-control$' ;;
+    *) refuse "RPA Control without control" 'rpa-control'; refuse "RPA Queue without queue" 'rpa-queue' ;;
   esac
 done

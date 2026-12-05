@@ -8,7 +8,8 @@
 #   4. assert.mjs: policy facts on the rendered objects (metadata address, ingress, drain, scalers and the KEDA demand
 #      query, token, ports, and with control.enabled RPA Control's secrets as files, one and two replicas (rollout,
 #      anti-affinity, budget), probes (the image's health check with control.tls.postQuantum require), Services,
-#      NetworkPolicies, migration Job)
+#      NetworkPolicies, migration Job), and with queue.enabled RPA Queue's (RPA_QUEUE_* settings only, n8n's pods the only
+#      peers of its service listener, no selector shared with the browser or RPA Control)
 # Needs helm (3.x or 4.x), kubeconform and node; kubeconform downloads schemas, so it needs the network (cached after).
 set -euo pipefail
 
@@ -217,6 +218,33 @@ must_fail 'control: a metadata address as the identity provider' 'control.consol
 must_fail 'control: a metadata range as the audit collector' 'control.networkPolicy.audit.to.*metadata' "${CONTROL[@]}" \
   --set 'control.networkPolicy.audit.to[0].ipBlock.cidr=169.254.169.254/32'
 
+# RPA Queue (queue.enabled): the same rules as RPA Control's, without the machines' keys, and a database, certificate and
+# admin key of its own beside RPA Control.
+QUEUE=(-f "$HERE/values/queue.yaml")
+BOTH=(-f "$HERE/values/control-pod.yaml" -f "$HERE/values/control-queue.yaml")
+must_fail 'queue: no certificate' 'queue.tls.existingSecret is required: a kubernetes.io/tls Secret whose certificate names rpa-browser-queue.rpa.svc.cluster.local' \
+  "${QUEUE[@]}" --set queue.tls.existingSecret=
+must_fail 'queue: no database' 'queue.database.urlSecret.name is required' "${QUEUE[@]}" --set queue.database.urlSecret.name=
+must_fail 'queue: three replicas past the schema' 'queue.replicas must be 1 or 2' "${QUEUE[@]}" --skip-schema-validation --set queue.replicas=3
+must_fail 'queue: two replicas without the NetworkPolicy' 'queue.replicas 2 needs networkPolicy.enabled' "${QUEUE[@]}" \
+  --set networkPolicy.enabled=false --set queue.serviceMonitor.enabled=false
+must_fail 'queue: no database peer behind the NetworkPolicy' 'queue.networkPolicy.database.to is required' "${QUEUE[@]}" --set queue.networkPolicy.database.to=null
+must_fail "queue: RPA Control's database" 'RPA Queue and RPA Control each need a database of their own' "${BOTH[@]}" \
+  --set queue.database.urlSecret.name=rpa-control-db-app
+must_fail "queue: RPA Control's owner role" 'RPA Queue and RPA Control each need a database of their own' "${BOTH[@]}" \
+  --set queue.database.migrate.urlSecret.name=rpa-control-db-owner
+must_fail "queue: RPA Control's certificate" 'RPA Queue needs a certificate of its own' "${BOTH[@]}" --set queue.tls.existingSecret=rpa-control-tls
+must_fail "queue: RPA Control's admin key" 'RPA Queue needs an admin key of its own' "${BOTH[@]}" --set queue.adminKey.existingSecret=rpa-control-admin-key
+must_fail 'queue: an address range as an n8n peer' 'queue.networkPolicy.service.from.*(ipBlock|additional)' "${QUEUE[@]}" \
+  --set-json 'queue.networkPolicy.service.from=[{"ipBlock":{"cidr":"10.0.0.0/8"}}]'
+must_fail 'queue: every pod as an n8n peer' 'queue.networkPolicy.service.from \(other n8n pods, by their labels\)' "${QUEUE[@]}" \
+  --set-json 'queue.networkPolicy.service.from=[{"podSelector":{}}]'
+for key in approveNewMachines requirePolicy trustedProxies service ingress; do
+  must_fail "queue: no $key (the machines' only)" "/queue.*additional properties '$key' not allowed" "${QUEUE[@]}" --set-json "queue.$key=true"
+done
+must_fail 'queue: no TLS mode (TLS is always in the pod)' "/queue/tls.*additional properties 'mode' not allowed" "${QUEUE[@]}" --set queue.tls.mode=proxy
+must_fail 'queue: a database URL as a value' 'queue.database.*(url|additional)' "${QUEUE[@]}" --set queue.database.url=postgres://x
+
 echo "== defaults"
 # Two browser pods by default, with a fixed count as with an autoscaler (autoscaling.min, asserted in assert.mjs).
 helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" --set autoscaling.mode=none >"$WORK/fixed.yaml"
@@ -286,6 +314,18 @@ echo "ok: control.tls.postQuantum prefer renders as before, probes byte for byte
 helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/before.yaml"
 ! grep -q 'rpa-control' "$WORK/before.yaml" || { echo "render.sh: control.enabled false must render nothing of RPA Control" >&2; exit 1; }
 echo "ok: control off renders no RPA Control object"
+# queue.enabled false (the default) renders no RPA Queue object; with RPA Queue on, RPA Control's objects are byte for
+# byte as without it, and RPA Queue's address is its Service in the cluster.
+! grep -q 'rpa-queue\|RPA_QUEUE_' "$WORK/before.yaml" || { echo "render.sh: queue.enabled false must render nothing of RPA Queue" >&2; exit 1; }
+helm template rpa "$CHART" --namespace rpa "${BOTH[@]}" >"$WORK/control-queue-all.yaml"
+not_queue() { # the rendered documents of $1 that are not RPA Queue's
+  node -e 'const fs = require("node:fs"); process.stdout.write(fs.readFileSync(process.argv[1], "utf8").split(/^---$/m).filter((d) => !/app\.kubernetes\.io\/name: rpa-queue$/m.test(d)).join("---"))' "$1"
+}
+cmp -s <(not_queue "$WORK/control-default.yaml") <(not_queue "$WORK/control-queue-all.yaml") \
+  || { echo "render.sh: with queue.enabled RPA Control's objects must render as without it" >&2; exit 1; }
+grep -A1 'name: RPA_QUEUE_PUBLIC_HOSTS' "$WORK/control-queue-all.yaml" | grep -q 'value: "rpa-queue.rpa.svc.cluster.local"' \
+  || { echo "render.sh: an empty queue.publicHosts must be the Service's name in the cluster" >&2; exit 1; }
+echo "ok: queue off renders no RPA Queue object; with it on, RPA Control renders as before"
 # Without control.audit.url nothing changes: the render is the same as with no audit values at all.
 helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.audit.url= --set control.audit.hmacKeySecret.name= \
   --set control.audit.authorizationSecret.name= --set control.audit.caConfigMap.name= --set control.networkPolicy.audit.to=null \

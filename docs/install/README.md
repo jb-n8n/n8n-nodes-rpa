@@ -37,7 +37,9 @@ Windows package for desktop bots.
 4. **RPA Control**, for work queues and desktop bots: the image `ghcr.io/jb-n8n/rpa-control:0.3.0`. In the compose
    stack, once its secret files and certificate are made, `docker compose --profile control up --build -d` adds it and
    its PostgreSQL ([RPA Control: install](rpa-control.md), and [Work queues only](rpa-control.md#work-queues-only));
-   with the Helm chart or on Amazon ECS: [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md).
+   with the Helm chart or on Amazon ECS: [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md). On
+   Kubernetes and on Amazon ECS the work queues are in RPA Queue: [RPA Queue on Kubernetes](rpa-queue-kubernetes.md)
+   with the same chart, [RPA Queue on Amazon ECS](rpa-queue-ecs.md) with a module of its own.
 5. **The Windows package**, for desktop bots: from the GitHub Release `desktop-v0.3.0`, download `Get-Rpa.ps1`, check
    it with `gh attestation verify`, and run `.\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt`
    as administrator, with an enrollment token from RPA Control. For many machines, push the MSI

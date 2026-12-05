@@ -60,7 +60,7 @@ locals {
 
 resource "aws_iam_role" "execution" {
   name        = "${var.name}-execution"
-  description = "ECS starts the RPA Control task with this role: its secrets, logs, image pull."
+  description = "ECS starts the ${local.product} task with this role: its secrets, logs, image pull."
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -85,7 +85,7 @@ resource "aws_iam_role" "migrate_execution" {
   count = local.migrate ? 1 : 0
 
   name        = "${var.name}-migrate-execution"
-  description = "ECS starts the RPA Control migration task with this role: the owner role's secret, logs, image pull."
+  description = "ECS starts the ${local.product} migration task with this role: the owner role's secret, logs, image pull."
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{

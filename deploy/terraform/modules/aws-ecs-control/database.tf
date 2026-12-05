@@ -23,7 +23,7 @@ resource "aws_security_group" "db" {
   count = var.rds == null ? 0 : 1
 
   name        = "${var.name}-db"
-  description = "RPA Control database: from the RPA Control task only"
+  description = "${local.product} database: from the ${local.product} task only"
   vpc_id      = local.vpc_id
   tags        = merge(var.tags, { Name = "${var.name}-db" })
 }
@@ -32,7 +32,7 @@ resource "aws_vpc_security_group_ingress_rule" "db_from_task" {
   count = var.rds == null ? 0 : 1
 
   security_group_id            = aws_security_group.db[0].id
-  description                  = "RPA Control"
+  description                  = local.product
   referenced_security_group_id = aws_security_group.task.id
   ip_protocol                  = "tcp"
   from_port                    = var.database_port
@@ -63,7 +63,7 @@ resource "aws_db_parameter_group" "this" {
 
   name_prefix = "${var.name}-"
   family      = "postgres${local.rds_major}"
-  description = "RPA Control database: post-quantum (hybrid ML-KEM) TLS key exchange first"
+  description = "${local.product} database: post-quantum (hybrid ML-KEM) TLS key exchange first"
   tags        = var.tags
 
   parameter {
@@ -98,8 +98,8 @@ resource "aws_db_instance" "this" {
   storage_type                = "gp3"
   storage_encrypted           = true
   kms_key_id                  = var.rds.kms_key_arn
-  db_name                     = "rpa_control"
-  username                    = "rpa_control_admin"
+  db_name                     = local.database_name
+  username                    = "${local.database_name}_admin"
   manage_master_user_password = true
   port                        = var.database_port
   db_subnet_group_name        = aws_db_subnet_group.this[0].name
@@ -130,7 +130,7 @@ resource "aws_secretsmanager_secret" "role" {
   for_each = var.rds == null ? toset([]) : toset(["app", "owner"])
 
   name_prefix = "${var.name}-db-${each.key}-"
-  description = "Password of the RPA Control database role rpa_control_${each.key} (${var.name})."
+  description = "Password of the ${local.product} database role ${local.database_name}_${each.key} (${var.name})."
   kms_key_id  = var.rds.kms_key_arn
   tags        = var.tags
 }
