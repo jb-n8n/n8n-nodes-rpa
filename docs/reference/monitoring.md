@@ -114,6 +114,8 @@ machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `r
 | `rpa_queue_feeds_limit{feeds}` | The limit on runs at once of what the queues feed, by `feeds`: `browser` (the browser service) or `pool:<name>` (a Windows pool) |
 | `rpa_queue_feeds_in_progress{feeds}` | Items in progress across the queues that feed it |
 | `rpa_queue_feeds_demand{feeds}` | Items in progress plus items ready now, across the queues that feed it (deferred items and items in review are left out) |
+| `rpa_queue_feeds_may_run{feeds}` | The most runs at once now: the limit, or for a Windows pool whose machines RPA Queue follows, the smaller of the limit and what the machines can take now. On the replica that leads |
+| `rpa_queue_feeds_read_up{feeds}` | For a Windows pool RPA Queue follows only: `1` when its last read of the pool from RPA Control is good, else `0`. On the replica that leads |
 | `rpa_queue_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set) |
 | `rpa_queue_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery, and kept |
 | `rpa_queue_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
@@ -126,6 +128,11 @@ are in progress than the limit, so work beyond the limit waits in RPA Queue, not
 limit for a while means work waits for runs at once. A person raises the limit with `control feeds set` once the
 browser service or the pool can take more ([Scaling](../guides/scaling.md)). After a lower limit, in progress can stay
 above it for a while: the runs in progress end, and nothing more is handed out until fewer are in progress.
+
+Two more `feeds` series exist when RPA Queue follows a Windows pool's machines (`RPA_QUEUE_CONTROL_URL`,
+[RPA Queue and RPA Control](../../images/control/README.md)). `rpa_queue_feeds_may_run` at 0 while the pool's limit is
+above 0 means no machine of the pool can take a run now, and its items wait untouched. `rpa_queue_feeds_read_up` at 0
+means RPA Queue cannot follow the pool, and nothing is handed out to it until it can: `feeds list` says why.
 
 ## Load the files
 

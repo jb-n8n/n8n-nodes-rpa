@@ -214,9 +214,11 @@ describe('npx n8n-nodes-rpa control', () => {
   });
 
   it('feeds list: what the queues feed, in columns under a header as the image\'s command line has them; only the fields shown are passed on', async () => {
+    const unreachable = 'RPA Control cannot be reached or did not answer in time: nothing is handed out to this pool until it answers.';
     const feeds = [
-      { feeds: 'browser', limit: 40, inProgress: 12, ready: 3, queues: ['invoices', 'orders'], setAt: '2026-12-03T09:00:00.000Z', setBy: 'admin-key' },
-      { feeds: 'pool:finance', limit: 4, inProgress: 4, ready: 0, queues: [], setAt: '2026-12-03T09:00:00.000Z', setBy: 'console:ada' },
+      { feeds: 'browser', limit: 40, inProgress: 12, ready: 3, queues: ['invoices', 'orders'], setAt: '2026-12-03T09:00:00.000Z', setBy: 'admin-key', followed: false, machinesOnline: null, mayRunNow: 40 },
+      { feeds: 'pool:finance', limit: 4, inProgress: 4, ready: 0, queues: [], setAt: '2026-12-03T09:00:00.000Z', setBy: 'console:ada', followed: true, machinesOnline: 3, mayRunNow: 3, state: 'answered' },
+      { feeds: 'pool:night', limit: 1, inProgress: 0, ready: 7, queues: ['reports'], setAt: '2026-12-03T09:00:00.000Z', setBy: 'admin-key', followed: true, machinesOnline: null, mayRunNow: 0, state: 'unreachable', stateText: unreachable },
     ];
     let body: unknown = { feeds };
     answer = () => ({ status: 200, body });
@@ -224,14 +226,17 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(r.code).toBe(EXIT.ok);
     expect(seen).toEqual([{ method: 'GET', path: '/v1/admin/feeds', authorization: `Bearer ${ADMIN_KEY}`, body: undefined }]);
     expect(r.out).toBe([
-      'FEEDS         RUNS AT ONCE  IN PROGRESS  READY  QUEUES',
-      'browser       40            12           3      invoices,orders',
-      'pool:finance  4             4            0      -',
+      'FEEDS         RUNS AT ONCE  IN PROGRESS  READY  QUEUES           MAY RUN NOW  MACHINES ONLINE',
+      'browser       40            12           3      invoices,orders  40           -',
+      'pool:finance  4             4            0      -                3            3',
+      'pool:night    1             0            7      reports          0            -',
+      '',
+      `pool:night: ${unreachable}`,
       '',
     ].join('\n'));
     expect(r.err).toBe('');
     const json = await control('feeds', 'list', '--json', ...auth());
-    expect(JSON.parse(json.out)).toEqual({ ok: true, command: 'control feeds list', data: { feeds: feeds.map(({ setAt, setBy, ...f }) => f) } });
+    expect(JSON.parse(json.out)).toEqual({ ok: true, command: 'control feeds list', data: { feeds: feeds.map(({ setAt, setBy, followed, state, ...f }) => f) } });
     for (const shown of [r.out + r.err, json.out + json.err]) for (const s of [ADMIN_KEY, 'console:ada']) expect(shown).not.toContain(s);
     body = { feeds: [] };
     expect((await control('feeds', 'list', ...auth())).out).toBe('No queue feeds anything yet: npx n8n-nodes-rpa control queue create <name> --feeds browser|pool:<name> --limit <n> makes the first.\n');
@@ -328,7 +333,11 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(cli).toContain("throw new UsageError('feeds set needs --limit <n>: the most runs at once')");
     expect(cli).toContain("return ['POST', '/v1/admin/feeds', { feeds, limit: limitOf(flags.limit) }];");
     expect(cli).toContain("'No queue feeds anything yet: queue create <name> --feeds browser|pool:<name> --limit <n> makes the first.'");
-    expect(cli).toContain("[['FEEDS', 'RUNS AT ONCE', 'IN PROGRESS', 'READY', 'QUEUES'], ...feeds.map((f) => [f.feeds, f.limit, f.inProgress, f.ready, f.queues.join(',') || '-'])]");
+    expect(cli).toContain("const table = [['FEEDS', 'RUNS AT ONCE', 'IN PROGRESS', 'READY', 'QUEUES', 'MAY RUN NOW', 'MACHINES ONLINE'],");
+    expect(cli).toContain("...feeds.map((f) => [f.feeds, f.limit, f.inProgress, f.ready, f.queues.join(',') || '-', f.mayRunNow ?? '-', f.machinesOnline ?? '-'])]");
+    expect(cli).toContain("const states = feeds.filter((f) => typeof f.stateText === 'string').map((f) => `${f.feeds}: ${f.stateText}`);");
+    // The sentence the fake answer above carries is one RPA Queue says (pool-read.mjs STATE_TEXTS, with the services' names filled in).
+    expect(image('src/pool-read.mjs')).toContain('unreachable: `${CONTROL} cannot be reached or did not answer in time: nothing is handed out to this pool until it answers.`');
     expect(cli).toContain('if (!json.changed) return `${json.feeds} takes ${json.limit} runs at once already: nothing changed.`;');
     expect(cli).toContain("const lower = json.limit < json.from ? ' The runs in progress go on: claims hand out nothing more until fewer are in progress.' : '';");
     expect(cli).toContain('return `${json.feeds} takes ${json.limit} runs at once now (it was ${json.from}).${lower}`;');

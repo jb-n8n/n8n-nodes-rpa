@@ -23,6 +23,7 @@ import {
   age, COUNT_CAP, feedsBody, pageQueues, queueForm, queuePageQuery, queuesBody, resolveBody, resolveChoices, REVIEW_REASONS, reviewBody, reviewQuery, shownCount,
 } from '../src/console/pages/queues.mjs';
 import { PAGE_SIZE } from '../src/console/pages/ui.mjs';
+import { STATE_TEXTS } from '../src/pool-read.mjs';
 import { CONSOLE_RIGHTS, createSession, SESSION_COOKIE } from '../src/console/session.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { get, LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
@@ -107,16 +108,18 @@ test('what the queues feed (RPA Queue): a Feeds column, and per thing fed the ru
     { name: 'old', feeds: null, counts: {}, oldestReady: null },
   ];
   const feeds = [
-    { feeds: 'browser', limit: 4, inProgress: 3, ready: 12, queues: ['invoices', 'orders'] },
-    { feeds: `pool:${HOSTILE}`, limit: 2, inProgress: 0, ready: 0, queues: [] },
+    { feeds: 'browser', limit: 4, inProgress: 3, ready: 12, queues: ['invoices', 'orders'], followed: false, machinesOnline: null, mayRunNow: 4 },
+    { feeds: `pool:${HOSTILE}`, limit: 2, inProgress: 0, ready: 0, queues: [], followed: false, machinesOnline: null, mayRunNow: 2, state: 'not_followed', stateText: STATE_TEXTS.not_followed },
   ];
   const body = (session) => htmlText(queuesBody({ queues, total: 2, query: firstPage, nowMs: NOW, feeds, session, product: 'RPA Queue' }));
   const a = body(admin);
   assert.match(a, /<th scope="col">Failed<\/th><th scope="col">Feeds<\/th><\/tr>/, 'the Feeds column comes last');
   assert.match(a, /<th scope="row">invoices<\/th>.*<td><code>browser<\/code><br><span class="muted">the browser service<\/span><\/td>/s);
   assert.match(a, /<th scope="row">old<\/th>.*<td><span class="muted">nothing<\/span><\/td>/s, 'a queue made before feeds nothing');
-  assert.match(a, /<th scope="col">Feeds<\/th><th scope="col">Runs at once<\/th><th scope="col">In progress<\/th><th scope="col">Ready<\/th><th scope="col">Queues<\/th><th scope="col">Change<\/th>/);
-  assert.match(a, /<th scope="row"><code>browser<\/code><br><span class="muted">the browser service<\/span><\/th><td>4<\/td><td>3<\/td><td>12<\/td><td>invoices, orders<\/td>/);
+  assert.match(a, /<th scope="col">Feeds<\/th><th scope="col">Runs at once<\/th><th scope="col">May run now<\/th><th scope="col">Machines online<\/th><th scope="col">In progress<\/th><th scope="col">Ready<\/th><th scope="col">Queues<\/th><th scope="col">Change<\/th>/);
+  assert.match(a, /<th scope="row"><code>browser<\/code><br><span class="muted">the browser service<\/span><\/th><td>4<\/td><td>4<\/td><td><span class="muted">not a pool<\/span><\/td><td>3<\/td><td>12<\/td><td>invoices, orders<\/td>/);
+  assert.match(a, /<\/th><td>2<\/td><td>2<\/td><td><span class="muted">not followed<\/span><\/td><td>0<\/td><td>0<\/td>/, 'a pool not followed: its limit alone');
+  assert.doesNotMatch(a, /machines are followed, what may run now/, 'no pool is followed: no word about it');
   assert.match(a, /<form class="inline" method="post" action="\/console\/queues\/feeds"><input type="hidden" name="csrf" value="c{43}"><input type="hidden" name="feeds" value="browser">/);
   assert.match(a, /<form class="make" method="post" action="\/console\/queues"/);
   assert.match(a, /A lower limit stops no run/);
@@ -125,9 +128,22 @@ test('what the queues feed (RPA Queue): a Feeds column, and per thing fed the ru
     const v = body(session);
     assert.doesNotMatch(v, /method="post"|>Change</, session.role);
     assert.match(v, /making a queue and changing the runs at once needs the admin role/, session.role);
-    assert.match(v, /<td>4<\/td><td>3<\/td><td>12<\/td>/, `${session.role} sees the numbers`);
+    assert.match(v, /<td>4<\/td><td>4<\/td><td><span class="muted">not a pool<\/span><\/td><td>3<\/td><td>12<\/td>/, `${session.role} sees the numbers`);
   }
   assert.match(htmlText(feedsBody({ feeds: [], session: admin })), /No queue feeds anything yet/);
+  // A pool whose machines are followed: what may run now and the machines online, and the state in words when it
+  // cannot be followed, escaped as everything else.
+  const followed = htmlText(feedsBody({
+    feeds: [
+      { feeds: 'pool:finance', limit: 3, inProgress: 1, ready: 4, queues: ['payroll'], followed: true, machinesOnline: 2, mayRunNow: 2, state: 'answered' },
+      { feeds: `pool:${HOSTILE}`, limit: 3, inProgress: 0, ready: 1, queues: [], followed: true, machinesOnline: null, mayRunNow: 0, state: 'unreachable', stateText: STATE_TEXTS.unreachable },
+    ],
+    session: viewer,
+  }));
+  assert.match(followed, /<code>pool:finance<\/code><br><span class="muted">Windows pool finance<\/span><\/th><td>3<\/td><td>2<\/td><td>2<\/td><td>1<\/td><td>4<\/td><td>payroll<\/td>/);
+  assert.match(followed, /<\/th><td>3<\/td><td>0<br><span class="muted">RPA Control cannot be reached or did not answer in time: nothing is handed out to this pool until it answers\.<\/span><\/td><td><span class="muted">unknown<\/span><\/td>/);
+  assert.match(followed, /For a Windows pool whose machines are followed, what may run now is the smaller of the runs at once and what its machines online can take now/);
+  assertEscaped(followed, 'what the queues feed, followed');
   // RPA Control: no Feeds column and no form.
   const control = htmlText(queuesBody({ queues, total: 2, query: firstPage, nowMs: NOW }));
   assert.doesNotMatch(control, /Feeds|method="post"/);

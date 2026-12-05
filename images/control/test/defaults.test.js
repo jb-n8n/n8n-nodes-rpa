@@ -9,7 +9,7 @@ import { createLogger } from '../src/log.mjs';
 import { METRICS_DEFAULTS } from '../src/metrics.mjs';
 import { ADD_TURNS } from '../src/queues.mjs';
 import { DATABASE_TIMEOUTS, STOP_LIMITS } from '../src/server.mjs';
-import { ENROLL_LIMITS } from '../protocol/limits.mjs';
+import { ENROLL_LIMITS, QUEUE_POOL_READ } from '../protocol/limits.mjs';
 
 test('default limits and timeouts', () => {
   const table = [
@@ -40,6 +40,10 @@ test('default limits and timeouts', () => {
     ['stop: log lines flushed within', STOP_LIMITS.flushMs, 1_000],
     ['enrollment: body read at most (bytes)', ENROLL_LIMITS.maxBodyBytes, 16_384],
     ['queues: adds read and worked at once', ADD_TURNS, 2],
+    ['pool read: RPA Control asked every', QUEUE_POOL_READ.intervalMs, 3_000],
+    ['pool read: one request ended after', QUEUE_POOL_READ.requestTimeoutMs, 5_000],
+    ['pool read: an answer used for at most', QUEUE_POOL_READ.freshMs, 15_000],
+    ['pool read: an answer read at most (bytes)', QUEUE_POOL_READ.maxAnswerBytes, 65_536],
   ];
   for (const [name, actual, expected] of table) assert.equal(actual, expected, name);
 

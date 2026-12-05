@@ -47,7 +47,10 @@
 // two replicas from ever handing out more than the limit together. Whatever frees a place or changes the share-out (a
 // complete, a defer, a claim given back, a lock that ran out, a resolve, a raised limit, a queue that stops taking part)
 // wakes the waiting claims of every queue of the target. A lowered limit cancels nothing: nothing is handed out until
-// the count has fallen under it. A queue that feeds nothing (RPA Control's) is claimed as before.
+// the count has fallen under it. A queue that feeds nothing (RPA Control's) is claimed as before. For a Windows pool
+// whose machines RPA Queue follows (pool-read.mjs), what is handed out is held under the smaller of the limit and what
+// the pool's machines can take now, read from memory under the target's lock (0 while the pool cannot be followed:
+// nothing is handed out and nothing is spent); when that may have risen, the claims of the pool's queues are woken.
 //
 // The long poll runs on the replica that leads (the other answers 503 not_leader before any of this runs) and holds no
 // database connection while it waits: a waiting claim is a promise in memory, woken when an item of its queue may have
@@ -355,19 +358,21 @@ function sizeRefusal(err, field) {
  *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[] } | undefined>,
  *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
  *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number,
- *   crowded?: () => Promise<boolean>, role?: typeof IMAGE_ROLE, claimGraceMs?: number }} options role: the service's
+ *   crowded?: () => Promise<boolean>, role?: typeof IMAGE_ROLE, claimGraceMs?: number,
+ *   follow?: ReturnType<typeof import('./pool-read.mjs').createPoolRead> }} options role: the service's
  *   (config.role), whose name the messages give (the image's unless given); claimGraceMs: how long a queue keeps its turn
  *   after its last claim with room ended (QUEUE_TARGETS.claimGraceMs; tests make it short); pool: reads;
  *   writes: the leader's checked writes (leader.mjs fenced); actor: who the sweeper's events name (the replica); now:
  *   the wall clock the defer window is checked against; sweepMs: how often the sweeper runs (0: only when sweep() is
  *   called); sweepLimits: a round's batch, batches and time per job (tests make them small); clock: the monotonic
  *   clock a job's time is measured on; crowded: whether the service listener keeps its last connections for short
- *   requests now (http.mjs createListener's crowded; never, when absent)
+ *   requests now (http.mjs createListener's crowded; never, when absent); follow: RPA Queue's read of the machines of
+ *   the Windows pools its queues feed (pool-read.mjs; without it every target has its limit alone)
  */
 export function createQueues({
   pool, writes, log, lookupClientKey, audit, leading = () => true, actor = () => 'replica:unknown', now = Date.now, sweepMs = SWEEP.intervalMs,
   sweepLimits = SWEEP, clock = () => performance.now(), crowded = async () => false, role = IMAGE_ROLE,
-  claimGraceMs = QUEUE_TARGETS.claimGraceMs,
+  claimGraceMs = QUEUE_TARGETS.claimGraceMs, follow,
 }) {
   const texts = queueMessages(role);
   /** Waiting claims: { queue (folded name), target (its name as stored, or undefined), wake(reason) }. */
@@ -494,10 +499,16 @@ export function createQueues({
   }
 
   /**
-   * How many runs a target takes at once now: its limit. The one place a second, lower number joins it later (the live
-   * count of a pool's machines): the claim takes the smaller.
+   * How many runs a target takes at once now, given the items in progress across its queues: its limit, and for a
+   * Windows pool whose machines RPA Queue follows (pool-read.mjs) the smaller of that and what the pool's machines can
+   * take now (0 while the pool cannot be followed). Read from memory, under the claim's lock: no network call.
    */
-  const placesOf = (target) => target.run_limit;
+  const placesOf = (target, inProgress) => (follow === undefined ? target.run_limit : Math.min(target.run_limit, follow.places(target.name, inProgress)));
+  // What a pool's machines can take may have risen: the claims waiting on its queues look again.
+  follow?.onRise((target) => wakeTarget(target));
+
+  /** What `feeds list`, the admin API and the console show: each thing fed with what it may run now (pool-read.mjs view). */
+  const feedsNow = (list) => (follow === undefined ? list : list.map((f) => ({ ...f, ...follow.view(f.feeds, f.limit, f.inProgress) })));
 
   /** The client key of a request, or throws Refused 401 (looked up before anything else of the request). */
   async function clientOf(req) {
@@ -618,7 +629,7 @@ export function createQueues({
       )).rows[0];
       if (target === undefined) return [];
       const busy = (await c.query(TARGET_IN_PROGRESS_SQL, [target.queues ?? []])).rows[0].n;
-      const free = placesOf(target) - busy;
+      const free = placesOf(target, busy) - busy;
       if (free <= 0) return [];
       const rooms = roomsOf(queue.target);
       // This claim's own queue takes part with its room (its seat has it), whatever else holds.
@@ -1087,7 +1098,8 @@ export function createQueues({
   /**
    * Adds the review routes and the routes of what queues feed to the admin listener, behind the admin key (guarded,
    * withBody: admin.mjs):
-   *   GET  /v1/admin/feeds                      each target: its limit, queues, items in progress and ready (targets.mjs)
+   *   GET  /v1/admin/feeds                      each target: its limit, queues, items in progress and ready (targets.mjs),
+   *                                             and what it may run now, with a pool's machines online and state (feedsNow)
    *   POST /v1/admin/feeds  { feeds, limit }    sets a target's limit (setLimit)
    * In RPA Control (no new queues) both are refused 409 queues_moved, after a body that is wrong in itself is refused 400.
    * @param {any} admin the admin listener
@@ -1139,7 +1151,7 @@ export function createQueues({
     })));
     admin.route('GET', '/v1/admin/feeds', guarded('feeds.list', async (req, res, ctx) => {
       if (!role.newQueues) return ctx.error(409, 'queues_moved', QUEUES_MOVED);
-      return ctx.json(200, { feeds: await listTargets(pool) });
+      return ctx.json(200, { feeds: feedsNow(await listTargets(pool)) });
     }));
     admin.route('POST', '/v1/admin/feeds', guarded('feeds.set', withBody(async (body, ctx) => {
       const feeds = parseFeeds(body.feeds);
@@ -1183,6 +1195,8 @@ export function createQueues({
     resolve,
     /** setLimit(db, feeds, limit, by): a target's limit on runs at once (the console's Queues page). */
     setLimit,
+    /** feedsNow(list): listTargets' rows with what each may run now (the console's Queues page). */
+    feedsNow,
     sweep,
     notify,
     /** Claims waiting now (all keys). */

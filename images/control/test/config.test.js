@@ -2,12 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { createPrivateKey } from 'node:crypto';
 import { loadConfig, ConfigError, SETTINGS, KUBERNETES_SERVICE_LINK, closeSetting, kubernetesServiceLink, settingsOf, POST_QUANTUM_GROUPS, postQuantumRuntime, serviceTlsOptions } from '../src/config.mjs';
+import { newSecret } from '../protocol/messages.mjs';
 import { IMAGE_ROLE, ROLES } from '../src/role.mjs';
 import { testCertificate } from './tls-helpers.js';
 
@@ -427,9 +428,99 @@ test('no setting of RPA Queue can be mistaken for a Kubernetes service link, and
   }
   assert.deepEqual(
     Object.keys(settings).map((n) => n.slice('RPA_QUEUE_'.length)),
-    Object.keys(SETTINGS).map((n) => n.slice('RPA_CONTROL_'.length)).filter((n) => n !== 'REQUIRE_POLICY' && n !== 'APPROVE_NEW_MACHINES'),
-    'the same settings as RPA Control, but those of the machine side',
+    [
+      ...Object.keys(SETTINGS).map((n) => n.slice('RPA_CONTROL_'.length)).filter((n) => n !== 'REQUIRE_POLICY' && n !== 'APPROVE_NEW_MACHINES'),
+      'CONTROL_URL', 'CONTROL_KEY_FILE', 'CONTROL_CA_FILE',
+    ],
+    'the same settings as RPA Control, but those of the machine side, and its own three for following the pools\' machines',
   );
+});
+
+// ---- RPA Queue follows the machines of the pools its queues feed: RPA_QUEUE_CONTROL_URL, _KEY_FILE, _CA_FILE ----
+
+const CONTROL_KEY = newSecret('clientKey');
+const CONTROL_CA = testCertificate('rpa-control.example.com').cert;
+const followEnv = { ...queueBase, RPA_QUEUE_CONTROL_URL: 'https://rpa-control.example.com', RPA_QUEUE_CONTROL_KEY_FILE: '/run/secrets/control-key' };
+const followFiles = (key = `${CONTROL_KEY}@rpa-control.example.com`, more = {}) => ({ ...baseFiles, '/run/secrets/control-key': `${key}\n`, ...more });
+
+/** As refused, and the message holds no part of the key either. */
+function refusedFollow(fn, re) {
+  refused(fn, re);
+  assert.throws(fn, (err) => !err.message.includes(CONTROL_KEY) && !err.message.includes(CONTROL_KEY.slice('rpa_ck_'.length)));
+}
+
+test('RPA Queue without RPA_QUEUE_CONTROL_URL follows no pool: a pool has its limit alone', () => {
+  assert.equal(loadQueue(queueBase).poolRead, undefined);
+  assert.equal('poolRead' in load(base), false, 'RPA Control has no such settings');
+});
+
+test('RPA_QUEUE_CONTROL_URL with the read-only key from a file, and a private CA: the key is never shown', () => {
+  const c = loadQueue({ ...followEnv, RPA_QUEUE_CONTROL_CA_FILE: '/run/secrets/control-ca.pem' }, followFiles(undefined, { '/run/secrets/control-ca.pem': CONTROL_CA }));
+  assert.equal(c.poolRead.url, 'https://rpa-control.example.com');
+  assert.equal(c.poolRead.host, 'rpa-control.example.com');
+  assert.equal(c.poolRead.key, CONTROL_KEY, 'the key alone, without its address');
+  assert.equal(c.poolRead.ca, CONTROL_CA.trim());
+  assert.ok(Object.isFrozen(c.poolRead));
+  assert.deepEqual(c.warnings, []);
+  for (const shown of [JSON.stringify(c), inspect(c, { depth: 5 }), String(c.poolRead), inspect(c.poolRead)]) {
+    assert.ok(!shown.includes(CONTROL_KEY.slice('rpa_ck_'.length)), shown);
+  }
+  // Without a CA: the public CAs. The port 443 is the same as none, on either side.
+  const plain = loadQueue({ ...followEnv, RPA_QUEUE_CONTROL_URL: 'https://RPA-Control.example.com:443/' }, followFiles(`${CONTROL_KEY}@rpa-control.example.com:443`));
+  assert.equal(plain.poolRead.url, 'https://rpa-control.example.com');
+  assert.equal(plain.poolRead.ca, undefined);
+  const port = loadQueue({ ...followEnv, RPA_QUEUE_CONTROL_URL: 'https://10.0.0.5:8443' }, followFiles(`${CONTROL_KEY}@10.0.0.5:8443`));
+  assert.equal(port.poolRead.url, 'https://10.0.0.5:8443');
+});
+
+test('RPA_QUEUE_CONTROL_URL and its key: what is refused, in one sentence that names the setting and never the key', () => {
+  refusedFollow(() => loadQueue({ ...queueBase, RPA_QUEUE_CONTROL_KEY_FILE: '/run/secrets/control-key' }, followFiles()), /^RPA_QUEUE_CONTROL_KEY_FILE is set without RPA_QUEUE_CONTROL_URL/);
+  refusedFollow(() => loadQueue({ ...queueBase, RPA_QUEUE_CONTROL_CA_FILE: '/run/secrets/control-ca.pem' }, followFiles()), /^RPA_QUEUE_CONTROL_CA_FILE is set without RPA_QUEUE_CONTROL_URL/);
+  refusedFollow(() => loadQueue({ ...queueBase, RPA_QUEUE_CONTROL_URL: 'https://rpa-control.example.com' }), /^RPA_QUEUE_CONTROL_KEY_FILE is required with RPA_QUEUE_CONTROL_URL/);
+  for (const url of ['http://rpa-control.example.com', 'https://rpa-control.example.com/v1', 'https://rpa-control.example.com?x=1', 'https://user@rpa-control.example.com',
+    'https://rpa-control.example.com#x', 'https://[fd00::1]', 'rpa-control.example.com', 'https://rpa control.example.com', 'https://0x7f000001']) {
+    refusedFollow(() => loadQueue({ ...followEnv, RPA_QUEUE_CONTROL_URL: url }, followFiles()), /^RPA_QUEUE_CONTROL_URL must be RPA Control's address, https:\/\/host\[:port\]/);
+  }
+  for (const key of ['not-a-key@rpa-control.example.com', `${CONTROL_KEY.slice(0, -1)}@rpa-control.example.com`, newSecret('adminKey')]) {
+    refusedFollow(() => loadQueue(followEnv, followFiles(key)), /^RPA_QUEUE_CONTROL_KEY_FILE must hold a client key of RPA Control/);
+  }
+  refusedFollow(() => loadQueue(followEnv, followFiles(CONTROL_KEY)), /^RPA_QUEUE_CONTROL_KEY_FILE must hold the key with RPA Control's address after its @/);
+  refusedFollow(() => loadQueue(followEnv, followFiles(`${CONTROL_KEY}@rpa control`)), /^RPA_QUEUE_CONTROL_KEY_FILE: the address after the @ is not a host name/);
+  for (const bound of ['rpa-queue.example.com', 'rpa-control.example.com:8443', 'rpa-control.example.org']) {
+    refusedFollow(() => loadQueue(followEnv, followFiles(`${CONTROL_KEY}@${bound}`)), /^RPA_QUEUE_CONTROL_KEY_FILE holds a key for another address than RPA_QUEUE_CONTROL_URL: the key goes only to the RPA Control it was made for$/);
+  }
+  refusedFollow(() => loadQueue(followEnv, followFiles(`${CONTROL_KEY}@rpa-control.example.com\nsecond line`)), /^RPA_QUEUE_CONTROL_KEY_FILE must hold one line of UTF-8 text$/);
+  refusedFollow(() => loadQueue(followEnv, baseFiles), /^cannot read RPA_QUEUE_CONTROL_KEY_FILE \(ENOENT\)$/);
+  refusedFollow(
+    () => loadQueue({ ...followEnv, RPA_QUEUE_CONTROL_CA_FILE: '/run/secrets/control-ca.pem' }, followFiles(undefined, { '/run/secrets/control-ca.pem': 'not a certificate' })),
+    /^RPA_QUEUE_CONTROL_CA_FILE must hold PEM text/,
+  );
+  refusedFollow(
+    () => loadQueue({ ...followEnv, RPA_QUEUE_CONTROL_CA_FILE: '/run/secrets/control-ca.pem' }, followFiles(undefined, { '/run/secrets/control-ca.pem': '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n' })),
+    /^RPA_QUEUE_CONTROL_CA_FILE must hold a PEM CA certificate/,
+  );
+  // The key in the environment is a secret there, refused before anything else is read.
+  refusedFollow(() => loadQueue({ ...followEnv, RPA_QUEUE_CONTROL_KEY: CONTROL_KEY }, followFiles()), /^RPA_QUEUE_CONTROL_KEY is a secret in the environment, and secrets are read from files only: put the value in a file and set RPA_QUEUE_CONTROL_KEY_FILE to its path$/);
+  // A misspelt name is refused naming the setting.
+  refusedFollow(() => loadQueue({ ...followEnv, RPA_QUEUE_CONTROL_URLS: 'https://rpa-control.example.com' }, followFiles()), /^RPA_QUEUE_CONTROL_URLS is not a setting; did you mean RPA_QUEUE_CONTROL_URL\?/);
+});
+
+test('RPA Control refuses the three settings of RPA Queue, as every RPA_QUEUE_ name', () => {
+  for (const name of ['RPA_QUEUE_CONTROL_URL', 'RPA_QUEUE_CONTROL_KEY_FILE', 'RPA_QUEUE_CONTROL_CA_FILE']) {
+    refused(
+      () => load({ ...base, [name]: '/run/x' }),
+      new RegExp(`^${name} has the prefix of RPA Queue's settings, and this is RPA Control, which reads RPA_CONTROL_ names only: RPA Control has no such setting, so remove it$`),
+    );
+  }
+  assert.equal(Object.keys(SETTINGS).some((n) => n.startsWith('RPA_CONTROL_CONTROL_')), false);
+});
+
+test('the README lists RPA Queue\'s own settings, each in a row of its table', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  for (const name of ['RPA_QUEUE_CONTROL_URL', 'RPA_QUEUE_CONTROL_KEY_FILE', 'RPA_QUEUE_CONTROL_CA_FILE']) {
+    assert.ok(Object.hasOwn(settingsOf(ROLES.queue), name), name);
+    assert.match(readme, new RegExp(`^\\| \`${name}\` \\|`, 'm'), name);
+  }
 });
 
 test('no setting of ours can be mistaken for a Kubernetes service link', () => {

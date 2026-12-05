@@ -15,8 +15,10 @@
 // COUNT_CAP + 1 rows (a queue with more shows "10,000+"), and the oldest ready item a lateral subquery of one row.
 //
 // In RPA Queue each queue feeds the browser service or one Windows pool (targets.mjs): the list shows what each feeds,
-// and a table of what the queues feed shows for each its limit on runs at once, and the items in progress and ready
-// across its queues. An admin makes a queue there (name, what it feeds, and the runs at once when nothing feeds that
+// and a table of what the queues feed shows for each its limit on runs at once, what may run now (for a Windows pool
+// whose machines RPA Queue follows, the smaller of the limit and what the machines can take, with the machines online,
+// and in words why nothing may run when the pool cannot be followed: pool-read.mjs), and the items in progress and
+// ready across its queues. An admin makes a queue there (name, what it feeds, and the runs at once when nothing feeds that
 // yet) and changes a limit, through the functions the admin API calls (targets.mjs makeQueue, queues.mjs setLimit,
 // with its audit event queue.feeds.limit naming the person).
 //
@@ -36,7 +38,7 @@ import { matchesFormat } from '../../../protocol/messages.mjs';
 import { foldName, foldSql, prefixPattern } from '../../names.mjs';
 import { RESOLVE_TO, isItemId, reviewReason } from '../../queues.mjs';
 import { IMAGE_ROLE, QUEUES_DEPRECATED, ROLES } from '../../role.mjs';
-import { FEEDS_FORMS, FeedsRefusal, listTargets, makeQueue, parseFeeds, parseLimit } from '../../targets.mjs';
+import { FEEDS_FORMS, FeedsRefusal, listTargets, makeQueue, parseFeeds, parseLimit, POOL_PREFIX } from '../../targets.mjs';
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole } from '../session.mjs';
 import { PAGE_SIZE, counted, empty, listQuery, notice, pager, postButton, problem, queryString, time } from './ui.mjs';
@@ -192,27 +194,44 @@ export function queueForm({ csrf, values = {}, product = IMAGE_ROLE.product }) {
 </form>`;
 }
 
+/** What may run now, in a cell: the number, and the state in words when the pool cannot be followed (pool-read.mjs). */
+function mayRunCell(f) {
+  const n = (f.mayRunNow ?? f.limit).toLocaleString('en-US');
+  return f.stateText === undefined || f.state === 'not_followed' ? html`${n}` : html`${n}<br><span class="muted">${f.stateText}</span>`;
+}
+
+/** The machines online of a thing fed, in a cell: a number for a pool that is followed and answered, else why not. */
+function onlineCell(f) {
+  if (typeof f.machinesOnline === 'number') return html`${f.machinesOnline.toLocaleString('en-US')}`;
+  if (typeof f.feeds !== 'string' || !f.feeds.startsWith(POOL_PREFIX)) return html`<span class="muted">not a pool</span>`;
+  return html`<span class="muted">${f.followed === true ? 'unknown' : 'not followed'}</span>`;
+}
+
 /**
- * What the queues feed (RPA Queue): each with its runs at once, the items in progress and ready across its queues, and
- * for an admin a form that changes the runs at once.
- * @param {{ feeds: Array<{ feeds: string, limit: number, inProgress: number, ready: number, queues: string[] }>, session: { role: string, csrf: string } }} data
+ * What the queues feed (RPA Queue): each with its runs at once, what may run now and the machines online, the items in
+ * progress and ready across its queues, and for an admin a form that changes the runs at once.
+ * @param {{ feeds: Array<{ feeds: string, limit: number, inProgress: number, ready: number, queues: string[], followed?: boolean,
+ *   machinesOnline?: number | null, mayRunNow?: number, state?: string, stateText?: string }>, session: { role: string, csrf: string } }} data
  */
 export function feedsBody({ feeds, session }) {
   const canSet = hasRole(session.role, CONSOLE_RIGHTS['feeds.set']);
   if (feeds.length === 0) return html`<h2>What the queues feed</h2><p class="muted">No queue feeds anything yet.</p>`;
   const rows = feeds.map((f) => html`<tr>
-<th scope="row">${feedsCell(f.feeds)}</th><td>${f.limit.toLocaleString('en-US')}</td><td>${f.inProgress.toLocaleString('en-US')}</td><td>${f.ready.toLocaleString('en-US')}</td><td>${f.queues.length === 0 ? html`<span class="muted">none</span>` : f.queues.join(', ')}</td>
+<th scope="row">${feedsCell(f.feeds)}</th><td>${f.limit.toLocaleString('en-US')}</td><td>${mayRunCell(f)}</td><td>${onlineCell(f)}</td><td>${f.inProgress.toLocaleString('en-US')}</td><td>${f.ready.toLocaleString('en-US')}</td><td>${f.queues.length === 0 ? html`<span class="muted">none</span>` : f.queues.join(', ')}</td>
 ${canSet ? html`<td class="actions"><form class="inline" method="post" action="${FEEDS_PATH}"><input type="hidden" name="csrf" value="${session.csrf}"><input type="hidden" name="feeds" value="${f.feeds}"><label class="visually-hidden" for="limit-${f.feeds}">${LIMIT_FIELD} for ${f.feeds}</label><input id="limit-${f.feeds}" name="limit" type="number" min="1" max="${QUEUE_TARGETS.maxRunsAtOnce}" step="1" required value="${f.limit}"><button type="submit">Set<span class="visually-hidden"> runs at once for ${f.feeds}</span></button></form></td>` : ''}
 </tr>`);
   const note = canSet
     ? html`<p class="muted">A lower limit stops no run: the runs in progress go on, and claims hand out nothing more until fewer are in progress.</p>`
     : html`<p class="muted">You can look; making a queue and changing the runs at once needs the admin role.</p>`;
+  const followed = feeds.some((f) => f.followed === true)
+    ? html`<p class="muted">For a Windows pool whose machines are followed, what may run now is the smaller of the runs at once and what its machines online can take now, less the work on them that did not come from these queues. A lower number stops no run.</p>`
+    : '';
   return html`<h2>What the queues feed</h2>
 <div class="scroll"><table>
-<caption>What the work queues feed, by name: the most runs at once a person set, shared by every queue that feeds it, and the items in progress and ready across those queues.</caption>
-<thead><tr><th scope="col">Feeds</th><th scope="col">${LIMIT_FIELD}</th><th scope="col">In progress</th><th scope="col">Ready</th><th scope="col">Queues</th>${canSet ? html`<th scope="col">Change</th>` : ''}</tr></thead>
+<caption>What the work queues feed, by name: the most runs at once a person set, shared by every queue that feeds it, what may run now, the machines online of a Windows pool whose machines are followed, and the items in progress and ready across those queues.</caption>
+<thead><tr><th scope="col">Feeds</th><th scope="col">${LIMIT_FIELD}</th><th scope="col">May run now</th><th scope="col">Machines online</th><th scope="col">In progress</th><th scope="col">Ready</th><th scope="col">Queues</th>${canSet ? html`<th scope="col">Change</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
-</table></div>${note}`;
+</table></div>${followed}${note}`;
 }
 
 /** The list page's body. feeds (RPA Queue only): what the queues feed, with session for the forms an admin gets. */
@@ -310,7 +329,7 @@ export function queuePages({ route: pageRoute, pool, log, now, queues, newQueues
     const query = listQuery(ctx.query, { states: [] });
     if (query.problem) return ctx.page(400, 'Queues', problem(html`<p>${query.problem}</p><p><a href="${BASE}">Show all queues</a></p>`), { current: BASE });
     const { total, queues: list } = await pageQueues(pool, { prefix: query.prefix, limit: PAGE_SIZE, offset: query.offset });
-    const feeds = newQueues ? await listTargets(pool) : undefined;
+    const feeds = newQueues ? (queues.feedsNow ?? ((list) => list))(await listTargets(pool)) : undefined;
     return ctx.page(200, counted('Queues', total), html`${deprecated}${queuesBody({ queues: list, total, query, nowMs: now(), feeds, session: ctx.session, product })}`, { current: BASE });
   });
 
