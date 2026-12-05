@@ -12,6 +12,7 @@
 //   approve | release | revoke <machine name>
 //   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>] (at least one of the two)
 //   key create --audit [--name <name>] [--expires <RFC 3339 time>]
+//   key create --read-only --pools <a,b> [--name <name>] [--expires <RFC 3339 time>]
 //   key list
 //   key rotate <id> [--expires <RFC 3339 time>]
 //   key revoke <id> [--value <value id>]
@@ -39,6 +40,9 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
                                                            make a client key for n8n (shown once)
   key create --audit [--name <name>] [--expires <time>]    make an audit key: it only posts the RPA node's audit
                                                            events (audit.clientKeyFile), and reaches no pool or queue
+  key create --read-only --pools <a,b> [--name <name>] [--expires <time>]
+                                                           make a read-only key: it only reads the machines and the
+                                                           capacity of those pools (GET /v1/machines, GET /v1/pools)
   key list                                                 list the client keys (id, name, scope, state; never a key)
   key rotate <id> [--expires <time>]                       make a second value of a client key (shown once); both
                                                            work until you revoke the old one
@@ -77,6 +81,7 @@ function parse(argv) {
     if (a === '--json') json = true;
     else if (a === '--help' || a === '-h') help = true;
     else if (a === '--audit') flags.audit = true;
+    else if (a === '--read-only') flags.readOnly = true;
     else if (FLAGS.has(a)) {
       if (i + 1 >= argv.length) throw new UsageError(`${a} needs a value`);
       flags[a.slice(2)] = argv[++i];
@@ -140,9 +145,12 @@ function request({ words, flags }) {
   if (command === 'key' && rest.length === 1 && rest[0] === 'create') {
     const pools = list(flags.pools, 'a pool name');
     const queues = list(flags.queues, 'a queue name');
+    if (flags.audit && flags.readOnly) throw new UsageError('key create takes --audit or --read-only, not both: a key is an audit key or a read-only key');
     if (flags.audit && pools.length + queues.length > 0) throw new UsageError('key create --audit takes no --pools or --queues: an audit key only posts audit events');
+    if (flags.readOnly && (pools.length === 0 || queues.length > 0)) throw new UsageError('key create --read-only needs --pools and takes no --queues: a read-only key reads the machines and capacity of pools only');
     if (!flags.audit && pools.length + queues.length === 0) throw new UsageError('key create needs --pools, --queues or both: a client key reaches at least one pool or queue (or --audit for an audit key)');
-    const body = { name: named(flags.name ?? (flags.audit ? 'n8n-audit' : 'n8n'), 'a key name'), pools, queues, ...(flags.audit ? { audit: true } : {}) };
+    const name = flags.name ?? (flags.audit ? 'n8n-audit' : flags.readOnly ? 'read-only' : 'n8n');
+    const body = { name: named(name, 'a key name'), pools, queues, ...(flags.audit ? { audit: true } : {}), ...(flags.readOnly ? { readOnly: true } : {}) };
     if (flags.expires !== undefined) {
       body.expiresAt = expiry(flags.expires);
       if (!body.expiresAt) throw new UsageError('--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)');
@@ -176,6 +184,9 @@ function request({ words, flags }) {
 
 /** What a command answered not_leader prints: one sentence for each cause, a takeover, the database, the leader out of reach. */
 export const NOT_LEADER_TEXT = 'No replica of RPA Control leads just now (during a takeover, or while RPA Control cannot reach its database), or this one cannot reach the one that leads: try again shortly, and if it stays, the log of RPA Control says which (the replica that leads has the line "leading", and the command works there).';
+
+/** What `key create --read-only` prints when the answer is not a read-only key: the key is not shown. */
+export const READ_ONLY_REFUSED_TEXT = 'RPA Control made a client key that is not read-only, so it is not shown: the replica that leads runs an older version. Revoke the key it made (control key list shows it), and make the read-only key again once every replica runs this version.';
 
 /** What `item resolve --to` takes: what an admin may make of an item in review. */
 const RESOLVE_TO = ['new', 'done', 'failed'];
@@ -253,7 +264,7 @@ function text(method, path, json) {
     if (json.clientKeys.length === 0) return 'No client key has been made yet.';
     return json.clientKeys
       .map((k) => {
-        const scope = k.audit ? ['audit events only'] : [`pools ${k.pools.join(',') || '-'}`, `queues ${k.queues.join(',') || '-'}`];
+        const scope = k.audit ? ['audit events only'] : k.readOnly ? [`pools ${k.pools.join(',') || '-'}`, 'read-only'] : [`pools ${k.pools.join(',') || '-'}`, `queues ${k.queues.join(',') || '-'}`];
         const line = [k.id, k.name, ...scope, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].join('  ');
         const values = Array.isArray(k.values) && k.values.length === 2 && !k.revokedAt ? [valueLine(k.values[0], 'old'), valueLine(k.values[1], 'new')] : [];
         return [line, ...values].join('\n');
@@ -274,6 +285,9 @@ function text(method, path, json) {
   if (path.endsWith('/revoke') && path.startsWith('/v1/admin/client-keys/')) return `Client key ${json.name} (${json.id}) is revoked since ${json.revokedAt}; its connections here were ended.`;
   if (path === '/v1/admin/client-keys' && json.audit) {
     return `Audit key ${json.name}: it posts the RPA node's audit events and nothing else. Shown this once; put it in the file the instance policy's audit.clientKeyFile names:\n${json.clientKey}`;
+  }
+  if (path === '/v1/admin/client-keys' && json.readOnly) {
+    return `Read-only key ${json.name} for ${keyScope(json)}: it reads their machines and capacity (GET /v1/machines, GET /v1/pools) and nothing else. Shown this once; give it to the tool that reads them, which sends the part before the @ as a bearer token to the address after it:\n${json.clientKey}`;
   }
   if (path === '/v1/admin/client-keys') {
     return `Client key ${json.name} for ${keyScope(json)}. Shown this once; paste it into the RPA Control credential in n8n:\n${json.clientKey}`;
@@ -369,6 +383,11 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   }
   if (!res.ok || answer === undefined) {
     err(`RPA Control refused: ${typeof answer?.error === 'string' ? answer.error : `HTTP ${res.status}`}${typeof answer?.message === 'string' ? ` (${answer.message})` : ''}`);
+    return EXIT.refused;
+  }
+  // A replica of an older version leads (an upgrade under way): it made a key for the pools, not a read-only one.
+  if (body?.readOnly === true && answer.readOnly !== true) {
+    err(READ_ONLY_REFUSED_TEXT);
     return EXIT.refused;
   }
   out(parsed.json ? JSON.stringify(answer) : text(method, path, answer));

@@ -2,7 +2,8 @@
 //
 // The checks, in the protocol's order: the client key, looked up before anything else of the request is parsed or
 // decoded (a caller without a valid key gets 401 and learns nothing about the rest); an audit key (403 forbidden: it
-// only posts audit events); the key's caps on waiting connects
+// only posts audit events) and a read-only key (403 forbidden: it only reads its pools' machines and capacity); the
+// key's caps on waiting connects
 // and open channels (429 rate_limited with Retry-After); the query and headers with the protocol's parser (400; also a
 // malformed or repeated X-RPA-Features); the policy hash when RPA_CONTROL_REQUIRE_POLICY=1 (403 policy_invalid; only
 // its presence is checked); the key's scope (403 forbidden, also for a machine or pool that does not exist; names
@@ -109,6 +110,7 @@ const MESSAGES = Object.freeze({
   too_large: 'A header of the request is too large.',
   policy_invalid: 'RPA Control requires the policy hash of the instance (X-RPA-Policy-Hash).',
   forbidden: 'This client key does not reach that machine or pool.',
+  read_only: 'This client key is read-only: it only reads the machines and capacity of its pools.',
   machine_revoked: 'The machine was revoked.',
   no_free_machine: 'No machine was free.',
   channel_unknown: 'RPA Control has no resumable channel of that id for this client key.',
@@ -227,8 +229,10 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       return refuse(socket, 'internal_error');
     }
     if (!client) return refuse(socket, 'unauthorized');
-    // An audit key reaches no pool (migration 0010): it only posts audit events.
+    // An audit key reaches no pool (migration 0010): it only posts audit events. A read-only key reaches none either
+    // (its pools are in read_pools, migration 0015): it only reads. Both are refused by name, not left to the scope.
     if (client.audit) return refuse(socket, 'forbidden');
+    if (client.readOnly) return refuse(socket, 'forbidden', MESSAGES.read_only);
     if (overCap(client.id)) return refuse(socket, 'rate_limited');
 
     const q = req.url.indexOf('?');

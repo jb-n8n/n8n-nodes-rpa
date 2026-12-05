@@ -842,3 +842,41 @@ test('0014: every item of the previous release counts 0 deferrals and keeps its 
     await assert.rejects(q("UPDATE items SET outcome = 'other' WHERE reference = 'r-review'"), (e) => e.code === '23514' && e.constraint === 'items_outcome_valid');
   });
 });
+
+// ---- 0015: read-only keys, whose pools are kept apart from the pools a key reaches ---------------------------------
+
+test('0015: every client key of the previous release keeps its pools, queues and kind and reads no pool apart; its statements still run; a read-only key is alone and kept', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await releaseUpTo(14) });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    await q("INSERT INTO client_keys (hash, name, pools, queues, created_by) VALUES ($1, 'n8n', '{finance}', '{invoices}', 'admin')", ['a'.repeat(64)]);
+    await q("INSERT INTO client_keys (hash, name, audit, created_by) VALUES ($1, 'siem', true, 'admin')", ['b'.repeat(64)]);
+
+    const r = await migrate(pool, { schema });
+    assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(14));
+    const keys = async () => (await q('SELECT name, pools, queues, audit, read_pools FROM client_keys ORDER BY name')).rows;
+    assert.deepEqual(await keys(), [
+      { name: 'n8n', pools: ['finance'], queues: ['invoices'], audit: false, read_pools: [] },
+      { name: 'siem', pools: [], queues: [], audit: true, read_pools: [] },
+    ]);
+    const column = (await q("SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'client_keys' AND column_name = 'read_pools'")).rows;
+    assert.deepEqual(column, [{ data_type: 'ARRAY', is_nullable: 'NO', column_default: "'{}'::text[]" }]);
+
+    // The previous release's statements name no read_pools: its insert, its rotation and its revoke run as they did.
+    await q('INSERT INTO client_keys (hash, name, pools, queues, audit, expires_at, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)', ['c'.repeat(64), 'old', ['hr'], [], false, null, 'admin']);
+    await q("UPDATE client_keys SET next_value_id = gen_random_uuid(), next_hash = $1, next_created_at = now(), next_expires_at = NULL WHERE name = 'n8n' AND next_hash IS NULL AND revoked_at IS NULL", ['d'.repeat(64)]);
+    await q("UPDATE client_keys SET revoked_at = now() WHERE name = 'old'");
+    assert.deepEqual((await q("SELECT read_pools FROM client_keys WHERE name = 'old'")).rows, [{ read_pools: [] }]);
+
+    // A read-only key: its pools apart, and no pool to reach, no queue, no audit; what it reads never changes, and no
+    // other key becomes one.
+    await q("INSERT INTO client_keys (hash, name, read_pools, created_by) VALUES ($1, 'scaler', '{finance}', 'admin')", ['e'.repeat(64)]);
+    await assert.rejects(q("UPDATE client_keys SET read_pools = '{hr}' WHERE name = 'scaler'"), (e) => e.code === '23001' && /cannot be changed/.test(e.message));
+    await assert.rejects(q("UPDATE client_keys SET read_pools = '{}' WHERE name = 'scaler'"), { code: '23001' });
+    await assert.rejects(q("UPDATE client_keys SET read_pools = '{finance}' WHERE name = 'n8n'"), { code: '23001' });
+    await assert.rejects(q("UPDATE client_keys SET queues = '{invoices}' WHERE name = 'scaler'"), (e) => e.code === '23514' && e.constraint === 'client_keys_read_only_alone');
+    await assert.rejects(q("INSERT INTO client_keys (hash, name, audit, read_pools, created_by) VALUES ($1, 'both', true, '{finance}', 'admin')", ['f'.repeat(64)]), (e) => e.code === '23514' && e.constraint === 'client_keys_read_only_alone');
+    // Its revoke runs as for any key.
+    await q("UPDATE client_keys SET revoked_at = now() WHERE name = 'scaler'");
+  });
+});

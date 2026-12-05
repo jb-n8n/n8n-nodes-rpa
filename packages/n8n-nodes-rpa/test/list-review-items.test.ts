@@ -146,7 +146,7 @@ describe('List Review Items', () => {
     expect(JSON.stringify(items)).not.toContain(key);
     await stop?.();
     const audit = await fakeControl({}, () => ({ status: 403, body: { error: 'forbidden', message: 'This client key is an audit key: it only posts audit events.' } }));
-    await expect(run(audit.credential(key))).rejects.toThrow(`RPA Control at ${audit.url} refused the client key for the review list (forbidden): it is an audit key, which only posts audit events. Use a client key that names the queues.`);
+    await expect(run(audit.credential(key))).rejects.toThrow(`RPA Control at ${audit.url} refused the client key for the review list (forbidden): it is an audit key, which only posts audit events, or a read-only key, which only reads pools. Use a client key that names the queues.`);
     await stop?.();
     const old = await fakeControl({ [key]: { items: [], total: 0 } }, () => ({ status: 404, body: { error: 'not_found', message: 'There is nothing at this path on this listener.' } }));
     await expect(run(old.credential(key))).rejects.toThrow(`RPA Control at ${old.url} has no review list (not_found): it is older than this node.`);

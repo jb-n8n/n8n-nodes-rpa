@@ -347,6 +347,24 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
     assert.equal((await page.reload()).status(), 409, 'the reload is the same form again');
     assert.equal(await count(pool, "SELECT count(*)::int AS n FROM tokens WHERE pool = 'finance'"), 1, 'one token');
 
+    // The Client keys page: a read-only key made with the form, shown once, and marked read-only in the list.
+    await page.goto(`${front.origin}/console/client-keys`);
+    assert.equal(await page.locator('label[for="read-only"]').innerText(), 'Read-only key');
+    assert.equal(await page.locator('#read-only-help').innerText(), 'Reads the machines and capacity of its pools only (GET /v1/machines, GET /v1/pools): pools, no queues');
+    await page.locator('form.make input[name="name"]').fill('scaler');
+    await page.locator('form.make input[name="pools"]').fill('finance');
+    await page.locator('form.make input[name="readOnly"]').check();
+    await shot(page, '04b-read-only-key-form');
+    const keyMade = await submit(page.locator('form.make button[type="submit"]'));
+    assert.equal(keyMade.status(), 201);
+    assert.match(await main(), /The read-only key scaler is made, for pools finance: it reads their machines and capacity and nothing else\./);
+    assert.match(await page.locator('output.secret').innerText(), /^rpa_ck_[A-Za-z0-9_-]{43}@\S+$/);
+    await shot(page, '04c-read-only-key-made');
+    await page.goto(`${front.origin}/console/client-keys`);
+    assert.match(await page.locator('tbody tr').filter({ hasText: 'scaler' }).innerText(), /finance\s+read-only/);
+    await shot(page, '04d-client-keys');
+    assert.deepEqual((await pool.query("SELECT pools, read_pools FROM client_keys WHERE name = 'scaler'")).rows, [{ pools: [], read_pools: ['finance'] }]);
+
     // A second person signs in (through B too), and Ada ends their session after the confirm page.
     issuer.user = BEA;
     const other = await browser.newContext({ ignoreHTTPSErrors: true });

@@ -145,7 +145,7 @@ async function withService(fn, { rows = [], keys = {}, requirePolicy = false, li
   const lookupClientKey = async (presented) => {
     lookups.push(presented);
     const k = keys[presented];
-    return k && { id: k.id ?? `key-${Object.keys(keys).indexOf(presented)}`, pools: k.pools, queues: [] };
+    return k && { id: k.id ?? `key-${Object.keys(keys).indexOf(presented)}`, pools: k.pools, queues: [], ...(k.readOnly ? { readOnly: true, readPools: k.readPools } : {}) };
   };
   const audit = memoryAudit();
   const workerLeg = createWorkerLeg({ registry, log: memory.log, publicHosts, requirePolicy, lookupClientKey, limits, audit, records, leading });
@@ -244,10 +244,10 @@ test('client keys are looked up by the SHA-256 of the whole key and compared tim
   assert.match(queries[0].sql, /revoked_at IS NULL/);
   assert.match(queries[0].sql, /expires_at IS NULL OR expires_at > now\(\)/);
   pool.rows = [{ id: 'k1', name: 'team-a', hash: secretHash(key), value_id: 'v1', expires_at: null, next_hash: null, pools: ['finance'], queues: ['q'] }];
-  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'], audit: false, valueId: 'v1', expiresAt: null });
+  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'], audit: false, readOnly: false, valueId: 'v1', expiresAt: null });
   // The key's second value (a rotation) is found too, as itself.
   pool.rows = [{ id: 'k1', name: 'team-a', hash: secretHash(OTHER_KEY), value_id: 'v1', expires_at: null, next_hash: secretHash(key), next_value_id: 'v2', next_expires_at: new Date(0), pools: ['finance'], queues: ['q'] }];
-  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'], audit: false, valueId: 'v2', expiresAt: '1970-01-01T00:00:00.000Z' });
+  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'], audit: false, readOnly: false, valueId: 'v2', expiresAt: '1970-01-01T00:00:00.000Z' });
   // A row that is not the key's hash (a stand-in that answers anything) is not taken.
   pool.rows = [{ id: 'k1', hash: secretHash(OTHER_KEY), pools: ['finance'], queues: [] }];
   assert.equal(await lookup(key), undefined);
@@ -277,6 +277,20 @@ test('the client key comes first: without a valid one the answer is 401, whateve
     assert.equal(lowercase.status, 401, 'the scheme is case-sensitive');
     assert.deepEqual(lookups, [OTHER_KEY, OTHER_KEY], 'a malformed key is never looked up');
   }, { rows: [row], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
+test('a read-only key is refused 403 forbidden by name, before its caps and its request are read, whatever its pools', async () => {
+  const fin = machine();
+  await withService(async ({ worker, online, workerLeg }) => {
+    await online(fin);
+    // Its pools hold the machine's pool here, which the database never lets a read-only key do: refused by kind.
+    for (const query of ['pool=finance', 'machine=win-01', 'pool=finance&waitMs=nope', `resume=${'0'.repeat(32)}`]) {
+      const r = await worker(KEY, query);
+      assert.deepEqual([r.status, r.error], [403, 'forbidden'], query);
+      assert.equal(JSON.parse(r.body).message, 'This client key is read-only: it only reads the machines and capacity of its pools.');
+    }
+    assert.equal(workerLeg.waiting, 0, 'nothing waits');
+  }, { rows: [fin], keys: { [KEY]: { pools: ['finance'], readOnly: true, readPools: ['finance'] } } });
 });
 
 test('after the key: an unknown resume, the policy hash when required, the scope (names without ASCII case)', async () => {
@@ -1468,7 +1482,7 @@ test('database: a client key is found by its hash while it is neither revoked no
     await pool.query(insert, [secretHash(revoked), 'revoked', ['finance'], 'admin', t(-2), null, t(-1)]);
     await pool.query(insert, [secretHash(expired), 'expired', ['finance'], 'admin', t(-2), t(-1), null]);
     const lookup = (k) => lookupClientKey(pool, k);
-    assert.deepEqual(await lookup(live), { id, name: 'live', pools: ['Finance'], queues: [], audit: false, valueId, expiresAt: expiresAt.toISOString() });
+    assert.deepEqual(await lookup(live), { id, name: 'live', pools: ['Finance'], queues: [], audit: false, readOnly: false, valueId, expiresAt: expiresAt.toISOString() });
     assert.equal(await lookup(revoked), undefined);
     assert.equal(await lookup(expired), undefined);
     assert.equal(await lookup(newSecret('clientKey')), undefined);

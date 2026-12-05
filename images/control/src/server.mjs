@@ -55,7 +55,7 @@ import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLeader, LEASE, replicaName, soleReplica } from './leader.mjs';
 import { createLogger } from './log.mjs';
-import { machinesRoute } from './machines-route.mjs';
+import { machinesRoute, poolsRoute } from './machines-route.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
 import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
@@ -260,6 +260,8 @@ export function createControl({
   });
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
+  // The capacity of the key's pools, as the admin API's pool list has it (admin.mjs listPools), on the replica that leads.
+  service.route('GET', CONTROL_PATHS.pools, poolsRoute({ db: pool, workerLeg, lookupClientKey: (key) => lookupClientKey(pool, key), log, leading: leader.isLeader }));
   service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   const adminApi = adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
   // Work queues (queues.mjs): the routes, the long poll and the sweeper on the replica that leads, the review routes.

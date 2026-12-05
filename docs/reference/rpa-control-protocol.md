@@ -591,6 +591,37 @@ The answer holds no machine id, key, token or address, and nothing of another po
 anything else of the request is read: a missing, malformed, unknown, expired or revoked key is `401` `unauthorized`.
 A database that does not answer is `500` `internal_error`.
 
+## Pool capacity
+
+`GET /v1/pools` on the service listener, with `Authorization: Bearer rpa_ck_…` (the client key; never the admin key).
+It answers `200` with the capacity of the pools the key may use now, and nothing of any other pool: for a tool that
+powers machines on when runs wait and off when machines are idle. The fields and their meaning are those of the admin
+API's pool list (`GET /v1/admin/pools`, `control pools`). A pool is listed when it has a machine pending or active, or
+a run waiting, so the list has at most one entry for each pool the key names (at most 64). A key with queues only gets
+an empty list, and an audit key `403` `forbidden`. The replica that leads answers it; another answers `503`
+`not_leader`, and the caller asks again.
+
+```json
+{ "pools": [ { "pool": "finance", "active": 4, "online": 3, "free": 0, "runsWaiting": 5,
+               "runsWaitingForMachine": 2, "longestWaitMs": 125000 } ] }
+```
+
+| Field | Value |
+|---|---|
+| `pool` | The pool's name, as a machine of it enrolled. Names compare without ASCII case. |
+| `active` | Its machines with the status `active`, online or not. |
+| `online`, `free` | Its machines online now, and those of them free (not busy and not reserved for a run). |
+| `runsWaiting` | Runs waiting now for one of its machines; `runsWaitingForMachine` of them asked for one machine by name. |
+| `longestWaitMs` | How long the run that has waited longest has waited, in milliseconds; `null` when none waits. |
+
+**A read-only key** (`control key create --read-only --pools …`) is made for such a tool: it may call
+`GET /v1/pools` and `GET /v1/machines` for its pools, and every other request of this protocol refuses it with `403`
+`forbidden` (the worker leg, the work queues, the review list, the audit intake). It names pools and no queue, is never
+an audit key, and what it reads never changes after it is made. The tool sends the part of the key before the `@`.
+The pools a key reads come from the stored key, never from the request. The answer holds no machine id, key, token or
+address. The key is looked up before anything else of the request is read: a missing, malformed, unknown, expired or
+revoked key is `401` `unauthorized`.
+
 ## Enrollment
 
 `POST /v1/enroll`, a JSON body:
@@ -881,8 +912,8 @@ Items reads RPA Control.
 | `total` | How many items of those queues are in review, listed or not. |
 
 The answer holds no payload, result, error text or lock token. The key is looked up before anything else of the request
-is read: a missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and an audit key `403`
-`forbidden`, in the words of the queue routes. An admin decides an item with `POST /v1/admin/items/<id>/resolve` on the
+is read: a missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and an audit key or a read-only
+key `403` `forbidden`, in the words of the queue routes. An admin decides an item with `POST /v1/admin/items/<id>/resolve` on the
 admin API (`control item resolve <id> --to new|done|failed`).
 
 ## Audit intake
@@ -890,8 +921,8 @@ admin API (`control item resolve <id> --to new|done|failed`).
 `POST /v1/audit` on the service listener, with `Authorization: Bearer rpa_ck_…`: an audit key, a client key made for
 this alone (`control key create --audit`). The key is looked up before anything else of the request is read: a
 missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and a key for pools or queues is `403`
-`forbidden`. An audit key is `403` `forbidden` on every other request of this protocol (the worker leg, the machine
-list, the work queues).
+`forbidden` (as is a read-only key). An audit key is `403` `forbidden` on every other request of this protocol (the
+worker leg, the machine list, the pool capacity, the work queues).
 
 The body is JSON lines, `Content-Type: application/x-ndjson`: one event per line, each line ending with a line feed, at
 most 100 events and 1 MiB in all (more: `413` `too_large`). An event is a JSON object of at most 65,536 bytes (more:
