@@ -481,6 +481,9 @@ export function createQueues({
           await unclaim(items).catch((err) => log.warn('could not give back the items of a claim whose caller left', { error: err }));
           return undefined;
         }
+        // The replica stopped leading while this try ran: with nothing claimed, the answer is 503 not_leader, as for
+        // a claim that waited, and not an empty list. Items that were claimed are answered: their write went through.
+        if (items.length === 0 && ended === 'not_leader') throw Object.assign(new Error('this replica stopped leading'), { code: 'not_leader' });
         const left = deadline - performance.now();
         if (items.length > 0 || left <= 0 || ended !== undefined || closed) return items;
         // Before the first wait: a waiting claim holds its connection, and the listener's last ones are kept for short

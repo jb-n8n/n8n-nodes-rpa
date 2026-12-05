@@ -61,6 +61,12 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   signing key" in the security reference. `setup --replace-signing-key` is for an HMAC key made by 0.2 or a lost key,
   and the setup command's messages about a new signing key are now correct for key pairs as well as HMAC keys.
 
+### Fixed
+
+- RPA Control: a claim on a work queue (`/v1/queues/<queue>/next`) whose replica stopped leading during the claim's
+  first try was answered with an empty list. It is answered `503 not_leader`, as a claim that waited is, so the
+  client asks the replica that leads at once.
+
 ### Removed
 
 - The setup command no longer updates an import form made by 0.1.0. It stops on such a form and changes nothing. Run

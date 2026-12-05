@@ -533,6 +533,8 @@ test('peek: at once whatever waitMs says, new items only, no lock, nothing chang
 test('a claim waiting when the replica stops leading is answered 503 not_leader', { skip: dbSkip }, async () => {
   await withQueues(async ({ claimItems, post, control }) => {
     const waiting = post('/v1/queues/invoices/next', { max: 1, waitMs: 10_000, lockSeconds: 60, watcher: 'w1', limit: 1 });
+    // The claim counts as waiting from before its first try, so the end may come during that try or during the wait:
+    // the answer is the same.
     await until(() => control.queues.waiting === 1);
     control.queues.endAll();
     const r = await waiting;
