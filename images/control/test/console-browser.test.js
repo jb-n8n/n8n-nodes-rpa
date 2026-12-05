@@ -18,6 +18,8 @@ import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:tls';
 import { pathToFileURL } from 'node:url';
+import { encodeRunMetadata } from '../protocol/messages.mjs';
+import { openWebSocket } from '../protocol/ws.mjs';
 import { HOP_PATH } from '../src/admin-forward.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
@@ -25,6 +27,7 @@ import { createLeader } from '../src/leader.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { SESSION_COOKIE } from '../src/console/session.mjs';
+import { issueSecret } from '../src/secrets.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
 import { startIssuer } from './oidc-issuer.js';
@@ -285,7 +288,16 @@ async function asksToSignIn(context, url) {
 
 test('in Chromium, through the replica that does not lead: sign in, open the pages, make a token, end a session after its confirm page, resolve a queue item, sign out', { skip: browserSkip, timeout: 120_000 }, async () => {
   await withReplicas(async ({ browser, pool, a, b, front, issuer }) => {
-    await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-DEMO-01', 'finance', 'key-of-PC-DEMO-01', 'pending'), ('PC-DEMO-02', 'finance', 'key-of-PC-DEMO-02', 'active')");
+    await pool.query(`INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-DEMO-01', 'finance', 'key-of-PC-DEMO-01', 'pending'),
+      ('PC-DEMO-02', 'finance', 'key-of-PC-DEMO-02', 'active'), ('PC-DEMO-03', 'claims', 'key-of-PC-DEMO-03', 'active')`);
+    // A run that waits for a machine of finance (none is online): a worker's connect with a client key, on A's service
+    // listener (the replica that leads holds the line). The Pools table shows it.
+    const demoKey = issueSecret('clientKey');
+    await pool.query("INSERT INTO client_keys (hash, name, pools, created_by) VALUES ($1, 'n8n-demo', '{finance}', 'test')", [demoKey.hash]);
+    const { conn: waiting } = await openWebSocket(`${a.control.address('service')}/v1/connect?pool=finance&waitMs=600000`, {
+      headers: { Authorization: `Bearer ${demoKey.secret}`, 'X-RPA-Run': encodeRunMetadata({ workflowId: 'wf1', executionId: 'ex1', mode: 'run', hash: 'a'.repeat(64) }) },
+    });
+    waiting.start();
     const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     const sent = [];
@@ -315,7 +327,13 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
     // The pages.
     await page.goto(`${front.origin}/console/machines`);
     assert.match(await main(), /PC-DEMO-01[\s\S]*PC-DEMO-02|PC-DEMO-02[\s\S]*PC-DEMO-01/);
+    // The Pools table above the machines: claims with its one machine offline, finance with the run that waits.
+    const pools = await page.locator('main table').first().innerText();
+    assert.match(pools, /Pools, by name: /);
+    assert.match(pools, /Pool\s+Machines \(active\)\s+Online\s+Free\s+Runs waiting\s+Longest wait/);
+    assert.match(pools, /claims\s+1\s+0\s+0\s+0\s+none\s+finance\s+1\s+0\s+0\s+1\s+\d+ (?:s|min)/);
     await shot(page, '02-machines');
+    waiting.destroy();
     await page.goto(`${front.origin}/console/tokens`);
     assert.match(await page.locator('h1').innerText(), /Enrollment tokens/);
     await shot(page, '03-tokens');

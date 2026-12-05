@@ -8,6 +8,9 @@
 //   GET  /v1/admin/machines                        every machine, online and busy as this replica's registry knows them,
 //                                                  and approveNewMachines (RPA_CONTROL_APPROVE_NEW_MACHINES as this
 //                                                  replica, the one that leads and so enrolls, has it)
+//   GET  /v1/admin/pools                           each pool with a machine pending or active or a run waiting: its
+//                                                  active machines, and as the replica that leads holds them now, the
+//                                                  online and free ones, the runs waiting and the longest wait (listPools)
 //   POST /v1/admin/machines/<name>/approve         pending -> active
 //   POST /v1/admin/machines/<name>/release         -> released (the name can be enrolled again), connection dropped
 //   POST /v1/admin/machines/<name>/revoke          -> revoked (its key is never accepted again), connection dropped
@@ -251,6 +254,43 @@ export async function changeMachine({ db, registry, log }, name, action, by) {
 }
 
 /**
+ * Each pool that has a machine pending or active, or a run waiting for one of its machines, by name without ASCII case:
+ * { pool, active, online, free, runsWaiting, runsWaitingForMachine, longestWaitMs }. active: its machines with the
+ * status active (the database); the rest as this replica, the one that leads, holds them now (workerLeg.capacity, one
+ * synchronous pass after the database read). pool: the name as a machine of it enrolled. At most one row per pool of
+ * the machines table, so never longer than the machine list.
+ * @param {{ db: { query: Function }, workerLeg: { capacity: () => any[] } }} deps
+ */
+export async function listPools({ db, workerLeg }) {
+  const { rows } = await db.query(
+    `SELECT ${foldSql('pool')} AS key, min(pool) AS pool,
+            count(*) FILTER (WHERE status = 'active')::int AS active,
+            count(*) FILTER (WHERE status IN ('pending', 'active'))::int AS enrolled
+       FROM machines GROUP BY 1`,
+  );
+  const live = new Map(workerLeg.capacity().map((r) => [r.poolKey, r]));
+  const stored = new Map(rows.map((r) => [r.key, r]));
+  const out = [];
+  for (const key of new Set([...stored.keys(), ...live.keys()])) {
+    const s = stored.get(key);
+    const l = live.get(key);
+    if (!((s?.enrolled ?? 0) > 0 || (l?.online ?? 0) > 0 || (l?.runsWaiting ?? 0) > 0)) continue;
+    out.push({
+      pool: s?.pool ?? l?.name ?? key,
+      active: s?.active ?? 0,
+      online: l?.online ?? 0,
+      free: l?.free ?? 0,
+      runsWaiting: l?.runsWaiting ?? 0,
+      runsWaitingForMachine: l?.runsWaitingForMachine ?? 0,
+      longestWaitMs: l?.longestWaitMs ?? null,
+      key,
+    });
+  }
+  out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return out.map(({ key, ...r }) => r);
+}
+
+/**
  * After a client key or one value of it was revoked (client-keys.mjs, committed): ends its connections on this
  * replica, the one that leads (workerLeg.endKey). Resolves to how many ended; a failure is logged, never thrown.
  * @param {{ workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number }, log: any }} deps
@@ -351,6 +391,9 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
       approveNewMachines: config.approveNewMachines === true,
     });
   }));
+  // ---- pools: behind the admin key, as the machine list, and answered by the replica that leads, which holds every
+  // connection (the other passes the request on, as every admin request).
+  admin.route('GET', '/v1/admin/pools', guarded('pools.list', async (req, res, ctx) => ctx.json(200, { pools: await listPools({ db: pool, workerLeg }) })));
   const MACHINE_ACTION = /^([^/]+)\/(approve|release|revoke)$/;
   const machineAction = (ctx) => MACHINE_ACTION.exec(ctx.path.slice('/v1/admin/machines/'.length));
   admin.route('POST', { prefix: '/v1/admin/machines/' }, guarded((ctx) => `machines.${machineAction(ctx)?.[2] ?? 'unknown'}`, async (req, res, ctx) => {

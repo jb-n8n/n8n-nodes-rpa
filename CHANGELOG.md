@@ -19,6 +19,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - RPA Control counts how often each work queue item was deferred (migration 0014) and shows the count wherever it shows
   attempts. A defer may name `maxDeferrals`: an item that was deferred that often already goes to review with the reason
   `deferred` and an alert, and keeps its attempt. "Run it again" sets the count back to 0.
+- RPA Control shows each pool's capacity: active machines, machines online and free, runs waiting and the longest
+  wait. It is on the console's Machines page, in `GET /v1/admin/pools` and in `control pools`. `/metrics` stays free
+  of pool names.
 - **Send to Review After (Deferrals)** on Defer Queue Item. List Review Items outputs `deferrals`. An RPA Control older
   than this field ignores it, and the node says so: update RPA Control first.
 
@@ -44,11 +47,16 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   service that cannot be reached is `browser_unavailable` as before.
 - A desktop run with no free machine also carries `details.cause` `no_free_machine`. `details.controlError` is unchanged.
 - Compose: the profile that starts RPA Control and its database is now `control`. `--profile desktop` still works.
+- Console: on the resolve page of an item deferred too often, "Run it again" is no longer styled as a risky action.
 - While a run waits for a browser session the node asks again about every second. Before, it backed off to 5 seconds.
 - `queue-work-items` defers a run refused for lack of capacity for 60 to 120 seconds, and sends the item to review after
   30 deferrals. The RPA: Operations mail names the reason `deferred`.
 - The setup command's help starts with the options most installs use, with example lines, then one-off tasks, then the
   rest. No option changed.
+- A signing key made by the setup command or by `keys rotate` gets a Key ID of its own:
+  `approvals-<date>-<first 6 characters of the fingerprint>`. Before, it was the date alone, so two keys made on one day
+  had the same Key ID and Run Steps stopped with a configuration error until one was renamed. Existing keys keep their
+  Key IDs.
 - Docs: rotating the signing key is described once, as numbered steps with the `keys` commands, under "Rotate the
   signing key" in the security reference. `setup --replace-signing-key` is for an HMAC key made by 0.2 or a lost key,
   and the setup command's messages about a new signing key are now correct for key pairs as well as HMAC keys.

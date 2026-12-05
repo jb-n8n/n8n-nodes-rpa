@@ -23,7 +23,7 @@ import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_FILE_ENV, readAuditSecret
 import { failure, isObj, readArgs, readTextFile, usageAnswer, type Obj } from './command.mjs';
 import { PROTOCOL_DIR } from './control.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
-import { keyIdFor, newKeyPair } from './keypair.mjs';
+import { newKeyPair } from './keypair.mjs';
 import { KEYS_USAGE } from './options.mjs';
 
 const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
@@ -149,7 +149,7 @@ async function rotate(argv: string[], at: Date, env: Readonly<Record<string, str
   if (read.positionals.length) return usageError(command, 'keys rotate takes no key: it makes one.', KEYS_USAGE);
   const out = read.values.out?.trim();
   if (!out) return usageError(command, 'keys rotate needs --out <file>: the new file its private key is written to.', KEYS_USAGE);
-  const pair = newKeyPair(keyIdFor(at));
+  const pair = newKeyPair(at);
   try {
     // Created only if nothing is there, readable by this user only; never written over a file.
     writeFileSync(out, pair.privateKey, { flag: 'wx', mode: 0o600 });

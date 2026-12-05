@@ -88,6 +88,7 @@ test('a replica that does not lead answers every request but /healthz and /metri
     await refused(service, '/v1/machines', { headers: { Authorization: 'Bearer rpa_ck_x' } });
     await refused(admin, '/v1/admin/tokens');
     await refused(admin, '/v1/admin/machines/PC-01/revoke', { method: 'POST' });
+    await refused(admin, '/v1/admin/pools');
     for (const path of ['/v1/machine', '/v1/connect?pool=finance', '/v1/data/0123456789abcdef0123456789abcdef']) {
       const e = await openWebSocket(`${service}${path}`).then(() => assert.fail(`${path} was upgraded`), (err) => err);
       assert.ok(e instanceof UpgradeRefusedError, `${path}: ${e}`);
