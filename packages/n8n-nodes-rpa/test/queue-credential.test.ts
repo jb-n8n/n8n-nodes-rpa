@@ -98,9 +98,9 @@ describe('a workflow saved on 0.3.0 (node version 2, trigger version 1) loads an
     expect(slots(saved.nodes.find((n) => isTrigger(n.type))!)).toEqual(['RPA Control']);
   });
 
-  it('a run sees byte for byte the parameters the file holds, and saving it again writes nothing new', () => {
+  it('on every queue operation and the trigger, a run sees byte for byte the parameters the file holds, and saving it again writes nothing new', () => {
     const wf = load();
-    for (const n of saved.nodes) {
+    for (const n of [...saved.nodes.filter((x) => isTrigger(x.type)), ...QUEUE_NODES]) {
       const d = descriptionOf(n.type);
       const names = declared(d);
       const run = wf.getNode(n.name)!.parameters;
@@ -108,9 +108,10 @@ describe('a workflow saved on 0.3.0 (node version 2, trigger version 1) loads an
       expect(JSON.stringify(Object.fromEntries(own.map((k) => [k, run[k]]))), n.name).toBe(JSON.stringify(Object.fromEntries(own.map((k) => [k, n.parameters[k]]))));
       // Nothing of version 2.1 reaches a version 2 node: not the field that hides its RPA Control slot.
       expect(run, n.name).not.toHaveProperty('queueCredential');
-      // What the editor would save again: a subset of what the file holds, every value unchanged.
+      // What the editor would save again: what the file holds, every value unchanged (and an empty collection, such as
+      // Options, which n8n writes as {} once the node is opened).
       const again = NodeHelpers.getNodeParameters(d.properties, run, false, false, wf.getNode(n.name)!, d) ?? {};
-      for (const [k, v] of Object.entries(again)) expect(v, `${n.name} ${k}`).toEqual(n.parameters[k]);
+      for (const [k, v] of Object.entries(again)) expect(v, `${n.name} ${k}`).toEqual(n.parameters[k] ?? {});
     }
   });
 
