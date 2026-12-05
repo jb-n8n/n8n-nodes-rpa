@@ -58,6 +58,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   workflow that branches on `browser_unavailable` to catch a full browser service must branch on `busy`. A browser
   service that cannot be reached is `browser_unavailable` as before.
 - A desktop run with no free machine also carries `details.cause` `no_free_machine`. `details.controlError` is unchanged.
+- The RPA Control credential's test names an audit key or a read-only key as what it is and says which key the
+  credential needs. Before, it said to test again.
 - Compose: the profile that starts RPA Control and its database is now `control`. `--profile desktop` still works.
 - Console: on the resolve page of an item deferred too often, "Run it again" is no longer styled as a risky action.
 - While a run waits for a browser session the node asks again about every second. Before, it backed off to 5 seconds.
