@@ -2,7 +2,7 @@
 
 **For:** everyone who evaluates or runs RPA for n8n. **What:** what it does not do, and the limits of what it does.
 
-- **Self-hosted n8n 2.45 or later, in the 2.x line**, not n8n 3 or n8n Cloud.
+- **Self-hosted n8n 2.45 or later, in the 2.x line.** n8n 3 is not supported.
 - **Approval is a default, and a policy makes it a rule.** A workflow editor can turn **Require Signed Steps** off on
   a Run Steps node, and the quick operations (Fill and Submit Form and the others) run without approved steps. The
   instance policy's `signing.required` refuses both ([Instance policy](instance-policy.md#the-keys));

@@ -27,7 +27,7 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   every pull request that changes what the check builds or runs, and every night, a job installs the package into that
   n8n, checks that it loaded the node and every credential, runs the setup command, imports the shipped workflows and
   runs the Hello world example. n8n's beta (2.50.5 that day) runs the same check and may fail: it is not supported
-  yet. Supported: self-hosted n8n 2.45 or later in the 2.x line; not n8n 3, not n8n Cloud ([Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md)). The
+  yet. Supported: self-hosted n8n 2.45 or later in the 2.x line. n8n 3 is not supported ([Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md)). The
   Windows package and the MSI are built, installed and driven in CI on GitHub's hosted `windows-latest` image (Windows
   build 10.0.26100).
 - **Not in 0.3, or not yet:**
