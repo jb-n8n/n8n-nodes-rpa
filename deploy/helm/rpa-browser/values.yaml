@@ -190,18 +190,9 @@ control:
   # (Recreate), and the machines connect again within a minute. Operator guide: docs/install/rpa-control-kubernetes.md,
   # Two replicas.
   replicas: 1
-  # Work queues only. true (the default): RPA Control holds the work queues and connects the Windows machines.
-  # false: RPA_CONTROL_MACHINES=off, the machine side does not run (no enrollment, no machine or worker connection, no
-  # machines or pools), and only n8n's pods connect, from inside the cluster. The chart then needs no publicHosts and no
-  # networkPolicy.service.from, and refuses what only machines use: tls.mode proxy (and so an Ingress),
-  # service.type LoadBalancer, service.loadBalancerSourceRanges, approveNewMachines and requirePolicy.
-  machines:
-    enabled: true
   # Required: the host names the machines dial (RPA_CONTROL_PUBLIC_HOSTS), lowercase, each with :port only when it is not
   # 443. The first one is the one address, https://<first>: the machines' -ControlUrl, the RPA Control credential's URL
-  # in n8n, and the address client keys are bound to. Empty with machines.enabled false: the service listener's Service
-  # in the cluster, <release>-control.<namespace>.svc.cluster.local, which the certificate must name (a cluster with
-  # another domain than cluster.local sets it here).
+  # in n8n, and the address client keys are bound to.
   publicHosts: []
   tls:
     # pod: RPA Control serves HTTPS and WSS itself with the certificate of tls.existingSecret, and the machines reach the
@@ -346,8 +337,7 @@ control:
   networkPolicy:
     service:
       # Required: who else may reach the service listener (8080). tls.mode pod: n8n's pods (n8n.podSelector) are
-      # always admitted; list the machines' or the load balancer's ranges here. With machines.enabled false it may stay
-      # empty: n8n's pods are then the only peer (list other n8n pods here, such as a main instance with other labels). Empty with tls.mode pod, service.type
+      # always admitted; list the machines' or the load balancer's ranges here. Empty with tls.mode pod, service.type
       # LoadBalancer and service.externalTrafficPolicy Local (the pod then sees each machine's own address): the ranges
       # of service.loadBalancerSourceRanges, the same rule. A load balancer that does not pass the client's address on
       # (one that proxies TCP) needs its own ranges listed here. tls.mode proxy: only the proxy (your ingress

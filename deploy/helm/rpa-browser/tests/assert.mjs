@@ -109,14 +109,6 @@ SETS.push({ ...KEDA, name: 'keda-window', values: ['keda', 'keda-window'], inter
 const CONTROL_POD = SETS.find((s) => s.name === 'control-pod');
 SETS.push({ ...CONTROL_POD, name: 'control-pq', values: ['control-pod', 'control-pq'], control: { ...CONTROL_POD.control, postQuantum: 'require' } });
 
-// The control-pod set again for work queues only: values/control-queues.yaml on top of values/control-pod.yaml. The one
-// address is the service listener's Service in the cluster, the Service stays inside it, and n8n's pods are the only
-// peer of the service listener.
-SETS.push({
-  ...CONTROL_POD, name: 'control-queues', values: ['control-pod', 'control-queues'],
-  control: { ...CONTROL_POD.control, machines: 'off', publicHosts: 'rpa-control.rpa.svc.cluster.local', approveNewMachines: '0', serviceType: 'ClusterIP', serviceFrom: [] },
-});
-
 if (process.argv[2] === '--sets') {
   // name, release, namespace, and the value files in order (tests/values/<file>.yaml), comma-separated.
   for (const s of SETS) console.log(`${s.name} ${s.release} ${s.namespace} ${(s.values ?? [s.name]).join(',')}`);
@@ -690,13 +682,6 @@ function controlChecks(set, all, t) {
     assert.equal(e.RPA_CONTROL_PUBLIC_HOSTS.value, c.publicHosts);
     assert.equal(e.RPA_CONTROL_SERVICE_LISTEN.value, String(SERVICE_PORT));
     assert.equal(e.RPA_CONTROL_APPROVE_NEW_MACHINES.value, c.approveNewMachines);
-    // control.machines.enabled false: off. on, the default, is RPA Control's own default: nothing is set for it.
-    assert.equal(e.RPA_CONTROL_MACHINES?.value, c.machines === 'off' ? 'off' : undefined);
-    if (c.machines === 'off') {
-      assert.ok(e.RPA_CONTROL_TLS_CERT_FILE, 'work queues only: TLS in the pod');
-      assert.equal(named('Service', base).spec.type, 'ClusterIP', 'work queues only: the service listener stays inside the cluster');
-      assert.equal(ofKind(control, 'Ingress').length, 0, 'work queues only: no Ingress');
-    }
     for (const [name, v] of Object.entries(e)) assert.ok(name.startsWith('RPA_CONTROL_'), `${name}: RPA Control reads only RPA_CONTROL_* settings`), assert.equal(typeof v.value, 'string');
     if (c.tls === 'pod') {
       assert.deepEqual(fileSource(pod(), container(), e.RPA_CONTROL_TLS_CERT_FILE.value), { kind: 'Secret', name: c.tlsSecret, key: 'tls.crt', mode: 0o440 });

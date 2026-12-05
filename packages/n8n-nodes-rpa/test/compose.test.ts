@@ -257,20 +257,6 @@ describe('the compose stacks', () => {
     }
   });
 
-  it('RPA_CONTROL_MACHINES set in .env reaches RPA Control: empty when unset (the image then runs its machine side, as before), off for work queues only', () => {
-    const control = service(read('docker-compose.yml'), 'control');
-    const setting = /^ {6}RPA_CONTROL_MACHINES: (.+)$/m.exec(control)?.[1] ?? '';
-    expect(setting).toBe('${RPA_CONTROL_MACHINES:-}');
-    expect(substitute(setting, {})).toBe('');
-    expect(substitute(setting, { RPA_CONTROL_MACHINES: 'off' })).toBe('off');
-    // The queue-mode stack overrides other settings of the same service and leaves this one as it is.
-    expect(service(read('docker-compose.queue.yml'), 'control')).not.toContain('RPA_CONTROL_MACHINES');
-    expect(read('.env.example')).toMatch(/^# RPA_CONTROL_MACHINES=off$/m);
-    // The page's work queues only install sets it.
-    const page = read('docs/install/rpa-control.md');
-    expect(page.slice(page.indexOf('\n## Work queues only'))).toContain('RPA_CONTROL_MACHINES=off');
-  });
-
   it('the control profile serves the one address https://RPA_CONTROL_HOST[:RPA_CONTROL_PORT]: TLS on that port, published, in RPA_CONTROL_PUBLIC_HOSTS, and the same address for n8n on the control network', () => {
     const compose = read('docker-compose.yml');
     const control = service(compose, 'control');

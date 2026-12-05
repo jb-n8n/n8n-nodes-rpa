@@ -120,10 +120,6 @@ in place). It adds:
 - with `control.audit.url`, delivery of its audit events to your SIEM over HTTPS, signed with the key of
   `control.audit.hmacKeySecret` (and, for a collector that wants a token, the `Authorization` value of
   `control.audit.authorizationSecret`), and egress to `control.networkPolicy.audit.to` on the address's port
-- with `control.machines.enabled: false`, RPA Control for work queues only (`RPA_CONTROL_MACHINES=off`): only n8n's pods
-  connect, from inside the cluster. The one address defaults to the Service's name in the cluster, n8n's pods are the
-  only peer the service listener needs, and the chart refuses what only machines use (TLS at a proxy, a load balancer,
-  `control.approveNewMachines`, `control.requirePolicy`)
 
 Every secret comes from an existing Secret, mounted as a file; the chart never takes a secret as a value. The operator
 guide, with the secrets, the values, the TLS choices, audit delivery, the admin commands and upgrades:
@@ -132,8 +128,8 @@ guide, with the secrets, the values, the TLS choices, audit delivery, the admin 
 ## Checks
 
 `tests/render.sh` needs helm, kubeconform and node, plus the network on the first run to fetch schemas. It runs from any directory and checks:
-- `helm lint --strict` with nine value sets, four of them with RPA Control on (one with `control.tls.postQuantum:
-  require`, one for work queues only) and one with a scrape interval of `1m30s` for the KEDA query's rate window
+- `helm lint --strict` with eight value sets, three of them with RPA Control on (one with `control.tls.postQuantum:
+  require`) and one with a scrape interval of `1m30s` for the KEDA query's rate window
 - kubeconform with the Kubernetes and CRD schemas
 - the renders that must fail, each with its message
 - `tests/assert.mjs`: the policy facts (metadata ranges, ingress, drain, scalers and the KEDA demand query, token, ports)

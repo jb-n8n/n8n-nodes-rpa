@@ -90,12 +90,6 @@ variable "public_hosts" {
   }
 }
 
-variable "machines" {
-  description = "true (the default): RPA Control holds the work queues and connects the Windows machines. false: work queues only (RPA_CONTROL_MACHINES=off). The machine side does not run (no enrollment, no machine or worker connection, no machines or pools), only n8n_security_group_ids reach the load balancer, which stays internal, and load_balancer may be left out; load_balancer.allowed_cidrs, an internet-facing load balancer, approve_new_machines and require_policy are refused."
-  type        = bool
-  default     = true
-}
-
 variable "load_balancer" {
   description = <<-EOT
     The machines' and n8n's HTTPS address on 443. Only 443 is open on it; the admin listener is never behind it.
@@ -107,9 +101,7 @@ variable "load_balancer" {
     subnet_ids: the load balancer's subnets. network: default the task's subnet_ids. application: required, subnets that
     hold the load balancer only and none of the task's subnet_ids: anything else in them could choose the address
     RPA Control counts it under.
-    allowed_cidrs: the machines' address ranges that may reach 443 (required while machines is true). n8n_security_group_ids
-    are admitted as well. With machines false: left out or empty, and internal stays true, so only
-    n8n_security_group_ids reach it. load_balancer may then be left out: an internal network load balancer.
+    allowed_cidrs: the machines' address ranges that may reach 443. n8n_security_group_ids are admitted as well.
     ssl_policy (application only): default ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09, TLS 1.3 and 1.2 with hybrid
     post-quantum key exchange (ML-KEM) offered on TLS 1.3; ELBSecurityPolicy-TLS13-1-3-PQ-2025-09 for TLS 1.3 only.
   EOT
@@ -117,28 +109,18 @@ variable "load_balancer" {
     type            = optional(string, "network")
     internal        = optional(bool, true)
     subnet_ids      = optional(list(string))
-    allowed_cidrs   = optional(list(string))
+    allowed_cidrs   = list(string)
     certificate_arn = optional(string)
     ssl_policy      = optional(string, "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09")
   })
-  default = {}
 
   validation {
     condition     = contains(["network", "application"], var.load_balancer.type)
     error_message = "load_balancer.type must be network (TLS in the task) or application (TLS at the load balancer)."
   }
   validation {
-    condition     = var.load_balancer.allowed_cidrs == null ? true : alltrue([for c in var.load_balancer.allowed_cidrs : can(cidrhost(c, 0))])
+    condition     = alltrue([for c in var.load_balancer.allowed_cidrs : can(cidrhost(c, 0))])
     error_message = "load_balancer.allowed_cidrs must be CIDRs, for example 198.51.100.0/24."
-  }
-  validation {
-    condition     = !var.machines || var.load_balancer.allowed_cidrs != null
-    error_message = "load_balancer.allowed_cidrs is required: the machines' address ranges that may reach 443 (an empty list admits only n8n_security_group_ids). For work queues only, with no machine, set machines = false instead."
-  }
-  validation {
-    # Work queues only: n8n's tasks are the only clients, inside the VPC. Nothing else may reach the load balancer.
-    condition     = var.machines || (var.load_balancer.internal && length(coalesce(var.load_balancer.allowed_cidrs, [])) == 0)
-    error_message = "machines = false (work queues only) needs an internal load balancer without allowed_cidrs: only n8n_security_group_ids reach RPA Control then."
   }
   validation {
     condition = var.load_balancer.type == "network" ? true : (
@@ -431,22 +413,12 @@ variable "approve_new_machines" {
   description = "A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES)."
   type        = bool
   default     = false
-
-  validation {
-    condition     = var.machines || !var.approve_new_machines
-    error_message = "approve_new_machines needs the machine side: with machines = false no machine enrolls, so remove it."
-  }
 }
 
 variable "require_policy" {
   description = "Refuse a worker that sends no policy hash (RPA_CONTROL_REQUIRE_POLICY)."
   type        = bool
   default     = false
-
-  validation {
-    condition     = var.machines || !var.require_policy
-    error_message = "require_policy needs the machine side: the policy hash is checked on a run's connection to a machine, which machines = false turns off, so remove it."
-  }
 }
 
 variable "platform_egress_cidrs" {
