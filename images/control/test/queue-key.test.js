@@ -3,8 +3,9 @@
 // read. With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's control-db jobs
 // set it), run as the RPA Queue container runs it, with the service's RPA_QUEUE_ settings and its own connections: the
 // key works on the queue routes (add, claim) of RPA Queue and of RPA Control, and is refused on another queue; it
-// reaches no pool and none of the machine routes; queues that exist are kept and reused; wrong input is refused before
-// anything is written; the audit event and its actor; nothing but the key on stdout, and the key nowhere else; a schema
+// reaches no pool and none of the machine routes; a new queue feeds what --feeds names, made with --limit the first
+// time; queues that exist are kept and reused; wrong input (a new queue without --feeds, a --feeds that differs from
+// what a queue feeds, a missing or different --limit) is refused before anything is written; the audit event and its actor; nothing but the key on stdout, and the key nowhere else; a schema
 // that is not this build's; two commands at once. node:test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +15,8 @@ import { MAX_KEY_SCOPE } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { QUEUES_MOVED, ROLES } from '../src/role.mjs';
 import { migrate } from '../src/db.mjs';
-import { DEFAULT_KEY_NAME, QUEUE_KEY_ACTOR, QUEUE_KEY_USAGE, runQueueKey } from '../src/queue-key.mjs';
+import { DEFAULT_KEY_NAME, QUEUE_KEY_ACTOR, QUEUE_KEY_TEXTS, QUEUE_KEY_USAGE, runQueueKey } from '../src/queue-key.mjs';
+import { TARGET_TEXTS } from '../src/targets.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, raw, TEST_PASSWORD, upgradeRequest } from './service-helpers.js';
@@ -114,6 +116,12 @@ test('usage: no queue, an unknown option, a missing value, two queue lists, a ba
     [['invoices', 'orders'], 'give the queues once, comma-separated: queue-key invoices,orders'],
     [['invoices', '--expires', 'tomorrow'], '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)'],
     [['invoices', '--expires', '2027-02-31'], '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)'],
+    [['invoices', '--feeds'], '--feeds needs a value'],
+    [['invoices', '--feeds', 'windows'], '--feeds is browser (the browser service) or pool:<name> (a Windows pool, by its name in RPA Control)'],
+    [['invoices', '--feeds', 'pool:'], '--feeds is browser (the browser service) or pool:<name> (a Windows pool, by its name in RPA Control)'],
+    [['invoices', '--feeds', 'browser', '--limit', '0'], '--limit must be a whole number from 1 to 10000: the most runs at once'],
+    [['invoices', '--feeds', 'browser', '--limit', 'four'], '--limit must be a whole number from 1 to 10000: the most runs at once'],
+    [['invoices', '--limit', '4'], '--limit goes with --feeds: it is the most runs at once of what the queues feed'],
   ];
   for (const [args, message] of cases) {
     const r = await queueKey(args);
@@ -168,11 +176,13 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
     await migrate(pool, { log: () => {}, role: ROLES.queue });
     await pool.query("INSERT INTO queues (name) VALUES ('orders')");
     await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-01', 'finance', 'key-of-pc-01', 'active')");
-    const r = await queueKey(['invoices'], { url: databaseUrl(name) });
+    const r = await queueKey(['invoices', '--feeds', 'browser', '--limit', '3'], { url: databaseUrl(name) });
     const key = keyOf(r);
-    assert.deepEqual(r.err.slice(0, 1), ['made work queue invoices']);
-    assert.match(r.err[1], new RegExp(`^Client key ${DEFAULT_KEY_NAME} \\([0-9a-f-]{36}\\) reaches the work queues invoices and nothing else, with no expiry\\. It is on stdout, shown this once: paste it into the RPA Queue credential in n8n\\.$`));
-    assert.equal(r.err.length, 2);
+    assert.deepEqual(r.err.slice(0, 2), ['browser takes 3 runs at once: named here for the first time', 'made work queue invoices, which feeds browser']);
+    assert.match(r.err[2], new RegExp(`^Client key ${DEFAULT_KEY_NAME} \\([0-9a-f-]{36}\\) reaches the work queues invoices and nothing else, with no expiry\\. It is on stdout, shown this once: paste it into the RPA Queue credential in n8n\\.$`));
+    assert.equal(r.err.length, 3);
+    assert.deepEqual((await pool.query('SELECT name, kind, pool, run_limit, set_by FROM queue_targets')).rows, [{ name: 'browser', kind: 'browser', pool: null, run_limit: 3, set_by: QUEUE_KEY_ACTOR }]);
+    assert.deepEqual((await pool.query("SELECT target FROM queues WHERE name = 'invoices'")).rows, [{ target: 'browser' }]);
 
     const { rows } = await pool.query('SELECT name, pools, queues, audit, read_pools, created_by, expires_at, hash FROM client_keys');
     assert.equal(rows.length, 1);
@@ -183,7 +193,8 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
     assert.equal(rows[0].hash, secretHash(key), 'only the hash is stored');
     assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name')).rows.map((q) => q.name), ['invoices', 'orders']);
 
-    // One audit event: client-key.create with the actor of its own; never the key or its hash.
+    // One audit event: client-key.create with the actor of its own (the limit set with the first queue writes none);
+    // never the key or its hash.
     const written = await events(pool);
     assert.equal(written.length, 1);
     const [event] = written;
@@ -223,9 +234,9 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
 test('RPA Queue: the key queue-key made works on its queue routes, and there is no machine route', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool, name) => {
     await migrate(pool, { log: () => {}, role: ROLES.queue });
-    const r = await queueKey(['invoices,orders', '--name', 'billing'], { url: databaseUrl(name) });
+    const r = await queueKey(['invoices,orders', '--name', 'billing', '--feeds', 'pool:finance', '--limit', '2'], { url: databaseUrl(name) });
     const key = keyOf(r);
-    assert.deepEqual(r.err.slice(0, 2), ['made work queue invoices', 'made work queue orders']);
+    assert.deepEqual(r.err.slice(0, 3), ['pool:finance takes 2 runs at once: named here for the first time', 'made work queue invoices, which feeds pool:finance', 'made work queue orders, which feeds pool:finance']);
     const { rows } = await pool.query('SELECT name, pools, queues, read_pools, created_by FROM client_keys');
     assert.deepEqual(rows, [{ name: 'billing', pools: [], queues: ['invoices', 'orders'], read_pools: [], created_by: QUEUE_KEY_ACTOR }]);
     await withService(pool, ROLES.queue, async (service) => {
@@ -238,16 +249,19 @@ test('RPA Queue: the key queue-key made works on its queue routes, and there is 
   });
 });
 
-test('queues that exist are kept and reused, without regard to ASCII case; --expires and --name', { skip: dbSkip, timeout: 60_000 }, async () => {
+test('queues that exist are kept and reused, without regard to ASCII case, and need no --feeds; --expires and --name', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool, name) => {
     await migrate(pool, { log: () => {}, role: ROLES.queue });
-    await pool.query("INSERT INTO queues (name) VALUES ('Invoices')");
+    await pool.query("INSERT INTO queue_targets (name, kind, run_limit, set_by) VALUES ('browser', 'browser', 5, 'admin-key')");
+    await pool.query("INSERT INTO queues (name, target) VALUES ('Invoices', 'browser')");
     const url = databaseUrl(name);
-    const first = await queueKey(['invoices, orders', '--name', 'billing', '--expires', '2999-01-01'], { url });
+    // What it feeds has its limit already: no --limit needed, and none named here for the first time.
+    const first = await queueKey(['invoices, orders', '--name', 'billing', '--expires', '2999-01-01', '--feeds', 'browser'], { url });
     const key = keyOf(first);
-    assert.deepEqual(first.err.slice(0, 2), ['made work queue orders', 'kept work queue Invoices: it existed']);
+    assert.deepEqual(first.err.slice(0, 2), ['made work queue orders, which feeds browser', 'kept work queue Invoices: it existed']);
     assert.match(first.err[2], /^Client key billing \([0-9a-f-]{36}\) reaches the work queues invoices, orders and nothing else, until 2999-01-01T00:00:00\.000Z\. /);
-    assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name')).rows.map((q) => q.name), ['Invoices', 'orders'], 'no second invoices');
+    assert.deepEqual((await pool.query('SELECT name, target FROM queues ORDER BY name')).rows.map((q) => [q.name, q.target]), [['Invoices', 'browser'], ['orders', 'browser']], 'no second invoices');
+    assert.equal((await pool.query("SELECT run_limit FROM queue_targets WHERE name = 'browser'")).rows[0].run_limit, 5, 'the limit set is kept');
     const second = await queueKey(['orders'], { url });
     keyOf(second);
     assert.deepEqual(second.err.slice(0, 1), ['kept work queue orders: it existed']);
@@ -274,6 +288,9 @@ test('a wrong name, too many names, a duplicate, an expiry in the past: exit 1 i
       [['invoices,INVOICES'], 'queues names one name twice.'],
       [['invoices', '--name', 'bad name'], 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.'],
       [['invoices', '--expires', '2020-01-01'], 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.'],
+      // What only the database shows: a new queue without --feeds, a new thing fed without --limit.
+      [['invoices'], QUEUE_KEY_TEXTS.feedsNeeded('invoices')],
+      [['invoices', '--feeds', 'pool:hr'], TARGET_TEXTS.limitNeeded('pool:hr', '--limit <n>')],
     ];
     for (const [args, message] of cases) {
       const r = await queueKey(args, { url });
@@ -281,7 +298,27 @@ test('a wrong name, too many names, a duplicate, an expiry in the past: exit 1 i
       assert.deepEqual(r.err, [`${message} Nothing was made.`], args.join(' '));
       assert.deepEqual(r.out, []);
     }
-    assert.deepEqual([await count(pool, 'queues'), await count(pool, 'client_keys'), await count(pool, 'audit_outbox')], [0, 0, 0], 'nothing written');
+    assert.equal(QUEUE_KEY_TEXTS.feedsNeeded('invoices'), 'invoices does not exist yet, so queue-key needs --feeds browser or --feeds pool:<name>: what the queue feeds, the browser service or a Windows pool.');
+    assert.equal(TARGET_TEXTS.limitNeeded('pool:hr', '--limit <n>'), 'Nothing feeds pool:hr yet, so --limit <n> must come with it: the most runs at once, a whole number from 1 to 10000.');
+    assert.deepEqual([await count(pool, 'queues'), await count(pool, 'queue_targets'), await count(pool, 'client_keys'), await count(pool, 'audit_outbox')], [0, 0, 0, 0], 'nothing written');
+
+    // A queue feeds what it was made with: another --feeds is refused, as is another --limit for what it feeds.
+    await pool.query("INSERT INTO queue_targets (name, kind, run_limit, set_by) VALUES ('browser', 'browser', 4, 'admin-key')");
+    await pool.query("INSERT INTO queues (name, target) VALUES ('invoices', 'browser'), ('legacy', NULL)");
+    for (const [args, message] of [
+      [['invoices', '--feeds', 'pool:hr', '--limit', '2'], QUEUE_KEY_TEXTS.feedsDiffer('invoices', 'browser', 'pool:hr')],
+      [['legacy', '--feeds', 'browser'], QUEUE_KEY_TEXTS.feedsDiffer('legacy', null, 'browser')],
+      [['invoices,orders', '--feeds', 'browser', '--limit', '9'], TARGET_TEXTS.limitDiffers('browser', 4)],
+    ]) {
+      const r = await queueKey(args, { url });
+      assert.equal(r.code, 1, `${args.join(' ')}: ${r.stderr}`);
+      assert.deepEqual(r.err, [`${message} Nothing was made.`], args.join(' '));
+    }
+    assert.equal(QUEUE_KEY_TEXTS.feedsDiffer('invoices', 'browser', 'pool:hr'), 'invoices feeds browser, not pool:hr: what a queue feeds does not change.');
+    assert.equal(QUEUE_KEY_TEXTS.feedsDiffer('legacy', null, 'browser'), 'legacy feeds nothing, not browser: what a queue feeds does not change.');
+    assert.deepEqual([await count(pool, 'queues'), await count(pool, 'queue_targets'), await count(pool, 'client_keys'), await count(pool, 'audit_outbox')], [2, 1, 0, 0], 'nothing more written');
+    // A queue made before, which feeds nothing, is kept without --feeds.
+    keyOf(await queueKey(['legacy'], { url }));
   });
 });
 
@@ -312,16 +349,19 @@ test('two commands at once for the same new queue: one queue, two keys that both
   await withDatabase(async (pool, name) => {
     await migrate(pool, { log: () => {}, role: ROLES.queue });
     const url = databaseUrl(name);
-    const [a, b] = await Promise.all([queueKey(['shared'], { url }), queueKey(['shared'], { url })]);
+    const feeds = ['--feeds', 'browser', '--limit', '2'];
+    const [a, b] = await Promise.all([queueKey(['shared', ...feeds], { url }), queueKey(['shared', ...feeds], { url })]);
     const keys = [keyOf(a), keyOf(b)];
     assert.equal(await count(pool, 'queues'), 1);
+    assert.equal(await count(pool, 'queue_targets'), 1, 'one thing fed, made by one of them');
+    assert.equal([...a.err, ...b.err].filter((l) => l === 'browser takes 2 runs at once: named here for the first time').length, 1);
     assert.equal(await count(pool, 'client_keys'), 2);
     const made = (await events(pool)).map((e) => e.queuesMade);
     assert.deepEqual(made.flat(), ['shared'], 'exactly one of them made it');
     assert.equal(made.length, 2, 'one event each');
-    assert.deepEqual([a.err[0], b.err[0]].sort(), ['kept work queue shared: it existed', 'made work queue shared']);
+    assert.deepEqual([...a.err, ...b.err].filter((l) => /^(made|kept) work queue/.test(l)).sort(), ['kept work queue shared: it existed', 'made work queue shared, which feeds browser']);
 
-    const [c, d] = await Promise.all([queueKey(['left,right'], { url }), queueKey(['right,left'], { url })]);
+    const [c, d] = await Promise.all([queueKey(['left,right', ...feeds], { url }), queueKey(['right,left', ...feeds], { url })]);
     keyOf(c);
     keyOf(d);
     assert.equal(await count(pool, 'queues'), 3);
