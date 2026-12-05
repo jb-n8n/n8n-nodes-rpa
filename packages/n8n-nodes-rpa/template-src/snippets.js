@@ -1010,11 +1010,21 @@ const DESCRIBED_BY(ai, base) =
 const STOP_SENTENCE =
   (r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.');
 
+// The versions of this feed's name as Get pending gives them: RPA: Approved steps asked for versions (the name, version,
+// status and expiresAt of every row of the name, never its steps), less the one empty item it gives when there is none.
+// The scheduled bot example, Run steps' AI Repair, Alert on failure and Stop and Error.
+const FEED_VERSIONS =
+  ($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []);
+
+// The version in use: the highest version of an active row of this feed's name, the one RPA: Approved steps gives Run
+// steps (Steps From: An Approved Bot); 0 before the first approval. The scheduled bot example, as FEED_VERSIONS.
+const VERSION_IN_USE =
+  Math.max(0, ...FEED_VERSIONS.filter((r) => r.status === 'active').map((r) => Number(r.version) || 0));
+
 // The steps of this feed's name that hold AI Repair, as sentences: the newest version that waits for approval (an
-// unexpired pending row, as Run steps' AI Repair reads Get pending), why AI Repair is off and how to approve it; and
-// the newest version that was approved but could not be signed (a failed row newer than the version in use), why AI
-// Repair is off and how to let it repair again. '' when neither holds. The scheduled bot example, Alert on failure and
-// Stop and Error.
+// unexpired pending row, as Run steps' AI Repair reads it), why AI Repair is off and how to approve it; and the newest
+// version that was approved but could not be signed (a failed row newer than the version in use), why AI Repair is off
+// and how to let it repair again. '' when neither holds. The scheduled bot example, Alert on failure and Stop and Error.
 const REPAIR_WAITING =
   (
     (rows, inUse) => (
@@ -1037,12 +1047,12 @@ const REPAIR_WAITING =
           : ''
       ].filter((x) => x).join(' ')
     )(
-      rows.filter((r) => r.status !== 'failed' && DateTime.fromISO(r.expiresAt) > $now),
+      rows.filter((r) => r.status === 'pending' && DateTime.fromISO(r.expiresAt) > $now),
       rows.filter((r) => r.status === 'failed' && !(Number(r.version) <= inUse))
     )
   )(
-    $('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.hash) : [],
-    Number(($('Get active steps').isExecuted ? $('Get active steps').first().json.version : 0) ?? 0)
+    FEED_VERSIONS,
+    VERSION_IN_USE
   );
 
 // The approved version a desktop AI repair started from, lined up with the repaired steps, or null: only the ACTIVE row of

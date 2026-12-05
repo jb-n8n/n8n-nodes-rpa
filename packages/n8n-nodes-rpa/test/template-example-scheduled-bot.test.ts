@@ -4,13 +4,17 @@ import { type IDataObject } from 'n8n-workflow';
 import { type TaskResult } from 'n8n-rpa-engine';
 import { nodeOutputs } from '../nodes/Playwright/description/io.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
-import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE } from '../nodes/Playwright/rows.js';
+import { approvedStepsCall, approvedStepsPicker, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { FAILURE_SENTENCE } from '../nodes/Playwright/import/workflow.js';
 import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness } from './harness.js';
 import { COLOUR, DATA_TABLE, FILES, NODE_TYPE, SETTINGS_NAME, STICKY, byName, evaluate, load, stamp, loadInN8n, render, sticky, table, targets } from './template-harness.js';
 
-const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && (i.json.status === 'failed' ? !(Number(i.json.version) <= Number($('Get active steps').item.json.version ?? 0)) : DateTime.fromISO(i.json.expiresAt) > $now)).length === 0 }}";
+/** Get pending's versions (RPA: Approved steps, want versions), less the empty item: FEED_VERSIONS in template-src/snippets.js. */
+const VERSIONS = "($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : [])";
+/** The version in use, the highest active one: VERSION_IN_USE. */
+const IN_USE = `Math.max(0, ...${VERSIONS}.filter((r) => r.status === 'active').map((r) => Number(r.version) || 0))`;
+const AI_REPAIR = `={{ ((rows, inUse) => rows.filter((r) => (r.status === 'failed' ? !(Number(r.version) <= inUse) : r.status === 'pending' && DateTime.fromISO(r.expiresAt) > $now)).length === 0)(${VERSIONS}, ${IN_USE}) }}`;
 
 describe('example-scheduled-bot.json', () => {
   const t = load('example-scheduled-bot.json');
@@ -23,26 +27,30 @@ describe('example-scheduled-bot.json', () => {
     expect(sticky(t, 'First run').color).toBe(COLOUR.grey);
     expect(sticky(t, 'Why signed steps').color).toBe(COLOUR.grey);
     const map = sticky(t, 'Set once').content;
-    for (const s of ['**RPA Browser**: Run steps', '**RPA Site Login**: Run steps', '**RPA Step Verification**: Run steps', '**RPA Step Signing**: Sign steps in RPA: Approve by email only','**Chat model**', '**Alert on failure**', 'RPA: Approve by email', 'the run log table is created on the first run', 'In **Get pending** and **Get active steps**, choose **RPA: Approved steps**.']) {
+    for (const s of ['**RPA Browser**: Run steps', '**RPA Site Login**: Run steps', '**RPA Step Verification**: Run steps', '**RPA Step Signing**: Sign steps in RPA: Approve by email only','**Chat model**', '**Alert on failure**', 'RPA: Approve by email', 'the run log table is created on the first run', 'In **Get pending** and in **Run steps → Approved Steps Workflow**, choose **RPA: Approved steps**.']) {
       expect(map).toContain(s);
     }
     // The workflow that runs the bot checks approvals and never holds the key that makes them.
     expect(map).not.toContain('**RPA Step Signing**: Run steps');
     const checklist = sticky(t, 'Change per site').content;
     for (const s of ['`name` in **Settings**', '**RPA Site Login**', '**Goal**', '**Options → ID Pattern**', 'nothing else']) expect(checklist).toContain(s);
+    // Bot Name takes no expression: the name is typed in it too, and the checklist says so where it names Settings.
+    expect(checklist).toContain('1. `name` in **Settings**, and the same name in **Bot Name** on **Run steps** (typed there, never an expression)');
     // A different Site Login needs its own copy of RPA: Approve by email, and the copy's Approve steps must call it.
     expect(checklist).toContain('in your copy of RPA: Approve by email: the signature binds the credential), and point **Approve steps** at that copy (it signs with its own Site Login)');
     // The workflows have names, not the numbers they had up to 0.2.0.
     for (const note of t.nodes.filter((n: { type: string }) => n.type === 'n8n-nodes-base.stickyNote')) expect(note.parameters.content).not.toMatch(/\bworkflow \d/);
     expect(checklist).not.toMatch(/\bfour\b/);
-    expect(sticky(t, 'First run').content).toMatch(/empty item/);
-    // While version 1 waits for approval the scheduled runs report the "turn on AI Repair" error: expected.
-    expect(sticky(t, 'First run').content).toContain('While version 1 waits for approval, AI Repair is off, so scheduled runs end with the configuration error "Steps is empty. Add steps, or turn on AI Repair to build them from the Goal." That is expected until you approve.');
+    // No row yet: Run steps builds version 1 itself (Steps From: An Approved Bot, AI Repair on).
+    expect(sticky(t, 'First run').content).toContain('With no approved version yet, **RPA: Approved steps** gives **Run steps** no row');
+    // While version 1 waits for approval the scheduled runs report that no version is approved (NO_APPROVED_VERSION): expected.
+    expect(sticky(t, 'First run').content).toContain('While version 1 waits for approval, AI Repair is off, so scheduled runs end with the configuration error that no version of the bot is approved yet. That is expected until you approve.');
     expect(sticky(t, 'Why signed steps').content).toMatch(/script_untrusted/);
-    // Accepted risk: Expected Version comes from the table it guards, so a table editor can roll back.
+    expect(sticky(t, 'Why signed steps').content).toContain('Keep **Steps From** on **An Approved Bot**');
+    // Accepted risk: the version Run steps expects comes from the table it guards, so a table editor can roll back.
     expect(sticky(t, 'Why signed steps').content).toContain('Anyone who can edit the playwright_steps table can switch the feed back to an earlier approved version.');
   });
-  it('Every 6 hours → Settings → Get pending → Get active steps → Run steps, with the chat model on the Model input', () => {
+  it('Every 6 hours → Settings → Get pending → Run steps, with the chat model on the Model input', () => {
     expect(targets(t, 'Every 6 hours')).toEqual([['Settings']]);
     // The top branch first (v1 order): the run log's table, created when it is missing, then the feed. No steps table:
     // the approved steps come from RPA: Approved steps.
@@ -50,62 +58,62 @@ describe('example-scheduled-bot.json', () => {
     expect(targets(t, 'Create run log table')).toEqual([]);
     expect(byName(t, 'Create run log table').position[1]).toBeLessThan(byName(t, 'Get pending').position[1]);
     expect(JSON.stringify(t.nodes.filter((n) => n.type === DATA_TABLE))).not.toContain(STEPS_TABLE);
-    expect(targets(t, 'Get pending')).toEqual([['Get active steps']]);
-    expect(targets(t, 'Get active steps')).toEqual([['Run steps']]);
+    expect(targets(t, 'Get pending')).toEqual([['Run steps']]);
+    // No node before Run steps reads the active row: Run steps gets it itself.
+    expect(t.nodes.map((n) => n.name)).not.toContain('Get active steps');
     expect(targets(t, 'Chat model', 'ai_languageModel')).toEqual([['Run steps']]);
     expect(byName(t, 'Settings').parameters).toMatchObject({ assignments: { assignments: [{ name: 'name', value: 'example-feed', type: 'string' }] } });
+    // Bot Name holds the name Settings holds, typed (it takes no expression).
+    expect(run.parameters.botName).toBe((byName(t, 'Settings').parameters as { assignments: { assignments: { value: unknown }[] } }).assignments.assignments[0].value);
   });
-  it('Get active steps: RPA: Approved steps asked for the newest active row of the Settings name (one item, even on the first run)', () => {
-    const n = byName(t, 'Get active steps');
-    expect(n).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, executeOnce: true });
-    expect(n.parameters).toEqual(approvedStepsCall(undefined, "={{ $('Settings').first().json.name }}", 'active'));
-  });
-  it('Get pending: RPA: Approved steps asked for the rows of the Settings name that wait for a decision or failed to sign', () => {
+  it('Get pending: RPA: Approved steps asked for every version of the Settings name, without its steps', () => {
     const n = byName(t, 'Get pending');
     expect(n).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2 });
-    expect(n.parameters).toEqual(approvedStepsCall(undefined, `={{ ${SETTINGS_NAME} }}`, 'pending'));
+    expect(n.parameters).toEqual(approvedStepsCall(undefined, `={{ ${SETTINGS_NAME} }}`, 'versions'));
   });
-  it('Run steps has exactly the intended parameters: signed steps from the active row, Name and Expected Version, AI Repair off while a pending row is unexpired', () => {
-    expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2, onError: 'continueErrorOutput' });
+  it('Run steps runs an approved bot: Bot Name typed as Settings has it, RPA: Approved steps to pick, nothing mapped from a row, once per run, AI Repair off while a version holds it', () => {
+    expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2, onError: 'continueErrorOutput', executeOnce: true });
     expect(run.parameters).toEqual({
       ...stamp('scheduledBot'),
       operation: 'runSteps',
       runsOn: 'browser',
-      steps: "={{ $('Get active steps').item.json.steps ?? '' }}",
-      requireSignedSteps: true,
-      signature: "={{ $('Get active steps').item.json.signature }}",
-      approvedBy: "={{ $('Get active steps').item.json.approvedBy }}",
+      stepsFrom: 'approved',
+      botName: 'example-feed',
+      approvedStepsWorkflow: approvedStepsPicker(undefined),
       aiRepair: AI_REPAIR,
       goal: 'Read every current notice and hold bulletin for this location (IDs look like N26-0417). The section may be renamed or moved in the menu; skip archived bulletins.',
       options: {
-        name: `={{ ${SETTINGS_NAME} }}`,
-        expectedVersion: "={{ $('Get active steps').item.json.version }}",
         idPattern: 'N26-\\d{4}',
         totalPattern: 'Showing \\d+-\\d+ of (\\d+)',
         saveTrace: 'onFailure',
       },
     });
   });
-  it('the AI Repair expression is off only while an unexpired pending row exists (bootstrap item and expired rows do not count)', () => {
-    const at = (rows: IDataObject[], active: IDataObject = {}) => evaluate(AI_REPAIR, {
+  it('the AI Repair expression is off only while an unexpired pending row exists (bootstrap item, expired rows and other states do not count)', () => {
+    /** Get pending's items: the rows of the name with their status, and an active row of `inUse` when given. */
+    const at = (rows: IDataObject[], inUse?: number) => evaluate(AI_REPAIR, {
       $: (name: string) => {
-        expect(['Get pending', 'Get active steps']).toContain(name);
-        return { all: () => rows.map((json) => ({ json })), item: { json: active } };
+        expect(name).toBe('Get pending');
+        return { isExecuted: true, all: () => [...rows, ...(inUse === undefined ? [] : [{ status: 'active', version: inUse }])].map((json) => ({ json })) };
       },
       DateTime: { fromISO: (s: unknown) => new Date(String(s)) },
       $now: new Date('2026-10-06T12:00:00.000Z'),
     });
     expect(at([])).toBe(true);
     expect(at([{}])).toBe(true);
-    expect(at([{ hash: 'h1', expiresAt: '2026-10-07T12:00:00.000Z' }])).toBe(false);
-    expect(at([{ hash: 'h1', expiresAt: '2026-10-05T12:00:00.000Z' }])).toBe(true);
-    expect(at([{ hash: 'h1', expiresAt: '2026-10-05T12:00:00.000Z' }, { hash: 'h2', expiresAt: '2026-10-09T00:00:00.000Z' }])).toBe(false);
+    expect(at([{ status: 'pending', version: 2, expiresAt: '2026-10-07T12:00:00.000Z' }], 1)).toBe(false);
+    expect(at([{ status: 'pending', version: 2, expiresAt: '2026-10-05T12:00:00.000Z' }], 1)).toBe(true);
+    expect(at([{ status: 'pending', version: 2, expiresAt: '2026-10-05T12:00:00.000Z' }, { status: 'pending', version: 3, expiresAt: '2026-10-09T00:00:00.000Z' }])).toBe(false);
+    // Rows that hold nothing, whatever their expiresAt: the active, superseded, rejected and expired ones.
+    for (const status of ['active', 'superseded', 'rejected', 'expired']) expect(at([{ status, version: 9, expiresAt: '2026-10-09T00:00:00.000Z' }], 1), status).toBe(true);
     // Approved but not signed (RPA: Approve by email marks it failed): AI Repair stays off while that row is newer than
-    // the version in use, whatever its expiresAt, so a repair that would fail the same way is not paid for every 6 hours.
-    expect(at([{ hash: 'h4', status: 'failed', version: 4 }], { version: 3 })).toBe(false);
-    expect(at([{ hash: 'h1', status: 'failed', version: 1 }])).toBe(false);
-    expect(at([{ hash: 'h4', status: 'failed', version: 4 }], { version: 5 })).toBe(true);
-    expect(at([{ hash: 'h4', status: 'failed', version: 4 }], { version: 4 })).toBe(true);
+    // the version in use (the highest active one), whatever its expiresAt, so a repair that would fail the same way is
+    // not paid for every 6 hours.
+    expect(at([{ status: 'failed', version: 4 }], 3)).toBe(false);
+    expect(at([{ status: 'failed', version: 1 }])).toBe(false);
+    expect(at([{ status: 'failed', version: 4 }], 5)).toBe(true);
+    expect(at([{ status: 'failed', version: 4 }], 4)).toBe(true);
+    expect(at([{ status: 'failed', version: 4 }, { status: 'active', version: 2 }], 5)).toBe(true);
   });
   it('Data → Log run → destination; Repaired Steps → Approve steps; the error output, index 2, → Alert on failure → Log failed run → Write failed run row → Stop and Error', () => {
     expect(nodeOutputs('runSteps', run.parameters.aiRepair)).toHaveLength(2); // so n8n appends the error output at index 2
@@ -214,8 +222,9 @@ describe('example-scheduled-bot.json', () => {
       error: 'drift_detected: detect afterLogin: none of logged_in, login_failed appeared', message: 'detect afterLogin: none of logged_in, login_failed appeared',
       details: { code: 'drift_detected', version: 2, lane: 'script', guidance: 'The site changed. Turn on AI Repair, or fix the steps.' },
     };
-    const PENDING = [{ hash: 'h3', version: 3, expiresAt: '2026-10-07T12:00:00.000Z' }, { hash: 'h0', version: 9, expiresAt: '2026-10-01T12:00:00.000Z' }, {}];
-    const PENDING_FOR_BRACKETS = [{ hash: 'h3', version: 3, expiresAt: '2026-10-07T12:00:00.000Z' }];
+    // Get pending's items (want versions): the rows of the name with their status, or one empty item.
+    const PENDING = [{ status: 'pending', version: 3, expiresAt: '2026-10-07T12:00:00.000Z' }, { status: 'pending', version: 9, expiresAt: '2026-10-01T12:00:00.000Z' }, {}];
+    const PENDING_FOR_BRACKETS = [{ status: 'pending', version: 3, expiresAt: '2026-10-07T12:00:00.000Z' }];
     const WAITING = 'Steps version 3 for example-feed are waiting for approval, so AI Repair is off until they are approved, rejected or expire. To approve them, open the approval email that RPA: Approve by email sent and click Approve; the next run uses them.';
     const scope = (json: IDataObject, pending: IDataObject[]) => ({
       $json: json, $execution: { id: 'exec-9' }, $binary: {}, $now: NOW, DateTime: { fromISO: (v: unknown) => new Date(String(v)) },
@@ -252,13 +261,18 @@ describe('example-scheduled-bot.json', () => {
       }
     });
     it('while a failed row holds AI Repair, Stop and Error and the alert say why and how to let it repair again', () => {
-      const FAILED = [{ hash: 'h4', status: 'failed', version: 4 }];
+      const FAILED = [{ status: 'failed', version: 4 }, { status: 'active', version: 2, expiresAt: '2026-10-09T00:00:00.000Z' }];
       const HELD = 'Steps version 4 for example-feed were approved but could not be signed (RPA: Approve by email mailed the approver why), so AI Repair is off: a new repair would fail the same way. Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.';
       expect(evaluate(stop, scope(drift, FAILED))).toBe(`The run failed: drift_detected on example-feed. Detect afterLogin: none of logged_in, login_failed appeared. ${HELD} What to do: The site changed. Turn on AI Repair, or fix the steps.`);
       expect(render(alert, scope(drift, FAILED))).toContain(`\n${HELD}\nWhat to do:`);
       expect(render(alert, scope(drift, FAILED))).not.toContain('waiting for approval');
       // A failed row is never counted as waiting, and both sentences come when both hold.
       expect(evaluate(stop, scope(drift, [...FAILED, PENDING[0]]))).toContain(`${WAITING} ${HELD}`);
+      // Once a version above it is in use (the highest active row), the failed row holds nothing, and an active row
+      // never counts as waiting.
+      const passed = [...FAILED, { status: 'active', version: 5 }];
+      expect(evaluate(stop, scope(drift, passed))).toBe('The run failed: drift_detected on example-feed. Detect afterLogin: none of logged_in, login_failed appeared. What to do: The site changed. Turn on AI Repair, or fix the steps.');
+      expect(render(alert, scope(drift, passed))).not.toMatch(/waiting for approval|could not be signed/);
     });
     it('the alert says what to do, and points to errors.md when the message itself says it', () => {
       expect(render(alert, scope(drift, []))).toContain('\nWhat to do: The site changed. Turn on AI Repair, or fix the steps.\n');
@@ -266,15 +280,15 @@ describe('example-scheduled-bot.json', () => {
       expect(render(alert, scope(plain, []))).toContain('\nWhat to do: see docs/reference/errors.md in the n8n-nodes-rpa repository.\n');
     });
   });
-  it('needs at most 11 working nodes: stickies, the chat model, the table creation and the destination placeholder not counted', () => {
+  it('needs at most 10 working nodes: stickies, the chat model, the table creation and the destination placeholder not counted', () => {
     const working = t.nodes
       .filter((n) => ![STICKY, '@n8n/n8n-nodes-langchain.lmChatAnthropic', 'n8n-nodes-base.noOp'].includes(n.type) && (n.parameters as { operation?: string }).operation !== 'create')
       .map((n) => n.name);
     expect(working.sort()).toEqual([
-      'Alert on failure', 'Approve steps', 'Every 6 hours', 'Get active steps', 'Get pending', 'Log failed run', 'Log run', 'Run steps', 'Settings', 'Stop and Error', 'Write failed run row',
+      'Alert on failure', 'Approve steps', 'Every 6 hours', 'Get pending', 'Log failed run', 'Log run', 'Run steps', 'Settings', 'Stop and Error', 'Write failed run row',
     ]);
-    // 19 nodes in total: 5 stickies, the chat model, the 11 working nodes, the run log's table creation and the destination placeholder.
-    expect(t.nodes).toHaveLength(19);
+    // 18 nodes in total: 5 stickies, the chat model, the 10 working nodes, the run log's table creation and the destination placeholder.
+    expect(t.nodes).toHaveLength(18);
     expect(t.nodes.filter((n) => n.type === STICKY)).toHaveLength(5);
     expect(t.nodes.filter((n) => n.type === 'n8n-nodes-base.noOp').map((n) => n.name)).toEqual(['Send data to destination']);
   });

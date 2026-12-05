@@ -88,13 +88,13 @@ describe('playwright_steps is read and written only by the approval workflows, t
       expect(inputs.schema.map((s) => s.id), `${w.name}: ${c.name}`).toEqual(['name', 'want']);
       expect(c.parameters, `${w.name}: ${c.name}`).toEqual(approvedStepsCall(undefined, inputs.value.name, inputs.value.want as (typeof APPROVED_STEPS_WANTS)[number]));
     }
-    // The scheduled bot example (2), the coding agent access (3), the one-time sign-in code (1) and the patterns (2: Get
-    // pending in bot-with-repair and desktop-bot-with-repair). The patterns' and the generated workflows' Run steps call
-    // the reader themselves (Steps From → An Approved Bot): the next test.
-    expect(n).toBe(8);
+    // The scheduled bot example (1: Get pending), the coding agent access (3) and the patterns (2: Get pending in
+    // bot-with-repair and desktop-bot-with-repair). Every Run steps calls the reader itself (Steps From → An Approved
+    // Bot): the next test. None asks for the active row to map it into a Run steps.
+    expect(n).toBe(6);
   });
-  it('every Run steps of a pattern or a generated workflow runs an approved bot: its name and RPA: Approved steps typed, nothing mapped from a read of the steps', () => {
-    const all: Flow[] = [...patterns.map(pattern), ...generated.map(([, w]) => w as unknown as Flow)];
+  it('every Run steps of a shipped template, a pattern or a generated workflow runs an approved bot: its name and RPA: Approved steps typed, nothing mapped from a read of the steps', () => {
+    const all: Flow[] = [...shippedTemplates.map((f) => load(f)), ...patterns.map(pattern), ...generated.map(([, w]) => w as unknown as Flow)];
     let n = 0;
     for (const w of all) for (const r of runs(w)) {
       n += 1;
@@ -109,8 +109,18 @@ describe('playwright_steps is read and written only by the approval workflows, t
       for (const key of ['steps', 'requireSignedSteps', 'unsignedNotice', 'signature', 'approvedBy']) expect(r.parameters, `${at}: ${key}`).not.toHaveProperty(key);
       for (const key of ['name', 'expectedVersion', 'allowUnsignedWrites']) expect(r.parameters.options ?? {}, `${at}: options.${key}`).not.toHaveProperty(key);
     }
-    // One in each pattern but queue-add-items (7), and in the generated workflows: browser, desktop, both (2) and many accounts.
-    expect(n).toBe(12);
+    // The scheduled bot example and the one-time sign-in code (2), one in each pattern but queue-add-items (7), and in the
+    // generated workflows: browser, desktop, both (2) and many accounts.
+    expect(n).toBe(14);
+  });
+  it('no shipped template maps Steps, Signature, Approved By or Expected Version into a Run steps by expression', () => {
+    // The shape before Steps From (a read of the active row, its fields mapped into Run steps) is never shipped again: a
+    // Run steps that holds one of these as an expression fails here, whatever the node before it is called. Sign Steps
+    // nodes sign and check rows, and map them on purpose.
+    for (const f of shippedTemplates) for (const n of runs(load(f))) {
+      const p = n.parameters as Record<string, unknown> & { options?: Record<string, unknown> };
+      for (const value of [p.steps, p.signature, p.approvedBy, p.options?.expectedVersion]) expect(typeof value === 'string' && value.startsWith('='), `${f}: ${n.name}`).toBe(false);
+    }
   });
   it('every shipped Import Steps node that writes a bot is one the setup command gives the reader: no bot is handed over with its call unpicked', () => {
     // Writes a bot: Import Steps, not Try Only (a try writes no workflow). The setup command sets Options → Approved

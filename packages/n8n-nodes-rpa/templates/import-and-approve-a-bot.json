@@ -469,7 +469,7 @@
         240
       ],
       "executeOnce": true,
-      "notes": "One item: the newest active row whose name is exactly the name typed (trimmed) (of two of one version, the first saved, as Get active steps reads it), how many active rows of that name there are (the change page says so when more than one), its steps as the table holds them (and its signature and approver, which only Sign steps reads, to check them), the next version number (one more than the highest any row of that name has, active, rejected or superseded), and the names of every approved bot for the page that says none was found."
+      "notes": "One item: the newest active row whose name is exactly the name typed (trimmed) (of two of one version, the first saved, as RPA: Approved steps gives it to Run steps), how many active rows of that name there are (the change page says so when more than one), its steps as the table holds them (and its signature and approver, which only Sign steps reads, to check them), the next version number (one more than the highest any row of that name has, active, rejected or superseded), and the names of every approved bot for the page that says none was found."
     },
     {
       "parameters": {

@@ -1532,7 +1532,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { id: 4, name: 'erp', version: 7, steps: doc('2026-09-30'), status: 'active' },
       { id: 5, name: 'other', version: 7, steps: doc('2026-09-30'), status: 'active' },
     ];
-    // Get active steps gets from RPA: Approved steps the highest version, and of two of one version the first saved (its
+    // Run steps (Steps From: An Approved Bot) gets from RPA: Approved steps the highest version, and of two of one version the first saved (its
     // read gives the rows by id, ascending, and its sort keeps that order for one version): The bot to change shows the
     // same row, and counts the active rows.
     const ofName = rows.filter((r) => r.name === 'erp');

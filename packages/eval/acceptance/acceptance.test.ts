@@ -70,28 +70,29 @@ function byName(t: Template, name: string): TemplateNode {
 
 // ---- expressions: the ones the scheduled bot example and the approval-by-email workflow use in the nodes the emulator
 // runs, each implemented in code ----
-interface Scope { now: number; settings: IDataObject; pending: IDataObject[]; active: IDataObject; repaired: IDataObject; approval: IDataObject; json: IDataObject; inUse?: IDataObject[] }
-const emptyScope = (now = Date.now()): Scope => ({ now, settings: {}, pending: [], active: {}, repaired: {}, approval: {}, json: {} });
-const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && (i.json.status === 'failed' ? !(Number(i.json.version) <= Number($('Get active steps').item.json.version ?? 0)) : DateTime.fromISO(i.json.expiresAt) > $now)).length === 0 }}";
+interface Scope { now: number; settings: IDataObject; pending: IDataObject[]; repaired: IDataObject; approval: IDataObject; json: IDataObject; inUse?: IDataObject[] }
+const emptyScope = (now = Date.now()): Scope => ({ now, settings: {}, pending: [], repaired: {}, approval: {}, json: {} });
+// Run steps' AI Repair, as the template folds it from template-src/example-scheduled-bot/run-steps.aiRepair.js: Get pending
+// gives every version of the name (want versions), and the version in use is the highest active one.
+const AI_REPAIR = "={{ ((rows, inUse) => rows.filter((r) => (r.status === 'failed' ? !(Number(r.version) <= inUse) : r.status === 'pending' && DateTime.fromISO(r.expiresAt) > $now)).length === 0)(($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []), Math.max(0, ...($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []).filter((r) => r.status === 'active').map((r) => Number(r.version) || 0))) }}";
 // The approval forms' AI Repair and Pictures boxes: ticked, the approver allows it.
 const AI_REPAIR_OPTION = 'Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them';
 const PICTURES_OPTION = 'Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any';
 const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   "={{ $('Settings').item.json.name }}": (s) => s.settings.name,
-  // Get active steps runs once: the name of the first item.
-  "={{ $('Settings').first().json.name }}": (s) => s.settings.name,
   "={{ $('Settings').item.json.approvalTimeoutHours }}": (s) => s.settings.approvalTimeoutHours,
   // The approval-by-email workflow's Settings holds the approver once: Sign steps' Approved By and the rejection's
   // approvedBy read it.
   "={{ $('Settings').item.json.approver }}": (s) => s.settings.approver,
-  "={{ $('Get active steps').item.json.steps ?? '' }}": (s) => s.active.steps ?? '',
-  "={{ $('Get active steps').item.json.signature }}": (s) => s.active.signature,
-  "={{ $('Get active steps').item.json.approvedBy }}": (s) => s.active.approvedBy,
-  "={{ $('Get active steps').item.json.version }}": (s) => s.active.version,
-  // Off while an unexpired pending row waits, or while a failed row (approved, not signed) is newer than the version in use.
-  [AI_REPAIR]: (s) => s.pending.filter((i) => i.hash && (i.status === 'failed'
-    ? !(Number(i.version) <= Number(s.active.version ?? 0))
-    : Date.parse(String(i.expiresAt)) > s.now)).length === 0,
+  // Off while an unexpired pending row waits, or while a failed row (approved, not signed) is newer than the version in
+  // use, the highest active version. Get pending's one empty item (no row) has no status and counts for nothing.
+  [AI_REPAIR]: (s) => {
+    const rows = s.pending.filter((i) => i.status);
+    const inUse = Math.max(0, ...rows.filter((i) => i.status === 'active').map((i) => Number(i.version) || 0));
+    return rows.filter((i) => (i.status === 'failed'
+      ? !(Number(i.version) <= inUse)
+      : i.status === 'pending' && Date.parse(String(i.expiresAt)) > s.now)).length === 0;
+  },
   "={{ $('Repaired steps received').item.json }}": (s) => s.repaired,
   "={{ $('Repaired steps received').item.json.name }}": (s) => s.repaired.name,
   "={{ $('Repaired steps received').item.json.version }}": (s) => s.repaired.version,
@@ -221,18 +222,12 @@ function tableNode(t: Template, name: string, table: MemoryTable, s: Scope): IDa
   throw new Error(`${name}: the emulator does not implement the Data Table operation ${p.operation}`);
 }
 /**
- * An Execute Workflow node that calls RPA: Approved steps (the example's Get pending and Get active steps): the reader as
- * shipped, on the same table. Its Rows of the name reads the rows of the name; its Answer, the template's own expression
- * evaluated, picks what the call's `want` returns; its Rows gives one empty item when there is none (Always Output Data).
+ * RPA: Approved steps as shipped, on the same table, called with { name, want }: its Rows of the name reads the rows of
+ * the name; its Answer, the template's own expression evaluated, picks what `want` returns; its Rows gives one empty item
+ * when there is none (Always Output Data).
  */
-function approvedStepsNode(t: Template, name: string, table: MemoryTable, s: Scope): IDataObject[] {
-  const node = byName(t, name);
-  const p = node.parameters as { source?: string; workflowId?: { cachedResultName?: string }; workflowInputs?: { value?: Record<string, unknown> } };
-  if (node.type !== 'n8n-nodes-base.executeWorkflow' || p.source !== 'database' || p.workflowId?.cachedResultName !== READER.name) {
-    throw new Error(`${name} is not a call of ${READER.name}`);
-  }
-  const { name: bot, want } = resolve(p.workflowInputs?.value ?? {}, s) as { name?: unknown; want?: unknown };
-  if (want === 'list') throw new Error(`${name}: the emulator implements the reads of one name only`);
+function readerAnswer(bot: unknown, want: unknown, table: MemoryTable): IDataObject[] {
+  if (want === 'list') throw new Error('the emulator implements the reads of one name only');
   const rowsOfName = table.get([{ keyName: 'name', condition: 'eq', keyValue: String(bot ?? '') }], {});
   const answer = byName(READER, 'Answer').parameters.jsonOutput;
   const { rows } = evaluate(String(answer), {
@@ -242,6 +237,18 @@ function approvedStepsNode(t: Template, name: string, table: MemoryTable, s: Sco
   }) as { rows: IDataObject[] };
   return rows.length === 0 ? [{}] : rows;
 }
+/** An Execute Workflow node that calls RPA: Approved steps (the example's Get pending): readerAnswer for its inputs. */
+function approvedStepsNode(t: Template, name: string, table: MemoryTable, s: Scope): IDataObject[] {
+  const node = byName(t, name);
+  const p = node.parameters as { source?: string; workflowId?: { cachedResultName?: string }; workflowInputs?: { value?: Record<string, unknown> } };
+  if (node.type !== 'n8n-nodes-base.executeWorkflow' || p.source !== 'database' || p.workflowId?.cachedResultName !== READER.name) {
+    throw new Error(`${name} is not a call of ${READER.name}`);
+  }
+  const { name: bot, want } = resolve(p.workflowInputs?.value ?? {}, s) as { name?: unknown; want?: unknown };
+  return readerAnswer(bot, want, table);
+}
+/** RPA: Approved steps as the person picks it in Run steps → Approved Steps Workflow (the template ships it unpicked). */
+const READER_PICKED = { __rl: true, mode: 'list', value: 'wf-approved-steps', cachedResultName: READER.name };
 /** Edit Fields: manual assignments, or raw mode (a resolvable that yields an object is JSON-stringified, then parsed, by n8n). */
 function setNode(t: Template, name: string, s: Scope): IDataObject {
   const p = byName(t, name).parameters as { mode?: string; jsonOutput?: unknown; assignments?: { assignments: { name: string; value: unknown }[] } };
@@ -311,7 +318,11 @@ beforeEach(() => {
 const feedA = (): Feed => ({ template: DATA_FEED, site: portal, siteLoginId: 'site-login-a' });
 
 interface FeedRun { data: INodeExecutionData[]; repaired: INodeExecutionData[]; outputs: number; aiRepair: unknown }
-/** The scheduled bot example, one scheduled execution: Settings → Get pending → Get active steps → Run steps. Traces are always kept for the leak scan. */
+/**
+ * The scheduled bot example, one scheduled execution: Settings → Get pending → Run steps, which runs once (Execute Once)
+ * and, with Steps From on An Approved Bot, calls RPA: Approved steps itself for the active row of Bot Name. Traces are
+ * always kept for the leak scan.
+ */
 async function feedRun(table: MemoryTable, feed: Feed, o: {
   model?: ChatModel; now?: number; engine?: Engine; options?: Record<string, unknown>;
   /** Run steps parameters set directly instead of the template's (e.g. AI Repair off for steps with captures). */
@@ -325,10 +336,11 @@ async function feedRun(table: MemoryTable, feed: Feed, o: {
   const s = emptyScope(o.now);
   s.settings = setNode(t, 'Settings', s);
   s.pending = approvedStepsNode(t, 'Get pending', table, s);
-  s.active = approvedStepsNode(t, 'Get active steps', table, s)[0] ?? {}; // Execute Once: the newest active row, or one empty item
   const node = byName(t, 'Run steps');
+  if (node.parameters.stepsFrom !== 'approved') throw new Error('Run steps does not run an approved bot');
   const raw: Record<string, unknown> = {
     ...node.parameters,
+    approvedStepsWorkflow: READER_PICKED,
     ...o.over,
     options: { ...(node.parameters.options as IDataObject), allowPrivateNetwork: true, saveTrace: 'always', ...(o.live ? {} : { maxSeconds: 120 }), ...(o.drift ? { timeout: DRIFT_STEP_TIMEOUT } : {}), ...o.options },
     // Without a Site Login, Run Steps needs a Start URL (the "none" case of the Site Login binding tests).
@@ -336,7 +348,14 @@ async function feedRun(table: MemoryTable, feed: Feed, o: {
   };
   const params = resolve(raw, s) as Record<string, unknown>;
   const out = await executeRunSteps(nodeContext({
-    params, rawParameters: raw, items: [{ json: s.active }], credentials: credentialsFor(feed), siteLoginId: feed.siteLoginId, model: o.model, continueOnFail: true,
+    // Execute Once: Run steps gets the first item Get pending gives.
+    params, rawParameters: raw, items: [{ json: s.pending[0] ?? {} }], credentials: credentialsFor(feed), siteLoginId: feed.siteLoginId, model: o.model, continueOnFail: true,
+    // Run steps' own call of the workflow picked in Approved Steps Workflow, with its { name, want }.
+    executeWorkflow: async (info, input) => {
+      if (info.id !== READER_PICKED.value) throw new Error(`Run steps called the workflow ${String(info.id)}, not ${READER.name}`);
+      const { name: bot, want } = (input?.[0]?.json ?? {}) as { name?: unknown; want?: unknown };
+      return { data: [readerAnswer(bot, want, table).map((json) => ({ json }))], executionId: 'reader' };
+    },
   }), o.engine ?? engine);
   return { data: out[0] ?? [], repaired: out[1] ?? [], outputs: out.length, aiRepair: params.aiRepair };
 }
@@ -481,9 +500,9 @@ function diffPaths(a: unknown, b: unknown, path = ''): string[] {
   return [...keys].flatMap((k) => diffPaths((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], `${path}/${k}`));
 }
 /**
- * The scheduled bot example copied for another site: the "Change per site" edits. Four are in the workflow (name, Goal,
- * ID Pattern, and Approve steps pointing at the copy of workflow 3); the fifth, the Site Login, is a credential (here:
- * the feed's id).
+ * The scheduled bot example copied for another site: the "Change per site" edits. Four are in the workflow (name, in
+ * Settings and in Run steps' Bot Name, Goal, ID Pattern, and Approve steps pointing at the copy of workflow 3); the
+ * fifth, the Site Login, is a credential (here: the feed's id).
  */
 function copyFeed(change: { name: string; goal: string; idPattern: string; approveWorkflow: { id: string; name: string } }): Template {
   const copy = structuredClone(DATA_FEED);
@@ -491,6 +510,7 @@ function copyFeed(change: { name: string; goal: string; idPattern: string; appro
   if (!assignment) throw new Error('Settings has no name');
   assignment.value = change.name;
   const run = byName(copy, 'Run steps').parameters;
+  run.botName = change.name;
   run.goal = change.goal;
   (run.options as IDataObject).idPattern = change.idPattern;
   const target = byName(copy, 'Approve steps').parameters.workflowId as IDataObject;
@@ -508,11 +528,11 @@ describe('ACCEPTANCE_SEEDS', () => {
 });
 
 describe('the templates the suite emulates', () => {
-  it('the scheduled bot example needs at most 11 working nodes (stickies, the chat model, the two table creations and the destination placeholder not counted)', () => {
-    // The table creations run once in a branch of their own; the in-memory table needs no creating. Two of the eleven end
+  it('the scheduled bot example needs at most 10 working nodes (stickies, the chat model, the two table creations and the destination placeholder not counted)', () => {
+    // The table creations run once in a branch of their own; the in-memory table needs no creating. Two of the ten end
     // a failure as the handed-over workflow does: the run row written as the table's columns allow, then Stop and Error.
     const working = DATA_FEED.nodes.filter((n) => !['n8n-nodes-base.stickyNote', '@n8n/n8n-nodes-langchain.lmChatAnthropic', 'n8n-nodes-base.noOp'].includes(n.type) && n.parameters.operation !== 'create');
-    expect(working.length).toBeLessThanOrEqual(11);
+    expect(working.length).toBeLessThanOrEqual(10);
   });
   it('the eval builds the same Run Steps settings as the data-feed template', () => {
     const run = byName(DATA_FEED, 'Run steps').parameters;
@@ -763,7 +783,7 @@ describe('steps are bound to the Site Login credential id', () => {
 });
 
 describe('the feed copied for a second site', () => {
-  it('changes only name, Goal, ID Pattern and the Approve steps target (plus its Site Login), heals after one rejection and one approval, and never runs the first feed\'s steps', async () => {
+  it('changes only name (Settings and Bot Name), Goal, ID Pattern and the Approve steps target (plus its Site Login), heals after one rejection and one approval, and never runs the first feed\'s steps', async () => {
     const approveCopy = { id: 'approve-steps-second-site', name: 'RPA: Approve by email (second site)' };
     const copy = copyFeed({
       name: 'second-site', goal: 'Read every current bulletin for the second site, across all pages. Bulletin IDs look like N26-0417.', idPattern: 'N\\d{2}-\\d{4}',
@@ -771,8 +791,8 @@ describe('the feed copied for a second site', () => {
     });
     const changed = diffPaths(DATA_FEED, copy);
     const at = (name: string) => `/nodes/${copy.nodes.findIndex((n) => n.name === name)}/parameters`;
-    expect(changed).toHaveLength(5);
-    expect(changed.filter((p) => !p.startsWith(at('Approve steps')))).toEqual([`${at('Settings')}/assignments/assignments/0/value`, `${at('Run steps')}/goal`, `${at('Run steps')}/options/idPattern`]);
+    expect(changed).toHaveLength(6);
+    expect(changed.filter((p) => !p.startsWith(at('Approve steps')))).toEqual([`${at('Settings')}/assignments/assignments/0/value`, `${at('Run steps')}/botName`, `${at('Run steps')}/goal`, `${at('Run steps')}/options/idPattern`]);
     // A different Site Login needs its own copy of workflow 3 (Sign steps signs with the Site Login attached there), so the
     // copy's Approve steps must call that copy, not the first feed's workflow 3.
     expect(changed.filter((p) => p.startsWith(at('Approve steps')))).toEqual([`${at('Approve steps')}/workflowId/value`, `${at('Approve steps')}/workflowId/cachedResultName`]);
