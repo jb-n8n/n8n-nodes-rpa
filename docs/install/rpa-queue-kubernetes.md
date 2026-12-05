@@ -7,7 +7,8 @@ workflow takes them one at a time, for example with the RPA Queue Trigger.
 
 The `rpa-browser` Helm chart installs RPA Queue beside the browser service, in the same release. The
 [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md#rpa-queue) Terraform module installs that chart.
-Only n8n's pods connect to RPA Queue, from inside the cluster. It has no load balancer and no Ingress.
+Only n8n's pods connect to RPA Queue, from inside the cluster. It has no load balancer and no Ingress. On Amazon ECS,
+a Terraform module installs it: [RPA Queue on Amazon ECS](rpa-queue-ecs.md).
 
 On this page, put your namespace in place of `rpa` and your release in place of `rpa-browser`. RPA Queue's objects are
 named after the release: `rpa-browser-queue` (the Deployment and its Service), `rpa-browser-queue-admin` (the admin

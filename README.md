@@ -188,6 +188,7 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 | [RPA Control: install](docs/install/rpa-control.md) | Set up RPA Control with the compose stack, for work queues and desktop bots |
 | [RPA Control on Kubernetes and Amazon ECS](docs/install/rpa-control-kubernetes.md) | Deploy with the Helm chart or the ECS module |
 | [RPA Queue on Kubernetes](docs/install/rpa-queue-kubernetes.md) | Install the work queues with the Helm chart, beside the browser service |
+| [RPA Queue on Amazon ECS](docs/install/rpa-queue-ecs.md) | Install the work queues with the ECS module, next to an n8n on ECS |
 | [The RPA Control console](docs/install/rpa-control-console.md) | The admin console, single sign-on and roles |
 | [Scaling](docs/guides/scaling.md) | What scales and what waits, the browser service on demand, and Windows pools that follow demand |
 | [n8n operator reference](docs/reference/operator.md) | Install and upgrade the node, the setup command, queue mode and n8n settings |

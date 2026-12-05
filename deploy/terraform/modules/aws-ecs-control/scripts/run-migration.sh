@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs RPA Control's migration task once for the aws-ecs-control module's terraform apply (migrate.tf), and exits 0
-# only when its migrate container exited 0.
+# Runs the migration task once for the aws-ecs-control module's terraform apply (migrate.tf), and exits 0 only when its
+# migrate container exited 0: RPA Control's, or RPA Queue's when the aws-ecs-queue module runs these resources (the
+# log stream prefix, which is the container's name, says which).
 #
 # Every value comes from the environment Terraform's local-exec gives it: the cluster, the region, the task definition,
 # the subnets, the security group, the log group and the log stream prefix. None is a secret, and Terraform writes
@@ -20,7 +21,11 @@ security_group=${RPA_SECURITY_GROUP:?}
 log_group=${RPA_LOG_GROUP:?}
 log_stream_prefix=${RPA_LOG_STREAM_PREFIX:?}
 
-say() { printf 'RPA Control migration: %s\n' "$1" >&2; }
+case "$log_stream_prefix" in
+  rpa-queue) product='RPA Queue' ;;
+  *) product='RPA Control' ;;
+esac
+say() { printf '%s migration: %s\n' "$product" "$1" >&2; }
 fail() {
   say "$1"
   exit 1
@@ -34,7 +39,7 @@ command -v aws >/dev/null 2>&1 ||
 attempt=1
 while :; do
   if started=$(aws ecs run-task --region "$region" --cluster "$cluster" --task-definition "$task_definition" \
-    --launch-type FARGATE --count 1 --started-by rpa-control-migrate \
+    --launch-type FARGATE --count 1 --started-by "$log_stream_prefix-migrate" \
     --network-configuration "awsvpcConfiguration={subnets=[$subnets],securityGroups=[$security_group],assignPublicIp=DISABLED}" \
     --query '[tasks[0].taskArn, join(`"; "`, failures[].reason)]' --output text); then
     break

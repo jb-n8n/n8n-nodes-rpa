@@ -55,14 +55,14 @@ locals {
 
 resource "aws_security_group" "lb" {
   name        = "${var.name}-lb"
-  description = "RPA Control load balancer: 443 from the machines and n8n"
+  description = local.queue ? "RPA Queue load balancer: 443 from n8n" : "RPA Control load balancer: 443 from the machines and n8n"
   vpc_id      = local.vpc_id
   tags        = merge(var.tags, { Name = "${var.name}-lb" })
 }
 
 resource "aws_security_group" "task" {
   name        = "${var.name}-task"
-  description = "RPA Control task: 8080 from the load balancer, database, platform and DNS out"
+  description = "${local.product} task: 8080 from the load balancer, database, platform and DNS out"
   vpc_id      = local.vpc_id
   tags        = merge(var.tags, { Name = "${var.name}-task" })
 }
@@ -85,7 +85,7 @@ resource "aws_vpc_security_group_ingress_rule" "lb_from_n8n" {
   for_each = { for i, id in var.n8n_security_group_ids : tostring(i) => id }
 
   security_group_id            = aws_security_group.lb.id
-  description                  = "n8n workers to RPA Control"
+  description                  = local.queue ? "n8n to RPA Queue" : "n8n workers to RPA Control"
   referenced_security_group_id = each.value
   ip_protocol                  = "tcp"
   from_port                    = 443
@@ -133,7 +133,7 @@ resource "aws_vpc_security_group_ingress_rule" "task_admin_hop" {
   count = var.desired_count == 2 && length(var.admin_security_group_ids) > 0 ? 1 : 0
 
   security_group_id            = aws_security_group.task.id
-  description                  = "Admin listener from the other RPA Control task (admin hop to the leader)"
+  description                  = "Admin listener from the other ${local.product} task (admin hop to the leader)"
   referenced_security_group_id = aws_security_group.task.id
   ip_protocol                  = "tcp"
   from_port                    = 8081
@@ -145,7 +145,7 @@ resource "aws_vpc_security_group_egress_rule" "task_admin_hop" {
   count = var.desired_count == 2 && length(var.admin_security_group_ids) > 0 ? 1 : 0
 
   security_group_id            = aws_security_group.task.id
-  description                  = "To the other RPA Control task's admin listener (admin hop to the leader)"
+  description                  = "To the other ${local.product} task's admin listener (admin hop to the leader)"
   referenced_security_group_id = aws_security_group.task.id
   ip_protocol                  = "tcp"
   from_port                    = 8081
@@ -160,7 +160,7 @@ resource "aws_vpc_security_group_egress_rule" "task_database" {
   }
 
   security_group_id            = aws_security_group.task.id
-  description                  = "RPA Control's database"
+  description                  = "${local.product}'s database"
   referenced_security_group_id = each.value.sg
   cidr_ipv4                    = each.value.cidr == null ? null : (strcontains(each.value.cidr, ":") ? null : each.value.cidr)
   cidr_ipv6                    = each.value.cidr == null ? null : (strcontains(each.value.cidr, ":") ? each.value.cidr : null)

@@ -544,6 +544,9 @@ load balancer on 443 ([module README](../../deploy/terraform/modules/aws-ecs-con
 [example](../../deploy/terraform/examples/ecs-control)). The one address rule is the same; the module's
 `control_address` output is that address, and its `notes` output lists what is left after `terraform apply`.
 
+The work queues on ECS are in RPA Queue, which the `aws-ecs-queue` module runs with this module's resources, behind an
+internal load balancer that only n8n reaches: [RPA Queue on Amazon ECS](rpa-queue-ecs.md).
+
 ```hcl
 module "rpa_control" {
   source = "../../modules/aws-ecs-control"

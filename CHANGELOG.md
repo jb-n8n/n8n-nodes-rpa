@@ -40,9 +40,15 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   as before, and RPA Control's objects are unchanged with both on.
 - Terraform module `k8s-browser`: a `queue` input that mirrors `control`, and the outputs `queue_address` (the RPA
   Queue credential's URL in n8n) and `queue_service`.
-- Docs: RPA Queue on Kubernetes (`docs/install/rpa-queue-kubernetes.md`): what you need, the values, the install, a
-  queue key, the credential in n8n, upgrade and removal. The RPA Control page for Kubernetes no longer has steps for
-  work queues and says how to move queues from RPA Control to RPA Queue.
+- Terraform module `aws-ecs-queue`: RPA Queue on Amazon ECS as Fargate tasks behind an internal network load
+  balancer that only n8n's security groups reach, with no public address. It has the inputs RPA Queue needs and none
+  that only machines use, its own database (an instance of its own, or a URL secret for a server you have) and the
+  outputs for n8n, monitoring and scaling. It runs the resources of `aws-ecs-control`, so there is one source, and a
+  plan of an existing `aws-ecs-control` install shows no change. An `ecs-queue` example comes with it.
+- Docs: RPA Queue on Kubernetes (`docs/install/rpa-queue-kubernetes.md`) and on Amazon ECS
+  (`docs/install/rpa-queue-ecs.md`): what you need, the values or inputs, the install, a queue key, the credential in
+  n8n, upgrade and removal. The RPA Control page for Kubernetes and ECS no longer has steps for work queues and says
+  how to move queues from RPA Control to RPA Queue.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
   Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
