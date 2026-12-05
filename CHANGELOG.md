@@ -54,6 +54,19 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Changed
 
+- The workflow file Import Steps writes and every `workflow new` pattern run the bot with Run Steps' **Steps From**
+  set to **An Approved Bot**. A bot has one node less (no **Get active steps**) and no mapped Signature, Approved By
+  or Expected Version. Workflows made before keep running as they are. What changes with it:
+  - In an imported workflow **Run steps** has **Execute Once** on, so it still runs once however many items reach it.
+    With many accounts **Get accounts** has it instead. When you put your own accounts node before **Run steps**,
+    turn **Execute Once** off on **Run steps**.
+  - In the queue worker patterns, a call of **RPA: Approved steps** that is refused is now a Run steps error, which
+    **Complete system failure** records on the item. Before, the execution failed and the item went to review when
+    its lock ran out.
+  - A step list whose name holds `{{` keeps a **Get active steps** node, because Bot Name takes only plain text.
+- `check layout` counts a Run Steps node with **An Approved Bot** as a caller of **RPA: Approved steps**, as it counts
+  an Execute Workflow node, and `check layout --fix` and `setup --profile enterprise` put its workflow on the list of
+  callers.
 - The browser service scales on sessions in use plus runs waiting, over capacity. Before, it scaled on sessions in use
   alone, which never reads above full, so a burst of runs added replicas slowly. The Helm chart's KEDA query and the
   ECS module's target tracking both use the new figure, with no new setting. Runs waiting are the gate's capacity
