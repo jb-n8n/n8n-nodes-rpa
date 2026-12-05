@@ -23,6 +23,9 @@ internal static class Program
     /// <summary>The command that changes how an enrolled machine reaches RPA Control (rpa set-route runs it).</summary>
     internal const string SetRouteMode = "set-route";
 
+    /// <summary>The command that takes the machine out of work before it is stopped, and puts it back (drain --cancel).</summary>
+    internal const string DrainMode = "drain";
+
     // STA: the Remote Desktop host holds an ActiveX control.
     [STAThread]
     private static int Main(string[] args)
@@ -41,6 +44,8 @@ internal static class Program
                 return Route();
             case [SetRouteMode, .. var rest]:
                 return SetRoute(rest);
+            case [DrainMode, .. var rest]:
+                return Drain(rest);
             case [] when !Environment.UserInteractive:
                 try
                 {
@@ -298,6 +303,89 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// drain [--timeout &lt;seconds&gt;], drain --cancel: asks the running service to take no new run and waits until no
+    /// run is in progress, or ends a drain (DrainCommand, through the service's DrainSignals, which only an administrator
+    /// or SYSTEM may open). Exit 0 when drained (or cancelled), 1 when this account may not reach the service or its
+    /// signals are not the service's, 2 for wrong arguments, 3 when the drain did not finish and is cancelled (the machine
+    /// takes runs again), 4 when the service is not installed, not running, takes no runs from RPA Control, stopped
+    /// meanwhile or did not answer.
+    /// </summary>
+    private static int Drain(string[] args)
+    {
+        if (DrainCommand.Parse(args) is not { } given) return Usage();
+        using var service = new ServiceController(SupervisorService.Name);
+        ServiceControllerStatus status;
+        try
+        {
+            status = service.Status;
+        }
+        catch (InvalidOperationException)
+        {
+            Console.Error.WriteLine($"The {SupervisorService.Name} service is not installed on this machine.");
+            return DrainCommand.NoService;
+        }
+        if (status != ServiceControllerStatus.Running)
+        {
+            Console.Error.WriteLine($"The {SupervisorService.Name} service is not running ({status}): it takes no runs.");
+            return DrainCommand.NoService;
+        }
+        DrainSignals signals;
+        try
+        {
+            signals = DrainSignals.Open();
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+            Console.Error.WriteLine("The RPA Supervisor takes no runs from RPA Control now (this machine is not enrolled, or the service has not read its connection settings): there is nothing to drain.");
+            return DrainCommand.NoService;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine("Only an administrator can drain this machine: run this in an administrator window.");
+            return DrainCommand.Refused;
+        }
+        catch (Exception e) when (e is InvalidDataException or IOException)
+        {
+            Console.Error.WriteLine($"{e.Message.TrimEnd('.')}. Nothing was changed.");
+            return DrainCommand.Refused;
+        }
+        using (signals)
+        {
+            if (given.Cancel) return DrainCommand.Cancel(signals.Events, Console.Out, Console.Error);
+            using var interrupt = new CancellationTokenSource();
+            ConsoleCancelEventHandler stop = (_, e) =>
+            {
+                // Ctrl+C ends the wait, and the drain with it.
+                e.Cancel = true;
+                interrupt.Cancel();
+            };
+            Console.CancelKeyPress += stop;
+            try
+            {
+                return DrainCommand.Drain(signals.Events, () => IsRunning(service), given.Timeout, interrupt.Token, Console.Out, Console.Error);
+            }
+            finally
+            {
+                Console.CancelKeyPress -= stop;
+            }
+        }
+    }
+
+    // Whether the service runs now.
+    private static bool IsRunning(ServiceController service)
+    {
+        try
+        {
+            service.Refresh();
+            return service.Status == ServiceControllerStatus.Running;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     private sealed record Arguments(string? Url, string? Name, bool Proxy, bool ProxyCredential, string? Ca);
 
     // RouteInput, the one input format of enroll and check: after enroll's token, with --proxy the proxy's address or PAC
@@ -367,6 +455,8 @@ internal static class Program
         Console.Error.WriteLine("       RpaSupervisor.exe check --url <RPA Control's URL> [--proxy [--proxy-credential]] [--ca <CA certificate file>], and the same lines on standard input without the token.");
         Console.Error.WriteLine("       RpaSupervisor.exe route");
         Console.Error.WriteLine("       RpaSupervisor.exe set-route [--proxy [--proxy-credential]] [--ca <CA certificate file>], and the same lines on standard input as check.");
+        Console.Error.WriteLine("       RpaSupervisor.exe drain [--timeout <seconds>]");
+        Console.Error.WriteLine("       RpaSupervisor.exe drain --cancel");
         return 2;
     }
 

@@ -246,6 +246,30 @@ before a rollout. What an endpoint detection product may ask about, because RPA 
 
 ## 9. Uninstall
 
+Before you stop, restart or uninstall a machine that may be running a bot, drain it. On the machine, as an
+administrator or as SYSTEM (an Intune or Configuration Manager script runs as SYSTEM):
+
+```
+"C:\Program Files\RPA Runner\runner\RpaSupervisor.exe" drain --timeout 3600
+```
+
+The machine takes no new run, the run in progress goes on, and the command waits until it has ended. RPA Control's
+console shows the machine as **Online, busy** meanwhile. The drain covers the runs that come through RPA Control. It
+lasts until `drain --cancel` or until the RPA Supervisor starts again, so a machine that was stopped and started takes
+runs with nothing to undo.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | No run is in progress and the machine takes no new one: stop it now. Also the answer of `drain --cancel`. |
+| `3` | The run did not end within `--timeout` (or the command was interrupted, or the drain was cancelled meanwhile). The drain is cancelled and the machine takes runs again. |
+| `4` | The RPA Supervisor is not installed, not running, not enrolled, or did not answer. |
+| `1` | Not run as an administrator. |
+| `2` | Wrong arguments. |
+
+Without `--timeout` the command waits as long as the run takes.
+
+Then uninstall:
+
 ```
 msiexec /x {<product code>} /qn /norestart /l*v C:\Windows\Temp\rpa-msi-remove.log
 ```

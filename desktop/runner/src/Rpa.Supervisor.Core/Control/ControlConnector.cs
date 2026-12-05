@@ -42,7 +42,7 @@ public interface IDataChannels
     Task ServeAsync(DataChannelRequest request, Action opened, CancellationToken ct);
 
     /// <summary>The machine cannot take a run because of its data channels: one is being served, or the runner may still
-    /// hold the run one began. Heartbeats then say busy.</summary>
+    /// hold the run one began, or the machine drains (DataChannels.Drain). Heartbeats then say busy.</summary>
     bool Busy { get; }
 
     /// <summary>Busy may have changed: a heartbeat goes soon.</summary>
