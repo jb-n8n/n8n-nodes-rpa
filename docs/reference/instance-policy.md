@@ -129,6 +129,10 @@ queues were in RPA Control, does not start allowing any address. An installation
 `services.control` adds a `services.queue` list with the RPA Queue address before its workflows use the RPA Queue
 credential. With neither list, any address is allowed.
 
+`services.control` keeps its own meaning when `services.queue` is set: left out, it allows any RPA Control address,
+as before. An installation with RPA Queue and no RPA Control that wants no RPA Control reached sets `"control": []`,
+an empty list, which allows none.
+
 ### What `signing.required` still runs
 
 These run without an approval under `signing.required`. In every one of them a websocket is closed as soon as the page

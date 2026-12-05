@@ -516,9 +516,8 @@ client key must name each queue it uses; a queue the key does not name and a que
 `forbidden`. When an [instance policy](instance-policy.md#rpa-queue-addresses) has `services.queue`, that list must
 hold the URL. Without it, `services.control` must, when it is set.
 
-A workflow saved on 0.3.0 (node version 2, trigger version 1) keeps the **RPA Control** credential on these nodes,
-and its queues stay where they were. Its client key comes from `control key create --queues invoices,payroll`, and
-`services.control` decides its address, as before.
+A workflow saved on 0.3.0 (node version 2, trigger version 1) keeps its **RPA Control** credential on these nodes,
+with the client key from `control key create --queues invoices,payroll`, and works as before.
 
 The **RPA Queue** credential:
 
@@ -539,11 +538,11 @@ and on failure: set On Error to Continue (using error output) on the nodes after
 Complete Queue Item as a System Failure. An item that is never completed goes to review when its lock runs out, and a
 person must decide it.
 
-**Never put a secret in a payload.** RPA Control stores a payload as given, hands it to every claimer and shows it to
+**Never put a secret in a payload.** RPA Queue stores a payload as given, hands it to every claimer and shows it to
 its admins. Put the name of an n8n credential in it instead. No log line of the node holds a payload, a result or an
-error text: only the queue, the item's id and RPA Control's code.
+error text: only the queue, the item's id and RPA Queue's code.
 
-A failed request names the queue or the item and RPA Control's code, never a value of the answer
+A failed request names the queue or the item and RPA Queue's code, never a value of the answer
 ([Errors](errors.md#work-queues)).
 
 A queue end to end, and when to use one rather than One Session for All Items: [Many items and long
@@ -552,7 +551,7 @@ work](../guides/long-work.md).
 ### Add Queue Items
 
 Adds one queue item per input item. The node sends them in adds of up to 100 items (and 16 MiB) per queue, each one
-transaction in RPA Control.
+transaction in RPA Queue.
 
 | Field | What it does |
 |---|---|
@@ -567,26 +566,26 @@ again: it comes out with `added: false` and the `id` of the item that holds it, 
 **Use a reference.** An add whose answer was lost (a timeout, a dropped connection) is not sent again by the node: its
 items fail `outcome_unknown`, since they may have been added or not. Run them again with a reference on each item, and
 the ones that were added are skipped. Without a reference, adding them again may add them twice. The node sends an
-add again only after RPA Control answered that its replicas are changing over (`not_leader`), when nothing was added.
+add again only after RPA Queue answered that its replicas are changing over (`not_leader`), when nothing was added.
 
 ### Get Next Queue Item
 
 Claims up to **Max Items** (1 to 50) items of a queue at once, without waiting, for a workflow that claims on its own
 schedule; the [RPA Queue Trigger](#rpa-queue-trigger) is the usual way. Each claimed item comes out as its own item.
 An empty queue gives no item, and the nodes after it do not run. **Lock Time (Seconds)** (30 to 3,600, **900** by
-default) is how long each item stays locked: RPA Control grants at most its queue's lock setting, 3,600 seconds unless
+default) is how long each item stays locked: RPA Queue grants at most its queue's lock setting, 3,600 seconds unless
 set otherwise, and the item says what was granted in `lockSeconds`. The claim's `watcher` is the workflow's id and the
 node's id. A claim whose answer was lost is not sent again: the items it took go to review when their lock runs out.
 
 | Field | What it is |
 |---|---|
-| `id` | The item's id in RPA Control. |
+| `id` | The item's id in RPA Queue. |
 | `queue` | The queue it came from. |
 | `reference` | Its reference, or `null`. |
 | `attempt` | Which attempt this is: 1 on its first claim. |
-| `deferrals` | How often the item was deferred: 0 until its first defer. Absent with an RPA Control older than the count. |
+| `deferrals` | How often the item was deferred: 0 until its first defer. Absent with a service older than the count. |
 | `lockToken` | What Complete, Extend and Defer send back. Never shown in a log. |
-| `lockedUntil`, `lockSeconds` | When its lock runs out (UTC), and the lock RPA Control granted. |
+| `lockedUntil`, `lockSeconds` | When its lock runs out (UTC), and the lock RPA Queue granted. |
 | `payload` | The payload: the JSON value that was added (an object's names can come back in another order, a number as `1` for `1.0`). |
 
 ### Complete Queue Item
@@ -609,13 +608,13 @@ comes in is a Run Steps error item that says nothing was written (`details.nothi
 write left. A system failure with nothing written goes back to the queue while the queue's attempts (3 by default) are
 not used up.
 
-The item comes out as RPA Control answers it: `id`, `status`, `attempt`, `deferrals`, and `failureKind` once it failed. A status or
+The item comes out as RPA Queue answers it: `id`, `status`, `attempt`, `deferrals`, and `failureKind` once it failed. A status or
 failure kind this version does not know is passed on as it is. A complete whose answer was lost is sent again, up to 3
-times in all: RPA Control applies it once. When none was answered, the item fails `outcome_unknown`: do not run its
-work again. A complete answered with a server error (a 5xx, from RPA Control or from what is in front of it) is sent
+times in all: RPA Queue applies it once. When none was answered, the item fails `outcome_unknown`: do not run its
+work again. A complete answered with a server error (a 5xx, from RPA Queue or from what is in front of it) is sent
 again for up to 15 seconds, and then fails with that error. When a complete sent again is answered `lock_lost`, the
 item fails `outcome_unknown` instead: the first send may have recorded the outcome, and the item may since have gone
-on to another attempt or another claimer. Do not run its work again: the item's state in RPA Control says which.
+on to another attempt or another claimer. Do not run its work again: the item's state in RPA Queue says which.
 
 ### Extend Queue Item Lock
 
@@ -633,43 +632,41 @@ system it needs is closed, or when Run Steps was refused because nothing could t
 `deferUntil`.
 
 **Send to Review After (Deferrals)** (0 to 10,000, **0** by default: never): when the item was deferred this often
-already, RPA Control does not defer it but puts it in review, with the reason `deferred`, and gives its attempt back:
+already, RPA Queue does not defer it but puts it in review, with the reason `deferred`, and gives its attempt back:
 nothing ran. It then comes out with `status` `review`. The work queue patterns set it to 30
-([Past the limit](../guides/long-work.md#past-the-limit-a-person-decides)). An RPA Control older than the field defers
-the item anyway; the node then fails saying that RPA Control must be updated to use the field. A defer is sent once: when its answer was lost it fails
+([Past the limit](../guides/long-work.md#past-the-limit-a-person-decides)). A service older than the field defers
+the item anyway, and the node then fails saying that the service must be updated to use the field. A defer is sent once: when its answer was lost it fails
 `outcome_unknown`, and an item that was not deferred goes to review when its lock runs out.
 
 ### List Review Items
 
 Lists the items in `review` of the queues the **RPA Queue** credential's client key names, one item per queue item:
 the ones a person must decide. An item goes to review when its claimer reported a system failure after a write may
-have gone out, when its workflow deferred it as often as it allows, or when its lock ran out with no result. It asks RPA Control once, however many items come in, and has
+have gone out, when its workflow deferred it as often as it allows, or when its lock ran out with no result. It asks RPA Queue once, however many items come in, and has
 no field of its own: the queues come from the key. It reads the oldest 100 at most; none in review gives no item, and
 the nodes after it do not run. No item holds a payload, a result or an error text. **RPA: Operations** uses it to
 mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)).
 
 | Field | What it is |
 |---|---|
-| `queue` | The item's queue, as RPA Control names it. |
+| `queue` | The item's queue, as RPA Queue names it. |
 | `id` | The item's id. |
 | `reference` | The item's reference, or `null` when it has none. |
 | `attempt` | The attempt the item was on. |
-| `deferrals` | How often the item was deferred, or `null` from an RPA Control older than the count. |
+| `deferrals` | How often the item was deferred, or `null` from a service older than the count. |
 | `reason` | `submitted`: its claimer reported a system failure after a write may have gone out, so running it again may make that write twice. `deferred`: its workflow deferred it as often as **Send to Review After** allows, so nothing ran on its last try and there is nothing to check first. `lock_expired`: its lock ran out before its claimer reported a result. |
 | `since` | When the item went to review, or when its claimer last reported on it since (UTC). |
 | `total` | How many items of the key's queues are in review, listed or not. |
 
-A person decides each one: on the console's **Queues** page, or with `control item resolve <id> --to new|done|failed`
-(in the RPA Control image, or `npx n8n-nodes-rpa control` from another computer). `new` runs the item again, `done`
-and `failed` end it. The errors are List Machines' ([Errors](errors.md#list-review-items)).
+A person decides each one: on the console's **Queues** page, or with `control item resolve <id> --to new|done|failed`.
+`new` runs the item again, `done` and `failed` end it. The errors are List Machines' ([Errors](errors.md#list-review-items)).
 
 ## RPA Queue Trigger
 
 A trigger node, **RPA Queue Trigger**, that starts the workflow once for each item of a queue. It waits for items by
 asking RPA Queue for the next ones, each request waiting up to 25 seconds, and starts one execution per item, with
 the item's fields as Get Next Queue Item gives them. It runs on n8n's main process (in queue mode with several mains,
-on the leader only), and needs the **RPA Queue** credential. A trigger saved on 0.3.0 (version 1) keeps the **RPA
-Control** credential. A trigger you add is version 1.1.
+on the leader only), and needs the **RPA Queue** credential.
 
 Every item a workflow claims must reach Complete Queue Item, on success and on failure: set On Error to Continue (using
 error output) on the nodes after the claim, and send that output to Complete Queue Item as a System Failure. An item
@@ -678,17 +675,17 @@ that is never completed goes to review when its lock runs out, and a person must
 | Field | What it does |
 |---|---|
 | **Queue** | The queue's name. The client key must name it. |
-| **Items at Once** | How many items of this queue this workflow works at the same time, 1 to 100 (1 by default): at most the machines, browser sessions, Site Login accounts and n8n executions it may use ([How many items at once](../guides/long-work.md#how-many-items-at-once)). An item counts until Complete Queue Item records it, Defer Queue Item gives it back, or its lock runs out. RPA Control keeps the count, for this workflow's trigger on any main. |
+| **Items at Once** | How many items of this queue this workflow works at the same time, 1 to 100 (1 by default): at most the machines, browser sessions, Site Login accounts and n8n executions it may use ([How many items at once](../guides/long-work.md#how-many-items-at-once)). An item counts until Complete Queue Item records it, Defer Queue Item gives it back, or its lock runs out. RPA Queue keeps the count, for this workflow's trigger on any main. |
 | **Lock Time (Seconds)** | As for Get Next Queue Item: 30 to 3,600, **900** by default, long enough for the bot to wait for a machine and run. |
 
 **A test run claims nothing.** In the editor, a test shows the next item of the queue (`peeked: true`, without
 `lockToken`): it does not lock it or count an attempt, and Complete Queue Item refuses it. Publish the workflow to claim
 items.
 
-**When it stops.** The trigger asks again by itself, after a growing wait, when RPA Control does not answer, answers
+**When it stops.** The trigger asks again by itself, after a growing wait, when RPA Queue does not answer, answers
 with a server error, is busy, or its replicas are changing over. It stops, and n8n shows its message and tries to
-start it again later, on any other answer: for example when RPA Control refuses the client key (`unauthorized`) or the
-queue (`forbidden`), or does not answer as RPA Control. It stops too when the instance policy does not allow the
+start it again later, on any other answer: for example when RPA Queue refuses the client key (`unauthorized`) or the
+queue (`forbidden`), or does not answer as RPA Queue. It stops too when the instance policy does not allow the
 credential's address: the policy is checked when the trigger starts, before any
 request, and again before each request. A refusal by the policy is recorded as `policy.refuse`
 ([Audit events](audit-events.md)).
@@ -700,10 +697,9 @@ and never holds up the stop: it sends one request per item and gives up after 5 
 back stays in progress until its lock runs out and then goes to review, as before. The log line names the item ids
 only. A claim cut off before its answer arrived gives nothing back: its items go to review when their lock runs out.
 
-**About 100 published triggers per client key.** A published trigger keeps one request waiting, and RPA Control holds
+**About 100 published triggers per client key.** A published trigger keeps one request waiting, and RPA Queue holds
 at most 100 waiting requests per client key. Give more triggers another client key; the next one over is refused
 `rate_limited` and asks again.
 
-**The client key goes only to its address.** The trigger sends the client key only to the RPA Queue URL (or, on
-version 1, the RPA Control URL) the key is bound to, through the same code as the operations, and never follows a
-redirect.
+**The client key goes only to its address.** The trigger sends the client key only to the RPA Queue URL the key is
+bound to, through the same code as the operations, and never follows a redirect.
