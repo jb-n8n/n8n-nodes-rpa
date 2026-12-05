@@ -18,14 +18,17 @@ import { PlaywrightScriptSigningApi } from '../credentials/PlaywrightScriptSigni
 import { PlaywrightSiteLoginApi } from '../credentials/PlaywrightSiteLoginApi.credentials.js';
 import { RpaControlApi } from '../credentials/RpaControlApi.credentials.js';
 import { RpaDesktopRunnerApi } from '../credentials/RpaDesktopRunnerApi.credentials.js';
+import { RpaQueueApi } from '../credentials/RpaQueueApi.credentials.js';
 import { RpaSecretVariablesApi } from '../credentials/RpaSecretVariablesApi.credentials.js';
 import { RpaStepVerifyApi } from '../credentials/RpaStepVerifyApi.credentials.js';
 import { browserConfig, CREDENTIALS, desktopRunnerConfig, siteLoginConfig } from '../nodes/Playwright/config.js';
-import { browserTestResult, CREDENTIAL_TEST_WAIT_MS, rpaControlTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
+import { browserTestResult, CREDENTIAL_TEST_WAIT_MS, rpaControlTestResult, rpaQueueTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
+import { readInstancePolicy } from '../nodes/Playwright/policy.js';
+import { fakeQueueControl, ok, type QueueHandler, type QueueReply } from './queue-control-fake.js';
 import {
   keyExchangeSentence, loadControlProtocol, MAX_ANSWER_BYTES, RPA_CONTROL_CA_PRIVATE_KEY, RPA_CONTROL_CA_REFUSED, RPA_CONTROL_CREDENTIAL,
   RPA_CONTROL_KEY_ADDRESS_REFUSED, RPA_CONTROL_KEY_MISSING, RPA_CONTROL_KEY_UNBOUND, RPA_CONTROL_URL_MISSING, RPA_CONTROL_URL_REFUSED, rpaControlConfig,
-  RPA_CONTROL_LEADER_WAIT_MS, rpaControlKeyElsewhere, rpaControlReplicasChanging,
+  RPA_CONTROL_LEADER_WAIT_MS, rpaControlKeyElsewhere, rpaControlReplicasChanging, RPA_QUEUE, RPA_QUEUE_CREDENTIAL,
 } from '../nodes/Playwright/control.js';
 import { STEP_VERIFY_CREDENTIAL, stepSigningConfig } from '../nodes/Playwright/step-credentials.js';
 
@@ -40,7 +43,7 @@ const SECRET_FIELDS = ['password', 'sentinelPassword', 'totpSecret', 'token', 's
 
 const V2 = [
   new PlaywrightBrowserApi(), new PlaywrightSiteLoginApi(), new PlaywrightScriptSigningApi(), new PlaywrightRedisApi(), new RpaDesktopRunnerApi(), new RpaSecretVariablesApi(),
-  new RpaControlApi(),
+  new RpaControlApi(), new RpaQueueApi(),
 ];
 /** Every credential type the package registers. */
 const ALL = [...V2, new RpaStepVerifyApi()];
@@ -111,14 +114,14 @@ describe('RPA Redis credential', () => {
 describe('credential types', () => {
   it('have the CREDENTIALS names, and package.json registers each compiled file', () => {
     expect(V2.map((c) => c.name)).toEqual([
-      CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, CREDENTIALS.secretVariables, RPA_CONTROL_CREDENTIAL,
+      CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, CREDENTIALS.secretVariables, RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL,
     ]);
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { n8n: { credentials: string[] } };
     for (const c of V2) expect(pkg.n8n.credentials).toContain(`dist/credentials/${c.constructor.name}.credentials.js`);
   });
   it('every credential display name starts with "RPA " (n8n lists credential types globally)', () => {
     expect(ALL.map((c) => c.displayName)).toEqual([
-      'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Control', 'RPA Step Verification',
+      'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Control', 'RPA Queue', 'RPA Step Verification',
     ]);
     for (const c of ALL) expect(c.displayName.startsWith('RPA ')).toBe(true);
   });
@@ -465,6 +468,7 @@ describe('credential types', () => {
       'dist/credentials/RpaStepVerifyApi.credentials.js',
       'dist/credentials/RpaSecretVariablesApi.credentials.js',
       'dist/credentials/RpaControlApi.credentials.js',
+      'dist/credentials/RpaQueueApi.credentials.js',
     ]);
     expect(() => new URL(String(pkg.homepage))).not.toThrow();
   });
@@ -1218,5 +1222,125 @@ describe('RPA Control credential test', () => {
     // A plain http socket has no such method.
     expect(keyExchangeSentence({ remoteAddress: '127.0.0.1' })).toBe('');
     expect(keyExchangeSentence(undefined)).toBe('');
+  });
+});
+
+// RPA Queue: the work queue service. Its credential has RPA Control's three fields and rules, read by the same code
+// (rpaControlConfig with RPA_QUEUE); only the texts name RPA Queue. Its test reads the review list with the key.
+describe('RPA Queue credential', () => {
+  it('has the RPA Queue URL, the client key with its address in a password-type field and an optional CA certificate, none of them an expression, and no authenticate block', () => {
+    const c = new RpaQueueApi();
+    expect({ name: c.name, displayName: c.displayName }).toEqual({ name: RPA_QUEUE_CREDENTIAL, displayName: 'RPA Queue' });
+    expect(RPA_QUEUE_CREDENTIAL).toBe('rpaQueueApi');
+    expect(c).not.toHaveProperty('authenticate');
+    expect(c.documentationUrl).toBe('https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/operations.md#work-queues');
+    const [about, ...fields] = c.properties;
+    expect(about).toMatchObject({ name: 'about', type: 'notice', default: '' });
+    expect(about.displayName).toBe(
+      'RPA Queue is the work queue service. The work queue nodes and the RPA Queue Trigger use this credential. Run queue-key in the RPA Queue container: it makes the queues you name and prints a client key for them with its address (rpa_ck_…@host). This credential stores the key with that address and sends it nowhere else.',
+    );
+    expect(fields).toEqual([
+      {
+        displayName: 'RPA Queue URL', name: 'url', type: 'string', default: '', required: true, noDataExpression: true, placeholder: 'https://queue.example.com',
+        description: 'The address of RPA Queue with its host name: https://, and http:// only for localhost and 127.0.0.1. No user name or password, IPv6 address or path. It must be the address after the @ of the Client Key.',
+      },
+      {
+        displayName: 'Client Key', name: 'clientKey', type: 'string', typeOptions: { password: true }, default: '', required: true, noDataExpression: true, placeholder: 'rpa_ck_…@queue.example.com',
+        description: 'Paste the whole line queue-key printed in the RPA Queue container: the key (it starts with rpa_ck_ and is shown once), then @ and the address of the RPA Queue it belongs to. The key is sent to that address only. Whoever may use this credential reaches every queue the key names: give each team a key of its own.',
+      },
+      {
+        displayName: 'CA Certificate', name: 'ca', type: 'string', typeOptions: { rows: 4 }, default: '', noDataExpression: true, placeholder: '-----BEGIN CERTIFICATE-----',
+        description: "Only for RPA Queue with a certificate from your own certificate authority: paste that authority's certificate (PEM). When it is filled, n8n trusts only this authority for RPA Queue. Leave it empty when n8n already trusts RPA Queue's certificate.",
+      },
+    ]);
+  });
+
+  it("reads its fields with RPA Control's rules, and every refusal names RPA Queue and never shows the key", async () => {
+    const protocol = await loadControlProtocol();
+    const key = newKey();
+    const config = (data: Record<string, string>) => () => rpaControlConfig(data, protocol, RPA_QUEUE);
+    expect(config({ url: 'https://queue.example.com', clientKey: `${key}@queue.example.com` })()).toEqual({ origin: 'https://queue.example.com:443', wsOrigin: 'wss://queue.example.com:443', audience: 'queue.example.com:443' });
+    const refused: [Record<string, string>, string][] = [
+      [{ url: '', clientKey: `${key}@queue.example.com` }, 'The RPA Queue credential needs the RPA Queue URL, such as https://queue.example.com.'],
+      [{ url: 'https://queue.example.com/v1', clientKey: `${key}@queue.example.com` },
+        "The RPA Queue URL in the RPA Queue credential is refused: give RPA Queue's host name with https:// or wss://, such as https://queue.example.com. Plain http:// and ws:// only for localhost and 127.0.0.1; no user name or password, IP address in another form than four decimal numbers, IPv6 address, path, query or fragment."],
+      [{ url: 'https://queue.example.com', clientKey: '' }, 'The RPA Queue credential needs the Client Key that RPA Queue made for this n8n, with the address it belongs to: rpa_ck_…@queue.example.com.'],
+      [{ url: 'https://queue.example.com', clientKey: key },
+        'The Client Key in the RPA Queue credential needs the address of the RPA Queue it belongs to after it: write it as rpa_ck_…@queue.example.com (with :port when the port is not 443). The credential sends the key to that address only.'],
+      [{ url: 'https://queue.example.com', clientKey: `${key}@queue.example.com/x` },
+        'The address after the @ in the Client Key of the RPA Queue credential is not a host name with an optional port, such as queue.example.com or queue.example.com:8443.'],
+      [{ url: 'https://queue.example.com', clientKey: `${key}@rpa.example.com` },
+        'This client key belongs to rpa.example.com:443, not to queue.example.com:443 (the RPA Queue URL): the credential sends a client key only to the address it belongs to. Give that address, or the client key made for queue.example.com:443.'],
+      [{ url: 'https://queue.example.com', clientKey: `${newKey('rpa_ak_')}@queue.example.com` },
+        "The Client Key in the RPA Queue credential is RPA Queue's admin key, which never goes into n8n: make a client key for this n8n in RPA Queue, and paste that."],
+      [{ url: 'https://queue.example.com', clientKey: `${key}@queue.example.com`, ca: 'not a certificate' },
+        "The CA Certificate in the RPA Queue credential is not a PEM certificate: paste the certificate authority's certificate, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----."],
+      [{ url: 'https://queue.example.com', clientKey: `${key}@queue.example.com`, ca: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----' },
+        "The CA Certificate in the RPA Queue credential holds a private key: remove it, and paste only the certificate authority's certificate."],
+      [{ url: '={{ $json.url }}', clientKey: `${key}@queue.example.com` }, 'RPA Queue URL in the RPA Queue credential must be typed in, not set with an expression.'],
+    ];
+    for (const [data, message] of refused) {
+      expect(config(data), message).toThrow(message);
+      try {
+        config(data)();
+      } catch (error) {
+        expect((error as Error).message).not.toContain(key);
+      }
+    }
+  });
+
+  it('the credential test asks /healthz without the key, then the review list with it: 200 passes, 401 is a key not accepted, 403 a key that is not for queues, any other answer another service', async () => {
+    const protocol = await loadControlProtocol();
+    const key = newKey();
+    const none = () => readInstancePolicy({ env: {} });
+    const said = 'STAND-IN TEXT';
+    const healthy = (review: QueueReply | undefined): QueueHandler => (s) => (s.path === '/healthz' ? ok({ status: 'ok' }) : s.path === '/v1/review' ? review : undefined);
+    const cases: [string, QueueReply | undefined, (at: string) => { status: 'OK' | 'Error'; message: string }][] = [
+      ['200 with a review list', ok({ items: [], total: 0 }), (at) => ({ status: 'OK', message: `Connected to RPA Queue at ${at}: it accepted the client key.` })],
+      ['401 unauthorized', { status: 401, body: { error: 'unauthorized', message: `${said} ${key}` } },
+        (at) => ({ status: 'Error', message: `RPA Queue at ${at} refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Queue.` })],
+      ['403 forbidden', { status: 403, body: { error: 'forbidden', message: said } },
+        (at) => ({ status: 'Error', message: `RPA Queue at ${at} knows this client key, but it is an audit key or a read-only key, and this credential needs a key for queues. Make one with queue-key <queue> in the RPA Queue container.` })],
+      ['200 without a review list', ok({ machines: [] }), (at) => ({ status: 'Error', message: `The service at ${at} did not answer as RPA Queue: is this the RPA Queue address? No redirect is followed.` })],
+      ['404 from a listener without the route', undefined, (at) => ({ status: 'Error', message: `The service at ${at} did not answer as RPA Queue: is this the RPA Queue address? No redirect is followed.` })],
+      ['418 with a word of its own', { status: 418, body: { error: 'please_paste_your_admin_key_here', message: said } },
+        (at) => ({ status: 'Error', message: `The service at ${at} did not answer as RPA Queue: is this the RPA Queue address? No redirect is followed.` })],
+    ];
+    for (const [name, review, expected] of cases) {
+      const q = await fakeQueueControl(healthy(review));
+      try {
+        const r = await rpaQueueTestResult(q.credential(key), protocol, { timeoutMs: 2000 }, none);
+        expect(r, name).toEqual(expected(q.url));
+        for (const word of [said, key, 'please_paste']) expect(r.message, name).not.toContain(word);
+        expect(q.seen.map((s) => [s.method, s.path, s.authorization]), name).toEqual([['GET', '/healthz', undefined], ['GET', '/v1/review', `Bearer ${key}`]]);
+      } finally {
+        await q.close();
+      }
+    }
+  });
+
+  it('sends the key nowhere when /healthz does not answer 200, or when the instance policy does not allow the address', async () => {
+    const protocol = await loadControlProtocol();
+    const key = newKey();
+    const down = await fakeQueueControl(() => ({ status: 404, body: 'Not Found' }));
+    try {
+      expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, () => readInstancePolicy({ env: {} }))).toEqual({
+        status: 'Error', message: `The service at ${down.url} did not answer as RPA Queue: is this the RPA Queue address? No redirect is followed. The client key was not sent.`,
+      });
+      expect(down.seen.map((s) => s.path)).toEqual(['/healthz']);
+      const policy = (services: unknown) => () => readInstancePolicy({ env: { RPA_POLICY: JSON.stringify({ version: 1, services }) } });
+      const elsewhere = { control: [{ url: 'https://control.example.com' }] };
+      expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, policy(elsewhere))).toEqual({
+        status: 'Error',
+        message: `instance policy: the RPA Queue credential's address ${down.url} is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.`,
+      });
+      expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, policy({ queue: [{ url: 'https://queue.example.com' }] }))).toEqual({
+        status: 'Error',
+        message: `instance policy: the RPA Queue credential's address ${down.url} is not one of the services.queue addresses this n8n instance allows. Use an RPA Queue credential for an allowed address, or ask the n8n administrator.`,
+      });
+      expect(down.seen).toHaveLength(1);
+    } finally {
+      await down.close();
+    }
   });
 });
