@@ -66,7 +66,7 @@ const iso = (d) => (d === null || d === undefined ? null : d.toISOString());
 
 // Every column but the two hashes, with whether each value has expired on the database's clock (the clock the lookup
 // uses).
-const COLUMNS = `id, name, pools, queues, audit, created_at, expires_at, revoked_at, created_by,
+const COLUMNS = `id, name, pools, queues, audit, read_pools, created_at, expires_at, revoked_at, created_by,
   value_id, value_created_at, (expires_at IS NOT NULL AND expires_at <= now()) AS expired,
   next_value_id, next_created_at, next_expires_at, (next_expires_at IS NOT NULL AND next_expires_at <= now()) AS next_expired`;
 
@@ -79,10 +79,15 @@ function valuesOf(row) {
   return values;
 }
 
-/** A row as the admin API shows it (never a key or a hash). expiresAt is the first value's, as before rotation existed. */
+/**
+ * A row as the admin API shows it (never a key or a hash). expiresAt is the first value's, as before rotation existed.
+ * A read-only key (migration 0015) shows the pools it reads as its pools, with readOnly: true.
+ */
 function keyOf(row) {
+  const readOnly = row.read_pools.length > 0;
   return {
-    id: row.id, name: row.name, pools: [...row.pools], queues: [...row.queues], audit: row.audit, createdAt: iso(row.created_at), expiresAt: iso(row.expires_at),
+    id: row.id, name: row.name, pools: readOnly ? [...row.read_pools] : [...row.pools], queues: [...row.queues], audit: row.audit, readOnly,
+    createdAt: iso(row.created_at), expiresAt: iso(row.expires_at),
     revokedAt: iso(row.revoked_at), createdBy: row.created_by, values: valuesOf(row),
   };
 }
@@ -189,31 +194,37 @@ export async function findClientKey(db, id) {
 
 /**
  * Makes a client key with one value. Throws ClientKeyRequestError for a wrong name, scope or expiry. A key reaches pools,
- * queues or both; an audit key (audit: true) reaches none and only posts audit events (POST /v1/audit, audit-intake.mjs).
+ * queues or both; an audit key (audit: true) reaches none and only posts audit events (POST /v1/audit, audit-intake.mjs);
+ * a read-only key (readOnly: true) names pools and no queue, and only reads their machines and capacity (GET
+ * /v1/machines, GET /v1/pools, machines-route.mjs). Its pools are stored in read_pools (migration 0015).
  * @param {{ connect: Function }} pool
- * @param {{ name: unknown, pools?: unknown, queues?: unknown, audit?: unknown, expiresAt?: unknown, by?: { fields: object, createdBy: string },
- *   actor?: string, guard?: (client: { query: Function }) => Promise<string | undefined>, now?: number }} request
+ * @param {{ name: unknown, pools?: unknown, queues?: unknown, audit?: unknown, readOnly?: unknown, expiresAt?: unknown,
+ *   by?: { fields: object, createdBy: string }, actor?: string, guard?: (client: { query: Function }) => Promise<string | undefined>, now?: number }} request
  * @returns {Promise<ReturnType<typeof keyOf> & { secret: string }>} secret: not enumerable
  */
-export async function createClientKey(pool, { name, pools: poolList, queues: queueList, audit = false, expiresAt, by, actor, guard, now = Date.now() }) {
+export async function createClientKey(pool, { name, pools: poolList, queues: queueList, audit = false, readOnly = false, expiresAt, by, actor, guard, now = Date.now() }) {
   const maker = who({ by, actor });
   if (!matchesFormat('name', name)) throw new ClientKeyRequestError('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
   const pools = names(poolList, 'pools');
   const queues = names(queueList, 'queues');
   if (typeof audit !== 'boolean') throw new ClientKeyRequestError('audit', 'audit must be true or false.');
+  if (typeof readOnly !== 'boolean') throw new ClientKeyRequestError('readOnly', 'readOnly must be true or false.');
+  if (audit && readOnly) throw new ClientKeyRequestError('readOnly', 'A key is an audit key or a read-only key, not both.');
   if (audit && pools.length + queues.length > 0) throw new ClientKeyRequestError('audit', 'An audit key only posts audit events: give it no pools and no queues.');
+  if (readOnly && queues.length > 0) throw new ClientKeyRequestError('queues', 'A read-only key reads the machines and capacity of pools only: give it no queues.');
+  if (readOnly && pools.length === 0) throw new ClientKeyRequestError('pools', 'A read-only key reads the machines and capacity of at least one pool: give pools.');
   if (!audit && pools.length + queues.length === 0) throw new ClientKeyRequestError('pools', 'A client key reaches at least one pool or queue: give pools, queues or both (or make an audit key).');
   const expires = expiry(expiresAt, now);
   const { secret, hash } = issueSecret('clientKey');
   const key = await inTransaction(pool, async (client) => {
     await guarded(guard, client);
     const r = await client.query(
-      `INSERT INTO client_keys (hash, name, pools, queues, audit, expires_at, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLUMNS}`,
-      [hash, name, pools, queues, audit, expires, maker.createdBy],
+      `INSERT INTO client_keys (hash, name, pools, queues, audit, expires_at, created_by, read_pools) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${COLUMNS}`,
+      [hash, name, readOnly ? [] : pools, queues, audit, expires, maker.createdBy, readOnly ? pools : []],
     );
     const made = keyOf(r.rows[0]);
     await recordEvent(client, 'client-key.create', {
-      ...maker.fields, clientKey: { id: made.id, name, pools, queues, ...(audit ? { audit } : {}), expiresAt: made.expiresAt }, value: { id: made.values[0].id },
+      ...maker.fields, clientKey: { id: made.id, name, pools, queues, ...(audit ? { audit } : {}), ...(readOnly ? { readOnly } : {}), expiresAt: made.expiresAt }, value: { id: made.values[0].id },
     });
     return made;
   });

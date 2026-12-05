@@ -3,9 +3,9 @@
 // delivered, deleted after the retention days).
 //
 // Authentication. The client key (`Authorization: Bearer rpa_ck_…`) is looked up before anything else of the request is
-// read: a missing, malformed, unknown, expired or revoked key is 401 unauthorized, a key for pools or queues 403
-// forbidden (an audit key, made with `control key create --audit`, is the only key that posts, and it does nothing
-// else: client-keys.mjs, migration 0010).
+// read: a missing, malformed, unknown, expired or revoked key is 401 unauthorized, a key for pools or queues and a
+// read-only key 403 forbidden (an audit key, made with `control key create --audit`, is the only key that posts, and it
+// does nothing else: client-keys.mjs, migration 0010).
 //
 // The body is JSON lines (`application/x-ndjson`): one event per line, each line ending with a line feed, at most
 // AUDIT_LIMITS.maxEvents events, maxBodyBytes in all and maxEventBytes per event (over any: 413 too_large). An event is

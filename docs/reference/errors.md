@@ -229,7 +229,7 @@ words ([above](#list-machines)), and two of its own. No message holds the client
 | The message has | What it means | What to do |
 |---|---|---|
 | `has no review list (not_found)` | The RPA Control is older than the node and has no review list. | Update RPA Control to the version of the node. |
-| `refused the client key for the review list (forbidden)` | The RPA Control credential holds an audit key, which only posts audit events. | Use a client key that names the queues (`control key create --queues …`). |
+| `refused the client key for the review list (forbidden)` | The RPA Control credential holds an audit key, which only posts audit events, or a read-only key, which only reads the machines and capacity of its pools. | Use a client key that names the queues (`control key create --queues …`). |
 
 ### The machine's route to RPA Control
 

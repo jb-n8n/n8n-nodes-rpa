@@ -39,6 +39,8 @@ export const CONTROL_PATHS = Object.freeze({
   audit: '/v1/audit',
   /** The items in review of the client key's queues (GET, JSON). */
   review: '/v1/review',
+  /** The capacity of the client key's pools (GET, JSON). */
+  pools: '/v1/pools',
 });
 
 /**

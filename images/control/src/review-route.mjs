@@ -2,7 +2,7 @@
 // client key names. The RPA node's List Review Items reads it, and RPA: Operations mails each item once when it shows
 // up here. Authenticated by the client key alone, as the queue routes are and in their words (queues.mjs
 // QUEUE_MESSAGES): the key is looked up before anything else of the request is read (401 unauthorized), and an audit
-// key is refused by name (403 forbidden). A key names a queue with one right, to add and to claim (client_keys.queues),
+// key and a read-only key are refused by name (403 forbidden). A key names a queue with one right, to add and to claim (client_keys.queues),
 // so this asks for the right a claim needs; a key that names no queue gets an empty list.
 //
 // The answer: `items`, the oldest in review first, at most QUEUE_LIMITS.maxReviewItems, each with its queue, id,
@@ -14,7 +14,7 @@ import { foldName, foldSql } from './names.mjs';
 import { QUEUE_MESSAGES, reviewReason } from './queues.mjs';
 
 /**
- * @param {{ pool: { query: Function }, lookupClientKey: (key: string) => Promise<{ id: string, queues: string[], audit?: boolean } | undefined>, log: any }} options
+ * @param {{ pool: { query: Function }, lookupClientKey: (key: string) => Promise<{ id: string, queues: string[], audit?: boolean, readOnly?: boolean } | undefined>, log: any }} options
  * @returns the route handler (req, res, ctx)
  */
 export function reviewRoute({ pool, lookupClientKey, log }) {
@@ -34,6 +34,7 @@ export function reviewRoute({ pool, lookupClientKey, log }) {
     }
     if (!client) return ctx.error(401, 'unauthorized', QUEUE_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     if (client.audit === true) return ctx.error(403, 'forbidden', QUEUE_MESSAGES.audit_key);
+    if (client.readOnly === true) return ctx.error(403, 'forbidden', QUEUE_MESSAGES.read_only_key);
     const named = [...new Set((client.queues ?? []).map(foldName))];
     if (named.length === 0) return ctx.json(200, { items: [], total: 0 });
     // The queues the key names, as stored: the index on (queue, status, id) serves both reads.

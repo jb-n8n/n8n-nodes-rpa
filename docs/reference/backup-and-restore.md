@@ -161,7 +161,7 @@ revoke the old key (`control key revoke <id>`) ([Audit events](instance-policy.m
 | `machines` | Each enrolled machine: name, pool, public key, status (`pending`, `active`, `revoked`, `released`), version, when it was last seen, the token it enrolled with |
 | `revoked_keys` | The public keys of revoked machines: never accepted again |
 | `tokens` | Enrollment tokens as SHA-256 hashes, with their pool, uses left and expiry (168 hours at most) |
-| `client_keys` | Client keys: the SHA-256 hash of each value (one, or two while a key is rotated), the pools and queues it reaches or that it is an audit key, expiry, when it was revoked |
+| `client_keys` | Client keys: the SHA-256 hash of each value (one, or two while a key is rotated), the pools and queues it reaches or that it is an audit key, the pools a read-only key reads, expiry, when it was revoked |
 | `queues` | Each work queue: its name, how many attempts an item gets, the longest lock a claim gets, how many days finished items are kept |
 | `items` | The items of each work queue: reference, payload, priority, status (`new`, `deferred`, `in_progress`, `done`, `failed`, `review`), attempts, the lock and the client key that holds it, the result or error |
 | `audit_outbox`, `audit_sequences` | Audit events until they are delivered (the RPA node's events posted with an audit key among them), and the numbering of the events RPA Control writes |

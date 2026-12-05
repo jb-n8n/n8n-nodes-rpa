@@ -29,6 +29,12 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   of pool names.
 - **Send to Review After (Deferrals)** on Defer Queue Item. List Review Items outputs `deferrals`. An RPA Control older
   than this field ignores it, and the node says so: update RPA Control first.
+- RPA Control: `GET /v1/pools` on the service listener gives a client key the capacity of its pools (machines online
+  and free, runs waiting, the longest wait), answered by the replica that leads.
+- RPA Control: read-only client keys (`control key create --read-only --pools <p,…>`, or **Read-only key** on the
+  console). Such a key reads the machines and the capacity of its pools and nothing else: it opens no run and reaches
+  no queue. It is for a tool that powers Windows machines on and off with demand, which then needs neither the admin
+  key nor the admin listener (migration 0015).
 
 ### Changed
 

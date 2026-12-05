@@ -432,7 +432,7 @@ test('a client key is handed out once, bound to the public host name; only the b
       const m = /^(rpa_ck_[A-Za-z0-9_-]{43})@(.+)$/.exec(made.json.clientKey);
       assert.ok(m, 'rpa_ck_…@host');
       assert.equal(m[2], bound);
-      assert.deepEqual(await lookupClientKey(pool, m[1]), { id: made.json.id, name: 'n8n-prod', pools: ['Finance'], queues: ['invoices'], audit: false, valueId: made.json.valueId, expiresAt: null });
+      assert.deepEqual(await lookupClientKey(pool, m[1]), { id: made.json.id, name: 'n8n-prod', pools: ['Finance'], queues: ['invoices'], audit: false, readOnly: false, valueId: made.json.valueId, expiresAt: null });
       assert.equal((await pool.query('SELECT hash FROM client_keys')).rows[0].hash, secretHash(m[1]), 'stored as its hash');
       assert.equal(await lookupClientKey(pool, made.json.clientKey), undefined, 'the bound form is not a key');
       const list = await call(admin, 'GET', '/v1/admin/client-keys', { key: ADMIN_KEY });
@@ -607,8 +607,8 @@ test('key rotation: the new value is shown once and stored hashed; old and new b
     assert.equal(r.json.value.expiresAt, '2999-06-30T00:00:00.000Z');
 
     // Both values work, each known by its id; the row holds their hashes only.
-    assert.deepEqual(await lookupClientKey(pool, k.secret), { id: k.id, name: 'n8n-prod', pools: ['Finance'], queues: [], audit: false, valueId: k.valueId, expiresAt: null });
-    assert.deepEqual(await lookupClientKey(pool, next), { id: k.id, name: 'n8n-prod', pools: ['Finance'], queues: [], audit: false, valueId: r.json.value.id, expiresAt: '2999-06-30T00:00:00.000Z' });
+    assert.deepEqual(await lookupClientKey(pool, k.secret), { id: k.id, name: 'n8n-prod', pools: ['Finance'], queues: [], audit: false, readOnly: false, valueId: k.valueId, expiresAt: null });
+    assert.deepEqual(await lookupClientKey(pool, next), { id: k.id, name: 'n8n-prod', pools: ['Finance'], queues: [], audit: false, readOnly: false, valueId: r.json.value.id, expiresAt: '2999-06-30T00:00:00.000Z' });
     const row = (await pool.query('SELECT hash, next_hash, to_jsonb(client_keys)::text AS everything FROM client_keys')).rows[0];
     assert.deepEqual([row.hash, row.next_hash], [secretHash(k.secret), secretHash(next)]);
     assert.ok(!row.everything.includes(next) && !row.everything.includes(k.secret), 'no value in the row');

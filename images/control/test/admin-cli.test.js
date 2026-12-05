@@ -95,6 +95,35 @@ test('key create --audit: an audit key, with no pools or queues, printed once fo
   assert.match(listed.out, /^k-2  n8n-audit  audit events only  active$/m);
 });
 
+test('key create --read-only: a read-only key for pools and no queue, printed once for the tool that reads them; listed as such', async () => {
+  const bound = `${CLIENT_KEY}@rpa.example.com`;
+  const answer = () => ({ status: 201, body: { id: 'k-3', name: 'read-only', pools: ['finance', 'hr'], queues: [], audit: false, readOnly: true, expiresAt: null, clientKey: bound } });
+  const r = await cli(['key', 'create', '--read-only', '--pools', 'finance,hr'], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent[0].body, { name: 'read-only', pools: ['finance', 'hr'], queues: [], readOnly: true });
+  assert.equal(count(r.out, bound), 1);
+  assert.match(r.out, /^Read-only key read-only for pools finance, hr: it reads their machines and capacity \(GET \/v1\/machines, GET \/v1\/pools\) and nothing else\. Shown this once;/);
+  assert.deepEqual((await cli(['key', 'create', '--read-only', '--pools', 'finance', '--name', 'scaler', '--expires', '2027-06-30'], { answer })).sent[0].body, { name: 'scaler', pools: ['finance'], queues: [], readOnly: true, expiresAt: '2027-06-30T00:00:00.000Z' });
+  for (const argv of [['key', 'create', '--read-only'], ['key', 'create', '--read-only', '--queues', 'q'], ['key', 'create', '--read-only', '--pools', 'finance', '--queues', 'q'], ['key', 'create', '--read-only', '--audit', '--pools', 'finance']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, []);
+  }
+  // An answer that is not a read-only key (a replica of an older version leads, and made a key for the pools): the key
+  // is not shown, also with --json.
+  const older = () => ({ status: 201, body: { id: 'k-4', name: 'read-only', pools: ['finance'], queues: [], audit: false, expiresAt: null, clientKey: bound } });
+  for (const extra of [[], ['--json']]) {
+    const refused = await cli(['key', 'create', '--read-only', '--pools', 'finance', ...extra], { answer: older });
+    assert.equal(refused.code, 2, extra.join(' '));
+    assert.equal(refused.out, '');
+    assert.ok(!refused.err.includes(CLIENT_KEY), 'the key is not shown');
+    assert.match(refused.err, /not read-only, so it is not shown/);
+  }
+  const listed = await cli(['key', 'list'], { answer: () => ({ status: 200, body: { clientKeys: [{ id: 'k-3', name: 'scaler', pools: ['finance', 'hr'], queues: [], audit: false, readOnly: true, expiresAt: null, revokedAt: null }] } }) });
+  assert.match(listed.out, /^k-3  scaler  pools finance,hr  read-only  active$/m);
+  assert.match(USAGE, /^ {2}key create --read-only --pools <a,b> \[--name <name>\] \[--expires <time>\]$/m);
+});
+
 test('queue create: the queue name alone, on the admin API, and how a client key reaches it', async () => {
   const answer = () => ({ status: 201, body: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' } });
   const r = await cli(['queue', 'create', 'invoices'], { answer });

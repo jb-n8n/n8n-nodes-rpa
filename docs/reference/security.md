@@ -881,7 +881,9 @@ the gated keys and the export folder. n8n cannot switch it off.
     gives it pools (`--pools`), work queues (`--queues`) or both, at least one, and an optional expiry (`--expires`). A
     key reaches no pool and no queue it does not name; a key with queues only reaches no machine. `--audit` makes an
     audit key instead: it reaches no pool or queue and only posts the RPA node's audit events (`POST /v1/audit`), and
-    RPA Control refuses a key for pools or queues there. The credential stores the key with RPA Control's address
+    RPA Control refuses a key for pools or queues there. `--read-only --pools …` makes a read-only key: it opens no
+    run, reaches no queue and only reads the machines and the capacity of its pools (`GET /v1/machines`,
+    `GET /v1/pools`). The credential stores the key with RPA Control's address
     (`rpa_ck_…@host`) and sends it to that address only; RPA Control keeps only the SHA-256 of each of its values.
     `control key rotate` adds a second value, and `control key revoke` ends a value or the key at once
     ([Admin API](../../images/control/README.md#admin-api)).

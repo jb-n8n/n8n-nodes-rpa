@@ -75,7 +75,7 @@ function sharedDatabase() {
       const at = new Date(0);
       return {
         rows: [{
-          id: randomUUID(), name: v[1], pools: v[2], queues: v[3], created_at: at, expires_at: null, revoked_at: null, created_by: v[5],
+          id: randomUUID(), name: v[1], pools: v[2], queues: v[3], audit: v[4], read_pools: v[7], created_at: at, expires_at: null, revoked_at: null, created_by: v[6],
           value_id: randomUUID(), value_created_at: at, expired: false, next_value_id: null, next_created_at: null, next_expires_at: null, next_expired: false,
         }],
       };

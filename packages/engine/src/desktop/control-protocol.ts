@@ -31,7 +31,7 @@ export const CONTROL_HEADERS = Object.freeze({
 });
 
 /** The path prefix /v1 is the protocol version. */
-export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', items: '/v1/items/', machines: '/v1/machines', audit: '/v1/audit', review: '/v1/review' });
+export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', items: '/v1/items/', machines: '/v1/machines', audit: '/v1/audit', review: '/v1/review', pools: '/v1/pools' });
 
 /** Every secret the service issues: its kind's prefix, then 32 random bytes in base64url without padding. */
 export const CONTROL_SECRET_PREFIXES = Object.freeze({
