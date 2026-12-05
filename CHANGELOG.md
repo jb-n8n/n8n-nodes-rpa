@@ -11,6 +11,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - **Wait for a Free Browser Session (Seconds)** under Options on Run Steps and the quick operations. When every session
   of the browser service is in use, a browser run waits up to 300 seconds by default and at most 600. Max Seconds
   starts once the run has a session.
+- Windows: `RpaSupervisor.exe drain [--timeout <seconds>]` takes a machine that dials out to RPA Control out of work
+  before it is stopped or restarted, so that no run is lost. The machine takes no new run, the run in progress goes on,
+  and the command returns when it has ended. RPA Control shows the machine as Online, busy. `drain --cancel` or a start
+  of the service ends the drain. Only an administrator or SYSTEM can drain a machine.
 - The pattern `queue-work-items-browser`: it works a queue with browser steps and a Site Login, as `queue-work-items`
   does with desktop steps.
 - Docs: an install of RPA Control for work queues alone, with no Windows machine, and with its database on the
