@@ -26,7 +26,7 @@ import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { unzipSync } from 'fflate';
 
 /** The setup command's own secrets: never handed on to n8n's command line. */
-const OWN_SECRETS = ['N8N_API_KEY', 'RPA_CONNECTION_LINE', 'RPA_BROWSER_TOKEN'];
+const OWN_SECRETS = ['N8N_API_KEY', 'RPA_CONNECTION_LINE', 'RPA_BROWSER_TOKEN', 'RPA_QUEUE_KEY'];
 /** Settings that choose n8n's database, its encryption key and its folder: the command line must see the running n8n's. */
 const SAME_SETTINGS = /^(DB_[A-Z0-9_]+|N8N_ENCRYPTION_KEY(_FILE)?|N8N_USER_FOLDER(_FILE)?|HOME|N8N_CONFIG_FILES|EXECUTIONS_MODE|N8N_MULTI_MAIN_SETUP_ENABLED)$/;
 const CALL_TIMEOUT_MS = 180_000;

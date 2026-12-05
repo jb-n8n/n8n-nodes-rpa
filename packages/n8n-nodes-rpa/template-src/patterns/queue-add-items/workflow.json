@@ -11,7 +11,7 @@
         -500
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: when the work is read.\n- **Get work** (the person): the table with one row per unit of work, then turn it on. Or put their own node in its place.\n- **Add queue items**: the queue, the same as on the bot's queue-work-items workflow; the RPA Control credential; the reference, each row's own key (an invoice number, a case id); the payload, what the bot needs from the row.\nNever a secret in a payload: RPA Control stores it and shows it to its admins.\nRunning it twice adds nothing twice: a row whose reference the queue holds already is skipped. A row without a reference is added every time.",
+        "content": "### Fill in\n- **On a schedule**: when the work is read.\n- **Get work** (the person): the table with one row per unit of work, then turn it on. Or put their own node in its place.\n- **Add queue items**: the queue, the same as on the bot's queue-work-items workflow; the RPA Queue credential; the reference, each row's own key (an invoice number, a case id); the payload, what the bot needs from the row.\nNever a secret in a payload: RPA Queue stores it and shows it to its admins.\nRunning it twice adds nothing twice: a row whose reference the queue holds already is skipped. A row without a reference is added every time.",
         "color": 4,
         "width": 520,
         "height": 380
@@ -54,7 +54,7 @@
       "id": "fdcee7e8-942e-4016-af44-75b018fe83c9",
       "name": "Add queue items",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         448,
         96

@@ -1,7 +1,7 @@
 // The setup run's first phase: what the options say this run makes (the form's name and address), the addresses said,
 // and the check of n8n (setup.mts checkN8n, or checkCli through n8n's command line) for the credential types it writes.
 import { detail, warn } from './io.mjs';
-import { BROWSER, CONTROL, type Inputs, RUNNER, SAMPLE_SITE, SIGNING, VERIFY, WORKFLOW_NAME } from './options.mjs';
+import { BROWSER, CONTROL, type Inputs, QUEUE, RUNNER, SAMPLE_SITE, SIGNING, VERIFY, WORKFLOW_NAME } from './options.mjs';
 import { shared } from './ownership.mjs';
 import { FORM_PATH, siteFormName, siteSlug } from './template.mjs';
 
@@ -37,6 +37,7 @@ export async function startRun(inputs: Inputs, check: Check) {
     ...(options.sampleSite ? [{ type: SAMPLE_SITE.type, fields: Object.keys(SAMPLE_SITE.data) }] : []),
     ...(inputs.browser ? [{ type: BROWSER.type, fields: ['mode', 'wsUrl', 'token', 'privateNetwork'] }] : []),
     ...(inputs.control ? [{ type: CONTROL.type, fields: ['url', 'clientKey', 'ca'] }] : []),
+    ...(inputs.queue ? [{ type: QUEUE.type, fields: ['url', 'clientKey', 'ca'] }] : []),
   ]);
   return { basic, siteForm, baseName, wantPath };
 }

@@ -150,6 +150,9 @@ more queues with commas, for example `queue-key invoices,orders`. Give each team
 4. **CA Certificate**: the certificate of the CA that issued RPA Queue's certificate, in PEM.
 5. Save. The work queue operations of the RPA node and the RPA Queue Trigger use this credential.
 
+The setup command makes the same credential and tests it: `setup --queue <address> --queue-ca-file <file>`, with the
+key in the environment variable `RPA_QUEUE_KEY` ([The setup command](../reference/operator.md#the-setup-command)).
+
 Build the workflows that add and work the items as [Many items and long work](../guides/long-work.md#work-queues) says.
 
 ## 7. Upgrade

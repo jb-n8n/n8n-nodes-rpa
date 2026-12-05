@@ -31,8 +31,8 @@ an official n8n product.
    `docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`). From
    anywhere else, with an n8n API key: `npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>`. It makes the key pair
    (**RPA Step Signing** and **RPA Step Verification**) and the workflows the node needs, among them the import form
-   **RPA: Import and approve a bot**. `setup --help` lists its options (`--browser-url`, `--control`, `--windows` and
-   more).
+   **RPA: Import and approve a bot**. `setup --help` lists its options (`--browser-url`, `--control`, `--queue`,
+   `--windows` and more).
 3. **A browser**, for browser bots: point the **RPA Browser** credential at the `rpa-browser` image
    (`ghcr.io/jb-n8n/rpa-browser:0.3.0`, from the `browser-v0.3.0` tag), or a hosted endpoint.
 4. **RPA Control and the Windows package**: RPA Control, for work queues and desktop bots, with the compose stack, the

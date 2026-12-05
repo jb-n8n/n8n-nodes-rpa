@@ -1280,7 +1280,7 @@ describe('RPA Queue credential', () => {
       [{ url: 'ws://127.0.0.1:8080', clientKey: `${key}@127.0.0.1:8080` }, URL_REFUSED],
       [{ url: 'https://queue.example.com', clientKey: '' }, 'The RPA Queue credential needs the Client Key that RPA Queue made for this n8n, with the address it belongs to: rpa_ck_…@queue.example.com.'],
       [{ url: 'https://queue.example.com', clientKey: key },
-        'The Client Key in the RPA Queue credential needs the address of the RPA Queue it belongs to after it: write it as rpa_ck_…@queue.example.com (with :port when the port is not 443). The credential sends the key to that address only.'],
+        'The Client Key in the RPA Queue credential needs the address of the RPA Queue it belongs to after it: write it as rpa_ck_…@queue.example.com (with :port when the port is not 443), or let npx n8n-nodes-rpa setup --queue write it. The credential sends the key to that address only.'],
       [{ url: 'https://queue.example.com', clientKey: `${key}@queue.example.com/x` },
         'The address after the @ in the Client Key of the RPA Queue credential is not a host name with an optional port, such as queue.example.com or queue.example.com:8443.'],
       [{ url: 'https://queue.example.com', clientKey: `${key}@rpa.example.com` },
