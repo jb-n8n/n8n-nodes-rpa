@@ -36,6 +36,17 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - RPA Queue: the metrics `rpa_queue_feeds_limit`, `rpa_queue_feeds_in_progress` and `rpa_queue_feeds_demand` (items
   ready now plus items in progress), each by `feeds`, for a browser autoscaler or a tool that powers machines on. The
   audit event `queue.feeds.limit` is written for the first limit and for every change.
+- RPA Queue can follow the machines of the Windows pools its queues feed. With `RPA_QUEUE_CONTROL_URL` and
+  `RPA_QUEUE_CONTROL_KEY_FILE` (a read-only client key of RPA Control, and `RPA_QUEUE_CONTROL_CA_FILE` for a private
+  authority), the replica that leads asks RPA Control every few seconds, and a queue that feeds a pool hands out only
+  what the pool's machines can take now, never more than the limit. A machine that is off takes nothing from the
+  queue: the items wait untouched, and no attempt or deferral is spent. While RPA Control cannot be asked, refuses the
+  key or does not name the pool, nothing is handed out to that pool. Without the settings a pool has its limit alone,
+  as before.
+- RPA Queue: `feeds list` in the container, `npx n8n-nodes-rpa control feeds list` from your own terminal,
+  `GET /v1/admin/feeds` and the console's Queues page show what each thing fed may run now and, for a followed pool,
+  its machines online and its state in words. Two metrics: `rpa_queue_feeds_may_run` and `rpa_queue_feeds_read_up`
+  (label `feeds`).
 - `npx n8n-nodes-rpa control queue create` takes `--feeds` and `--limit`, for RPA Queue's admin listener.
 - `npx n8n-nodes-rpa control feeds list` and `control feeds set <browser|pool:name> --limit <n>` show and change RPA
   Queue's limits on runs at once from your own terminal, through the admin listener. On Amazon ECS, where a task has

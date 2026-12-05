@@ -515,19 +515,27 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     const r = await call(origin, keys, 'GET', '/v1/admin/feeds');
     if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.feeds)) return feedsRefused(command, origin, r);
     const count = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : 0);
+    const countOrNull = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : null);
     // Only the fields shown here: whatever else an answer holds (who set a limit, and when) is neither printed nor passed on.
+    // mayRunNow: how many runs the thing fed may have now. machinesOnline: for a Windows pool whose machines RPA Queue
+    // follows. stateText: RPA Queue's sentence for a pool it does not follow or cannot follow at the moment. An RPA Queue
+    // that reports none of them: null, a dash in the table, and no sentence.
     const feeds = (r.json.feeds as Json[]).map((f) => ({
       feeds: String(f.feeds), limit: count(f.limit), inProgress: count(f.inProgress), ready: count(f.ready),
       queues: Array.isArray(f.queues) ? (f.queues as unknown[]).map(String) : [],
+      mayRunNow: countOrNull(f.mayRunNow), machinesOnline: countOrNull(f.machinesOnline),
+      ...(typeof f.stateText === 'string' ? { stateText: printable(f.stateText).slice(0, 400) } : {}),
     }));
-    // The image's command line prints the same columns (images/control/src/admin-cli.mjs feedsText).
-    const rows = [['FEEDS', 'RUNS AT ONCE', 'IN PROGRESS', 'READY', 'QUEUES'], ...feeds.map((f) => [
-      printable(f.feeds), String(f.limit), String(f.inProgress), String(f.ready), printable(f.queues.join(',')) || '-',
+    const dash = (v: number | null) => (v === null ? '-' : String(v));
+    // The image's command line prints the same columns and the same state lines (images/control/src/admin-cli.mjs feedsText).
+    const rows = [['FEEDS', 'RUNS AT ONCE', 'IN PROGRESS', 'READY', 'QUEUES', 'MAY RUN NOW', 'MACHINES ONLINE'], ...feeds.map((f) => [
+      printable(f.feeds), String(f.limit), String(f.inProgress), String(f.ready), printable(f.queues.join(',')) || '-', dash(f.mayRunNow), dash(f.machinesOnline),
     ])];
-    const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length)));
-    const text = feeds.length === 0
-      ? FEEDS_TEXTS.noFeeds
-      : rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
+    const last = rows[0].length - 1;
+    const widths = rows[0].map((_, i) => Math.max(...rows.map((row) => row[i].length)));
+    const table = rows.map((row) => row.map((v, i) => (i < last ? v.padEnd(widths[i]) : v)).join('  '));
+    const states = feeds.flatMap((f) => (f.stateText === undefined ? [] : [`${printable(f.feeds)}: ${f.stateText}`]));
+    const text = feeds.length === 0 ? FEEDS_TEXTS.noFeeds : [...table, ...(states.length > 0 ? ['', ...states] : [])].join('\n');
     return { env: { ok: true, command, data: { feeds } }, text };
   }
 

@@ -29,7 +29,7 @@ import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
 import { createSecureContext } from 'node:tls';
 import { inspect } from 'node:util';
-import { parseSecret, secretHash } from '../protocol/messages.mjs';
+import { audienceOf, parseSecret, secretHash } from '../protocol/messages.mjs';
 import { ipv6Groups, isIpv4Mapped } from './address.mjs';
 import { IMAGE_ROLE, ROLES } from './role.mjs';
 
@@ -99,10 +99,22 @@ const QUEUE_TEXTS = Object.freeze({
   TLS_CERT_FILE:
     "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_QUEUE_TLS_KEY_FILE the service listener serves HTTPS itself (TLS 1.2 or later)",
 });
+/**
+ * RPA Queue's settings of its own, by the part of the name after the prefix: where it reads the machines of the Windows
+ * pools its queues feed (pool-read.mjs). RPA Control has none of them, so it refuses them as every RPA_QUEUE_ name.
+ */
+const QUEUE_ONLY_SETTINGS = Object.freeze({
+  CONTROL_URL:
+    "RPA Control's address, https://host[:port] without a path, as its client keys are bound to it: RPA Queue reads there how many machines of each Windows pool its queues feed are online and free, and hands out no more than they can take; without it a pool has its limit on runs at once alone",
+  CONTROL_KEY_FILE:
+    'a file holding a read-only client key of RPA Control for those pools, rpa_ck_...@host[:port] as control key create --read-only --pools printed it; required with RPA_QUEUE_CONTROL_URL',
+  CONTROL_CA_FILE:
+    "a file holding the PEM CA certificate RPA Control's certificate chains to, when it is from a private authority: then the only one trusted for RPA Control (without it, the public CAs)",
+});
 
 /**
  * Every setting a role reads, with what it means: RPA Control's names and texts, or for RPA Queue the same with its
- * prefix, without the machine side's settings and with its own texts where they differ.
+ * prefix, without the machine side's settings, with its own texts where they differ, and with its own settings.
  * @param {typeof ROLES.queue} role
  */
 export function settingsOf(role) {
@@ -114,7 +126,8 @@ export function settingsOf(role) {
       const own = role.machines ? text : (QUEUE_TEXTS[suffix] ?? text);
       return [`${role.settingsPrefix}${suffix}`, own.replaceAll(control, role.settingsPrefix)];
     });
-  return Object.freeze(Object.fromEntries(entries));
+  const queueOnly = role.machines ? [] : Object.entries(QUEUE_ONLY_SETTINGS).map(([suffix, text]) => [`${role.settingsPrefix}${suffix}`, text]);
+  return Object.freeze(Object.fromEntries([...entries, ...queueOnly]));
 }
 
 /** Every setting this image reads (its role's), with what it means. */
@@ -752,6 +765,77 @@ function consoleSettings(env, readFile, P) {
   return Object.freeze(settings);
 }
 
+/** What may follow the @ of a client key RPA Control printed: its host name and an optional port. */
+const BOUND_ADDRESS = /^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/;
+
+/** The audience (host:port) of an address by the protocol's rule, or undefined when it cannot be one. */
+function audienceOrUndefined(url) {
+  try {
+    return audienceOf(url);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * RPA Queue's read of the Windows pools its queues feed (pool-read.mjs): undefined (a pool has its limit alone) unless
+ * CONTROL_URL is set, and then with CONTROL_KEY_FILE and an optional CONTROL_CA_FILE. The address is https:// only, with
+ * no path, query or user part; the key file holds the read-only key as RPA Control printed it, with RPA Control's
+ * address after its @, and that address must be CONTROL_URL's (by the protocol's audience rule), so the key goes only
+ * to the RPA Control it was made for. The key is a property JSON, logs, String() and util.inspect do not show; `url`
+ * (the origin) and `host` are safe to show. No message holds a value or a path.
+ */
+function poolReadSettings(env, readFile, P) {
+  const URL_NAME = `${P}CONTROL_URL`;
+  const KEY_NAME = `${P}CONTROL_KEY_FILE`;
+  const CA_NAME = `${P}CONTROL_CA_FILE`;
+  const control = ROLES.control.product;
+  const raw = value(env, URL_NAME);
+  if (raw === '') {
+    const stray = [KEY_NAME, CA_NAME].find((name) => value(env, name) !== '');
+    if (stray !== undefined) throw new ConfigError(`${stray} is set without ${URL_NAME}: set ${control}'s address too, or neither (a Windows pool then has its limit on runs at once alone)`);
+    return undefined;
+  }
+  const u = httpsUrl(raw);
+  const audience = u === undefined ? undefined : audienceOrUndefined(raw);
+  if (u === undefined || audience === undefined || (u.pathname !== '/' && u.pathname !== '') || u.search !== '' || raw.includes('#')) {
+    throw new ConfigError(
+      `${URL_NAME} must be ${control}'s address, https://host[:port] with no path, query, #fragment, user name or password, as its client keys are bound to it (for example https://rpa-control.example.com)`,
+    );
+  }
+  if (value(env, KEY_NAME) === '') {
+    throw new ConfigError(`${KEY_NAME} is required with ${URL_NAME}: a file holding a read-only client key of ${control} for the pools the queues feed (control key create --read-only --pools <names>)`);
+  }
+  const text = secretFile(env, KEY_NAME, readFile);
+  const at = text.indexOf('@');
+  const key = at < 0 ? text : text.slice(0, at);
+  try {
+    parseSecret('clientKey', key);
+  } catch {
+    throw new ConfigError(`${KEY_NAME} must hold a client key of ${control}: rpa_ck_... with ${control}'s address after its @, as control key create --read-only --pools printed it`);
+  }
+  if (at < 0) throw new ConfigError(`${KEY_NAME} must hold the key with ${control}'s address after its @ (rpa_ck_...@host), as control key create --read-only --pools printed it`);
+  const address = text.slice(at + 1);
+  const bound = BOUND_ADDRESS.test(address) ? audienceOrUndefined(`https://${address}`) : undefined;
+  if (bound === undefined) throw new ConfigError(`${KEY_NAME}: the address after the @ is not a host name with an optional port`);
+  if (bound !== audience) throw new ConfigError(`${KEY_NAME} holds a key for another address than ${URL_NAME}: the key goes only to the ${control} it was made for`);
+  let ca;
+  if (value(env, CA_NAME) !== '') {
+    ca = pemFile(env, CA_NAME, readFile, MAX_CERTIFICATE_FILE_BYTES);
+    try {
+      new X509Certificate(ca); // eslint-disable-line no-new
+    } catch (err) {
+      throw new ConfigError(`${CA_NAME} must hold a PEM CA certificate (${errorCode(err)})`);
+    }
+  }
+  const settings = { url: u.origin, host: u.host };
+  if (ca !== undefined) settings.ca = ca;
+  Object.defineProperty(settings, 'key', { value: key, enumerable: false });
+  Object.defineProperty(settings, inspect.custom, { value: () => `{ url: ${settings.url}, key: [hidden]${ca === undefined ? '' : ', ca: [PEM]'} }` });
+  Object.defineProperty(settings, 'toString', { value: () => '[pool read settings]' });
+  return Object.freeze(settings);
+}
+
 /** A name for comparison: upper case, no underscores, each word without a plural ending. */
 const normalName = (name) =>
   name
@@ -886,7 +970,9 @@ export function loadConfig(env = process.env, { readFile = readSecretFile, postQ
     service: Object.freeze({ ...service, maxConnections: wholeNumber(env, `${P}SERVICE_MAX_CONNECTIONS`, 8192, 64, 65_536) }),
     admin: Object.freeze(admin),
     trustedProxies: Object.freeze(trustedProxies(env, P)),
-    ...(role.machines ? { requirePolicy: flag(env, `${P}REQUIRE_POLICY`), approveNewMachines: flag(env, `${P}APPROVE_NEW_MACHINES`) } : {}),
+    ...(role.machines
+      ? { requirePolicy: flag(env, `${P}REQUIRE_POLICY`), approveNewMachines: flag(env, `${P}APPROVE_NEW_MACHINES`) }
+      : { poolRead: poolReadSettings(env, readFile, P) }),
     adminKey: adminKey(env, readFile, P),
     audit: audit(env, readFile, role),
     tls: tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady: ready, role }),

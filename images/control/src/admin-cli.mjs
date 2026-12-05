@@ -58,7 +58,8 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
                                                            Windows pool (a client key reaches it once it names it);
                                                            the first queue that feeds a thing gives its --limit
   feeds list | feeds set <browser|pool:name> --limit <n>   what the queues feed: the most runs at once, in progress and
-                                                           ready; change the most runs at once (a lower limit stops
+                                                           ready, what may run now and a followed pool's machines
+                                                           online; change the most runs at once (a lower limit stops
                                                            no run: claims wait until fewer are in progress)
   item resolve <id> --to new|done|failed                   decide an item in review: new runs it again (a write that
                                                            went out may be made twice), done or failed ends it
@@ -227,11 +228,18 @@ function limitOf(text) {
   return limit;
 }
 
-/** What feeds list prints: one row for each thing the queues feed. */
+/**
+ * What feeds list prints: one row for each thing the queues feed, with what may run now and, for a Windows pool whose
+ * machines are followed, its machines online ('-' otherwise); then one line for each pool that cannot be followed or is
+ * not followed, with its state in words.
+ */
 export function feedsText({ feeds }) {
   if (feeds.length === 0) return 'No queue feeds anything yet: queue create <name> --feeds browser|pool:<name> --limit <n> makes the first.';
-  return [['FEEDS', 'RUNS AT ONCE', 'IN PROGRESS', 'READY', 'QUEUES'], ...feeds.map((f) => [f.feeds, f.limit, f.inProgress, f.ready, f.queues.join(',') || '-'])]
-    .map((row) => row.join('  ')).join('\n');
+  const table = [['FEEDS', 'RUNS AT ONCE', 'IN PROGRESS', 'READY', 'QUEUES', 'MAY RUN NOW', 'MACHINES ONLINE'],
+    ...feeds.map((f) => [f.feeds, f.limit, f.inProgress, f.ready, f.queues.join(',') || '-', f.mayRunNow ?? '-', f.machinesOnline ?? '-'])]
+    .map((row) => row.join('  '));
+  const states = feeds.filter((f) => typeof f.stateText === 'string').map((f) => `${f.feeds}: ${f.stateText}`);
+  return [...table, ...(states.length > 0 ? ['', ...states] : [])].join('\n');
 }
 
 /** The refusals of queue create and feeds set that the service says in one sentence: printed as they are. */

@@ -35,7 +35,8 @@ RPA Queue reads `RPA_QUEUE_` names only and refuses a name with RPA Control's pr
 names the setting to use (`RPA_CONTROL_PUBLIC_HOSTS has the prefix of RPA Control's settings, and this is RPA Queue,
 which reads RPA_QUEUE_ names only: set RPA_QUEUE_PUBLIC_HOSTS instead`). RPA Control refuses `RPA_QUEUE_` names the
 same way. There is no alias. The settings are those of the table under [Settings](#settings) with the image's
-prefix. RPA Queue has no `REQUIRE_POLICY` and no `APPROVE_NEW_MACHINES`, which belong to the machine side.
+prefix. RPA Queue has no `REQUIRE_POLICY` and no `APPROVE_NEW_MACHINES`, which belong to the machine side, and three
+settings of its own ([Following a pool's machines](#following-a-pools-machines)), which RPA Control refuses.
 RPA Control refuses to start with `RPA_CONTROL_MACHINES` set, whatever its value: the switch of 0.3.0 is gone, RPA
 Control always runs its machine side, and work queues without machines are the RPA Queue image.
 
@@ -186,6 +187,16 @@ wait for approval.
 
 Switches take `1` or `0`; anything else is refused.
 
+RPA Queue has three settings of its own, to follow the machines of the Windows pools its queues feed
+([Following a pool's machines](#following-a-pools-machines)). RPA Control refuses them, as it refuses every `RPA_QUEUE_`
+name.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `RPA_QUEUE_CONTROL_URL` | RPA Control's address, `https://host[:port]` with no path, query or user name, the address its client keys are bound to. With it, RPA Queue reads how many machines of each pool are online and free. | none: a pool has its limit alone |
+| `RPA_QUEUE_CONTROL_KEY_FILE` | A file holding a read-only client key of RPA Control for the pools the queues feed, as `control key create --read-only --pools <a,b>` printed it: `rpa_ck_…@<host>`. The address after the `@` must be the one of `RPA_QUEUE_CONTROL_URL`, so the key goes only to the RPA Control it was made for. Required with the address. A secret file like the others: `RPA_QUEUE_CONTROL_KEY` in the environment is refused. | none |
+| `RPA_QUEUE_CONTROL_CA_FILE` | A file holding the PEM CA certificate RPA Control's certificate chains to, when it comes from a private authority (the `ca.pem` of RPA Control's `init`). It is then the only certificate trusted for RPA Control. | none: the public CAs |
+
 `RPA_CONTROL_TRUSTED_PROXIES` lists only the proxies' own addresses (the ingress controller's or load balancer's),
 never a pod, node or office network: every peer in a listed range can state its own client address in
 `X-Forwarded-For` and so choose the address the per-address limits count it under. With a pod network listed, any pod,
@@ -294,7 +305,11 @@ RPA Queue names the same series with `rpa_queue_`, and a name that starts with t
 ([Machine side off](#machine-side-off)). It has three series of its own, per thing its queues feed, label `feeds`
 (`browser` or `pool:<name>`, as a person named it): `rpa_queue_feeds_limit` (the limit on runs at once),
 `rpa_queue_feeds_in_progress` (the items in progress across its queues) and `rpa_queue_feeds_demand` (those plus the
-items ready now), what a scaler needs to size the browser service or a pool ([Runs at once](#work-queues)).
+items ready now), what a scaler needs to size the browser service or a pool ([Runs at once](#work-queues)). Two more
+come from the replica that leads ([Following a pool's machines](#following-a-pools-machines)):
+`rpa_queue_feeds_may_run` (the most runs at once now) and, for a followed pool only, `rpa_queue_feeds_read_up` (`1`
+when its last read from RPA Control is good, else `0`). On the replica that does not lead they have no sample while
+pools are followed.
 
 ### Logs
 
@@ -399,6 +414,53 @@ workflow that is switched off holds no place back. A lower limit stops no run: c
 are in progress. A complete, a defer, a lock that runs out, a resolve or a raised limit wakes the waiting claims of
 every queue of that thing. The queues RPA Control made on 0.3.0 feed nothing and are claimed as before.
 
+#### Following a pool's machines
+
+A pool's limit is a number a person sets. On its own, RPA Queue does not know whether the pool's machines are on: a
+machine that is switched off for the night would still get items, and each would be deferred again and again until it
+goes to a person. With `RPA_QUEUE_CONTROL_URL` and `RPA_QUEUE_CONTROL_KEY_FILE` set ([Settings](#settings)), RPA Queue
+follows the machines of every pool its queues feed, and the backlog waits in the queue, untouched, while they are off.
+
+- **The read.** The replica that leads asks RPA Control's `GET /v1/pools` ([Machine list](#machine-list)) every 3
+  seconds, one request at a time, with the read-only key, over HTTPS that it verifies. It follows no redirect, uses no
+  proxy, ends a request after 5 seconds and reads at most 64 KiB of an answer. RPA Control gets no key of RPA Queue and
+  no path to it. Make the key in RPA Control with `control key create --read-only --pools <a,b>`, naming every pool
+  the queues feed, and give RPA Queue a network path to RPA Control's service listener.
+- **The rule.** For a followed pool, a claim hands out an item only while the items in progress across the pool's
+  queues (`inProgress`) are fewer than `min(limit, online - max(0, (online - free) + runsWaiting - inProgress))`, with
+  `online`, `free` and `runsWaiting` from RPA Control's last answer for the pool. The inner term is the work on the
+  pool's machines that did not come from these queues (other workflows, or the queues RPA Control still holds), and it
+  is never counted below 0, so the rule admits less, never more.
+- **Fail closed.** A followed pool takes no new run unless RPA Control answered within the last 15 seconds and the
+  answer names the pool. Nothing is handed out then, no attempt and no deferral is spent, and the items wait. A
+  replica that starts to lead hands out nothing to a followed pool until its first answer. A lower number stops no run
+  in progress. When what a pool can take rises, its waiting claims are woken, so a machine that comes back takes the
+  next item within one interval.
+- **Without the settings** a pool has its limit alone, as before, and a queue that feeds the browser service always
+  has. Nothing is refused when a queue is made: a pool may get its first machine later, and a key may be fixed later.
+  The state is shown, not enforced.
+
+Each pool is in one state. `control feeds list`, `GET /v1/admin/feeds` and the console say it in words when it is not
+`answered`:
+
+| State | What it means |
+|---|---|
+| `answered` | Followed, and RPA Control answered for this pool within the last 15 seconds. |
+| `waiting` | RPA Queue has not had an answer from RPA Control yet since this replica began to lead: nothing is handed out to this pool until the first answer. |
+| `unreachable` | RPA Control cannot be reached or did not answer in time: nothing is handed out to this pool until it answers. |
+| `refused` | RPA Control refused the key in RPA_QUEUE_CONTROL_KEY_FILE: nothing is handed out to this pool until that file holds a read-only key for it that RPA Control accepts. |
+| `not_in_answer` | RPA Control's answer has no such pool: the key does not name it, or no machine is enrolled in it. Nothing is handed out to this pool. |
+| `unreadable` | RPA Control's answer cannot be read: nothing is handed out to this pool until it can. |
+| `not_followed` | RPA Queue does not follow this pool's machines (RPA_QUEUE_CONTROL_URL is not set): its limit on runs at once alone counts. |
+
+What a person sees besides: each entry of `GET /v1/admin/feeds` gets `mayRunNow` (the most runs at once now: the
+limit, or for a followed pool the smaller of the limit and what its machines can take now), `followed` and
+`machinesOnline` (`null` unless answered), and a pool's entry `state` and, unless answered, `stateText`. The fields it
+had are unchanged. `control feeds list` adds the columns MAY RUN NOW and MACHINES ONLINE and a line per pool with its
+state in words, and the console's table of what the queues feed adds May run now and Machines online. The two metrics
+are under [Metrics](#metrics). A change of a pool's state is one log line (a warning when the pool cannot be followed),
+with a code such as `ETIMEDOUT`, `HTTP 401`, `EFBIG` or `invalid_answer`: never the key, an error text or the answer.
+
 ### Review list
 
 `GET /v1/review` on the service listener, with a client key: the items in `review` of the queues that key names, the
@@ -501,7 +563,8 @@ connections; POST `{name, pools, queues, audit?, readOnly?, expiresAt?}` (`audit
 `queues` (GET, each with what it feeds; POST `{name}`, in RPA Queue `{name, feeds, limit?}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
 100 at a time by id, with `next` when there are more, each with its reference, attempts, deferrals, failure kind,
 error text and times but never its payload or result), `feeds` (RPA Queue: GET, each thing the queues feed with its
-limit, queues, items in progress and ready; POST `{feeds, limit}` sets a limit on runs at once), `items` (GET `items/<id>`: one item with its payload and result; POST
+limit, queues, items in progress and ready, what may run now and, for a pool, whether its machines are followed, the
+machines online and its state; POST `{feeds, limit}` sets a limit on runs at once), `items` (GET `items/<id>`: one item with its payload and result; POST
 `items/<id>/resolve` `{to}`: an item in `review` becomes `new`, `done` or `failed`, with the audit event
 `queue.item.resolve`; any other status is `409` `invalid_state`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or

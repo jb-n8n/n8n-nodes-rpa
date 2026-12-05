@@ -630,7 +630,7 @@ test('the console\'s Queues page in RPA Queue: what each queue feeds, and an adm
     const [viewer, operator, chief] = [await session('viewer'), await session('operator'), await session('admin')];
     const list = await get(admin, '/console/queues', { headers: { cookie: `${SESSION_COOKIE}=${viewer}` } });
     assert.equal(list.status, 200);
-    assert.match(list.body, /<th scope="col">Feeds<\/th><th scope="col">Runs at once<\/th><th scope="col">In progress<\/th><th scope="col">Ready<\/th><th scope="col">Queues<\/th><\/tr>/);
+    assert.match(list.body, /<th scope="col">Feeds<\/th><th scope="col">Runs at once<\/th><th scope="col">May run now<\/th><th scope="col">Machines online<\/th><th scope="col">In progress<\/th><th scope="col">Ready<\/th><th scope="col">Queues<\/th><\/tr>/);
     assert.match(list.body, /<th scope="row">invoices<\/th>.*<td><code>browser<\/code>/s);
     assert.doesNotMatch(list.body, /method="post" action="\/console\/queues/, 'a viewer gets no form');
     for (const [s, path, fields] of [[viewer, '/console/queues', { name: 'web', feeds: 'browser' }], [operator, '/console/queues', { name: 'web', feeds: 'browser' }], [operator, '/console/queues/feeds', { feeds: 'browser', limit: '5' }]]) {
