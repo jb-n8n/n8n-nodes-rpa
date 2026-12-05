@@ -17,10 +17,11 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 |---|---|---|
 | **n8n with the RPA node** | n8n runs the workflows; the RPA node checks approvals, the sites a run may open, what it may send, and masks secrets, in n8n's own process. The [instance policy](instance-policy.md), a file the n8n operator controls, tightens it. | The credentials, encrypted with `N8N_ENCRYPTION_KEY`; the Data Tables `playwright_steps` and `playwright_runs`; the workflows and their executions, among them **RPA: Operations** when it is set up, which deletes old run rows and rejected or superseded step rows (after 90 days by default) and mails alerts ([Backup and restore](backup-and-restore.md#n8n)) |
 | **The browser service** | A browser in a container of its own that n8n reaches over Playwright's Browser Server protocol, or a browser vendor's CDP endpoint (the **RPA Browser** credential). Development only: a local browser beside n8n. | The pages of the runs it serves |
-| **RPA Control** | A service between n8n and the Windows machines that dial out to it, which also keeps the work queues. A service listener for the machines, n8n's workers, the work queues, enrollment and the RPA node's audit events (`POST /v1/audit`); an admin listener for the admin API, the console and the metrics. Postgres behind it. | Machines and their public keys; tokens, client keys and console sessions as hashes; the work queues and their items, each with its payload and result as sent; the audit outbox, with the RPA node's events posted with an audit key ([its database](backup-and-restore.md#rpa-controls-database)) |
+| **RPA Queue** | The work queue service: a second image built from RPA Control's code, with no machine side and a database of its own. A service listener for n8n (the work queues, the review list and the RPA node's audit events, `POST /v1/audit`); an admin listener for the admin API, the console and the metrics. Postgres behind it. | The work queues and their items, each with its payload and result as sent; client keys and console sessions as hashes; the audit outbox, with the RPA node's events posted with an audit key (the same tables as [RPA Control's database](backup-and-restore.md#rpa-controls-database)) |
+| **RPA Control** | A service between n8n and the Windows machines that dial out to it. A service listener for the machines, n8n's workers, enrollment and the RPA node's audit events (`POST /v1/audit`), and for this release the queues RPA Control made on 0.3.0; an admin listener for the admin API, the console and the metrics. Postgres behind it. | Machines and their public keys; tokens, client keys and console sessions as hashes; the queues RPA Control made on 0.3.0 and their items, each with its payload and result as sent; the audit outbox, with the RPA node's events posted with an audit key ([its database](backup-and-restore.md#rpa-controls-database)) |
 | **The Windows machine** | The **RPA Supervisor**, a Windows service that runs as LocalSystem, holds the machine key and, through its connector, the connection to RPA Control; the **runner**, which runs as the bot user and carries out the steps; the bot user's Windows session. | The machine key, `connection.json`, the runner's policy and token, the bot user's password ([Windows machines](backup-and-restore.md#windows-machines)) |
-| **The identity provider** | OpenID Connect for RPA Control's console (Entra ID, Keycloak or another), and only for it. | Who may sign in to the console, and with which role |
-| **The SIEM** | The HTTPS receiver of the audit events of RPA Control and of the RPA node ([Audit events](audit-events.md)). | The record of truth of what was approved, run and changed |
+| **The identity provider** | OpenID Connect for the consoles of RPA Queue and RPA Control (Entra ID, Keycloak or another), and only for them. | Who may sign in to the console, and with which role |
+| **The SIEM** | The HTTPS receiver of the audit events of RPA Queue, RPA Control and the RPA node ([Audit events](audit-events.md)). | The record of truth of what was approved, run and changed |
 | **The chat model provider** | The model behind n8n's chat model sub-node that AI repair and the first build from a Goal use. | What a repair shows it: page or app content, and screenshots when they are on |
 
 ## The actors
@@ -30,11 +31,12 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 | **Workflow editor** | Build and change workflows, use the credentials shared with them, run unsigned steps, edit Data Tables of their project | The settings that must be typed on the node ([Settings you must type](security.md#settings-you-must-type)); a step list runs as approved only with a valid approval, and unsigned steps are held to narrower limits ([Browser runs](security.md#browser-runs)); the instance policy and the runner's policy are out of their reach |
 | **Approver** | Approve or reject a step list on the import form or through an approval email | The **Approver Allowlist** on Sign Steps; Sign Steps signs only the steps the review page showed ([Signing and approval](security.md#signing-and-approval)) |
 | **n8n admin** | Everything n8n can: every credential, the RPA Step Signing key among them, and the instance policy file and the environment of n8n's processes | Nothing in the RPA node. Not defended against ([Out of scope](#out-of-scope)) |
-| **RPA Control admin** | With the admin key or the console's `admin` role: make enrollment tokens and client keys, approve, release and revoke machines (approving and releasing need only the console's `operator` role), and decide the items in review; with the admin key only, make work queues | Each such change other than making a queue is an audit event in the same transaction ([Events](audit-events.md#events)); making a queue writes no event of its own, and its only record is the `key.use` event that every use of the admin key writes before the action; the admin key always expires |
+| **RPA Queue admin** | With the admin key or the console's `admin` role: make work queues and client keys for them, set the limit on runs at once, and decide the items in review | Each key made, each limit set and each item decided is an audit event ([Events](audit-events.md#events)); every use of the admin key writes a `key.use` event before the action; the admin key always expires |
+| **RPA Control admin** | With the admin key or the console's `admin` role: make enrollment tokens and client keys, approve, release and revoke machines (approving and releasing need only the console's `operator` role), and decide the items in review of the queues RPA Control made on 0.3.0. It makes no work queue | Each such change is an audit event in the same transaction ([Events](audit-events.md#events)); the admin key always expires |
 | **A machine's local user** | Use the Windows machine | An ordinary user cannot read `connection.json` or the runner's token, or change the runner's policy. A local administrator can do all of it, and can use the machine key: not defended against |
 | **The bot user** | The Windows account the runner, and the apps it starts, run as | The runner starts only the apps its policy lists ([Desktop runs](security.md#desktop-runs)). Whatever Windows lets the bot user do, a run can |
 | **Someone on the network** | See and send traffic between the parts | TLS on every connection of a machine or of n8n to RPA Control, except to `localhost` (the admin listener is plain HTTP, on the loopback by default); the runner's and the browser's tokens and certificate fingerprints; `-AllowFrom` on a direct runner |
-| **Someone who can read a database** | Read n8n's or RPA Control's database, or a backup of either | n8n's credentials are encrypted; RPA Control keeps tokens, client keys and sessions only as SHA-256 hashes, but the key its replicas share is there as it is ([Accepted risks](#accepted-risks)). The Data Tables, the run log, the work queue items and the audit outbox are readable as they are ([Who may read a backup](backup-and-restore.md#the-stores)) |
+| **Someone who can read a database** | Read n8n's, RPA Queue's or RPA Control's database, or a backup of one | n8n's credentials are encrypted; RPA Queue and RPA Control keep client keys, sessions and enrollment tokens only as SHA-256 hashes, but the key each one's replicas share is there as it is ([Accepted risks](#accepted-risks)). The Data Tables, the run log, the work queue items and the audit outbox are readable as they are ([Who may read a backup](backup-and-restore.md#the-stores)) |
 
 ## The boundaries
 
@@ -63,9 +65,11 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 
 ### n8n and RPA Control
 
-- **Crosses:** desktop runs, from n8n's worker to a machine and back; the machine list; work queue items (added,
-  claimed, completed, extended, deferred) and the list of items in review; with an audit key, the RPA node's audit
-  events (`POST /v1/audit`).
+- **Crosses:** desktop runs, from n8n's worker to a machine and back; the machine list; the items of the queues RPA
+  Control made on 0.3.0 (added, claimed, completed, extended, deferred) and the list of items in review; with an audit
+  key, the RPA node's audit events (`POST /v1/audit`). Between n8n and RPA Queue, the work queue items, the review
+  list and the audit events cross the same way, with the RPA Queue credential's client key, and are checked the same
+  way.
 - **Authenticated by:** a client key (`rpa_ck_…`), over HTTPS and WSS (plain HTTP only to `localhost`). The credential sends the key only to the
   address it is bound to ([TLS and the one address](../../images/control/README.md#tls-and-the-one-address)), and
   trusts RPA Control's certificate through public CAs or its **CA Certificate**.
@@ -75,7 +79,7 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
   records that RPA Control writes itself. A queue item whose lock runs out goes to review, never back to `new`
   ([Work queues](rpa-control-protocol.md#work-queues)).
 - **Not defended:** the run metadata a worker declares is recorded as sent, not verified
-  ([Events](audit-events.md#events)). A queue item's payload is what the workflow that added it sent: RPA Control checks
+  ([Events](audit-events.md#events)). A queue item's payload is what the workflow that added it sent: the service checks
   its size, not what it says.
 
 ### RPA Control and a machine
@@ -124,7 +128,8 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 - **Crosses:** audit events, as JSON lines over HTTPS: RPA Control's own, and the RPA node's, which the node sends to
   the receiver itself (`audit.hmacKeyFile`) or posts to RPA Control (`audit.clientKeyFile`, `POST /v1/audit`), which
   stores them in its outbox and delivers them with its own
-  ([Through RPA Control](audit-events.md#through-rpa-control)).
+  ([Through RPA Control](audit-events.md#through-rpa-control)). RPA Queue sends its own events, and takes the node's,
+  the same way.
 - **Authenticated by:** `X-RPA-Signature`, an HMAC-SHA256 of the body with a key the sender and the receiver share; the
   receiver's certificate ([Checking the signature](audit-events.md#checking-the-signature)). Into RPA Control, the
   node's audit key: RPA Control stores a key's events under a source of that key's own and names the key in each, so

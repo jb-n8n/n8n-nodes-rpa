@@ -327,7 +327,7 @@ describe('Complete Queue Item', () => {
       await expect(run('completeQueueItem', c, key, { queueItemId: ITEM, lockToken, outcome: 'done' })).rejects.toThrow(NO_LOCK_TOKEN);
     }
     await expect(run('completeQueueItem', c, key, { queueItemId: '', lockToken: TOKEN, outcome: 'done' })).rejects.toThrow(NO_ITEM_ID);
-    await expect(run('completeQueueItem', c, key, { queueItemId: '../machines', lockToken: TOKEN, outcome: 'done' })).rejects.toThrow("Item ID must be RPA Control's id of a queue item");
+    await expect(run('completeQueueItem', c, key, { queueItemId: '../machines', lockToken: TOKEN, outcome: 'done' })).rejects.toThrow("Item ID must be the id of a queue item");
     expect(c.seen).toEqual([]);
   });
 });

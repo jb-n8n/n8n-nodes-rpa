@@ -377,7 +377,7 @@ version has no setting to change it, nor a queue's attempts (3) or retention. No
 Each defer gives the attempt back and raises the item's `deferrals` by one (migration 0014); a resolve to `new` sets it
 back to 0, and every answer that shows an item's attempt shows it too. A defer may name `maxDeferrals`: an item
 deferred that often already goes to `review` instead (reason `deferred`, audit event `queue.item.review`, an alert),
-its attempt given back. RPA Control sets no limit of its own: the caller names it, and the work queue patterns name 30.
+its attempt given back. The service sets no limit of its own: the caller names it, and the work queue patterns name 30.
 `src/queues.mjs`.
 
 `control queue create <name> --feeds browser|pool:<name> [--limit <n>]` makes a queue (POST `/v1/admin/queues`), in RPA Queue only: RPA Control refuses it

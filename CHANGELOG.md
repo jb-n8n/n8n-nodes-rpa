@@ -216,6 +216,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Docs: rotating the signing key is described once, as numbered steps with the `keys` commands, under "Rotate the
   signing key" in the security reference. `setup --replace-signing-key` is for an HMAC key made by 0.2 or a lost key,
   and the setup command's messages about a new signing key are now correct for key pairs as well as HMAC keys.
+- Docs and texts: every page, the RPA Control credential's notice, the command summaries and the UiPath import's
+  messages say that work queues are in RPA Queue and that RPA Control connects the Windows machines. The architecture
+  page and the threat model show RPA Queue as a service of its own. The capacity page has numbers for queues that
+  share a limit.
 
 ### Fixed
 
