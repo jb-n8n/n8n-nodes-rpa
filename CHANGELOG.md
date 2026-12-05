@@ -26,6 +26,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   Items and the RPA Queue Trigger take it (node version 2.1, trigger version 1.1). A workflow saved on 0.3.0 keeps its
   RPA Control credential on these nodes and works unchanged. The RPA Queue address is `https://` only, and its client
   key goes only to the address stored with it.
+- Setup: `setup --queue <url>` makes the RPA Queue credential and tests it. The client key comes from the environment
+  variable `RPA_QUEUE_KEY` or from `--queue-key-file`, never from a flag, and `--queue-ca-file` gives the CA
+  certificate. With no other setup option beside it, the run makes only that credential. A profile written with
+  `--profile` gets `services.queue`.
 - Instance policy: `services.queue` lists the RPA Queue addresses this n8n may reach. Without it, an install that set
   `services.control` keeps that list as the rule for RPA Queue addresses too, so an upgrade does not loosen it. With
   `audit.clientKeyFile`, `audit.url` may be an address of either list.
@@ -75,6 +79,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Changed
 
+- The queue patterns of `workflow new` (`queue-add-items`, `queue-work-items`, `queue-work-items-browser`) use the RPA
+  Queue Trigger 1.1 and the work queue nodes 2.1 with the RPA Queue credential. Run steps of the desktop pattern keeps
+  RPA Control for the machines. The desktop pattern asks for a 900-second lock (it was 3,600) and waits at most 30
+  seconds for a free machine, so an execution that is lost holds its item for 15 minutes and not an hour. A workflow
+  with a second Run Steps extends the lock again before it. Workflows made before keep running as they are.
+- Setup: `--control` connects the Windows machines. Work queue nodes saved on 0.3.0 keep reaching their queues with
+  the RPA Control credential.
 - The workflow file Import Steps writes and every `workflow new` pattern run the bot with Run Steps' **Steps From**
   set to **An Approved Bot**. A bot has one node less (no **Get active steps**) and no mapped Signature, Approved By
   or Expected Version. Workflows made before keep running as they are. What changes with it:
