@@ -125,10 +125,9 @@ a new key pair and every bot approved again. The public key is in RPA Step Verif
 `signing.trustedKeys` lists its fingerprint. Neither is secret.
 
 **A lost private key** stops approving, not running: Run Steps checks an approval with the public keys of RPA Step
-Verification and never reads RPA Step Signing. Make a new key pair, add its public key to RPA Step Verification, trust
-it (`keys trust <fingerprint>`) and approve new versions with it. A key whose private key may have leaked is another
-matter: `keys revoke` it at once. What stops and how to approve every bot again when the key or n8n's credentials are
-lost: [If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed).
+Verification and never reads RPA Step Signing. What stops and how to make a new key and approve every bot again when
+the key or n8n's credentials are lost: [If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed).
+To change a key you still have, and for a key whose private key may have leaked: [Rotate the signing key](security.md#rotate-the-signing-key).
 
 **The policy file** holds no secret. Keep it under version control or in your configuration management, and put the
 same file on every n8n process ([Where it goes](instance-policy.md#where-it-goes)). The node reads it at each run, so a

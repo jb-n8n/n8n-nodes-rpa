@@ -957,7 +957,21 @@ describe('the security reference', () => {
     for (const text of ['The credential is not tied to the steps that were approved.', '**May Be Typed Into**', 'refused before the app starts',
       'refused before it types', 'Empty, the field limits nothing', 'What it does not do:']) expect(secret, text).toContain(text);
     const key = section(doc.security, '## If the signing key is lost or changed');
-    for (const text of ['`script_untrusted`', '**Step document**', '`active`', 'tick them again']) expect(key, text).toContain(text);
+    for (const text of ['`script_untrusted`', '(#rotate-the-signing-key)', '`--replace-signing-key` is for two other cases only']) expect(key, text).toContain(text);
+  });
+
+  it('writes the one way to rotate the signing key once, as numbered steps with the keys commands, and the other pages point to it', () => {
+    const rotate = section(doc.security, '## Rotate the signing key');
+    const flat = rotate.replace(/\s+/g, ' ');
+    // The keys commands in their order, the form's way to approve again, and what the form cannot do.
+    const order = ['keys rotate --out', 'RPA Step Verification** → **Public Keys**', 'keys trust <new fingerprint>', '**RPA Step Signing**: **Key Type** **Ed25519**',
+      '**Sign the approved steps again, unchanged**', 'keys retire <old fingerprint>', 'remove the old key from **RPA Step Verification**'];
+    const at = order.map((text) => flat.indexOf(text));
+    for (const [i, text] of order.entries()) expect(at[i], text).toBeGreaterThan(-1);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(rotate.match(/^\d+\. /gm)?.length).toBe(7);
+    for (const text of ['**Step document**', '`active`', 'tick them again', 'does not move approvals to a new key', '`keys revoke <old fingerprint>`']) expect(flat, text).toContain(text);
+    for (const page of [doc.operator, read('docs/reference/backup-and-restore.md')]) expect(page).toContain('(security.md#rotate-the-signing-key)');
   });
 
   it('names every key that reaches a Windows machine, with what the code limits it to', () => {
