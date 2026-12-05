@@ -216,22 +216,6 @@ must_fail 'control: a metadata address as the identity provider' 'control.consol
   "${CONTROL[@]}" --set 'control.console.identityProviderTo[0].ipBlock.cidr=168.63.129.16/32'
 must_fail 'control: a metadata range as the audit collector' 'control.networkPolicy.audit.to.*metadata' "${CONTROL[@]}" \
   --set 'control.networkPolicy.audit.to[0].ipBlock.cidr=169.254.169.254/32'
-# Work queues only (control.machines.enabled false): only n8n's pods connect, from inside the cluster. What only the
-# machines use is refused; what keeps RPA Control closed (TLS, the database peers) is still required.
-QUEUES=(-f "$HERE/values/control-pod.yaml" -f "$HERE/values/control-queues.yaml")
-must_fail 'control queues only: TLS at a proxy (the service listener would admit the proxy, not n8n)' \
-  'control.machines.enabled false needs control.tls.mode pod' "${PROXY[@]}" --set control.machines.enabled=false
-must_fail 'control queues only: a LoadBalancer Service' 'control.service.type must be ClusterIP with control.machines.enabled false' \
-  "${QUEUES[@]}" --set control.service.type=LoadBalancer
-must_fail "control queues only: the machines' source ranges" 'control.service.loadBalancerSourceRanges is for the machines' \
-  "${QUEUES[@]}" --set 'control.service.loadBalancerSourceRanges={198.51.100.0/24}'
-must_fail 'control queues only: approval of new machines' 'control.approveNewMachines needs the machine side' "${QUEUES[@]}" --set control.approveNewMachines=true
-must_fail 'control queues only: a policy hash required of runs on machines' 'control.requirePolicy needs the machine side' "${QUEUES[@]}" --set control.requirePolicy=true
-must_fail 'control queues only: still no TLS in the pod without a certificate secret' 'control.tls.existingSecret is required' \
-  "${QUEUES[@]}" --set control.tls.existingSecret=
-must_fail 'control queues only: still no database peers behind the NetworkPolicy' 'control.networkPolicy.database.to is required' \
-  "${QUEUES[@]}" --set control.networkPolicy.database.to=null
-must_fail 'control queues only: a value that is not a boolean' 'control/machines/enabled' "${QUEUES[@]}" --set-string control.machines.enabled=off
 
 echo "== defaults"
 # Two browser pods by default, with a fixed count as with an autoscaler (autoscaling.min, asserted in assert.mjs).
@@ -298,28 +282,6 @@ sed -n '/^          # \/healthz is 200 while/,/^            failureThreshold: 6$
 cmp -s "$WORK/probes-before.yaml" "$WORK/probes-default.yaml" \
   || { echo "render.sh: the default probes changed:" >&2; diff "$WORK/probes-before.yaml" "$WORK/probes-default.yaml" >&2; exit 1; }
 echo "ok: control.tls.postQuantum prefer renders as before, probes byte for byte"
-# control.machines.enabled true (the default) changes nothing: the render is the same with and without it, and sets no
-# RPA_CONTROL_MACHINES (RPA Control's own default is on).
-helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.machines.enabled=true >"$WORK/control-machines-on.yaml"
-cmp -s "$WORK/control-default.yaml" "$WORK/control-machines-on.yaml" \
-  || { echo "render.sh: control.machines.enabled true must render as the default" >&2; exit 1; }
-! grep -q 'RPA_CONTROL_MACHINES' "$WORK/control-default.yaml" \
-  || { echo "render.sh: control.machines.enabled true must set no RPA_CONTROL_MACHINES" >&2; exit 1; }
-echo "ok: control.machines.enabled true renders as before"
-# Work queues only: RPA_CONTROL_MACHINES off; without public hosts the one address is the Service's cluster name (in the
-# Deployment and the migration Job alike); public hosts given are kept, and so are peers given for the service listener.
-helm template rpa "$CHART" --namespace rpa "${QUEUES[@]}" >"$WORK/control-queues-default.yaml"
-grep -A1 'name: RPA_CONTROL_MACHINES$' "$WORK/control-queues-default.yaml" | grep -q 'value: "off"$' \
-  || { echo "render.sh: control.machines.enabled false must set RPA_CONTROL_MACHINES off" >&2; exit 1; }
-[ "$(grep -A1 'name: RPA_CONTROL_PUBLIC_HOSTS$' "$WORK/control-queues-default.yaml" | grep -c 'value: "rpa-control.rpa.svc.cluster.local"$')" = 2 ] \
-  || { echo "render.sh: without public hosts, work queues only must take the Service's cluster name, in the Deployment and the Job" >&2; exit 1; }
-helm template rpa "$CHART" --namespace rpa "${QUEUES[@]}" --set 'control.publicHosts={rpa.example.com}' \
-  --set-json 'control.networkPolicy.service.from=[{"podSelector":{"matchLabels":{"app.kubernetes.io/component":"main"}}}]' >"$WORK/control-queues-given.yaml"
-grep -A1 'name: RPA_CONTROL_PUBLIC_HOSTS$' "$WORK/control-queues-given.yaml" | grep -q 'value: "rpa.example.com"$' \
-  || { echo "render.sh: public hosts given with work queues only must be kept" >&2; exit 1; }
-grep -q 'app.kubernetes.io/component: main$' "$WORK/control-queues-given.yaml" \
-  || { echo "render.sh: service listener peers given with work queues only must be kept" >&2; exit 1; }
-echo "ok: work queues only sets RPA_CONTROL_MACHINES off, defaults the one address to the Service and keeps what is given"
 # An existing release upgrades in place: control.enabled false (the default) renders no RPA Control object.
 helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/before.yaml"
 ! grep -q 'rpa-control' "$WORK/before.yaml" || { echo "render.sh: control.enabled false must render nothing of RPA Control" >&2; exit 1; }

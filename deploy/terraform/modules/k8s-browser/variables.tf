@@ -341,13 +341,7 @@ variable "control" {
     image: the rpa-control image: repository defaults to ghcr.io/jb-n8n/rpa-control; without a tag or digest the tag is
     image.tag, the browser's (one release, one version), so a change of image.tag also upgrades RPA Control and runs
     its migration. Set tag or digest to pin RPA Control on its own.
-    machines: true (the default), or false for work queues only (RPA_CONTROL_MACHINES=off): the machine side does not
-    run and only n8n's pods connect, from inside the cluster. public_hosts and service_from may then stay empty, and
-    tls_mode proxy, ingress, service_type LoadBalancer, load_balancer_source_ranges, approve_new_machines and
-    require_policy are refused: only machines use them.
-    public_hosts: the host names the machines dial; the first is the one address, https://<first>. Empty with machines
-    false: the service listener's Service, <release_name>-control.<namespace>.svc.cluster.local, which the certificate
-    must name.
+    public_hosts: the host names the machines dial; the first is the one address, https://<first>.
     tls_mode: pod (RPA Control serves TLS with the kubernetes.io/tls Secret tls_secret_name) or proxy (TLS ends at an
     ingress or load balancer in front; ingress renders an Ingress). trusted_proxies: with proxy, the proxy's own
     addresses and nothing else, never the cluster's pod or node range (n8n's pods could then choose the address they
@@ -379,8 +373,7 @@ variable "control" {
       tag        = optional(string, "")
       digest     = optional(string, "")
     }), {})
-    machines        = optional(bool, true)
-    public_hosts    = optional(list(string), [])
+    public_hosts    = list(string)
     tls_mode        = optional(string, "pod")
     tls_secret_name = optional(string, "")
     trusted_proxies = optional(list(string), [])
@@ -495,20 +488,10 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : (
-      (length(var.control.public_hosts) > 0 || !var.control.machines) && length(var.control.public_hosts) <= 32 &&
+      length(var.control.public_hosts) > 0 && length(var.control.public_hosts) <= 32 &&
       alltrue([for h in var.control.public_hosts : can(regex("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$", h))])
     )
-    error_message = "control.public_hosts needs 1 to 32 lowercase host names, each with an optional :port, no scheme or path (rpa.example.com). With machines false it may be empty: the one address is then the service listener's Service in the cluster."
-  }
-  validation {
-    # Work queues only: n8n's pods are the only clients, inside the cluster. What only machines use is refused.
-    condition = var.control == null ? true : (
-      var.control.machines ? true : (
-        var.control.tls_mode == "pod" && var.control.service_type == "ClusterIP" && length(var.control.load_balancer_source_ranges) == 0 &&
-        var.control.ingress == null && !var.control.approve_new_machines && !var.control.require_policy
-      )
-    )
-    error_message = "control.machines false (work queues only) needs tls_mode pod and service_type ClusterIP, and takes no ingress, load_balancer_source_ranges, approve_new_machines or require_policy: only n8n's pods connect then, from inside the cluster, so RPA Control serves TLS to them itself and nothing outside the cluster reaches it."
+    error_message = "control.public_hosts needs 1 to 32 lowercase host names, each with an optional :port, no scheme or path (rpa.example.com)."
   }
   validation {
     condition = var.control == null ? true : (
@@ -551,11 +534,11 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : (
-      !var.network_policy_enabled || (length(var.control.database_to) > 0 && (length(var.control.service_from) > 0 || !var.control.machines || (
+      !var.network_policy_enabled || (length(var.control.database_to) > 0 && (length(var.control.service_from) > 0 || (
         var.control.tls_mode == "pod" && var.control.service_type == "LoadBalancer" && length(var.control.load_balancer_source_ranges) > 0
       )))
     )
-    error_message = "control needs service_from (who reaches the service listener; with tls_mode pod and service_type LoadBalancer, load_balancer_source_ranges serves for it; with machines false n8n's pods are enough) and database_to (where the database is) while network_policy_enabled."
+    error_message = "control needs service_from (who reaches the service listener; with tls_mode pod and service_type LoadBalancer, load_balancer_source_ranges serves for it) and database_to (where the database is) while network_policy_enabled."
   }
   validation {
     condition = var.control == null ? true : (
