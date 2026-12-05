@@ -3,6 +3,7 @@
 // the emulator runs is read from the template file, every expression in it must be one the emulator implements (any
 // other fails the test, so template and emulation cannot drift apart), and the Data Table is an in-memory table with
 // n8n's get / upsert / update semantics. Live-model parts need ANTHROPIC_API_KEY.
+import { generateKeyPairSync } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
@@ -29,7 +30,17 @@ import { baselineScript, GOAL, OUTPUT, SECRETS } from '../src/fixtures.js';
 import { textLeaks, traceLeaks, valueLeaks, type Secrets } from '../src/leaks.js';
 import { NAME, runStepsInput, SITE_LOGIN_ID, TOTAL_PATTERN } from '../src/run.js';
 
-const KEY = 'acceptance-signing-key-0123456789abcdef';
+// The approval key pair, as the setup command makes it (setup/keypair.mts): RPA Step Signing (Key Type Ed25519, the
+// private key) on Sign steps in RPA: Approve by email, RPA Step Verification (the public key, This Instance) on Run
+// steps, which holds no key that approves steps. Made here, PEM text at run time: no file holds a key block.
+const PAIR = generateKeyPairSync('ed25519');
+const PRIVATE_KEY = PAIR.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
+const PUBLIC_KEY = PAIR.publicKey.export({ format: 'pem', type: 'spki' }) as string;
+const KEY_ID = 'approvals-acceptance';
+const SIGNING: ICredentialDataDecryptedObject = { keyType: 'ed25519', keyId: KEY_ID, privateKey: PRIVATE_KEY };
+const VERIFY: ICredentialDataDecryptedObject = { keys: { values: [{ keyId: KEY_ID, publicKey: PUBLIC_KEY, use: 'instance' }] } };
+/** The private key's base64 body, which no output may hold. */
+const PRIVATE_KEY_BODY = PRIVATE_KEY.split('\n').filter((l) => l.trim() && !l.startsWith('-----')).join('');
 const LIVE = !!process.env.ANTHROPIC_API_KEY;
 /** ACCEPTANCE_SEEDS: how many seeded releases the live loop runs (default 25). Anything but a positive integer is an error. */
 function seedCount(raw: string | undefined): number {
@@ -42,7 +53,7 @@ const RUN_STEPS_BUDGET_MS = 180_000;
 const SEEDS = seedCount(process.env.ACCEPTANCE_SEEDS);
 const ADMIN = `Basic ${Buffer.from('admin:change-me').toString('base64')}`;
 const APPROVER = 'approver@example.com';
-const LEAK_SECRETS: Secrets = { username: SECRETS.username, password: SECRETS.password, totpSecret: SECRETS.totpSecret ?? '', signingKey: KEY };
+const LEAK_SECRETS: Secrets = { username: SECRETS.username, password: SECRETS.password, totpSecret: SECRETS.totpSecret ?? '', signingKey: PRIVATE_KEY_BODY };
 const BULLETINS = [...SANDBOX.bulletins].sort();
 const HEAL = (): FakeTurn[] => [clickNamed('Field Actions'), use('extract'), done('found', 'all bulletins')];
 const SIGN_IN: FakeTurn = (t) => ({
@@ -275,10 +286,13 @@ function ifNode(t: Template, name: string, s: Scope): boolean {
 // ---- feeds ----
 type Address = { url: string; host: string };
 interface Feed { template: Template; site: Address; siteLoginId?: string; password?: string; browser?: ICredentialDataDecryptedObject }
-function credentialsFor(feed: Feed): Record<string, ICredentialDataDecryptedObject> {
+/**
+ * A feed's credentials on Run steps (`run`: RPA Browser and RPA Step Verification) or on Sign steps in RPA: Approve by
+ * email (`sign`: RPA Step Signing), and the Site Login on both, as the Set once notes have them.
+ */
+function credentialsFor(feed: Feed, on: 'run' | 'sign'): Record<string, ICredentialDataDecryptedObject> {
   return {
-    playwrightBrowserApi: feed.browser ?? { mode: 'local', headless: true },
-    playwrightScriptSigningApi: { secretKey: KEY },
+    ...(on === 'run' ? { playwrightBrowserApi: feed.browser ?? { mode: 'local', headless: true }, rpaStepVerifyApi: VERIFY } : { playwrightScriptSigningApi: SIGNING }),
     ...(feed.siteLoginId
       ? {
           playwrightSiteLoginApi: {
@@ -354,7 +368,7 @@ async function feedRun(table: MemoryTable, feed: Feed, o: {
   const params = resolve(raw, s) as Record<string, unknown>;
   const out = await executeRunSteps(nodeContext({
     // Execute Once: Run steps gets the first item Get pending gives.
-    params, rawParameters: raw, items: [{ json: s.pending[0] ?? {} }], credentials: credentialsFor(feed), siteLoginId: feed.siteLoginId, model: o.model, continueOnFail: true,
+    params, rawParameters: raw, items: [{ json: s.pending[0] ?? {} }], credentials: credentialsFor(feed, 'run'), siteLoginId: feed.siteLoginId, model: o.model, continueOnFail: true,
     // Run steps' own call of the workflow picked in Approved Steps Workflow, with its { name, want }.
     executeWorkflow: async (info, input) => {
       if (info.id !== READER_PICKED.value) throw new Error(`Run steps called the workflow ${String(info.id)}, not ${READER.name}`);
@@ -430,7 +444,7 @@ async function approvalRun(
   const params = resolve(node.parameters, s) as Record<string, unknown>;
   const [records] = await executeSignSteps(nodeContext({
     params, rawParameters: node.parameters, items: [{ json: toSign, ...(repaired.binary ? { binary: repaired.binary } : {}) }],
-    credentials: credentialsFor(feed), siteLoginId: feed.siteLoginId, continueOnFail: true,
+    credentials: credentialsFor(feed, 'sign'), siteLoginId: feed.siteLoginId, continueOnFail: true,
   }), engine);
   const record = records[0];
   s.json = record.json;
@@ -547,17 +561,20 @@ describe('the templates the suite emulates', () => {
   });
 });
 
-/** The TaskInput without what cannot or need not agree: the model (the node wraps it lazily), the cancel signal and the signing key. */
+/**
+ * The TaskInput without what cannot or need not agree: the model (the node wraps it lazily), the cancel signal and the
+ * keys (runStepsInput checks an HMAC approval with `key`; the template's Run steps a key-pair one with `verify`).
+ */
 function comparable(input: TaskInput): unknown {
   const { signal: _signal, trust, repair, ...rest } = input;
-  const { key: _key, ...trustRest } = trust;
+  const { key: _key, verify: _verify, ...trustRest } = trust;
   const repairRest: Record<string, unknown> = { ...repair };
   delete repairRest.model;
   return JSON.parse(JSON.stringify({ ...rest, trust: trustRest, ...(repair ? { repair: repairRest } : {}) })) as unknown;
 }
 
 describe('the eval drives Run Steps', () => {
-  it('runStepsInput is the TaskInput executeRunSteps builds for the scheduled bot example (model, signal and key aside)', async () => {
+  it('runStepsInput is the TaskInput executeRunSteps builds for the scheduled bot example (model, signal and keys aside)', async () => {
     const table = new MemoryTable();
     const feed: Feed = { ...feedA(), siteLoginId: SITE_LOGIN_ID };
     await signedV1(table, feed);
@@ -573,6 +590,11 @@ describe('the eval drives Run Steps', () => {
       portal, { steps: JSON.parse(String(row.steps)) as unknown, version: Number(row.version), signature: String(row.signature), approvedBy: String(row.approvedBy) }, model,
     );
     expect(captured.repair).toBeDefined();
+    // Run steps checks the key-pair approval with RPA Step Verification's public key for this instance, and no HMAC key.
+    expect(String(row.signature)).toMatch(/^pw3\./);
+    expect(captured.trust).not.toHaveProperty('key');
+    expect(captured.trust.verify).toMatchObject({ instance: 'instance-1' });
+    expect(captured.trust.verify?.keys).toHaveLength(1);
     expect(comparable(captured)).toEqual(comparable(expected));
   });
 });
@@ -675,7 +697,7 @@ describe('a desktop AI repair through Run Steps and the approval-by-email workfl
           options: { name: 'erp-1', expectedVersion: row.version, variables: { values: Object.entries(ERP_VARS).filter(([k]) => k !== 'password').map(([name, value]) => ({ name, value })) }, timeout: 1, maxSeconds: 120 },
         },
         credentials: {
-          rpaDesktopRunnerApi: { ...fake.endpoint }, playwrightScriptSigningApi: { secretKey: KEY },
+          rpaDesktopRunnerApi: { ...fake.endpoint }, rpaStepVerifyApi: VERIFY,
           rpaSecretVariablesApi: { variables: { values: [{ name: 'password', value: ERP_PASSWORD }] } },
         },
         continueOnFail: true, model,

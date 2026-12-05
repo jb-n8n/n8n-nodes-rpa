@@ -210,14 +210,25 @@ describe('what counts as a change somebody made, and what an update keeps', () =
       expect(notes).toEqual(['pick RPA: Approved steps in "Run steps" → Approved Steps Workflow: it held an expression, which that field does not take, so it is empty now.']);
     });
 
-    it('RPA Step Signing is not carried onto that Run steps (its slot is hidden there), and the notes say so; its other credentials are', () => {
+    it('RPA Step Signing is not carried onto that Run steps (its slot is hidden there), and the notes say so and what an HMAC (0.2) approval then needs; its other credentials are', () => {
       const w = was030();
       const browser = byName(w, 'Run steps').credentials.playwrightBrowserApi;
       byName(w, 'Run steps').credentials = { ...byName(w, 'Run steps').credentials, playwrightScriptSigningApi: SIGNING };
       const notes: string[] = [];
       const nodes = keepOf(bot)(to, w, notes);
       expect(run(nodes).credentials).toEqual({ playwrightBrowserApi: browser });
-      expect(notes).toEqual(['"Run steps" no longer holds the RPA Step Signing credential "RPA Step Signing account": with Steps From on An Approved Bot it has no such slot, and it never read it there.']);
+      expect(notes).toEqual(['"Run steps" no longer holds the RPA Step Signing credential "RPA Step Signing account": with Steps From on An Approved Bot, Run Steps does not read it. A bot approved with a key pair needs nothing more. A bot approved in RPA 0.2 (an HMAC approval) runs only once the Legacy HMAC Key of the RPA Step Verification credential on "Run steps" holds the Signing Key of "RPA Step Signing account", or once it is approved again with a key pair.']);
+      // No key goes anywhere: no node of the update holds that credential, and none gets RPA Step Verification from sync.
+      expect(JSON.stringify(nodes)).not.toContain(SIGNING.id);
+      expect(nodes.filter((x) => x.credentials?.rpaStepVerifyApi)).toEqual([]);
+      // The one-time sign-in code of 0.3.0 alike: its Read the code from the app said so too.
+      const code: ShippedWorkflow = 'oneTimeCode';
+      const was = asInstalled(RELEASES['0.3.0'][SHIPPED_WORKFLOWS[code].id], 'w-code');
+      byName(was, 'Read the code from the app').credentials = { ...byName(was, 'Read the code from the app').credentials, playwrightScriptSigningApi: SIGNING };
+      const codeNotes: string[] = [];
+      const codeNodes = keepOf(code)(loadShipped(code), was, codeNotes);
+      expect(byName({ nodes: codeNodes, connections: {} }, 'Read the code from the app').credentials ?? {}).not.toHaveProperty('playwrightScriptSigningApi');
+      expect(codeNotes).toEqual(['"Read the code from the app" no longer holds the RPA Step Signing credential "RPA Step Signing account": with Steps From on An Approved Bot, Run Steps does not read it. A bot approved with a key pair needs nothing more. A bot approved in RPA 0.2 (an HMAC approval) runs only once the Legacy HMAC Key of the RPA Step Verification credential on "Read the code from the app" holds the Signing Key of "RPA Step Signing account", or once it is approved again with a key pair.']);
       // The same on a copy of the new shape that holds one.
       const now = asInstalled(to, 'w-2');
       byName(now, 'Run steps').credentials = { playwrightScriptSigningApi: SIGNING };
@@ -333,7 +344,7 @@ describe('syncShipped against n8n: every shipped workflow the setup command sync
     expect(after.active).toBe(true);
     const out = lines.join('');
     expect(out).toContain(`Note: in "${w.name}" (id w-feed), pick RPA: Approved steps in "Run steps" → Approved Steps Workflow: "Get active steps" chose its workflow with an expression, which that field does not take, so it is empty now.\n`);
-    expect(out).toContain(`Note: in "${w.name}" (id w-feed), "Run steps" no longer holds the RPA Step Signing credential "RPA Step Signing account": with Steps From on An Approved Bot it has no such slot, and it never read it there.\n`);
+    expect(out).toContain(`Note: in "${w.name}" (id w-feed), "Run steps" no longer holds the RPA Step Signing credential "RPA Step Signing account": with Steps From on An Approved Bot, Run Steps does not read it. A bot approved with a key pair needs nothing more. A bot approved in RPA 0.2 (an HMAC approval) runs only once the Legacy HMAC Key of the RPA Step Verification credential on "Run steps" holds the Signing Key of "RPA Step Signing account", or once it is approved again with a key pair.\n`);
   });
 
   it('found by its stamp under another name, by its name without one; not a workflow that only shares a name or a copied node', async () => {

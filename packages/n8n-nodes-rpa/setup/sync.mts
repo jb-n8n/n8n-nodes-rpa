@@ -181,7 +181,9 @@ function nameBefore(raw: unknown, olds: Map<string, Record<string, any>>, settin
  * - Approved Steps Workflow: as picked on `o` when it runs an approved bot already, else the workflow picked on that
  *   Execute Workflow node (its want is active, and the template has no node of its name); never an expression;
  * - Bot Name: as typed on `o`, else the name Options → Name gave (nameBefore); never an expression;
- * - RPA Step Signing: not carried, the slot is hidden there and never read.
+ * - RPA Step Signing: not carried, the slot is hidden there and never read. No key is copied anywhere: `notes` says
+ *   what a bot approved with an HMAC (0.2) key then needs (the Legacy HMAC Key of RPA Step Verification, or a new
+ *   approval with a key pair), and that one approved with a key pair needs nothing.
  * What cannot be carried stays as the template has it, and `notes` says so, for the run's output.
  */
 function keepApprovedBot(n: Record<string, any>, o: Record<string, any>, olds: Map<string, Record<string, any>>, settings: string[], templateNames: Set<string>, notes: string[]): void {
@@ -203,7 +205,8 @@ function keepApprovedBot(n: Record<string, any>, o: Record<string, any>, olds: M
   if (signing !== undefined) {
     delete n.credentials[STEP_SIGNING];
     if (!Object.keys(n.credentials).length) delete n.credentials;
-    notes.push(`${nodeName(n)} no longer holds the RPA Step Signing credential "${clean(signing?.name ?? signing?.id)}": with Steps From on An Approved Bot it has no such slot, and it never read it there.`);
+    const held = clean(signing?.name ?? signing?.id);
+    notes.push(`${nodeName(n)} no longer holds the RPA Step Signing credential "${held}": with Steps From on An Approved Bot, Run Steps does not read it. A bot approved with a key pair needs nothing more. A bot approved in RPA 0.2 (an HMAC approval) runs only once the Legacy HMAC Key of the RPA Step Verification credential on ${nodeName(n)} holds the Signing Key of "${held}", or once it is approved again with a key pair.`);
   }
 }
 
