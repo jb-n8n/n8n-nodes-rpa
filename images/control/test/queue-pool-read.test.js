@@ -2,7 +2,9 @@
 // the claim in queues.mjs). Without a database: the rule over a table of cases, the strict read of an answer, each state
 // against a stand-in RPA Control over HTTPS with a private CA (answered, refused, unreachable, not in the answer,
 // unreadable), a redirect not followed, an answer over the size cap, a certificate of another CA, fail closed once the
-// last answer is older than 15 s, a replica that does not lead asks nothing (and has 0 places until its first answer
+// last answer is older than 15 s, a read that fails unreachable keeps a good answer until then (RPA Control's replica that
+// does not lead answers 503) and is tried again sooner, a refusal replaces it at once, a replica that does not lead asks
+// nothing (and has 0 places until its first answer
 // once it leads), a rise wakes, one log line per change of state and never the key, an error text or the answer, the
 // views, and the metrics. With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's
 // control-db jobs set it), through the service as it runs (createControl in RPA Queue's role): nothing handed out and
@@ -46,7 +48,7 @@ const KEY_TAIL = KEY.slice('rpa_ck_'.length);
 // In every refusal the stand-in sends: never in a log line.
 const MARKER = 'marker-p1-answer-text';
 /** Short times for the tests; the answer's age and the size cap as the service has them unless a test says otherwise. */
-const FAST = Object.freeze({ intervalMs: 20, requestTimeoutMs: 1_000 });
+const FAST = Object.freeze({ intervalMs: 20, retryMs: 20, requestTimeoutMs: 1_000 });
 
 /** An entry of GET /v1/pools as RPA Control sends it. */
 const entry = (pool, online, free, runsWaiting = 0) => ({ pool, active: online, online, free, runsWaiting, runsWaitingForMachine: 0, longestWaitMs: runsWaiting > 0 ? 1000 : null });
@@ -265,6 +267,165 @@ test('fail closed: with no answer newer than 15 s a followed pool has 0 places',
   clock += 1;
   assert.equal(r.places('pool:Finance', 0), 0, 'older than 15 s: none');
   assert.deepEqual(r.view('pool:Finance', 5, 0), { followed: true, machinesOnline: null, mayRunNow: 0, state: 'unreachable', stateText: STATE_TEXTS.unreachable });
+  assert.equal(asked, 1);
+});
+
+/** A pool's state lines in the log: [level, state, from, reason]. */
+const linesOf = (log, feeds = 'pool:Finance') => log.entries().filter((e) => e.feeds === feeds).map((e) => [e.level, e.state, e.from, e.reason]);
+
+test('a read that ends unreachable keeps a good answer until it is 15 s old: a 503, no answer in time, nobody listening', async (t) => {
+  const good = await standIn();
+  t.after(() => good.stop());
+  good.answer = () => ({ body: { pools: [entry('Finance', 2, 2), entry('hr', 1, 1)] } });
+  const busy = await standIn();
+  t.after(() => busy.stop());
+  busy.answer = () => ({ status: 503, headers: { 'retry-after': '1' }, body: { error: 'not_leader', message: MARKER } });
+  const slow = await standIn();
+  t.after(() => slow.stop());
+  slow.answer = () => 'hang';
+  const gone = await standIn();
+  const goneUrl = gone.url;
+  await gone.stop();
+  for (const [what, failing, reason] of [['a 503', busy.url, 'HTTP 503'], ['no answer in time', slow.url, 'ETIMEDOUT'], ['nobody listening', goneUrl, 'ECONNREFUSED']]) {
+    let clock = 1_000;
+    // Each read goes to the RPA Control the test points it at.
+    const to = { url: good.url };
+    let reads = 0;
+    const request = async (s, limits) => {
+      const out = await readPools({ ...s, url: to.url }, limits);
+      reads++;
+      return out;
+    };
+    // n reads more: the one before the last is then counted (the next read starts only after it).
+    const more = async (n) => {
+      const at = reads;
+      await until(() => reads >= at + n, 5_000, `${what}: ${n} reads`);
+    };
+    const log = memoryLog();
+    const r = reader(t, undefined, { log, now: () => clock, request, times: { ...FAST, requestTimeoutMs: 200 } });
+    await until(() => stateOf(r) === 'answered', 5_000, `${what}: the first answer`);
+    to.url = failing;
+    await more(3);
+    clock += QUEUE_POOL_READ.freshMs;
+    await more(2);
+    assert.deepEqual(r.view('pool:Finance', 5, 0), { followed: true, machinesOnline: 2, mayRunNow: 2, state: 'answered' }, `${what}: the answer of 15 s ago is used`);
+    assert.equal(r.places('pool:Finance', 0), 2);
+    assert.deepEqual(linesOf(log), [['info', 'answered', null, undefined]], `${what}: no line while the answer is kept`);
+    assert.ok(!log.entries().some((e) => e.level === 'warn'), `${what}: no warning: ${log.text()}`);
+    // Older than 15 s: unreachable, one line with the reason of the last failed read.
+    clock += 1;
+    assert.equal(r.places('pool:Finance', 0), 0, `${what}: older than 15 s, none`);
+    assert.equal(stateOf(r), 'unreachable');
+    await more(3);
+    assert.deepEqual(linesOf(log), [['info', 'answered', null, undefined], ['warn', 'unreachable', 'answered', reason]], `${what}: ${log.text()}`);
+    // Answered again: one line.
+    to.url = good.url;
+    await until(() => stateOf(r) === 'answered', 5_000, `${what}: answered again`);
+    await more(2);
+    assert.equal(r.places('pool:Finance', 0), 2);
+    assert.deepEqual(linesOf(log), [['info', 'answered', null, undefined], ['warn', 'unreachable', 'answered', reason], ['info', 'answered', 'unreachable', undefined]], what);
+    r.close();
+  }
+});
+
+test('a refused key and an answer that cannot be read replace a good answer at once', async (t) => {
+  const server = await standIn();
+  t.after(() => server.stop());
+  const good = { body: { pools: [entry('Finance', 2, 2), entry('hr', 1, 1)] } };
+  server.answer = () => good;
+  const log = memoryLog();
+  const r = reader(t, server, { log });
+  // The next read after a change: the one after it starts only once it counted.
+  const next = async () => {
+    const at = server.requests.length;
+    await until(() => server.requests.length >= at + 2, 5_000, 'two reads');
+  };
+  await until(() => stateOf(r) === 'answered', 5_000, 'the first answer');
+  await next();
+  server.answer = () => ({ status: 401, body: { error: 'unauthorized', message: MARKER } });
+  await next();
+  assert.equal(stateOf(r), 'refused', 'refused at the first read, with a good answer of a moment ago');
+  assert.equal(r.places('pool:Finance', 0), 0);
+  server.answer = () => good;
+  await until(() => stateOf(r) === 'answered', 5_000, 'answered again');
+  await next();
+  server.answer = () => ({ body: `${MARKER} is not JSON` });
+  await next();
+  assert.equal(stateOf(r), 'unreadable', 'unreadable at the first read, with a good answer of a moment ago');
+  assert.equal(r.places('pool:Finance', 0), 0);
+  assert.deepEqual(linesOf(log), [
+    ['info', 'answered', null, undefined],
+    ['warn', 'refused', 'answered', 'HTTP 401'],
+    ['info', 'answered', 'refused', undefined],
+    ['warn', 'unreadable', 'answered', 'invalid_answer'],
+  ]);
+});
+
+test('two replicas of RPA Control, one answering not_leader: the pool stays answered, no warning, and a machine that comes back wakes the claims', async (t) => {
+  const server = await standIn();
+  t.after(() => server.stop());
+  let pools = [entry('Finance', 1, 0), entry('hr', 1, 1)];
+  let n = 0;
+  // Every other request reaches the replica that does not lead.
+  server.answer = () => (n++ % 2 === 1 ? { status: 503, headers: { 'retry-after': '1' }, body: { error: 'not_leader', message: MARKER } } : { body: { pools } });
+  const log = memoryLog();
+  const r = reader(t, server, { log });
+  const rises = [];
+  r.onRise((target) => rises.push(target));
+  await until(() => stateOf(r) === 'answered', 5_000, 'the first answer');
+  assert.equal(r.places('pool:Finance', 0), 0, 'the machine is busy');
+  const watch = async (reads) => {
+    const at = server.requests.length;
+    await until(() => {
+      assert.equal(stateOf(r), 'answered', 'never leaves answered');
+      return server.requests.length >= at + reads;
+    }, 5_000, `${reads} reads`);
+  };
+  await watch(10);
+  assert.deepEqual(rises, ['pool:Finance', 'pool:hr'], 'the first answer, once each');
+  // The machine is free again: one wake, and a claim then has its place, whichever replica the reads reach.
+  pools = [entry('Finance', 1, 1), entry('hr', 1, 1)];
+  await until(() => r.places('pool:Finance', 0) === 1, 5_000, 'the place');
+  await watch(10);
+  assert.equal(r.places('pool:Finance', 0), 1);
+  assert.deepEqual(rises, ['pool:Finance', 'pool:hr', 'pool:Finance']);
+  assert.ok(server.requests.length >= 20 && n >= 20);
+  assert.ok(!log.entries().some((e) => e.level === 'warn'), log.text());
+  assert.deepEqual(linesOf(log), [['info', 'answered', null, undefined]]);
+});
+
+test('after a read that ends unreachable the next one comes after retryMs; after any other, after intervalMs', async (t) => {
+  const answer = parseAnswer(Buffer.from(JSON.stringify({ pools: [entry('Finance', 1, 1)] })));
+  const failed = { state: 'unreachable', reason: 'HTTP 503' };
+  // The outcome of each read in turn: unreachable with no answer to keep, answered, unreachable with the answer kept, refused.
+  const outcomes = [failed, answer, failed, { state: 'refused', reason: 'HTTP 401' }, answer];
+  const at = [];
+  const request = async () => {
+    at.push(performance.now());
+    return outcomes[Math.min(at.length - 1, outcomes.length - 1)];
+  };
+  const r = reader(t, undefined, { request, times: { intervalMs: 1_000, retryMs: 20 } });
+  await until(() => at.length >= 5, 5_000, 'five reads');
+  const gaps = at.slice(1, 5).map((v, i) => v - at[i]);
+  assert.ok(gaps[0] < 500, `after the first read failed: ${gaps[0]} ms`);
+  assert.ok(gaps[1] >= 990, `after a good answer: ${gaps[1]} ms`);
+  assert.ok(gaps[2] < 500, `after a failed read with a good answer kept: ${gaps[2]} ms`);
+  assert.ok(gaps[3] >= 990, `after a refusal: ${gaps[3]} ms`);
+  r.close();
+});
+
+test('the first read of a run fails: unreachable at once, there is no answer to keep', async (t) => {
+  let asked = 0;
+  const request = async () => {
+    asked++;
+    return { state: 'unreachable', reason: 'HTTP 503' };
+  };
+  const log = memoryLog();
+  const r = reader(t, undefined, { log, request, times: { intervalMs: 3_600_000, retryMs: 3_600_000 } });
+  await until(() => asked === 1 && stateOf(r) === 'unreachable', 5_000, 'the first read');
+  assert.equal(r.places('pool:Finance', 0), 0);
+  assert.deepEqual(r.view('pool:Finance', 5, 0), { followed: true, machinesOnline: null, mayRunNow: 0, state: 'unreachable', stateText: STATE_TEXTS.unreachable });
+  assert.deepEqual(linesOf(log), [['warn', 'unreachable', null, 'HTTP 503']]);
   assert.equal(asked, 1);
 });
 
@@ -507,11 +668,13 @@ function poolFor(name, max) {
   return createPool({ connectionString: u.toString(), poolMax: max }, { log: memoryLog().log });
 }
 
-test('through the service: nothing handed out and nothing spent while the pool\'s machine is off; it comes back and takes the waiting claim at once', { skip: dbSkip, timeout: 60_000 }, async (t) => {
+test('through the service: nothing handed out and nothing spent while the pool\'s machine is off; it comes back and takes the waiting claim at once, with every other read answered not_leader', { skip: dbSkip, timeout: 60_000 }, async (t) => {
   const server = await standIn();
   t.after(() => server.stop());
   let pools = [entry('finance', 0, 0)];
-  server.answer = () => ({ body: { pools } });
+  // RPA Control as two replicas behind one address: every other request reaches the one that does not lead.
+  let n = 0;
+  server.answer = () => (n++ % 2 === 1 ? { status: 503, headers: { 'retry-after': '1' }, body: { error: 'not_leader', message: MARKER } } : { body: { pools } });
   await withDatabase(async (pool, name) => {
     await migrate(pool, { log: () => {}, role: ROLES.queue });
     const p = poolFor(name, 4);
@@ -570,6 +733,9 @@ test('through the service: nothing handed out and nothing spent while the pool\'
       assert.deepEqual(await claim('payroll', { watcher: 'w3' }), []);
       metrics = (await get(admin, '/metrics')).body;
       assert.match(metrics, /^rpa_queue_feeds_may_run\{feeds="pool:finance"\} 1$/m);
+      assert.match(metrics, /^rpa_queue_feeds_read_up\{feeds="pool:finance"\} 1$/m, 'the reads that reached the replica that does not lead changed nothing');
+      assert.ok(n >= 4, `${n} requests`);
+      assert.ok(!log.entries().some((e) => e.feeds === 'pool:finance' && e.level === 'warn'), log.text());
 
       // The key is refused: the state in words, 0 places, and the run in progress goes on.
       server.answer = () => ({ status: 401, body: { error: 'unauthorized', message: MARKER } });
