@@ -340,8 +340,8 @@ The workflow `browser-load` (`.github/workflows/browser-load.yml`, which runs
   fits the default 4 sessions with plenty of room. Raise it with the sessions, at about 60 for each.
 - **Memory after the sessions close.** The browsers end with their sessions, but the replica stayed at 306 MiB
   instead of the 122 MiB it started with, 90 s later too. The rest was held by the replica's two Node.js processes,
-  most of it by the larger one. In a later run of the same test it had fallen to 162 MiB by then, so it is given back
-  in time, but not at once. Leave room for it in the limit.
+  most of it by the larger one. Of three runs of the same test, it had fallen back (to 162 MiB) by then in one only.
+  Leave room for it in the limit.
 - **A freed session goes to a waiting run within about a second.** The RPA node asks again about every second when
   the gate answers busy. The waiting run got its session 0.5 s after the close at the median, 0.9 s at the most.
   A full replica answers one more connection at once, so a run that waits costs the replica next to nothing.
