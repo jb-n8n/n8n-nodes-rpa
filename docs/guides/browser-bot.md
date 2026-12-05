@@ -40,6 +40,8 @@ The stack runs:
 - the browser, behind a token check, at `ws://browser:3000/` inside the stack
 - the sandbox site at http://localhost:8080
 - Mailpit, an inbox for approval emails, at http://localhost:8025 (Part 2 uses it)
+- RPA Queue, the work queue service, at `https://rpa-queue` inside the stack. This guide does not use it
+  ([RPA Queue: install](../install/rpa-queue.md))
 - the exports folder: `exports` in the repository folder, where a workflow's **Write File to Disk** writes
 
 If port 5678 is taken, set `RPA_N8N_PORT` in `.env` (see `.env.example`): n8n and the addresses in its forms and

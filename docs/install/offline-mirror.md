@@ -10,13 +10,14 @@ images from the mirror as they are today; section 6 lists what still needs the i
 ## 1. What to mirror
 
 A release has three tags of the same version on [GitHub](https://github.com/jb-n8n/n8n-nodes-rpa/releases):
-`v<version>` (the node), `desktop-v<version>` (Windows) and `browser-v<version>` (the two images). Mirror the files of
+`v<version>` (the node), `desktop-v<version>` (Windows) and `browser-v<version>` (the three images). Mirror the files of
 the parts you run:
 
 | Part | Files or images | Where from |
 | --- | --- | --- |
 | The node | `n8n-nodes-rpa-<version>.tgz` and `n8n-nodes-rpa-<version>.tgz.sha256` | GitHub Release `v<version>` |
 | The browser service | `ghcr.io/jb-n8n/rpa-browser`, by digest | GitHub's registry, tag `<version>` |
+| RPA Queue | `ghcr.io/jb-n8n/rpa-queue`, by digest | GitHub's registry, tag `<version>` |
 | RPA Control | `ghcr.io/jb-n8n/rpa-control`, by digest | GitHub's registry, tag `<version>` |
 | A Windows machine by hand | `Get-Rpa.ps1`, `rpa-windows-x64.zip` and `rpa-windows-x64.zip.sha256` | GitHub Release `desktop-v<version>` |
 | The browser on Windows | `rpa-browser-windows-x64.zip` and `rpa-browser-windows-x64.zip.sha256` | GitHub Release `desktop-v<version>` |
@@ -80,7 +81,7 @@ Each image is one index for linux/amd64 and linux/arm64. Take its digest, check 
 the index as it is, so it keeps that digest in your registry (here `registry.example.com/rpa`):
 
 ```sh
-for name in rpa-browser rpa-control; do
+for name in rpa-browser rpa-queue rpa-control; do
   d="$(docker buildx imagetools inspect "ghcr.io/jb-n8n/$name:$v" --format '{{.Manifest.Digest}}')"
   gh attestation verify "oci://ghcr.io/jb-n8n/$name@$d" --repo jb-n8n/n8n-nodes-rpa \
     --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/browser-image.yml --source-ref "refs/tags/browser-v$v" &&

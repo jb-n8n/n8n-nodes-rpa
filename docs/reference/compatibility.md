@@ -22,7 +22,7 @@ release is tested the night it is published. The job is `.github/workflows/n8n-c
 
 1. It builds `docker/n8n.Dockerfile` on `n8nio/n8n:<version>`, with the package packed from the checkout and installed
    in n8n's nodes folder, where **Settings → Community nodes** installs it.
-2. It starts the compose stack (`docker-compose.yml`) on that image, with the browser service and the sample site, and
+2. It starts the compose stack (`docker-compose.yml`) on that image, with the browser service, the sample site and RPA Queue, and
    checks that n8n itself loaded the RPA node and every credential it lists.
 3. It runs the setup command inside n8n's container, with no API key.
 4. It imports every other workflow the package ships and runs the Hello world example: a screenshot of example.com
@@ -32,6 +32,9 @@ release is tested the night it is published. The job is `.github/workflows/n8n-c
    after `check layout --fix`.
 7. It checks the import form's step editor on two copies of the form, then runs `setup --control` against a stand-in
    for RPA Control.
+8. It makes a queue in the stack's RPA Queue with `queue-key`, connects n8n with `setup --queue`, and runs two workflows
+   with the node: one adds an item, the other claims and completes it. It checks that the client key is in no log, and
+   that the browser and the sample site cannot reach RPA Queue.
 
 Why 2.45: 0.2.0 was built and tried on n8n 2.45.3. The setup command uses n8n 2.45's command line, and the agent
 toolkit follows the tools of n8n 2.45's MCP server (AGENTS.md). The node's peer dependency says the same:
