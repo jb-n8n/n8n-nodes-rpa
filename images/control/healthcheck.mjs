@@ -1,4 +1,5 @@
-// The image's HEALTHCHECK: GET /healthz on the service listener, exit 0 on 200 and 1 on anything else. It reads the port
+// The image's HEALTHCHECK: GET /healthz on the service listener, exit 0 on 200 and 1 on anything else. Its settings have
+// the image's prefix (src/role.mjs: RPA_QUEUE_ or RPA_CONTROL_; written below as RPA_CONTROL_). It reads the port
 // from RPA_CONTROL_SERVICE_LISTEN ([host:]port, default 8080) and asks the listener at 127.0.0.1, or at the host named.
 //
 // When RPA_CONTROL_TLS_CERT_FILE is set the listener serves TLS and the check asks over HTTPS, with validation on and
@@ -18,6 +19,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { checkServerIdentity, createSecureContext } from 'node:tls';
+import { setting } from './src/role.mjs';
 
 const fail = () => process.exit(1);
 const args = process.argv.slice(2);
@@ -26,9 +28,9 @@ if (args.length > 1 || (args.length === 1 && args[0] !== '--admin-listener')) {
   fail();
 }
 const admin = args.length === 1;
-const listen = admin ? process.env.RPA_CONTROL_ADMIN_LISTEN || '127.0.0.1:8081' : process.env.RPA_CONTROL_SERVICE_LISTEN || '8080';
+const listen = admin ? process.env[setting('ADMIN_LISTEN')] || '127.0.0.1:8081' : process.env[setting('SERVICE_LISTEN')] || '8080';
 // The admin listener never serves TLS.
-const certFile = admin ? '' : (process.env.RPA_CONTROL_TLS_CERT_FILE ?? '').trim();
+const certFile = admin ? '' : (process.env[setting('TLS_CERT_FILE')] ?? '').trim();
 const m = /^(?:\[?([^\]]*?)\]?:)?(\d{1,5})$/.exec(listen);
 const wildcard = !m?.[1] || m[1] === '0.0.0.0' || m[1] === '::';
 const host = wildcard ? '127.0.0.1' : m[1];
@@ -43,8 +45,8 @@ if (certFile !== '') {
   } catch {
     fail();
   }
-  // The first public host without its port, lowercase, as RPA Control reads it.
-  const name = (process.env.RPA_CONTROL_PUBLIC_HOSTS ?? '').split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
+  // The first public host without its port, lowercase, as the service reads it.
+  const name = (process.env[setting('PUBLIC_HOSTS')] ?? '').split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
   request = httpsRequest;
   Object.assign(options, { agent: false, secureContext });
   // A server name cannot be an IP address (RFC 6066): for a public host that is one, Node's same check is given it.

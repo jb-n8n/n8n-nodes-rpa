@@ -427,12 +427,12 @@ test('the token list shows every token that can still be used, then the newest e
 test('a client key is handed out once, bound to the public host name; only the bare key is stored and looked up', { skip: dbSkip }, async () => {
   for (const [hosts, bound] of [['rpa.example.com', 'rpa.example.com'], ['rpa.example.com:8443,other.example.com', 'rpa.example.com:8443']]) {
     await withDatabaseControl(async ({ admin, pool, mem }) => {
-      const made = await call(admin, 'POST', '/v1/admin/client-keys', { key: ADMIN_KEY, body: { name: 'n8n-prod', pools: ['Finance'], queues: ['invoices'] } });
+      const made = await call(admin, 'POST', '/v1/admin/client-keys', { key: ADMIN_KEY, body: { name: 'n8n-prod', pools: ['Finance'] } });
       assert.equal(made.status, 201);
       const m = /^(rpa_ck_[A-Za-z0-9_-]{43})@(.+)$/.exec(made.json.clientKey);
       assert.ok(m, 'rpa_ck_…@host');
       assert.equal(m[2], bound);
-      assert.deepEqual(await lookupClientKey(pool, m[1]), { id: made.json.id, name: 'n8n-prod', pools: ['Finance'], queues: ['invoices'], audit: false, readOnly: false, valueId: made.json.valueId, expiresAt: null });
+      assert.deepEqual(await lookupClientKey(pool, m[1]), { id: made.json.id, name: 'n8n-prod', pools: ['Finance'], queues: [], audit: false, readOnly: false, valueId: made.json.valueId, expiresAt: null });
       assert.equal((await pool.query('SELECT hash FROM client_keys')).rows[0].hash, secretHash(m[1]), 'stored as its hash');
       assert.equal(await lookupClientKey(pool, made.json.clientKey), undefined, 'the bound form is not a key');
       const list = await call(admin, 'GET', '/v1/admin/client-keys', { key: ADMIN_KEY });

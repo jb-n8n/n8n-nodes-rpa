@@ -34,6 +34,11 @@ import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { closeFor, message, newNonce, parseMachineMessage, publicKeyObject, signedText, verifySignature } from '../protocol/messages.mjs';
 import { acceptUpgrade, isWebSocketKey } from '../protocol/ws.mjs';
 import { addressBucket, refuseUpgrade } from './http.mjs';
+import { ROLES } from './role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
+const setting = (suffix) => `${ROLES.control.settingsPrefix}${suffix}`;
 
 /** The limits of the machine leg: the protocol's constants. Tests pass shorter times. */
 export const MACHINE_LEG_LIMITS = Object.freeze({
@@ -52,7 +57,7 @@ export const MACHINE_LEG_LIMITS = Object.freeze({
 const MESSAGES = Object.freeze({
   too_many_connections: 'Too many connections from this address have not authenticated yet.',
   too_many_machines:
-    'RPA Control holds as many machines as its connection limit allows (three quarters of RPA_CONTROL_SERVICE_MAX_CONNECTIONS, so that runs keep room); try again later.',
+    `${PRODUCT} holds as many machines as its connection limit allows (three quarters of ${setting('SERVICE_MAX_CONNECTIONS')}, so that runs keep room); try again later.`,
   invalid_message: 'The machine leg takes a WebSocket upgrade.',
 });
 

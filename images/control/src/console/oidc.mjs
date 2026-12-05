@@ -27,6 +27,7 @@ import { request as httpsRequest } from 'node:https';
 import { rootCertificates } from 'node:tls';
 import * as client from 'openid-client';
 import { CONSOLE_ROLES } from '../config.mjs';
+import { IMAGE_ROLE } from '../role.mjs';
 
 /** The sign-in cookie. */
 export const SIGN_IN_COOKIE = '__Host-rpa_console_signin';
@@ -128,7 +129,7 @@ export function idpFetch({ ca, allowed }) {
         return;
       }
       const body = init.body === undefined || init.body === null ? undefined : Buffer.from(String(init.body), 'utf8');
-      const headers = { ...Object.fromEntries(new Headers(init.headers ?? {}).entries()), 'user-agent': 'rpa-control' };
+      const headers = { ...Object.fromEntries(new Headers(init.headers ?? {}).entries()), 'user-agent': IMAGE_ROLE.auditSource };
       if (body !== undefined) headers['content-length'] = String(body.length);
       const req = httpsRequest(url, {
         method: init.method ?? 'GET',

@@ -1,12 +1,62 @@
-# RPA Control
+# RPA Queue and RPA Control
 
-**For:** the platform operator and the contributor who work with the RPA Control image. **What:** its settings, secret files, metrics, commands and how two replicas fail over.
+**For:** the platform operator and the contributor who work with the RPA Queue and RPA Control images. **What:** their settings, secret files, metrics, commands and how two replicas fail over.
 
-The service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package holds its
-Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`): two
-listeners with `/healthz` and `/metrics`, enrollment, the machine leg, the worker leg (n8n's runs on a machine or a
-pool), the work queues and the admin API. To install it with the compose stack and run
-a first bot through it: [RPA Control: install](../../docs/install/rpa-control.md).
+One code base, two images. **RPA Queue** holds the work queues for browser and Windows bots. **RPA Control** holds
+machine enrollment, pools and the Windows machines. Each keeps an audit outbox. This package holds their Postgres
+schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`): two listeners
+with `/healthz` and `/metrics`, enrollment, the machine leg, the worker leg (n8n's runs on a machine or a pool), the
+work queues and the admin API. To install RPA Control with the compose stack and run a first bot through it:
+[RPA Control: install](../../docs/install/rpa-control.md).
+
+## Two images
+
+```sh
+docker build --target queue -t rpa-queue images/control
+docker build -t rpa-control images/control        # --target control, the default
+```
+
+| | RPA Queue | RPA Control |
+|---|---|---|
+| Runs | the work queues, the review list, the audit intake | the machine side (enrollment, machines, pools, the worker leg) and the work queues made before |
+| Settings | `RPA_QUEUE_*` | `RPA_CONTROL_*` |
+| Files | `/opt/rpa-queue`, `/var/lib/rpa-queue/{tls,database,ca}` | `/opt/rpa-control`, `/var/lib/rpa-control/{tls,database,ca}` |
+| Metrics | `rpa_queue_*` (`rpa_queue_items`, `rpa_queue_leader`) | `rpa_control_*` |
+| Audit `source` | `rpa-queue` | `rpa-control` |
+| `init` default host | `rpa-queue` | `rpa-control` |
+
+The role is fixed in the image. Each target writes the file `role` (`queue` or `control`) next to `src/`, owned by
+root with mode 0444, in a folder the service's user cannot write. `src/role.mjs` reads it once at start. No setting,
+command-line flag or database value can switch it. Without the file (a checkout of this folder, the tests) the role is
+RPA Control. The commands are the same in both: `serve`, `migrate`, `migrate-and-serve`, `control <command>`, `init`
+and `queue-key`.
+
+RPA Queue reads `RPA_QUEUE_` names only and refuses a name with RPA Control's prefix at start, in one sentence that
+names the setting to use (`RPA_CONTROL_PUBLIC_HOSTS has the prefix of RPA Control's settings, and this is RPA Queue,
+which reads RPA_QUEUE_ names only: set RPA_QUEUE_PUBLIC_HOSTS instead`). RPA Control refuses `RPA_QUEUE_` names the
+same way. There is no alias. The settings are those of the table under [Settings](#settings) with the image's
+prefix. RPA Queue has no `REQUIRE_POLICY` and no `APPROVE_NEW_MACHINES`, which belong to the machine side.
+RPA Control refuses to start with `RPA_CONTROL_MACHINES` set, whatever its value: the switch of 0.3.0 is gone, RPA
+Control always runs its machine side, and work queues without machines are the RPA Queue image.
+
+A database belongs to one of the two: the first image to migrate an empty database records itself as its owner (a
+database 0.3.0 migrated is RPA Control's), in a `settings` row a trigger keeps from being changed or deleted
+(`0016_service_owner.sql`), and `migrate`, the service and `queue-key` of the other image refuse it before anything
+else with `the database belongs to RPA Control, and this is RPA Queue: RPA Queue and RPA Control each need a database
+of their own` (or the other way round).
+
+**What RPA Queue refuses:** every path and command of the machine side ([Machine side off](#machine-side-off)).
+
+**What RPA Control refuses:** a new work queue and a client key that reaches one. `control queue create` (and
+`POST /v1/admin/queues`), `control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`), the
+console's key form with queues, and `entrypoint.sh queue-key` get `409` `queues_moved` (`queue-key`: exit 2, before it
+reads a setting) and the sentence `Work queues live in RPA Queue now: RPA Control makes no new queue and no client key
+that reaches one, and serves the queues made before for this release only.` The admin API refuses after the admin key
+check. Everything else about the queues RPA Control already holds keeps working: add, claim, peek, extend, complete,
+defer, the review list, the sweeper, `item resolve`, the metrics, and the keys made for them (list, rotate, revoke).
+While it holds at least one queue, its console shows the Queues page with the line `Work queues inside RPA Control
+are deprecated: new queues are made in RPA Queue, and this release is the last that serves them.`, and the start log
+says the same once at warning level. Without a queue the page and its link are not there.
 
 ## Running the service
 
@@ -97,8 +147,9 @@ other unknown name is logged at error level and ignored, so the previous release
 settings during a rollback. The check applies to every name in RPA Control's environment. The compose stack
 (`docker-compose.yml`) passes RPA Control only the names it lists, never the rest of `.env` (other services' secrets are
 in it), so a name misspelt in `.env` never reaches RPA Control and nothing refuses it. After a change of `.env`, check
-the start-up line `started`, which lists the switches in force (`requirePolicy`, `approveNewMachines`, and `machines`:
-`on` or `off`), or the last line of `control machines`, which says whether new machines wait for approval.
+the start-up line `started`, which names the image's `role` (`queue` or `control`) and, in RPA Control, the switches in
+force (`requirePolicy`, `approveNewMachines`), or the last line of `control machines`, which says whether new machines
+wait for approval.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -117,7 +168,6 @@ the start-up line `started`, which lists the switches in force (`requirePolicy`,
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |
 | `RPA_CONTROL_APPROVE_NEW_MACHINES` | `1`: a newly enrolled machine, and a machine that moves to a new key, is `pending` until an admin approves it. With `0` a machine with a valid token joins at once (every enrollment is still an audit event with an alert). | `0` |
-| `RPA_CONTROL_MACHINES` | `on` or `off`. `off`: the machine side does not run, for an install that holds work queues only ([Machine side off](#machine-side-off)). Anything else is refused at start. | `on` |
 | `RPA_CONTROL_ADMIN_KEY_FILE` | A file holding the break-glass admin key for the admin API (`rpa_ak_` and 32 random bytes in base64url), or two keys on two lines while the key is changed ([Changing the admin key](#changing-the-admin-key)). Without it the admin key is off. | none |
 | `RPA_CONTROL_ADMIN_KEY_EXPIRES` | When the admin key stops working, an RFC 3339 time with a time zone (`2027-01-31T00:00:00Z`). Required with `RPA_CONTROL_ADMIN_KEY_FILE`. | none |
 | `RPA_CONTROL_AUDIT_URL` | The `https://` address audit events are delivered to, as signed JSON lines ([Audit delivery](#audit-delivery)). Refused with a user name, a password or a query: an address that holds a secret goes in a file. | none: events are stored, not delivered |
@@ -143,7 +193,8 @@ an n8n worker running a Code node included, could step around those limits.
 
 Names such as `RPA_CONTROL_ADMIN_PORT`, `RPA_CONTROL_SERVICE_PORT`, `RPA_CONTROL_SERVICE_HOST` or `RPA_CONTROL_PORT`
 are what Kubernetes injects for a Service named `rpa-control`, `rpa-control-admin` or `rpa-control-service`; they are
-ignored and do not change where RPA Control listens. The listen settings are `RPA_CONTROL_SERVICE_LISTEN` and
+ignored and do not change where RPA Control listens. Both images ignore these names for both prefixes, so a Service
+named `rpa-queue` next to RPA Control, or `rpa-control` next to RPA Queue, refuses nothing. The listen settings are `RPA_CONTROL_SERVICE_LISTEN` and
 `RPA_CONTROL_ADMIN_LISTEN`. (In the Compose stack, `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT` are settings of
 its `.env` file, which the stack turns into these; they are not passed to RPA Control.)
 
@@ -236,9 +287,11 @@ online and free, runs waiting, the longest wait) are on the admin API and the co
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries (requests) of this replica that failed since it started |
 
-With `RPA_CONTROL_MACHINES=off` a scrape has no `rpa_control_machines_connected`, `rpa_control_channels_open`,
-`rpa_control_runs_waiting`, `rpa_control_data_channel_open_timeouts_total` or `rpa_control_machines`: the series are
-absent, not `0` ([Machine side off](#machine-side-off)).
+RPA Queue names the same series with `rpa_queue_`, and a name that starts with the word `queue` does not repeat it:
+`rpa_queue_items{queue,status}`, `rpa_queue_leader`, `rpa_queue_audit_outbox_pending`. It has no
+`rpa_queue_machines_connected`, `rpa_queue_channels_open`, `rpa_queue_runs_waiting`,
+`rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`: the series are absent, not `0`
+([Machine side off](#machine-side-off)).
 
 ### Logs
 
@@ -324,9 +377,10 @@ deferred that often already goes to `review` instead (reason `deferred`, audit e
 its attempt given back. RPA Control sets no limit of its own: the caller names it, and the work queue patterns name 30.
 `src/queues.mjs`.
 
-`control queue create <name>` makes a queue (POST `/v1/admin/queues`), and `control item resolve <id> --to
-new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`): `new` runs it again, so a write
-that went out may be made twice; `done` and `failed` end it.
+`control queue create <name>` makes a queue (POST `/v1/admin/queues`), in RPA Queue only: RPA Control refuses it
+with `409` `queues_moved` and serves the queues made before for this release ([Two images](#two-images)). `control
+item resolve <id> --to new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`), in either
+image: `new` runs it again, so a write that went out may be made twice; `done` and `failed` end it.
 
 ### Review list
 
@@ -339,38 +393,33 @@ answer.
 
 ### Machine side off
 
-`RPA_CONTROL_MACHINES=off` runs RPA Control for work queues only, for example for browser bots with no Windows
-machine. The default, `on`, changes nothing. With `off` the machine side does not run:
+RPA Queue is the image without the machine side, for example for browser bots with no Windows machine:
 
 - **The service listener** has `/healthz`, the work queue routes, the review list and the audit intake. Enrollment
   (`POST /v1/enroll`), the machine leg (`/v1/machine`), the worker leg (`/v1/connect`), data channels (`/v1/data/…`),
   the machine list (`GET /v1/machines`) and pool capacity (`GET /v1/pools`) are not there. A request to any of them,
-  plain or WebSocket, gets exactly the answer of a path that never existed (`404` `not_found`), and RPA Control reads
+  plain or WebSocket, gets exactly the answer of a path that never existed (`404` `not_found`), and RPA Queue reads
   nothing of it.
 - **Nothing of the machine side runs in the background.** Leadership stays: the replica that leads takes the queue
   writes, the long poll and the sweeper, and delivers audit events.
 - **The admin API and the `control` command line** refuse `token`, `machines`, `pools`, `approve`, `release` and
   `revoke` (and their `/v1/admin/tokens`, `/v1/admin/machines` and `/v1/admin/pools` routes) with `409`
-  `machines_off` and one sentence that names the setting. `key create --pools` and `key create --read-only` are
-  refused the same way. `key create --queues`, `key create --audit`, `queue create`, `item resolve`, `audit` and the
-  other `key` commands work as before. A key's open connections are always 0.
+  `machines_off` and the sentence `RPA Queue holds the work queues only, so it has no enrollment tokens, machines or
+  pools: those are in RPA Control.` `key create --pools` and `key create --read-only` are refused with `409`
+  `machines_off` too. `key create --queues`, `key create --audit`, `queue create`, `item resolve`, `audit` and the
+  other `key` commands work. A key's open connections are always 0.
 - **The console** has no Machines and no Enrollment tokens page, and its Client keys form makes keys for queues, or
   audit keys, only.
 - **`/metrics`** leaves the machine side's series out ([Metrics](#metrics)).
 
-Nothing is deleted and nothing is migrated. Machines, enrollment tokens and the pools of client keys stay in the
-database and do nothing. A client key made for pools and queues keeps its queues. Set `on` again (or remove the
-setting) and restart RPA Control, and they work as before.
-
-A Windows machine that is still enrolled when RPA Control restarts with `off` cannot connect: its connection is
-answered `404`. The RPA Supervisor on it keeps its key, logs `RPA Control at <address> did not take this machine:
-HTTP 404 not_found. It tries again in <n> ms.`, and tries again every 60 to 90 seconds. Once RPA Control runs with
-`on` again, the machine connects at its next try.
+Rows of machines, enrollment tokens and the pools of client keys in its database (a database that RPA Control 0.3.0
+used) stay and do nothing. A client key made for pools and queues keeps its queues.
 
 ### First-run files: `init`
 
-`entrypoint.sh init [--host <name>]...` makes the files a single-host stack needs before RPA Control and its database
-start, and exits. It reads no setting and talks to no database or network. It runs as the image's user `node`, never
+`entrypoint.sh init [--host <name>]...` makes the files a single-host stack needs before the service and its database
+start, and exits. In RPA Queue the folders are under `/var/lib/rpa-queue/`, the default host is `rpa-queue`, and the
+settings below are its `RPA_QUEUE_` ones. It reads no setting and talks to no database or network. It runs as the image's user `node`, never
 as root. Mount a named volume on each of its three folders:
 
 | Folder | File | Mode | Read by |
@@ -399,26 +448,27 @@ printed. Exit codes: 0 done, 1 usage, 2 refused.
 ### A key for work queues without the admin key: `queue-key`
 
 `entrypoint.sh queue-key <queue>[,<queue>...] [--name <name>] [--expires <time>]` makes a client key for work queues
-inside the RPA Control container, next to the service, with the admin key off:
+inside the RPA Queue container, next to the service, with the admin key off (RPA Control refuses it, see
+[Two images](#two-images)):
 
 ```sh
-docker compose exec control /opt/rpa-control/entrypoint.sh queue-key invoices
+docker compose exec queue /opt/rpa-queue/entrypoint.sh queue-key invoices
 ```
 
 In one transaction it makes each queue named that does not exist yet, makes one client key that reaches exactly those
 queues, and writes the audit event `client-key.create` with the actor `container-command`
 ([Audit events](../../docs/reference/audit-events.md#events)). It prints the key on stdout, once, bound to the first of
-`RPA_CONTROL_PUBLIC_HOSTS` (`rpa_ck_…@<host>`), the form the RPA Control credential and `setup --control-key-file`
-take. Every other line goes to stderr. The key name defaults to `n8n`. Names, the number of queues (64 at most) and
-the expiry follow the same rules as `control key create --queues`. It works the same with `RPA_CONTROL_MACHINES` on or
-off, refuses a database whose schema is not this build's, and opens no listener.
+`RPA_QUEUE_PUBLIC_HOSTS` (`rpa_ck_…@<host>`). Every other line goes to stderr. The key name defaults to `n8n`. Names,
+the number of queues (64 at most) and the expiry follow the same rules as `control key create --queues`. It refuses a
+database whose schema is not this build's, and opens no listener.
 
 Who can run it: whoever may run commands in the container. They can already read the database password file and
 write any row, so the command gives them no new right, and it leaves an audit event where a row written by hand leaves
 none. It cannot make a pool, a read-only key, an audit key, an enrollment token or a machine, and it cannot change or
 revoke anything. Those stay with the admin key and the console.
 
-Exit codes: 0 done, 1 a wrong argument (nothing is made), 2 refused (a setting, the schema, the database).
+Exit codes: 0 done, 1 a wrong argument (nothing is made), 2 refused (a setting, the schema, the database, or the
+image: RPA Control).
 
 ### Admin API
 
@@ -514,16 +564,24 @@ no other (the service checks the rest when it starts). In the Compose stack, whe
 
 ```sh
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
-docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
+docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --audit
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --read-only --pools finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 docker compose exec control /opt/rpa-control/entrypoint.sh control pools
 docker compose exec control /opt/rpa-control/entrypoint.sh control key rotate <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>
-docker compose exec control /opt/rpa-control/entrypoint.sh control queue create invoices
 docker compose exec control /opt/rpa-control/entrypoint.sh control item resolve <id> --to failed
 docker compose exec control /opt/rpa-control/entrypoint.sh control audit
+```
+
+The work queues and their keys are made in RPA Queue, with the same `control` command inside its own container
+(RPA Control refuses both, see [Two images](#two-images)):
+
+```sh
+docker compose exec queue /opt/rpa-queue/entrypoint.sh control queue create invoices
+docker compose exec queue /opt/rpa-queue/entrypoint.sh control key create --queues invoices
+docker compose exec queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to failed
 ```
 
 From another computer that reaches the admin listener (a tunnel or `kubectl port-forward`), `npx n8n-nodes-rpa control`
@@ -544,7 +602,8 @@ flow and PKCE; there are no local users. A user's role (`admin`, `operator` or `
 the ID token; a user with none gets "no access" and no session. Sessions are database rows (only the SHA-256 of the
 cookie's value is stored) that end after 30 minutes without a request or 8 hours after sign-in; every request that
 changes something needs the session's CSRF token. The pages are Machines, Enrollment tokens, Client keys, Queues and
-Sessions (`src/console/pages/`; no Machines or Enrollment tokens page with `RPA_CONTROL_MACHINES=off`); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
+Sessions (`src/console/pages/`; no Machines or Enrollment tokens page in RPA Queue, and in RPA Control a Queues page
+only while it holds a queue); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
 audit events, with the console user as the actor and `via: "console"`. Setting it up with Entra ID or Keycloak, and
 what each role may do: [The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The
 source is `src/console/`; the console's own audit events are `console.sign-in`, `console.sign-in-refused`,

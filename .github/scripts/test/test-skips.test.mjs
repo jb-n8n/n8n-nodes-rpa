@@ -78,13 +78,15 @@ const SKIPS = [
   ['images/control/test/queues.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/review-route.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/server.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
-  ['images/control/test/machines-off.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/queue-role.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/queues-moved.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/owner.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/queue-key.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/server.test.js', "!POSIX && '…'", { job: 'ci.yml control-db', os: 'linux' }],
   ['images/control/test/config.test.js', "process.platform === 'win32' && '…'", { job: 'ci.yml control-db', os: 'linux' }],
-  // control-db runs the whole test folder, where image.test.js skips without an image; control-image builds the image and
-  // runs that file alone with RPA_CONTROL_IMAGE set to it.
-  ['images/control/test/image.test.js', 'skip', { job: 'ci.yml control-image', why: 'the job builds the image and runs this file with RPA_CONTROL_IMAGE set to it (rpa-control:ci)' }],
+  // control-db runs the whole test folder, where image.test.js skips without an image; control-image builds both images
+  // and runs that file alone with RPA_QUEUE_IMAGE and RPA_CONTROL_IMAGE set to them (one skip per image, one condition).
+  ['images/control/test/image.test.js', 'skip', { job: 'ci.yml control-image', why: 'the job builds both targets and runs this file with RPA_QUEUE_IMAGE and RPA_CONTROL_IMAGE set to them (rpa-queue:ci, rpa-control:ci)' }],
   ['images/control/test/verify.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/browser/gate/test/ecs.test.js', "process.platform === 'win32' ? '…' : false", LINUX_PACKAGES],
   ['images/browser/gate/test/gate.test.js', "process.platform === 'win32' ? '…' : false", LINUX_PACKAGES],

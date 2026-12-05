@@ -3,6 +3,7 @@
 // formatting characters as U+FFFD, so a machine, pool, bot or user name can neither add markup nor reorder the text
 // around it. Pages have no script and no inline style (the Content-Security-Policy allows neither): the look is the
 // stylesheet's alone, and a state is always written as a word, never shown by a colour only.
+import { IMAGE_ROLE } from '../role.mjs';
 
 const RAW = Symbol('html');
 /** Text already safe for HTML (made by html``). */
@@ -42,15 +43,18 @@ export const SECTIONS = Object.freeze([
   { path: '/console/sessions', label: 'Sessions' },
 ]);
 
-/** The sections of the machine side, not in the navigation with RPA_CONTROL_MACHINES=off. */
+/** The sections of the machine side, not in the navigation of RPA Queue. */
 export const MACHINE_SECTIONS = Object.freeze(['/console/machines', '/console/tokens']);
+/** The Queues section, not in the navigation of an RPA Control that holds no work queue. */
+export const QUEUES_SECTION = '/console/queues';
 
 /**
- * A whole page. With `session` ({ name, role, csrf }) the header has the navigation (`current`: the section's path,
- * marked aria-current) and a sign-out button. machines: false leaves the machine side's sections out of it.
+ * A whole page, its title and header naming the product (role.mjs). With `session` ({ name, role, csrf }) the header has
+ * the navigation (`current`: the section's path, marked aria-current) and a sign-out button. machines: false leaves the
+ * machine side's sections out of it; queues: false leaves the Queues section out.
  */
-export function renderPage(title, body, { session, current, machines = true } = {}) {
-  const sections = machines ? SECTIONS : SECTIONS.filter((s) => !MACHINE_SECTIONS.includes(s.path));
+export function renderPage(title, body, { session, current, machines = true, queues = true, product = IMAGE_ROLE.product } = {}) {
+  const sections = SECTIONS.filter((s) => (machines || !MACHINE_SECTIONS.includes(s.path)) && (queues || s.path !== QUEUES_SECTION));
   const nav = session
     ? html`<nav aria-label="Console"><ul>${sections.map((s) => html`<li><a href="${s.path}"${s.path === current ? html` aria-current="page"` : ''}>${s.label}</a></li>`)}</ul></nav>
 <form class="who" method="post" action="/console/logout"><span>${session.name} (${session.role})</span> <input type="hidden" name="csrf" value="${session.csrf}"><button type="submit">Sign out</button></form>`
@@ -60,11 +64,11 @@ export function renderPage(title, body, { session, current, machines = true } = 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} - RPA Control</title>
+<title>${title} - ${product}</title>
 <link rel="stylesheet" href="/console/console.css">
 </head>
 <body>
-<header><a class="home" href="/console">RPA Control</a>${nav}</header>
+<header><a class="home" href="/console">${product}</a>${nav}</header>
 <main>
 <h1>${title}</h1>
 ${body}

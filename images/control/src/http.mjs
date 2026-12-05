@@ -41,6 +41,7 @@ import { BlockList, isIP } from 'node:net';
 import { ipv6Groups, normalizeIp } from './address.mjs';
 import { serviceTlsOptions } from './config.mjs';
 import { redact } from './log.mjs';
+import { IMAGE_ROLE } from './role.mjs';
 
 /**
  * Paths of the service listener: the machine leg, the worker leg, data channels, enrollment, queues, audit intake, the
@@ -103,14 +104,19 @@ const FIXED_HEADERS = new Set(['cache-control', 'x-content-type-options', 'conte
 /** A caller's headers without those the helpers set, so that no caller can make an answer cacheable. */
 const callerHeaders = (headers) => Object.fromEntries(Object.entries(headers).filter(([name]) => !FIXED_HEADERS.has(name.toLowerCase())));
 
-export const MESSAGES = Object.freeze({
-  not_found: 'There is nothing at this path on this listener.',
-  method_not_allowed: 'This path does not take this method.',
-  too_large: 'The request head has too many fields.',
-  internal_error: 'RPA Control could not answer this request.',
-  not_leader: 'This replica of RPA Control does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.',
-  too_many_connections: 'RPA Control keeps its last connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS) for short requests, and the others are in use; try again.',
-});
+/** The listener's own messages for a role (role.mjs): those that name the service name the role's. */
+export function httpMessages(role) {
+  return Object.freeze({
+    not_found: 'There is nothing at this path on this listener.',
+    method_not_allowed: 'This path does not take this method.',
+    too_large: 'The request head has too many fields.',
+    internal_error: `${role.product} could not answer this request.`,
+    not_leader: `This replica of ${role.product} does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.`,
+    too_many_connections: `${role.product} keeps its last connections (${role.settingsPrefix}SERVICE_MAX_CONNECTIONS) for short requests, and the others are in use; try again.`,
+  });
+}
+/** The image's (a listener uses those of the role it is created with). */
+export const MESSAGES = httpMessages(IMAGE_ROLE);
 
 /**
  * Writes a JSON answer. A HEAD request gets the headers only (Node drops the body). headers adds to the answer's own
@@ -166,7 +172,7 @@ function forwardedHop(text) {
   return normalizeIp(t);
 }
 
-/** The trusted proxies of RPA_CONTROL_TRUSTED_PROXIES (addresses and CIDR ranges, as config.mjs checked them). */
+/** The trusted proxies of the TRUSTED_PROXIES setting (addresses and CIDR ranges, as config.mjs checked them). */
 export function proxyList(entries) {
   const list = new BlockList();
   for (const entry of entries) {
@@ -252,13 +258,15 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  * @param {'service' | 'admin'} kind
  * @param {{ log: ReturnType<import('./log.mjs').createLogger>, proxies: BlockList, limits?: Partial<typeof DEFAULT_LIMITS>,
  *   maxConnections?: number, tls?: { cert: string, key: string, postQuantum?: 'prefer' | 'require' }, leading?: () => boolean,
- *   forwarding?: ReturnType<typeof import('./admin-forward.mjs').createAdminForwarding> }} options maxConnections:
+ *   forwarding?: ReturnType<typeof import('./admin-forward.mjs').createAdminForwarding>, role?: typeof IMAGE_ROLE }} options
+ *   role: the service's (config.role), whose name the listener's messages give (the image's unless given); maxConnections:
  *   none when absent; tls: the service listener's certificate chain and key (config.tls), HTTPS and WSS instead of
  *   plain HTTP; leading: whether this replica leads (leader.mjs isLeader; default: always); forwarding: the admin
  *   listener's, which then passes requests on to the leader instead of answering 503 not_leader
  */
-export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections, tls, leading = () => true, forwarding }) {
+export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections, tls, leading = () => true, forwarding, role = IMAGE_ROLE }) {
   const limits = { ...DEFAULT_LIMITS, ...limitOptions };
+  const texts = httpMessages(role);
   if (kind !== 'service' && kind !== 'admin') throw new TypeError(`unknown listener ${kind}`);
   if (tls !== undefined && kind !== 'service') throw new TypeError('only the service listener serves TLS');
   if (forwarding !== undefined && kind !== 'admin') throw new TypeError('only the admin listener passes requests on to the leader');
@@ -410,15 +418,15 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     const notLeader = () => {
       // The body is not read: the connection is closed after the answer.
       res.shouldKeepAlive = false;
-      sendError(res, 503, 'not_leader', MESSAGES.not_leader, NOT_LEADER_HEADERS);
+      sendError(res, 503, 'not_leader', texts.not_leader, NOT_LEADER_HEADERS);
     };
     const ctx = context(req, path, req.url);
     ctx.json = (status, body, headers) => sendJson(res, status, body, headers);
-    ctx.error = (status, code, message, headers) => sendError(res, status, code, message, headers);
+    ctx.error = (status, code, message, headers) => sendError(res, status, code, message ?? texts[code] ?? '', headers);
     const failed = (err) => {
       if (err?.code === 'not_leader' && !res.headersSent) return notLeader();
       log.error('request failed', { listener: kind, method: req.method, path: loggedPath(path), error: err });
-      if (!res.headersSent) sendError(res, 500, 'internal_error');
+      if (!res.headersSent) sendError(res, 500, 'internal_error', texts.internal_error);
       else res.destroy();
       return undefined;
     };
@@ -457,7 +465,7 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     }
     if (!leading()) {
       log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 503, error: 'not_leader' });
-      return refuseUpgrade(socket, 503, 'not_leader', MESSAGES.not_leader, NOT_LEADER_HEADERS);
+      return refuseUpgrade(socket, 503, 'not_leader', texts.not_leader, NOT_LEADER_HEADERS);
     }
     const accept = () => {
       try {
@@ -478,7 +486,7 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     return crowded().then((full) => {
       if (!full) return accept();
       log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 429, error: 'too_many_connections' });
-      return refuseUpgrade(socket, 429, 'too_many_connections', MESSAGES.too_many_connections, NO_ROOM_HEADERS);
+      return refuseUpgrade(socket, 429, 'too_many_connections', texts.too_many_connections, NO_ROOM_HEADERS);
     });
   });
 

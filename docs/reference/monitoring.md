@@ -67,10 +67,13 @@ and `rpa_control_database_up` is `0`.
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries of this replica that failed since it started |
 
-An RPA Control for work queues only (`RPA_CONTROL_MACHINES=off`) has no `rpa_control_machines_connected`,
-`rpa_control_channels_open`, `rpa_control_runs_waiting`, `rpa_control_data_channel_open_timeouts_total` or
-`rpa_control_machines`. The series are absent, not `0`, so no alert below fires for them, and the dashboard's machine
-panels show no data.
+RPA Queue, the image that holds the work queues, reports the same series with the prefix `rpa_queue_` in place of
+`rpa_control_`, and the queue items as `rpa_queue_items{queue,status}`: `rpa_queue_database_up`, `rpa_queue_leader`,
+`rpa_queue_audit_outbox_pending` and so on. It has no machine series, no `rpa_queue_machines_connected`, channels open,
+runs waiting, data channel open timeouts or machines: they are absent, not `0`. The alert rules and the dashboard
+below name the `rpa_control_` series, so they watch RPA Control only; for RPA Queue, copy the `rpa-control` group with
+the names changed, and leave out the machine alerts. RPA Control still reports `rpa_control_queue_items` for the
+queues made before.
 
 ## Load the files
 

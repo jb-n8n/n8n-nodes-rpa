@@ -32,9 +32,18 @@ identity provider decides again.
 | **Queues** | Each work queue's name, how many items it holds in each status (ready, deferred, in progress, in review, done, failed; each counted up to 10,000, past that "10,000+"), and how long its oldest ready item has waited since it was added. A queue's **In review** count opens its items in review: each item's id, reference, attempt, **Deferrals** (how often its workflow deferred it), why it is in review (it failed after a write may have gone out, it was deferred too often and nothing ran on its last try, or its lock ran out with no result) and since when. For an item deferred too often, the resolve page says that there is nothing to check in the target system first, and **Run it again** sets its deferrals back to 0. The page shows the latest known reason: an item whose lock ran out and whose run then reported a failure after a write shows the second, while the audit trail keeps the one `queue.item.review` event of when it went in. Never an item's payload, result or error text, to any role (only the admin API, with the admin key, reads them: its item route all three, its list of a queue's items the error text), and never its lock token. A reference and a queue name are shown to every role and written to audit events, so a reference must not be a secret or personal data ([Adding items](../reference/rpa-control-protocol.md#adding-items)). | Resolve an item in review (`admin`): run it again, mark it done or mark it failed, on a page that says what each choice does and warns that running it again may repeat a write. The admin API's resolve, with the audit event `queue.item.resolve` naming the person and `reason: "console"`. |
 | **Sessions** | Who is signed in: name, the identity provider's subject, role, when they signed in, when they last made a request. | End this person's sessions (`admin`) |
 
-An RPA Control for work queues only (`RPA_CONTROL_MACHINES=off`) has no Machines and no Enrollment tokens page, and
-its Client keys page makes keys for queues, or audit keys, only
-([Machine side off](../../images/control/README.md#machine-side-off)).
+RPA Queue, the image that holds the work queues, has the same console with no Machines and no Enrollment tokens page,
+and its Client keys page makes keys for queues, or audit keys, only
+([Machine side off](../../images/control/README.md#machine-side-off)). Its settings are those below with the prefix
+`RPA_QUEUE_` (`RPA_QUEUE_OIDC_ISSUER` and so on). Give it its own console address and its own application at the
+provider, with that address's redirect URI, so that a role in one console grants nothing in the other.
+
+RPA Control makes no new work queue: its Client keys form has no queues, and a key for queues is refused with the
+sentence `Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and
+serves the queues made before for this release only.` Its Queues page is there only while it holds a queue made
+before, with the line `Work queues inside RPA Control are deprecated: new queues are made in RPA Queue, and this
+release is the last that serves them.` Without a queue the page and its link are not there
+([Two images](../../images/control/README.md#two-images)).
 
 Every list shows at most 100 rows a page, with the number of rows in its heading, a search by the start of the name
 (of the pool, on Enrollment tokens) and, but on Queues, a filter by state (by role, on Sessions). The Pools table shows

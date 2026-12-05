@@ -17,14 +17,15 @@
 // name; the server's common name is another name than the CA's. A key identifier is the leftmost 160 bits of the
 // SHA-256 of the subjectPublicKey bits (RFC 7093, method 1).
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { PRODUCT } from './role.mjs';
 
 const DAY_MS = 86_400_000;
 /** How long the CA and the server certificate are valid, from yesterday. */
 export const CERTIFICATE_YEARS = 10;
-/** The CA's common name, before its random part. */
-export const CA_COMMON_NAME = 'RPA Control CA';
-/** The server certificate's common name (its host names are in subjectAltName). */
-export const SERVER_COMMON_NAME = 'RPA Control';
+/** The CA's common name, before its random part: the product's (role.mjs), such as RPA Queue CA. */
+export const CA_COMMON_NAME = `${PRODUCT} CA`;
+/** The server certificate's common name, the product's (its host names are in subjectAltName). */
+export const SERVER_COMMON_NAME = PRODUCT;
 
 /** One DER element: tag, length (up to 65535 bytes), content. */
 function tlv(tag, content) {

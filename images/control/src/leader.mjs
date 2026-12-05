@@ -57,6 +57,7 @@
 // not run again by the worker by itself.
 import { hostname } from 'node:os';
 import { AUDIT_INSTANCE, recordEvent } from './audit.mjs';
+import { PRODUCT } from './role.mjs';
 
 /** The lease's times, in milliseconds. Constants of the design, not settings. */
 export const LEASE = Object.freeze({
@@ -73,7 +74,7 @@ export const LEASE = Object.freeze({
 /** A write of a replica that does not lead (any more). */
 export class NotLeaderError extends Error {
   constructor() {
-    super('this replica of RPA Control does not lead');
+    super(`this replica of ${PRODUCT} does not lead`);
     this.name = 'NotLeaderError';
     this.code = 'not_leader';
   }

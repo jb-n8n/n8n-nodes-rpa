@@ -16,6 +16,7 @@ import { connect as tlsConnect, createServer as createTlsServer } from 'node:tls
 import { CERTIFICATE_YEARS, makeCertificates, SERVER_COMMON_NAME } from '../src/certificates.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { DEFAULT_HOST, INIT_MODES, INIT_ROOT, INIT_USAGE, initFiles, RENEW_DAYS, runInit } from '../src/init.mjs';
+import { ROLES } from '../src/role.mjs';
 import { createControl } from '../src/server.mjs';
 import { fakePool, LOOPBACK, memoryLog } from './service-helpers.js';
 import { issuedCertificate } from './tls-helpers.js';
@@ -34,7 +35,7 @@ function freshRoot() {
  * Runs init in `root` and returns its exit code, its stderr lines and whatever reached stdout (runInit is synchronous,
  * so nothing else writes to stdout meanwhile).
  */
-function init(root, args = [], { now } = {}) {
+function init(root, args = [], { now, role } = {}) {
   const lines = [];
   const written = [];
   const write = process.stdout.write;
@@ -44,7 +45,7 @@ function init(root, args = [], { now } = {}) {
   };
   let code;
   try {
-    code = runInit(args, { root, err: (line) => lines.push(line), ...(now === undefined ? {} : { now }) });
+    code = runInit(args, { root, err: (line) => lines.push(line), ...(now === undefined ? {} : { now }), ...(role === undefined ? {} : { role }) });
   } finally {
     process.stdout.write = write;
   }
@@ -222,6 +223,23 @@ test('init makes the password, the key, the certificate and ca.pem, each with it
   assert.doesNotMatch(r.stderr, /PRIVATE KEY|-----BEGIN/, 'no file content on stderr');
   assert.ok(!key.split('\n').slice(1, -2).some((line) => r.stderr.includes(line)), 'no line of the key on stderr');
   assert.equal(INIT_ROOT, '/var/lib/rpa-control');
+});
+
+test('in RPA Queue init names rpa-queue unless told otherwise, and its folders are under /var/lib/rpa-queue', () => {
+  assert.equal(DEFAULT_HOST, 'rpa-control', 'a checkout is RPA Control');
+  assert.deepEqual([ROLES.queue.defaultHost, ROLES.queue.dataRoot], ['rpa-queue', '/var/lib/rpa-queue']);
+  const root = freshRoot();
+  const r = init(root, [], { role: ROLES.queue });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, '');
+  const f = initFiles(root);
+  assert.match(r.stderr, new RegExp(`^made ${f.cert.replace(/[.\\]/g, '\\$&')}: names rpa-queue, valid until `, 'm'));
+  const [leaf] = certificatesOf(readFileSync(f.cert, 'utf8'));
+  assert.equal(leaf.subjectAltName, 'DNS:rpa-queue');
+  assert.equal(leaf.checkHost('rpa-control'), undefined, 'not the name of RPA Control');
+  const named = freshRoot();
+  assert.equal(init(named, ['--host', 'rpa-queue.example.com'], { role: ROLES.queue }).code, 0);
+  assert.equal(certificatesOf(readFileSync(initFiles(named).cert, 'utf8'))[0].subjectAltName, 'DNS:rpa-queue.example.com');
 });
 
 test('a second run changes nothing; with only ca.pem missing it copies ca.pem again from tls_cert.pem', () => {

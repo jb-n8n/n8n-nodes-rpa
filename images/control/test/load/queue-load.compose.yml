@@ -1,7 +1,28 @@
-# The work queue load test's one change to the RPA Control end-to-end stack (images/control/test/load/queue-load.sh
+# The work queue load test's changes to the RPA Control end-to-end stack (images/control/test/load/queue-load.sh
 # starts it with docker-compose.yml, docker-compose.queue.yml and deploy/test/control-e2e.compose.yml, profile desktop):
-# RPA Control's database is PostgreSQL 17, the image ci.yml's control-db job tests with, instead of the stack's 16.
+# - the service `control` runs the RPA Queue image (the Dockerfile's target queue), the image that holds the work
+#   queues, with its own entrypoint and its RPA_QUEUE_* settings only (it refuses an RPA_CONTROL_* name, so the stack's
+#   environment is replaced, not merged). The service keeps its name, so the balancer, the replicas' container names and
+#   the database stay those of the stack. Its database is the stack's control-db, empty at the start, which RPA Queue's
+#   migration then records as its own.
+# - RPA Control's database is PostgreSQL 17, the image ci.yml's control-db job tests with, instead of the stack's 16.
 # Test-only: never part of a real stack.
 services:
+  control:
+    build:
+      target: queue
+    image: n8n-rpa/rpa-queue:queue-load
+    entrypoint: ["/opt/rpa-queue/entrypoint.sh"]
+    environment: !override
+      RPA_QUEUE_PUBLIC_HOSTS: ${RPA_CONTROL_HOST:?set by queue-load.sh}:${RPA_QUEUE_CONTROL_PORT:?set by queue-load.sh}
+      RPA_QUEUE_SERVICE_LISTEN: ${RPA_QUEUE_CONTROL_PORT:?set by queue-load.sh}
+      RPA_QUEUE_SERVICE_MAX_CONNECTIONS: ${RPA_LOAD_SERVICE_MAX_CONNECTIONS:-}
+      RPA_QUEUE_DATABASE_URL: postgres://rpa_control@control-db:5432/rpa_control
+      RPA_QUEUE_DATABASE_PASSWORD_FILE: /run/secrets/rpa-control/database_password
+      RPA_QUEUE_TLS_CERT_FILE: /run/secrets/rpa-control/tls_cert.pem
+      RPA_QUEUE_TLS_KEY_FILE: /run/secrets/rpa-control/tls_key.pem
+      RPA_QUEUE_ADMIN_KEY_FILE: ${RPA_CONTROL_ADMIN_KEY_FILE:?set by queue-load.sh}
+      RPA_QUEUE_ADMIN_KEY_EXPIRES: ${RPA_CONTROL_ADMIN_KEY_EXPIRES:?set by queue-load.sh}
+
   control-db:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24

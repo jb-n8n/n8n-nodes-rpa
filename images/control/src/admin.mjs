@@ -27,7 +27,7 @@
 //                                                  oldest undelivered event, the abandoned ones, the last delivery and error
 //
 // Authentication: `Authorization: Bearer rpa_ak_…`, the break-glass admin key. It is off unless
-// RPA_CONTROL_ADMIN_KEY_FILE is set, always has an expiry (RPA_CONTROL_ADMIN_KEY_EXPIRES), is compared by its hash in
+// the ADMIN_KEY_FILE setting is set, always has an expiry (ADMIN_KEY_EXPIRES), is compared by its hash in
 // constant time, and every use is an audit event key.use, written before the action runs, with the fingerprint of the
 // key line that matched (adminKeyFingerprint), so the audit shows when the old line is no longer used. The file may
 // hold two keys, one per line, and both are accepted, so the admin key can be changed on two replicas one after the
@@ -52,12 +52,16 @@
 // replica that leads (the other passes admin requests on to it), which holds every connection.
 //
 // A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
-// first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
+// first configured public host name, as the credential in n8n takes it. Only the bare key's hash is stored.
 //
-// With the machine side off (RPA_CONTROL_MACHINES=off) the token, machine and pool routes stay behind the admin key
-// and answer 409 machines_off (ADMIN_MESSAGES.machines_off) after the key.use event, without reading the body (the
-// connection is closed after the answer); a client key that names pools or is read-only is refused 409 machines_off
-// too (client-keys.mjs). The rest works as with on; a client key's open connections are then 0 (no worker leg).
+// RPA Queue (role.mjs: no machine side) keeps the token, machine and pool routes behind the admin key and answers them
+// 409 machines_off (ADMIN_MESSAGES.machines_off) after the key.use event, without reading the body (the connection is
+// closed after the answer); a client key that names pools or is read-only is refused 409 machines_off too
+// (client-keys.mjs). A client key's open connections are then 0 (no worker leg).
+//
+// RPA Control (role.mjs: no new queues) answers POST /v1/admin/queues the same way with 409 queues_moved
+// (ADMIN_MESSAGES.queues_moved), and refuses a client key that names queues with 409 queues_moved (client-keys.mjs). The
+// queues it holds stay readable and workable: the list, the items, item resolve, the review list.
 import { createHash } from 'node:crypto';
 import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
@@ -66,6 +70,7 @@ import {
   boundClientKey, CLIENT_KEY_ERRORS, ClientKeyError, ClientKeyRequestError, createClientKey, listClientKeys, revokeClientKey, revokeClientKeyValue, rotateClientKey,
 } from './client-keys.mjs';
 import { foldName, foldSql } from './names.mjs';
+import { IMAGE_ROLE, NO_MACHINES, QUEUES_MOVED } from './role.mjs';
 import { isSecret, sameHash } from './secrets.mjs';
 import { createToken, endToken, listTokens, TokenRequestError } from './tokens.mjs';
 
@@ -73,12 +78,18 @@ import { createToken, endToken, listTokens, TokenRequestError } from './tokens.m
 export const MAX_ADMIN_BODY_BYTES = 64 * 1024;
 export { MAX_KEY_SCOPE } from './client-keys.mjs';
 
-export const ADMIN_MESSAGES = Object.freeze({
-  unauthorized: 'The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless RPA Control is configured with one, and it expires.',
-  name_taken: 'A queue of this name exists.',
-  too_large: 'The request body is larger than the admin API accepts.',
-  machines_off: 'The machine side of RPA Control is off (RPA_CONTROL_MACHINES=off), so there are no enrollment tokens, machines or pools here.',
-});
+/** The admin API's messages for a role (role.mjs): the one that names the service names the role's. */
+export function adminMessages(role) {
+  return Object.freeze({
+    unauthorized: `The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless ${role.product} is configured with one, and it expires.`,
+    name_taken: 'A queue of this name exists.',
+    too_large: 'The request body is larger than the admin API accepts.',
+    machines_off: NO_MACHINES,
+    queues_moved: QUEUES_MOVED,
+  });
+}
+/** The image's (adminRoutes uses those of the role of its config). */
+export const ADMIN_MESSAGES = adminMessages(IMAGE_ROLE);
 
 /** The 404 not_found of each admin route, naming what was not found. */
 export const NOT_FOUND_MESSAGES = Object.freeze({
@@ -324,14 +335,17 @@ export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
  *   workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number, valueConnections: (valueId: string) => number },
  *   audit?: { refusedAdmin: (address: string) => void }, now?: () => number }} options registry: the machine leg's
  *   registry, which lists machines and drops their legs; workerLeg: ends the connections of a revoked client key or
- *   value, and counts a value's; audit: counts refused requests (createAudit). With config.machines 'off' neither is
- *   used (both undefined in the service): the token, machine and pool routes answer 409 machines_off
+ *   value, and counts a value's; audit: counts refused requests (createAudit). In RPA Queue (config.role, this image's
+ *   when the config has none) neither is used (both undefined in the service): the token, machine and pool routes
+ *   answer 409 machines_off. In RPA Control queue create answers 409 queues_moved.
  */
 export function adminRoutes(admin, { pool, config, log, registry, workerLeg, audit, now = Date.now }) {
   const keyConfig = config.adminKey;
-  const machinesOff = config.machines === 'off';
+  const role = config.role ?? IMAGE_ROLE;
+  const texts = adminMessages(role);
+  const machinesOff = !role.machines;
   if (keyConfig !== undefined && now() >= Date.parse(keyConfig.expiresAt)) {
-    log.warn('the admin key expired: every admin request is refused until RPA Control is started again with RPA_CONTROL_ADMIN_KEY_EXPIRES set to a future time', { expiredAt: keyConfig.expiresAt });
+    log.warn(`the admin key expired: every admin request is refused until ${role.product} is started again with ${role.settingsPrefix}ADMIN_KEY_EXPIRES set to a future time`, { expiredAt: keyConfig.expiresAt });
   }
 
   /** The fingerprint of the key line the request used (adminKeyFingerprint), or undefined when it is not authorized. */
@@ -355,7 +369,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     const fingerprint = authorized(req);
     if (fingerprint === undefined) {
       audit?.refusedAdmin(ctx.address);
-      return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
+      return ctx.error(401, 'unauthorized', texts.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     }
     const used = await recordEvent(pool, 'key.use', {
       actor: 'admin-key', key: 'admin', fingerprint, action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok',
@@ -372,17 +386,20 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   };
   const withBody = (handler) => async (req, res, ctx) => {
     const body = await jsonBody(req);
-    if (body === undefined) return ctx.error(413, 'too_large', ADMIN_MESSAGES.too_large);
+    if (body === undefined) return ctx.error(413, 'too_large', texts.too_large);
     return handler(body, ctx);
   };
 
+  /** A route behind the key that is refused in one sentence (code: machines_off or queues_moved), after its key.use event. */
+  const refusedRoute = (code, action) => guarded(action, async (req, res, ctx) => {
+    // The body is not read: the connection is closed after the answer.
+    res.shouldKeepAlive = false;
+    return ctx.error(409, code, texts[code]);
+  });
+
   if (machinesOff) {
-    // The same routes, behind the same key, each refused in one sentence that names the setting.
-    const off = (action) => guarded(action, async (req, res, ctx) => {
-      // The body is not read: the connection is closed after the answer.
-      res.shouldKeepAlive = false;
-      return ctx.error(409, 'machines_off', ADMIN_MESSAGES.machines_off);
-    });
+    // The same routes, behind the same key, each refused in one sentence.
+    const off = (action) => refusedRoute('machines_off', action);
     admin.route('GET', '/v1/admin/tokens', off('tokens.list'));
     admin.route('POST', '/v1/admin/tokens', off('tokens.create'));
     admin.route('POST', { prefix: '/v1/admin/tokens/' }, off('tokens.revoke'));
@@ -446,7 +463,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     guarded('client-keys.create', withBody(async (body, ctx) => {
       const made = await createClientKey(pool, {
         name: body.name, pools: body.pools, queues: body.queues, audit: body.audit, readOnly: body.readOnly, expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now(),
-        machines: !machinesOff,
+        machines: role.machines, newQueues: role.newQueues,
       });
       log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
       return ctx.json(201, {
@@ -503,13 +520,13 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   admin.route(
     'POST',
     '/v1/admin/queues',
-    guarded('queues.create', withBody(async (body, ctx) => {
+    !role.newQueues ? refusedRoute('queues_moved', 'queues.create') : guarded('queues.create', withBody(async (body, ctx) => {
       if (!matchesFormat('name', body.name)) throw new BadRequest('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
       try {
         const { rows } = await pool.query('INSERT INTO queues (name) VALUES ($1) RETURNING name, created_at', [body.name]);
         return ctx.json(201, { name: rows[0].name, createdAt: iso(rows[0].created_at) });
       } catch (err) {
-        if (err?.code === '23505') return ctx.error(409, 'name_taken', ADMIN_MESSAGES.name_taken);
+        if (err?.code === '23505') return ctx.error(409, 'name_taken', texts.name_taken);
         throw err;
       }
     })),
