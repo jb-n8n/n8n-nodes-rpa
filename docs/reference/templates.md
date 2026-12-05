@@ -272,8 +272,8 @@ When the signed steps stop matching, the chat model repairs the run on the same 
 proves the repaired steps with no model, and **RPA: Approve by email** asks a person. The next run uses the new steps
 with no model call.
 
-- **Settings** holds `name`, the step list's name. **Get pending**, the run log and the alerts use it. **Run steps**
-  has the same name typed in **Bot Name**, which takes no expression.
+- **Bot Name** on **Run steps** is the one place of the bot's name, typed (it takes no expression). **Get pending**,
+  the run log and the alerts read it there.
 - **Run steps** has **Steps From** set to **An Approved Bot**. Once per run it gets the newest `active` row of
   **Bot Name** from the workflow picked in **Approved Steps Workflow**, **RPA: Approved steps**, and runs it only once
   its approval checks out ([Steps from an approved bot](operations.md#steps-from-an-approved-bot)). Pick that workflow
@@ -296,7 +296,7 @@ with no model call.
   to approve it from the approval email; AI Repair stays off until it is approved, rejected or expires. After a
   `failed` row, they say that the approved version could not be signed and that AI Repair stays off until that row is
   deleted (once the cause is fixed: the approver's email says it) or a newer version is approved.
-- **A new site**: copy the feed and change `name` and **Bot Name**, the Site Login, the **Goal** and the **ID Pattern**. With another
+- **A new site**: copy the feed and change **Bot Name**, the Site Login, the **Goal** and the **ID Pattern**. With another
   Site Login, copy **RPA: Approve by email** too, pick the new Site Login on its **Sign steps** and **Check the
   approved version**, and pick that copy on the feed's **Approve steps**.
 

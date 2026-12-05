@@ -6,7 +6,7 @@ import { APPROVER, baselineScript, bootstrapBaseline, GOAL, LOCAL, OUTPUT, polic
 import { traceLeaks, valueLeaks, type Secrets } from './leaks.js';
 
 export const PASS_CYCLE_RATE = 0.9;
-/** The step list's name: the data-feed template's Settings → name (Run steps → Options → Name). */
+/** The step list's name: the data-feed template's Run steps → Bot Name. */
 export const NAME = 'example-feed';
 /** Stands in for the RPA Site Login credential id that Sign Steps binds and Run Steps checks. */
 export const SITE_LOGIN_ID = 'eval-site-login';

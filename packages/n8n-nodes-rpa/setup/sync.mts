@@ -117,9 +117,14 @@ export function differences(have: Pick<Workflow, 'nodes' | 'connections'>, want:
  * so, or in RPA: Operations its Change if you need note.
  */
 const SETTINGS_NODES: Record<string, string[]> = {
-  'import-and-approve-a-bot': ['Settings'], 'approve-by-email': ['Settings'], 'one-time-sign-in-code': ['Settings'], 'example-scheduled-bot': ['Settings'],
+  'import-and-approve-a-bot': ['Settings'], 'approve-by-email': ['Settings'], 'one-time-sign-in-code': ['Settings'],
   'example-connection-check': ['Site to check'], operations: ['Retention days', 'Pools that follow demand'], 'coding-agent-access': ['Set by setup'],
 };
+/**
+ * Settings nodes an earlier version of a workflow had and this one has not, by stamp id: Bot Name still takes the bot's
+ * name from them (nameBefore). The scheduled bot example held it in Settings → name before Run Steps → Bot Name.
+ */
+const SETTINGS_NODES_BEFORE: Record<string, string[]> = { 'example-scheduled-bot': ['Settings'] };
 /**
  * On an RPA node, what a person sets: who approves, the switch for queue mode, and the options for their own network,
  * one-time codes, the approved steps and the pool the handed-over workflow goes to Through RPA Control.
@@ -153,8 +158,9 @@ function pickedWorkflow(v: unknown): Record<string, unknown> | string | 'express
 
 /**
  * The bot's name as the node before Steps From named it, in Options → Name: as typed, or the value of the settings
- * node field it read (`={{ $('Settings').item.json.name }}`). `expression` when that is set by an expression, or read
- * some other way; undefined when nothing is set.
+ * node field it read (`={{ $('Settings').item.json.name }}`), in a settings node of this version or an earlier one
+ * (SETTINGS_NODES_BEFORE). `expression` when that is set by an expression, or read some other way; undefined when
+ * nothing is set.
  */
 function nameBefore(raw: unknown, olds: Map<string, Record<string, any>>, settings: string[]): string | 'expression' | undefined {
   if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) return undefined;
@@ -218,6 +224,7 @@ function keepApprovedBot(n: Record<string, any>, o: Record<string, any>, olds: M
 export function keptNodes(template: Pick<Workflow, 'nodes'>, old: Pick<Workflow, 'nodes'>, id: string, notes: string[] = []): Record<string, any>[] {
   const olds = new Map<string, Record<string, any>>((Array.isArray(old.nodes) ? old.nodes : []).map((n) => [String(n?.name), n]));
   const settings = SETTINGS_NODES[id] ?? [];
+  const settingsBefore = [...settings, ...(SETTINGS_NODES_BEFORE[id] ?? [])];
   const templateNames = new Set(template.nodes.map((n) => String(n?.name)));
   return template.nodes.map((node) => {
     const n: Record<string, any> = structuredClone(node);
@@ -238,7 +245,7 @@ export function keptNodes(template: Pick<Workflow, 'nodes'>, old: Pick<Workflow,
     if (n.type === RPA) {
       for (const key of RPA_KEPT) if (op[key] !== undefined) p[key] = structuredClone(op[key]);
       for (const key of RPA_KEPT_OPTIONS) if (op.options?.[key] !== undefined) p.options = { ...p.options, [key]: structuredClone(op.options[key]) };
-      if (p.operation === 'runSteps' && p.stepsFrom === FROM_APPROVED_BOT) keepApprovedBot(n, o, olds, settings, templateNames, notes);
+      if (p.operation === 'runSteps' && p.stepsFrom === FROM_APPROVED_BOT) keepApprovedBot(n, o, olds, settingsBefore, templateNames, notes);
     }
     if (/\.emailSend$/.test(n.type)) {
       if (op.fromEmail !== undefined) p.fromEmail = op.fromEmail;

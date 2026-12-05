@@ -29,7 +29,7 @@
     },
     {
       "parameters": {
-        "content": "### Change per site\nTo copy this feed for another site, change these and nothing else:\n1. `name` in **Settings**, and the same name in **Bot Name** on **Run steps** (typed there, never an expression)\n2. the **RPA Site Login** credential on **Run steps** (and on **Sign steps** in your copy of RPA: Approve by email: the signature binds the credential), and point **Approve steps** at that copy (it signs with its own Site Login)\n3. **Goal** on **Run steps**\n4. **Options → ID Pattern** on **Run steps**",
+        "content": "### Change per site\nTo copy this feed for another site, change these and nothing else:\n1. **Bot Name** on **Run steps** (typed, never an expression)\n2. the **RPA Site Login** credential on **Run steps** (and on **Sign steps** in your copy of RPA: Approve by email: the signature binds the credential), and point **Approve steps** at that copy (it signs with its own Site Login)\n3. **Goal** on **Run steps**\n4. **Options → ID Pattern** on **Run steps**",
         "height": 340,
         "width": 420,
         "color": 2
@@ -76,20 +76,6 @@
     },
     {
       "parameters": {
-        "assignments": {
-          "assignments": [{ "id": "3d6f1a20-7b4c-4e8a-9c11-0000000002a1", "name": "name", "value": "example-feed", "type": "string" }]
-        },
-        "options": {}
-      },
-      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000207",
-      "name": "Settings",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [220, 0],
-      "notes": "The step list's name. Get pending, the run log and the alerts read it here. Run steps → Bot Name holds the same name, typed."
-    },
-    {
-      "parameters": {
         "resource": "table",
         "operation": "create",
         "tableName": "playwright_runs",
@@ -109,7 +95,7 @@
         "workflowId": { "__rl": true, "mode": "list", "value": "", "cachedResultName": "RPA: Approved steps" },
         "workflowInputs": {
           "mappingMode": "defineBelow",
-          "value": { "name": "={{ $('Settings').item.json.name }}", "want": "versions" },
+          "value": { "name": "={{ $('Run steps').params.botName }}", "want": "versions" },
           "matchingColumns": [],
           "schema": [
             { "id": "name", "displayName": "name", "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "type": "string", "removed": false },
@@ -126,7 +112,7 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [440, 0],
-      "notes": "From RPA: Approved steps (pick it in Workflow): every version of this name with its status, without its steps. Run steps' AI Repair, the alert and Stop and Error read from it the version in use and the versions that hold AI Repair: pending (waiting for approval) and failed (approved, but Sign steps in RPA: Approve by email could not sign them). None: one empty item."
+      "notes": "From RPA: Approved steps (pick it in Workflow): every version of the bot named in Run steps → Bot Name, with its status, without its steps. Run steps' AI Repair, the alert and Stop and Error read from it the version in use and the versions that hold AI Repair: pending (waiting for approval) and failed (approved, but Sign steps in RPA: Approve by email could not sign them). None: one empty item."
     },
     {
       "parameters": {
@@ -154,7 +140,7 @@
       "position": [900, 0],
       "executeOnce": true,
       "onError": "continueErrorOutput",
-      "notes": "Gets the approved version of Bot Name itself, once per schedule (Execute Once), however many versions Get pending gives. Outputs: Data (0), Repaired Steps (1), error (2)."
+      "notes": "Gets the approved version of Bot Name itself, once per schedule (Execute Once), however many versions Get pending gives. Bot Name is the one place the bot's name is set: Get pending, the run log and the alerts read it here. Outputs: Data (0), Repaired Steps (1), error (2)."
     },
     {
       "parameters": { "model": { "__rl": true, "mode": "id", "value": "claude-sonnet-5-5" }, "options": {} },
@@ -172,7 +158,7 @@
         "columns": {
           "mappingMode": "defineBelow",
           "value": {
-            "name": "={{ $('Settings').item.json.name }}",
+            "name": "={{ $('Run steps').params.botName }}",
             "lane": "={{ $json.lane }}",
             "version": "={{ $json.version ?? 0 }}",
             "hash": "={{ $json.hash ?? '' }}",
@@ -235,9 +221,9 @@
         "operation": "send",
         "fromEmail": "n8n-rpa@localhost",
         "toEmail": "",
-        "subject": "=RPA {{ $json.details?.code || 'config_error' }} on {{ $('Settings').item.json.name }}",
+        "subject": "=RPA {{ $json.details?.code || 'config_error' }} on {{ $('Run steps').params.botName }}",
         "emailFormat": "text",
-        "text": "={{ $json.details?.code || 'config_error' }} on {{ $('Settings').item.json.name }} (steps v{{ $json.details?.version ?? 'none' }}, {{ $json.details?.lane ?? 'n/a' }} lane)\n\n{{ $json.message ?? $json.error }}{{ ((w) => (w ? '\\n' + w : ''))(((rows, inUse) => ((waiting, failed) => [waiting.length ? 'Steps version ' + Math.max(...waiting.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.' + ' To approve them, open the approval email that RPA: Approve by email sent and click Approve; the next run uses them.' : '', failed.length ? 'Steps version ' + Math.max(...failed.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' were approved but could not be signed (RPA: Approve by email mailed the approver why), so AI Repair is off: a new repair would fail the same way.' + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.' : ''].filter((x) => x).join(' '))(rows.filter((r) => r.status === 'pending' && DateTime.fromISO(r.expiresAt) > $now), rows.filter((r) => r.status === 'failed' && !(Number(r.version) <= inUse))))(($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []), Math.max(0, ...($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []).filter((r) => r.status === 'active').map((r) => Number(r.version) || 0)))) }}\nWhat to do: {{ $json.details?.guidance || 'see docs/reference/errors.md in the n8n-nodes-rpa repository.' }}\nExecution: {{ $execution.id }}\n\nThe error codes are explained in docs/reference/errors.md in the n8n-nodes-rpa repository.",
+        "text": "={{ $json.details?.code || 'config_error' }} on {{ $('Run steps').params.botName }} (steps v{{ $json.details?.version ?? 'none' }}, {{ $json.details?.lane ?? 'n/a' }} lane)\n\n{{ $json.message ?? $json.error }}{{ ((w) => (w ? '\\n' + w : ''))(((rows, inUse) => ((waiting, failed) => [waiting.length ? 'Steps version ' + Math.max(...waiting.map((r) => Number(r.version) || 0)) + ' for ' + $('Run steps').params.botName + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.' + ' To approve them, open the approval email that RPA: Approve by email sent and click Approve; the next run uses them.' : '', failed.length ? 'Steps version ' + Math.max(...failed.map((r) => Number(r.version) || 0)) + ' for ' + $('Run steps').params.botName + ' were approved but could not be signed (RPA: Approve by email mailed the approver why), so AI Repair is off: a new repair would fail the same way.' + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.' : ''].filter((x) => x).join(' '))(rows.filter((r) => r.status === 'pending' && DateTime.fromISO(r.expiresAt) > $now), rows.filter((r) => r.status === 'failed' && !(Number(r.version) <= inUse))))(($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []), Math.max(0, ...($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []).filter((r) => r.status === 'active').map((r) => Number(r.version) || 0)))) }}\nWhat to do: {{ $json.details?.guidance || 'see docs/reference/errors.md in the n8n-nodes-rpa repository.' }}\nExecution: {{ $execution.id }}\n\nThe error codes are explained in docs/reference/errors.md in the n8n-nodes-rpa repository.",
         "options": { "fileAttachments": "={{ [$binary.trace ? 'trace' : '', $binary.screenshot ? 'screenshot' : ''].filter(Boolean).join(',') }}" }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000215",
@@ -247,7 +233,7 @@
       "position": [1180, 160]
     },
     {
-      "parameters": { "mode": "raw", "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))(((j) => ({ name: $('Settings').item.json.name, code: j.details?.code || 'config_error', message: ((m) => (m.length > 1000 ? m.slice(0, 999).join('') + '…' : m.join('')))(Array.from(String(j.message ?? ''))), guidance: j.details?.guidance ?? '', file: '', account: j.details?.account ?? '', lane: j.details?.lane ?? '', version: j.details?.version ?? 0, hash: j.details?.hash ?? '', confirmed: false, rowCount: 0, durationMs: j.details?.durationMs ?? 0, llmTokens: j.details?.llmTokens ?? 0, executionId: $execution.id }))($('Run steps').item.json), ((have) => (have.length ? have : ['name', 'lane', 'version', 'hash', 'confirmed', 'rowCount', 'durationMs', 'llmTokens', 'code', 'executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name))) }}", "options": {} },
+      "parameters": { "mode": "raw", "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))(((j) => ({ name: $('Run steps').params.botName, code: j.details?.code || 'config_error', message: ((m) => (m.length > 1000 ? m.slice(0, 999).join('') + '…' : m.join('')))(Array.from(String(j.message ?? ''))), guidance: j.details?.guidance ?? '', file: '', account: j.details?.account ?? '', lane: j.details?.lane ?? '', version: j.details?.version ?? 0, hash: j.details?.hash ?? '', confirmed: false, rowCount: 0, durationMs: j.details?.durationMs ?? 0, llmTokens: j.details?.llmTokens ?? 0, executionId: $execution.id }))($('Run steps').item.json), ((have) => (have.length ? have : ['name', 'lane', 'version', 'hash', 'confirmed', 'rowCount', 'durationMs', 'llmTokens', 'code', 'executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name))) }}", "options": {} },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000216",
       "name": "Log failed run",
       "type": "n8n-nodes-base.set",
@@ -292,7 +278,7 @@
       "notes": "If the row cannot be written, the run still stops as failed."
     },
     {
-      "parameters": { "errorType": "errorMessage", "errorMessage": "={{ ((r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.'))(((j, w) => ({ code: j.details?.code || 'config_error', name: $('Settings').first().json.name, message: ((m) => (w === '' ? m : m === '' ? w : m + (/[.!?…]$/.test(m) ? '' : '.') + ' ' + w))(String(j.message ?? '')), guidance: j.details?.guidance ?? '' }))($('Run steps').first(2).json, ((rows, inUse) => ((waiting, failed) => [waiting.length ? 'Steps version ' + Math.max(...waiting.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.' + ' To approve them, open the approval email that RPA: Approve by email sent and click Approve; the next run uses them.' : '', failed.length ? 'Steps version ' + Math.max(...failed.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' were approved but could not be signed (RPA: Approve by email mailed the approver why), so AI Repair is off: a new repair would fail the same way.' + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.' : ''].filter((x) => x).join(' '))(rows.filter((r) => r.status === 'pending' && DateTime.fromISO(r.expiresAt) > $now), rows.filter((r) => r.status === 'failed' && !(Number(r.version) <= inUse))))(($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []), Math.max(0, ...($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []).filter((r) => r.status === 'active').map((r) => Number(r.version) || 0))))) }}" },
+      "parameters": { "errorType": "errorMessage", "errorMessage": "={{ ((r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.'))(((j, w) => ({ code: j.details?.code || 'config_error', name: $('Run steps').params.botName, message: ((m) => (w === '' ? m : m === '' ? w : m + (/[.!?…]$/.test(m) ? '' : '.') + ' ' + w))(String(j.message ?? '')), guidance: j.details?.guidance ?? '' }))($('Run steps').first(2).json, ((rows, inUse) => ((waiting, failed) => [waiting.length ? 'Steps version ' + Math.max(...waiting.map((r) => Number(r.version) || 0)) + ' for ' + $('Run steps').params.botName + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.' + ' To approve them, open the approval email that RPA: Approve by email sent and click Approve; the next run uses them.' : '', failed.length ? 'Steps version ' + Math.max(...failed.map((r) => Number(r.version) || 0)) + ' for ' + $('Run steps').params.botName + ' were approved but could not be signed (RPA: Approve by email mailed the approver why), so AI Repair is off: a new repair would fail the same way.' + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.' : ''].filter((x) => x).join(' '))(rows.filter((r) => r.status === 'pending' && DateTime.fromISO(r.expiresAt) > $now), rows.filter((r) => r.status === 'failed' && !(Number(r.version) <= inUse))))(($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []), Math.max(0, ...($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : []).filter((r) => r.status === 'active').map((r) => Number(r.version) || 0))))) }}" },
       "id": "3d6f1a20-7b4c-4e8a-9c11-00000000021a",
       "name": "Stop and Error",
       "type": "n8n-nodes-base.stopAndError",
@@ -302,8 +288,7 @@
     }
   ],
   "connections": {
-    "Every 6 hours": { "main": [[{ "node": "Settings", "type": "main", "index": 0 }]] },
-    "Settings": { "main": [[{ "node": "Create run log table", "type": "main", "index": 0 }, { "node": "Get pending", "type": "main", "index": 0 }]] },
+    "Every 6 hours": { "main": [[{ "node": "Create run log table", "type": "main", "index": 0 }, { "node": "Get pending", "type": "main", "index": 0 }]] },
     "Get pending": { "main": [[{ "node": "Run steps", "type": "main", "index": 0 }]] },
     "Chat model": { "ai_languageModel": [[{ "node": "Run steps", "type": "ai_languageModel", "index": 0 }]] },
     "Run steps": {

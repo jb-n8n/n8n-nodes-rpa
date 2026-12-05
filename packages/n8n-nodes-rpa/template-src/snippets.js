@@ -1024,7 +1024,8 @@ const VERSION_IN_USE =
 // The steps of this feed's name that hold AI Repair, as sentences: the newest version that waits for approval (an
 // unexpired pending row, as Run steps' AI Repair reads it), why AI Repair is off and how to approve it; and the newest
 // version that was approved but could not be signed (a failed row newer than the version in use), why AI Repair is off
-// and how to let it repair again. '' when neither holds. The scheduled bot example, Alert on failure and Stop and Error.
+// and how to let it repair again, with the bot's name as Run steps → Bot Name holds it. '' when neither holds. The
+// scheduled bot example, Alert on failure and Stop and Error.
 const REPAIR_WAITING =
   (
     (rows, inUse) => (
@@ -1033,7 +1034,7 @@ const REPAIR_WAITING =
           ? 'Steps version '
             + Math.max(...waiting.map((r) => Number(r.version) || 0))
             + ' for '
-            + $('Settings').first().json.name
+            + $('Run steps').params.botName
             + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.'
             + ' To approve them, open the approval email that RPA: Approve by email sent and click Approve; the next run uses them.'
           : '',
@@ -1041,7 +1042,7 @@ const REPAIR_WAITING =
           ? 'Steps version '
             + Math.max(...failed.map((r) => Number(r.version) || 0))
             + ' for '
-            + $('Settings').first().json.name
+            + $('Run steps').params.botName
             + ' were approved but could not be signed (RPA: Approve by email mailed the approver why), so AI Repair is off: a new repair would fail the same way.'
             + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.'
           : ''

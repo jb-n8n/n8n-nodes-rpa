@@ -8,7 +8,7 @@ import { approvedStepsCall, approvedStepsPicker, RUN_TABLE, RUN_TABLE_COLUMNS, R
 import { FAILURE_SENTENCE } from '../nodes/Playwright/import/workflow.js';
 import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness } from './harness.js';
-import { COLOUR, DATA_TABLE, FILES, NODE_TYPE, SETTINGS_NAME, STICKY, byName, evaluate, load, stamp, loadInN8n, render, sticky, table, targets } from './template-harness.js';
+import { BOT_NAME, COLOUR, DATA_TABLE, FILES, NODE_TYPE, STICKY, byName, evaluate, load, stamp, loadInN8n, render, sticky, table, targets } from './template-harness.js';
 
 /** Get pending's versions (RPA: Approved steps, want versions), less the empty item: FEED_VERSIONS in template-src/snippets.js. */
 const VERSIONS = "($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.status) : [])";
@@ -33,9 +33,10 @@ describe('example-scheduled-bot.json', () => {
     // The workflow that runs the bot checks approvals and never holds the key that makes them.
     expect(map).not.toContain('**RPA Step Signing**: Run steps');
     const checklist = sticky(t, 'Change per site').content;
-    for (const s of ['`name` in **Settings**', '**RPA Site Login**', '**Goal**', '**Options → ID Pattern**', 'nothing else']) expect(checklist).toContain(s);
-    // Bot Name takes no expression: the name is typed in it too, and the checklist says so where it names Settings.
-    expect(checklist).toContain('1. `name` in **Settings**, and the same name in **Bot Name** on **Run steps** (typed there, never an expression)');
+    for (const s of ['**Bot Name**', '**RPA Site Login**', '**Goal**', '**Options → ID Pattern**', 'nothing else']) expect(checklist).toContain(s);
+    // The bot's name is set in one place, Bot Name, which takes no expression.
+    expect(checklist).toContain('1. **Bot Name** on **Run steps** (typed, never an expression)\n');
+    expect(checklist).not.toContain('Settings');
     // A different Site Login needs its own copy of RPA: Approve by email, and the copy's Approve steps must call it.
     expect(checklist).toContain('in your copy of RPA: Approve by email: the signature binds the credential), and point **Approve steps** at that copy (it signs with its own Site Login)');
     // The workflows have names, not the numbers they had up to 0.2.0.
@@ -50,11 +51,10 @@ describe('example-scheduled-bot.json', () => {
     // Accepted risk: the version Run steps expects comes from the table it guards, so a table editor can roll back.
     expect(sticky(t, 'Why signed steps').content).toContain('Anyone who can edit the playwright_steps table can switch the feed back to an earlier approved version.');
   });
-  it('Every 6 hours → Settings → Get pending → Run steps, with the chat model on the Model input', () => {
-    expect(targets(t, 'Every 6 hours')).toEqual([['Settings']]);
+  it('Every 6 hours → Get pending → Run steps, with the chat model on the Model input', () => {
     // The top branch first (v1 order): the run log's table, created when it is missing, then the feed. No steps table:
     // the approved steps come from RPA: Approved steps.
-    expect(targets(t, 'Settings')).toEqual([['Create run log table', 'Get pending']]);
+    expect(targets(t, 'Every 6 hours')).toEqual([['Create run log table', 'Get pending']]);
     expect(targets(t, 'Create run log table')).toEqual([]);
     expect(byName(t, 'Create run log table').position[1]).toBeLessThan(byName(t, 'Get pending').position[1]);
     expect(JSON.stringify(t.nodes.filter((n) => n.type === DATA_TABLE))).not.toContain(STEPS_TABLE);
@@ -62,16 +62,31 @@ describe('example-scheduled-bot.json', () => {
     // No node before Run steps reads the active row: Run steps gets it itself.
     expect(t.nodes.map((n) => n.name)).not.toContain('Get active steps');
     expect(targets(t, 'Chat model', 'ai_languageModel')).toEqual([['Run steps']]);
-    expect(byName(t, 'Settings').parameters).toMatchObject({ assignments: { assignments: [{ name: 'name', value: 'example-feed', type: 'string' }] } });
-    // Bot Name holds the name Settings holds, typed (it takes no expression).
-    expect(run.parameters.botName).toBe((byName(t, 'Settings').parameters as { assignments: { assignments: { value: unknown }[] } }).assignments.assignments[0].value);
   });
-  it('Get pending: RPA: Approved steps asked for every version of the Settings name, without its steps', () => {
+  it("the bot's name is set in one place, Run steps → Bot Name: no Settings node, and every node that names the bot reads it there", () => {
+    expect(t.nodes.map((n) => n.name)).not.toContain('Settings');
+    const text = JSON.stringify(t.nodes);
+    // No node reads a Settings node, nor a name from any node's output.
+    expect(text).not.toContain("$('Settings')");
+    expect(text).not.toMatch(/\.json\.name\b/);
+    // Every read of a bot's name is Run steps → Bot Name: Get pending 1, Log run 1, Alert on failure 4 (subject, text and
+    // the two waiting sentences), Log failed run 1, Stop and Error 3.
+    expect(text.match(/\.params\.botName/g)).toHaveLength(10);
+    expect(text.split(BOT_NAME)).toHaveLength(11);
+    const reads = Object.fromEntries(t.nodes.map((n) => [n.name, JSON.stringify(n.parameters).split(BOT_NAME).length - 1]).filter(([, k]) => k));
+    expect(reads).toEqual({ 'Get pending': 1, 'Log run': 1, 'Alert on failure': 4, 'Log failed run': 1, 'Stop and Error': 3 });
+    expect(table(byName(t, 'Log run')).columns?.value?.name).toBe(`={{ ${BOT_NAME} }}`);
+    expect(String(byName(t, 'Log failed run').parameters.jsonOutput)).toContain(`name: ${BOT_NAME},`);
+    expect(String(byName(t, 'Stop and Error').parameters.errorMessage)).toContain(`name: ${BOT_NAME},`);
+    // Bot Name itself is typed (it takes no expression).
+    expect(run.parameters.botName).toBe('example-feed');
+  });
+  it('Get pending: RPA: Approved steps asked for every version of the bot named in Run steps → Bot Name, without its steps', () => {
     const n = byName(t, 'Get pending');
     expect(n).toMatchObject({ type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2 });
-    expect(n.parameters).toEqual(approvedStepsCall(undefined, `={{ ${SETTINGS_NAME} }}`, 'versions'));
+    expect(n.parameters).toEqual(approvedStepsCall(undefined, `={{ ${BOT_NAME} }}`, 'versions'));
   });
-  it('Run steps runs an approved bot: Bot Name typed as Settings has it, RPA: Approved steps to pick, nothing mapped from a row, once per run, AI Repair off while a version holds it', () => {
+  it('Run steps runs an approved bot: Bot Name typed, RPA: Approved steps to pick, nothing mapped from a row, once per run, AI Repair off while a version holds it', () => {
     expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2, onError: 'continueErrorOutput', executeOnce: true });
     expect(run.parameters).toEqual({
       ...stamp('scheduledBot'),
@@ -147,13 +162,13 @@ describe('example-scheduled-bot.json', () => {
     expect(table(byName(t, 'Log run'))).toMatchObject({ operation: 'insert', dataTableId: { value: RUN_TABLE }, columns: { mappingMode: 'defineBelow' } });
     // Only the first ten columns: a table made by an earlier version has them, so the data feed never fails on one.
     expect(Object.keys(table(byName(t, 'Log run')).columns?.value ?? {})).toEqual(RUN_TABLE_FIRST_COLUMNS.map((c) => c.name));
-    const settings = { name: 'example-feed' };
     /** The columns Create run log table reports: every column of a new table, unless another list is given. */
     const row = (name: string, json: IDataObject, runItem: IDataObject = json, columns: unknown = RUN_TABLE_COLUMNS) => {
       const scope = {
         $json: json, $execution: { id: 'exec-9' },
         $: (node: string) => ({
-          item: { json: node === 'Settings' ? settings : node === 'Run steps' ? runItem : {} },
+          item: { json: node === 'Run steps' ? runItem : {} },
+          params: node === 'Run steps' ? run.parameters : {},
           first: () => ({ json: node === 'Create run log table' ? { name: RUN_TABLE, columns } : {} }),
         }),
       };
@@ -206,9 +221,9 @@ describe('example-scheduled-bot.json', () => {
     expect((config.details as IDataObject).configError).toBe(true);
     expect(row('Log failed run', { success: true }, config)).toMatchObject({ code: 'config_error', version: 0, hash: '', lane: '', durationMs: 0, llmTokens: 0 });
   });
-  it('Alert on failure names the code (config_error for configuration errors), the Settings name and the message', () => {
+  it('Alert on failure names the code (config_error for configuration errors), the bot in Run steps → Bot Name and the message', () => {
     const p = byName(t, 'Alert on failure').parameters as { subject: string; text: string; options: { fileAttachments: string } };
-    const scope = (json: IDataObject) => ({ $json: json, $execution: { id: 'exec-9' }, $binary: {}, $: () => ({ item: { json: { name: 'example-feed' } } }) });
+    const scope = (json: IDataObject) => ({ $json: json, $execution: { id: 'exec-9' }, $binary: {}, $: (node: string) => ({ params: node === 'Run steps' ? run.parameters : {} }) });
     const drift = { error: 'drift_detected: Open the list: no match', message: 'Open the list: no match', details: { code: 'drift_detected', version: 3, lane: 'script' } };
     expect(render(p.subject, scope(drift))).toBe('RPA drift_detected on example-feed');
     expect(render(p.text, scope(drift))).toMatch(/^drift_detected on example-feed \(steps v3, script lane\)\n\nOpen the list: no match\n/);
@@ -230,10 +245,11 @@ describe('example-scheduled-bot.json', () => {
       $json: json, $execution: { id: 'exec-9' }, $binary: {}, $now: NOW, DateTime: { fromISO: (v: unknown) => new Date(String(v)) },
       $: (node: string) => ({
         isExecuted: true,
-        item: { json: node === 'Settings' ? { name: 'example-feed' } : json },
+        item: { json },
+        params: node === 'Run steps' ? run.parameters : {},
         first: (branch?: number) => {
           if (node === 'Run steps') expect(branch).toBe(2);
-          return { json: node === 'Settings' ? { name: 'example-feed' } : json };
+          return { json };
         },
         all: () => (node === 'Get pending' ? pending : []).map((p) => ({ json: p })),
       }),
@@ -280,15 +296,15 @@ describe('example-scheduled-bot.json', () => {
       expect(render(alert, scope(plain, []))).toContain('\nWhat to do: see docs/reference/errors.md in the n8n-nodes-rpa repository.\n');
     });
   });
-  it('needs at most 10 working nodes: stickies, the chat model, the table creation and the destination placeholder not counted', () => {
+  it('needs at most 9 working nodes: stickies, the chat model, the table creation and the destination placeholder not counted', () => {
     const working = t.nodes
       .filter((n) => ![STICKY, '@n8n/n8n-nodes-langchain.lmChatAnthropic', 'n8n-nodes-base.noOp'].includes(n.type) && (n.parameters as { operation?: string }).operation !== 'create')
       .map((n) => n.name);
     expect(working.sort()).toEqual([
-      'Alert on failure', 'Approve steps', 'Every 6 hours', 'Get pending', 'Log failed run', 'Log run', 'Run steps', 'Settings', 'Stop and Error', 'Write failed run row',
+      'Alert on failure', 'Approve steps', 'Every 6 hours', 'Get pending', 'Log failed run', 'Log run', 'Run steps', 'Stop and Error', 'Write failed run row',
     ]);
-    // 18 nodes in total: 5 stickies, the chat model, the 10 working nodes, the run log's table creation and the destination placeholder.
-    expect(t.nodes).toHaveLength(18);
+    // 17 nodes in total: 5 stickies, the chat model, the 9 working nodes, the run log's table creation and the destination placeholder.
+    expect(t.nodes).toHaveLength(17);
     expect(t.nodes.filter((n) => n.type === STICKY)).toHaveLength(5);
     expect(t.nodes.filter((n) => n.type === 'n8n-nodes-base.noOp').map((n) => n.name)).toEqual(['Send data to destination']);
   });

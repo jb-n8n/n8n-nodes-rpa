@@ -11,7 +11,7 @@
     (
       (j, w) => ({
         code: j.details?.code || 'config_error',
-        name: $('Settings').first().json.name,
+        name: $('Run steps').params.botName,
         message: (
           (m) => (
             w === ''

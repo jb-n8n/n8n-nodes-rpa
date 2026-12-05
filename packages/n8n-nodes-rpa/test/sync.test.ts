@@ -153,7 +153,7 @@ describe('what counts as a change somebody made, and what an update keeps', () =
     };
     const run = (nodes: Record<string, any>[]) => byName({ nodes, connections: {} }, 'Run steps');
 
-    it('the shape before Steps From becomes the new one: the workflow picked on Get active steps goes into Approved Steps Workflow, the name in Settings into Bot Name', () => {
+    it('the shape before Steps From becomes the new one: the workflow picked on Get active steps goes into Approved Steps Workflow, the name in Settings (which this version has not) into Bot Name', () => {
       const w = was030();
       expect(byName(w, 'Run steps').parameters.signature).toMatch(/^=\{\{ \$\('Get active steps'\)/);
       byName(w, 'Settings').parameters.assignments.assignments[0].value = 'my-feed';
@@ -166,11 +166,11 @@ describe('what counts as a change somebody made, and what an update keeps', () =
       for (const key of ['steps', 'requireSignedSteps', 'signature', 'approvedBy']) expect(run(nodes).parameters).not.toHaveProperty(key);
       expect(run(nodes).parameters.options).not.toHaveProperty('expectedVersion');
       expect(run(nodes).parameters.options).not.toHaveProperty('name');
-      // Settings keeps its name, and Get pending the workflow picked on it.
-      expect(byName({ nodes, connections: {} }, 'Settings').parameters.assignments.assignments[0].value).toBe('my-feed');
+      // The Settings node goes: Bot Name is the one place of the bot's name now. Get pending keeps the workflow picked on it.
+      expect(nodes.map((n) => n.name)).not.toContain('Settings');
       expect(byName({ nodes, connections: {} }, 'Get pending').parameters.workflowId).toEqual(READER_PICKED);
       expect(notes).toEqual([]);
-      // As this version ships it, nothing picked yet: Bot Name as Settings has it, Approved Steps Workflow unpicked.
+      // As 0.3.0 shipped it, nothing picked yet: Bot Name as its Settings had it, Approved Steps Workflow unpicked.
       const fresh = keepOf(bot)(to, asInstalled(RELEASES['0.3.0'][SHIPPED_WORKFLOWS[bot].id], 'w-new'));
       expect(run(fresh).parameters).toMatchObject({ botName: 'example-feed', approvedStepsWorkflow: run(to.nodes).parameters.approvedStepsWorkflow });
     });

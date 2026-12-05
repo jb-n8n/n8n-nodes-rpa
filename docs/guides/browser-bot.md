@@ -295,7 +295,7 @@ changes.
 
 ## Next
 
-- Your own site in the data feed: copy it, then change `name` in **Settings**, and on **Run steps** the same name in
-  **Bot Name**, the Site Login, the **Goal** and **Options → ID Pattern (Regex)** ([Templates](../reference/templates.md#rpa-example-scheduled-bot-with-self-repair)).
+- Your own site in the data feed: copy it, then change on **Run steps** the **Bot Name**, the Site Login, the
+  **Goal** and **Options → ID Pattern (Regex)** ([Templates](../reference/templates.md#rpa-example-scheduled-bot-with-self-repair)).
 - What each operation and step does: [Operations](../reference/operations.md), [Steps](../reference/steps.md).
 - When a run fails: [Errors](../reference/errors.md).
