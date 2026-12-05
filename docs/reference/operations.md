@@ -43,7 +43,8 @@ The node's version is not part of what is signed. The node's **Settings** tab na
 | **Wait Until** | Load | Load, DOM Content Loaded or Network Idle. Network Idle can hang on pages that keep polling. |
 | **Wait for Element** | none | An element waited for before acting. |
 | **Timeout (Seconds)** | 30 | Per step. |
-| **Max Seconds** | 180 | The whole run, at most 600. |
+| **Max Seconds** | 180 | The whole run, at most 600. It starts once the run has a browser session. |
+| **Wait for a Free Browser Session (Seconds)** | 300 | How long the run waits when every session of the browser service is in use, 0 to 600. 0 means one try and no waiting. The wait does not count against **Max Seconds**. If no session is free by then, nothing runs and the item fails `busy` with `(no_free_session)`. Cancelling the execution stops the wait at once. |
 | **Viewport** | 1280 x 800 | Width 320 to 3840, height 240 to 2160. |
 | **Also Allow These Sites** | empty | Other hosts the page may open or load files from, separated by commas. No wildcards. |
 | **Allow Private Network** | off | Allow addresses on your own network for the allowed sites. Set it directly: an expression is refused. |
@@ -134,7 +135,7 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
 | **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
-| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. |
+| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. |
 
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
 **Desktop Connection** is **Through RPA Control**), **RPA Site Login** (optional,
@@ -188,7 +189,7 @@ asks it for a free machine ([Desktop bots through RPA Control](../install/rpa-co
 |---|---|
 | **Desktop Connection** | **Direct** (the default): n8n connects to the desktop runner of one machine, with the **RPA Desktop Runner** credential. **Through RPA Control**: n8n asks RPA Control for a machine, with the **RPA Control** credential. A node saved before this field existed is Direct. |
 | **Machine or Pool** | Through RPA Control. **A Pool** (the default): any free machine of the pool in **Pool Name**. **One Machine**: the machine in **Machine Name**, and the run waits for it only. The names are RPA Control's, as `control machines` lists them. |
-| **Wait for a Free Machine (Seconds)** | Through RPA Control: how long the run waits when every machine it may use is busy, 300 by default, at most 3,600. If none is free by then, nothing runs and the item fails `busy` with `(no_free_machine)`. An RPA Control that does not answer is tried again within the wait. The steps still get **Options → Max Seconds** after the wait, within 10 minutes in all. |
+| **Wait for a Free Machine (Seconds)** | Through RPA Control: how long the run waits when every machine it may use is busy, 300 by default, at most 3,600. If none is free by then, nothing runs and the item fails `busy` with `(no_free_machine)`. An RPA Control that does not answer is tried again within the wait. The wait and the run together last at most 600 seconds, whatever the field says: the steps get **Options → Max Seconds** after the wait, or what is left of the 600 seconds when that is less. |
 
 The **RPA Control** credential:
 
@@ -335,7 +336,9 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
   rows is checked with the `idPattern` its steps state ([ID Pattern](steps.md#id-pattern)).
 - **Options**: **Variables**, **One-Time Code Workflow**, **Code Timeout (Seconds)** (120) and **Login Breaker Reset Key**, as in
   Run Steps, and the quick operations' **Timeout (Seconds)**, **Max Seconds**, **Viewport**, **Also Allow These
-  Sites**, **Allow Private Network**, **Debug Trace** and **Max Items**. **Approved Steps Workflow**: **RPA: Approved
+  Sites**, **Allow Private Network**, **Debug Trace** and **Max Items**. It has no **Wait for a Free Browser
+  Session**: someone waits at the import form, so an import waits up to 60 seconds for a browser session, before its
+  **Max Seconds**. **Approved Steps Workflow**: **RPA: Approved
   steps**, which the workflow file's **Get active steps** calls for the approved steps ([Templates](templates.md#rpa-approved-steps)); the setup
   command sets it, and left empty it is picked on that node. **Try Only** and **Sign-Ins Per Hour**: for coding agents
   ([AGENTS.md](../../AGENTS.md)). **Version**: the version the steps get (1 for a new bot). **Approved Before Hand-Over**: on
