@@ -160,18 +160,18 @@ to check them against says `false` and succeeds. A count that does not match fai
 Run Steps and Import Steps have **Runs On**. It only chooses which credential slots and fields the node shows: on Run
 Steps, **A Windows desktop app** also hides **Start URL**, **Expected File (First Version)** and **Share Login Breaker
 Across Workers**, which a desktop run never reads, and **A browser** hides the desktop fields (**Desktop Connection**,
-**One Session for All Items**, **Show the Model Screenshots**). On Run Steps, **A Windows desktop app** also hides the
-options a desktop run never reads (Viewport, Login Breaker Reset Key, Debug Trace) and those it refuses (ID Pattern,
-Stated Total Pattern, Required Fields, Text That Means No Results, Deliver Unconfirmed Rows). On Import Steps it hides
-Viewport, Login Breaker Reset Key and Debug Trace too: with no browser and no Site Login, a desktop import tries and
-replays nothing, and the workflow file it writes does not carry them. Also Allow These Sites, Allow Private Network,
-One-Time Code Workflow and Code Timeout still show on both: a desktop run does not read them, but a desktop import
-writes them into the browser **Run steps** of its workflow file. n8n leaves out the value of a field it hides, also
-when the node runs, so a desktop node saved with one of these options runs without it, and a refused option no longer
-stops it. With **Browser and desktop apps**, they all show, and desktop steps still refuse the ones they refused
-before. The steps
-themselves decide where they run: desktop steps run on the desktop runner and browser steps in a browser, whatever it
-says. Type it. An expression shows every slot.
+**One Session for All Items**, **Show the Model Screenshots**).
+
+**A Windows desktop app** also hides the options that do nothing there. On Run Steps: Viewport, Login Breaker Reset
+Key, Debug Trace, the row checks (ID Pattern, Stated Total Pattern, Required Fields, Text That Means No Results) and
+Deliver Unconfirmed Rows. On Import Steps: Viewport, Login Breaker Reset Key and Debug Trace. Also Allow These Sites,
+Allow Private Network, One-Time Code Workflow and Code Timeout still show on both, because a desktop import writes them
+into the browser **Run steps** of its workflow file. n8n leaves out the value of a hidden option, also when the node
+runs: a desktop node saved with a row check or with Deliver Unconfirmed Rows was refused before, and now runs without
+it. With **Browser and desktop apps** every option shows, and desktop steps refuse the same options as before.
+
+The steps themselves decide where they run: desktop steps run on the desktop runner and browser steps in a browser,
+whatever Runs On says. Type it. An expression shows every slot.
 
 | Runs On | Run Steps shows | Import Steps shows |
 |---|---|---|

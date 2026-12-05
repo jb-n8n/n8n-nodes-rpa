@@ -45,6 +45,12 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   answer, a freed session going to a waiting run, a stop with sessions open) and a sizing rule from them. The new
   workflow `browser-load` measures them weekly and on demand.
 - `make -C deploy check` also checks the alert rules, and needs `promtool` for it.
+- A Run Steps node set to **A Windows desktop app** no longer offers the options that do nothing there: Viewport, Login
+  Breaker Reset Key, Debug Trace, the row checks and Deliver Unconfirmed Rows. Import Steps set to it no longer offers
+  Viewport, Login Breaker Reset Key and Debug Trace. n8n leaves out the value of a hidden option, so a desktop node
+  saved with a row check or with Deliver Unconfirmed Rows, which was refused before, now runs without it.
+- Run Steps shows a hint when a run did not use the RPA Step Signing credential attached to it, and says to take it
+  off the node.
 - The load workflows start on their own branch prefixes: `load/queue**` for `queue-load`, `load/browser**` for
   `browser-load`.
 - A browser run that finds no free session within the wait fails with `busy` (`details.cause` `no_free_session`,
