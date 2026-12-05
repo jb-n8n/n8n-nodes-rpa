@@ -220,7 +220,7 @@ function refusal(where: string, target: string, waitSeconds: number, input: { co
       message = 'RPA Control did not accept the client key (unauthorized): check the RPA Control credential.';
       break;
     case 'forbidden':
-      message = `RPA Control refused the client key for the ${target} (forbidden): the key does not reach it, or it does not exist.`;
+      message = `RPA Control refused the client key for the ${target} (forbidden): the key does not reach it, or it does not exist. A pool exists once a machine has enrolled in it.`;
       break;
     case 'policy_invalid':
       message = 'RPA Control requires the RPA policy hash of this n8n instance (policy_invalid): set the instance\'s RPA policy.';

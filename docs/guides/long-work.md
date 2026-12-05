@@ -189,6 +189,10 @@ queue's ready or deferred items and shows how long the oldest ready item has wai
 `rpa_control_queue_items` counts it by status too. Counts of `new` and `deferred` items that do not go down while no
 item becomes `done` mean the pool has nothing free: `control machines` shows its machines.
 
+A pool that no machine has enrolled in yet is another matter: RPA Control does not know it, the run is refused as a
+configuration error (`forbidden`), and the pattern fails the item after its three tries. Enroll the pool's first
+machine before the workflow that works the queue is published.
+
 ### Long items: extend and defer
 
 Treat one queue item as one piece of work that ends in under an hour: claimed, worked and completed.
