@@ -238,10 +238,12 @@ export class RpaQueueTrigger implements INodeType {
     defaults: { name: 'RPA Queue Trigger' },
     inputs: [],
     outputs: [NodeConnectionTypes.Main],
-    // One slot per version, never two: version 1 (as saved on 0.3.0) RPA Control, version 1.1 RPA Queue.
+    // One slot per version, never two: version 1 (as saved on 0.3.0) RPA Control, version 1.1 RPA Queue. n8n's type for a
+    // credential's '@version' takes exact versions only (no condition), so a later version is added to both lists here;
+    // RPA Control is narrowed by `hide`, so a node saved without a version still shows and reads it.
     credentials: [
-      { name: 'rpaControlApi', displayName: 'RPA Control', required: true, testedBy: 'rpaControlTest', displayOptions: { show: { '@version': [{ _cnd: { lt: 1.1 } }] } } },
-      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: true, testedBy: 'rpaQueueTest', displayOptions: { show: { '@version': [{ _cnd: { gte: 1.1 } }] } } },
+      { name: 'rpaControlApi', displayName: 'RPA Control', required: true, testedBy: 'rpaControlTest', displayOptions: { hide: { '@version': [1.1] } } },
+      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: true, testedBy: 'rpaQueueTest', displayOptions: { show: { '@version': [1.1] } } },
     ],
     properties: [
       { displayName: COMPLETE_EVERY_ITEM, name: 'completeEveryItem', type: 'notice', default: '' },

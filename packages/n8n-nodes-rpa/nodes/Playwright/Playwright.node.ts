@@ -89,8 +89,9 @@ export class Playwright implements INodeType {
       // and hides this slot. Before 2.1 that field is absent, so a node saved on 0.3.0 shows and reads RPA Control as it did.
       { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'], queueCredential: ['rpaQueueApi'] } } },
       // RPA Queue, the work queue service: version 2.1 and later, on the work queue operations and List Review Items only
-      // (config.ts QUEUE_CREDENTIAL_VERSION). Never beside RPA Control: the entry above hides there.
-      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest', displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'], '@version': [{ _cnd: { gte: 2.1 } }] } } },
+      // (config.ts QUEUE_CREDENTIAL_VERSION). Never beside RPA Control: the entry above hides there. n8n's type for a
+      // credential's '@version' takes exact versions only: a later version joins this list (test/queue-credential.test.ts).
+      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest', displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'], '@version': [2.1] } } },
       // Secret run variables, browser and desktop runs alike (operations/runSteps.ts withSecretVariables).
       { name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables', required: false, testedBy: 'secretVariablesTest', displayOptions: { show: { operation: ['runSteps'] } } },
       // Public keys that check pw-steps/3 approvals (step-credentials.ts STEP_VERIFY_CREDENTIAL); it holds no private key.
