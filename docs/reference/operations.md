@@ -645,7 +645,9 @@ the ones a person must decide. An item goes to review when its claimer reported 
 have gone out, when its workflow deferred it as often as it allows, or when its lock ran out with no result. It asks RPA Queue once, however many items come in, and has
 no field of its own: the queues come from the key. It reads the oldest 100 at most; none in review gives no item, and
 the nodes after it do not run. No item holds a payload, a result or an error text. **RPA: Operations** uses it to
-mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)).
+mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)). Its **List review items**
+reads RPA Queue. Its **List review items (RPA Control)**, a node of version 2, reads the queues RPA Control made on
+0.3.0 with the **RPA Control** credential.
 
 | Field | What it is |
 |---|---|
