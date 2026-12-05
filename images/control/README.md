@@ -308,8 +308,8 @@ RPA Queue names the same series with `rpa_queue_`, and a name that starts with t
 items ready now), what a scaler needs to size the browser service or a pool ([Runs at once](#work-queues)). Two more
 come from the replica that leads ([Following a pool's machines](#following-a-pools-machines)):
 `rpa_queue_feeds_may_run` (the most runs at once now) and, for a followed pool only, `rpa_queue_feeds_read_up` (`1`
-when its last read from RPA Control is good, else `0`). On the replica that does not lead they have no sample while
-pools are followed.
+when it has a good answer from RPA Control of the last 15 seconds, else `0`). On the replica that does not lead they
+have no sample while pools are followed.
 
 ### Logs
 
@@ -423,19 +423,22 @@ follows the machines of every pool its queues feed, and the backlog waits in the
 
 - **The read.** The replica that leads asks RPA Control's `GET /v1/pools` ([Machine list](#machine-list)) every 3
   seconds, one request at a time, with the read-only key, over HTTPS that it verifies. It follows no redirect, uses no
-  proxy, ends a request after 5 seconds and reads at most 64 KiB of an answer. RPA Control gets no key of RPA Queue and
-  no path to it. Make the key in RPA Control with `control key create --read-only --pools <a,b>`, naming every pool
-  the queues feed, and give RPA Queue a network path to RPA Control's service listener.
+  proxy, ends a request after 5 seconds and reads at most 64 KiB of an answer. A read that gets no answer, none in
+  time, a `429` or a `5xx` (such as the `503` of the RPA Control replica that does not lead) is tried again after half
+  a second. RPA Control gets no key of RPA Queue and no path to it. Make the key in RPA Control with
+  `control key create --read-only --pools <a,b>`, naming every pool the queues feed, and give RPA Queue a network path
+  to RPA Control's service listener.
 - **The rule.** For a followed pool, a claim hands out an item only while the items in progress across the pool's
   queues (`inProgress`) are fewer than `min(limit, online - max(0, (online - free) + runsWaiting - inProgress))`, with
   `online`, `free` and `runsWaiting` from RPA Control's last answer for the pool. The inner term is the work on the
   pool's machines that did not come from these queues (other workflows, or the queues RPA Control still holds), and it
   is never counted below 0, so the rule admits less, never more.
 - **Fail closed.** A followed pool takes no new run unless RPA Control answered within the last 15 seconds and the
-  answer names the pool. Nothing is handed out then, no attempt and no deferral is spent, and the items wait. A
-  replica that starts to lead hands out nothing to a followed pool until its first answer. A lower number stops no run
-  in progress. When what a pool can take rises, its waiting claims are woken, so a machine that comes back takes the
-  next item within one interval.
+  answer names the pool. Nothing is handed out then, no attempt and no deferral is spent, and the items wait. A read
+  that fails as above does not replace a good answer within those 15 seconds, while a refused key or an answer that
+  cannot be read replaces it at once. A replica that starts to lead hands out nothing to a followed pool until its
+  first answer. A lower number stops no run in progress. When what a pool can take rises, its waiting claims are woken,
+  so a machine that comes back takes the next item within one interval.
 - **Without the settings** a pool has its limit alone, as before, and a queue that feeds the browser service always
   has. Nothing is refused when a queue is made: a pool may get its first machine later, and a key may be fixed later.
   The state is shown, not enforced.
@@ -445,7 +448,7 @@ Each pool is in one state. `control feeds list`, `GET /v1/admin/feeds` and the c
 
 | State | What it means |
 |---|---|
-| `answered` | Followed, and RPA Control answered for this pool within the last 15 seconds. |
+| `answered` | Followed, and RPA Control answered for this pool within the last 15 seconds. A read since then that got no answer, or a `429` or `5xx`, does not change that. |
 | `waiting` | RPA Queue has not had an answer from RPA Control yet since this replica began to lead: nothing is handed out to this pool until the first answer. |
 | `unreachable` | RPA Control cannot be reached or did not answer in time: nothing is handed out to this pool until it answers. |
 | `refused` | RPA Control refused the key in RPA_QUEUE_CONTROL_KEY_FILE: nothing is handed out to this pool until that file holds a read-only key for it that RPA Control accepts. |
