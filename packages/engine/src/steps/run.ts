@@ -7,6 +7,8 @@ import type {
 import { withRowCondition } from '../desktop/rows.js';
 import type { InterruptHandle } from './interrupts.js';
 import { HANDLERS, type AnyVerb } from './handlers/index.js';
+import { watchNetwork } from './handlers/basic.js';
+import { setNestedRunner } from './nested-run.js';
 import { desktopVerbOf, groupValue, verbOf } from './parse.js';
 import { renderLocators } from './render-locators.js';
 import { registerSecretFills } from '../secrets/secret-fills.js';
@@ -85,9 +87,7 @@ export function newRunState(): RunState {
   return { rows: [], evidence: [], downloads: [], outputs: [], detected: {}, lastCheckpoint: -1, log: [], credentialsSubmitted: false, submitClicked: false, extractRan: false, attributeFields: [], submitted: false };
 }
 
-export async function settle(page: Page): Promise<void> {
-  await page.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined);
-}
+export { settle } from './settle.js';
 
 /**
  * Playwright names what took a click on a later line of its call log ("<div id="menu" class="open">…</div> intercepts
@@ -331,9 +331,5 @@ export async function runSteps(
   return { ok: true, state };
 }
 
-import { watchNetwork } from './handlers/basic.js';
-import './handlers/data.js';
-import './handlers/auth.js';
-import './handlers/files.js';
-import './handlers/capture.js';
-import './handlers/input.js';
+// paginate runs its nested steps through this runner (steps/nested-run.ts).
+setNestedRunner(runSteps);

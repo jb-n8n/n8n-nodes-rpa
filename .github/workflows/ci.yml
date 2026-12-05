@@ -129,9 +129,9 @@ jobs:
       - name: The engine's tests, shard ${{ matrix.shard }} of 2
         timeout-minutes: 15
         run: pnpm --filter n8n-rpa-engine exec vitest run --shard=${{ matrix.shard }}/2
-        # The nightly run also runs e2e-sap-ui5.test.ts: the realistic Fiori app on the real OpenUI5 library, which the
-        # sample site's UI5 proxy downloads from sdk.openui5.org into a temporary cache (the browser itself loads it from
-        # the sample site). Not on pull requests: their runs stay off the internet. A break opens the nightly issue.
+        # The nightly run also runs e2e-sap-ui5.browser.test.ts: the realistic Fiori app on the real OpenUI5 library, which
+        # the sample site's UI5 proxy downloads from sdk.openui5.org into a temporary cache (the browser itself loads it
+        # from the sample site). Not on pull requests: their runs stay off the internet. A break opens the nightly issue.
         env:
           SANDBOX_UI5: ${{ github.event_name == 'schedule' && '1' || '' }}
 

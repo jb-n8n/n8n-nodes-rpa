@@ -1,4 +1,4 @@
-// The import form after the upgrade from 0.1.0 (proven live, and pinned here as a whole): the form the setup command brings up to date (setup.test.ts "y at a terminal…")
+// The import form after the upgrade from 0.1.0 (proven live, and pinned here as a whole): the form the setup command brings up to date (setup-forms.test.ts "y at a terminal…")
 // and the import form's own check, joined. A bot 0.1.0 approved, signed by 0.1.0's code with 0.1.0's key for its Site
 // Login, opened on that form to sign it again: it fits, no question page, and the review page says unchanged with no
 // warning.
@@ -13,7 +13,7 @@ import { type Cred, type Wf, API_KEY, n8n, runAtTerminal } from './fixtures/fake
 import { harness } from './harness.js';
 import { template5 as t, COMPARED, NOT_ADOPTABLE, SITE, byName, changePath, compared, evaluate, importEngine, jsonFormFields, nodesRan, reviewFields, reviewHead } from './template-harness.js';
 
-/** 0.1.0's template as the v0.1.0 tag has it (setup.test.ts reads the same file). */
+/** 0.1.0's template as the v0.1.0 tag has it (setup-forms.test.ts reads the same file). */
 const SHIPPED_010 = JSON.parse(readFileSync(new URL('./fixtures/template-0.1.0-5-import-a-bot.json', import.meta.url), 'utf8'));
 // The credentials 0.1.0's guides had people make (n8n names a credential made by hand "<type> account"); made-up values.
 const KEY_010: Cred = { id: 'c-010', name: 'RPA Step Signing account', type: 'playwrightScriptSigningApi', data: { secretKey: 'c3'.repeat(32) } };
@@ -23,7 +23,7 @@ const LOGIN_010: Cred = { id: 'c-l010', name: 'Import form login', type: 'httpBa
 const CREDS = [KEY_010, BROWSER_010, SITE_010, LOGIN_010];
 const ref = (c: Cred) => ({ id: c.id, name: c.name });
 
-/** The form 0.1.0 made, with what its "Set once" note had people pick (setup.test.ts's form010, without the chat model). */
+/** The form 0.1.0 made, with what its "Set once" note had people pick (setup-forms.test.ts's form010, without the chat model). */
 function form010(): Wf {
   const shipped = structuredClone(SHIPPED_010) as { nodes: IDataObject[]; connections: IDataObject };
   const nodes = shipped.nodes.map((n: IDataObject) => {
@@ -60,13 +60,13 @@ describe('the import form after the upgrade from 0.1.0', () => {
     expect(signScript(DOC_010, String(KEY_010.data.secretKey), { approvedBy: 'ops@example.com', siteLoginId: SITE_010.id })).toEqual({ hash: ROW_010.hash, signature: ROW_010.signature });
     expect(verifyScript(DOC_010, String(KEY_010.data.secretKey), { approvedBy: 'ops@example.com', siteLoginId: SITE_010.id, signature: String(ROW_010.signature) })).toBe(true);
 
-    // The guide's setup command at a terminal on the n8n 0.1.0 set up, answered y to the update (setup.test.ts S1).
+    // The guide's setup command at a terminal on the n8n 0.1.0 set up, answered y to the update (setup-forms.test.ts).
     const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
     const yes = await runAtTerminal(['setup', '--url', fake.url, '--approver', 'ops@example.com'], { N8N_API_KEY: API_KEY },
       // A browser setup asks nothing about a Windows machine (the setup command's onboarding change): only the update.
       [[/Update this form to this version\? \(y\/N\) /, 'y']]);
     expect(yes.code, yes.out).toBe(0);
-    // The agent entry's header aside (setup.test.ts, the agent entry).
+    // The agent entry's header aside (setup-entries.test.ts).
     expect(fake.state.credentials.filter((c) => c.type !== 'httpHeaderAuth').map((c) => c.id), 'no second key').toEqual(CREDS.map((c) => c.id));
     const [form] = fake.state.workflows;
     expect(form.id).toBe('w-010');

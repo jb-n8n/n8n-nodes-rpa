@@ -1,6 +1,6 @@
 // The names of the workflows that ship with the package: each template has the name and file the table below gives,
 // nothing public names them by their numbered names up to 0.2.0 but the one list of those names in code, and every
-// lookup by name accepts both (setup renames the import form and the agent entry: setup.test.ts "named as up to 0.2.0").
+// lookup by name accepts both (setup renames the import form and the agent entry: setup-entries.test.ts "named as up to 0.2.0").
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';

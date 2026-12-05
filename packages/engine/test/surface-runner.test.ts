@@ -5,7 +5,7 @@ import { HANDLERS, registerHandlers } from '../src/steps/handlers/index.js';
 import { runSteps, type Handler, type StepContext } from '../src/steps/run.js';
 import { surfaceOf } from '../src/surface/browser.js';
 import type { Surface } from '../src/surface/surface.js';
-import type { Expect, Locator, Step } from '../src/types.js';
+import { STEP_VERBS, type Expect, type Locator, type Step } from '../src/types.js';
 import { policyFor } from './helpers.js';
 
 /** A page that must never be touched: the runner reaches a non-browser surface only through ctx.surface. */
@@ -73,6 +73,7 @@ describe('the step runner on a non-browser surface', () => {
 describe('handler tables', () => {
   it('browser table is complete', () => {
     expect(Object.keys(HANDLERS.browser).sort()).toEqual(['check', 'click', 'clickAll', 'detect', 'download', 'extract', 'extractTable', 'fill', 'goto', 'hover', 'paginate', 'pdf', 'popup', 'press', 'read', 'screenshot', 'select', 'signIn', 'submit', 'waitFor']);
+    expect(Object.keys(HANDLERS.browser).sort()).toEqual([...STEP_VERBS].sort());
   });
 
   it('a copied context follows its own page', () => {

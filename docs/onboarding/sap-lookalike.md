@@ -5,7 +5,7 @@ against the sample site's SAP-style web pages, and what to check on a real syste
 
 This is not SAP GUI for Windows, which 0.3.0 does not support. Everything here runs in a browser.
 
-> **Walked by hand once, on 2026-10-21,** against n8n 2.41.0 (`n8nio/n8n:2.41.0` with the node baked in, node package 0.1.0), the stack's browser server (Playwright 1.63) and OpenUI5 1.148.10. Steps 1 to 3 and 8 of the checklist were run end to end; steps 4 to 7 were not (see [Walkthrough record](#walkthrough-record)). It has not been walked by hand on a later version. In CI, the engine's tests `packages/engine/test/e2e-sap-realistic.test.ts`, `packages/engine/test/e2e-sap-sso.test.ts` and `packages/engine/test/e2e-sap-sso2.test.ts` run the classic GUI export and the sign-ins of section 6 against these pages, and the nightly run adds `packages/engine/test/e2e-sap-ui5.test.ts` for the Fiori app.
+> **Walked by hand once, on 2026-10-21,** against n8n 2.41.0 (`n8nio/n8n:2.41.0` with the node baked in, node package 0.1.0), the stack's browser server (Playwright 1.63) and OpenUI5 1.148.10. Steps 1 to 3 and 8 of the checklist were run end to end; steps 4 to 7 were not (see [Walkthrough record](#walkthrough-record)). It has not been walked by hand on a later version. In CI, the engine's tests `packages/engine/test/e2e-sap-realistic.browser.test.ts`, `packages/engine/test/e2e-sap-sso.browser.test.ts` and `packages/engine/test/e2e-sap-sso2.browser.test.ts` run the classic GUI export and the sign-ins of section 6 against these pages, and the nightly run adds `packages/engine/test/e2e-sap-ui5.browser.test.ts` for the Fiori app.
 
 This runbook is for rehearsing a first day of automating an SAP system. The sandbox has a realistic SAP mode, which provides:
 - an SAP system logon, or instead single sign-on through an identity provider with a TOTP code, on one page or identity-first (email, then password) ([section 6](#6-sso-and-mfa))
@@ -262,7 +262,7 @@ SANDBOX_SAP=realistic SANDBOX_SAP_LOGIN=sso docker compose -f docker-compose.yml
 { "intent": "Sign in", "signIn": { "username": { "label": "Email" }, "password": { "label": "Password" }, "submit": { "role": "button", "name": "Sign in" }, "totp": { "field": { "label": "Code" }, "submit": { "role": "button", "name": "Verify" } } } }
 ```
 
-The rest of the document stays the same, and the result too. `packages/engine/test/e2e-sap-sso.test.ts` runs this flow against the classic GUI.
+The rest of the document stays the same, and the result too. `packages/engine/test/e2e-sap-sso.browser.test.ts` runs this flow against the classic GUI.
 
 ### 6.1 Identity-first sign-in (email, then password)
 
@@ -303,7 +303,7 @@ sandbox:8080/sap/saml2/acs
 - **How `next` works.** `signIn` types the email, clicks `next`, and waits up to 15 seconds (less if the step's timeout is shorter) for the password field. When the password field shows, the step checks that the new page is a listed login page, then types the password, clicks `submit` and enters the code. If the email page comes back without a password field, the email was rejected, and the run stops before the password is typed: `login_failed` when the site sends the username page back; an inline error on the same page times out as drift (and AI repair is not attempted once the username was typed). Without `next`, `signIn` expects both fields on one page, as in `sso`.
 - **Why a `when`.** The prompt is optional: identity providers show it depending on the account and its policy. The click runs only when the heading is visible and is skipped otherwise. So the same steps work with `IDP_KMSI=off`, and on a tenant that never asks. A step with a `when` right after `signIn` is part of the sign-in block, which AI repair reuses from the approved steps.
 
-The rest of the document stays the same. `packages/engine/test/e2e-sap-sso2.test.ts` runs this flow against the classic GUI, with and without the "Stay signed in?" page.
+The rest of the document stays the same. `packages/engine/test/e2e-sap-sso2.browser.test.ts` runs this flow against the classic GUI, with and without the "Stay signed in?" page.
 
 ### 6.2 Check on the real system
 

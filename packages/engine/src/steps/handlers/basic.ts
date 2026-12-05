@@ -9,8 +9,8 @@ import { build, resolveUnique } from '../locator.js';
 import { typeSecret } from '../secret-target.js';
 import { shownUrl } from '../urls.js';
 import { poll, sleep } from '../poll.js';
-import { settle, type Handler, type StepContext } from '../run.js';
-import { registerHandlers } from './index.js';
+import type { Handler, StepContext } from '../run.js';
+import { settle } from '../settle.js';
 
 type S<K extends string> = Extract<Step, Record<K, unknown>>;
 
@@ -329,4 +329,4 @@ const waitFor: Handler = async (ctx, step, _state, timeout) => {
   }
 };
 
-registerHandlers('browser', { goto, click, fill, select, check, waitFor });
+export const basicHandlers = { goto, click, fill, select, check, waitFor };

@@ -88,7 +88,7 @@ describe('playwright_steps is read and written only by the approval workflows, t
   });
   it('every shipped Import Steps node that writes a bot is one the setup command gives the reader: no bot is handed over with its call unpicked', () => {
     // Writes a bot: Import Steps, not Try Only (a try writes no workflow). The setup command sets Options → Approved
-    // Steps Workflow on each of these (setup.test.ts "RPA: Approved steps" checks it after a run); a new one fails here
+    // Steps Workflow on each of these (setup-entries.test.ts "RPA: Approved steps" checks it after a run); a new one fails here
     // until it does too.
     const writers = shippedTemplates.flatMap((f) => load(f).nodes
       .filter((n) => n.type === 'n8n-nodes-rpa.playwright' && n.parameters.operation === 'importSteps' && (n.parameters.options as { tryOnly?: unknown } | undefined)?.tryOnly !== true)
