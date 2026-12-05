@@ -14,15 +14,20 @@ export interface KeyPair {
   fingerprint: string;
 }
 
-/** The key id a key pair made on `at` gets: `approvals-YYYY-MM-DD`. */
-export const keyIdFor = (at: Date) => `approvals-${at.toISOString().slice(0, 10)}`;
+/**
+ * The key id of a key pair made on `at`: `approvals-YYYY-MM-DD-<first 6 hex characters of the fingerprint>`, so two pairs
+ * made on one day never share an id. It stays inside the engine's limit (1 to 64 letters, digits, "-" or "_").
+ */
+export const keyIdFor = (at: Date, fingerprint: string) => `approvals-${at.toISOString().slice(0, 10)}-${fingerprint.slice(0, 6)}`;
 
-export function newKeyPair(keyId: string): KeyPair {
+/** A new key pair, named for the day `at`. */
+export function newKeyPair(at: Date): KeyPair {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519', {
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
-  return { keyId, privateKey, publicKey, fingerprint: keyFingerprintOf(publicKey) };
+  const fingerprint = keyFingerprintOf(publicKey);
+  return { keyId: keyIdFor(at, fingerprint), privateKey, publicKey, fingerprint };
 }
 
 /** The parts of a private key PEM that output must never show: the whole text, its base64 body and each body line. */
