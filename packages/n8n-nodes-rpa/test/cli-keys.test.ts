@@ -10,7 +10,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { keyFingerprintOf } from 'n8n-rpa-engine';
 import { EXIT, respond } from '../setup/cli.mjs';
 import { keysCommand } from '../setup/keys.mjs';
-import { privateKeyParts } from '../setup/keypair.mjs';
+import { newKeyPair, privateKeyParts } from '../setup/keypair.mjs';
 
 const CLI = new URL('../dist/setup.mjs', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 'rpa-keys-cli-'));
@@ -57,18 +57,32 @@ describe('keys rotate', () => {
     const key = createPrivateKey(pem);
     expect(key.asymmetricKeyType).toBe('ed25519');
     const pub = createPublicKey(key).export({ format: 'pem', type: 'spki' }) as string;
-    expect(r.out).toContain(`Changed: made the key pair approvals-2026-12-03 (fingerprint ${fp(pub)}); its private key is in ${out}, readable by this user only. Nothing in n8n or in the policy changed.`);
-    expect(r.out).toContain('Still to do:\n  1. In n8n, RPA Step Verification → Public Keys: add Key ID approvals-2026-12-03, Use This Instance, and this public key:');
+    // The Key ID is the day and the first 6 hex characters of the fingerprint of the key made.
+    const keyId = `approvals-2026-12-03-${fp(pub).slice(0, 6)}`;
+    expect(r.out).toContain(`Changed: made the key pair ${keyId} (fingerprint ${fp(pub)}); its private key is in ${out}, readable by this user only. Nothing in n8n or in the policy changed.`);
+    expect(r.out).toContain(`Still to do:\n  1. In n8n, RPA Step Verification → Public Keys: add Key ID ${keyId}, Use This Instance, and this public key:`);
     expect(r.out).toContain(pub.trim());
     expect(r.out).toContain(`keys trust ${fp(pub)} --policy-file <the policy file>`);
-    expect(r.out).toContain(`In n8n, RPA Step Signing: Key Type Ed25519, Key ID approvals-2026-12-03, and as Private Key the text of ${out}. Then delete that file.`);
+    expect(r.out).toContain(`In n8n, RPA Step Signing: Key Type Ed25519, Key ID ${keyId}, and as Private Key the text of ${out}. Then delete that file.`);
     expect(r.out).toContain(LEGACY);
     for (const part of privateKeyParts(pem)) expect(r.out + r.err).not.toContain(part);
     // With --json: the same, as data; never the private key.
     const json = await keys(['rotate', '--out', fresh('approvals.pem'), '--json']);
-    expect(json.env).toMatchObject({ ok: true, command: 'keys rotate', data: { keyId: 'approvals-2026-12-03', fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+    expect(json.env).toMatchObject({ ok: true, command: 'keys rotate', data: { keyId: expect.stringMatching(/^approvals-2026-12-03-[0-9a-f]{6}$/), fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) } });
     expect(fp(String(json.env.data?.publicKey))).toBe(json.env.data?.fingerprint);
+    expect(json.env.data?.keyId).toBe(`approvals-2026-12-03-${String(json.env.data?.fingerprint).slice(0, 6)}`);
+    expect(json.env.data?.keyId).not.toBe(keyId);
     for (const part of privateKeyParts(readFileSync(String(json.env.data?.privateKeyFile), 'utf8'))) expect(json.out).not.toContain(part);
+  });
+
+  it('gives two key pairs made at the same instant two Key IDs, each of letters, digits and "-" within 64 characters', () => {
+    const a = newKeyPair(NOW);
+    const b = newKeyPair(NOW);
+    expect(a.keyId).not.toBe(b.keyId);
+    for (const k of [a, b]) {
+      expect(k.keyId).toBe(`approvals-2026-12-03-${k.fingerprint.slice(0, 6)}`);
+      expect(k.keyId).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    }
   });
 
   it('never writes over a file, needs --out, and takes no key', async () => {

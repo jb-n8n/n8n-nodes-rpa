@@ -784,8 +784,8 @@ made by 0.2 ([From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals)) a
    fingerprint too: the test of RPA Step Verification in n8n lists each key with its Key ID and fingerprint.
 2. In n8n, open **RPA Step Verification** → **Public Keys** and add the new key beside the old one: its **Key ID**,
    **Use** **This Instance**, and its **Public Key**. Keep the old key there: the bots approved with it run only while
-   it is there. Each Key ID listed must be its own. When the old key has the same one (both made on the same day), give the new key
-   another Key ID, of letters, digits, `-` and `_`, here and in step 4.
+   it is there. Each Key ID listed must be its own: the command names every new key by its date and the start of its
+   fingerprint, so a key made the same day still gets its own.
 3. When the instance policy lists trusted keys (`signing.trustedKeys`), trust the new key:
    `npx n8n-nodes-rpa keys trust <new fingerprint> --policy-file <the policy file>` (or with `RPA_POLICY_FILE` set as
    n8n has it). n8n reads the policy again on the next run. Without such a list, every key RPA Step Verification holds
