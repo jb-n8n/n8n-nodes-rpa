@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   NodeHelpers, type IDataObject, type INode, type INodeParameters, type INodeProperties, type INodeTypeDescription,
 } from 'n8n-workflow';
-import { CREDENTIALS, NODE_VERSION, NODE_VERSIONS, runsOnDefault, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
+import { CREDENTIALS, NODE_VERSION, NODE_VERSIONS, QUEUE_CREDENTIAL_VERSION, runsOnDefault, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
 import { SHARE_ACROSS_WORKERS_PROPERTY } from '../nodes/Playwright/description/runSteps.js';
 import { QUEUE_NEEDS_REDIS, QUEUE_NEEDS_REDIS_V2, queueNeedsRedis, redisAttached } from '../nodes/Playwright/guard-store.js';
 import { RPA_NODE_TYPE } from '../nodes/Playwright/node-type.js';
@@ -280,15 +280,22 @@ describe('the templates\' RPA nodes are version 2, and that changes nothing they
     return w.nodes.filter((n) => n.type === RPA_NODE_TYPE).map((n) => ({ file, node: n }));
   });
 
-  it('every RPA node of every template is version 2; Import steps keeps Browser and desktop apps, typed', () => {
-    expect(rpaNodes.length).toBe(16);
-    for (const { file, node } of rpaNodes) expect(node.typeVersion, `${file} ${node.name}`).toBe(2);
+  // The one node that reads RPA Queue is of the version that does: RPA: Operations' List review items. Its second review
+  // node, for the queues RPA Control made on 0.3.0, stays at version 2 (template-operations.test.ts has both).
+  const READS_QUEUE = ['operations.json List review items'];
+  const readsQueue = ({ file, node }: { file: string; node: INode }) => READS_QUEUE.includes(`${file} ${node.name}`);
+  const atVersion2 = rpaNodes.filter((n) => !readsQueue(n));
+
+  it('every RPA node of every template is version 2, but the one that reads RPA Queue; Import steps keeps Browser and desktop apps, typed', () => {
+    expect(rpaNodes.length).toBe(17);
+    expect(rpaNodes.filter(readsQueue).map(({ node }) => node.parameters.operation)).toEqual(['listReviewItems']);
+    for (const n of rpaNodes) expect(n.node.typeVersion, `${n.file} ${n.node.name}`).toBe(readsQueue(n) ? QUEUE_CREDENTIAL_VERSION : 2);
     const imp = rpaNodes.find(({ file, node }) => file === 'import-and-approve-a-bot.json' && node.parameters.operation === 'importSteps')!.node;
     expect(imp.parameters.runsOn).toBe('browserAndDesktop');
   });
 
-  it('each one reads the same values as at version 1; on screen only RPA Redis goes, and Signature and Approved By move to Settings', () => {
-    for (const { file, node } of rpaNodes) {
+  it('each one at version 2 reads the same values as at version 1; on screen only RPA Redis goes, and Signature and Approved By move to Settings', () => {
+    for (const { file, node } of atVersion2) {
       const what = `${file} ${node.name}`;
       const v1 = { ...node, typeVersion: 1 };
       // What a run reads: the same values, apart from the version 2 switch, off.

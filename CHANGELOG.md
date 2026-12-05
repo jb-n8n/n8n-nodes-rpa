@@ -231,6 +231,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   messages say that work queues are in RPA Queue and that RPA Control connects the Windows machines. The architecture
   page and the threat model show RPA Queue as a service of its own. The capacity page has numbers for queues that
   share a limit.
+- **RPA: Operations** mails the items in review in RPA Queue: its **List review items** reads RPA Queue. A second
+  node, **List review items (RPA Control)**, keeps mailing the items of the queues RPA Control made on 0.3.0. `setup`
+  updates an unchanged copy from 0.3.0 and moves its RPA Control credential to the second node, and `setup --alerts`
+  puts the project's RPA Queue credential on the first when there is exactly one. A copy you changed is updated only
+  when you say yes. Without its credential a list is off and sends nothing.
+- The UiPath import writes work queue nodes that read the RPA Queue credential (node version 2.1), with the credential
+  left to pick.
 
 ### Fixed
 

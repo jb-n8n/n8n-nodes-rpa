@@ -12,6 +12,7 @@
 // when it holds its default, and the defaults n8n's editor fills into a filter. Name, settings, tags and the published
 // state are never compared, and an update keeps them.
 import { readFileSync } from 'node:fs';
+import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { compareVersions, releasesOf, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOWS, stampOf, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
 import { ask, detail, interactive, say } from './io.mjs';
@@ -126,6 +127,15 @@ const SETTINGS_NODES: Record<string, string[]> = {
  */
 const SETTINGS_NODES_BEFORE: Record<string, string[]> = { 'example-scheduled-bot': ['Settings'] };
 /**
+ * A node a later version added that takes one credential from an earlier version's node of another name, by stamp id:
+ * its name, then that node's name and the credential type. RPA: Operations' List review items reads RPA Queue from node
+ * version 2.1 on; List review items (RPA Control) takes the RPA Control credential that List review items held, so the
+ * items in review of the queues RPA Control made on 0.3.0 are still mailed after the update.
+ */
+const CREDENTIAL_FROM: Record<string, Record<string, { node: string; type: string }>> = {
+  operations: { 'List review items (RPA Control)': { node: 'List review items', type: RPA_CONTROL_CREDENTIAL } },
+};
+/**
  * On an RPA node, what a person sets: who approves, the switch for queue mode, and the options for their own network,
  * one-time codes, the approved steps and the pool the handed-over workflow goes to Through RPA Control.
  */
@@ -213,7 +223,8 @@ function keepApprovedBot(n: Record<string, any>, o: Record<string, any>, olds: M
 /**
  * The nodes of `template` (a shipped version of the workflow with stamp id `id`) with what a person sets kept from `old`
  * (the workflow in n8n), node by node, for a node of the same name and type:
- * - its credentials, its webhook id (a form's or webhook's address) and n8n's id for it;
+ * - its credentials, its webhook id (a form's or webhook's address) and n8n's id for it; a node `old` does not have yet
+ *   takes the one credential CREDENTIAL_FROM names from the node it names;
  * - the values of the workflow's settings node (SETTINGS_NODES), field by field;
  * - on an RPA node, the Approver Allowlist, Share Login Breaker Across Workers, and Options → Allow Private Network,
  *   One-Time Code Workflow and its timeout, Approved Steps Workflow, and Pool Name for the Workflow File;
@@ -233,7 +244,14 @@ export function keptNodes(template: Pick<Workflow, 'nodes'>, old: Pick<Workflow,
     const n: Record<string, any> = structuredClone(node);
     delete n.credentials;
     const o = olds.get(n.name);
-    if (!o || o.type !== n.type) return n;
+    if (!o) {
+      const from = CREDENTIAL_FROM[id]?.[n.name];
+      const was = from ? olds.get(from.node) : undefined;
+      const ref = from && was && was.type === n.type ? was.credentials?.[from.type] : undefined;
+      if (from && ref) n.credentials = { [from.type]: structuredClone(ref) };
+      return n;
+    }
+    if (o.type !== n.type) return n;
     if (o.id !== undefined) n.id = o.id;
     if (o.webhookId) n.webhookId = o.webhookId;
     if (o.credentials && typeof o.credentials === 'object' && Object.keys(o.credentials).length) n.credentials = structuredClone(o.credentials);

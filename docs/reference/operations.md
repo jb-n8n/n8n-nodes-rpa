@@ -466,7 +466,7 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   reads. With RPA Control in its slot, each desktop **Run steps** gets RPA Control and the RPA Step Verification
   instead, with **Desktop Connection** Through RPA Control, **Machine or Pool** A Pool and **Pool Name** from **Pool Name
   for the Workflow File** (left empty to fill in when that is empty), and no RPA Desktop Runner, even when that slot is
-  set too; each work queue node gets the same RPA Control. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
+  set too. The work queue nodes read the **RPA Queue** credential (node version 2.1), which is left to pick. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
   takes the only credential of that type with the same name, and otherwise asks for one on the node.
 - **Error output** (output 2): a configuration problem, nothing imported, or every step list failed.
   The first failed step list's trace and screenshot are binary `trace` and `screenshot`; each other failed list's
@@ -645,7 +645,9 @@ the ones a person must decide. An item goes to review when its claimer reported 
 have gone out, when its workflow deferred it as often as it allows, or when its lock ran out with no result. It asks RPA Queue once, however many items come in, and has
 no field of its own: the queues come from the key. It reads the oldest 100 at most; none in review gives no item, and
 the nodes after it do not run. No item holds a payload, a result or an error text. **RPA: Operations** uses it to
-mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)).
+mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)). Its **List review items**
+reads RPA Queue. Its **List review items (RPA Control)**, a node of version 2, reads the queues RPA Control made on
+0.3.0 with the **RPA Control** credential.
 
 | Field | What it is |
 |---|---|
