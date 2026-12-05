@@ -213,6 +213,129 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(targets).toContain('limit: `limit must be a whole number from 1 to ${QUEUE_TARGETS.maxRunsAtOnce}: the most runs at once.`');
   });
 
+  it('feeds list: what the queues feed, in columns under a header as the image\'s command line has them; only the fields shown are passed on', async () => {
+    const feeds = [
+      { feeds: 'browser', limit: 40, inProgress: 12, ready: 3, queues: ['invoices', 'orders'], setAt: '2026-12-03T09:00:00.000Z', setBy: 'admin-key' },
+      { feeds: 'pool:finance', limit: 4, inProgress: 4, ready: 0, queues: [], setAt: '2026-12-03T09:00:00.000Z', setBy: 'console:ada' },
+    ];
+    let body: unknown = { feeds };
+    answer = () => ({ status: 200, body });
+    const r = await control('feeds', 'list', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen).toEqual([{ method: 'GET', path: '/v1/admin/feeds', authorization: `Bearer ${ADMIN_KEY}`, body: undefined }]);
+    expect(r.out).toBe([
+      'FEEDS         RUNS AT ONCE  IN PROGRESS  READY  QUEUES',
+      'browser       40            12           3      invoices,orders',
+      'pool:finance  4             4            0      -',
+      '',
+    ].join('\n'));
+    expect(r.err).toBe('');
+    const json = await control('feeds', 'list', '--json', ...auth());
+    expect(JSON.parse(json.out)).toEqual({ ok: true, command: 'control feeds list', data: { feeds: feeds.map(({ setAt, setBy, ...f }) => f) } });
+    for (const shown of [r.out + r.err, json.out + json.err]) for (const s of [ADMIN_KEY, 'console:ada']) expect(shown).not.toContain(s);
+    body = { feeds: [] };
+    expect((await control('feeds', 'list', ...auth())).out).toBe('No queue feeds anything yet: npx n8n-nodes-rpa control queue create <name> --feeds browser|pool:<name> --limit <n> makes the first.\n');
+    for (const args of [['feeds', 'list', 'browser'], ['feeds'], ['feeds', 'show']]) {
+      expect((await control(...args, ...auth())).code, args.join(' ')).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(3);
+  });
+
+  it('feeds set: the new limit on the admin API, the old and the new limit printed, and that a lower limit stops no run', async () => {
+    let from = 40;
+    answer = (q) => {
+      const { feeds, limit } = q.body as { feeds: string; limit: number };
+      return { status: 200, body: { feeds, limit, from, changed: limit !== from, setAt: '2026-12-05T09:00:00.000Z', setBy: 'admin-key' } };
+    };
+    const lower = await control('feeds', 'set', 'browser', '--limit', '20', ...auth());
+    expect(lower.code).toBe(EXIT.ok);
+    expect(seen).toEqual([{ method: 'POST', path: '/v1/admin/feeds', authorization: `Bearer ${ADMIN_KEY}`, body: { feeds: 'browser', limit: 20 } }]);
+    expect(lower.out).toBe('browser takes 20 runs at once now (it was 40). The runs in progress go on: claims hand out nothing more until fewer are in progress.\n');
+    from = 4;
+    const higher = await control('feeds', 'set', 'pool:finance', '--limit', '8', ...auth());
+    expect(seen[1].body).toEqual({ feeds: 'pool:finance', limit: 8 });
+    expect(higher.out).toBe('pool:finance takes 8 runs at once now (it was 4).\n');
+    from = 8;
+    expect((await control('feeds', 'set', 'pool:finance', '--limit', '8', ...auth())).out).toBe('pool:finance takes 8 runs at once already: nothing changed.\n');
+    from = 40;
+    const json = await control('feeds', 'set', 'browser', '--limit', '10000', '--json', ...auth());
+    expect(seen[3].body).toEqual({ feeds: 'browser', limit: 10000 });
+    expect(JSON.parse(json.out)).toEqual({ ok: true, command: 'control feeds set', data: { feeds: 'browser', limit: 10000, from: 40, changed: true } });
+    for (const shown of [lower.out + lower.err, higher.out + higher.err, json.out + json.err]) expect(shown).not.toContain(ADMIN_KEY);
+    expect(seen).toHaveLength(4);
+  });
+
+  it('feeds set refuses a bad thing fed, a missing or bad --limit and a missing admin key before anything is sent, in the image\'s words', async () => {
+    answer = () => ({ status: 200, body: { feeds: 'browser', limit: 4, from: 4, changed: false } });
+    const said = async (...args: string[]) => {
+      const r = await control(...args, '--json', ...auth());
+      expect(r.code, args.join(' ')).toBe(EXIT.usage);
+      expect(r.out + r.err).not.toContain(ADMIN_KEY);
+      return JSON.parse(r.out).error.message as string;
+    };
+    expect(await said('feeds', 'set')).toBe('feeds set needs what the queues feed: browser (the browser service) or pool:<name> (a Windows pool, by its name in RPA Control).');
+    for (const thing of ['Browser', 'windows', 'pool:', 'pool:fi nance', `pool:${'x'.repeat(64)}`]) {
+      expect(await said('feeds', 'set', thing, '--limit', '4'), thing).toBe('what a queue feeds is browser (the browser service) or pool:<name> (a Windows pool, by its name in RPA Control).');
+    }
+    expect(await said('feeds', 'set', 'browser', 'pool:hr', '--limit', '4')).toBe('The feeds commands are: control feeds list, control feeds set <browser|pool:name> --limit <n>.');
+    expect(await said('feeds', 'set', 'browser')).toBe('feeds set needs --limit <n>: the most runs at once.');
+    for (const limit of ['0', '10001', '2.5', '1e3', 'ten']) {
+      expect(await said('feeds', 'set', 'browser', '--limit', limit), limit).toBe('--limit must be a whole number from 1 to 10000: the most runs at once.');
+    }
+    // No admin key, or both ways at once: refused before anything is read or sent.
+    for (const args of [['feeds', 'list', '--admin-url', url], ['feeds', 'set', 'browser', '--limit', '4', '--admin-url', url], ['feeds', 'list', ...auth(), '--admin-key-stdin']]) {
+      const r = await control(...args);
+      expect(r.code, args.join(' ')).toBe(EXIT.usage);
+      expect(r.out + r.err).toContain('Give the admin key with --admin-key-file <file> or --admin-key-stdin (one of the two).');
+    }
+    // An admin key on the command line is refused, and never repeated.
+    const typed = await control('feeds', 'set', 'browser', '--limit', '4', '--admin-url', url, '--admin-key-file', ADMIN_KEY);
+    expect(typed.code).toBe(EXIT.usage);
+    expect(typed.out + typed.err).not.toContain(ADMIN_KEY);
+    expect(seen).toEqual([]);
+  });
+
+  it('feeds list and feeds set: the service\'s refusals in its own sentence; the admin key is never printed', async () => {
+    const queuesMoved = 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.';
+    const notFound = 'Nothing feeds pool:hr yet: it gets its limit when the first queue that feeds it is made.';
+    for (const [args, status, error, message, code, expected] of [
+      [['feeds', 'set', 'pool:hr', '--limit', '4'], 404, 'not_found', notFound, 'NOT_FOUND', notFound],
+      [['feeds', 'set', 'browser', '--limit', '4'], 409, 'queues_moved', queuesMoved, 'QUEUES_MOVED', queuesMoved],
+      [['feeds', 'list'], 409, 'queues_moved', queuesMoved, 'QUEUES_MOVED', queuesMoved],
+      [['feeds', 'list'], 401, 'unauthorized', 'The admin API needs a valid admin key.', 'UNAUTHORIZED', 'RPA Control refused (unauthorized). The admin API needs a valid admin key.'],
+      [['feeds', 'set', 'browser', '--limit', '4'], 503, 'not_leader', 'No replica leads just now.', 'NOT_LEADER', 'RPA Control refused (not_leader). No replica leads just now.'],
+    ] as const) {
+      answer = () => ({ status, body: { error, message } });
+      const j = await control(...args, '--json', ...auth());
+      expect(j.code, error).toBe(EXIT.problems);
+      expect(JSON.parse(j.out).error, error).toMatchObject({ code, message: expected, decidedBy: 'person' });
+      const plain = await control(...args, ...auth());
+      expect(plain.code, error).toBe(EXIT.problems);
+      expect(plain.out + plain.err, error).toContain(expected);
+      for (const shown of [j.out + j.err, plain.out + plain.err]) expect(shown).not.toContain(ADMIN_KEY);
+    }
+    // An answer that is not what the admin API gives for feeds set is not printed as a change.
+    answer = () => ({ status: 200, body: { feeds: 'browser', limit: '4' } });
+    expect((await control('feeds', 'set', 'browser', '--limit', '4', ...auth())).code).toBe(EXIT.problems);
+    answer = () => ({ status: 200, body: { pools: [] } });
+    expect((await control('feeds', 'list', ...auth())).code).toBe(EXIT.problems);
+  });
+
+  it('feeds list and feeds set print what the image\'s command line prints (images/control: admin-cli.mjs, targets.mjs)', () => {
+    const image = (path: string) => readFileSync(new URL(`../../../images/control/${path}`, import.meta.url), 'utf8');
+    const cli = image('src/admin-cli.mjs');
+    expect(cli).toContain("feedsOf(rest[1], 'feeds set needs what the queues feed')");
+    expect(cli).toContain("throw new UsageError('feeds set needs --limit <n>: the most runs at once')");
+    expect(cli).toContain("return ['POST', '/v1/admin/feeds', { feeds, limit: limitOf(flags.limit) }];");
+    expect(cli).toContain("'No queue feeds anything yet: queue create <name> --feeds browser|pool:<name> --limit <n> makes the first.'");
+    expect(cli).toContain("[['FEEDS', 'RUNS AT ONCE', 'IN PROGRESS', 'READY', 'QUEUES'], ...feeds.map((f) => [f.feeds, f.limit, f.inProgress, f.ready, f.queues.join(',') || '-'])]");
+    expect(cli).toContain('if (!json.changed) return `${json.feeds} takes ${json.limit} runs at once already: nothing changed.`;');
+    expect(cli).toContain("const lower = json.limit < json.from ? ' The runs in progress go on: claims hand out nothing more until fewer are in progress.' : '';");
+    expect(cli).toContain('return `${json.feeds} takes ${json.limit} runs at once now (it was ${json.from}).${lower}`;');
+    expect(cli).toContain("const FEEDS_REFUSALS = new Set(['limit_differs', 'not_found']);");
+    expect(image('src/targets.mjs')).toContain('notFound: (name) => `Nothing feeds ${name} yet: it gets its limit when the first queue that feeds it is made.`');
+  });
+
   it('item resolve: an item in review becomes new, done or failed on the admin API, and the error text of the answer is never shown', async () => {
     answer = (q) => ({ status: 200, body: { id: '42', reference: 'INV-1', status: (q.body as { to: string }).to, attempts: 2, error: 'secret page text', queue: 'invoices', createdAt: 'x', updatedAt: 'x' } });
     const r = await control('item', 'resolve', '42', '--to', 'failed', ...auth());
@@ -541,6 +664,9 @@ describe('npx n8n-nodes-rpa control', () => {
     const asked = await control('--help');
     expect(asked.code).toBe(EXIT.ok);
     expect(asked.out).toContain('control machines');
+    expect(asked.out).toContain('  control feeds list     lists what the queues in RPA Queue feed');
+    expect(asked.out).toContain('  control feeds set <browser|pool:name> --limit <n>\n');
+    expect(asked.out).toContain('A lower limit stops no\n                         run: claims hand out nothing more until fewer are in progress.');
     for (const args of [['help'], ['-h'], ['help', ...auth()]]) {
       const r = await control(...args);
       expect(r.code).toBe(EXIT.ok);
