@@ -323,21 +323,55 @@ control:
 ### Work queues only
 
 RPA Control with no Windows machine holds the work queues of browser bots (pattern `queue-work-items-browser`). n8n is
-then its only client, so nothing outside the cluster needs to reach it:
+then its only client, from inside the cluster. Set `control.machines.enabled: false`: RPA Control's machine side does
+not run ([Machine side off](../../images/control/README.md#machine-side-off)), and the chart needs fewer values. These
+are all of them, with the admin key or the console of [4. The values](#4-the-values) besides:
 
-- Keep TLS in the pod with `control.service.type` at `ClusterIP`, the default, and no `loadBalancerSourceRanges`. Make
-  the one address resolve to the Service inside the cluster, as [TLS in the pod](#tls-in-the-pod) says for n8n. The
-  certificate must still be for that name, because n8n checks it.
-- The chart needs a peer in `control.networkPolicy.service.from` while `networkPolicy.enabled`. List n8n's pods there,
-  with the labels of `n8n.podSelector`.
+```yaml
+control:
+  enabled: true
+  machines:
+    enabled: false
+  tls:
+    existingSecret: rpa-control-tls
+  database:
+    urlSecret:
+      name: rpa-control-database
+    caConfigMap:
+      name: rpa-control-database-ca
+    migrate:
+      urlSecret:
+        name: rpa-control-database-owner
+  networkPolicy:
+    database:
+      to:
+        - ipBlock:
+            cidr: 10.0.20.0/24
+```
+
+- **The one address** is the service listener's Service in the cluster, `https://rpa-browser-control.rpa.svc.cluster.local`,
+  with no DNS record of yours. The certificate of `control.tls.existingSecret` must be for that name, because n8n checks
+  it: make it with your own certificate authority, as public ones do not issue for a cluster name, and give the RPA
+  Control credential that authority's certificate. A cluster whose domain is not `cluster.local`, or a name of your
+  own, goes in `control.publicHosts`.
+- **Only n8n's pods** (`n8n.podSelector`) reach the service listener, and `control.networkPolicy.service.from` may stay
+  empty. List there only other n8n pods that use RPA Control, such as a main instance with other labels.
+- **Refused**, because only machines use them: `control.tls.mode: proxy` (and so an Ingress), `control.service.type:
+  LoadBalancer`, `control.service.loadBalancerSourceRanges`, `control.approveNewMachines` and `control.requirePolicy`.
+  TLS stays in the pod, and the admin listener stays where it is.
 - The database may be on the PostgreSQL server n8n uses: make RPA Control's own database and roles there as in
   [2. The database](#2-the-database), never n8n's database or its role, and point `control.database.urlSecret` and
   `control.database.migrate.urlSecret` at their URLs (section 3). `control.networkPolicy.database.to` is that server.
 - Make queues and client keys with `control queue create <name>` and `control key create --queues <name>`
-  ([6. Admin commands](#6-admin-commands)). No enrollment token.
+  ([6. Admin commands](#6-admin-commands)). RPA Control refuses enrollment tokens, `control machines` and keys for pools.
 
-On Amazon ECS the same install sets `load_balancer.allowed_cidrs` to an empty list and keeps `internal = true`, the
-default: only `n8n_security_group_ids` reach the load balancer.
+With the `k8s-browser` module the switch is `machines = false` in `control`, and `public_hosts` may be left out
+([module README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-control)).
+
+On Amazon ECS the same install sets `machines = false` and leaves `load_balancer` out: the module makes an internal
+load balancer that only `n8n_security_group_ids` reach, and refuses `load_balancer.allowed_cidrs` and an
+internet-facing load balancer. `public_hosts` and its certificate stay, with a DNS record for that name, in a zone n8n's
+tasks resolve, that points at the load balancer.
 
 ## 5. Install
 
@@ -582,7 +616,8 @@ module "rpa_control" {
 ```
 
 - **What reaches it.** Only TCP 443 on the load balancer, from `load_balancer.allowed_cidrs` (the machines) and n8n's
-  security groups; the task's 8080 only from the load balancer. The admin listener is never behind the load balancer.
+  security groups (with `machines = false`, n8n's security groups only: [Work queues only](#work-queues-only)); the
+  task's 8080 only from the load balancer. The admin listener is never behind the load balancer.
 - **Where TLS ends.** `type = "network"` (the default): TLS passes through and RPA Control serves it with the
   certificate and key in Secrets Manager, as TLS in the pod above; client address preservation puts each machine's
   address on the connection, and no proxy is trusted. `type = "application"`: the load balancer ends TLS with an ACM

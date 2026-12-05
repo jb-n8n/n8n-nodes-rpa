@@ -63,6 +63,9 @@ for vars in "$HERE"/values/*.tfvars; do
       expect "the collector's Authorization value as a file" 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE'; expect "the console" 'RPA_CONTROL_OIDC_ISSUER'
       expect "RPA Control by the browser's tag" 'image: "ghcr.io/jb-n8n/rpa-control:1.63.0"$'
       expect "the source ranges as the service listener's peers" 'cidr: 198.51.100.0/24' ;;
+    control-queues) expect "the RPA Control Deployment" '^  name: rpa-browser-control$'; expect "the machine side off" 'value: "off"$'
+      expect "the Service's cluster name as the one address" 'value: "rpa-browser-control.rpa.svc.cluster.local"$'
+      expect "RPA_CONTROL_MACHINES" 'name: RPA_CONTROL_MACHINES$'; refuse "a load balancer" 'type: LoadBalancer$' ;;
     *) refuse "RPA Control without control" 'rpa-control' ;;
   esac
 done
