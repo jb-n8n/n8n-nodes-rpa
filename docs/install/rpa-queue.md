@@ -1,0 +1,236 @@
+# RPA Queue: install
+
+**For:** whoever runs the compose stack of this repository. **What:** RPA Queue in that stack: how to make a queue, connect n8n to it, back it up, renew its certificate, upgrade from 0.3.0, turn its admin key on and remove it.
+
+RPA Queue is the work queue service. Workflows add items to a queue in it, and the **RPA Queue Trigger** starts a
+workflow for each item, for browser bots and desktop bots alike.
+
+Run the commands of this page in the repository folder, where `docker-compose.yml` is. How to build the workflows that
+add and work the items: [Many items and long work](../guides/long-work.md#work-queues).
+
+## 1. It starts with the stack
+
+`docker compose up --build -d` starts RPA Queue with n8n, the browser and the sample site. It needs no setting in
+`.env` and nothing typed by hand. It stays empty until you make a queue.
+
+| Service | What it does |
+|---|---|
+| `rpa-queue-init` | Runs once at each `up`, then stops. It makes the database password, a private certificate authority and one certificate for the name `rpa-queue`. It keeps what is there already. |
+| `rpa-queue-db` | RPA Queue's own PostgreSQL. It is not n8n's database and not RPA Control's. |
+| `rpa-queue` | RPA Queue itself. It serves HTTPS at `https://rpa-queue` with that certificate. |
+
+RPA Queue publishes no port. Only n8n and n8n's workers reach it, on a network of their own. The browser, the sample
+site, Mailpit and RPA Control have no path to it or to its database.
+
+Check that it runs:
+
+```sh
+docker compose ps rpa-queue rpa-queue-db
+```
+
+After a minute both show `(healthy)`. When one is missing, restarting or `unhealthy`, read why:
+
+```sh
+docker compose logs rpa-queue-init rpa-queue-db rpa-queue
+```
+
+## 2. Make a queue and connect n8n
+
+Create n8n's owner account first, if this n8n is new (http://localhost:5678). Then one command makes a queue and the
+**RPA Queue** credential in n8n:
+
+```sh
+RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 4)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem
+```
+
+What each part does:
+
+- `queue-key invoices` makes the queue `invoices` when it is not there. It also makes a client key that reaches that
+  queue and no other, and prints it once, alone: `rpa_ck_…@rpa-queue`.
+- `--feeds browser` says that browser bots work the queue's items. A queue for desktop bots names its Windows pool
+  instead: `--feeds pool:<name>`. What a queue feeds never changes.
+- `--limit 4` is the most runs at once for everything that feeds the browser service. It is set by the first queue that
+  feeds the browser. Later queues for the browser leave it out, or give the same number.
+- 4 is the number of sessions the stack's browser service takes at once (`BROWSER_GATE_MAX_SESSIONS`, 4 by default,
+  with 1 GiB of memory each in `docker-compose.yml`). The two belong together. With a higher limit, the runs past 4
+  wait for a free browser session, and fail `busy` when none is free in time
+  ([n8n operator reference](../reference/operator.md#where-the-browser-runs)).
+- The key goes from `queue-key` straight into the environment of the setup command, as `RPA_QUEUE_KEY`. It is in no
+  file, no flag and no shell history.
+- `--queue https://rpa-queue` is RPA Queue's address inside the stack. `--queue-ca-file /run/rpa-queue/ca.pem` is the
+  certificate of its private authority, which n8n's container has read-only.
+
+The command makes the **RPA Queue** credential and tests it. Its last lines say
+`RPA Queue is connected (credential "RPA Queue" (id …)). The test said: …`. Pick that credential on the RPA Queue Trigger
+and the work queue nodes of your workflows ([Many items and long work](../guides/long-work.md#work-queues)).
+
+In the queue-mode stack (`docker-compose.queue.yml`), give the same command that stack's `-p` and `-f` flags. n8n's
+workers have the certificate there too.
+
+## 3. The volumes
+
+`rpa-queue-init` writes three named volumes. The database has a fourth.
+
+| Volume | What it holds | Who reads it |
+|---|---|---|
+| `rpa_queue_tls` | `tls_cert.pem`, RPA Queue's certificate and its authority's, and `tls_key.pem`, its private key | RPA Queue only |
+| `rpa_queue_database` | `database_password`, the database password | RPA Queue and `rpa-queue-db`, read-only |
+| `rpa_queue_ca` | `ca.pem`, the certificate of the private authority. It is public. | n8n and its workers, read-only, at `/run/rpa-queue/ca.pem` |
+| `rpa_queue_db_data` | The database: the queues and their items, the client keys as hashes, and the audit events | `rpa-queue-db` |
+
+Docker names each volume after the project, for example `n8n-rpa_rpa_queue_db_data`. With another
+`COMPOSE_PROJECT_NAME`, that name comes first instead.
+
+The authority's private key is never written anywhere. Nothing can sign another certificate under it.
+
+## 4. Back up and restore
+
+The database is the only copy of the queue items, with their payload and result. Back it up as often as you can
+afford to lose the items added since:
+
+```sh
+docker compose exec -T rpa-queue-db pg_dump -U rpa_queue -d rpa_queue --format=custom > rpa_queue.dump
+```
+
+Protect the dump as you protect the database: it holds every item's payload. The certificate, the password and the
+admin key are not in it, and need no backup. A new stack makes its own, and a new certificate is one command (section 5).
+
+To restore, turn off in n8n the workflows that start with an **RPA Queue Trigger**, then:
+
+```sh
+docker compose stop rpa-queue
+docker compose exec -T rpa-queue-db dropdb -U rpa_queue rpa_queue
+docker compose exec -T rpa-queue-db createdb -U rpa_queue rpa_queue
+docker compose exec -T rpa-queue-db pg_restore -U rpa_queue -d rpa_queue < rpa_queue.dump
+docker compose start rpa-queue
+```
+
+On a new host, make a new certificate after the restore and give n8n its authority (section 5). The keys in the dump
+keep working: they are bound to the name `rpa-queue`, which stays the same. What a restore to an earlier point does to
+the items, and what to check before the workflows run again:
+[Backup and restore](../reference/backup-and-restore.md#rpa-queues-database).
+
+## 5. A new certificate
+
+The certificate is valid for 10 years. From 30 days before its end, `docker compose logs rpa-queue-init` says when it
+ends. To replace it, or after a restore on a new host:
+
+```sh
+docker compose run --rm rpa-queue-init init --new-certificate
+docker compose restart rpa-queue
+```
+
+The first command makes a new authority and a new certificate. It keeps the database password. Then give n8n the new
+authority: print it with `docker compose exec n8n cat /run/rpa-queue/ca.pem`, and paste it into the **CA Certificate**
+field of the RPA Queue credential in n8n. Until you do, n8n refuses RPA Queue's new certificate.
+
+## 6. Upgrade from 0.3.0
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+Compose builds the RPA Queue image and makes its volumes and networks. `rpa-queue-init` runs, then the database and
+RPA Queue start. Nothing is typed by hand.
+
+n8n is made again once, because it now has the certificate of RPA Queue's authority and joins RPA Queue's network. The
+browser service, the sample site and Mailpit are made again only when the new release changed them. RPA Control, with
+the `control` profile, is not touched. The queues it holds keep working for this release.
+
+Then make your queues in RPA Queue (section 2), and move the work from RPA Control's queues:
+[Moving work queues to RPA Queue](rpa-control.md#moving-work-queues-to-rpa-queue).
+
+## 7. The admin key
+
+`queue-key` needs no admin key. The admin key is for what a person decides by hand:
+
+- **An item in review.** An item whose bot failed after a write went out, or whose lock ran out, waits in `review` for a
+  person. `control item resolve <id> --to new` runs it again, so a write that went out may be made twice. `--to done`
+  or `--to failed` ends it. The id is in the review mail and in the output of **List Review Items**.
+- **The most runs at once.** `control feeds list` shows what the queues feed, with the most runs at once, the runs in
+  progress and the items ready. `control feeds set browser --limit <n>` changes the limit. A lower limit stops no run.
+- **The client keys.** `control key list` shows them, never a key. `control key revoke <id>` turns one off at once.
+- **A queue made by hand.** `control queue create <name> --feeds browser` makes a queue without a key.
+
+It is off unless you turn it on, and it always has an end, so a key left behind stops working by itself. The key is a
+file in the folder `rpa-queue-secrets` of this repository. The folder is in the repository with only its `.gitignore`,
+so it is yours from the clone on, and what you put there is never committed or sent into an image build. Only RPA
+Queue has it, read-only, at `/run/secrets/rpa-queue`. Make the key, readable by its owner only:
+
+```sh
+(umask 077 && printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > rpa-queue-secrets/admin_key)
+chmod 600 rpa-queue-secrets/admin_key
+```
+
+RPA Queue runs as the image's user `node`, user id 1000, and reads the file as that user. On a Linux host where your
+own user id (`id -u`) is not 1000, give the file to that id: `sudo chown 1000 rpa-queue-secrets/admin_key`. Without it
+RPA Queue does not start once the key is on, and `docker compose logs rpa-queue` says
+`cannot start: cannot read RPA_QUEUE_ADMIN_KEY_FILE (EACCES)`. Leave the folder as the clone made it: RPA Queue's user
+must be able to open it to reach the file.
+
+Add these two lines to `.env`, with a time a few hours from now, in UTC (an RFC 3339 time with a time zone):
+
+```
+RPA_QUEUE_ADMIN_KEY_FILE=/run/secrets/rpa-queue/admin_key
+RPA_QUEUE_ADMIN_KEY_EXPIRES=2027-01-31T18:00:00Z
+```
+
+Then make RPA Queue again with the new settings. `docker compose restart` keeps the old ones.
+
+```sh
+docker compose up -d
+```
+
+The key and its rules are those of RPA Control's admin key
+([RPA Control: install, step 4](rpa-control.md#4-turn-the-admin-key-on)). Then give the commands in RPA Queue's
+container:
+
+```sh
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to new
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control feeds list
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control feeds set browser --limit 4
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control key list
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control key revoke <id>
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control queue create <name> --feeds browser
+```
+
+Without the two lines they say
+`The admin key is off: set RPA_QUEUE_ADMIN_KEY_FILE and RPA_QUEUE_ADMIN_KEY_EXPIRES for RPA Queue.` After its time RPA
+Queue refuses them: set a later time and run `docker compose up -d` again.
+
+To turn it off, remove its two lines from `.env`, run `docker compose up -d`, and delete the file:
+`rm rpa-queue-secrets/admin_key`.
+
+## 8. Audit events
+
+RPA Queue keeps its audit events in its own database. This stack does not deliver them to a SIEM: RPA Queue's
+networks have no route out, on purpose, so it cannot reach a collector, on this computer or elsewhere. The
+`RPA_QUEUE_AUDIT_*` settings of [RPA Queue and RPA Control](../../images/control/README.md) are not passed to it here.
+With the admin key on, `control audit` shows the audit outbox.
+
+## 9. Remove it
+
+1. Turn off the workflows that use RPA Queue, and delete the RPA Queue credential in n8n. Turn the admin key off, if it
+   is on (section 7).
+2. Stop RPA Queue and delete its containers:
+
+   ```sh
+   docker compose rm --stop --force rpa-queue rpa-queue-db rpa-queue-init
+   ```
+
+3. To delete its queues and items for good, delete its volumes:
+
+   ```sh
+   docker volume rm n8n-rpa_rpa_queue_db_data n8n-rpa_rpa_queue_tls n8n-rpa_rpa_queue_database n8n-rpa_rpa_queue_ca
+   ```
+
+The next `docker compose up -d` starts RPA Queue again, empty, with a new authority. To keep it from starting, put this
+file beside `docker-compose.yml` as `docker-compose.override.yml`, which Compose reads with it:
+
+```yaml
+services:
+  rpa-queue-init: { profiles: [rpa-queue-off] }
+  rpa-queue-db: { profiles: [rpa-queue-off] }
+  rpa-queue: { profiles: [rpa-queue-off] }
+```

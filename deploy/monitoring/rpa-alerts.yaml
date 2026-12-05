@@ -1,8 +1,10 @@
-# Prometheus alert rules for the browser service (group rpa-browser) and RPA Control (group rpa-control).
+# Prometheus alert rules for the browser service (group rpa-browser), RPA Control (group rpa-control) and RPA Queue
+# (group rpa-queue).
 # Load the file as it is (rule_files in prometheus.yml), or put it under the spec of a PrometheusRule. Load only the
 # group of each service you run: each group has an alert that fires when its service reports no metrics at all.
-# Every alert sums by namespace and job, so two installs in one Prometheus stay apart. With the chart's PodMonitor and
-# ServiceMonitor both labels are set; a scrape config of your own sets job, and namespace may be left out.
+# Every alert sums by namespace and job (two of RPA Queue's also by feeds, what its queues feed), so two installs in one
+# Prometheus stay apart. With the chart's PodMonitor and ServiceMonitors both labels are set; a scrape config of your
+# own sets job, and namespace may be left out.
 # The metrics are counts with fixed names. What each alert means and what to do first: docs/reference/monitoring.md.
 # Checked in CI by promtool check rules and promtool test rules (rpa-alerts.test.yaml).
 groups:
@@ -134,3 +136,91 @@ groups:
             machine or the way to it is broken. RPA Control logs each as machine did not open its data channel, with
             the machine id. First find those log lines, then check that machine's connection to RPA Control. See
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatachannelnotopened
+
+  - name: rpa-queue
+    rules:
+      - alert: RPAQueueNotOneLeader
+        expr: |
+          sum by (namespace, job) (rpa_queue_leader) != 1
+          or
+          absent(rpa_queue_leader)
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "RPA Queue does not have exactly one replica leading"
+          description: >-
+            For 1 minute no replica led, two did, or no replica reported metrics. Without a leader, adds, claims and
+            completes are answered 503 not_leader, so no item is handed out. A takeover takes 10 seconds at most.
+            First read the replicas' logs for leading and stopped leading, and check that they reach their database.
+            See https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuenotoneleader
+      - alert: RPAQueueDatabaseDown
+        expr: |
+          min by (namespace, job) (rpa_queue_database_up) == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "RPA Queue cannot read its database"
+          description: >-
+            For 2 minutes at least one RPA Queue replica could not read its database. PostgreSQL is down or out of
+            reach, or the read took longer than 3 seconds, as with a very large backlog of work queue items. First
+            check PostgreSQL and the network path from RPA Queue to it. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuedatabasedown
+      - alert: RPAQueueNothingInProgress
+        expr: |
+          max by (namespace, job, feeds) (rpa_queue_feeds_demand) > 0
+          and
+          max by (namespace, job, feeds) (rpa_queue_feeds_in_progress) == 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Items have been ready in RPA Queue for 10 minutes with none in progress"
+          description: >-
+            For 10 minutes the queues that feed one thing (the label feeds) had items ready and none in progress:
+            nothing claimed them. First check that the workflow that takes these items is published and active,
+            then that n8n runs and its RPA Queue credential reaches RPA Queue. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuenothinginprogress
+      - alert: RPAQueueAtLimit
+        expr: |
+          max by (namespace, job, feeds) (rpa_queue_feeds_in_progress) >= max by (namespace, job, feeds) (rpa_queue_feeds_limit)
+          and
+          max by (namespace, job, feeds) (rpa_queue_feeds_demand) > max by (namespace, job, feeds) (rpa_queue_feeds_limit)
+        for: 30m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Items have waited for 30 minutes at the limit on runs at once"
+          description: >-
+            For 30 minutes the items in progress for one thing the queues feed (the label feeds) were at its limit on
+            runs at once, and more items were ready. The limit, or the browser service or Windows pool behind it, is
+            too small for the load. First compare the limit (control feeds list) with what the browser service or
+            the pool runs at once at its largest. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueatlimit
+      - alert: RPAQueueAuditLag
+        expr: |
+          max by (namespace, job) (rpa_queue_audit_outbox_lag_seconds) > 3600
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "RPA Queue's audit events have waited more than an hour for delivery"
+          description: >-
+            The oldest audit event of RPA Queue that waits for delivery to the audit address is more than an hour
+            old. After 7 days of failed delivery, events are given up. First run control audit in RPA Queue, which
+            shows the last delivery error, then check the audit receiver and the way to it. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueauditlag
+      - alert: RPAQueueAuditAbandoned
+        expr: |
+          max by (namespace, job) (delta(rpa_queue_audit_outbox_abandoned[1d])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "RPA Queue gave audit events up after 7 days of failed delivery"
+          description: >-
+            In the last day the count of abandoned audit events went up. They stay in RPA Queue's outbox but are not
+            sent again, so the audit receiver's copy has a gap. First fix delivery (control audit in RPA Queue shows
+            the last error), then read the abandoned events from the outbox with SQL. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueauditabandoned

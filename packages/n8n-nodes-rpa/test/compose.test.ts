@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { QUEUE_EXAMPLE } from '../setup/options.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -15,6 +16,42 @@ function service(compose: string, name: string): string {
   expect(block, `service ${name}`).toBeDefined();
   return block ?? '';
 }
+
+/** The services of a stack file, by name, in the file's order. */
+function serviceNames(compose: string): string[] {
+  const services = /^services:\n((?:(?: {2}.*)?\n)+)/m.exec(compose)?.[1] ?? '';
+  return [...services.matchAll(/^ {2}([a-z0-9-]+):$/gm)].map((m) => m[1]);
+}
+
+/** The lines under a key of a service (`    <key>:`), up to the next line indented by four spaces or less. */
+function under(block: string, key: string): string[] {
+  const lines = block.split('\n');
+  const start = lines.findIndex((l) => new RegExp(`^ {4}${key}:`).test(l));
+  if (start < 0) return [];
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => /^ {0,4}\S/.test(l));
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** The networks a service is on, written as a list (`networks: [a, b]`) or as a map. */
+function networksOf(block: string): string[] {
+  const flow = /^ {4}networks: \[([^\]]*)\]$/m.exec(block);
+  if (flow) return flow[1].split(',').map((x) => x.trim()).filter(Boolean);
+  return under(block, 'networks').map((l) => /^ {6}([a-z0-9-]+):/.exec(l)?.[1]).filter((n): n is string => n !== undefined);
+}
+
+/** The volumes a service mounts, in the short form as written (`name:/path[:ro]`), without comments. */
+function mountsOf(block: string): string[] {
+  return under(block, 'volumes').map((l) => /^ {6}- ([^#\s]+)/.exec(l)?.[1]).filter((m): m is string => m !== undefined);
+}
+
+/** A service's environment, name to value as written. */
+function envOf(block: string): Record<string, string> {
+  return Object.fromEntries(under(block, 'environment').map((l) => /^ {6}([A-Z0-9_]+): (.*)$/.exec(l)).filter((m): m is RegExpExecArray => m !== null).map((m) => [m[1], m[2]]));
+}
+
+/** A top-level map of a stack file (`networks:`, `volumes:`): its text. */
+const topLevel = (compose: string, key: string) => new RegExp(`^${key}:\\n((?:(?: {2}.*)?\\n)+)`, 'm').exec(compose)?.[1] ?? '';
 
 /** Compose's own substitution for the forms used here: ${VAR:-default}, ${VAR:+replacement} and ${VAR}, innermost first. */
 function substitute(value: string, env: Record<string, string>): string {
@@ -125,7 +162,7 @@ describe('the compose stacks', () => {
     expect(new Set(variables).size).toBe(4);
     for (const v of [...variables, 'COMPOSE_PROJECT_NAME', 'RPA_EXPORTS_DIR']) expect(example, v).toMatch(new RegExp(`^# ${v}=`, 'm'));
     // The images this file builds are named after the project (a plain -p or COMPOSE_PROJECT_NAME names them too).
-    for (const name of ['n8n', 'browser', 'control']) expect(service(compose, name)).toMatch(/^ {4}image: \$\{COMPOSE_PROJECT_NAME:-n8n-rpa\}\//m);
+    for (const name of ['n8n', 'browser', 'control', 'rpa-queue', 'rpa-queue-init']) expect(service(compose, name)).toMatch(/^ {4}image: \$\{COMPOSE_PROJECT_NAME:-n8n-rpa\}\//m);
     expect(service(compose, 'sandbox')).not.toMatch(/^ {4}image:/m);
     const guide = read('docs/guides/browser-bot.md');
     for (const v of ['COMPOSE_PROJECT_NAME', 'RPA_N8N_PORT', 'RPA_SANDBOX_PORT', 'RPA_MAILPIT_PORT', 'RPA_BROWSER_PORT']) expect(guide, v).toContain(v);
@@ -237,7 +274,7 @@ describe('the compose stacks', () => {
     expect(/^volumes:\n(?:(?: {2}.*)?\n)+/m.exec(compose)?.[0]).toMatch(/^ {2}control_db_data:/m);
     expect(service(compose, 'browser')).toMatch(/^ {4}networks: \[browser\]$/m);
     // n8n reaches the service listener over `control`; the sample site and the mail server do not.
-    expect(service(compose, 'n8n')).toMatch(/^ {4}networks: \[browser, mail, control\]$/m);
+    expect(service(compose, 'n8n')).toMatch(/^ {4}networks: \[browser, mail, control, rpa-queue\]$/m);
     // Neither file has a password that works by default: the secrets folder is a mount that must exist.
     expect(compose).not.toMatch(/database_password.*:-/);
     expect(control).toMatch(/create_host_path: false/);
@@ -279,7 +316,7 @@ describe('the compose stacks', () => {
     expect(control).toMatch(/^ {4}sysctls:\n {6}net\.ipv4\.ip_unprivileged_port_start: "443"$/m);
     expect(control).not.toMatch(/^ {4}(?:cap_add|privileged|user):/m);
     // n8n and the workers are on that network.
-    expect(service(compose, 'n8n')).toMatch(/^ {4}networks: \[browser, mail, control\]$/m);
+    expect(service(compose, 'n8n')).toMatch(/^ {4}networks: \[browser, mail, control, rpa-queue\]$/m);
   });
 
   it('without RPA_CONTROL_HOST the default stack still starts, and the control profile refuses to start with a line that names it', () => {
@@ -360,8 +397,210 @@ describe('the compose stacks', () => {
     expect([...service(queue, 'control').matchAll(/^\s*- "([^"]*)"/gm)].map((m) => m[1])).toEqual(['127.0.0.1:${RPA_QUEUE_CONTROL_PORT:-38090}:${RPA_QUEUE_CONTROL_PORT:-38090}']);
     expect(service(queue, 'control')).toMatch(/^ {6}RPA_CONTROL_SERVICE_LISTEN: \$\{RPA_QUEUE_CONTROL_PORT:-38090\}$/m);
     expect(service(queue, 'control')).toMatch(/^ {6}RPA_CONTROL_PUBLIC_HOSTS: \$\{RPA_CONTROL_HOST:-\}:\$\{RPA_QUEUE_CONTROL_PORT:-38090\}$/m);
-    for (const name of ['n8n', 'n8n-worker-1', 'n8n-worker-2']) expect(service(queue, name), name).toMatch(/^ {4}networks: \[browser, mail, queue, control\]$/m);
+    for (const name of ['n8n', 'n8n-worker-1', 'n8n-worker-2']) expect(service(queue, name), name).toMatch(/^ {4}networks: \[browser, mail, queue, control, rpa-queue\]$/m);
     // n8n's own database is not RPA Control's.
     expect(service(queue, 'control')).not.toMatch(/@postgres:/);
+  });
+});
+
+describe('RPA Queue in the compose stacks', () => {
+  const compose = read('docker-compose.yml');
+  const queue = read('docker-compose.queue.yml');
+  const names = serviceNames(compose);
+  const QUEUE_SERVICES = ['rpa-queue-init', 'rpa-queue', 'rpa-queue-db'];
+
+  it('starts with the default stack: three services, no profile, nothing for a person to type, and no published port', () => {
+    for (const name of QUEUE_SERVICES) {
+      expect(names, name).toContain(name);
+      const block = service(compose, name);
+      expect(block, name).not.toMatch(/^ {4}(profiles|ports):/m);
+      // Nothing a default start needs from .env: the project name in the image's tag, and in RPA Queue the admin key's two
+      // optional settings, empty unless set (below).
+      const optional = name === 'rpa-queue' ? ['RPA_QUEUE_ADMIN_KEY_FILE', 'RPA_QUEUE_ADMIN_KEY_EXPIRES'] : [];
+      expect([...block.matchAll(/\$\{([A-Z0-9_]+)/g)].map((m) => m[1]).filter((v) => v !== 'COMPOSE_PROJECT_NAME'), name).toEqual(optional);
+    }
+    // `queue` alone is n8n's own queue mode (docker-compose.queue.yml): RPA Queue's names all start with rpa-queue.
+    const own = [...names, ...[...topLevel(compose, 'networks').matchAll(/^ {2}([a-z0-9_-]+):/gm)].map((m) => m[1]),
+      ...[...topLevel(compose, 'volumes').matchAll(/^ {2}([a-z0-9_-]+):/gm)].map((m) => m[1])];
+    expect(own.filter((n) => /queue/.test(n) && !/^rpa[-_]queue/.test(n))).toEqual([]);
+    expect(own.filter((n) => /^rpa[-_]queue/.test(n)).sort()).toEqual([
+      'rpa-queue', 'rpa-queue', 'rpa-queue-db', 'rpa-queue-db', 'rpa-queue-init', 'rpa-queue-init', 'rpa_queue_ca', 'rpa_queue_database', 'rpa_queue_db_data', 'rpa_queue_tls',
+    ]);
+  });
+
+  it('rpa-queue-init runs init once, as the image\'s user, from the image rpa-queue builds, and the other two wait for it', () => {
+    const init = service(compose, 'rpa-queue-init');
+    const rpaQueue = service(compose, 'rpa-queue');
+    expect(init).toMatch(/^ {4}command: \["init"\]$/m);
+    expect(init).toMatch(/^ {4}restart: "no"$/m);
+    // The image rpa-queue builds (target queue), never pulled from a registry, and no build of its own.
+    const image = /^ {4}image: (.+)$/m.exec(rpaQueue)?.[1];
+    expect(image).toBe('${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-queue:local');
+    expect(/^ {4}image: (.+)$/m.exec(init)?.[1]).toBe(image);
+    expect(init).toMatch(/^ {4}pull_policy: never$/m);
+    expect(init).not.toMatch(/^ {4}build:/m);
+    expect(rpaQueue).toMatch(/^ {4}build:\n {6}context: images\/control\n {6}target: queue\n/m);
+    // As the image's user (node): no user here; a read-only root, no capabilities, no new privileges.
+    expect(init).not.toMatch(/^ {4}(user|privileged|cap_add):/m);
+    expect(init).toMatch(/^ {4}read_only: true$/m);
+    expect(init).toMatch(/^ {4}<<: \*hardened$/m);
+    expect(compose).toMatch(/^x-hardened: &hardened\n {2}security_opt: \[no-new-privileges:true\]\n {2}cap_drop: \[ALL\]\n/m);
+    // It ends before the database and the service start.
+    expect(rpaQueue).toMatch(/^ {4}depends_on:\n {6}rpa-queue-init: \{ condition: service_completed_successfully \}\n {6}rpa-queue-db: \{ condition: service_healthy \}\n/m);
+    expect(service(compose, 'rpa-queue-db')).toMatch(/^ {4}depends_on:\n {6}rpa-queue-init: \{ condition: service_completed_successfully \}\n/m);
+    expect(rpaQueue).toMatch(/^ {4}command: \["migrate-and-serve"\]$/m);
+  });
+
+  it('RPA Queue runs hardened as RPA Control does, with RPA_QUEUE_ settings only and no secret in the environment', () => {
+    const rpaQueue = service(compose, 'rpa-queue');
+    const control = service(compose, 'control');
+    for (const key of [/^ {4}read_only: true$/m, /^ {4}tmpfs: \[\/tmp\]$/m, /^ {4}cap_drop: \[ALL\]$/m, /^ {4}security_opt: \[no-new-privileges:true\]$/m,
+      /^ {4}sysctls:\n {6}net\.ipv4\.ip_unprivileged_port_start: "443"$/m, /^ {4}restart: unless-stopped$/m]) {
+      expect(rpaQueue, String(key)).toMatch(key);
+      expect(control, String(key)).toMatch(key);
+    }
+    for (const limit of ['mem_limit', 'pids_limit']) {
+      const value = (block: string) => new RegExp(`^ {4}${limit}: (\\S+)$`, 'm').exec(block)?.[1];
+      expect(value(rpaQueue), limit).toBeDefined();
+      expect(value(rpaQueue), limit).toBe(value(control));
+    }
+    expect(rpaQueue).not.toMatch(/^ {4}(cap_add|privileged|user):/m);
+    const env = envOf(rpaQueue);
+    expect(Object.keys(env).length).toBeGreaterThan(0);
+    for (const name of Object.keys(env)) expect(name, name).toMatch(/^RPA_QUEUE_/);
+    expect(Object.keys(env).filter((n) => /(KEY|TOKEN|PASSWORD|SECRET)$/.test(n))).toEqual([]);
+    // The one address https://rpa-queue, served on 443 by RPA Queue itself; the admin listener stays on its loopback.
+    expect(env).toMatchObject({
+      RPA_QUEUE_PUBLIC_HOSTS: 'rpa-queue',
+      RPA_QUEUE_SERVICE_LISTEN: '"443"',
+      RPA_QUEUE_DATABASE_URL: 'postgres://rpa_queue@rpa-queue-db:5432/rpa_queue',
+      RPA_QUEUE_DATABASE_PASSWORD_FILE: '/var/lib/rpa-queue/database/database_password',
+      RPA_QUEUE_TLS_CERT_FILE: '/var/lib/rpa-queue/tls/tls_cert.pem',
+      RPA_QUEUE_TLS_KEY_FILE: '/var/lib/rpa-queue/tls/tls_key.pem',
+    });
+    expect(env).not.toHaveProperty('RPA_QUEUE_ADMIN_LISTEN');
+    // Its database: the Postgres RPA Control's database runs, as the image's postgres user, hardened, its password a file.
+    const db = service(compose, 'rpa-queue-db');
+    expect(/^ {4}image: (.+)$/m.exec(db)?.[1]).toBe(/^ {4}image: (.+)$/m.exec(service(compose, 'control-db'))?.[1]);
+    expect(db).toMatch(/^ {4}user: "70:70"/m);
+    expect(db).toMatch(/^ {4}<<: \*hardened$/m);
+    expect(envOf(db)).toEqual({ POSTGRES_USER: 'rpa_queue', POSTGRES_DB: 'rpa_queue', POSTGRES_PASSWORD_FILE: '/var/lib/rpa-queue/database/database_password' });
+    expect(db).toMatch(/^ {6}test: \["CMD-SHELL", "pg_isready -U rpa_queue -d rpa_queue"\]$/m);
+  });
+
+  it('its networks: n8n and RPA Queue on rpa-queue, RPA Queue and its database on rpa-queue-db, init alone on rpa-queue-init, all internal, in both stacks', () => {
+    const members = (file: string, network: string) => serviceNames(file).filter((name) => networksOf(service(file, name)).includes(network));
+    expect(members(compose, 'rpa-queue')).toEqual(['n8n', 'rpa-queue']);
+    expect(members(compose, 'rpa-queue-db')).toEqual(['rpa-queue', 'rpa-queue-db']);
+    expect(members(compose, 'rpa-queue-init')).toEqual(['rpa-queue-init']);
+    expect(networksOf(service(compose, 'rpa-queue'))).toEqual(['rpa-queue', 'rpa-queue-db']);
+    expect(networksOf(service(compose, 'rpa-queue-db'))).toEqual(['rpa-queue-db']);
+    expect(networksOf(service(compose, 'rpa-queue-init'))).toEqual(['rpa-queue-init']);
+    // The browser, the sample site, Mailpit, RPA Control and its database share no network with RPA Queue or its database.
+    for (const name of ['browser', 'sandbox', 'mailpit', 'control', 'control-db']) {
+      expect(networksOf(service(compose, name)).filter((n) => n.startsWith('rpa-queue')), name).toEqual([]);
+      expect(networksOf(service(compose, name)).length, name).toBeGreaterThan(0);
+    }
+    // No route out of any of the three.
+    const networks = topLevel(compose, 'networks');
+    for (const network of ['rpa-queue', 'rpa-queue-db', 'rpa-queue-init']) expect(networks, network).toMatch(new RegExp(`^ {2}${network}:.*\\n {4}internal: true$`, 'm'));
+    // The queue-mode stack adds n8n's workers to rpa-queue, and nothing else to any of the three.
+    expect(members(queue, 'rpa-queue')).toEqual(['n8n', 'n8n-worker-1', 'n8n-worker-2']);
+    expect(members(queue, 'rpa-queue-db')).toEqual([]);
+    expect(members(queue, 'rpa-queue-init')).toEqual([]);
+    // There its two services change only the image tag, as the stack's others do, so a build there never replaces the
+    // default stack's image; init still runs the image rpa-queue builds.
+    for (const name of ['rpa-queue', 'rpa-queue-init']) expect(service(queue, name).trimEnd(), name).toBe(`  ${name}:\n    image: n8n-rpa/rpa-queue:queue`);
+    expect(() => service(queue, 'rpa-queue-db')).toThrow();
+  });
+
+  it('its volumes: each mounted only where it is read, with its mode; n8n and its workers get the CA certificate read-only and nothing else', () => {
+    const queueMounts = (block: string) => mountsOf(block).filter((m) => m.startsWith('rpa_queue_'));
+    const expected: Record<string, string[]> = {
+      n8n: ['rpa_queue_ca:/run/rpa-queue:ro'],
+      'rpa-queue-init': ['rpa_queue_tls:/var/lib/rpa-queue/tls', 'rpa_queue_database:/var/lib/rpa-queue/database', 'rpa_queue_ca:/var/lib/rpa-queue/ca'],
+      'rpa-queue': ['rpa_queue_tls:/var/lib/rpa-queue/tls:ro', 'rpa_queue_database:/var/lib/rpa-queue/database:ro'],
+      'rpa-queue-db': ['rpa_queue_db_data:/var/lib/postgresql/data', 'rpa_queue_database:/var/lib/rpa-queue/database:ro'],
+    };
+    for (const name of names) expect(queueMounts(service(compose, name)), name).toEqual(expected[name] ?? []);
+    for (const volume of ['rpa_queue_db_data', 'rpa_queue_tls', 'rpa_queue_database', 'rpa_queue_ca']) expect(topLevel(compose, 'volumes'), volume).toMatch(new RegExp(`^ {2}${volume}: \\{\\}`, 'm'));
+    // The workers replace n8n's volumes (!override), so they name the CA certificate again, and only that of RPA Queue's.
+    for (const worker of ['n8n-worker-1', 'n8n-worker-2']) {
+      expect(service(queue, worker), worker).toMatch(/^ {4}volumes: !override$/m);
+      expect(queueMounts(service(queue, worker)), worker).toEqual(['rpa_queue_ca:/run/rpa-queue:ro']);
+    }
+    expect(queueMounts(service(queue, 'n8n'))).toEqual([]);
+    expect(service(queue, 'n8n')).not.toMatch(/^ {4}volumes:/m);
+  });
+
+  it('its admin key: off unless .env sets both, a file in rpa-queue-secrets mounted read-only in RPA Queue only, and no default start needs it', () => {
+    const rpaQueue = service(compose, 'rpa-queue');
+    const env = envOf(rpaQueue);
+    for (const name of ['RPA_QUEUE_ADMIN_KEY_FILE', 'RPA_QUEUE_ADMIN_KEY_EXPIRES']) {
+      // Empty when .env does not set it, which RPA Queue reads as unset (the key is then off); the value of .env when it does.
+      expect(env[name], name).toBe(`\${${name}:-}`);
+      expect(substitute(env[name], {})).toBe('');
+      expect(substitute(env[name], { [name]: 'x' })).toBe('x');
+    }
+    // The only settings .env reaches, and no audit delivery: RPA Queue's networks have no route to a collector.
+    expect(Object.entries(env).filter(([, v]) => v.includes('${')).map(([n]) => n)).toEqual(['RPA_QUEUE_ADMIN_KEY_FILE', 'RPA_QUEUE_ADMIN_KEY_EXPIRES']);
+    expect(Object.keys(env).filter((n) => n.includes('AUDIT'))).toEqual([]);
+    // No default value names the folder, and no entrypoint looks for a file in it: an empty folder starts the stack.
+    expect(Object.values(env).filter((v) => v.includes('/run/secrets/rpa-queue'))).toEqual([]);
+    for (const name of QUEUE_SERVICES) expect(service(compose, name), name).not.toMatch(/^ {4}entrypoint:/m);
+    // The folder of the checkout, read-only, never made by Docker (as root on Linux) when it is missing.
+    expect(rpaQueue).toContain('      - type: bind\n        source: ./rpa-queue-secrets\n        target: /run/secrets/rpa-queue\n        read_only: true\n'
+      + '        bind:\n          create_host_path: false');
+    // In RPA Queue only: never n8n, its workers, the database, init or any other service, in either stack.
+    for (const file of [compose, queue]) {
+      for (const name of serviceNames(file)) {
+        if (file === compose && name === 'rpa-queue') continue;
+        expect(service(file, name), name).not.toMatch(/rpa-queue-secrets|\/run\/secrets\/rpa-queue/);
+      }
+    }
+    // The folder is in the repository, its content is not, and no build context sends it.
+    expect(read('rpa-queue-secrets/.gitignore').split('\n')).toEqual(expect.arrayContaining(['*', '!.gitignore']));
+    expect(read('.gitignore').split('\n')).toEqual(expect.arrayContaining(['/rpa-queue-secrets/*', '!/rpa-queue-secrets/.gitignore']));
+    expect(read('.dockerignore').split('\n')).toContain('rpa-queue-secrets');
+    // RPA Control's folder of mounted files is kept out of every build context as well.
+    expect(read('.dockerignore').split('\n')).toContain('control-secrets');
+    // Off in .env.example, as two commented lines to uncomment, the file the page makes.
+    const example = read('.env.example');
+    expect(example).toMatch(/^# RPA_QUEUE_ADMIN_KEY_FILE=\/run\/secrets\/rpa-queue\/admin_key$/m);
+    expect(example).toMatch(/^# RPA_QUEUE_ADMIN_KEY_EXPIRES=\S+$/m);
+    const page = read('docs/install/rpa-queue.md');
+    expect(page).toContain('RPA_QUEUE_ADMIN_KEY_FILE=/run/secrets/rpa-queue/admin_key\n');
+    // Readable by its owner only, never by every user of the host; owned by the user id RPA Queue runs as.
+    expect(page).toContain(" > rpa-queue-secrets/admin_key)\nchmod 600 rpa-queue-secrets/admin_key\n");
+    expect(example).toContain(' > rpa-queue-secrets/admin_key) && chmod 600 rpa-queue-secrets/admin_key\n');
+    for (const text of [page, example]) expect(text).not.toMatch(/chmod 6[4-7][4-7] rpa-queue-secrets/);
+    const dockerfile = read('images/control/Dockerfile');
+    expect(/^FROM runtime AS queue\n(?:(?!FROM ).*\n)*USER node\n/m.test(dockerfile)).toBe(true);
+    expect(dockerfile).toMatch(/^FROM node:22-alpine@sha256:[0-9a-f]{64} AS runtime$/m); // the official image's node is user id 1000
+    expect(page).toContain('user `node`, user id 1000');
+    expect(page).toContain('`sudo chown 1000 rpa-queue-secrets/admin_key`');
+    // The sentence the page quotes is the one the service prints for a file it cannot read.
+    expect(read('images/control/src/config.mjs')).toContain('throw new ConfigError(`cannot read ${name} (');
+    expect(page).toContain('`cannot start: cannot read RPA_QUEUE_ADMIN_KEY_FILE (EACCES)`');
+    expect(page).toContain('docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to new\n');
+  });
+
+  it('the setup command\'s compose example names what the stack has: the service rpa-queue, https://rpa-queue and the CA certificate where n8n mounts it', () => {
+    expect(QUEUE_EXAMPLE).toContain('docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key ');
+    expect(QUEUE_EXAMPLE).toContain(' setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem');
+    expect(envOf(service(compose, 'rpa-queue')).RPA_QUEUE_PUBLIC_HOSTS).toBe('rpa-queue');
+    expect(mountsOf(service(compose, 'n8n'))).toContain('rpa_queue_ca:/run/rpa-queue:ro');
+    // The install page makes a queue for the browser service with the browser sessions this stack allows at once.
+    const sessions = /the gate's (\d+) at once \(BROWSER_GATE_MAX_SESSIONS\)/.exec(service(compose, 'browser'))?.[1];
+    expect(sessions).toBeDefined();
+    const page = read('docs/install/rpa-queue.md');
+    expect(page).toContain(`docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit ${sessions})"`);
+    expect(page).toContain('`BROWSER_GATE_MAX_SESSIONS`');
+    expect(page).toContain(' setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem');
+    // The compatibility check runs the same route on the real stack.
+    const check = read('docker/test/n8n-compat.sh');
+    expect(check).toContain(`queue-key "$queue_name" --feeds browser --limit ${sessions})"`);
+    expect(check).toContain('setup --no-api-key --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem');
+    expect(check).toMatch(/^compose build -q browser sandbox rpa-queue$/m);
   });
 });

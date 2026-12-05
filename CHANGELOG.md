@@ -47,6 +47,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   run now and, for a followed pool, its machines online and its state in words. Two metrics: `rpa_queue_feeds_may_run`
   and `rpa_queue_feeds_read_up` (label `feeds`).
 - `npx n8n-nodes-rpa control queue create` takes `--feeds` and `--limit`, for RPA Queue's admin listener.
+- `npx n8n-nodes-rpa control feeds list` and `control feeds set <browser|pool:name> --limit <n>` show and change RPA
+  Queue's limits on runs at once from your own terminal, through the admin listener. On Amazon ECS, where a task has
+  no exec, this is how a limit is changed after the first queue.
+- Alert rules for RPA Queue (group `rpa-queue` in `deploy/monitoring/rpa-alerts.yaml`) and a row on the dashboard:
+  leader, database, audit, items ready with none in progress, and work waiting at the limit on runs at once.
+- Docs: the monitoring page lists RPA Queue's metrics and alerts. The scaling guide says where queue backlog waits, how
+  the browser limit and the autoscaler's ceiling fit together, and what a tool that powers a Windows pool reads.
 - A new credential, **RPA Queue**, for the work queue service. On a new node the work queue operations, List Review
   Items and the RPA Queue Trigger take it (node version 2.1, trigger version 1.1). A workflow saved on 0.3.0 keeps its
   RPA Control credential on these nodes and works unchanged. The RPA Queue address is `https://` only, and its client
@@ -75,6 +82,20 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   (`docs/install/rpa-queue-ecs.md`): what you need, the values or inputs, the install, a queue key, the credential in
   n8n, upgrade and removal. The RPA Control page for Kubernetes and ECS no longer has steps for work queues and says
   how to move queues from RPA Control to RPA Queue.
+- The compose stacks start RPA Queue with n8n: the service, its own PostgreSQL, and a step that makes its database
+  password and certificate on the first start. It needs no setting in `.env`, publishes no port, and sits on networks
+  that only n8n and its workers share with it. One command makes a queue and the RPA Queue credential in n8n
+  (`docs/install/rpa-queue.md`). An upgrade from 0.3.0 is `git pull` and `docker compose up -d --build`.
+- RPA Queue's admin key on compose is off unless two lines in `.env` turn it on, with an end time. The key is a file
+  in the folder `rpa-queue-secrets`, readable by its owner only, which only RPA Queue mounts.
+- The image `ghcr.io/jb-n8n/rpa-queue` is built, tested, attested and published with each release, as
+  `ghcr.io/jb-n8n/rpa-control` is.
+- The compatibility check with n8n moves one item through the stack's RPA Queue: it makes a queue and a key, connects
+  n8n with the setup command, adds, claims and completes an item, and checks that the browser and the sample site
+  cannot reach RPA Queue.
+- Docs: RPA Queue in the compose stack (`docs/install/rpa-queue.md`): making a queue, connecting n8n, the volumes,
+  backup and restore, a new certificate, the upgrade from 0.3.0, the admin key and removal. The RPA Control install
+  page no longer has steps for work queues and says how to move queues to RPA Queue.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
   Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
@@ -96,9 +117,6 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   default.
 - Docs: a Scaling guide (`docs/guides/scaling.md`): what scales and what waits, the browser service on demand, and how
   a pool of Windows machines follows demand by powering machines on and off, with a drain before each stop.
-- Docs: an install of RPA Control for work queues alone, with no Windows machine, and with its database on the
-  PostgreSQL server n8n already uses. RPA Control is described as the control service: it holds the work queues and
-  connects the Windows machines.
 - Alert rules (`deploy/monitoring/rpa-alerts.yaml`) and a Grafana dashboard (`deploy/monitoring/rpa-dashboard.json`)
   for the browser service and RPA Control: runs waiting for a browser session or a machine, no capacity, a refused
   token, the leader, the database, the audit backlog. They are plain files for any Prometheus and Grafana, with no
@@ -121,6 +139,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Changed
 
+- The work queue patterns (`queue-work-items`, `queue-work-items-browser`) set **Items at Once** to 100, its most, so
+  the limit on runs at once you give the queue decides how many items run. Lower Items at Once only to keep one
+  workflow below the limit. A workflow built from a pattern earlier keeps the value it has, and the RPA Queue Trigger
+  itself is unchanged.
 - Work queues live in RPA Queue, and RPA Control connects the Windows machines. RPA Control keeps serving the queues
   it has for this release, the last that does: add, claim, complete, extend, defer, review and the client keys made
   for them work as before, and its console says so on the Queues page. It makes no new queue and no new client key

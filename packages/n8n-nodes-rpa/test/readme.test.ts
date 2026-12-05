@@ -35,6 +35,7 @@ const PAGES = {
   longWork: 'docs/guides/long-work.md',
   scaling: 'docs/guides/scaling.md',
   windows: 'docs/install/windows.md',
+  rpaQueue: 'docs/install/rpa-queue.md',
   rpaControl: 'docs/install/rpa-control.md',
   rpaControlKubernetes: 'docs/install/rpa-control-kubernetes.md',
   fleet: 'docs/install/windows-fleet.md',
@@ -205,7 +206,7 @@ describe('every page', () => {
     const keep = ['playwright_steps', 'playwright_runs', 'toema/n8n-playwright', 'mcr.microsoft.com/playwright:v', 'npx playwright install chromium', 'npx playwright codegen',
       'npx playwright@1.63.0', 'playwright@1.63.0', 'playwright-core', 'playwright run-server', 'playwrightGuard', 'Playwright code', 'Playwright Code', 'Playwright recorder',
       'Playwright protocol', 'Playwright server', 'Playwright version', 'Playwright 1.63', 'Playwright trace', 'Playwright\'s', 'Recorder or Playwright'];
-    for (const name of ['readme', 'install', 'limitations', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'longWork', 'scaling', 'windows', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
+    for (const name of ['readme', 'install', 'limitations', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'longWork', 'scaling', 'windows', 'rpaQueue', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
       let rest = doc[name];
       for (const k of keep) rest = rest.replaceAll(k, '');
       expect(rest.match(/^.*playwright.*$/gim) ?? [], name).toEqual([]);

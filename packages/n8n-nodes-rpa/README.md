@@ -81,11 +81,12 @@ The **RPA** node has sixteen operations.
 | Work queues | **Defer Queue Item** | Give a claimed queue item back until a later time |
 | Work queues | **List Review Items** | List the work queue items waiting for a person |
 
-The **RPA Queue Trigger** starts the workflow once for each item of a work queue, with **Items at Once** (1 to 100) at
-the same time and a **Lock Time (Seconds)** of 900 by default. Every item a workflow claims must reach Complete Queue
-Item, on success and on failure. An item that is never completed goes to review when its lock runs out. The work queue
-operations, List Review Items and the trigger use the RPA Queue credential, and List Machines the RPA Control
-credential, all without a browser. A workflow saved on 0.3.0 keeps RPA Control on its queue nodes.
+The **RPA Queue Trigger** starts the workflow once for each item of a work queue, with a **Lock Time (Seconds)** of 900
+by default. How many run at the same time is the queue's limit on runs at once, shared by every queue and workflow that
+feeds the same browser service or pool. **Items at Once** (1 to 100, 100 in the work queue patterns) is one workflow's
+share of it. Every item a workflow claims must reach Complete Queue Item, on success and on failure. An item that is
+never completed goes to review when its lock runs out. The work queue operations, List Review Items and the trigger use
+the RPA Queue credential, and List Machines the RPA Control credential, all without a browser. A workflow saved on 0.3.0 keeps RPA Control on its queue nodes.
 
 ## Through RPA Control
 

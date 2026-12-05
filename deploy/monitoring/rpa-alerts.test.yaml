@@ -333,3 +333,222 @@ tests:
       - eval_time: 30m
         alertname: RPAControlDataChannelNotOpened
         exp_alerts: []
+
+  # Replica a leads until minute 9, b from 20: no leader from 10 to 19, so the alert fires at 11 and clears at 20.
+  - name: queue no leader
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_leader{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a"}'
+        values: '1x9 0x20'
+      - series: 'rpa_queue_leader{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b"}'
+        values: '0x19 1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RPAQueueNotOneLeader
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RPAQueueNotOneLeader
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: rpa
+              job: rpa-browser-queue-admin
+            exp_annotations: &queue-not-one-leader
+              summary: "RPA Queue does not have exactly one replica leading"
+              description: >-
+                For 1 minute no replica led, two did, or no replica reported metrics. Without a leader, adds, claims and
+                completes are answered 503 not_leader, so no item is handed out. A takeover takes 10 seconds at most.
+                First read the replicas' logs for leading and stopped leading, and check that they reach their database.
+                See https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuenotoneleader
+      - eval_time: 21m
+        alertname: RPAQueueNotOneLeader
+        exp_alerts: []
+
+  # The only replica stops reporting at minute 6: the alert fires at 7.
+  - name: queue no samples
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_leader{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a"}'
+        values: '1x5 stale'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RPAQueueNotOneLeader
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RPAQueueNotOneLeader
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RPAQueueNotOneLeader
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations: *queue-not-one-leader
+
+  # Replica a cannot read the database from minute 10 to 15: the alert fires at 12 and clears at 16.
+  - name: queue database down
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_database_up{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a"}'
+        values: '1x9 0x5 1x10'
+      - series: 'rpa_queue_database_up{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b"}'
+        values: '1x26'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: RPAQueueDatabaseDown
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: RPAQueueDatabaseDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: rpa
+              job: rpa-browser-queue-admin
+            exp_annotations:
+              summary: "RPA Queue cannot read its database"
+              description: >-
+                For 2 minutes at least one RPA Queue replica could not read its database. PostgreSQL is down or out of
+                reach, or the read took longer than 3 seconds, as with a very large backlog of work queue items. First
+                check PostgreSQL and the network path from RPA Queue to it. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuedatabasedown
+      - eval_time: 17m
+        alertname: RPAQueueDatabaseDown
+        exp_alerts: []
+
+  # Three items are ready for pool:finance from minute 5 to 18 and none is in progress: the alert fires at 15 and
+  # clears at 19. The browser has items ready and runs in progress all the time, so it never fires. Both replicas read
+  # the same database.
+  - name: queue nothing in progress
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:finance"}'
+        values: '0x4 3x13 0x11'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b", feeds="pool:finance"}'
+        values: '0x4 3x13 0x11'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:finance"}'
+        values: '0x29'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b", feeds="pool:finance"}'
+        values: '0x29'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="browser"}'
+        values: '5x29'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="browser"}'
+        values: '2x29'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: RPAQueueNothingInProgress
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RPAQueueNothingInProgress
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-queue-admin
+              feeds: pool:finance
+            exp_annotations:
+              summary: "Items have been ready in RPA Queue for 10 minutes with none in progress"
+              description: >-
+                For 10 minutes the queues that feed one thing (the label feeds) had items ready and none in progress:
+                nothing claimed them. First check that the workflow that takes these items is published and active,
+                then that n8n runs and its RPA Queue credential reaches RPA Queue. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuenothinginprogress
+      - eval_time: 20m
+        alertname: RPAQueueNothingInProgress
+        exp_alerts: []
+
+  # The browser takes 4 runs at once. From minute 5 to 39, 4 are in progress and 9 ready or in progress: the alert fires
+  # at 35 and clears at 40. pool:hr is at its limit of 2 with nothing more ready, so it never fires.
+  - name: queue at the limit
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_feeds_limit{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="browser"}'
+        values: '4x50'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="browser"}'
+        values: '2x4 4x34 2x10'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="browser"}'
+        values: '2x4 9x34 2x10'
+      - series: 'rpa_queue_feeds_limit{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:hr"}'
+        values: '2x50'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:hr"}'
+        values: '2x50'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:hr"}'
+        values: '2x50'
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: RPAQueueAtLimit
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: RPAQueueAtLimit
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-queue-admin
+              feeds: browser
+            exp_annotations:
+              summary: "Items have waited for 30 minutes at the limit on runs at once"
+              description: >-
+                For 30 minutes the items in progress for one thing the queues feed (the label feeds) were at its limit on
+                runs at once, and more items were ready. The limit, or the browser service or Windows pool behind it, is
+                too small for the load. First compare the limit (control feeds list) with what the browser service or
+                the pool runs at once at its largest. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueatlimit
+      - eval_time: 41m
+        alertname: RPAQueueAtLimit
+        exp_alerts: []
+
+  # The oldest waiting event is 3000 s old at minute 0 and ages 60 s a minute, above 3600 s from minute 11; delivery
+  # catches up at 21. The alert fires at 16 and clears at 21.
+  - name: queue audit lag
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_audit_outbox_lag_seconds{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a"}'
+        values: '3000+60x20 0x10'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RPAQueueAuditLag
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: RPAQueueAuditLag
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-queue-admin
+            exp_annotations:
+              summary: "RPA Queue's audit events have waited more than an hour for delivery"
+              description: >-
+                The oldest audit event of RPA Queue that waits for delivery to the audit address is more than an hour
+                old. After 7 days of failed delivery, events are given up. First run control audit in RPA Queue, which
+                shows the last delivery error, then check the audit receiver and the way to it. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueauditlag
+      - eval_time: 22m
+        alertname: RPAQueueAuditLag
+        exp_alerts: []
+
+  # Hourly samples: 3 abandoned events until hour 5, 10 from hour 6: the alert fires at 6h and clears at 29h.
+  - name: queue audit events abandoned
+    interval: 1h
+    input_series:
+      - series: 'rpa_queue_audit_outbox_abandoned{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a"}'
+        values: '3x5 10x30'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: RPAQueueAuditAbandoned
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: RPAQueueAuditAbandoned
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-queue-admin
+            exp_annotations:
+              summary: "RPA Queue gave audit events up after 7 days of failed delivery"
+              description: >-
+                In the last day the count of abandoned audit events went up. They stay in RPA Queue's outbox but are not
+                sent again, so the audit receiver's copy has a gap. First fix delivery (control audit in RPA Queue shows
+                the last error), then read the abandoned events from the outbox with SQL. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueauditabandoned
+      - eval_time: 30h
+        alertname: RPAQueueAuditAbandoned
+        exp_alerts: []

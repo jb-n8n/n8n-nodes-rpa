@@ -27,3 +27,7 @@ demo
 
 # RPA Control database password folder (.env.example): never committed.
 /control-secrets/
+
+# RPA Queue admin key folder (docker-compose.yml): in the repository with its own .gitignore, its content never committed.
+/rpa-queue-secrets/*
+!/rpa-queue-secrets/.gitignore

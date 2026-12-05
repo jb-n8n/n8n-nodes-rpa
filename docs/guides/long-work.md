@@ -126,28 +126,37 @@ admins. Put the name of an n8n credential in it instead.
 
 ### Work each item
 
-The **RPA Queue Trigger** starts the workflow once for each item. **Items at Once** says how many items of the queue
-this workflow works at the same time ([How many items at once](#how-many-items-at-once)). Map the payload into **Run
-Steps** with expressions, for example in **Options → Variables**.
+The **RPA Queue Trigger** starts the workflow once for each item. How many run at the same time is the limit on runs
+at once of what the queue feeds ([How many items at once](#how-many-items-at-once)). Map the payload into **Run Steps**
+with expressions, for example in **Options → Variables**.
 
 A test run in the editor claims nothing: it shows the next item without a lock token, and Complete Queue Item refuses
 it. Publish the workflow to claim items.
 
 ### How many items at once
 
-Set **Items at Once** to at most the smallest of these:
+The limit on runs at once decides. It is set when the first queue that feeds the browser service or a pool is made
+(`--limit`), and changed with `control feeds set`. Every queue and every workflow that feeds the same thing shares it:
+RPA Queue hands out an item only while fewer than the limit are in progress across all of them, and the rest waits in
+the queue. Set it to at most the smallest of these:
 
-- the machines of the pool the bot runs on, for desktop steps;
-- the browser sessions of the browser service, for browser steps;
-- the Site Login accounts the items use, since a second run of one account at the same time fails `busy`;
-- the executions n8n runs at the same time for this workflow: n8n's concurrency limit (in queue mode, its workers
+- the machines of the pool, for desktop steps;
+- the browser sessions of the browser service at its largest, for browser steps (with an autoscaler, its most
+  replicas times the sessions of each: [Scaling](scaling.md#the-browser-service));
+- the executions n8n runs at the same time for these workflows: n8n's concurrency limit (in queue mode, its workers
   times their concurrency), less what its other workflows use.
 
-Above one of the first three, a run that finds nothing free is refused `busy`, and nothing runs for its item. Desktop
-steps wait up to **Wait for a Free Machine** first, browser steps up to **Wait for a Free Browser Session (Seconds)**
-(300 by default, at most 600). The work queue patterns defer a `busy` refusal (`queue-work-items` waits at most 30
-seconds for a free machine first), and after 30 of them RPA Queue sends the item to a person ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)). Above the fourth, an
-item waits in n8n's own queue before its execution starts. Its lock runs from the claim, so an item that waits there past its
+**Items at Once** on the trigger is one workflow's share: the most items this workflow has in progress, 1 to 100. The
+work queue patterns set it to 100, so the limit decides. Lower it only to keep one workflow below the limit, for
+example to the Site Login accounts its items use, since a second run of one account at the same time fails `busy`. A
+queue RPA Control made on 0.3.0 feeds nothing and has no limit: there Items at Once alone decides.
+
+Above the machines, the sessions or the accounts, a run that finds nothing free is refused `busy`, and nothing runs
+for its item. Desktop steps wait up to **Wait for a Free Machine** first, browser steps up to **Wait for a Free Browser
+Session (Seconds)** (300 by default, at most 600). The work queue patterns defer a `busy` refusal (`queue-work-items`
+waits at most 30 seconds for a free machine first), and after 30 of them RPA Queue sends the item to a person
+([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)). Above n8n's executions, an item waits in
+n8n's own queue before its execution starts. Its lock runs from the claim, so an item that waits there past its
 **Lock Time** goes to `review`, although nothing ran.
 
 ### Complete every item

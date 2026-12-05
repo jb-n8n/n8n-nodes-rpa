@@ -1,8 +1,8 @@
 # Install
 
 This page says what RPA for n8n needs and how to install each of its parts: the node, the setup command, a browser,
-RPA Control and the Windows package. RPA Control is the control service: it holds the work queues, which browser bots
-and desktop bots both use, and connects the Windows machines that run desktop bots.
+RPA Queue, RPA Control and the Windows package. RPA Queue is the work queue service, which browser bots and desktop
+bots both use. RPA Control is the control service: it connects the Windows machines that run desktop bots.
 
 ## Requirements
 
@@ -10,16 +10,17 @@ and desktop bots both use, and connects the Windows machines that run desktop bo
   unverified community packages. The node depends on `playwright-core`, so it cannot be a verified community node.
 - For browser bots: a **browser service**: the `rpa-browser` image, this repository's compose stack, or a browser
   service of a provider that speaks the Playwright protocol.
-- For work queues, and for desktop bots through RPA Control: RPA Control with a **PostgreSQL** database (16 to 18
-  tested), a **DNS name** and a **certificate** that the machines and n8n trust. Desktop bots also need **Windows
-  Server 2019 or later**.
+- For work queues: RPA Queue with a **PostgreSQL** database. The compose stack starts both, with a certificate it
+  makes itself.
+- For desktop bots through RPA Control: RPA Control with a **PostgreSQL** database (16 to 18 tested), a **DNS name**
+  and a **certificate** that the machines and n8n trust, and **Windows Server 2019 or later** machines.
 - For one machine on the direct connection: Windows Server 2019 or later, or Windows 10 or 11 with automatic sign-in or
   a person signed in, which n8n reaches on TCP 8765.
 - For repair: a **chat model** connected to the node.
 
 ## Install the parts
 
-You need the first two parts, then a browser for browser bots, RPA Control for work queues, or RPA Control and the
+You need the first two parts, then a browser for browser bots, RPA Queue for work queues, or RPA Control and the
 Windows package for desktop bots.
 
 1. **The node.** In n8n: **Settings → Community nodes → Install**, package `n8n-nodes-rpa`. The GitHub Release
@@ -34,13 +35,15 @@ Windows package for desktop bots.
    `--control <url> --control-key-file <file> --control-pool <pool>` for RPA Control ([The setup command](../reference/operator.md#the-setup-command)).
 3. **A browser**, for browser bots: the image `ghcr.io/jb-n8n/rpa-browser:0.3.0` (from the `browser-v0.3.0` tag, with a
    build attestation), the compose stack, or a hosted one ([Where the browser runs](#where-the-browser-runs)).
-4. **RPA Control**, for work queues and desktop bots: the image `ghcr.io/jb-n8n/rpa-control:0.3.0`. In the compose
+4. **RPA Queue**, for work queues: the compose stack starts it and its PostgreSQL, and one command connects n8n
+   ([RPA Queue: install](rpa-queue.md)). Its image is `ghcr.io/jb-n8n/rpa-queue`, built from `images/control`. With
+   the Helm chart: [RPA Queue on Kubernetes](rpa-queue-kubernetes.md). On Amazon ECS:
+   [RPA Queue on Amazon ECS](rpa-queue-ecs.md), with a module of its own.
+5. **RPA Control**, for desktop bots: the image `ghcr.io/jb-n8n/rpa-control:0.3.0`. In the compose
    stack, once its secret files and certificate are made, `docker compose --profile control up --build -d` adds it and
-   its PostgreSQL ([RPA Control: install](rpa-control.md), and [Work queues only](rpa-control.md#work-queues-only));
-   with the Helm chart or on Amazon ECS: [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md). On
-   Kubernetes and on Amazon ECS the work queues are in RPA Queue: [RPA Queue on Kubernetes](rpa-queue-kubernetes.md)
-   with the same chart, [RPA Queue on Amazon ECS](rpa-queue-ecs.md) with a module of its own.
-5. **The Windows package**, for desktop bots: from the GitHub Release `desktop-v0.3.0`, download `Get-Rpa.ps1`, check
+   its PostgreSQL ([RPA Control: install](rpa-control.md)); with the Helm chart or on Amazon ECS:
+   [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md).
+6. **The Windows package**, for desktop bots: from the GitHub Release `desktop-v0.3.0`, download `Get-Rpa.ps1`, check
    it with `gh attestation verify`, and run `.\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt`
    as administrator, with an enrollment token from RPA Control. For many machines, push the MSI
    ([Windows fleet](windows-fleet.md)). Every step: [Windows guide](windows.md). One machine on

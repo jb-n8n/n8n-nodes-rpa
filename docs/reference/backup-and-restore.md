@@ -1,13 +1,13 @@
 # Backup and restore
 
-**For:** whoever runs n8n with the RPA node, RPA Control and the Windows machines. **What:** what each store holds, how
+**For:** whoever runs n8n with the RPA node, RPA Queue, RPA Control and the Windows machines. **What:** what each store holds, how
 to back it up and restore it, and what a restore to an earlier point does to running bots, enrolled machines, work
 queue items and waiting approvals.
 
 What this page says about loss and recovery follows from how the parts work; none of it is a measured number.
 
 **Contents:** [The stores](#the-stores) · [n8n](#n8n) · [The signing key pair and the instance policy](#the-signing-key-pair-and-the-instance-policy) ·
-[RPA Control's database](#rpa-controls-database) · [RPA Control's secret files](#rpa-controls-secret-files) ·
+[RPA Queue's database](#rpa-queues-database) · [RPA Control's database](#rpa-controls-database) · [RPA Control's secret files](#rpa-controls-secret-files) ·
 [Windows machines](#windows-machines) · [What survives a restart](#what-survives-a-restart)
 
 ## The stores
@@ -20,6 +20,8 @@ What this page says about loss and recovery follows from how the parts work; non
 | The instance policy file | Trusted keys, allowed services, audit settings. No secret | When an administrator edits it or runs `keys trust`, `keys retire` or `keys revoke` | With `RPA_POLICY_FILE` still set, no RPA operation runs |
 | The node's audit key file (`audit.hmacKeyFile`, or `audit.clientKeyFile` through RPA Control) | The key that signs the node's audit deliveries, or the audit key it posts them to RPA Control with | When you change it | No RPA operation runs until it is back, with a policy that names it |
 | RPA Redis, when you use it | Login breakers, run locks, sign-in counts and repair stops, under keys that start with `playwrightGuard:` | With every run that signs in | The breakers: a login a site refused may be tried once more |
+| RPA Queue's database | The work queues and their items, the client keys for them as hashes, the audit outbox, the leader row | With every queue item and key | Every queue item, with its payload, and the audit events not yet delivered; every client key must be made again |
+| RPA Queue's files (compose: the volumes `rpa_queue_tls`, `rpa_queue_database`, `rpa_queue_ca`) | Its TLS certificate and key, the certificate of its private authority, the database password | Only when you make a new certificate | A new certificate, and its authority pasted into the RPA Queue credential ([below](#rpa-queues-database)) |
 | RPA Control's database | Machines and their public keys, enrollment tokens and client keys as hashes, the work queues and their items, the audit outbox (with the RPA node's events posted to it), the leader row, console sessions as hashes, the records of resumable channels | With every enrollment, admin change, run and queue item, and with heartbeats | Every machine must enroll again and every client key be made again; every queue item, with its payload, and the audit events not yet delivered are gone |
 | RPA Control's secret files | Admin key, audit key, TLS certificate and key, database password, the console's client secret | When you rotate them | Each can be made again ([below](#rpa-controls-secret-files)) |
 | Each Windows machine | Its machine key, `connection.json`, `install.json`, the bot user's password, the runner's policy, token and certificate | The policy, when an administrator changes it | The machine enrolls again and its policy is set again |
@@ -151,6 +153,33 @@ Control): without it, a policy that names it is not valid and no RPA operation r
 new key, give the same key to the receiver, and put the file back where the policy names it. For
 `audit.clientKeyFile`, make a new audit key on RPA Control (`control key create --audit`), save it in that file, and
 revoke the old key (`control key revoke <id>`) ([Audit events](instance-policy.md#audit-events)).
+
+## RPA Queue's database
+
+RPA Queue holds the work queues made from 0.4 on. Its database has the same tables as RPA Control's
+([What it holds](#what-it-holds)): the work queues, their items and the client keys for them are in it, and the
+machine side's tables stay empty. What a restore to an earlier point does to the items, and what to do
+after it, is the same as for RPA Control: [What a restore to an earlier point does](#what-a-restore-to-an-earlier-point-does),
+the work queue items, and step 9 of [What to do after the restore](#what-to-do-after-the-restore). Back it up as often
+as you can afford to lose the items added since.
+
+In the compose stack ([RPA Queue: install](../install/rpa-queue.md#4-back-up-and-restore)):
+
+```sh
+docker compose exec -T rpa-queue-db pg_dump -U rpa_queue -d rpa_queue --format=custom > rpa_queue.dump
+```
+
+To restore, turn off the workflows that start with an **RPA Queue Trigger**, stop RPA Queue
+(`docker compose stop rpa-queue`), restore into an empty database as for RPA Control below, with `rpa-queue-db` and
+`rpa_queue` in place of `control-db` and `rpa_control`, and start it again (`docker compose start rpa-queue`).
+
+Its files need no backup. The private key of its authority is never written, so its certificate cannot be issued again,
+but a new one is one command: `docker compose run --rm rpa-queue-init init --new-certificate`, then paste the new
+`ca.pem` into the CA Certificate field of the RPA Queue credential
+([A new certificate](../install/rpa-queue.md#5-a-new-certificate)). The database password stays in its volume beside
+the database it was set up with. Client keys are bound to the name `rpa-queue`, which a new stack keeps. The admin key
+in `rpa-queue-secrets` needs no backup either: it always has an end, and a new one is made the same way
+([The admin key](../install/rpa-queue.md#7-the-admin-key)).
 
 ## RPA Control's database
 
