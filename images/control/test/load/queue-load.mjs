@@ -18,21 +18,36 @@
 //             refused 429. Then one item per waiting claim is added: the time until each is answered, and the leader's
 //             memory and database connections while they wait.
 //   dead      20,000 items claimed with a 30 s lock by claimers that then die, while 10 other claimers work on another
-//             queue. Invariants: every one of the 20,000 ends in review because its lock ran out (outcome none, one
-//             queue.item.review event with reason lock_expired each), the sweeper moves at most its batch per round;
-//             the other claimers' claim time before and during the sweep is measured.
+//             queue. The items are spread over queues of 10,000 (dead, dead-2, ...), each feeding a pool of its own: a
+//             queue holds no more in progress than the most runs at once of what it feeds. Invariants: every one of the
+//             20,000 ends in review because its lock ran out (outcome none, one queue.item.review event with reason
+//             lock_expired each), the sweeper moves at most its batch per round; the other claimers' claim time before
+//             and during the sweep is measured.
 //   pg        A drain of 30,000 items, PostgreSQL restarted in the middle (docker restart). Invariants: RPA Control
 //             goes on by itself; nothing is left new or in progress; every item is done or, when the answer of its
 //             claim was lost, in review after its lock; no item handed out twice; done in the database equals done
 //             as the clients saw it.
-//   retention The filled queue's done items and the dead queue's review items are put 31 days back (an UPDATE of
+//   retention The filled queue's done items and the dead queues' review items are put 31 days back (an UPDATE of
 //             updated_at: retention is days); the sweeper deletes the done ones in bounded batches while 10 claimers
 //             work on another queue, and keeps the review ones. Measured for RPA_QLOAD_RETENTION_S.
 //   deep      Claim time with 10,000 items waiting, with 1,000,000 more waiting, and with those 1,000,000 done and not
 //             yet swept (the items are written with INSERT ... generate_series and one UPDATE: through the API a
 //             million adds would take most of the run). Also the time of one /metrics read, which counts items.
+//   shared    Claims on two queues that feed one thing, 20 claimers on each, 20 s a step: first two queues that feed a
+//             pool each (pool:shared-apart-a and -b), then two that feed pool:shared with its limit far above the load
+//             (10,000 runs at once), then with it at 5 (control feeds set). Claims and items per second, each queue's
+//             items, claim and complete times, and the most items in progress across the two, read from the database
+//             every 20 ms while the claimers run. Invariants: in progress never above the limit, no item handed out
+//             twice, every complete taken, done in the database equals done as the clients saw it, none left in
+//             progress.
 //   failover  Two replicas behind the balancer; a drain of 30,000 items; the leader killed (docker kill) in the middle.
 //             Invariants as for pg, plus: the other replica leads under the next epoch, never two at once.
+//
+// What the queues feed. Every queue feeds a Windows pool of its own name (pool:<queue>; RPA Queue does not look the
+// pool up) with the most runs at once it takes (10,000), so a limit on runs at once is never what a phase runs into,
+// and no two queues share a target's lock or its line of claim tries; only shared makes two queues feed one thing. A
+// queue holds at most 4,000 items in progress (knee at 400 claimers of 10; at 1,000 claimers, its most, 10,000 and
+// never more), but for dead's queues, which hold 10,000 each.
 //
 // The limits (not part of the weekly run: RPA_QLOAD_PHASES names them, on a fresh stack):
 //   knee      The drain rate of one leader as the claimers grow (RPA_QLOAD_KNEE_STEPS, 50 a client key), each step
@@ -63,9 +78,10 @@
 // Settings (environment, set by queue-load.sh): RPA_QLOAD_URL (https://<host>:<port>, the balancer), RPA_QLOAD_ADDRESS
 // (the address that host name stands for here), RPA_QLOAD_CA_FILE, RPA_QLOAD_PROJECT (the compose project),
 // RPA_QLOAD_COMPOSE (a script that runs docker compose with the stack's files), RPA_QLOAD_OUT, RPA_QLOAD_POSTGRES (the
-// database's version, for the report). Sizes: RPA_QLOAD_FILL (200000), RPA_QLOAD_DEEP (1000000), RPA_QLOAD_DEAD
-// (20000), RPA_QLOAD_FAILURE_ITEMS (30000), RPA_QLOAD_RETENTION_S (60), RPA_QLOAD_KNEE_STEPS (50,100,200,400),
-// RPA_QLOAD_KNEE_STEP_S (40). RPA_QLOAD_PHASES: the weekly phases when unset. Node 22 or later, no dependency.
+// database's version, for the report). Sizes: RPA_QLOAD_FILL (200000), RPA_QLOAD_DEEP (1000000), RPA_QLOAD_DEAD (20000,
+// at most 600000: a client key names at most 64 queues), RPA_QLOAD_FAILURE_ITEMS (30000), RPA_QLOAD_RETENTION_S (60),
+// RPA_QLOAD_KNEE_STEPS (50,100,200,400), RPA_QLOAD_KNEE_STEP_S (40). RPA_QLOAD_PHASES: the weekly phases when unset.
+// Node 22 or later, no dependency.
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import dns from 'node:dns';
@@ -75,7 +91,7 @@ import { cpus, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { promisify } from 'node:util';
-import { QUEUE_LIMITS, QUEUE_NEXT } from '../../protocol/limits.mjs';
+import { QUEUE_LIMITS, QUEUE_NEXT, QUEUE_TARGETS } from '../../protocol/limits.mjs';
 import { SWEEP } from '../../src/queues.mjs';
 
 const env = process.env;
@@ -102,14 +118,14 @@ const out = env.RPA_QLOAD_OUT ?? '';
 if (!out) stop('RPA_QLOAD_OUT must name a folder');
 const FILL = number('RPA_QLOAD_FILL', 200_000, 1_000, 5_000_000);
 const DEEP = number('RPA_QLOAD_DEEP', 1_000_000, 10_000, 10_000_000);
-const DEAD = number('RPA_QLOAD_DEAD', 20_000, 1_000, 1_000_000);
+const DEAD = number('RPA_QLOAD_DEAD', 20_000, 1_000, 600_000);
 const FAILURE_ITEMS = number('RPA_QLOAD_FAILURE_ITEMS', 30_000, 3_000, 1_000_000);
 const RETENTION_S = number('RPA_QLOAD_RETENTION_S', 60, 10, 3_600);
 const KNEE_STEP_S = number('RPA_QLOAD_KNEE_STEP_S', 40, 10, 600);
 const KNEE_STEPS = (env.RPA_QLOAD_KNEE_STEPS || '50,100,200,400').split(',').map((s) => Number(s.trim()));
 if (!KNEE_STEPS.every((n) => Number.isInteger(n) && n >= 1 && n <= 1_000)) stop('RPA_QLOAD_KNEE_STEPS must be whole numbers from 1 to 1000, comma separated');
 /** The weekly run's phases (the default); the limits are named in RPA_QLOAD_PHASES. */
-const WEEKLY_PHASES = ['fill', 'drain', 'poll', 'dead', 'pg', 'retention', 'deep', 'failover'];
+const WEEKLY_PHASES = ['fill', 'drain', 'poll', 'dead', 'pg', 'retention', 'deep', 'shared', 'failover'];
 const ALL_PHASES = [...WEEKLY_PHASES, 'knee', 'payload', 'multi', 'defer'];
 const PHASES = (env.RPA_QLOAD_PHASES || WEEKLY_PHASES.join(',')).split(',').map((p) => p.trim());
 for (const p of PHASES) if (!ALL_PHASES.includes(p)) stop(`RPA_QLOAD_PHASES: unknown phase ${p} (phases: ${ALL_PHASES.join(', ')})`);
@@ -122,12 +138,22 @@ const DRAIN_CLAIMERS = 50;
 const DRAIN_KEYS = 5;
 const POLL_KEYS = 4;
 const DEAD_CLAIMERS = Math.ceil(DEAD / QUEUE_NEXT.maxLimit);
+/** Dead: queues of at most QUEUE_TARGETS.maxRunsAtOnce items each (a queue holds no more in progress), filled in order. */
+const DEAD_QUEUE_ITEMS = QUEUE_TARGETS.maxRunsAtOnce;
+const DEAD_QUEUES = Array.from({ length: Math.ceil(DEAD / DEAD_QUEUE_ITEMS) }, (_, i) => (i === 0 ? 'dead' : `dead-${i + 1}`));
+const DEAD_IN = `queue IN (${DEAD_QUEUES.map((q) => `'${q}'`).join(', ')})`;
 const DEAD_LOCK_S = QUEUE_NEXT.minLockSeconds;
 const LIVE_CLAIMERS = 10;
 const FAILURE_CLAIMERS = 20;
 const FAILURE_LOCK_S = 60;
 const DEEP_SAMPLE = 2_000;
 const DEEP_READY = 10_000;
+/** Shared: claimers on each of the two queues, items kept ready in each before a step, a step's length, the small limit, how often in progress is read. */
+const SHARED_CLAIMERS = 20;
+const SHARED_READY = 12_000;
+const SHARED_STEP_S = 20;
+const SHARED_LOW_LIMIT = 5;
+const SHARED_SAMPLE_MS = 20;
 // The limits phases.
 const POOL_MAX = 10;
 /** Knee: claimers per client key (a key holds at most 100 claims at once); new items kept in the queue at each step. */
@@ -233,9 +259,10 @@ async function sql(statement) {
   return text.trim();
 }
 const sqlNumber = async (statement) => Number(await sql(statement));
-/** Item counts of a queue by status. */
+/** Item counts of a queue (or of several together) by status. */
 async function statusCounts(queue) {
-  const rows = await sql(`SELECT status, count(*) FROM items WHERE queue = '${queue}' GROUP BY status ORDER BY status`);
+  const where = Array.isArray(queue) ? `queue IN (${queue.map((q) => `'${q}'`).join(', ')})` : `queue = '${queue}'`;
+  const rows = await sql(`SELECT status, count(*) FROM items WHERE ${where} GROUP BY status ORDER BY status`);
   return Object.fromEntries(rows.split('\n').filter(Boolean).map((l) => l.split('|')).map(([s, n]) => [s, Number(n)]));
 }
 /** Connections of RPA Control's role to its database, psql's own not counted. */
@@ -368,10 +395,10 @@ async function each(n, atOnce, fn) {
 }
 
 /**
- * Adds count items (references prefix-0 ... ) in adds of perAdd (100) from the producers at once; the add times. item(n)
- * gives an item's other fields (a payload in place of { n }, a deferUntil).
+ * Adds count items (references prefix-0 ... , or from prefix-offset) in adds of perAdd (100) from the producers at once;
+ * the add times. item(n) gives an item's other fields (a payload in place of { n }, a deferUntil).
  */
-async function addItems(producers, queue, count, prefix, { perAdd = QUEUE_LIMITS.maxAddItems, item = () => ({}) } = {}) {
+async function addItems(producers, queue, count, prefix, { perAdd = QUEUE_LIMITS.maxAddItems, item = () => ({}), offset = 0 } = {}) {
   const times = [];
   const batches = Math.ceil(count / perAdd);
   let added = 0;
@@ -382,7 +409,7 @@ async function addItems(producers, queue, count, prefix, { perAdd = QUEUE_LIMITS
       const b = next++;
       const from = b * perAdd;
       const items = [];
-      for (let n = from; n < Math.min(count, from + perAdd); n++) items.push({ reference: `${prefix}-${n}`, payload: { n }, ...item(n) });
+      for (let n = offset + from; n < offset + Math.min(count, from + perAdd); n++) items.push({ reference: `${prefix}-${n}`, payload: { n }, ...item(n) });
       const r = await send(p, addPath(queue), { items }, 'add');
       if (r.status !== 200) throw new Error(`an add to ${queue} was answered ${answerLabel(r)}`);
       times.push(r.ms);
@@ -446,6 +473,7 @@ async function drain({ phase, clients, queue, lockSeconds, max = 10, waitMs = 2_
   const unexpected = new Map();
   const deadline = Date.now() + deadlineMs;
   let hung = false;
+  let withItems = 0;
   await Promise.all(clients.map(async (c) => {
     let empty = 0;
     while (!until({ done: done.size, empty })) {
@@ -466,6 +494,7 @@ async function drain({ phase, clients, queue, lockSeconds, max = 10, waitMs = 2_
         continue;
       }
       empty = 0;
+      withItems++;
       for (const it of items) {
         handed.set(it.id, (handed.get(it.id) ?? 0) + 1);
         const cr = await send(c, completePath(it.id), { lockToken: it.lockToken, outcome: 'done', ...(itemResult ? { result: itemResult } : {}) }, 'complete');
@@ -479,7 +508,7 @@ async function drain({ phase, clients, queue, lockSeconds, max = 10, waitMs = 2_
     }
   }));
   if (hung) fail(phase, `the claimers did not finish within ${deadlineMs / 1000} s (${done.size} items done)`);
-  return { claimMs, completeMs, done, lost, unexpected };
+  return { claimMs, completeMs, done, lost, unexpected, withItems };
 }
 
 // ---- the phases
@@ -494,6 +523,15 @@ async function makeKey(name, queues) {
   mask(key);
   keys[name] = key;
   return key;
+}
+
+/**
+ * A work queue made with the admin command line, as an operator makes it; the JSON answer. It feeds a Windows pool of
+ * its own name with the most runs at once RPA Queue takes, unless feeds names another; limit null: none given (the
+ * second queue of a thing takes the limit set).
+ */
+async function makeQueue(name, feeds = `pool:${name}`, limit = QUEUE_TARGETS.maxRunsAtOnce) {
+  return admin(lead, 'queue', 'create', name, '--feeds', feeds, ...(limit === null ? [] : ['--limit', String(limit)]));
 }
 
 async function phaseFill() {
@@ -635,16 +673,20 @@ function liveClaimers(clients, queue) {
 
 async function phaseDead() {
   const phase = 'dead';
-  const k = await makeKey('dead-1', ['dead', 'live']);
+  const k = await makeKey('dead-1', [...DEAD_QUEUES, 'live']);
   const producers = Array.from({ length: 4 }, (_, i) => client(k, `dead-producer-${i}`, 1));
-  await addItems(producers, 'dead', DEAD, 'x');
+  // DEAD items in order over the dead queues, DEAD_QUEUE_ITEMS in each but the last; the references stay x-0 ... x-(DEAD-1).
+  for (const [q, queue] of DEAD_QUEUES.entries()) {
+    await addItems(producers, queue, Math.min(DEAD_QUEUE_ITEMS, DEAD - q * DEAD_QUEUE_ITEMS), 'x', { offset: q * DEAD_QUEUE_ITEMS });
+  }
   await addItems(producers, 'live', 50_000, 'l');
-  const dying = Array.from({ length: DEAD_CLAIMERS }, (_, i) => client(k, `dead-${i}`, 1));
+  // A dying claimer holds QUEUE_NEXT.maxLimit items of one dead queue (DEAD_QUEUE_ITEMS is a whole number of them).
+  const dying = Array.from({ length: DEAD_CLAIMERS }, (_, i) => ({ c: client(k, `dead-${i}`, 1), queue: DEAD_QUEUES[Math.floor((i * QUEUE_NEXT.maxLimit) / DEAD_QUEUE_ITEMS)] }));
   const claimed = new Set();
   await each(dying.length, 20, async (i) => {
-    const c = dying[i];
+    const { c, queue } = dying[i];
     for (let n = 0; n < QUEUE_NEXT.maxLimit / QUEUE_NEXT.maxItems; n++) {
-      const r = await send(c, claimPath('dead'), { max: QUEUE_NEXT.maxItems, waitMs: 0, lockSeconds: DEAD_LOCK_S, watcher: c.watcher, limit: QUEUE_NEXT.maxLimit }, 'claim');
+      const r = await send(c, claimPath(queue), { max: QUEUE_NEXT.maxItems, waitMs: 0, lockSeconds: DEAD_LOCK_S, watcher: c.watcher, limit: QUEUE_NEXT.maxLimit }, 'claim');
       for (const it of r.json?.items ?? []) claimed.add(it.id);
     }
   });
@@ -658,7 +700,7 @@ async function phaseDead() {
   const series = [];
   const deadline = claimedAt + DEAD_LOCK_S * 1000 + Math.ceil(DEAD / SWEEP.batch) * SWEEP.intervalMs * 3 + 60_000;
   for (;;) {
-    const n = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'dead' AND status = 'review'");
+    const n = await sqlNumber(`SELECT count(*) FROM items WHERE ${DEAD_IN} AND status = 'review'`);
     series.push({ at: Date.now(), n });
     if (n >= DEAD || Date.now() > deadline) break;
     await sleep(1_000);
@@ -667,12 +709,12 @@ async function phaseDead() {
   const sampled = await stopSampling();
   const firstAt = series.find((s) => s.n > 0)?.at ?? null;
   const allAt = series.find((s) => s.n >= DEAD)?.at ?? null;
-  const counts = await statusCounts('dead');
-  const noOutcome = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'dead' AND status = 'review' AND outcome IS NULL");
-  const events = await sqlNumber("SELECT count(*) FROM audit_outbox WHERE event->>'event' = 'queue.item.review' AND event->>'reason' = 'lock_expired' AND event->>'queue' = 'dead'");
+  const counts = await statusCounts(DEAD_QUEUES);
+  const noOutcome = await sqlNumber(`SELECT count(*) FROM items WHERE ${DEAD_IN} AND status = 'review' AND outcome IS NULL`);
+  const events = await sqlNumber(`SELECT count(*) FROM audit_outbox WHERE event->>'event' = 'queue.item.review' AND event->>'reason' = 'lock_expired' AND event->>'queue' IN (${DEAD_QUEUES.map((q) => `'${q}'`).join(', ')})`);
   // A sweeper batch is one transaction and writes its now() as updated_at on every item it moves: the batches, exactly.
   // Batches less than 2.5 s apart are one round's (a job takes at most 2 s and a batch; rounds start 5 s apart).
-  const batches = (await sql("SELECT round(extract(epoch FROM updated_at) * 1000), count(*) FROM items WHERE queue = 'dead' AND status = 'review' GROUP BY updated_at ORDER BY updated_at"))
+  const batches = (await sql(`SELECT round(extract(epoch FROM updated_at) * 1000), count(*) FROM items WHERE ${DEAD_IN} AND status = 'review' GROUP BY updated_at ORDER BY updated_at`))
     .split('\n').filter(Boolean).map((l) => l.split('|').map(Number)).map(([at, n]) => ({ at, n }));
   const rounds = [];
   for (const b of batches) {
@@ -692,7 +734,7 @@ async function phaseDead() {
   const before = samples.filter((s) => firstAt === null || s.at < firstAt).map((s) => s.ms);
   const during = samples.filter((s) => firstAt !== null && s.at >= firstAt && (allAt === null || s.at <= allAt)).map((s) => s.ms);
   result.phases.dead = {
-    items: DEAD, dyingClaimers: DEAD_CLAIMERS, lockSeconds: DEAD_LOCK_S, inReview: counts.review ?? 0, reviewEvents: events,
+    items: DEAD, queues: DEAD_QUEUES.length, dyingClaimers: DEAD_CLAIMERS, lockSeconds: DEAD_LOCK_S, inReview: counts.review ?? 0, reviewEvents: events,
     firstInReviewSecondsAfterClaim: firstAt ? seconds(firstAt - claimedAt) : null, allInReviewSecondsAfterClaim: allAt ? seconds(allAt - claimedAt) : null,
     sweeperBatches: batches.length, itemsPerBatchMax: batches.length ? Math.max(...batches.map((b) => b.n)) : null,
     sweeperRounds: rounds.length, itemsPerRound: rounds.length ? { max: Math.max(...rounds.map((r) => r.n)), min: Math.min(...rounds.map((r) => r.n)) } : null,
@@ -795,10 +837,10 @@ async function phaseRetention() {
   const producers = Array.from({ length: 4 }, (_, i) => client(k, `retention-producer-${i}`, 1));
   await addItems(producers, 'retention', 50_000, 'r');
   const doneBefore = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'fill' AND status = 'done'");
-  const reviewBefore = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'dead' AND status = 'review'");
+  const reviewBefore = await sqlNumber(`SELECT count(*) FROM items WHERE ${DEAD_IN} AND status = 'review'`);
   // 31 days back: the queues' retention is 30 days, the least it can be is 1 day.
   const t0 = Date.now();
-  await sql("UPDATE items SET updated_at = now() - interval '31 days' WHERE queue IN ('fill', 'dead')");
+  await sql(`UPDATE items SET updated_at = now() - interval '31 days' WHERE queue = 'fill' OR ${DEAD_IN}`);
   const backdateS = seconds(Date.now() - t0);
   const live = Array.from({ length: LIVE_CLAIMERS }, (_, i) => client(k, `retention-live-${i}`, 1));
   const stopLive = liveClaimers(live, 'retention');
@@ -815,7 +857,7 @@ async function phaseRetention() {
   const deltas = [];
   // Samples less than 2.5 s apart see at most one round's deletes (a job takes at most 2 s and a batch).
   for (let i = 1; i < series.length; i++) if (series[i].at - series[i - 1].at < 2_500) deltas.push(series[i - 1].n - series[i].n);
-  const reviewAfter = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'dead' AND status = 'review'");
+  const reviewAfter = await sqlNumber(`SELECT count(*) FROM items WHERE ${DEAD_IN} AND status = 'review'`);
   const kept = await statusCounts('fill');
   const liveDone = await sqlNumber("SELECT count(*) FROM items WHERE queue = 'retention' AND status = 'done'");
   const liveCompleted = answers.get('complete 200') ?? 0;
@@ -883,6 +925,112 @@ async function phaseDeep() {
   say(`deep: claim p50 ${out.ready.claimMs.all?.p50} ms (10k), ${out.deep.claimMs.all?.p50} ms (1M waiting), ${out.doneNotSwept.claimMs.all?.p50} ms (1M done)`);
 }
 
+/**
+ * The most items in progress across queues, read in the database every SHARED_SAMPLE_MS for forMs: { peak, reads }. One
+ * psql session; its DO block reads each count under a snapshot of its own (READ COMMITTED), so each read is a state the
+ * database committed.
+ */
+async function inProgressPeak(queues, forMs) {
+  const row = await sql(`CREATE TEMP TABLE in_progress_peak (peak int, reads int);
+DO $$
+DECLARE
+  most int := 0;
+  taken int := 0;
+  n int;
+  stop_at timestamptz := clock_timestamp() + make_interval(secs => ${forMs / 1000});
+BEGIN
+  WHILE clock_timestamp() < stop_at LOOP
+    SELECT count(*) INTO n FROM items WHERE queue IN (${queues.map((q) => `'${q}'`).join(', ')}) AND status = 'in_progress';
+    most := greatest(most, n);
+    taken := taken + 1;
+    PERFORM pg_sleep(${SHARED_SAMPLE_MS / 1000});
+  END LOOP;
+  INSERT INTO in_progress_peak VALUES (most, taken);
+END $$;
+SELECT peak, reads FROM in_progress_peak`);
+  const [peak, reads] = row.split('|').map(Number);
+  return { peak, reads };
+}
+
+async function phaseShared() {
+  const phase = 'shared';
+  const apart = ['shared-apart-a', 'shared-apart-b'];
+  const together = ['shared-a', 'shared-b'];
+  const feeds = 'pool:shared';
+  for (const q of apart) await makeQueue(q);
+  await makeQueue(together[0], feeds);
+  // The second queue of a thing gives no limit: it takes the one set.
+  const second = await makeQueue(together[1], feeds, null);
+  check(phase, second.feeds === feeds && second.limit === QUEUE_TARGETS.maxRunsAtOnce, `the second queue that feeds ${feeds} was made feeding ${second.feeds} at ${second.limit} runs at once, not at ${QUEUE_TARGETS.maxRunsAtOnce}`);
+  const queues = [...apart, ...together];
+  const ks = [await makeKey('shared-1', queues), await makeKey('shared-2', queues)];
+  const producers = Array.from({ length: 4 }, (_, i) => client(ks[i % 2], `shared-producer-${i}`, 1));
+  const handed = new Map();
+  let added = 0;
+  let completed = 0;
+  const steps = [];
+  /** SHARED_CLAIMERS claimers on each queue of pair for SHARED_STEP_S, the database read meanwhile. oneThing: the pair feeds one thing, whose limit is limit. */
+  const step = async (name, pair, feedsText, limit, oneThing) => {
+    // Each queue topped up to SHARED_READY, the two at once, so that their items' ready times interleave (a free place
+    // goes to the queue whose next item has been ready longest).
+    const tops = await Promise.all(pair.map(async (q, j) => {
+      const missing = SHARED_READY - ((await statusCounts(q)).new ?? 0);
+      if (missing <= 0) return 0;
+      const a = await addItems(producers.filter((_, i) => i % pair.length === j), q, missing, `${name}-${q}`);
+      check(phase, a.added === missing && a.skipped === 0, `${name}: a top-up of ${q} answered ${a.added} added and ${a.skipped} skipped, not ${missing} and 0`);
+      return a.added;
+    }));
+    added += tops.reduce((x, y) => x + y, 0);
+    answers = new Map();
+    const clients = pair.map((q) => Array.from({ length: SHARED_CLAIMERS }, (_, i) => client(ks[i % 2], `${name}-${q}-${i}`, 1)));
+    // Read from before the first claim until after the last can have ended (its wait, then its completes).
+    const reading = inProgressPeak(pair, SHARED_STEP_S * 1000 + 6_000);
+    await sleep(1_000);
+    const t = Date.now();
+    const to = t + SHARED_STEP_S * 1000;
+    const per = await Promise.all(pair.map((queue, j) => drain({
+      phase, clients: clients[j], queue, lockSeconds: 300, deadlineMs: SHARED_STEP_S * 1000 + 120_000, handed, until: () => Date.now() >= to,
+    })));
+    const tookS = (Date.now() - t) / 1000;
+    const read = await reading;
+    for (const c of clients.flat()) c.agent.destroy();
+    const items = per.reduce((n, d) => n + d.done.size, 0);
+    completed += items;
+    const left = await statusCounts(pair);
+    const ready = {};
+    for (const q of pair) ready[q] = (await statusCounts(q)).new ?? 0;
+    if (oneThing) check(phase, read.peak <= limit, `${name}: ${read.peak} items in progress across ${pair.join(' and ')} at one read of the database, above the limit of ${limit} runs at once`);
+    check(phase, items > 0, `${name}: no item was handed out in ${SHARED_STEP_S} s`);
+    check(phase, (left.in_progress ?? 0) === 0, `${name}: ${left.in_progress} items left in progress`);
+    for (const [j, d] of per.entries()) {
+      check(phase, d.lost.length === 0, `${name}, ${pair[j]}: ${d.lost.length} completes were answered lock_lost`);
+      check(phase, d.unexpected.size === 0, `${name}, ${pair[j]}: unexpected answers ${JSON.stringify(sortedObject(d.unexpected))}`);
+    }
+    const claims = per.reduce((n, d) => n + d.claimMs.length, 0);
+    const s = {
+      step: name, feeds: feedsText, oneThing, limit, claimers: pair.length * SHARED_CLAIMERS, seconds: Math.round(tookS * 10) / 10,
+      claimsPerSecond: Math.round(claims / tookS), claimsWithItemsPerSecond: Math.round(per.reduce((n, d) => n + d.withItems, 0) / tookS), itemsPerSecond: Math.round(items / tookS),
+      itemsByQueue: Object.fromEntries(pair.map((q, j) => [q, per[j].done.size])), readyAtTheEnd: ready,
+      claimMs: spread(per.flatMap((d) => d.claimMs)), completeMs: spread(per.flatMap((d) => d.completeMs)),
+      inProgressPeak: read.peak, databaseReads: read.reads, answers: sortedObject(answers),
+    };
+    steps.push(s);
+    say(`shared ${name}: ${fmt(s.claimsPerSecond)} claims/s, ${fmt(s.itemsPerSecond)} items/s (${pair.map((q, j) => `${q} ${fmt(per[j].done.size)}`).join(', ')}); in progress at most ${read.peak} (limit ${fmt(limit)}${oneThing ? ', shared' : ' each'})`);
+  };
+  await step('apart', apart, apart.map((q) => `pool:${q}`).join(', '), QUEUE_TARGETS.maxRunsAtOnce, false);
+  await step('high', together, feeds, QUEUE_TARGETS.maxRunsAtOnce, true);
+  const set = await admin(lead, 'feeds', 'set', feeds, '--limit', String(SHARED_LOW_LIMIT));
+  check(phase, set.changed === true && set.limit === SHARED_LOW_LIMIT, `feeds set ${feeds} --limit ${SHARED_LOW_LIMIT} answered ${JSON.stringify(set)}`);
+  await step('low', together, feeds, SHARED_LOW_LIMIT, true);
+  for (const c of producers) c.agent.destroy();
+  let once = 0;
+  for (const q of queues) once += await done1(q);
+  check(phase, handedTwice(handed) === 0, `${handedTwice(handed)} items were handed out more than once`);
+  check(phase, handed.size === completed, `${handed.size} items handed out, ${completed} completed`);
+  check(phase, once === completed, `the database holds ${once} done at attempt 1, the clients completed ${completed}`);
+  result.phases.shared = { itemsAdded: added, itemsCompleted: completed, steps };
+}
+
 async function phaseFailover() {
   const phase = 'failover';
   await compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '300', '--scale', 'control=2', 'control', 'control-lb');
@@ -915,7 +1063,7 @@ async function phaseFailover() {
 const LB = `${project}-control-lb-1`;
 
 async function createQueues(names) {
-  for (const q of names) await admin(lead, 'queue', 'create', q);
+  for (const q of names) await makeQueue(q);
 }
 
 /** CPU time a container used since it started, in microseconds (cpu.stat of its cgroup), or null. */
@@ -1717,14 +1865,13 @@ async function logErrors() {
 }
 
 const PHASE_RUN = {
-  fill: phaseFill, drain: phaseDrain, poll: phasePoll, dead: phaseDead, pg: phasePg, retention: phaseRetention, deep: phaseDeep, failover: phaseFailover,
+  fill: phaseFill, drain: phaseDrain, poll: phasePoll, dead: phaseDead, pg: phasePg, retention: phaseRetention, deep: phaseDeep, shared: phaseShared, failover: phaseFailover,
   knee: phaseKnee, payload: phasePayload, multi: phaseMulti, defer: phaseDefer,
 };
 
 async function measure() {
   lead = await leader([1]);
-  await admin(lead, 'queue', 'create', 'fill');
-  for (const q of ['poll', 'dead', 'live', 'pg', 'retention', 'deep', 'failover']) await admin(lead, 'queue', 'create', q);
+  for (const q of ['fill', 'poll', ...DEAD_QUEUES, 'live', 'pg', 'retention', 'deep', 'failover']) await makeQueue(q);
   result.environment.leaderIdleRssMiB = await rssMiB(lead);
   result.environment.leaderMemoryLimitMiB = await memoryLimitMiB(replica(lead));
   for (const p of PHASES) {
@@ -1785,6 +1932,9 @@ function table() {
     add(`Deep backlog: claim with ${fmt(d.doneNotSwept?.done)} done not yet swept, ${fmt(d.doneNotSwept?.waiting)} waiting`, `first 100 ${ms(d.doneNotSwept?.claimMs?.first100)}; all ${ms(d.doneNotSwept?.claimMs?.all)}; /metrics ${d.doneNotSwept?.metricsReadMs} ms; dead row versions ${fmt(d.deadRowVersionsAfter)} after the update, ${fmt(d.deadRowVersionsAtTheEnd)} at the end`);
   }
   const short = (s) => (s ? `p50 ${s.p50} ms, p99 ${s.p99} ms` : '-');
+  for (const s of p.shared?.steps ?? []) {
+    add(`Two queues ${s.oneThing ? `that feed one thing (${s.feeds}), ${fmt(s.limit)} runs at once` : `that feed a thing each (${s.feeds})`}, ${s.claimers} claimers, ${s.seconds} s`, `${fmt(s.claimsPerSecond)} claims/s (${fmt(s.claimsWithItemsPerSecond)} with items), ${fmt(s.itemsPerSecond)} items/s (${Object.entries(s.itemsByQueue).map(([q, n]) => `${q} ${fmt(n)}`).join(', ')}); claim ${short(s.claimMs)}; complete ${short(s.completeMs)}; in progress at most ${fmt(s.inProgressPeak)} (${fmt(s.databaseReads)} reads of the database)`);
+  }
   const pct = (x) => (x === null || x === undefined ? '-' : `${Math.round(x * 100)} %`);
   const cpu = (w) => (w?.cpuCores ? `CPU cores: RPA Control ${w.cpuCores.control}, PostgreSQL ${w.cpuCores.postgres}, balancer ${w.cpuCores.balancer}, load process ${w.cpuCores.generator}; host ${pct(w.cpuCores.hostBusyShare)} busy` : '-');
   const pool = (w) => (w?.dbInUse ? `database connections in a query or transaction: mean ${w.dbInUse.mean}, max ${w.dbInUse.max}, all ${POOL_MAX} in ${pct(w.dbInUse.atPoolMaxShare)} of samples; waits: ${Object.entries(w.dbWaits ?? {}).slice(0, 3).map(([k, v]) => `${k} ${fmt(v)}`).join(', ') || 'none'}` : '-');

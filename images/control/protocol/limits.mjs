@@ -330,6 +330,14 @@ export const QUEUE_LIMITS = Object.freeze({
   maxReviewItems: 100, maxDeferrals: 10_000,
 });
 /**
+ * What a queue in RPA Queue feeds (the browser service or one Windows pool) and its limit on runs at once: the service's
+ * own rules, not part of the wire protocol (constants.json does not hold them). A limit is a whole number from 1 to
+ * maxRunsAtOnce. A queue whose claim with room ended keeps its turn for claimGraceMs after it, because the RPA Queue
+ * Trigger polls again at once when a poll ends (and about a second after a refusal it may retry): a free place does not
+ * go to another queue in that gap. A claim whose caller went away (a workflow switched off) keeps no turn.
+ */
+export const QUEUE_TARGETS = Object.freeze({ maxRunsAtOnce: 10_000, claimGraceMs: 3_000 });
+/**
  * POST /v1/audit: one event as JSON text, in bytes of UTF-8; events in one request; the request's body, in bytes. Over
  * any of them: 413 too_large.
  */

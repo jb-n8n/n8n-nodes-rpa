@@ -543,7 +543,7 @@ describe('--queue: the RPA Queue credential from RPA_QUEUE_KEY or a key file, st
     expect(USAGE).not.toMatch(/RPA Control, the control service that holds the work queues/);
     expect(USAGE.indexOf('  --queue <url>')).toBeGreaterThan(USAGE.indexOf('  --control-pool'));
     // The key queue-key prints goes straight into this command's environment: never a file, never a flag.
-    const made = /^RPA_QUEUE_KEY="\$\(docker compose exec -T rpa-queue \/opt\/rpa-queue\/entrypoint\.sh queue-key invoices\)" /;
+    const made = /^RPA_QUEUE_KEY="\$\(docker compose exec -T rpa-queue \/opt\/rpa-queue\/entrypoint\.sh queue-key invoices --feeds browser --limit 4\)" /;
     expect(QUEUE_EXAMPLE).toMatch(made);
     const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
     const browserLine = /^RPA_BROWSER_TOKEN="\$\(sed -n 's\/\^BROWSER_TOKEN=\/\/p' \.env\)" (docker compose exec -e RPA_BROWSER_TOKEN n8n .+)$/m.exec(readme);

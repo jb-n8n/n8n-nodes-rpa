@@ -25,6 +25,18 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   key alone on stdout and writes a `client-key.create` audit event with the actor `container-command`. Whoever can run
   a command in the container can already read the database password, so this is no new right. Read-only keys and
   audit keys stay with the admin key and the console.
+- RPA Queue: every work queue feeds the browser service (`browser`) or one Windows pool (`pool:<name>`), named when
+  the queue is made, and each of these has a limit on runs at once that every queue feeding it shares. RPA Queue hands
+  out an item only while fewer items are in progress across those queues, so work waits in the queue and not on an n8n
+  worker. A free place goes to the queue whose next item has been ready longest, among the queues with a workflow
+  waiting for items. A lower limit stops no run. Making a queue takes what it feeds, and the first time also the limit:
+  `control queue create <name> --feeds browser|pool:<name> [--limit <n>]`, `queue-key <queue> --feeds … [--limit <n>]`,
+  the admin API and a form on the console's Queues page. `control feeds list` and `control feeds set <x> --limit <n>`
+  show and change a limit, as does the console. The queues RPA Control still serves feed nothing and work as before.
+- RPA Queue: the metrics `rpa_queue_feeds_limit`, `rpa_queue_feeds_in_progress` and `rpa_queue_feeds_demand` (items
+  ready now plus items in progress), each by `feeds`, for a browser autoscaler or a tool that powers machines on. The
+  audit event `queue.feeds.limit` is written for the first limit and for every change.
+- `npx n8n-nodes-rpa control queue create` takes `--feeds` and `--limit`, for RPA Queue's admin listener.
 - A new credential, **RPA Queue**, for the work queue service. On a new node the work queue operations, List Review
   Items and the RPA Queue Trigger take it (node version 2.1, trigger version 1.1). A workflow saved on 0.3.0 keeps its
   RPA Control credential on these nodes and works unchanged. The RPA Queue address is `https://` only, and its client

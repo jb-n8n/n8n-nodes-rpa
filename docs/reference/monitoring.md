@@ -75,6 +75,15 @@ below name the `rpa_control_` series, so they watch RPA Control only; for RPA Qu
 the names changed, and leave out the machine alerts. RPA Control still reports `rpa_control_queue_items` for the
 queues made before.
 
+RPA Queue also reports three series per thing its queues feed, the browser service or a Windows pool, with the label
+`feeds` (`browser` or `pool:<name>`): `rpa_queue_feeds_limit`, the limit on runs at once a person set;
+`rpa_queue_feeds_in_progress`, the items in progress across the queues that feed it; and `rpa_queue_feeds_demand`,
+those plus the items ready now (deferred items and items in review are left out). Demand over the limit for a while
+means work waits for runs at once; a scaler sizes the browser service or a pool on demand, up to what it may run, and
+a person raises the limit with `control feeds set` once the browser service or the pool can take more. After a lower
+limit, in progress can stay above it for a while: the runs in progress end, and nothing more is handed out until fewer
+are in progress.
+
 ## Load the files
 
 ### The alert rules

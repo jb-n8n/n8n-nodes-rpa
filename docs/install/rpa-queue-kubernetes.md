@@ -133,11 +133,25 @@ With Terraform, set the module's `queue` input. Its output `queue_address` is th
 Run `queue-key` in the RPA Queue pod. It makes the queues you name and prints one client key for them, once:
 
 ```sh
-kubectl -n rpa exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh queue-key invoices
+kubectl -n rpa exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 40
 ```
 
+- `--feeds browser` says that browser bots work the queue's items. A queue for desktop bots names its Windows pool
+  instead: `--feeds pool:<name>`. What a queue feeds never changes.
+- `--limit 40` is the most runs at once for everything that feeds the browser service. The first queue that feeds the
+  browser sets it. Later queues for the browser leave it out, or give the same number.
+- Set it to what the browser service takes at once at its largest: `autoscaling.max` times `sessionsPerReplica`. 40 is
+  the chart's defaults, 10 pods with 4 sessions each. Runs can then start on pods the autoscaler adds. With
+  `autoscaling.mode: none`, use `replicas` times `sessionsPerReplica`. For a Windows pool, use the number of machines
+  in the pool.
+- RPA Queue hands out an item only while fewer runs are in progress. The rest waits in the queue and not on an n8n
+  worker.
+
 The key looks like `rpa_ck_…@rpa-browser-queue.rpa.svc.cluster.local`: the key, then `@` and RPA Queue's address. Name
-more queues with commas, for example `queue-key invoices,orders`. Give each team a key of its own.
+more queues with commas, for example `queue-key invoices,orders --feeds browser`. Give each team a key of its own.
+
+To change a limit later, use `control feeds set browser --limit <n>` with RPA Queue's admin key
+([RPA Queue and RPA Control](../../images/control/README.md)).
 
 `queue-key` needs no admin key. Whoever may `exec` into the namespace's pods may run it, so give that right
 (`pods/exec`) to administrators only.
