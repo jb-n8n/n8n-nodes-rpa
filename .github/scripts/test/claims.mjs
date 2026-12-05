@@ -22,7 +22,7 @@ const PNPM_R = "pnpm -r --workspace-concurrency=1 --filter '!n8n-rpa-engine' --f
 
 export const CLAIMS = [
   ['packages/engine/test/**/*.test.ts', 'ci.yml', 'engine', { run: 'pnpm --filter n8n-rpa-engine exec vitest run --shard=${{ matrix.shard }}/2', vitest: { dir: 'packages/engine', config: 'vitest.config.ts' } }],
-  ['packages/n8n-nodes-rpa/test/**/*.test.ts', 'ci.yml', 'packages', { run: PNPM_R, pnpmTest: 'n8n-nodes-rpa', script: 'pnpm --filter n8n-rpa-engine build && tsc -p tsconfig.json && node scripts/build-error-catalogue.mjs && node scripts/copy-assets.mjs && node scripts/build-setup.mjs && vitest run', vitest: { dir: 'packages/n8n-nodes-rpa', script: 'test', config: 'vitest.config.mts' } }],
+  ['packages/n8n-nodes-rpa/test/**/*.test.ts', 'ci.yml', 'packages', { run: PNPM_R, pnpmTest: 'n8n-nodes-rpa', script: 'pnpm run build && vitest run', vitest: { dir: 'packages/n8n-nodes-rpa', script: 'test', config: 'vitest.config.mts' } }],
   ['packages/eval/test/**/*.test.ts', 'ci.yml', 'packages', { run: PNPM_R, pnpmTest: 'n8n-rpa-eval', script: 'vitest run', vitest: { dir: 'packages/eval', script: 'test', config: 'vitest.config.ts' } }],
   ['packages/eval/acceptance/**/*.test.ts', 'ci.yml', 'acceptance', { run: 'pnpm acceptance', rootScript: ['acceptance', 'pnpm --filter n8n-rpa-eval acceptance'], vitest: { dir: 'packages/eval', script: 'acceptance', config: 'vitest.acceptance.config.ts', pinned: 'vitest run --config vitest.acceptance.config.ts' } }],
   ['sandbox/portal/test/**/*.test.js', 'ci.yml', 'packages', { run: PNPM_R, pnpmTest: 'n8n-rpa-sandbox', script: 'node --test "test/**/*.test.js"', nodeTest: { dir: 'sandbox/portal', glob: 'test/**/*.test.js' } }],
