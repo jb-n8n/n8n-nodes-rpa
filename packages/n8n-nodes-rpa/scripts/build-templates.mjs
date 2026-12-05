@@ -497,10 +497,9 @@ const recordText = (file) => `{\n${Object.entries(file).map(([v, ws]) => `${JSON
  * setup/shipped-versions.json with every release from 0.2.0 on whose tag this checkout has (releaseAt). A release it
  * holds already stays as it is. A workflow a release shipped as the release before it did, but for its stamp, is not
  * written again: the file names the release that holds it (releasesOf reads it back). Returns the text now and the
- * text to write. `at` reads a release's templates (a test gives its own).
+ * text to write. `at` reads a release's templates and `now` is the file's text (a test gives its own of both).
  */
-export function shippedVersions(tags = taggedReleases(), at = releaseAt) {
-  const now = readFileSync(SHIPPED_VERSIONS, 'utf8');
+export function shippedVersions(tags = taggedReleases(), at = releaseAt, now = readFileSync(SHIPPED_VERSIONS, 'utf8')) {
   const file = JSON.parse(now);
   for (const version of tags) {
     if (file[version]) continue;

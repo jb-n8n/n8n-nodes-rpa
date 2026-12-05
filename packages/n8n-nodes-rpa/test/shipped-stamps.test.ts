@@ -190,7 +190,8 @@ describe('setup/shipped-versions.json: what each release shipped', () => {
   });
 
   it('a workflow a release shipped unchanged (but for its stamp) is held once: the later release names the one that holds it', () => {
-    // Two releases after 0.2.0: 0.9.0 changes one workflow, 0.10.0 none.
+    // Two releases after 0.2.0, from a file that holds 0.2.0 alone (the real file holds the releases since, which
+    // would stand between them): 0.9.0 changes one workflow, 0.10.0 none.
     const restamp = (version: string, from: Record<string, any>) => Object.fromEntries(Object.entries(from).map(([id, w]) => [id, withStamp(w, { id, version })]));
     const changed = (version: string) => {
       const r = restamp(version, releases['0.2.0']);
@@ -198,7 +199,7 @@ describe('setup/shipped-versions.json: what each release shipped', () => {
       return r;
     };
     const at = (v: string) => (v === '0.2.0' ? releaseAt('0.2.0') : changed(v));
-    const after = JSON.parse(shippedVersions(['0.2.0', '0.9.0', '0.10.0'], at).after);
+    const after = JSON.parse(shippedVersions(['0.2.0', '0.9.0', '0.10.0'], at, JSON.stringify({ '0.2.0': file['0.2.0'] })).after);
     expect(Object.keys(after)).toEqual(['0.2.0', '0.9.0', '0.10.0']);
     expect(after['0.9.0']['approve-by-email'].name).toBe('Changed in 0.9.0');
     expect(after['0.9.0']['example-hello-world']).toBe('0.2.0');
