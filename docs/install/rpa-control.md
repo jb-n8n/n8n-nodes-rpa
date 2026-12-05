@@ -1,13 +1,14 @@
 # RPA Control: install
 
-**For:** the platform operator who runs RPA Control. **What:** the one page for RPA Control's server side with the compose stack, from nothing to a first signed bot, or to work queues alone.
+**For:** the platform operator who runs RPA Control. **What:** the one page for RPA Control's server side with the compose stack, from nothing to a first signed bot, and moving work queues to RPA Queue.
 
-RPA Control is the control service: it holds the work queues, which browser bots and desktop bots both use, and
-connects the Windows machines that run desktop bots. The machines dial out to it, n8n asks it for a free machine of a
-pool, and the run goes through it, so nothing on the network has to reach a Windows machine. This page takes you from
+RPA Control is the control service: it connects the Windows machines that run desktop bots. The machines dial out to
+it, n8n asks it for a free machine of a pool, and the run goes through it, so nothing on the network has to reach a
+Windows machine. This page takes you from
 nothing to a first desktop run through RPA Control, with the compose stack of this repository: RPA Control and its
-database run beside n8n on one Docker host. For work queues alone, with no Windows machine, follow it with the changes
-in [Work queues only](#work-queues-only). Run the shell commands in the repository folder on that host. To run it on
+database run beside n8n on one Docker host. Work queues are in RPA Queue, which the stack starts without a profile
+([RPA Queue: install](rpa-queue.md)). The queues RPA Control made on 0.3.0 keep working for this release:
+[Moving work queues to RPA Queue](#moving-work-queues-to-rpa-queue). Run the shell commands in the repository folder on that host. To run it on
 Kubernetes or on Amazon ECS instead, follow [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md). The Windows guide
 ([Through RPA Control](windows.md#through-rpa-control)) covers the machine's side and links back here for the server's.
 
@@ -332,34 +333,19 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
 
 Each command runs as in step 5: `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>`.
 
-## Work queues only
+## Moving work queues to RPA Queue
 
-RPA Control with no Windows machine holds the work queues of browser bots: a queue that browser bots work (pattern
-`queue-work-items-browser`) needs no machine. A queue that desktop bots work (pattern `queue-work-items`) needs the
-machines of steps 5, 8 and 9. Follow the steps above with these changes:
+RPA Control makes no new work queue and no client key for one: `control queue create` and `control key create --queues`
+are refused with `queues_moved`. Work queues are made in RPA Queue ([RPA Queue: install](rpa-queue.md)). The queues an
+install made in RPA Control on 0.3.0, with their items and keys, keep working for this release, and its console's
+Queues page says so while it holds one.
 
-- **Step 1.** No Windows machine, and nothing outside Docker connects to RPA Control: n8n reaches it by its name on the
-  stack's `control` network. The name needs no DNS record, but the certificate must still be for it, because n8n
-  checks it.
-- **Step 2.** Also add `RPA_CONTROL_BIND_ADDRESS=127.0.0.1` to `.env`. The port is then published on the host's
-  loopback only, and no other computer reaches it.
-- **Step 5.** Make a queue instead of an enrollment token:
+To move a queue:
 
-  ```sh
-  docker compose exec control /opt/rpa-control/entrypoint.sh control queue create invoices
-  ```
-
-- **Step 6.** Make the client key for the queue, not for a pool:
-
-  ```sh
-  docker compose exec control /opt/rpa-control/entrypoint.sh control key create --queues invoices
-  ```
-
-- **Step 7.** The same credential. With the setup command, make the key with `--queues invoices` in place of
-  `--pools erp`, and leave out `--control-pool`.
-- **Steps 8 to 10.** None. Build the workflows that add and work the items as
-  [Many items and long work](../guides/long-work.md#work-queues) says.
-
-The database is the stack's own `control-db`, as above. To give RPA Control a database on the PostgreSQL server n8n
-uses, run it with the Helm chart or the ECS module instead
-([Work queues only](rpa-control-kubernetes.md#work-queues-only)).
+1. Make the queue in RPA Queue, and the RPA Queue credential in n8n: one command
+   ([RPA Queue: install, step 2](rpa-queue.md#2-make-a-queue-and-connect-n8n)).
+2. Point the new work at it. New work queue nodes and RPA Queue Triggers take the RPA Queue credential. Nodes
+   saved on 0.3.0 keep the RPA Control credential and the queue in RPA Control.
+3. Let the old queue run empty. Stop adding items to it, and keep the workflow that works it on until it has no item
+   left, none in review included (`control item resolve <id> --to new|done|failed` decides one). Then turn that
+   workflow off.
