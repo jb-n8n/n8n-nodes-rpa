@@ -345,7 +345,7 @@ test('RPA Queue: the queue path works: queue create, add, peek, claim, extend, c
     const earlier = (await createClientKey(pool, { name: 'earlier', pools: ['finance'], queues: ['invoices'], by: ADMIN_KEY_ACTOR })).secret;
     await withControl(queue(), async ({ service, admin }) => {
       const adminCall = (method, path, body) => call(admin, method, path, { auth: ADMIN_KEY, body });
-      assert.equal((await adminCall('POST', '/v1/admin/queues', { name: 'invoices' })).status, 201, 'queue create');
+      assert.equal((await adminCall('POST', '/v1/admin/queues', { name: 'invoices', feeds: 'browser', limit: 10 })).status, 201, 'queue create');
       const made = await adminCall('POST', '/v1/admin/client-keys', { name: 'n8n', pools: [], queues: ['invoices'] });
       assert.equal(made.status, 201, made.text);
       assert.deepEqual([made.json.pools, made.json.queues], [[], ['invoices']]);

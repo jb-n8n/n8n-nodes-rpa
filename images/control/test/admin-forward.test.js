@@ -66,6 +66,8 @@ function sharedDatabase() {
       db.events.push(JSON.parse(v[2]));
       return { rows: [{ source_seq: String(db.events.length - 1) }] };
     }
+    // What a new queue feeds (targets.mjs ensureTarget), as RETURNING gives it: nothing fed it before.
+    if (text.includes('INSERT INTO queue_targets')) return { rows: [{ name: v[0], kind: v[1], pool: v[2], run_limit: v[3], set_at: new Date(0), set_by: v[4] }] };
     if (text.includes('INSERT INTO queues')) {
       db.queues.push(v[0]);
       return { rows: [{ name: v[0], created_at: new Date(0) }] };
@@ -150,7 +152,7 @@ async function tap(port) {
 
 /** A request envelope as a replica makes it for leader `r` (epoch 1), under shared key; fields override. */
 function envelope(shared, r, fields = {}, term = { holder: r.holder, epoch: '1' }) {
-  const body = Buffer.from(JSON.stringify({ name: 'payroll' }));
+  const body = Buffer.from(JSON.stringify({ name: 'payroll', feeds: 'browser', limit: 2 }));
   const value = { m: 'POST', t: '/v1/admin/queues', h: { authorization: `Bearer ${ADMIN_KEY}`, 'content-type': 'application/json' }, b: body.toString('base64'), a: CALLER, at: Date.now(), ...fields };
   return seal(envelopeKeys(shared).request, envelopeAad('request', term), value);
 }
@@ -172,8 +174,8 @@ test('an admin request to the replica that does not lead is answered by the lead
     assert.equal(list.status, 200);
     assert.deepEqual(JSON.parse(list.text), { queues: [{ name: 'invoices', createdAt: '1970-01-01T00:00:00.000Z' }] });
     assert.equal(list.headers.get('cache-control'), 'no-store');
-    const made = await call(b.admin, 'POST', '/v1/admin/queues', { body: { name: 'payroll' } });
-    assert.equal(made.status, 201);
+    const made = await call(b.admin, 'POST', '/v1/admin/queues', { body: { name: 'payroll', feeds: 'browser', limit: 2 } });
+    assert.equal(made.status, 201, made.text);
     assert.deepEqual(db.queues, ['payroll'], 'the body reached the leader');
     assert.equal(a.requests(), 2, 'the leader ran both');
     // /healthz and /metrics stay local.
@@ -593,8 +595,8 @@ test('database: the leader writes its admin address with the lease and makes the
     // The key is made on leadership, once.
     for (let i = 0; i < 50 && (await keyCount(db)) === 0; i++) await new Promise((r) => setTimeout(r, 20));
     assert.equal(await keyCount(db), 1);
-    const made = await call(b.admin, 'POST', '/v1/admin/queues', { body: { name: 'payroll' }, headers: { 'X-Forwarded-For': CALLER } });
-    assert.equal(made.status, 201);
+    const made = await call(b.admin, 'POST', '/v1/admin/queues', { body: { name: 'payroll', feeds: 'browser', limit: 2 }, headers: { 'X-Forwarded-For': CALLER } });
+    assert.equal(made.status, 201, made.text);
     assert.equal((await db.query("SELECT count(*) AS n FROM queues WHERE name = 'payroll'")).rows[0].n, '1');
     // The caller's address reaches the leader's count of refused requests.
     assert.equal((await call(b.admin, 'GET', '/v1/admin/tokens', { key: issueSecret('adminKey').secret, headers: { 'X-Forwarded-For': CALLER } })).status, 401);
