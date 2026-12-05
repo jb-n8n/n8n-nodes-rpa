@@ -1,27 +1,50 @@
 # Monitoring
 
-For whoever runs the browser service or RPA Control: the Prometheus metrics both serve, an alert rule file and a
-Grafana dashboard that read them, and what to do first when an alert fires. On Amazon ECS the browser service also
-writes CloudWatch metrics: [Amazon ECS](#amazon-ecs).
+For whoever runs the browser service, RPA Control or RPA Queue: the Prometheus metrics they serve, an alert rule file
+and a Grafana dashboard that read them, and what to do first when an alert fires. On Amazon ECS the browser service
+also writes CloudWatch metrics: [Amazon ECS](#amazon-ecs).
 
 The two files are in the repository:
 
-- `deploy/monitoring/rpa-alerts.yaml`: the alert rules, in two groups, `rpa-browser` and `rpa-control`.
+- `deploy/monitoring/rpa-alerts.yaml`: the alert rules, in three groups, `rpa-browser`, `rpa-control` and `rpa-queue`.
 - `deploy/monitoring/rpa-dashboard.json`: a Grafana dashboard with a row for each service.
 
-They work with any Prometheus that scrapes the two services: the Prometheus Operator with the chart's PodMonitor
-(`metrics.podMonitor.enabled`) and ServiceMonitor (`control.serviceMonitor.enabled`), a managed Prometheus, or a scrape
-config of your own. Every alert and every panel sums by `namespace` and `job`, so two installs in one Prometheus stay
-apart. The chart's monitors write both labels. A scrape config of your own needs only `job`.
+They work with any Prometheus that scrapes the services: the Prometheus Operator with the chart's PodMonitor
+(`metrics.podMonitor.enabled`) and ServiceMonitors (`control.serviceMonitor.enabled`, `queue.serviceMonitor.enabled`),
+a managed Prometheus, or a scrape config of your own. Every alert and every panel sums by `namespace` and `job`, so two
+installs in one Prometheus stay apart. The chart's monitors write both labels. A scrape config of your own needs only
+`job`.
+
+To turn on the chart's ServiceMonitor for RPA Queue, set these values:
+
+```yaml
+networkPolicy:
+  enabled: true
+queue:
+  serviceMonitor:
+    enabled: true
+    labels: { release: kube-prometheus-stack }   # the labels your Prometheus's serviceMonitorSelector selects
+  networkPolicy:
+    admin:
+      from:   # your Prometheus pods: NetworkPolicy peers by namespace and pod labels
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: prometheus } }
+```
+
+The chart refuses `queue.serviceMonitor.enabled` without `networkPolicy.enabled` and `queue.networkPolicy.admin.from`:
+without them the admin listener stays on the pod's loopback, or its NetworkPolicy blocks the scrape. Prometheus scrapes
+every 30 seconds (`queue.serviceMonitor.interval`). RPA Control's ServiceMonitor works the same way, with `control.` in
+place of `queue.`.
 
 ## The metrics
 
-Both services serve counts with fixed names. The browser service's metrics are session counts and refusals only, never
-a header, a path or a token: nothing a client sent. RPA Control's are counts and fixed names, never a machine name, a
-pool, a key's name, a token, a hash or a payload. The one label that holds a name you chose is `queue`, the work queue's
-name. The metrics need no other label, and the files here read none.
+The services serve counts with fixed names. The browser service's metrics are session counts and refusals only, never
+a header, a path or a token: nothing a client sent. RPA Control's and RPA Queue's are counts and fixed names, never a
+machine name, a key's name, a token, a hash or a payload. The labels that hold a name you chose are `queue`, the work
+queue's name, and RPA Queue's `feeds`, which names a Windows pool as `pool:<name>`. The metrics need no other label,
+and the files here read none.
 
-Numbers per pool are not metrics: the console's Machines page and `control pools` show each pool.
+RPA Control's numbers per pool are not metrics: the console's Machines page and `control pools` show each pool.
 
 ### Browser service
 
@@ -67,30 +90,50 @@ and `rpa_control_database_up` is `0`.
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries of this replica that failed since it started |
 
-RPA Queue, the image that holds the work queues, reports the same series with the prefix `rpa_queue_` in place of
-`rpa_control_`, and the queue items as `rpa_queue_items{queue,status}`: `rpa_queue_database_up`, `rpa_queue_leader`,
-`rpa_queue_audit_outbox_pending` and so on. It has no machine series, no `rpa_queue_machines_connected`, channels open,
-runs waiting, data channel open timeouts or machines: they are absent, not `0`. The alert rules and the dashboard
-below name the `rpa_control_` series, so they watch RPA Control only; for RPA Queue, copy the `rpa-control` group with
-the names changed, and leave out the machine alerts. RPA Control still reports `rpa_control_queue_items` for the
-queues made before.
+RPA Control still reports `rpa_control_queue_items` for the work queues made on 0.3.0, which it serves for this
+release. New queues are in RPA Queue.
 
-RPA Queue also reports three series per thing its queues feed, the browser service or a Windows pool, with the label
-`feeds` (`browser` or `pool:<name>`): `rpa_queue_feeds_limit`, the limit on runs at once a person set;
-`rpa_queue_feeds_in_progress`, the items in progress across the queues that feed it; and `rpa_queue_feeds_demand`,
-those plus the items ready now (deferred items and items in review are left out). Demand over the limit for a while
-means work waits for runs at once; a scaler sizes the browser service or a pool on demand, up to what it may run, and
-a person raises the limit with `control feeds set` once the browser service or the pool can take more. After a lower
-limit, in progress can stay above it for a while: the runs in progress end, and nothing more is handed out until fewer
-are in progress.
+### RPA Queue
+
+RPA Queue, the image that holds the work queues, serves `GET /metrics` on its admin listener
+(`RPA_QUEUE_ADMIN_LISTEN`, `127.0.0.1:8081` by default) as RPA Control does, with the same rules: plain HTTP without
+authentication, on the loopback until you open it, and never to n8n. The chart opens it behind a NetworkPolicy that
+admits only `queue.networkPolicy.admin.from`. The ECS module `aws-ecs-queue` opens it only to the security groups in
+`admin_security_group_ids`.
+
+Sum the live numbers over the replicas and take the highest of the database numbers, as for RPA Control. It has no
+machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `rpa_queue_runs_waiting`,
+`rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`. They are absent, not `0`.
+
+| Metric | What it counts |
+|---|---|
+| `rpa_queue_database_up` | `1` when the last read of the database for metrics succeeded |
+| `rpa_queue_leader` | `1` while this replica leads |
+| `rpa_queue_service_connections` | Connections open on the service listener of this replica, at most `RPA_QUEUE_SERVICE_MAX_CONNECTIONS` |
+| `rpa_queue_items{queue,status}` | Work queue items not finished, by queue and status (`new`, `deferred`, `in_progress`, `review`) |
+| `rpa_queue_feeds_limit{feeds}` | The limit on runs at once of what the queues feed, by `feeds`: `browser` (the browser service) or `pool:<name>` (a Windows pool) |
+| `rpa_queue_feeds_in_progress{feeds}` | Items in progress across the queues that feed it |
+| `rpa_queue_feeds_demand{feeds}` | Items in progress plus items ready now, across the queues that feed it (deferred items and items in review are left out) |
+| `rpa_queue_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set) |
+| `rpa_queue_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery, and kept |
+| `rpa_queue_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
+| `rpa_queue_audit_delivered_total` | Counter: audit events this replica delivered since it started |
+| `rpa_queue_audit_delivery_failures_total` | Counter: audit deliveries of this replica that failed since it started |
+
+The three `feeds` series are per thing the queues feed: `rpa_queue_feeds_limit`, the limit on runs at once a person
+set; `rpa_queue_feeds_in_progress`; and `rpa_queue_feeds_demand`. RPA Queue hands out an item only while fewer items
+are in progress than the limit, so work beyond the limit waits in RPA Queue, not on an n8n worker. Demand over the
+limit for a while means work waits for runs at once. A person raises the limit with `control feeds set` once the
+browser service or the pool can take more ([Scaling](../guides/scaling.md)). After a lower limit, in progress can stay
+above it for a while: the runs in progress end, and nothing more is handed out until fewer are in progress.
 
 ## Load the files
 
 ### The alert rules
 
 Load only the group of each service you run, and delete the other group from your copy. Each group has an alert that
-fires when its service reports no metrics at all: [RPABrowserNoCapacity](#rpabrowsernocapacity) and
-[RPAControlNotOneLeader](#rpacontrolnotoneleader).
+fires when its service reports no metrics at all: [RPABrowserNoCapacity](#rpabrowsernocapacity),
+[RPAControlNotOneLeader](#rpacontrolnotoneleader) and [RPAQueueNotOneLeader](#rpaqueuenotoneleader).
 
 With a Prometheus of your own, copy the file next to its configuration and name it under `rule_files`:
 
@@ -136,7 +179,9 @@ kubectl -n monitoring label configmap rpa-dashboard grafana_dashboard=1
 The row **Browser service** shows sessions in use against capacity, runs waiting, the demand the autoscaler holds (the
 chart's KEDA query for each install), replicas serving and draining, and refusals by reason. The row **RPA Control**
 shows the leader and the database, machines connected and by status, runs waiting for a machine, data channels open,
-work queue items by queue and status, and the audit events waiting, abandoned and their lag.
+the items of the work queues made on 0.3.0 by queue and status, and the audit events waiting, abandoned and their lag.
+The row **RPA Queue** shows the leader and the database, the limit, in progress and demand of each thing the queues
+feed on one panel, work queue items by queue and status, and the audit events waiting, abandoned and their lag.
 
 ## Alerts
 
@@ -151,6 +196,12 @@ work queue items by queue and status, and the audit events waiting, abandoned an
 | [RPAControlAuditLag](#rpacontrolauditlag) | ticket | 5 minutes | The oldest audit event waiting for delivery is more than an hour old |
 | [RPAControlAuditAbandoned](#rpacontrolauditabandoned) | ticket | at once | The count of abandoned audit events went up in the last day |
 | [RPAControlDataChannelNotOpened](#rpacontroldatachannelnotopened) | ticket | at once | Machines did not open their data channel three times or more in 15 minutes |
+| [RPAQueueNotOneLeader](#rpaqueuenotoneleader) | page | 1 minute | Not exactly one replica leads, or none reports |
+| [RPAQueueDatabaseDown](#rpaqueuedatabasedown) | page | 2 minutes | A replica cannot read its database |
+| [RPAQueueNothingInProgress](#rpaqueuenothinginprogress) | ticket | 10 minutes | Items are ready for one thing the queues feed, and none is in progress |
+| [RPAQueueAtLimit](#rpaqueueatlimit) | ticket | 30 minutes | One thing the queues feed is at its limit on runs at once, and more items are ready |
+| [RPAQueueAuditLag](#rpaqueueauditlag) | ticket | 5 minutes | The oldest audit event waiting for delivery is more than an hour old |
+| [RPAQueueAuditAbandoned](#rpaqueueauditabandoned) | ticket | at once | The count of abandoned audit events went up in the last day |
 
 ### RPABrowserRunsWaiting
 
@@ -236,6 +287,66 @@ the machine's id.
 
 First find those log lines, then check that machine: its runner service and its connection to RPA Control.
 
+### RPAQueueNotOneLeader
+
+For 1 minute no RPA Queue replica led, two did, or no replica reported metrics. A takeover takes 10 seconds at most.
+Without a leader, RPA Queue answers adds, claims and completes `503 not_leader`, so no item is handed out.
+
+First read the replicas' logs for `leading` and `stopped leading` and its reason. A replica that cannot reach the
+database stops leading. When no replica reports, check that the pods or tasks run and that Prometheus reaches the admin
+listener.
+
+### RPAQueueDatabaseDown
+
+For 2 minutes at least one RPA Queue replica could not read its database for metrics. PostgreSQL is down or out of
+reach, or the read took longer than its 3 second timeout, as with a very large backlog of unfinished work queue items.
+The database numbers are missing from the dashboard meanwhile.
+
+First check PostgreSQL, its connections and the network path from RPA Queue, then RPA Queue's log.
+
+### RPAQueueNothingInProgress
+
+For 10 minutes the queues that feed one thing, the browser service or a Windows pool (the alert's `feeds` label), had
+items ready and none in progress. Nothing claimed them, so the work waits.
+
+First check, in this order:
+
+1. The workflow that takes these items, with the RPA Queue Trigger or Get Next Queue Item, is published and active.
+2. n8n runs, and the workflow's RPA Queue credential reaches RPA Queue: a wrong key or an instance policy that refuses
+   RPA Queue's address stops every claim.
+
+A Windows pool with no machine online does not show here: its items are still handed out, find no machine and are
+deferred. RPA: Operations mails each machine that is offline for over 5 minutes, and an item deferred 30 times goes to
+a person ([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)).
+
+### RPAQueueAtLimit
+
+For 30 minutes the items in progress for one thing the queues feed (the alert's `feeds` label) were at its limit on
+runs at once, and more items were ready. Work arrives faster than the runs at once allow, so it waits in RPA Queue. The
+limit, or the browser service or pool behind it, is too small for the load.
+
+First compare the limit (`control feeds list`) with what the browser service or the pool runs at once at its largest:
+for the browser service its most replicas times the sessions of each, for a pool its machines. If the limit is
+smaller, raise it with `control feeds set`. If it is already that large, add capacity first, then raise the limit, or
+spread the work over the day ([Scaling](../guides/scaling.md)).
+
+### RPAQueueAuditLag
+
+The oldest audit event of RPA Queue that waits for delivery to the audit address is more than an hour old. As for
+[RPAControlAuditLag](#rpacontrolauditlag), events are given up after 7 days of failed delivery, and without an audit
+address the alert stays quiet.
+
+First run `control audit` in RPA Queue: it shows the last delivery and the last delivery error. Then check the audit
+receiver and the way to it ([Delivery](audit-events.md#delivery)).
+
+### RPAQueueAuditAbandoned
+
+In the last day the count of RPA Queue's abandoned audit events went up. They stay in RPA Queue's outbox for good but
+are not sent again, so the audit receiver's copy has a gap. It clears a day after the last rise.
+
+First fix delivery as for [RPAQueueAuditLag](#rpaqueueauditlag). Then read the abandoned events from RPA Queue's outbox
+with SQL (their `abandoned_at` is set) and give them to whoever keeps the audit record.
+
 ## What RPA: Operations covers instead
 
 The workflow [RPA: Operations](templates.md#rpa-operations) mails a machine that is offline for over 5 minutes (but not
@@ -268,4 +379,5 @@ aws cloudwatch put-metric-alarm --alarm-name rpa-browser-runs-waiting \
 ```
 
 RPA Control on ECS serves the same `/metrics`. A Prometheus in a security group that `admin_security_group_ids` admits
-can scrape it and load the group `rpa-control`.
+can scrape it and load the group `rpa-control`. RPA Queue on ECS (the module `aws-ecs-queue`) does the same with its
+own `admin_security_group_ids` and the group `rpa-queue`.

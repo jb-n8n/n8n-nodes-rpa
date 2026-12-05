@@ -1,6 +1,6 @@
 # Scaling
 
-**For:** the person who operates RPA. **What:** what scales and what waits, the browser service at a fixed size or on demand, and pools of Windows machines that follow demand.
+**For:** the person who operates RPA. **What:** what scales and what waits, where work queue items wait in RPA Queue, the browser service at a fixed size or on demand, and pools of Windows machines that follow demand.
 
 This page gives the order in which you decide things. The reference pages it links hold the details.
 
@@ -27,6 +27,12 @@ A run that waits holds its n8n worker slot for as long as it waits. More n8n wor
 They start more runs, and those wait for the same sessions and machines. See
 [Workers and long runs](../reference/operator.md#workers-and-long-runs) and [Capacity](../reference/capacity.md).
 
+Work in a work queue waits somewhere else: in RPA Queue. Each queue feeds the browser service or one Windows pool, and
+each of those has a limit on runs at once that you set. RPA Queue hands out an item only while fewer items are in
+progress than that limit. The rest stays in the queue. It holds no n8n worker, and it is not an n8n execution yet. So
+n8n's own autoscaler, which follows the executions waiting in n8n's queue, stays quiet for this backlog. That is on
+purpose: more n8n workers would not run it sooner.
+
 ## Work queues for bursts
 
 For work that comes in bursts, put it in a work queue and let a workflow work it at a fixed rate. The patterns
@@ -34,6 +40,16 @@ For work that comes in bursts, put it in a work queue and let a workflow work it
 Once** says how many items run at the same time: keep it at or below the machines or sessions you have. An item that
 finds no free machine or session is deferred and tried again later, and after 30 deferrals a person reviews it. See
 [Many items and long work](long-work.md#how-many-items-at-once).
+
+The queues live in RPA Queue. A queue names what it feeds when you make it: `browser` or `pool:<name>`. The first
+queue that feeds a thing sets its limit on runs at once, and every queue that feeds it shares that limit. Set it to
+what the thing runs at once at its largest: for the browser service its most replicas times the sessions of each, for
+a pool its machines ([Make a queue key](../install/rpa-queue-kubernetes.md#5-make-a-queue-key)).
+
+In a burst, the backlog waits in RPA Queue as items. At most the limit are in progress, so the queues never ask the
+browser service or the pool for more runs than the limit. The **Items at Once** of each workflow caps its share below that.
+The dashboard's **RPA Queue** row shows the limit, the items in progress and the demand (in progress plus ready) of
+each thing the queues feed ([Monitoring](../reference/monitoring.md#rpa-queue)).
 
 ## The browser service
 
@@ -61,6 +77,19 @@ light test page, a session used about a quarter of a GiB of memory and 0.4 of a 
 2 CPUs and 4 GiB fit them ([Capacity: Browser service](../reference/capacity.md#browser-service)). Measure your own
 sites before you change the defaults.
 
+With work queues that feed the browser, the limit on runs at once and the autoscaler's ceiling belong together. Set
+the limit to that most sessions: `autoscaling.max` times `sessionsPerReplica` in the chart, `max_tasks` times
+`sessions_per_task` on Amazon ECS (with a fixed size, its replicas times sessions). Then:
+
+1. RPA Queue hands out items up to the limit.
+2. Runs that start past the replicas running now find every session in use, and wait for one at the browser service.
+3. Those waiting runs are what the autoscaler already reads, so it adds replicas, up to its maximum.
+4. Past the limit, items wait in RPA Queue, where they hold no n8n worker and no session.
+
+Nothing new is installed for this: no other autoscaler and no other setting. When you raise the maximum, raise the
+limit with it (`control feeds set browser --limit <n>`). A limit above the ceiling lets runs wait at the browser
+service, holding n8n workers, instead of in RPA Queue.
+
 Each runbook has the sizing and the scaling in full: Kubernetes ([Sizing](../deploy/kubernetes.md#8-sizing),
 [Drain, evictions and scaling](../deploy/kubernetes.md#10-drain-evictions-and-scaling)) and Amazon ECS
 ([Sizing](../deploy/aws-ecs.md#8-sizing), [Drain and scaling](../deploy/aws-ecs.md#10-drain-and-scaling)).
@@ -69,6 +98,10 @@ Each runbook has the sizing and the scaling in full: Kubernetes ([Sizing](../dep
 
 A pool is the machines enrolled with its name. Fixed is the default: the machines stay on, and you need nothing more.
 To follow demand, a tool of yours starts machines when runs wait and stops machines that are idle.
+
+When work queues in RPA Queue feed the pool, its backlog waits there as items, and RPA Control sees only the items
+handed out. Set the limit on runs at once of `pool:<name>` to the pool's machines. Your tool then reads the pool's
+demand from RPA Queue's metrics as well ([What your tool reads](#what-your-tool-reads)).
 
 ### Power machines on and off, do not create and delete them
 
@@ -109,6 +142,21 @@ has the whole answer.
 
 A person reads the same numbers in the **Pools** table on the console's **Machines** page, and with `control pools`.
 
+`runsWaiting` counts only runs that already wait for a machine. When work queues feed the pool, most of its work
+waits in RPA Queue before it becomes a run, so read the pool's demand from Prometheus too:
+
+```
+max(rpa_queue_feeds_demand{feeds="pool:finance"})
+```
+
+Demand is the pool's items in progress plus its items ready now. The limit keeps the items in progress at or below
+the pool's machines. A deferred item is left out until it is ready again, a minute or two later. Your tool sends the
+query to Prometheus's HTTP API (`GET /api/v1/query`), with the access your Prometheus gives it. It needs no key of RPA
+Queue and no way to its admin listener.
+
+RPA Queue has no JSON answer of its own for demand in this release. A tool without Prometheus reads `runsWaiting` from
+RPA Control alone, which sees an item only while its run waits for a machine.
+
 ### Start machines
 
 Start machines when `runsWaiting` is above 0. Start as many as wait, less those that asked for one machine by name.
@@ -148,17 +196,31 @@ that starts again takes runs with nothing to undo. The command and its codes are
 
 A scheduled function or script runs this every minute, for each pool:
 
-1. Read `GET /v1/pools` with the read-only key. On an error, change nothing this round.
-2. If `runsWaiting` less `runsWaitingForMachine` is above 0, start that many stopped machines, less the ones you
+1. Read `GET /v1/pools` with the read-only key. When work queues feed the pool, also read its demand from
+   Prometheus. On an error, change nothing this round.
+2. Take `runsWaiting` less `runsWaitingForMachine`. When work queues feed the pool, take demand less the machines
+   online instead, if that is more. If the number is above 0, start that many stopped machines, less the ones you
    started that are not online yet. Then end the round.
-3. If no run waits, more machines are online than you keep on, and one of them is free, pick that one from
-   `GET /v1/machines`.
+3. If no run waits, demand (when work queues feed the pool) is below the machines online, more machines are online
+   than you keep on, and one of them is free, pick that one from `GET /v1/machines`.
 4. Run the drain on it.
 5. On exit code 0, stop it. On any other code, leave it on and log the code.
 6. Never stop more than one machine a round, and never go below the machines you keep on.
 
 To run a command on a machine, use what your platform has: AWS Systems Manager Run Command, Azure Run Command, your
 management agent, or a scheduled task on the machine.
+
+### One machine that is not scaled
+
+Some work runs on one physical machine that no tool starts or stops. Give it a pool of its own, and a work queue that
+feeds `pool:<name>` with the limit 1. Then:
+
+- It works through its queue one item at a time: the highest priority first, then the oldest.
+- While it is off, RPA Queue still hands out one item at a time. With the work queue patterns, each finds no machine,
+  is deferred, and is ready again a minute or two later. Nothing is lost, and an item deferred 30 times goes to a
+  person.
+- RPA: Operations mails the machine once it is offline for over 5 minutes, unless its pool is in **Pools that follow
+  demand** ([RPA: Operations](../reference/templates.md#rpa-operations)).
 
 ### Limits
 
@@ -179,9 +241,14 @@ management agent, or a scheduled task on the machine.
 - Two alerts tell you that capacity is short. `RPABrowserRunsWaiting` fires when runs waited 10 minutes for a browser
   session. `RPAControlRunsWaiting` fires when runs waited 10 minutes for a machine. Both are in
   [Monitoring](../reference/monitoring.md#alerts), with what to do first.
+- Two alerts watch the work queues. `RPAQueueAtLimit` fires when one thing the queues feed was at its limit on runs at
+  once for 30 minutes with more items ready: the limit, or the capacity behind it, is too small.
+  `RPAQueueNothingInProgress` fires when items were ready for 10 minutes and none was in progress: nothing claims them.
 - The dashboard's **Browser service** row shows sessions in use against capacity, runs waiting and the demand the
-  autoscaler holds. Its **RPA Control** row shows runs waiting for a machine
+  autoscaler holds. Its **RPA Control** row shows runs waiting for a machine. Its **RPA Queue** row shows the limit,
+  the items in progress and the demand of each thing the queues feed
   ([The dashboard](../reference/monitoring.md#the-dashboard)).
-- No metric names a pool. To find the pool that is short, read the **Pools** table or `control pools`.
+- RPA Control's metrics name no pool. To find the pool that is short, read the **Pools** table or `control pools`.
+  RPA Queue's `feeds` label names each pool its queues feed.
 - RPA: Operations mails each work queue item that goes to review, also an item deferred too often
   ([RPA: Operations](../reference/templates.md#rpa-operations)).
