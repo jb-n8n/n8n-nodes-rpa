@@ -8,6 +8,7 @@
 //   token --pool <pool> [--uses <1-500>] [--hours <1-168>]
 //   token list | token revoke <id>
 //   machines
+//   pools
 //   approve | release | revoke <machine name>
 //   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>] (at least one of the two)
 //   key create --audit [--name <name>] [--expires <RFC 3339 time>]
@@ -31,6 +32,8 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token list | token revoke <id>                           list the tokens (never a token): all that can still be
                                                            used, then the newest ended ones; end one at once
   machines                                                 list the machines, and whether new ones wait for approval
+  pools                                                    each pool: active machines, online and free now, runs
+                                                           waiting for one of its machines, and the longest wait
   approve | release | revoke <machine name>                change a machine's status
   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <time>]   (at least one of the two)
                                                            make a client key for n8n (shown once)
@@ -128,6 +131,7 @@ function request({ words, flags }) {
     return ['POST', '/v1/admin/tokens', body];
   }
   if (command === 'machines' && rest.length === 0) return ['GET', '/v1/admin/machines'];
+  if (command === 'pools' && rest.length === 0) return ['GET', '/v1/admin/pools'];
   if (command === 'audit' && rest.length === 0) return ['GET', '/v1/admin/audit'];
   if (['approve', 'release', 'revoke'].includes(command) && rest.length === 1) {
     named(rest[0], 'a machine name');
@@ -224,6 +228,19 @@ export function approvalText(on) {
   return 'Whether new machines wait for approval is not known: this RPA Control does not say.';
 }
 
+/**
+ * What `pools` prints: a header line and one line per pool (runs waiting with how many are for one machine, the longest
+ * wait in seconds), or one sentence when there is none.
+ */
+export function poolsText({ pools }) {
+  if (pools.length === 0) return 'No pool yet: a pool exists once a machine has enrolled in it.';
+  return [['POOL', 'ACTIVE', 'ONLINE', 'FREE', 'WAITING', 'LONGEST WAIT'], ...pools.map((p) => [
+    p.pool, p.active, p.online, p.free,
+    p.runsWaitingForMachine > 0 ? `${p.runsWaiting} (${p.runsWaitingForMachine} for one machine)` : p.runsWaiting,
+    p.longestWaitMs === null ? 'none' : `${Math.floor(p.longestWaitMs / 1000)} s`,
+  ])].map((row) => row.join('  ')).join('\n');
+}
+
 /** What a successful answer prints. A token or client key appears once. */
 function text(method, path, json) {
   if (path === '/v1/admin/audit') return auditText(json);
@@ -268,6 +285,7 @@ function text(method, path, json) {
     const what = json.status === 'new' ? 'it is claimed again, as its next attempt' : `it is ${json.status} and is not run again`;
     return `Item ${json.id}${json.reference !== undefined ? ` (reference ${json.reference})` : ''} of queue ${json.queue} is decided: ${what}.`;
   }
+  if (path === '/v1/admin/pools') return poolsText(json);
   if (path === '/v1/admin/machines') {
     const list = json.machines.length === 0
       ? 'No machine has enrolled yet.'

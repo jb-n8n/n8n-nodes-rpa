@@ -13,13 +13,14 @@ import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createLeader } from '../src/leader.mjs';
+import { createPools } from '../src/pools.mjs';
 import { createRegistry } from '../src/registry.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { consoleRoutes, CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { csrfToken } from '../src/console/csrf.mjs';
 import { htmlText, STYLESHEET } from '../src/console/html.mjs';
 import { keyConsequences, keysBody, valueConsequences } from '../src/console/pages/keys.mjs';
-import { machineConsequences, machinesBody, machineState } from '../src/console/pages/machines.mjs';
+import { machineConsequences, machinesBody, machineState, poolsBody, waited } from '../src/console/pages/machines.mjs';
 import { sessionsBody, sessionsConsequences } from '../src/console/pages/sessions.mjs';
 import { tokensBody } from '../src/console/pages/tokens.mjs';
 import { listQuery, PAGE_SIZE, pager } from '../src/console/pages/ui.mjs';
@@ -82,6 +83,7 @@ test('every page writes hostile names, versions, bots and people escaped, with n
   const machine = { machineId: 'm-1', name: HOSTILE, pool: HOSTILE, status: 'active', version: HOSTILE, online: true, busy: true, lastSeen: '2026-12-03T09:00:00.000Z' };
   const runs = new Map([['m-1', { bot: HOSTILE, version: 3, since: new Date('2026-12-03T09:01:00Z') }]]);
   assertEscaped(htmlText(machinesBody({ machines: [machine], total: 1, runs, query: firstPage, session: admin })), 'machines');
+  assertEscaped(htmlText(poolsBody({ pools: [{ pool: HOSTILE, active: 1, online: 1, free: 0, runsWaiting: 1, runsWaitingForMachine: 0, longestWaitMs: 5000 }] })), 'pools');
   assertEscaped(htmlText(machineConsequences('revoke', machine, { connected: true, run: runs.get('m-1') })), 'machine confirm');
   assertEscaped(htmlText(machineConsequences('approve', machine, { connected: true })), 'machine approve confirm');
   const token = { id: '00000000-0000-0000-0000-000000000001', pool: HOSTILE, usesLeft: 1, createdAt: '2026-12-03T09:00:00.000Z', expiresAt: '2026-12-04T09:00:00.000Z', createdBy: HOSTILE, ended: false };
@@ -123,6 +125,28 @@ test('states are words: online, busy, offline since, pending approval, released,
   assert.equal(machineState({ status: 'pending', online: true }).word, 'Pending approval');
   assert.equal(machineState({ status: 'released' }).word, 'Released');
   assert.equal(machineState({ status: 'revoked' }).word, 'Revoked');
+});
+
+test('the Pools table: a row per pool with a header cell, the numbers as given, the waits for one machine and the longest wait in words; the first 100 by name and how many more', () => {
+  const finance = { pool: 'finance', active: 4, online: 3, free: 0, runsWaiting: 5, runsWaitingForMachine: 2, longestWaitMs: 125_400 };
+  const hr = { pool: 'hr', active: 2, online: 2, free: 2, runsWaiting: 0, runsWaitingForMachine: 0, longestWaitMs: null };
+  const text = htmlText(poolsBody({ pools: [finance, hr] }));
+  assert.match(text, /^<h2>Pools<\/h2><div class="scroll"><table>/);
+  assert.match(text, /<caption>Pools, by name: /);
+  assert.match(text, /<thead><tr><th scope="col">Pool<\/th><th scope="col">Machines \(active\)<\/th><th scope="col">Online<\/th><th scope="col">Free<\/th><th scope="col">Runs waiting<\/th><th scope="col">Longest wait<\/th><\/tr><\/thead>/);
+  assert.match(text, /<tr><th scope="row">finance<\/th><td>4<\/td><td>3<\/td><td>0<\/td><td>5<br><span class="muted">2 for one machine<\/span><\/td><td>2 min 5 s<\/td><\/tr>/);
+  assert.match(text, /<tr><th scope="row">hr<\/th><td>2<\/td><td>2<\/td><td>2<\/td><td>0<\/td><td><span class="muted">none<\/span><\/td><\/tr>/);
+  assert.doesNotMatch(text, /method="post"|<form|<a /, 'read-only');
+  assert.doesNotMatch(text, /The first/, 'all shown');
+  assert.deepEqual([0, 999, 59_999, 60_000, 61_000, 3_600_000, 3_660_000, 7_325_000].map(waited), ['0 s', '0 s', '59 s', '1 min', '1 min 1 s', '1 h', '1 h 1 min', '2 h 2 min']);
+  // Many pools: the first 100, and a line with how many there are and where all are listed.
+  const many = Array.from({ length: 130 }, (_, i) => ({ ...hr, pool: `pool-${String(i).padStart(3, '0')}` }));
+  const bounded = htmlText(poolsBody({ pools: many }));
+  assert.equal(bounded.match(/<tr><th scope="row">/g).length, PAGE_SIZE);
+  assert.match(bounded, /pool-099<\/th>/);
+  assert.doesNotMatch(bounded, /pool-100<\/th>/);
+  assert.match(bounded, /<p class="muted">The first 100 of 130 pools, by name\. <code>control pools<\/code> lists them all\.<\/p>/);
+  assert.equal(htmlText(poolsBody({ pools: [] })), '<h2>Pools</h2><p class="empty">No pool yet: a pool exists once a machine has enrolled in it.</p>');
 });
 
 test('the list query: a name prefix, one state of the list, a page number; anything else is a 400 with a sentence', () => {
@@ -187,6 +211,7 @@ test('a narrow screen: every list scrolls in a box of its own, so the page (and 
   const person = { subject: 's-1', name: 'Ada', role: 'admin', since: '2026-12-03T09:00:00.000Z', lastUsed: '2026-12-03T09:05:00.000Z', current: false };
   for (const [what, body] of [
     ['machines', machinesBody({ machines: [machine], total: 1, runs: new Map(), query: firstPage, session: admin })],
+    ['pools', poolsBody({ pools: [{ pool: 'finance', active: 1, online: 1, free: 1, runsWaiting: 0, runsWaitingForMachine: 0, longestWaitMs: null }] })],
     ['tokens', tokensBody({ tokens: [token], total: 1, query: firstPage, session: admin })],
     ['keys', keysBody({ keys: [twoValueKey()], total: 1, query: firstPage, session: admin, connections: () => 0 })],
     ['sessions', sessionsBody({ sessions: [person], total: 1, query: firstPage, session: admin })],
@@ -224,10 +249,15 @@ test('the confirm pages say exactly what will happen', () => {
 
 // ---- With a database
 
-/** A worker leg as the pages use it: the runs in progress and each client key value's connections, set by the test. */
-function standInWorkerLeg() {
+/**
+ * A worker leg as the pages use it: the runs in progress and each client key value's connections, set by the test, and
+ * the pools' capacity from a real line (pools.mjs) on the registry, where a test puts its waiters (leg.line.enqueue).
+ */
+function standInWorkerLeg(registry) {
   // connections: value id -> open connections; valuesOf: key id -> its value ids (for ending a whole key).
   const leg = { runsByMachine: new Map(), connections: new Map(), valuesOf: new Map(), ended: [] };
+  leg.line = createPools({ registry, open: () => {} });
+  leg.capacity = () => leg.line.capacity(performance.now());
   leg.runs = () => leg.runsByMachine;
   leg.valueConnections = (valueId) => leg.connections.get(valueId) ?? 0;
   /** As the worker leg's: a key (all its values' connections) or one value; how many ended. */
@@ -253,7 +283,7 @@ async function withPages(fn) {
     const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
     const audit = createAudit({ pool, settings: cfg.audit, log: mem.log });
     const registry = createRegistry({ pool, log: mem.log });
-    const workerLeg = standInWorkerLeg();
+    const workerLeg = standInWorkerLeg(registry);
     const ui = consoleRoutes(listener, { pool, config: cfg, log: mem.log, audit, registry, workerLeg });
     await new Promise((resolve) => listener.server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${listener.server.address().port}`;
@@ -263,6 +293,7 @@ async function withPages(fn) {
     } finally {
       await ui.close();
       await audit.close();
+      workerLeg.line.close();
       await registry.close();
       await listener.drain(0);
       await listener.closeRemaining(0);
@@ -336,6 +367,33 @@ test('machines: 100 to a page with the count in the heading, search by name, fil
     // Empty state.
     assert.match((await page(base, '/console/machines?q=zzz', s)).body, /No machine matches this search/);
     assert.ok(hostile);
+  });
+});
+
+test('machines: the Pools table above the machines, for every role: active machines from the database, online, free and waiting as the line holds them', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withPages(async ({ base, pool, registry, workerLeg, signedIn }) => {
+    const busy = await addMachine(pool, 'pc-1');
+    await addMachine(pool, 'pc-2', 'pending');
+    const free = await addMachine(pool, 'hr-1', 'active', { pool: 'HR' });
+    await addMachine(pool, 'old-1', 'revoked', { pool: 'gone' });
+    const leg = { end() {}, send() {}, probe() {} };
+    registry.attach({ machineId: busy, name: 'pc-1', pool: 'finance', leg }, registry.dropCount(busy));
+    registry.heartbeat(busy, { version: '0.4.0', busy: true });
+    registry.attach({ machineId: free, name: 'hr-1', pool: 'HR', leg }, registry.dropCount(free));
+    registry.heartbeat(free, { version: '0.4.0', busy: false });
+    // A run that has waited 65 s for a machine of finance, whose one online machine is busy.
+    workerLeg.line.enqueue({ ...workerLeg.line.target({ pool: 'finance' }), since: performance.now() - 65_000, gone: () => false });
+    for (const role of ['viewer', 'operator', 'admin']) {
+      const r = await page(base, '/console/machines', await signedIn(role));
+      assertPage(r, 200, role);
+      const pools = r.body.indexOf('<h2>Pools</h2>');
+      assert.ok(pools >= 0 && pools < r.body.indexOf('<h2>Machines</h2>'), `${role}: the pools first`);
+      assert.match(r.body, /<tr><th scope="row">finance<\/th><td>1<\/td><td>1<\/td><td>0<\/td><td>1<\/td><td>1 min \d+ s<\/td><\/tr>/, role);
+      assert.match(r.body, /<tr><th scope="row">HR<\/th><td>1<\/td><td>1<\/td><td>1<\/td><td>0<\/td><td><span class="muted">none<\/span><\/td><\/tr>/, role);
+      assert.ok(r.body.indexOf('scope="row">finance<') < r.body.indexOf('scope="row">HR<'), 'by name without case');
+      assert.doesNotMatch(r.body, /scope="row">gone</, 'a pool with no machine pending or active and nothing waiting is not listed');
+      assert.equal((r.body.match(/<tr>\n<th scope="row">/g) ?? []).length, 4, 'and every machine below, the revoked one too');
+    }
   });
 });
 

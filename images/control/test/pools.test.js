@@ -296,3 +296,62 @@ test('a waiter for one machine by id gets that machine, whatever the others\' la
   assert.deepEqual(opened.at(-1), ['by-pool', 'a']);
   await close();
 });
+
+test('capacity: each pool\'s online and free machines and its waiters, from the same structures, in one pass; a waiter for one machine counts under its pool', async () => {
+  let clock = 0;
+  const registry = createRegistry({ store: { async recordSeen() {} }, log: memoryLog().log, flushMs: 3_600_000, now: () => clock, offlineAfterMs: 1000 });
+  const opened = [];
+  const pools = createPools({ registry, open: (waiter, entry) => {
+    entry.channel = `channel-${opened.length}`;
+    opened.push([waiter.name, entry.name]);
+  } });
+  const leg = () => ({ send() {}, end() {}, probe: async () => false });
+  const attach = (name, pool) => registry.attach({ machineId: `m-${name}`, name, pool, leg: leg() }, registry.dropCount(`m-${name}`));
+  const beat = (name, busy = false) => registry.heartbeat(`m-${name}`, { version: '0.4.0', busy });
+  const waiter = (name, target, since) => {
+    const w = { ...pools.target(target), name, since, left: false };
+    w.gone = () => w.left;
+    pools.enqueue(w);
+    return w;
+  };
+  attach('fin-1', 'Finance');
+  attach('fin-2', 'FINANCE');
+  attach('fin-3', 'finance');
+  attach('hr-1', 'hr');
+  attach('ops-1', 'ops');
+  beat('fin-3');
+  clock = 1500;
+  // fin-3's last heartbeat is 1500 ms old: offline. ops-1 never sent one.
+  beat('fin-1');
+  beat('fin-2', true);
+  beat('hr-1', true);
+  waiter('hr-by-pool', { pool: 'HR' }, 100);
+  waiter('hr-by-machine', { machineId: 'm-hr-1', pool: 'HR' }, 1200);
+  // A target without its pool still counts under the pool of its live machine.
+  waiter('hr-by-machine-2', { machineId: 'm-hr-1' }, 1300);
+  // A waiter that has gone (its connection closed, not yet out of the line) is not counted, nor its wait.
+  const gone = waiter('hr-gone', { pool: 'hr' }, 50);
+  gone.left = true;
+  // A machine that is not connected: its waiter counts under the pool its target names.
+  waiter('claims-by-machine', { machineId: 'm-claims-1', pool: 'Claims' }, 1000);
+  assert.deepEqual(opened, [], 'nothing was free for any of them');
+  const looks = pools.looks;
+  const rows = pools.capacity(clock).sort((a, b) => (a.poolKey < b.poolKey ? -1 : 1));
+  assert.equal(pools.looks, looks, 'reading the capacity counts no look');
+  assert.deepEqual(rows, [
+    { poolKey: 'claims', name: undefined, online: 0, free: 0, runsWaiting: 1, runsWaitingForMachine: 1, longestWaitMs: 500 },
+    { poolKey: 'finance', name: 'Finance', online: 2, free: 1, runsWaiting: 0, runsWaitingForMachine: 0, longestWaitMs: null },
+    { poolKey: 'hr', name: 'hr', online: 1, free: 0, runsWaiting: 3, runsWaitingForMachine: 2, longestWaitMs: 1400 },
+    { poolKey: 'ops', name: 'ops', online: 0, free: 0, runsWaiting: 0, runsWaitingForMachine: 0, longestWaitMs: null },
+  ]);
+  // hr-1 is free: it goes to the first waiter of its id or its pool (hr-by-pool came first), which leaves the line.
+  beat('hr-1');
+  assert.deepEqual(opened, [['hr-by-pool', 'hr-1']]);
+  const hr = pools.capacity(clock + 100).find((r) => r.poolKey === 'hr');
+  assert.deepEqual(hr, { poolKey: 'hr', name: 'hr', online: 1, free: 0, runsWaiting: 2, runsWaitingForMachine: 2, longestWaitMs: 400 }, 'reserved: not free; the wait that ended is not counted');
+  // Every machine offline: none free, whatever its last heartbeat said.
+  clock = 10_000;
+  for (const r of pools.capacity(clock)) assert.deepEqual([r.poolKey, r.online, r.free], [r.poolKey, 0, 0]);
+  pools.close();
+  await registry.close();
+});

@@ -226,8 +226,10 @@ update RPA Control or set the field to 0. The item was deferred all the same, so
 
 The console's **Queues** page also counts the queue's ready and deferred items and shows how long the oldest ready
 item has waited; RPA Control's metric `rpa_control_queue_items` counts items by status too. Counts of `new` and
-`deferred` items that do not go down while no item becomes `done` mean that nothing is free: `control machines` shows
-the pool's machines.
+`deferred` items that do not go down while no item becomes `done` mean that nothing is free. To see which pool is
+short, open the **Pools** table on the console's **Machines** page, or run `control pools`: for each pool it shows the
+active machines, how many are online and free now, how many runs wait for one of its machines and how long the longest
+of them has waited. A pool with runs waiting and no machine free needs more machines, or machines that come online.
 
 A pool that no machine has enrolled in yet is another matter: RPA Control does not know it, the run is refused as a
 configuration error (`forbidden`), and the pattern fails the item after its three tries. Enroll the pool's first

@@ -1,5 +1,5 @@
 // `npx n8n-nodes-rpa control …`: an RPA Control admin's commands, through RPA Control's admin API (its admin listener):
-// enrollment tokens, the machines (list, approve, release, revoke), client keys for n8n (create, list, rotate, revoke),
+// enrollment tokens, the machines (list, approve, release, revoke), the pools (what each has now), client keys for n8n (create, list, rotate, revoke),
 // work queues (queue create), items in review (item resolve) and the state of the audit outbox (audit). A person runs them.
 //
 // The admin key comes from a file (--admin-key-file) or standard input (--admin-key-stdin), never from the command line:
@@ -239,6 +239,29 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     return { env: { ok: true, command, data: { machines, approveNewMachines } }, text: `${list}\n${approvalText(approveNewMachines)}` };
   }
 
+  if (sub === 'pools') {
+    if (args.length !== 0) return usageError(command, 'control pools takes no argument.', CONTROL_USAGE);
+    const r = await call(origin, keys, 'GET', '/v1/admin/pools');
+    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.pools)) return refused(command, origin, r);
+    const count = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : 0);
+    // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
+    const pools = (r.json.pools as Json[]).map((p) => ({
+      pool: String(p.pool), active: count(p.active), online: count(p.online), free: count(p.free), runsWaiting: count(p.runsWaiting),
+      runsWaitingForMachine: count(p.runsWaitingForMachine), longestWaitMs: p.longestWaitMs === null || p.longestWaitMs === undefined ? null : count(p.longestWaitMs),
+    }));
+    // The image's command line prints the same columns (images/control/src/admin-cli.mjs poolsText).
+    const rows = [['POOL', 'ACTIVE', 'ONLINE', 'FREE', 'WAITING', 'LONGEST WAIT'], ...pools.map((p) => [
+      printable(p.pool), String(p.active), String(p.online), String(p.free),
+      p.runsWaitingForMachine > 0 ? `${p.runsWaiting} (${p.runsWaitingForMachine} for one machine)` : String(p.runsWaiting),
+      p.longestWaitMs === null ? 'none' : `${Math.floor(p.longestWaitMs / 1000)} s`,
+    ])];
+    const widths = [0, 1, 2, 3, 4].map((i) => Math.max(...rows.map((row) => row[i].length)));
+    const text = pools.length === 0
+      ? 'No pool yet: a pool exists once a machine has enrolled in it.'
+      : rows.map((row) => row.map((v, i) => (i < 5 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
+    return { env: { ok: true, command, data: { pools } }, text };
+  }
+
   if (sub === 'audit') {
     if (args.length !== 0) return usageError(command, 'control audit takes no argument.', CONTROL_USAGE);
     const r = await call(origin, keys, 'GET', '/v1/admin/audit');
@@ -421,7 +444,7 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     };
   }
 
-  return usageError(command, 'Unknown control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key rotate, key revoke, queue create, item resolve or audit.', CONTROL_USAGE);
+  return usageError(command, 'Unknown control command: token, token list, token revoke, machines, pools, approve, release, revoke, key create, key list, key rotate, key revoke, queue create, item resolve or audit.', CONTROL_USAGE);
 }
 
 /** `control` with its arguments (after `control`). */
@@ -437,7 +460,7 @@ export async function controlCommand(argv: string[]): Promise<Outcome> {
   const command = sub === 'key' || sub === 'queue' || sub === 'item' || (sub === 'token' && (args[0] === 'list' || args[0] === 'revoke')) ? `${COMMAND} ${sub} ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
   // `help` alone asks for the usage as well, as it does in the image's own command line.
   if (values.help || (sub === 'help' && args.length === 0)) return usageAnswer(COMMAND, CONTROL_USAGE);
-  if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key rotate, key revoke, queue create, item resolve or audit.', CONTROL_USAGE);
+  if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, pools, approve, release, revoke, key create, key list, key rotate, key revoke, queue create, item resolve or audit.', CONTROL_USAGE);
   const origin = adminOrigin(values['admin-url'] ?? DEFAULT_ADMIN_URL);
   if (!origin) return usageError(command, '--admin-url must be https://…, or http:// to this computer (localhost, 127.0.0.1), without a user name or password: the admin key is sent to it.', CONTROL_USAGE);
   const keys = await adminKey(command, values);
