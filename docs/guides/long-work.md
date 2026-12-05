@@ -139,9 +139,9 @@ Set **Items at Once** to at most the smallest of these:
 
 Above one of the first three, a run that finds nothing free is refused `busy`, and nothing runs for its item. Desktop
 steps wait up to **Wait for a Free Machine** first, browser steps up to **Wait for a Free Browser Session (Seconds)**
-(300 by default, at most 600). The work queue patterns defer a `busy` refusal, and send the item to a person after 30
-of them ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)). Above the fourth, an item waits in
-n8n's own queue before its execution starts. Its lock runs from the claim, so an item that waits there past its
+(300 by default, at most 600). The work queue patterns defer a `busy` refusal, and after 30 of them RPA Control sends
+the item to a person ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)). Above the fourth, an
+item waits in n8n's own queue before its execution starts. Its lock runs from the claim, so an item that waits there past its
 **Lock Time** goes to `review`, although nothing ran.
 
 ### Complete every item
@@ -194,25 +194,35 @@ and an outage shows as items that run again and then fail.
 
 ### Past the limit: a person decides
 
-RPA Control counts each defer of an item in its `deferrals`, which every claim hands out with the item. Nothing else
-changes the count: a claim, a complete and a resolve keep it. RPA Control sets no limit of its own. The patterns do:
-an item refused for lack of capacity while it has 30 deferrals or more is not deferred again. It goes to `review`,
-completed as a System Failure with **A Write May Have Gone Out** on, which is how a workflow sends an item to a
-person. Nothing ran for it. Its error text reads, for 30 deferrals:
+RPA Control counts each defer of an item in its `deferrals`, which every claim hands out with the item. A claim, a
+complete and an extend keep the count. A person's **Run it again** (a resolve to `new`) sets it back to 0, so the item
+gets its whole number of deferrals again.
 
-```
-No free machine or browser session after 31 tries over more than 30 minutes, so nothing ran. Run it again once one is free.
-```
+**Defer Queue Item** has **Send to Review After (Deferrals)**: when the item was deferred that often already, RPA
+Control does not defer it again. It puts the item in `review` with its own reason, `deferred`, and gives the attempt
+back, because nothing ran. The node's output then has `status` `review`. RPA Control sets no limit of its own: the
+workflow names it, and 0 (as the field comes) means never.
 
-The execution then fails with the same words, so it shows in n8n's executions and an Error Workflow runs. A person
-finds the item where they find every item in review ([Review: who decides](#review-who-decides)). The console's
-**Queues** page lists its reason as **Failed after a write may have gone out**, the reason of every item a workflow
-sends to review, and its **Deferrals** column shows 30. Once a machine or browser session is free, resolve it to
-**new** to run it again: no write went out.
+The patterns set it to 30 on **Defer a minute or two**. With the waits above, 30 deferrals are more than half an hour
+without capacity. A higher number waits longer before a person hears of it. A lower one sends items to a person after
+a short peak of work. The number is `MAX_DEFERRALS` in the pattern's code.
 
-The number is `MAX_DEFERRALS` in the pattern's code, 30 as it comes, and the condition of its **Deferred too often?**
-node. With the waits above, 30 deferrals are more than half an hour without capacity. A higher number waits longer
-before a person hears of it. A lower one sends items to a person after a short peak of work.
+A person finds the item where they find every item in review ([Review: who decides](#review-who-decides)), and each
+place says what happened:
+
+- the console's **Queues** page shows **Deferred too often: nothing ran on its last try**, with 30 in its
+  **Deferrals** column. Its resolve page says that the workflow deferred it 30 times because no machine or browser
+  session was free and then gave up, and that there is nothing to check in the target system first;
+- **List Review Items** gives `reason: "deferred"` and `deferrals: 30`;
+- the mail of **RPA: Operations** says that its workflow deferred it 30 times, that nothing ran on its last try, and
+  that there is nothing to check before `new` runs it again;
+- the audit event `queue.item.review` has `reason: "deferred"` and `alert: true`.
+
+Once a machine or browser session is free, resolve it to **new** to run it again.
+
+**An RPA Control older than this field** ignores it, as it ignores any field it does not know, and defers the item
+however often. The node notices from the answer, which lacks the deferral count, and fails with a message that says to
+update RPA Control or set the field to 0. The item was deferred all the same, so nothing is lost.
 
 The console's **Queues** page also counts the queue's ready and deferred items and shows how long the oldest ready
 item has waited; RPA Control's metric `rpa_control_queue_items` counts items by status too. Counts of `new` and
@@ -235,9 +245,9 @@ Treat one queue item as one piece of work that ends in under an hour: claimed, w
   Run Steps for one item. Extend before the lock runs out. A lock that ran out cannot be extended: the extend fails
   `lock_lost`.
 - **Defer Queue Item** gives the item back, not to be claimed before **Defer Until**, for example while a system it
-  needs is closed. The attempt is given back too, and the item's `deferrals` count goes up by one. The work queue
-  patterns read that count to stop deferring an item that never finds capacity, so a workflow that defers for its own
-  reasons counts toward the same number.
+  needs is closed. The attempt is given back too, and the item's `deferrals` count goes up by one. With **Send to Review
+  After (Deferrals)**, an item deferred that often already goes to `review` instead
+  ([Past the limit](#past-the-limit-a-person-decides)). Every defer counts toward the same number, whatever its reason.
 
 An item whose work outlasts its lock goes to `review`, whatever its attempts. Nobody reported a result, so a write may
 have gone out, and the item may still be at work on a slow machine. Work that takes longer than an hour belongs in
@@ -245,9 +255,9 @@ several queue items.
 
 ### Review: who decides
 
-An item is in `review` after a System Failure where a write may have gone out, or when its lock ran out. The work
-queue patterns also send an item there after 30 deferrals ([Past the limit](#past-the-limit-a-person-decides)). RPA Control
-never moves it on by itself, with one exception: the workflow whose lock ran out can still complete it with its lock
+An item is in `review` after a System Failure where a write may have gone out, after a defer that found it deferred as
+often as **Send to Review After** allows ([Past the limit](#past-the-limit-a-person-decides)), or when its lock ran
+out. RPA Control never moves it on by itself, with one exception: the workflow whose lock ran out can still complete it with its lock
 token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
 
 A person finds it in the mail **RPA: Operations** sends once for each item that goes to review, with **List Review

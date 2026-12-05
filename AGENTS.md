@@ -692,8 +692,8 @@ RPA Control on a pool; browser steps with the RPA Site Login they were approved 
 a System Failure for every failure after the claim. The one exception is a run refused for lack of capacity (`busy`:
 no free machine or browser session took it, nothing written): it goes to **Defer a minute or two**, which gives the
 item back with its attempt, so a short lack of capacity never fails an item. After 30 deferrals (`MAX_DEFERRALS` in
-the code, the condition of **Deferred too often?**), **Complete to review** sends the item to review with why, and the
-execution fails with the same words. `browser_unavailable` is not deferred: it is a System Failure that counts an
+the code, **Send to Review After (Deferrals)** on that node), RPA Control puts the item in review instead, with the
+reason `deferred`: nothing ran, so there is nothing to check before it runs again. `browser_unavailable` is not deferred: it is a System Failure that counts an
 attempt, so an outage shows. A System Failure runs the item again only when the run says nothing was written: **A
 Write May Have Gone Out** on **Complete system failure** is on by default for every other failure, which sends the item
 to review. Set it to true for steps that write without Run Steps knowing it. The queue's name, the pool (desktop) and
