@@ -120,3 +120,27 @@ describe('signing needs a start host', () => {
     expect(() => signScript({ ...relative, startUrl: 'https://example.com/' }, KEY, { approvedBy: WHO })).not.toThrow();
   });
 });
+
+describe('an approval that 0.1.0 signed', () => {
+  /**
+   * A bot as 0.1.0 approved it, signed by 0.1.0's own signScript (packages/engine/src/sign.ts at v0.1.0, run once to
+   * make these values) with the key below, for the Site Login id below, approved by the approver 0.1.0's setup set. The
+   * values are literal so that a change to today's signing that 0.1.0's rows would not survive fails here. Those rows
+   * stay in people's playwright_steps tables whatever happens to the form that signed them.
+   */
+  const DOC_010 = { startUrl: 'https://erp.example.com/list', name: 'feed', version: 3, steps: [{ intent: 'Open the list', goto: 'https://erp.example.com/list' }, { intent: 'Click Export', click: { role: 'button', name: 'Export' } }] };
+  const KEY_010 = 'c3'.repeat(32);
+  const SITE_LOGIN_010 = 'c-s010';
+  const APPROVER_010 = 'ops@example.com';
+  const HASH_010 = '9c5225ac1dfa6db7b4ec0f0fc5cc43b28eb2f4598ff0411e3be4f0d3347f382a';
+  const SIGNATURE_010 = 'bc4b0146bfbdaeac02158c444055aac11c05e515ea8bcdd603963ab303ec0ee1';
+
+  it('still verifies: today\'s code makes and accepts the same bytes', () => {
+    expect(signScript(DOC_010, KEY_010, { approvedBy: APPROVER_010, siteLoginId: SITE_LOGIN_010 })).toEqual({ hash: HASH_010, signature: SIGNATURE_010 });
+    expect(verifyScript(DOC_010, KEY_010, { approvedBy: APPROVER_010, siteLoginId: SITE_LOGIN_010, signature: SIGNATURE_010 })).toBe(true);
+    // Not a default: its steps edited, or no Site Login, does not verify.
+    const edited = { ...DOC_010, steps: [DOC_010.steps[0], { intent: 'Click Delete', click: { role: 'button', name: 'Delete' } }] };
+    expect(verifyScript(edited, KEY_010, { approvedBy: APPROVER_010, siteLoginId: SITE_LOGIN_010, signature: SIGNATURE_010 })).toBe(false);
+    expect(verifyScript(DOC_010, KEY_010, { approvedBy: APPROVER_010, signature: SIGNATURE_010 })).toBe(false);
+  });
+});
