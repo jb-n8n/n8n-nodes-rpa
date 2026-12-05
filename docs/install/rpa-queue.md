@@ -156,12 +156,18 @@ Then make your queues in RPA Queue (section 2), and move the work from RPA Contr
 It is off unless you turn it on, and it always has an end, so a key left behind stops working by itself. The key is a
 file in the folder `rpa-queue-secrets` of this repository. The folder is in the repository with only its `.gitignore`,
 so it is yours from the clone on, and what you put there is never committed or sent into an image build. Only RPA
-Queue has it, read-only, at `/run/secrets/rpa-queue`. Make the key:
+Queue has it, read-only, at `/run/secrets/rpa-queue`. Make the key, readable by its owner only:
 
 ```sh
-printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > rpa-queue-secrets/admin_key
-chmod 644 rpa-queue-secrets/admin_key
+(umask 077 && printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > rpa-queue-secrets/admin_key)
+chmod 600 rpa-queue-secrets/admin_key
 ```
+
+RPA Queue runs as the image's user `node`, user id 1000, and reads the file as that user. On a Linux host where your
+own user id (`id -u`) is not 1000, give the file to that id: `sudo chown 1000 rpa-queue-secrets/admin_key`. Without it
+RPA Queue does not start once the key is on, and `docker compose logs rpa-queue` says
+`cannot start: cannot read RPA_QUEUE_ADMIN_KEY_FILE (EACCES)`. Leave the folder as the clone made it: RPA Queue's user
+must be able to open it to reach the file.
 
 Add these two lines to `.env`, with a time a few hours from now, in UTC (an RFC 3339 time with a time zone):
 

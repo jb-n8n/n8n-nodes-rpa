@@ -568,7 +568,18 @@ describe('RPA Queue in the compose stacks', () => {
     expect(example).toMatch(/^# RPA_QUEUE_ADMIN_KEY_EXPIRES=\S+$/m);
     const page = read('docs/install/rpa-queue.md');
     expect(page).toContain('RPA_QUEUE_ADMIN_KEY_FILE=/run/secrets/rpa-queue/admin_key\n');
-    expect(page).toContain(" > rpa-queue-secrets/admin_key\nchmod 644 rpa-queue-secrets/admin_key\n");
+    // Readable by its owner only, never by every user of the host; owned by the user id RPA Queue runs as.
+    expect(page).toContain(" > rpa-queue-secrets/admin_key)\nchmod 600 rpa-queue-secrets/admin_key\n");
+    expect(example).toContain(' > rpa-queue-secrets/admin_key) && chmod 600 rpa-queue-secrets/admin_key\n');
+    for (const text of [page, example]) expect(text).not.toMatch(/chmod 6[4-7][4-7] rpa-queue-secrets/);
+    const dockerfile = read('images/control/Dockerfile');
+    expect(/^FROM runtime AS queue\n(?:(?!FROM ).*\n)*USER node\n/m.test(dockerfile)).toBe(true);
+    expect(dockerfile).toMatch(/^FROM node:22-alpine@sha256:[0-9a-f]{64} AS runtime$/m); // the official image's node is user id 1000
+    expect(page).toContain('user `node`, user id 1000');
+    expect(page).toContain('`sudo chown 1000 rpa-queue-secrets/admin_key`');
+    // The sentence the page quotes is the one the service prints for a file it cannot read.
+    expect(read('images/control/src/config.mjs')).toContain('throw new ConfigError(`cannot read ${name} (');
+    expect(page).toContain('`cannot start: cannot read RPA_QUEUE_ADMIN_KEY_FILE (EACCES)`');
     expect(page).toContain('docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to new\n');
   });
 
