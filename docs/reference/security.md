@@ -820,8 +820,9 @@ made by 0.2 ([From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals)) a
       form cannot check those marks against the new key, so it does not tick them for you. A browser bot's optional
       groups and allowed requests are named above their boxes, not filled in: type the ones that still apply again,
       or the new version runs without them.
-   4. Approve. The new row supersedes the old ones under that name as the next version. A workflow that reads
-      **Expected Version** from the active row keeps running; one with a typed Expected Version needs the new number.
+   4. Approve. The new row supersedes the old ones under that name as the next version. A workflow whose Run Steps
+      gets the bot itself (**Steps From**: **An Approved Bot**) keeps running. One with a typed Expected Version needs
+      the new number.
 
    Sign Steps' **Re-Sign an Approval** (the **Re-sign approvals** page of **RPA: Approve by email**) does not move
    approvals to a new key: it re-signs only 0.2 approvals and approvals made on another n8n instance with the same key

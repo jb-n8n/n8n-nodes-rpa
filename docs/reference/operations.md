@@ -133,7 +133,7 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **Steps (JSON)** | A step document or a bare array of steps. Usually mapped from a Data Table row: `{{ $json.steps }}`. Empty means a first run, which needs AI Repair. Hidden with **An Approved Bot**. |
 | **Start URL** | Browser steps only. Required without a Site Login, and it sets the allowed site. With a Site Login it must be on the credential's sites. Hidden when Runs On is **A Windows desktop app**. |
 | **Require Signed Steps** | On by default. **Signature** and **Approved By** must be present and verify, or the run fails `script_untrusted` before anything opens. Turn it off only for steps you typed here. Hidden with **An Approved Bot**, which always requires signed steps. |
-| **Signature**, **Approved By** | From the signed row, mapped from the same item as the steps. In version 2 they are on the node's **Settings** tab, as the import sets them. Hidden with **An Approved Bot**. |
+| **Signature**, **Approved By** | From the signed row, mapped from the same item as the steps. In version 2 they are on the node's **Settings** tab. Hidden with **An Approved Bot**. |
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
 | **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
@@ -177,6 +177,9 @@ version and a valid approval. Signed steps are always required, and unsigned wri
 
 Desktop steps, **Through RPA Control** and **One Session for All Items** work the same way: every item runs the one
 approved version the workflow answered. What Run Steps outputs does not change.
+
+Every workflow this package ships runs its bots this way. A workflow built before, with an
+Execute Workflow node that gets the row and Steps, Signature and Approved By mapped from it, still runs as it is.
 
 ### Runs On
 
@@ -457,7 +460,7 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   Workflow in the workflow's settings.
   Each **Run steps** has the import's RPA credentials picked, by name and id, never a value: a browser one gets the
   RPA Browser, the RPA Site Login and the RPA Step Verification, a desktop one the RPA Desktop Runner and the RPA
-  Step Verification. RPA Step Signing is never passed on: a workflow that runs steps holds no key that approves. Each also has **Runs On** set to its kind, so a desktop one shows four slots. The last two come from the slots marked "only passed on to the workflow file", which the import never
+  Step Verification. RPA Step Signing is never passed on: a workflow that runs steps holds no key that approves. Each also has **Runs On** set to its kind, so a desktop one shows three slots. The last two come from the slots marked "only passed on to the workflow file", which the import never
   reads. With RPA Control in its slot, each desktop **Run steps** gets RPA Control and the RPA Step Verification
   instead, with **Desktop Connection** Through RPA Control, **Machine or Pool** A Pool and **Pool Name** from **Pool Name
   for the Workflow File** (left empty to fill in when that is empty), and no RPA Desktop Runner, even when that slot is

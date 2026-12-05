@@ -100,7 +100,7 @@ nothing.
   came within a moment of each other (see below). The review page names the version that runs: `version 2, replacing version 1`, or after a rejected
   attempt `version 3, replacing version 1`. Signing the same steps again also gives the next version: it is a new
   approval. The workflow that runs the bot
-  reads Expected Version from the active row, so it keeps running. Approved, the new row supersedes the old one. Rejected, the old one keeps running. This path gives no workflow file:
+  gets the newest active row on each run, so it keeps running. Approved, the new row supersedes the old one. Rejected, the old one keeps running. This path gives no workflow file:
   the bot's workflow exists already. A name with no active row ends on **No approved bot**, which lists the approved
   names.
 - Before **Change or sign again** shows any step, **Sign steps** checks the version that runs now (**Check Only**, as
@@ -262,7 +262,7 @@ By hand:
 7. Import `approved-steps.json`, set **Save successful production executions** to **Do not save** in its **⋯ →
    Settings** ([RPA: Approved steps](#rpa-approved-steps)), and publish it. On **Import steps**, add **Options → Approved Steps Workflow** and
    pick **RPA: Approved steps** from the list. The workflow the form hands over calls it for the approved steps. Left
-   empty, you pick it on that workflow's **Get active steps** nodes.
+   empty, you pick it in **Approved Steps Workflow** on that workflow's **Run steps**.
 8. Click **Publish**. The form's address is the production URL on **Import a bot**.
 
 ## RPA example: Scheduled bot with self-repair
@@ -272,19 +272,22 @@ When the signed steps stop matching, the chat model repairs the run on the same 
 proves the repaired steps with no model, and **RPA: Approve by email** asks a person. The next run uses the new steps
 with no model call.
 
-- **Settings** holds `name`, the step list's name. The two calls of **RPA: Approved steps**, the Run Steps **Name**
-  option, the run log and the alerts use it.
-- **Get active steps**: the newest `active` row of that name, as **RPA: Approved steps** returns it (pick that workflow
-  on **Get active steps** and **Get pending**). **Run steps** runs it with **Require Signed Steps** on,
-  **Expected Version** from the row, the Site Login, **ID Pattern (Regex)** `N26-\d{4}` and **Stated Total Pattern
-  (Regex)** `Showing \d+-\d+ of (\d+)` (the sandbox's "Showing <first>-<last> of <total>" line). Change both for your
-  site.
+- **Settings** holds `name`, the step list's name. **Get pending**, the run log and the alerts use it. **Run steps**
+  has the same name typed in **Bot Name**, which takes no expression.
+- **Run steps** has **Steps From** set to **An Approved Bot**. Once per run it gets the newest `active` row of
+  **Bot Name** from the workflow picked in **Approved Steps Workflow**, **RPA: Approved steps**, and runs it only once
+  its approval checks out ([Steps from an approved bot](operations.md#steps-from-an-approved-bot)). Pick that workflow
+  there and on **Get pending**. It runs with the Site Login, **ID Pattern (Regex)** `N26-\d{4}` and **Stated Total
+  Pattern (Regex)** `Showing \d+-\d+ of (\d+)` (the sandbox's "Showing <first>-<last> of <total>" line). Change both
+  for your site.
 - **AI Repair** is on only when no unexpired `pending` row exists, so a waiting approval is not repaired again, and
   no `failed` row newer than the version in use: an approval that **RPA: Approve by email** could not sign, which a new
-  repair would meet again. **Get pending** gets both from **RPA: Approved steps**.
+  repair would meet again. **Get pending** asks **RPA: Approved steps** for every version of the name, without its
+  steps, and the version in use is the highest `active` one.
 - **The first run.** With no active row, the model builds version 1 from the **Goal**, and the only output is the
   Repaired steps item, which goes to approval. Nothing reads the site's data until version 1 is approved. Each such run
-  signs in and spends model tokens.
+  signs in and spends model tokens. While version 1 waits, runs stop with a configuration error that no version is
+  approved yet.
 - **Outputs**: Data goes to **Log run** and **Send data to destination** (a placeholder: replace it). Repaired Steps
   goes to **Approve steps**. The error output goes to **Alert on failure**, then **Log failed run** and **Write failed
   run row** (the run row, with the message and what to do), then **Stop and Error**, so a failed run shows as failed
@@ -293,7 +296,7 @@ with no model call.
   to approve it from the approval email; AI Repair stays off until it is approved, rejected or expires. After a
   `failed` row, they say that the approved version could not be signed and that AI Repair stays off until that row is
   deleted (once the cause is fixed: the approver's email says it) or a newer version is approved.
-- **A new site**: copy the feed and change `name`, the Site Login, the **Goal** and the **ID Pattern**. With another
+- **A new site**: copy the feed and change `name` and **Bot Name**, the Site Login, the **Goal** and the **ID Pattern**. With another
   Site Login, copy **RPA: Approve by email** too, pick the new Site Login on its **Sign steps** and **Check the
   approved version**, and pick that copy on the feed's **Approve steps**.
 
@@ -463,7 +466,6 @@ Site Login's user name). It returns one item with `code`. **Settings**:
 | `subjectHas` | `code` | Email: keep only mail whose subject has this text (empty: any) |
 | `codePattern` | `\b(\d{6})\b` | Email: the code in the subject or text. With a group, the group is the code |
 | `mailFor` | the account | Email: what ties a code mail to this login: the address the mail goes to, or a text its subject or body holds as a whole word, such as the user name. Empty: any mail from `sender` fits |
-| `appSteps` | `authenticator-code` | App: the name of the approved desktop steps |
 | `appEntry` | the account | App: the entry to copy in the authenticator app |
 | `clockSkewSeconds` | 5 | Mail and typed codes count from the request, less this many seconds: room for a mail server whose clock is a little behind n8n's |
 | `giveUpSeconds` | 100 | It stops with a message after this long, before the RPA node's **Code Timeout** (120) |
@@ -503,13 +505,14 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   **Read new mail**: Method GET, URL `http://mailpit:8025/api/v1/messages`. Its answer lists the mails under
   `messages`, with their `To` addresses and ids. The sample site sends its code mails there
   ([Codes by email on the sample site](../guides/many-accounts.md#codes-by-email-on-the-sample-site)).
-- **App**: **Read the code from the app** runs the approved desktop steps `appSteps` on the RPA Desktop Runner, with
-  `entryName` set to `appEntry`. The sample `docs/samples/authenticator-code.steps.json` waits for the app's window,
-  types the entry into Search, clicks its Copy button and reads the clipboard. Change the window title and the control
-  names to your app's, then upload it on your import form. The runner's policy needs the app and `clipboardRead`.
-  **Get app steps** gets the approved version from **RPA: Approved steps**, which the setup command makes: pick it
-  there from the list, whatever the source. n8n checks every node before it publishes, so the workflow does not
-  publish with it empty, also when the source is email or typed.
+- **App**: **Read the code from the app** runs the approved desktop steps named in its **Bot Name**
+  (`authenticator-code`) on the RPA Desktop Runner, with `entryName` set to `appEntry`. The sample
+  `docs/samples/authenticator-code.steps.json` waits for the app's window, types the entry into Search, clicks its Copy
+  button and reads the clipboard. Change the window title and the control names to your app's, then upload it on your
+  import form and approve it under that name. The runner's policy needs the app and `clipboardRead`. Its **Steps From**
+  is **An Approved Bot**: it gets the approved version itself from the workflow in **Approved Steps Workflow**, **RPA:
+  Approved steps**, which the setup command makes. Pick it there from the list, whatever the source: n8n checks every
+  node before it publishes, also one the source does not use.
 - **Typed**: the **Type a code** form (n8n sign-in, for people who may run this workflow) keeps a code in the
   `rpa_typed_codes` Data Table (`code`, `account`). The code request takes the newest code typed since the request,
   for its account or for none, removes it, and returns it. It looks again every 5 seconds.
@@ -562,8 +565,8 @@ user read every bot's steps and who approved them ([Security](security.md#who-ma
 
 **After an upgrade from 0.2.** A workflow the import form handed over before keeps reading
 `playwright_steps` itself. In one project, which is where the setup command puts everything, that is the same table,
-so it keeps working as it is. Hand the bot over again (or pick **RPA: Approved steps** on a copy of the new workflow's
-**Get active steps**) before you move it to another project.
+so it keeps working as it is. Hand the bot over again (or pick **RPA: Approved steps** in **Approved Steps Workflow**
+on the **Run steps** of a copy of the new workflow) before you move it to another project.
 
 ## RPA: Operations
 

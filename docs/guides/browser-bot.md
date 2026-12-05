@@ -160,9 +160,10 @@ If the last page says `Nothing to approve`, it names the problem:
 1. In n8n, create a workflow, choose **⋯ → Import → From File**, and pick the downloaded
    `sandbox-line-items.workflow.json`.
 2. The RPA node is named **sandbox-line-items**. Its **RPA Browser**, **RPA Site Login** and **RPA Step Verification**
-   are already picked: the import form passes on the ones it used. Check them. The other two slots, **RPA Step Signing** and
-   **RPA Secret Variables**, stay empty for this bot. **Signature** and **Approved By**, which the import sets, are on the node's **Settings**
-   tab. **Options → Allow Private Network** is on, because the import had it on.
+   are already picked: the import form passes on the ones it used. Check them. The other slot, **RPA Secret Variables**,
+   stays empty for this bot. Its **Steps From** is **An Approved Bot**: on each run it gets the approved version of
+   `sandbox-line-items` from **RPA: Approved steps**, already picked in **Approved Steps Workflow**.
+   **Options → Allow Private Network** is on, because the import had it on.
 3. Click **Execute workflow**. The run signs in, runs the report and exports it in a few seconds. Open the RPA node:
    its output holds `LINEITEMS_1000_2026-09-01_2026-09-30.csv`, with a **View** and a **Download** button.
 
@@ -262,8 +263,8 @@ Create these credentials:
 2. Import `packages/n8n-nodes-rpa/templates/example-scheduled-bot.json`
    (**RPA example: Scheduled bot with self-repair**). Follow its **Set once** note: RPA Browser, RPA Site Login and RPA
    Step Verification on **Run steps**, your model credential on **Chat model**, the SMTP credential on **Alert on failure**,
-   **RPA: Approve by email** in **Approve steps**, and **RPA: Approved steps** in **Get pending** and **Get active
-   steps**. In **Run steps**, open **Options** and turn on
+   **RPA: Approve by email** in **Approve steps**, and **RPA: Approved steps** in **Get pending** and in **Run steps →
+   Approved Steps Workflow**. In **Run steps**, open **Options** and turn on
    **Allow Private Network**.
 
 ## 8. Build, approve and repair
@@ -294,7 +295,7 @@ changes.
 
 ## Next
 
-- Your own site in the data feed: copy it, then change `name` in **Settings**, the Site Login, the **Goal** and
-  **Options → ID Pattern (Regex)** on **Run steps** ([Templates](../reference/templates.md#rpa-example-scheduled-bot-with-self-repair)).
+- Your own site in the data feed: copy it, then change `name` in **Settings**, and on **Run steps** the same name in
+  **Bot Name**, the Site Login, the **Goal** and **Options → ID Pattern (Regex)** ([Templates](../reference/templates.md#rpa-example-scheduled-bot-with-self-repair)).
 - What each operation and step does: [Operations](../reference/operations.md), [Steps](../reference/steps.md).
 - When a run fails: [Errors](../reference/errors.md).
