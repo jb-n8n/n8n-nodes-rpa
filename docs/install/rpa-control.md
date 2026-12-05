@@ -276,6 +276,10 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
   the credential; once `control key list` shows 0 open connections for the old value, end it with the command
   `key rotate` printed (`control key revoke <id> --value <value id>`). The steps:
   [Changing a client key](../../images/control/README.md#changing-a-client-key-with-no-downtime).
+- **A key for a tool that powers machines on and off**: `control key create --read-only --pools erp` makes a read-only
+  key. It reads the machines and the capacity of its pools (`GET /v1/machines` and `GET /v1/pools`) and nothing else:
+  it opens no run and reaches no queue. Give it to that tool, not to n8n: the RPA Control credential's test fails with
+  it. The answer: [Pool capacity](../reference/rpa-control-protocol.md#pool-capacity).
 - **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`. RPA Control
   reads them at start only. Once the certificate has expired, `docker compose ps control` shows `unhealthy`: the
   health check validates it, as the machines and n8n do. A machine pinned in step 8 refuses a certificate from another

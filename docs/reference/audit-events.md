@@ -55,7 +55,7 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `machine.duplicate` | A second connection for a machine that is connected and answering was refused: two computers hold the same machine key (a cloned disk). An alert. | `machine`, `alert: true` |
 | `token.create` | An admin made an enrollment token. | `token` (`id`, `pool`, `uses`, `expiresAt`) |
 | `token.revoke` | An admin ended an enrollment token. | `token` (`id`, `pool`) |
-| `client-key.create` | An admin made a client key for n8n. | `clientKey` (`id`, `name`, `pools`, `queues`, `audit: true` for an audit key, `expiresAt`), `value` (`id`: its first value) |
+| `client-key.create` | An admin made a client key for n8n. | `clientKey` (`id`, `name`, `pools`, `queues`, `audit: true` for an audit key, `readOnly: true` for a read-only key, `expiresAt`), `value` (`id`: its first value) |
 | `client-key.rotate` | An admin made the second value of a client key: both values are accepted until one is revoked or expires. | `clientKey` (`id`, `name`), `value` (`id`, `expiresAt`: the new value), `oldValue` (`id`: the value it is to replace) |
 | `client-key.revoke-value` | An admin ended one value of a client key: it is refused from then on, and the connections it opened were ended. The key goes on with its other value. | `clientKey` (`id`, `name`), `value` (`id`) |
 | `client-key.revoke` | An admin revoked a client key, with all its values. | `clientKey` (`id`, `name`) |
