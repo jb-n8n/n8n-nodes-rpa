@@ -157,22 +157,60 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(JSON.parse(lj.out).data.clientKeys[0]).toMatchObject({ id: 'k-3', readOnly: true, pools: ['finance', 'hr'] });
   });
 
-  it('queue create: the queue name alone, on the admin API, and how a client key reaches it; anything else is refused before it is sent', async () => {
-    answer = () => ({ status: 201, body: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' } });
-    const r = await control('queue', 'create', 'invoices', ...auth());
+  it('queue create: the queue name and what it feeds, on the admin API, and how a client key reaches it; anything else is refused before it is sent', async () => {
+    const made = { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z', feeds: 'browser', limit: 4 };
+    answer = () => ({ status: 201, body: made });
+    const r = await control('queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '4', ...auth());
     expect(r.code).toBe(EXIT.ok);
-    expect(seen).toEqual([{ method: 'POST', path: '/v1/admin/queues', authorization: `Bearer ${ADMIN_KEY}`, body: { name: 'invoices' } }]);
-    expect(r.out).toContain('Work queue invoices is made. A client key reaches it once it names it: npx n8n-nodes-rpa control key create --queues invoices.');
-    const j = await control('queue', 'create', 'invoices', '--json', ...auth());
-    expect(JSON.parse(j.out)).toMatchObject({ ok: true, command: 'control queue create', data: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' } });
-    for (const args of [['queue', 'create'], ['queue', 'create', 'in voices'], ['queue', 'create', 'x'.repeat(64)], ['queue', 'create', 'a', 'b'], ['queue', 'list']]) {
+    expect(seen).toEqual([{ method: 'POST', path: '/v1/admin/queues', authorization: `Bearer ${ADMIN_KEY}`, body: { name: 'invoices', feeds: 'browser', limit: 4 } }]);
+    expect(r.out).toContain('Work queue invoices is made; it feeds browser, which takes 4 runs at once. A client key reaches it once it names it: npx n8n-nodes-rpa control key create --queues invoices.');
+    const j = await control('queue', 'create', 'invoices', '--feeds', 'pool:finance', '--json', ...auth());
+    expect(seen[1].body).toEqual({ name: 'invoices', feeds: 'pool:finance' });
+    expect(JSON.parse(j.out)).toMatchObject({ ok: true, command: 'control queue create', data: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z', feeds: 'browser', limit: 4 } });
+    for (const args of [['queue', 'create'], ['queue', 'create', 'in voices', '--feeds', 'browser'], ['queue', 'create', 'x'.repeat(64), '--feeds', 'browser'], ['queue', 'create', 'a', 'b', '--feeds', 'browser'], ['queue', 'list'],
+      ['queue', 'create', 'invoices'], ['queue', 'create', 'invoices', '--feeds', 'Browser'], ['queue', 'create', 'invoices', '--feeds', 'pool:'], ['queue', 'create', 'invoices', '--feeds', 'pool:fi nance'],
+      ['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '0'], ['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '10001'], ['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '2.5']]) {
       expect((await control(...args, ...auth())).code, args.join(' ')).toBe(EXIT.usage);
     }
     expect(seen).toHaveLength(2);
+    const said = async (...args: string[]) => JSON.parse((await control(...args, '--json', ...auth())).out).error;
+    expect((await said('queue', 'create', 'invoices')).message).toContain('queue create needs --feeds: browser (the browser service) or pool:<name> (a Windows pool, by its name in RPA Control).');
+    expect((await said('queue', 'create', 'invoices', '--feeds', 'windows')).message).toContain('what a queue feeds is browser (the browser service) or pool:<name> (a Windows pool, by its name in RPA Control).');
+    expect((await said('queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '0')).message).toContain('--limit must be a whole number from 1 to 10000: the most runs at once.');
+    expect(seen).toHaveLength(2);
+
+    // The service's refusals, in its own sentence (limit_needed with this command's flag).
     answer = () => ({ status: 409, body: { error: 'name_taken', message: 'That name is taken.' } });
-    const taken = await control('queue', 'create', 'invoices', '--json', ...auth());
+    const taken = await control('queue', 'create', 'invoices', '--feeds', 'browser', '--json', ...auth());
     expect(taken.code).toBe(EXIT.problems);
     expect(JSON.parse(taken.out).error).toMatchObject({ code: 'NAME_TAKEN' });
+    for (const [status, error, message, code, expected] of [
+      [400, 'limit_needed', 'Nothing feeds pool:hr yet, so limit must come with it: the most runs at once, a whole number from 1 to 10000.', 'LIMIT_NEEDED', 'Nothing feeds pool:hr yet, so --limit <n> must come with it: the most runs at once, a whole number from 1 to 10000.'],
+      [409, 'limit_differs', 'pool:hr takes 4 runs at once already: a new queue keeps that, and feeds set changes it.', 'LIMIT_DIFFERS', 'pool:hr takes 4 runs at once already: a new queue keeps that, and feeds set changes it.'],
+      [409, 'queues_moved', 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.', 'QUEUES_MOVED', 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.'],
+    ] as const) {
+      answer = () => ({ status, body: { error, message } });
+      const refusedNow = await control('queue', 'create', 'payroll', '--feeds', 'pool:hr', '--json', ...auth());
+      expect(refusedNow.code, error).toBe(EXIT.problems);
+      expect(JSON.parse(refusedNow.out).error, error).toMatchObject({ code, message: expected, decidedBy: 'person' });
+      const plain = await control('queue', 'create', 'payroll', '--feeds', 'pool:hr', ...auth());
+      expect(plain.out + plain.err, error).toContain(expected);
+    }
+  });
+
+  it('queue create says what a queue feeds and the limit as RPA Queue says them (images/control: targets.mjs, admin-cli.mjs, limits.mjs)', () => {
+    const image = (path: string) => readFileSync(new URL(`../../../images/control/${path}`, import.meta.url), 'utf8');
+    const targets = image('src/targets.mjs');
+    expect(targets).toContain('export const FEEDS_FORMS = `browser (the browser service) or pool:<name> (a Windows pool, by its name in ${ROLES.control.product})`;');
+    expect(targets).toContain('limitNeeded: (name, field) => `Nothing feeds ${name} yet, so ${field} must come with it: the most runs at once, a whole number from 1 to ${QUEUE_TARGETS.maxRunsAtOnce}.`');
+    expect(image('src/role.mjs')).toMatch(/control: Object\.freeze\(\{[^}]*product: 'RPA Control'/s);
+    expect(image('protocol/limits.mjs')).toContain('maxRunsAtOnce: 10_000');
+    const cli = image('src/admin-cli.mjs');
+    expect(cli).toContain("feedsOf(flags.feeds, 'queue create needs --feeds')");
+    expect(cli).toContain('throw new UsageError(`${missing}: ${FEEDS_FORMS}`)');
+    expect(cli).toContain('throw new UsageError(`what a queue feeds is ${FEEDS_FORMS}`)');
+    expect(cli).toContain('throw new UsageError(`--${TARGET_TEXTS.limit}`)');
+    expect(targets).toContain('limit: `limit must be a whole number from 1 to ${QUEUE_TARGETS.maxRunsAtOnce}: the most runs at once.`');
   });
 
   it('item resolve: an item in review becomes new, done or failed on the admin API, and the error text of the answer is never shown', async () => {

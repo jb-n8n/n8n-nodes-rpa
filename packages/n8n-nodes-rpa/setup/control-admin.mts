@@ -1,6 +1,11 @@
-// `npx n8n-nodes-rpa control …`: an RPA Control admin's commands, through RPA Control's admin API (its admin listener):
-// enrollment tokens, the machines (list, approve, release, revoke), the pools (what each has now), client keys for n8n (create, list, rotate, revoke),
-// work queues (queue create), items in review (item resolve) and the state of the audit outbox (audit). A person runs them.
+// `npx n8n-nodes-rpa control …`: an admin's commands, through the admin API (the admin listener) of either service, as
+// the same `control` command inside its container has them. RPA Control: enrollment tokens, the machines (list, approve,
+// release, revoke), the pools (what each has now), client keys for n8n (create, list, rotate, revoke). RPA Queue, which
+// holds the work queues: work queues (queue create, naming what the queue feeds and, for the first queue that feeds a
+// thing, its limit on runs at once) and client keys for them. Either: items in review (item resolve) and the state of
+// the audit outbox (audit). Each service refuses what is the other's, in its own sentence, which is printed. A person
+// runs them. Listing and changing a limit on runs at once (feeds list, feeds set) is the container's command and the
+// console's, not this one's.
 //
 // The admin key comes from a file (--admin-key-file) or standard input (--admin-key-stdin), never from the command line:
 // any argument that looks like one of RPA Control's secrets (rpa_ak_, rpa_ck_, rpa_et_, rpa_cs_, rpa_ch_) is refused
@@ -26,6 +31,23 @@ const NAME_RULE = '1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit
 const ITEM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** What `item resolve --to` takes: what an admin may make of an item in review. */
 const RESOLVE_TO = ['new', 'done', 'failed'];
+/**
+ * What a work queue feeds, in RPA Queue's words (images/control/src/targets.mjs FEEDS_FORMS; this package cannot import
+ * it, and a test pins the two): the browser service, or one Windows pool by its name.
+ */
+const FEEDS_FORMS = 'browser (the browser service) or pool:<name> (a Windows pool, by its name in RPA Control)';
+/** The most runs at once a thing fed takes (images/control/protocol/limits.mjs QUEUE_TARGETS.maxRunsAtOnce). */
+const MAX_RUNS_AT_ONCE = 10_000;
+/** The usage sentences of --feeds and --limit, as the image's own command line says them (admin-cli.mjs). */
+export const QUEUE_CREATE_TEXTS = Object.freeze({
+  feedsMissing: `queue create needs --feeds: ${FEEDS_FORMS}`,
+  feedsInvalid: `what a queue feeds is ${FEEDS_FORMS}`,
+  limit: `--limit must be a whole number from 1 to ${MAX_RUNS_AT_ONCE}: the most runs at once.`,
+  /** RPA Queue's limit_needed, said with this command's flag (targets.mjs TARGET_TEXTS.limitNeeded). */
+  limitNeeded: (feeds: string) => `Nothing feeds ${feeds} yet, so --limit <n> must come with it: the most runs at once, a whole number from 1 to ${MAX_RUNS_AT_ONCE}.`,
+});
+/** A --feeds value: browser, or pool: and a pool name. */
+const isFeeds = (text: string): boolean => text === 'browser' || (text.startsWith('pool:') && NAME.test(text.slice('pool:'.length)));
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const TIMEOUT_MS = 30_000;
 const MAX_KEY_FILE_BYTES = 8192;
@@ -45,6 +67,8 @@ const FLAGS = {
   expires: { type: 'string' },
   value: { type: 'string' },
   to: { type: 'string' },
+  feeds: { type: 'string' },
+  limit: { type: 'string' },
 } as const;
 
 type Json = Record<string, any>;
@@ -173,6 +197,22 @@ function refused(command: string, origin: string, r: { status: number; json: any
     ? 'Check the admin key: RPA Control must be configured with it (RPA_CONTROL_ADMIN_KEY_FILE), and it expires (RPA_CONTROL_ADMIN_KEY_EXPIRES).'
     : 'Correct the request as the message says.';
   return failed(command, code.toUpperCase(), `RPA Control refused (${code}).${said}`, fix);
+}
+
+/**
+ * The answer to a queue create that did not succeed. The service's own sentence is the message: RPA Queue's refusals of
+ * what the queue feeds and its limit, and RPA Control's queues_moved (work queues are RPA Queue's). limit_needed is said
+ * with this command's flag. Anything else is answered as every other command's refusal.
+ */
+function queueRefused(command: string, origin: string, r: { status: number; json: any } | { unreachable: string }, feeds: string): Outcome {
+  const code = 'unreachable' in r ? undefined : r.json?.error;
+  const said = 'unreachable' in r || typeof r.json?.message !== 'string' ? undefined : printable(r.json.message).slice(0, 400);
+  if (code === 'limit_needed') return failed(command, 'LIMIT_NEEDED', QUEUE_CREATE_TEXTS.limitNeeded(printable(feeds)), 'Add --limit <n>: the most runs at once of what the queue feeds.');
+  if (code === 'limit_differs' && said !== undefined) {
+    return failed(command, 'LIMIT_DIFFERS', said, 'Leave --limit out to keep the limit that is set; control feeds set, in the RPA Queue container, or the console changes it.');
+  }
+  if (code === 'queues_moved' && said !== undefined) return failed(command, 'QUEUES_MOVED', said, "Make work queues in RPA Queue: give --admin-url its admin listener.");
+  return refused(command, origin, r);
 }
 
 /** What `control` does once its input is checked. */
@@ -436,14 +476,25 @@ async function perform(command: string, origin: string, keys: string[], sub: str
   if (sub === 'queue') {
     const name = args[1];
     if (args[0] !== 'create' || args.length !== 2 || !NAME.test(name)) {
-      return usageError(command, `Give the name of one work queue (${NAME_RULE}): npx n8n-nodes-rpa control queue create <name>.`, CONTROL_USAGE);
+      return usageError(command, `Give the name of one work queue (${NAME_RULE}): npx n8n-nodes-rpa control queue create <name> --feeds browser|pool:<name> [--limit <n>].`, CONTROL_USAGE);
     }
-    const r = await call(origin, keys, 'POST', '/v1/admin/queues', { name });
-    if ('unreachable' in r || r.status !== 201 || typeof r.json?.name !== 'string') return refused(command, origin, r);
+    const feeds: string | undefined = values.feeds;
+    if (feeds === undefined) return usageError(command, `${QUEUE_CREATE_TEXTS.feedsMissing}.`, CONTROL_USAGE);
+    if (!isFeeds(feeds)) return usageError(command, `${QUEUE_CREATE_TEXTS.feedsInvalid}.`, CONTROL_USAGE);
+    const body: Json = { name, feeds };
+    if (values.limit !== undefined) {
+      body.limit = whole(values.limit, 1, MAX_RUNS_AT_ONCE);
+      if (body.limit === undefined) return usageError(command, QUEUE_CREATE_TEXTS.limit, CONTROL_USAGE);
+    }
+    const r = await call(origin, keys, 'POST', '/v1/admin/queues', body);
+    if ('unreachable' in r || r.status !== 201 || typeof r.json?.name !== 'string') return queueRefused(command, origin, r, feeds);
     const made = printable(String(r.json.name));
+    const fed = typeof r.json.feeds === 'string' && Number.isSafeInteger(r.json.limit)
+      ? `; it feeds ${printable(r.json.feeds)}, which takes ${r.json.limit} runs at once`
+      : '';
     return {
-      env: { ok: true, command, data: { name: r.json.name, createdAt: r.json.createdAt ?? null } },
-      text: `Work queue ${made} is made. A client key reaches it once it names it: npx n8n-nodes-rpa control key create --queues ${made}.`,
+      env: { ok: true, command, data: { name: r.json.name, createdAt: r.json.createdAt ?? null, feeds: r.json.feeds ?? null, limit: r.json.limit ?? null } },
+      text: `Work queue ${made} is made${fed}. A client key reaches it once it names it: npx n8n-nodes-rpa control key create --queues ${made}.`,
     };
   }
 
