@@ -1,13 +1,11 @@
 // `npx n8n-nodes-rpa setup`: the import form this command made, found and brought
-// up to date (also one RPA 0.1.0 made), its empty slots and the form's hiding from the n8n MCP.
+// up to date (one RPA 0.1.0 made is left alone), its empty slots and the form's hiding from the n8n MCP.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { TEMPLATE_010 } from '../setup/template-010.mjs';
 import { updatedNodes } from '../setup/template.mjs';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { open, TEMPLATE, LINE, BROWSER_TOKEN, Cred, Wf, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
-import { ENV, setup, basicSetup, OLD_FORM, besideForm, formsOf, credsOf, cliForms, readerPicked, firstPost, cliCreds, credOf, count, expectNoSecrets, template, cleanCliRoots, cliN8n, CliFake, imports, WAIT_LINE, expectFilesGone, plain, lines } from './setup-helpers.js';
+import { ENV, setup, basicSetup, OLD_FORM, besideForm, formsOf, credsOf, cliForms, readerPicked, firstPost, credOf, expectNoSecrets, template, cleanCliRoots, cliN8n, CliFake, imports, WAIT_LINE, plain, lines } from './setup-helpers.js';
 
 afterEach(cleanCliRoots);
 
@@ -118,6 +116,26 @@ describe('a form this command made, brought up to date', () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain('This run changed nothing: that form is still published at its address. To keep its address, undo that change in n8n, or delete that workflow, and run this again.');
     expect(r.out).not.toMatch(/not ready/);
+    // It has "Sign steps", so it is not taken for a form RPA 0.1.0 made.
+    expect(r.out).not.toContain('0.1.0');
+  });
+
+  it('a Basic Auth login a person picked on the form is kept: the closing lines name it, and --new-form-password does not change it', async () => {
+    const fake = await n8n();
+    expect((await run(basicSetup(fake.url), ENV)).code).toBe(0);
+    const LOGIN: Cred = { id: 'c-login', name: 'Import form login', type: 'httpBasicAuth', data: { user: 'importer', password: 'made-up-form-pw' }, projectId: HOME };
+    fake.state.credentials = fake.state.credentials.filter((c) => c.name !== 'RPA import form').concat(LOGIN);
+    formsOf(fake)[0].nodes.find((n) => n.name === 'Import a bot').credentials = { httpBasicAuth: { id: LOGIN.id, name: LOGIN.name } };
+    const again = await run(basicSetup(fake.url), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toMatch(/reused +workflow "RPA: Import and approve a bot" \(id .*\): it matches the template/);
+    expect(again.out).toContain('reused   credential "Import form login" (id c-login): its password was made earlier and stays as it is');
+    expect(again.out).toContain('  Sign-in:    Basic Auth, with the user name and password in "Import form login" (id c-login), as before. n8n does not show the password again.');
+    const password = await run(basicSetup(fake.url, '--new-form-password'), ENV);
+    expect(password.code).toBe(2);
+    expect(password.out).toContain('--new-form-password sets a new password only on the form login this command made, "RPA import form". The form uses "Import form login" (id c-login): change its password in n8n. Nothing was changed.');
+    expect(credsOf(fake).find((c) => c.id === 'c-login')!.data).toEqual(LOGIN.data);
+    expectNoSecrets(again.out + password.out, ['made-up-form-pw']);
   });
 });
 
@@ -148,183 +166,59 @@ describe("a Site Login's own form is found by the Site Login's id", () => {
 
 });
 
-describe('a form RPA 0.1.0 made is brought up to date, never blamed on the person', () => {
-  /** 0.1.0's template as the v0.1.0 tag has it, with what its "Set once" note had people pick. */
-  const SHIPPED_010 = JSON.parse(readFileSync(new URL('./fixtures/template-0.1.0-5-import-a-bot.json', import.meta.url), 'utf8'));
+describe('a form RPA 0.1.0 made is left alone, as any form this command did not make', () => {
+  // The credentials 0.1.0's guides had people make (n8n names a credential made by hand "<type> account"); made-up values.
   const KEY_010: Cred = { id: 'c-010', name: 'RPA Step Signing account', type: 'playwrightScriptSigningApi', data: { secretKey: 'c3'.repeat(32) } };
   const BROWSER_010: Cred = { id: 'c-b010', name: 'RPA Browser account', type: 'playwrightBrowserApi', data: { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN } };
   const SITE_010: Cred = { id: 'c-s010', name: 'RPA Site Login account', type: 'playwrightSiteLoginApi', data: { username: 'u', password: 'made-up-site-pw' } };
   const LOGIN_010: Cred = { id: 'c-l010', name: 'Import form login', type: 'httpBasicAuth', data: { user: 'importer', password: 'made-up-form-pw' } };
-  const MODEL: Cred = { id: 'c-model', name: 'Anthropic account', type: 'anthropicApi', data: { apiKey: 'made-up-model-key' } };
-  const CREDS = [KEY_010, BROWSER_010, SITE_010, LOGIN_010, MODEL];
+  const CREDS = [KEY_010, BROWSER_010, SITE_010, LOGIN_010];
   const ref = (c: Cred) => ({ id: c.id, name: c.name });
-  const QUESTION = /Update this form to this version\? \(y\/N\) /;
-  function form010(change?: (nodes: any[], wf: any) => void): Wf {
-    const t = structuredClone(SHIPPED_010);
-    const nodes = t.nodes.map((n: any) => {
-      if (/\.(formTrigger|form)$/.test(n.type)) n.webhookId = `0a1b2c3d-0000-4000-8000-${String(n.id).slice(-12)}`;
-      if (n.name === 'Import a bot') n.credentials = { httpBasicAuth: ref(LOGIN_010) };
-      if (n.name === 'Import steps') {
-        n.credentials = { playwrightBrowserApi: ref(BROWSER_010), playwrightSiteLoginApi: ref(SITE_010) };
-        n.parameters.options = { allowPrivateNetwork: true };
-      }
-      if (n.name === 'Chat model') {
-        n.credentials = { anthropicApi: ref(MODEL) };
-        n.disabled = true;
-      }
-      if (n.name === 'Approve steps') n.parameters.workflowId = { __rl: true, mode: 'list', value: 'w-t3-010', cachedResultName: SHIPPED_WORKFLOWS.approveByEmail.was };
-      return n;
-    });
-    // Named as 0.1.0 named it: the update gives it this version's name.
-    const wf: Wf = { id: 'w-010', name: OLD_FORM, active: true, versionId: 'v-010', nodes, connections: t.connections, settings: { executionOrder: 'v1' } };
-    change?.(wf.nodes, wf);
+  /**
+   * A form shaped as 0.1.0 made it, with what its "Set once" note had people pick: its form trigger behind Basic Auth,
+   * "Import steps" (an RPA node at version 1) and "Approve steps" (a sub-workflow call), and no "Sign steps". Named as
+   * 0.1.0 named it.
+   */
+  function form010(change?: (wf: Wf) => void): Wf {
+    const nodes = [
+      { id: 'n-form', name: 'Import a bot', type: 'n8n-nodes-base.formTrigger', typeVersion: 2.5, position: [0, 0], webhookId: '0a1b2c3d-0000-4000-8000-000000000001', parameters: { authentication: 'basicAuth', formTitle: 'Import a bot' }, credentials: { httpBasicAuth: ref(LOGIN_010) } },
+      { id: 'n-import', name: 'Import steps', type: 'n8n-nodes-rpa.playwright', typeVersion: 1, position: [220, 0], parameters: { operation: 'importSteps', options: { allowPrivateNetwork: true } }, credentials: { playwrightBrowserApi: ref(BROWSER_010), playwrightSiteLoginApi: ref(SITE_010) } },
+      { id: 'n-approve', name: 'Approve steps', type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, position: [440, 0], parameters: { source: 'database', workflowId: { __rl: true, mode: 'list', value: 'w-t3-010', cachedResultName: SHIPPED_WORKFLOWS.approveByEmail.was } } },
+    ];
+    const connections = {
+      'Import a bot': { main: [[{ node: 'Import steps', type: 'main', index: 0 }]] },
+      'Import steps': { main: [[{ node: 'Approve steps', type: 'main', index: 0 }]] },
+    };
+    const wf: Wf = { id: 'w-010', name: OLD_FORM, active: true, versionId: 'v-010', nodes, connections, settings: { executionOrder: 'v1' } };
+    change?.(wf);
     return wf;
   }
-  const n = (wf: { nodes: any[] }, name: string) => wf.nodes.find((x) => x.name === name);
+  const STOP = `The workflow "${OLD_FORM}" (id w-010) in your project differs from the template: it has no node "About this workflow". This run changed nothing: that form is still published at its address. To keep its address, undo that change in n8n, or delete that workflow, and run this again. If RPA 0.1.0 made it, run the setup command of RPA 0.3.0 first (npx n8n-nodes-rpa@0.3.0 setup, with the same options), which brings such a form up to date. --new-workflow makes another form at a new address.`;
 
-  it('setup/template-010.mts holds 0.1.0\'s template: every node but the sticky notes, and the connections (and the v0.1.0 tag, where the repository has it)', () => {
-    const shipped = { nodes: SHIPPED_010.nodes.filter((x: any) => !/stickyNote$/.test(x.type)).map(({ name, type, typeVersion, parameters }: any) => ({ name, type, typeVersion, parameters })), connections: SHIPPED_010.connections };
-    expect(TEMPLATE_010).toEqual(shipped);
-    let tagged: string | undefined;
-    try {
-      tagged = execFileSync('git', ['show', 'v0.1.0:packages/n8n-nodes-rpa/templates/5-import-a-bot.json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    } catch {
-      tagged = undefined; // a checkout without the tag (a shallow clone)
-    }
-    if (tagged !== undefined) expect(JSON.parse(tagged)).toEqual(SHIPPED_010);
-  });
-
-  it('without a terminal: says it was made by RPA 0.1.0, that nothing was changed by hand, never "undo that change"; nothing written', async () => {
+  it('the run stops on it, changes nothing, and says to run the setup command of 0.3.0 first or use --new-workflow; with either sign-in, and at a terminal too', async () => {
     const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
     const before = JSON.stringify(formsOf(fake));
     const r = await run(setup(fake.url), ENV);
-    expect(r.code, r.out).toBe(0);
-    expect(r.out).toContain(`The form "${OLD_FORM}" (id w-010) was made by RPA 0.1.0, from its template "${OLD_FORM}", and differs from this version's template:`);
-    expect(r.out).toContain('  Changed by hand since:     nothing. It is the form 0.1.0 made, with what you set in it.');
-    expect(r.out).toContain('  At an older node version:  "Import a bot", "Import steps"');
-    expect(r.out).toContain('  Lost with it: the node "Chat model", which the template does not have.');
-    expect(r.out).toContain('imports are then approved and signed on this form, with your project\'s RPA Step Signing key, "RPA Step Signing account" (id c-010). It keeps');
-    expect(r.out).toContain('Not updated: without a terminal this command does not ask. To update it, run this command again at a terminal and answer y.');
-    expect(r.out).not.toMatch(/undo that change|differs from the template:/);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(STOP);
+    const basic = await run(basicSetup(fake.url), ENV);
+    expect(basic.code, basic.out).toBe(1);
+    expect(basic.out).toContain(STOP);
+    const asked = await runAtTerminal(setup(fake.url), ENV, []);
+    expect(asked.code, asked.out).toBe(1);
+    expect(asked.out).toContain(STOP);
+    expect(r.out + basic.out + asked.out).not.toMatch(/Update this form to this version|The import form is ready/);
     expect(JSON.stringify(formsOf(fake))).toBe(before);
     expect(fake.posts()).toEqual([]);
-    expect(credsOf(fake)).toHaveLength(CREDS.length);
-  });
-
-  it('y at a terminal, with --form-login basic: updated in place with its Basic Auth login, address and credentials; Sign steps signs with the 0.1.0 key for its Site Login; nothing new made', async () => {
-    const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
-    // Then the 0.1.0 RPA Browser's address and token are kept: Enter.
-    const yes = await runAtTerminal(basicSetup(fake.url, '--browser-url', 'ws://browser:3000/', '--allow-private-network'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN }, [[QUESTION, 'y'], [/Replace its address and token with ws:\/\/browser:3000\/ .*\(y\/N\) /, '']]);
-    expect(yes.out).toContain('  It keeps its sign-in, Basic Auth, with its login.');
-    expect(yes.code, yes.out).toBe(0);
-    expect(credsOf(fake).map((c) => c.id), 'no credential made: no second key, no second browser, no form login').toEqual(CREDS.map((c) => c.id));
-    expect(formsOf(fake)).toHaveLength(1);
-    const [after] = formsOf(fake);
-    expect(after).toMatchObject({ id: 'w-010', name: 'RPA: Import and approve a bot', active: true });
-    expect(after.nodes.map((x) => x.name).sort()).toEqual(template().nodes.map((x: any) => x.name).sort());
-    expect(after.connections).toEqual(template().connections);
-    // Its sign-in and login, its address (the webhook id, no Form Path) and title, as 0.1.0 set them.
-    expect(n(after, 'Import a bot')).toMatchObject({ webhookId: n(form010(), 'Import a bot').webhookId, credentials: { httpBasicAuth: ref(LOGIN_010) }, parameters: { authentication: 'basicAuth', formTitle: 'Import a bot' } });
-    expect(n(after, 'Import a bot').parameters.options?.path).toBeUndefined();
-    expect(n(after, 'Import steps').typeVersion).toBe(2);
-    // Import steps passes on no signing key (it never did read it): only RPA Step Verification, which this project does not have.
-    expect(n(after, 'Import steps').credentials).toEqual({ playwrightBrowserApi: ref(BROWSER_010), playwrightSiteLoginApi: ref(SITE_010) });
-    expect(n(after, 'Import steps').parameters.options.allowPrivateNetwork).toBe(true);
-    expect(n(after, 'Sign steps').credentials).toEqual({ playwrightScriptSigningApi: ref(KEY_010), playwrightSiteLoginApi: ref(SITE_010) });
-    expect(n(after, 'Sign steps').parameters.approverAllowlist).toBe('ops@example.com');
-    expect(n(after, 'Approve steps').parameters.workflowId.value).toBe('w-t3-010');
-    expect(yes.out).toContain(`updated  workflow "${OLD_FORM}" (id w-010): its nodes and connections are this version's template, with what you set kept`);
-    // Its name up to 0.2.0 becomes this version's in the same write, said in one line, and the question said so.
-    expect(yes.out).toContain('the workflow picked on Approve steps and whether that node is on, and the workflow\'s id (its name becomes "RPA: Import and approve a bot").');
-    expect(count(yes.out, `Renamed the form "${OLD_FORM}" (id w-010) to "RPA: Import and approve a bot", its name from this version on.`)).toBe(1);
-    expect(yes.out).toContain('         its new node "Sign steps" signs with "RPA Step Signing account" (id c-010), for the Site Login "RPA Site Login account" (id c-s010); approver ops@example.com. Imports are approved on this form now (Settings → approval).');
-    expect(yes.out).toContain('reused   credential "RPA Step Signing account" (id c-010): its key stays as it is');
-    expect(yes.out).toContain(`  Address:    ${fake.url}/form/${n(after, 'Import a bot').webhookId}`);
-    expect(yes.out).toContain('reused   credential "Import form login" (id c-l010): its password was made earlier and stays as it is');
-    expect(yes.out).toContain('  Sign-in:    Basic Auth, with the user name and password in "Import form login" (id c-l010), as before. n8n does not show the password again.');
-    expect(yes.out).toContain('Next: open the address below (with the host and port you open n8n with, if they differ) and sign in with the user name and password of that credential.');
-    expect(yes.out).toContain('  Signing key: in "RPA Step Signing account" (id c-010), made earlier');
-    expect(yes.out).toContain('The import form is ready.');
-    expectNoSecrets(yes.out, [KEY_010.data.secretKey, 'made-up-form-pw', 'made-up-site-pw', 'made-up-model-key']);
-    // Run again: it matches now, nothing asked or made. A new password is not set on a login this command did not make.
-    const again = await run(basicSetup(fake.url), ENV);
-    expect(again.code, again.out).toBe(0);
-    expect(again.out).toMatch(/reused +workflow "RPA: Import and approve a bot" \(id w-010\): it matches the template/);
-    expect(credsOf(fake)).toHaveLength(CREDS.length);
-    const password = await run(basicSetup(fake.url, '--new-form-password'), ENV);
-    expect(password.code).toBe(2);
-    expect(password.out).toContain('--new-form-password sets a new password only on the form login this command made, "RPA import form". The form uses "Import form login" (id c-l010): change its password in n8n. Nothing was changed.');
-    expect(credsOf(fake).find((c) => c.id === 'c-l010')!.data).toEqual(LOGIN_010.data);
-  });
-
-  it("y at a terminal, the guide's command (n8n's sign-in): the question says its sign-in becomes n8n's, and the form then opens with n8n's sign-in", async () => {
-    const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
-    const yes = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'y']]);
-    expect(yes.code, yes.out).toBe(0);
-    expect(yes.out).toContain("  Its sign-in becomes n8n's sign-in, as this run sets up: people open the form with their n8n login, and its Basic Auth login is no longer used. To keep Basic Auth, answer n and run this again with --form-login basic.");
-    const [after] = formsOf(fake);
-    expect(after.id).toBe('w-010');
-    expect(n(after, 'Import a bot').parameters).toMatchObject({ authentication: 'n8nUserAuth', requireExecuteAccess: true });
-    expect(n(after, 'Import a bot')).not.toHaveProperty('credentials');
-    expect(n(after, 'Import a bot').webhookId).toBe(n(form010(), 'Import a bot').webhookId);
-    expect(n(after, 'Sign steps').credentials).toEqual({ playwrightScriptSigningApi: ref(KEY_010), playwrightSiteLoginApi: ref(SITE_010) });
     expect(credsOf(fake).map((c) => c.id)).toEqual(CREDS.map((c) => c.id));
-    expect(credsOf(fake).find((c) => c.id === 'c-l010')!.data, 'the old login is left as it is').toEqual(LOGIN_010.data);
-    expect(yes.out).toContain('  Sign-in:    your n8n login.');
-    expect(yes.out).toContain('The import form is ready.');
-    const again = await run(setup(fake.url), ENV);
-    expect(again.code, again.out).toBe(0);
-    expect(again.out).toMatch(/reused +workflow "RPA: Import and approve a bot" \(id w-010\): it matches the template/);
-    expect(formsOf(fake)).toHaveLength(1);
+    expectNoSecrets(r.out + basic.out + asked.out, [KEY_010.data.secretKey, 'made-up-form-pw', 'made-up-site-pw']);
   });
 
-  it('what a person changed in it is said as their change, by 0.1.0\'s own template, and lost only after y', async () => {
-    const changed = form010((nodes, wf) => {
-      n(wf, 'Import a bot').parameters.formDescription = 'Upload the bot for the finance team.';
-      nodes.push({ id: 'x1', name: 'Tell the team', type: 'n8n-nodes-base.noOp', typeVersion: 1, position: [0, 0], parameters: {} });
-      wf.nodes = nodes.filter((x: any) => x.name !== 'Imported');
-      delete wf.connections['Workflow file?'];
-      wf.connections['Workflow file?'] = { main: [[{ node: 'Imported, with the workflow file', type: 'main', index: 0 }], []] };
-    });
-    const fake = await n8n({ credentials: CREDS, workflows: [changed] });
-    const r = await run(setup(fake.url), ENV);
-    expect(r.code, r.out).toBe(0);
-    expect(r.out).toContain(`was made by RPA 0.1.0, from its template "${OLD_FORM}"`);
-    expect(r.out).toContain('  Changed by hand since 0.1.0 made it:\n    Added by hand:           "Tell the team"\n    Removed by hand:         "Imported"\n    Set by hand:             "Import a bot"\n    Connected by hand:       the links between its nodes');
-    expect(r.out).toContain('What was changed by hand is lost.');
-    expect(r.out).not.toMatch(/undo that change|Changed by hand since: +nothing/);
-    // The model is 0.1.0's guide's choice, not a change: another provider on the model input counts as nothing.
-    const model = form010((nodes, wf) => {
-      wf.nodes = nodes.filter((x: any) => x.name !== 'Chat model').concat({ id: 'm1', name: 'OpenAI Chat Model', type: '@n8n/n8n-nodes-langchain.lmChatOpenAi', typeVersion: 1.2, position: [0, 0], parameters: { model: 'gpt-x' } });
-      delete wf.connections['Chat model'];
-      wf.connections['OpenAI Chat Model'] = { ai_languageModel: [[{ node: 'Import steps', type: 'ai_languageModel', index: 0 }]] };
-    });
-    const other = await n8n({ credentials: CREDS, workflows: [model] });
-    const m = await run(setup(other.url), ENV);
-    expect(m.code, m.out).toBe(0);
-    expect(m.out).toContain('  Changed by hand since:     nothing.');
-  });
-
-  it('one it cannot update (a credential of another project on it) stops without blaming a change; one whose sign-in was turned off is left alone, and a fresh one made', async () => {
-    const elsewhere = { ...LOGIN_010, id: 'c-l-other', projectId: 'P-other' };
-    const fake = await n8n({ credentials: [...CREDS, elsewhere], workflows: [form010((nodes) => { n({ nodes }, 'Import a bot').credentials = { httpBasicAuth: ref(elsewhere) }; })] });
-    const r = await run(setup(fake.url), ENV);
-    expect(r.code).toBe(1);
-    expect(r.out).toContain(`The workflow "${OLD_FORM}" (id w-010) in your project was made by RPA 0.1.0, and this run cannot update it: a credential on "Import a bot" (id c-l-other) belongs to another project or user. This run changed nothing: that form is still published at its address. To keep its address, pick credentials of your project on it in n8n, or delete that workflow, and run this again.`);
-    expect(r.out).not.toContain('undo that change');
-    const open010 = await n8n({ credentials: CREDS, workflows: [form010((nodes) => { delete n({ nodes }, 'Import a bot').parameters.authentication; })] });
-    const o = await run(setup(open010.url), ENV);
-    expect(o.code, o.out).toBe(0);
-    expect(o.out).toContain(`not used workflow "${OLD_FORM}" (id w-010): its form uses no sign-in, and this run sets up n8n's sign-in. This run makes a fresh one: unpublish the old one in n8n when you no longer use it.`);
-    expect(formsOf(open010)).toHaveLength(2);
-    expect(n(formsOf(open010)[1], 'Sign steps').credentials.playwrightScriptSigningApi).toEqual(ref(KEY_010));
-  });
-
-  it('an archived form is not counted: n8n lists it, and a fresh form takes the template\'s name and /form/rpa-import', async () => {
-    const archived = form010((nodes, wf) => {
+  it('an archived one is not counted: n8n lists it, and a fresh form takes the template\'s name and /form/rpa-import', async () => {
+    const archived = form010((wf) => {
       wf.isArchived = true;
       wf.active = false;
-      n({ nodes }, 'Import a bot').parameters.options = { path: 'rpa-import' };
+      wf.nodes[0].parameters.options = { path: 'rpa-import' };
     });
     const fake = await n8n({ credentials: CREDS, workflows: [archived] });
     const r = await run(setup(fake.url), ENV);
@@ -336,21 +230,14 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
     expect(formsOf(fake).find((w) => w.id === 'w-010')).toEqual({ ...archived, projectId: HOME });
   });
 
-  it("through n8n's command line: the same offer, the update in place by its id, and an archived one not counted", async () => {
+  it("through n8n's command line: the same stop, nothing imported; an archived one is not counted", async () => {
     const f = await cliN8n({ credentials: CREDS, workflows: [{ ...form010(), activeVersionId: 'v-010' }] });
     const guide = (x: CliFake) => ['setup', '--verbose', '--url', x.url, '--approver', 'ops@example.com'];
-    const no = await run(guide(f), f.env);
-    expect(no.code, no.out).toBe(0);
-    expect(no.out).toContain('was made by RPA 0.1.0');
+    const stop = await run(guide(f), f.env);
+    expect(stop.code, stop.out).toBe(1);
+    expect(stop.out).toContain('If RPA 0.1.0 made it, run the setup command of RPA 0.3.0 first (npx n8n-nodes-rpa@0.3.0 setup, with the same options), which brings such a form up to date.');
     expect(imports(f)).toEqual([]);
-    const yes = await runAtTerminal(guide(f), f.env, [[QUESTION, 'y']]);
-    expect(yes.code, yes.out).toBe(0);
-    const [after] = cliForms(f);
-    expect(after.id).toBe('w-010');
-    expect(after.activeVersionId).toBe(after.versionId);
-    expect(n(after, 'Sign steps').credentials).toEqual({ playwrightScriptSigningApi: ref(KEY_010), playwrightSiteLoginApi: ref(SITE_010) });
-    expect(cliCreds(f).map((c) => c.id)).toEqual(CREDS.map((c) => c.id));
-    expectFilesGone(f);
+    expect(cliForms(f).find((w) => w.id === 'w-010').nodes.map((x: any) => x.name)).toEqual(['Import a bot', 'Import steps', 'Approve steps']);
     const g = await cliN8n({ credentials: CREDS, workflows: [{ ...form010(), isArchived: true }] });
     const fresh = await run(guide(g), g.env);
     expect(fresh.code, fresh.out).toBe(0);

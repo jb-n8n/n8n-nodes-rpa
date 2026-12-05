@@ -75,10 +75,8 @@ describe('the shipped workflows\' names', () => {
       'deploy/scripts/test/configure-n8n.test.mjs',
       'packages/n8n-nodes-rpa/test/workflow-names.test.ts',
       'CHANGELOG.md',
-      'packages/n8n-nodes-rpa/setup/template-010.mts',
       // What each release shipped, as its tag has it (0.2.0's workflows carry their names up to 0.2.0).
       'packages/n8n-nodes-rpa/setup/shipped-versions.json',
-      'packages/n8n-nodes-rpa/test/fixtures/template-0.1.0-5-import-a-bot.json',
       'packages/n8n-nodes-rpa/test/fixtures/node-v1-description.json',
     ]);
     const old = new RegExp(`RPA: ?\\d|${TABLE.flatMap(([was]) => (was === null ? [] : [was])).map((was) => was.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}`);
