@@ -127,7 +127,7 @@ backlog of a million cost, what more claimers, more queues, larger payloads and 
 restarted database and a killed leader did to the items in flight. Measurements on one runner, not promises: the same
 test on other hardware, another database host or another network gives other numbers. They were measured on RPA
 Control, before the work queues moved to RPA Queue. RPA Queue runs the same queue code, and the test now runs RPA
-Queue.
+Queue. The two rows about queues that feed one thing were measured on RPA Queue.
 
 ### The queue test
 
@@ -185,6 +185,8 @@ commit `f1140a14`: its weekly phases
 | A payload and a result of 262,144 bytes; of one byte more | accepted; `413 too_large`, naming the field |
 | 19 queues filled and drained at once (4,000 items and 5 claimers each) | 566 items/s in all, 30 a queue |
 | A 20th, quiet queue: from an add to its claim, alone; while the 19 drained | p50 8 ms, p99 12 ms; p50 2.9 s, p99 3.6 s |
+| Two queues that feed a thing each; two that feed one thing between them, its limit far above the load (40 claimers, 20 s each) | 597 items/s; 564 items/s |
+| Two queues that feed one thing with a limit of 5 runs at once (40 claimers, 22 s) | never more than 5 in progress; 2,501 and 2,500 items taken |
 | Deferred to a time: 10,000 items spread over 60 s, beside a drain | handed out 12 s after their time (p50), 17 s at the latest; none before |
 | The same, 20,000 items due at one time | handed out 88 s after their time (p50), 125 s at the latest; none before |
 | Deferred by their claimer (31 s ahead), 1,000 items | handed out again 6.6 s after their time (p50), 7.8 s at the latest; every attempt given back |
@@ -219,6 +221,9 @@ commit `f1140a14`: its weekly phases
   queue patterns' 100, the limit decides, and a lower Items at Once claims fewer.
 - **Many queues share the one leader.** 19 queues drained at once at 566 items a second in all, and an item added to
   a quiet 20th queue was claimed after 3 s instead of 8 ms. No queue starved another.
+- **A shared limit holds, and costs little.** Two queues that feed one thing with a limit of 5 never had more than 5
+  items in progress between them, and each got half (2,501 and 2,500 items). With the limit far above the load, two
+  queues that feed one thing took 564 items a second where two that share nothing took 597.
 - **A deferred item is handed out after its time, never before, and how long after depends on how many fall due
   together.** The sweeper releases up to 10,000 deferred items every 5 seconds and the claimers then take them in
   their turn: 10,000 items spread over a minute were handed out 12 s after their time, 20,000 due at the same
