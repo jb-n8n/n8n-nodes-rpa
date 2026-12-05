@@ -74,3 +74,28 @@ listener stays on the pod's loopback.
 {{- end }}
 Operator guide: docs/install/rpa-control-kubernetes.md in the repository.
 {{- end }}
+{{- if .Values.queue.enabled }}
+{{- $q := .Values.queue }}
+{{- $queueName := printf "%s-queue" (include "rpa-browser.fullname" .) }}
+{{- $queueHost := include "rpa-browser.componentPublicHosts" (dict "root" . "key" "queue") | splitList "," | first }}
+
+RPA Queue is installed as {{ $queueName }} in {{ .Release.Namespace }} ({{ if eq (int $q.replicas) 2 }}two replicas, one leads{{ else }}one replica{{ end }}).
+n8n reaches it at https://{{ $queueHost }} (the Service {{ $queueName }} on 443, TLS in the pod).
+1. Make a queue and its client key (it prints the key once; the queue name here is invoices):
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ $queueName }} -- /opt/rpa-queue/entrypoint.sh queue-key invoices
+2. Connect n8n: create an RPA Queue credential with
+  RPA Queue URL:  https://{{ $queueHost }}
+  Client Key:     the key from step 1
+  CA Certificate: the CA certificate that signed the certificate in the Secret {{ $q.tls.existingSecret }}
+{{- if not $q.database.migrate.enabled }}
+
+queue.database.migrate.enabled is false: run the migration step (entrypoint.sh migrate, with the owner role) before
+each upgrade, or RPA Queue refuses to start on a schema behind its build.
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+
+WARNING: networkPolicy.enabled is false, so anything in the cluster can reach RPA Queue's service listener. The admin
+listener stays on the pod's loopback.
+{{- end }}
+Operator guide: docs/install/rpa-queue-kubernetes.md in the repository.
+{{- end }}

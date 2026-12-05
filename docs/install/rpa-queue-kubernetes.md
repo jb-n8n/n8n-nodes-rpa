@@ -1,0 +1,186 @@
+# RPA Queue on Kubernetes
+
+**For:** the platform operator who runs the work queues on a cluster. **What:** RPA Queue with the Helm chart, from the database to a queue key and the credential in n8n.
+
+RPA Queue holds the work queues that browser bots and desktop bots both use. n8n adds items to a queue, and a
+workflow takes them one at a time, for example with the RPA Queue Trigger.
+
+The `rpa-browser` Helm chart installs RPA Queue beside the browser service, in the same release. The
+[`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md#rpa-queue) Terraform module installs that chart.
+Only n8n's pods connect to RPA Queue, from inside the cluster. It has no load balancer and no Ingress. On Amazon ECS,
+a Terraform module installs it: [RPA Queue on Amazon ECS](rpa-queue-ecs.md).
+
+On this page, put your namespace in place of `rpa` and your release in place of `rpa-browser`. RPA Queue's objects are
+named after the release: `rpa-browser-queue` (the Deployment and its Service), `rpa-browser-queue-admin` (the admin
+listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
+
+## 1. What you need
+
+- **The `rpa-browser` chart installed, or ready to install.** RPA Queue is its `queue` section
+  ([chart README](../../deploy/helm/rpa-browser/README.md#rpa-queue)). It is off by default, so a release without it
+  upgrades in place.
+- **A CNI that enforces NetworkPolicy.** The chart's policies let only n8n's pods reach RPA Queue.
+- **A PostgreSQL database for RPA Queue alone.** It may be on the PostgreSQL server n8n uses, as a database and two
+  roles of its own. It is never n8n's database and never RPA Control's. RPA Queue refuses a database that RPA Control
+  owns.
+- **A certificate for RPA Queue's name in the cluster**, `rpa-browser-queue.rpa.svc.cluster.local`, from a certificate
+  authority you run, for example a cert-manager CA issuer. n8n checks the certificate against that name. Keep the CA's
+  certificate for the credential in n8n (step 6).
+- **The image** `ghcr.io/jb-n8n/rpa-queue`, released with `rpa-browser` under the same version and tag.
+
+## 2. The database and the secrets
+
+1. Make RPA Queue's database and its two roles as [RPA Control's page](rpa-control-kubernetes.md#2-the-database)
+   shows, with `rpa_queue` in place of `rpa_control` in every name: the roles `rpa_queue_owner` and `rpa_queue_app` and
+   the database `rpa_queue`. Work in a folder only you can read, for example `~/rpa-queue-secrets`.
+2. Write the two URLs into files, without typing a password:
+
+   ```sh
+   printf 'postgres://rpa_queue_app:%s@db.example.com:5432/rpa_queue?sslmode=verify-full\n' "$(cat app.pw)" > app.url
+   printf 'postgres://rpa_queue_owner:%s@db.example.com:5432/rpa_queue?sslmode=verify-full\n' "$(cat owner.pw)" > owner.url
+   ```
+
+3. Put them in two Secrets. Only the migration Job mounts the owner's URL.
+
+   ```sh
+   kubectl -n rpa create secret generic rpa-queue-database --from-file=url=app.url
+   kubectl -n rpa create secret generic rpa-queue-database-owner --from-file=url=owner.url
+   ```
+
+4. Put the certificate in a Secret: the chain with the server's certificate first, and its unencrypted key.
+
+   ```sh
+   kubectl -n rpa create secret tls rpa-queue-tls --cert=chain.pem --key=key.pem
+   ```
+
+5. Remove the folder: `rm -f owner.pw app.pw app.url owner.url && cd && rmdir ~/rpa-queue-secrets`.
+
+When your database's certificate comes from a CA of its own, add `&sslrootcert=/etc/rpa-queue/database-ca/ca.crt` to
+both URLs. Then put that CA in a ConfigMap and name it in `queue.database.caConfigMap`.
+
+The chart never creates a Secret and never takes a secret as a value. It mounts each one into the pod as a file.
+
+## 3. The values
+
+Add a `queue` section to the release's values file, beside the browser service's values. Its keys have the names of
+the `control` section, without the keys only the Windows machines use. Every key is documented in
+`deploy/helm/rpa-browser/values.yaml`. These are the ones every install sets:
+
+```yaml
+queue:
+  enabled: true
+  tls:
+    existingSecret: rpa-queue-tls
+  database:
+    urlSecret:
+      name: rpa-queue-database
+    migrate:
+      urlSecret:
+        name: rpa-queue-database-owner
+  networkPolicy:
+    database:
+      to:
+        - ipBlock:
+            cidr: 10.0.20.0/24
+```
+
+- `queue.networkPolicy.database.to` is where the database is. Besides it, RPA Queue may connect only to DNS, and to
+  the audit collector and the console's identity provider when you turn those on.
+- The service listener admits the pods of `n8n.podSelector`. The RPA Queue Trigger runs on n8n's main instance. When
+  `n8n.podSelector` names the workers only, list the main instance in `queue.networkPolicy.service.from`, by its labels:
+
+  ```yaml
+  queue:
+    networkPolicy:
+      service:
+        from:
+          - podSelector:
+              matchLabels:
+                app.kubernetes.io/name: n8n
+                app.kubernetes.io/component: main
+  ```
+
+- `queue.publicHosts` is empty by default. n8n then reaches RPA Queue at its Service,
+  `https://rpa-browser-queue.rpa.svc.cluster.local`. Set it when your cluster's domain is not `cluster.local`, or to
+  give RPA Queue a name of your own.
+- `queue.replicas` is 1 by default. Set 2 to keep RPA Queue up while a pod is replaced: one pod leads and the other
+  takes over.
+- `queue.image.tag` is not set. RPA Queue takes the browser's `image.tag`, so a new browser tag also upgrades RPA Queue.
+- `queue.audit`, `queue.console` and `queue.adminKey` work as the `control` keys of the same name.
+
+With RPA Control in the same release, the chart checks that RPA Queue has a database, a certificate and an admin key of
+its own. It refuses to render otherwise and says which value to change.
+
+## 4. Install
+
+```sh
+helm upgrade --install rpa-browser deploy/helm/rpa-browser -n rpa -f values.yaml --wait
+```
+
+The migration Job applies the schema first, with the owner role. `--wait` returns once the pods are ready. When Helm
+fails or times out, read why. RPA Queue stops at start with one line that names the setting or the file that is wrong.
+
+```sh
+kubectl -n rpa logs job/rpa-browser-queue-migrate
+kubectl -n rpa logs deploy/rpa-browser-queue
+```
+
+With Terraform, set the module's `queue` input. Its output `queue_address` is the address for the credential in n8n
+([module README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-queue)).
+
+## 5. Make a queue key
+
+Run `queue-key` in the RPA Queue pod. It makes the queues you name and prints one client key for them, once:
+
+```sh
+kubectl -n rpa exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh queue-key invoices
+```
+
+The key looks like `rpa_ck_…@rpa-browser-queue.rpa.svc.cluster.local`: the key, then `@` and RPA Queue's address. Name
+more queues with commas, for example `queue-key invoices,orders`. Give each team a key of its own.
+
+`queue-key` needs no admin key. Whoever may `exec` into the namespace's pods may run it, so give that right
+(`pods/exec`) to administrators only.
+
+## 6. Connect n8n
+
+1. In n8n, open **+ → New credential → RPA Queue**.
+2. **RPA Queue URL**: `https://rpa-browser-queue.rpa.svc.cluster.local`, the address after the `@` of the key.
+3. **Client Key**: the whole line `queue-key` printed.
+4. **CA Certificate**: the certificate of the CA that issued RPA Queue's certificate, in PEM.
+5. Save. The work queue operations of the RPA node and the RPA Queue Trigger use this credential.
+
+The setup command makes the same credential and tests it: `setup --queue <address> --queue-ca-file <file>`, with the
+key in the environment variable `RPA_QUEUE_KEY` ([The setup command](../reference/operator.md#the-setup-command)).
+
+Build the workflows that add and work the items as [Many items and long work](../guides/long-work.md#work-queues) says.
+
+## 7. Upgrade
+
+1. Set the browser's `image.tag` to the new version, and `queue.image.tag` too if you pinned it.
+2. Run the same `helm upgrade`. The migration Job runs first, with the new image.
+
+With one replica the old pod stops before the new one starts. n8n's requests in that time fail and are tried again. A
+claimed item stays claimed under its lock. With two replicas the pods are replaced one at a time.
+
+To roll back by one release, run `helm upgrade` with the previous `queue.image.tag` and
+`queue.database.allowNewerSchema: true`. Turn the switch off again when you roll forward.
+
+RPA Queue reads its certificate at start. After you renew the Secret, run
+`kubectl -n rpa rollout restart deploy/rpa-browser-queue`.
+
+## 8. Remove
+
+1. Stop the workflows that use the RPA Queue credential.
+2. Set `queue.enabled: false` and run the same `helm upgrade`. The chart removes RPA Queue's objects.
+3. The database and the Secrets stay. Back up the database if you need its items, then drop it and delete the Secrets.
+
+## Move the work queues from RPA Control
+
+On 0.3.0, RPA Control still serves the queues made in it before, for this release only. It makes no new queue. Move
+each queue to RPA Queue like this:
+
+1. Make the queue in RPA Queue with `queue-key` (step 5), and the credential in n8n (step 6).
+2. Switch the credential on new nodes to the RPA Queue credential. New items then go to RPA Queue.
+3. Let the old queue in RPA Control run empty. Leave the nodes that work it on the RPA Control credential until no item
+   is left, then switch them to the RPA Queue credential too.

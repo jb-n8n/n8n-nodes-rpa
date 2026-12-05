@@ -1,0 +1,4 @@
+{{- include "rpa-browser.validate" . }}
+{{- if and .Values.queue.enabled .Values.queue.database.migrate.enabled }}
+{{- include "rpa-browser.componentMigrateJob" (dict "root" . "key" "queue") }}
+{{- end }}

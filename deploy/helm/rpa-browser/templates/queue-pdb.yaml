@@ -1,0 +1,4 @@
+{{- include "rpa-browser.validate" . }}
+{{- if and .Values.queue.enabled .Values.queue.podDisruptionBudget.enabled }}
+{{- include "rpa-browser.componentPdb" (dict "root" . "key" "queue") }}
+{{- end }}

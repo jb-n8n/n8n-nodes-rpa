@@ -9,7 +9,7 @@ metadata:
   name: {{ include "rpa-browser.controlName" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
+    {{- include "rpa-browser.componentLabels" (dict "root" . "key" "control" "component" "control") | nindent 4 }}
   {{- with $c.ingress.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}

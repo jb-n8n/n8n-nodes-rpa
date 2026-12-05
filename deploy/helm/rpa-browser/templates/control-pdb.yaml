@@ -1,18 +1,4 @@
 {{- include "rpa-browser.validate" . }}
 {{- if and .Values.control.enabled .Values.control.podDisruptionBudget.enabled }}
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: {{ include "rpa-browser.controlName" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
-spec:
-  # One pod at a time: with one replica a node drain may still move it, and the machines connect again; with two, one
-  # is always up while a drain moves the other.
-  maxUnavailable: {{ .Values.control.podDisruptionBudget.maxUnavailable }}
-  unhealthyPodEvictionPolicy: AlwaysAllow
-  selector:
-    matchLabels:
-      {{- include "rpa-browser.controlSelectorLabels" . | nindent 6 }}
+{{- include "rpa-browser.componentPdb" (dict "root" . "key" "control") }}
 {{- end }}

@@ -1,29 +1,4 @@
 {{- include "rpa-browser.validate" . }}
 {{- if and .Values.control.enabled .Values.control.serviceMonitor.enabled }}
-# Scrapes /metrics on the admin listener (no authentication there: the admin NetworkPolicy admits only
-# control.networkPolicy.admin.from). The labels carry counts and fixed names, never a secret.
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: {{ include "rpa-browser.controlName" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control-admin") | nindent 4 }}
-    {{- with .Values.control.serviceMonitor.labels }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
-spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: rpa-control
-      app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: control-admin
-  namespaceSelector:
-    matchNames:
-      - {{ .Release.Namespace }}
-  endpoints:
-    - port: admin
-      path: /metrics
-      scheme: http
-      interval: {{ .Values.control.serviceMonitor.interval }}
+{{- include "rpa-browser.componentServiceMonitor" (dict "root" . "key" "control") }}
 {{- end }}
