@@ -45,23 +45,29 @@ Anything that stops pods has to allow that long:
 | Mode | Scaler |
 |---|---|
 | empty (default) | `keda` when `autoscaling.prometheus.serverAddress` is set, `hpa-cpu` otherwise |
-| `keda` | KEDA ScaledObject on session utilisation |
+| `keda` | KEDA ScaledObject on demand: sessions in use plus runs waiting, over capacity |
 | `hpa-cpu` | HorizontalPodAutoscaler on CPU; needs `resources.requests.cpu` |
 | `none` | a fixed `replicas` |
 
 Installed with this chart, every mode runs at least two pods by default (`replicas: 2`, `autoscaling.min: 2`), so a pod that restarts, drains or crashes leaves the other one serving. The `k8s-browser` Terraform module sets both from its `autoscaling.min`, which defaults to 1: through the module the default is one pod, and `autoscaling = { min = 2 }` gives two. `spreadAcrossNodes` (on by default) adds a soft topology spread over `kubernetes.io/hostname`, so the two pods prefer two nodes; a cluster with one node still runs both, and `topologySpreadConstraints` of your own replace it. Set `replicas` and `autoscaling.min` to 1 for a test install.
 
-KEDA's Prometheus trigger uses this query:
+With `keda`, the service scales on sessions in use plus runs waiting. A run that finds every session in use waits up to its **Options → Wait for a Free Browser Session** (300 s by default, at most 600) and asks again about once a second. The gate answers each of those asks `busy` and counts it in `rpa_browser_refused_total{reason="capacity"}`, so the refusals per second are about the number of runs waiting. KEDA's Prometheus trigger uses this query:
 
 ```
-sum(rpa_browser_sessions_active{sel} * (1 - rpa_browser_draining{sel}))
-  / sum(rpa_browser_sessions_capacity{sel} * (1 - rpa_browser_draining{sel}))
+(
+  sum(rpa_browser_sessions_active{sel} * (1 - rpa_browser_draining{sel}))
+  + (sum(rate(rpa_browser_refused_total{sel,reason="capacity"}[window])) or vector(0))
+)
+  / (sum(rpa_browser_sessions_capacity{sel} * (1 - rpa_browser_draining{sel})) > 0)
 ```
 
 - `sel` is `namespace="<namespace>",app_kubernetes_io_instance="<release>"`.
-- Draining pods drop out of both the numerator and the denominator.
-- `metricType: Value` makes KEDA scale to `ceil(replicas × utilisation / targetUtilization)`.
-- `ignoreNullValues: "false"`: if there are no samples, or every pod is draining (0 / 0 gives NaN), KEDA reports an error and keeps the current replica count; it never scales in on missing data.
+- `window` is five scrape intervals, `metrics.podMonitor.interval` times 5: `75s` at the default `15s`. That is the shortest window that still holds four samples when one scrape is missing or late. If you scrape port 9464 another way, set `metrics.podMonitor.interval` to your scrape interval anyway.
+- Draining pods drop out of the sessions in use and of the capacity. Their refusals stay in: each ask is counted once, by the pod that refused it, and a draining pod counts its refusals as `draining` instead.
+- A pod that restarts starts its counter again at 0, and `rate()` reads that as a reset. With no refusals the waiting term is 0. With no refusal samples at all it falls back to 0 too, so an idle service still reads its sessions in use.
+- Demand goes above 1 while runs wait. `metricType: Value` makes KEDA scale to `ceil(replicas × demand / targetUtilization)`, so one step can add the pods the waiting runs need, while the runs wait up to their **Wait for a Free Browser Session**.
+- A node older than this release asks less often while it waits, so for its runs the waiting figure reads low.
+- `ignoreNullValues: "false"`: if there are no samples, or every pod is draining (capacity 0), the result is empty. KEDA reports an error and keeps the current replica count. It never scales in on missing data.
 - `metrics.podMonitor.enabled` writes both labels. If you scrape port 9464 another way, your scrape config must write the same two labels.
 - While `networkPolicy.enabled`, `metrics.from` must name your Prometheus pods, or the chart refuses to render: the policy would block the scrape.
 
@@ -121,8 +127,8 @@ guide, with the secrets, the values, the TLS choices, audit delivery, the admin 
 ## Checks
 
 `tests/render.sh` needs helm, kubeconform and node, plus the network on the first run to fetch schemas. It runs from any directory and checks:
-- `helm lint --strict` with seven value sets, three of them with RPA Control on (one with `control.tls.postQuantum:
-  require`)
+- `helm lint --strict` with eight value sets, three of them with RPA Control on (one with `control.tls.postQuantum:
+  require`) and one with a scrape interval of `1m30s` for the KEDA query's rate window
 - kubeconform with the Kubernetes and CRD schemas
 - the renders that must fail, each with its message
-- `tests/assert.mjs`: the policy facts (metadata ranges, ingress, drain, scalers, token, ports)
+- `tests/assert.mjs`: the policy facts (metadata ranges, ingress, drain, scalers and the KEDA demand query, token, ports)

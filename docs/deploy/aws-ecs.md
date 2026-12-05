@@ -4,7 +4,7 @@
 
 This runbook attaches the RPA browser service to an n8n that already runs on Amazon ECS. It covers the first day too: n8n's credential, the connection check and the first automation. For an n8n on Kubernetes (including EKS), use [kubernetes.md](kubernetes.md) instead.
 
-The service is an ECS service of the `rpa-browser` image (Playwright's run-server behind the RPA token gate) on Fargate, behind an internal Network Load Balancer. Each task serves a fixed number of browser sessions (4 by default), protects itself from scale-in while sessions are open, and scales on session utilisation through CloudWatch. n8n's workers connect to it through the **RPA Browser** credential in Browser Server mode. Chromium never runs inside an n8n task.
+The service is an ECS service of the `rpa-browser` image (Playwright's run-server behind the RPA token gate) on Fargate, behind an internal Network Load Balancer. Each task serves a fixed number of browser sessions (4 by default), protects itself from scale-in while sessions are open, and scales on sessions in use plus runs waiting through CloudWatch. n8n's workers connect to it through the **RPA Browser** credential in Browser Server mode. Chromium never runs inside an n8n task.
 
 What's in the repository:
 
@@ -183,15 +183,22 @@ Every RPA run holds one browser session from its first step to its last, and eac
 
 **What it costs.** Each scale-in, and each deployment or rollback batch, takes about the deregistration delay extra, 11 minutes by default, even for idle tasks. Lower `deregistration_delay_seconds` for faster deployments; protection, not the delay, keeps busy tasks running.
 
-**Scaling.** Each gate prints one CloudWatch EMF line a minute (namespace `RPA/Browser`, metrics `SessionsActive` and `SessionsCapacity`, dimension `ServiceName = <cluster>/<name>`). Target tracking holds `100 × active / capacity` at `target_utilization_percent` (70). Draining tasks report 0 and 0. When every task is draining, capacity is 0, the division drops the datapoint, and target tracking does nothing until a serving task reports. The scale-in cooldown is `max(300, deregistration delay + 180)`, 840 s by default; scale-out's is 60 s.
+**Scaling.** The service scales on sessions in use plus runs waiting. A run that finds every session in use waits up to its **Options → Wait for a Free Browser Session** and asks again about once a second. The gate answers each ask `busy` and counts it. Each gate prints one CloudWatch EMF line a minute: namespace `RPA/Browser`, dimension `ServiceName = <cluster>/<name>`, and three metrics, `SessionsActive`, `SessionsCapacity` and `CapacityRefusals` (the busy refusals since its previous line). Target tracking holds `100 × (active + refused / 60) / capacity` at `target_utilization_percent` (70): the refusals in a minute over 60 are about the runs waiting. The figure goes above 100 while runs wait, so one scale-out can add the tasks they need. A node older than this release asks less often while it waits, so for its runs the waiting figure reads low. Draining tasks report 0, 0 and 0. When every task is draining, capacity is 0, the division drops the datapoint, and target tracking does nothing until a serving task reports. The scale-in cooldown is `max(300, deregistration delay + 180)`, 840 s by default; scale-out's is 60 s.
 
-**Runs that wait for a new task.** A new task serves only some minutes after the service filled up: the gates report once a minute, `AlarmHigh` needs a few datapoints, and Fargate then pulls the image and starts the task. That can take longer than the default wait of 300 s. Set **Options → Wait for a Free Browser Session** to 600 on the Run Steps nodes (and quick operations) that may meet a full service, so their runs wait for the new task instead of failing `busy`.
+**Runs that wait for a new task.** A run waits up to its **Wait for a Free Browser Session** while new tasks start. On ECS a scale-out takes several minutes, in this order:
 
-A deregistering task keeps reporting its capacity until SIGTERM, so utilisation reads low for that window. **Follow-up idea, unverified:** the gate could poll the task metadata endpoint (`${ECS_CONTAINER_METADATA_URI_V4}/task`) and start draining when `DesiredStatus` turns `STOPPED`, which would remove that window. It isn't checked that `DesiredStatus` changes when deregistration starts.
+1. The gates report once a minute and the policy reads one-minute sums, so a minute ends before its figure exists.
+2. `AlarmHigh` must see the figure above the target for its evaluation periods, one minute each. Step 2 of the checks below shows the alarm.
+3. The desired count rises, and Fargate pulls the image and starts the task.
+4. The load balancer sends the task sessions once two health checks 10 s apart have passed.
+
+That can take longer than the default wait of 300 s. Set **Options → Wait for a Free Browser Session** to 600 on the Run Steps nodes (and quick operations) whose runs should ride through a scale-out, so they wait for the new task instead of failing `busy`.
+
+A deregistering task keeps reporting its capacity until SIGTERM, so the figure reads low for that window. **Follow-up idea, unverified:** the gate could poll the task metadata endpoint (`${ECS_CONTAINER_METADATA_URI_V4}/task`) and start draining when `DesiredStatus` turns `STOPPED`, which would remove that window. It isn't checked that `DesiredStatus` changes when deregistration starts.
 
 **Verify scaling after the first apply:**
 
-1. **The metrics appear** within a few minutes of the first task starting: `aws cloudwatch list-metrics --namespace RPA/Browser` lists `SessionsActive` and `SessionsCapacity` with your `ServiceName`. If they don't, see the first item of the checklist.
+1. **The metrics appear** within a few minutes of the first task starting: `aws cloudwatch list-metrics --namespace RPA/Browser` lists `SessionsActive`, `SessionsCapacity` and `CapacityRefusals` with your `ServiceName`. If they don't, see the first item of the checklist.
 2. **The policy and its alarms exist:**
 
    ```sh
@@ -235,7 +242,7 @@ A deregistering task keeps reporting its capacity until SIGTERM, so utilisation 
    unset RPA_BROWSER_TOKEN
    ```
 
-   With 1 task of 4 sessions, N=8 holds 4 at once, then waits on `busy` until a second task is healthy, then opens the other 4. `AlarmHigh` goes to `ALARM` after a few one-minute datapoints above 70 % and the desired count rises: `aws ecs describe-services --cluster <cluster> --services rpa-browser --query 'services[0].desiredCount'`. While the sessions are open, `aws ecs get-task-protection --cluster <cluster> --tasks <task ID>` shows the busy tasks protected. After the script closes its sessions, scale-in waits for `AlarmLow` (about 15 minutes of low utilisation), then the cooldown, and each removed task then waits the deregistration delay.
+   With 1 task of 4 sessions, N=8 holds 4 at once, then waits on `busy` until a second task is healthy, then opens the other 4. `AlarmHigh` goes to `ALARM` after a few one-minute datapoints above 70 % and the desired count rises: `aws ecs describe-services --cluster <cluster> --services rpa-browser --query 'services[0].desiredCount'`. While the sessions are open, `aws ecs get-task-protection --cluster <cluster> --tasks <task ID>` shows the busy tasks protected. After the script closes its sessions, scale-in waits for `AlarmLow` (about 15 minutes of low demand), then the cooldown, and each removed task then waits the deregistration delay.
 
 ## 11. First-apply checklist
 
