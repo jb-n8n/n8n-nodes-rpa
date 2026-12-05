@@ -142,7 +142,7 @@ Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for deskt
 with it every allowed site comes from the credential), **RPA Step Verification** (when Require Signed Steps is on or a
 Signature is set: its public keys check key-pair approvals, and its Legacy HMAC Key checks HMAC ones), **RPA Step
 Signing** (only for HMAC approvals when the verify credential has no Legacy HMAC Key, with a hint to move the key
-there; never read for a key-pair approval), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
+there; never read for a key-pair approval, and when a run does not use it, a hint says to take it off the node), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
 sites its values go to, see [Security](security.md#secret-variables)), and
 **RPA Redis** (optional, needed in queue mode with a Site Login). In version 2 its slot shows once **Share Login
 Breaker Across Workers (RPA Redis)** is on.

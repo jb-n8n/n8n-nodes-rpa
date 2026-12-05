@@ -336,18 +336,29 @@ export async function approvalKeysFor(ctx: NodeContext, engine: Engine, i: numbe
 export const SIGNING_ON_RUN_STEPS =
   'Run Steps checked an HMAC approval (pw-steps/2) with the RPA Step Signing credential attached to it. Put that Signing Key in the Legacy HMAC Key of an RPA Step Verification credential and attach that one instead: Run Steps then holds no key that can approve steps.';
 
+/**
+ * Said once per execution when signed steps run with an RPA Step Signing credential attached to Run Steps that the run
+ * did not use: a key-pair approval (the credential is never read for one), or an HMAC approval checked with the verify
+ * credential's Legacy HMAC Key or met by an Ed25519 credential, which holds no HMAC key.
+ */
+export const SIGNING_NOT_USED =
+  'Run Steps does not use the RPA Step Signing credential attached to it: it checks approvals with RPA Step Verification. Take that credential off this node, so that the workflow that runs a bot does not hold the key that approves it.';
+
 const hintsGiven = new WeakMap<NodeContext, Set<string>>();
 /**
  * The execution hints of a run's approval, each at most once per execution: an HMAC approval (pw-steps/2) runs with
- * hmacDeprecated until acceptHmacUntil (after it the run refuses, and says so); and SIGNING_ON_RUN_STEPS when its key
- * came from RPA Step Signing. A key-pair approval and unsigned steps add none.
+ * hmacDeprecated until acceptHmacUntil (after it the run refuses, and says so); SIGNING_ON_RUN_STEPS when its key came
+ * from RPA Step Signing; and SIGNING_NOT_USED when RPA Step Signing is attached and its key was not used, whatever the
+ * kind of approval. The credential is not read for it: attached is enough. Unsigned steps add none.
  */
 export function approvalHints(ctx: NodeContext, engine: Engine, p: RunStepsParams, keys: ApprovalKeys, now: Date = new Date()): void {
-  if (p.signature.trim() === '' || engine.isKeyPairSignature(p.signature)) return;
+  if (p.signature.trim() === '') return;
+  const hmac = !engine.isKeyPairSignature(p.signature);
   const until = keys.acceptHmacUntil ?? engine.ACCEPT_HMAC_UNTIL;
   const messages = [
-    ...(now.toISOString().slice(0, 10) <= until ? [engine.hmacDeprecated(until)] : []),
+    ...(hmac && now.toISOString().slice(0, 10) <= until ? [engine.hmacDeprecated(until)] : []),
     ...(keys.keyFromSigning ? [SIGNING_ON_RUN_STEPS] : []),
+    ...(!keys.keyFromSigning && credentialId(ctx, CREDENTIALS.signing) !== undefined ? [SIGNING_NOT_USED] : []),
   ];
   let given = hintsGiven.get(ctx);
   if (!given) hintsGiven.set(ctx, (given = new Set()));
