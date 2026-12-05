@@ -1,5 +1,5 @@
 // The migration step: `node src/migrate.mjs` applies the pending migrations with the database settings of the service
-// (the same RPA_CONTROL_DATABASE_* settings, read by config.mjs) and exits 0, or logs one line and exits 1. The image's
+// (the same DATABASE_* settings of the image's prefix, read by config.mjs) and exits 0, or logs one line and exits 1. The image's
 // entrypoint runs it for `migrate` and `migrate-and-serve`. With one role this makes the service's own role the owner of
 // the tables: for production give this step the owner role's settings and the service the runtime role's (README:
 // Database roles).
@@ -20,7 +20,7 @@ export async function runMigrate({ env = process.env, log = createLogger(), proc
     const config = loadConfig(env);
     for (const warning of config.warnings) log.error(warning);
     pool = createPool(config.database, { log });
-    const result = await migrate(pool, { allowAhead: config.database.allowNewerSchema, log: (m) => log.warn(m) });
+    const result = await migrate(pool, { allowAhead: config.database.allowNewerSchema, log: (m) => log.warn(m), role: config.role });
     log.info('migrated', { applied: result.applied.length, current: result.current });
     code = 0;
   } catch (err) {

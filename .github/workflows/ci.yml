@@ -287,10 +287,11 @@ jobs:
           RPA_DOCKER_TESTS: "1"
           RPA_BROWSER_IMAGE: rpa-browser:ci
 
-  # The RPA Control image (images/control): build it for linux/amd64 with plain `docker build` (never pushed), then run
-  # the image's tests against it (images/control/test/image.test.js: non-root, writes only /tmp, no tests or protocol
-  # fixtures inside, a health check, a refusal at start without settings). No database: the service stops at its first
-  # setting. A required check, not a matrix: skipped at job level when the change filter does not need it.
+  # The two images of images/control, RPA Queue (--target queue) and RPA Control (--target control, the default): build
+  # each for linux/amd64 with plain `docker build` (never pushed), then run the image's tests against both
+  # (images/control/test/image.test.js: the role file, non-root, writes only /tmp, no tests or protocol fixtures inside,
+  # a health check, a refusal at start without settings or with the other image's). No database: the service stops at
+  # its first setting. A required check, not a matrix: skipped at job level when the change filter does not need it.
   control-image:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.control_image != 'false') }}
@@ -303,10 +304,13 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Build the image (linux/amd64, not pushed)
-        run: docker build --platform linux/amd64 -t rpa-control:ci images/control
+      - name: Build RPA Queue (target queue; linux/amd64, not pushed)
+        run: docker build --platform linux/amd64 --target queue -t rpa-queue:ci images/control
+      - name: Build RPA Control (target control, the default; linux/amd64, not pushed)
+        run: docker build --platform linux/amd64 --target control -t rpa-control:ci images/control
       - run: node --test images/control/test/image.test.js
         env:
+          RPA_QUEUE_IMAGE: rpa-queue:ci
           RPA_CONTROL_IMAGE: rpa-control:ci
 
   # A desktop run from the RPA node in n8n through RPA Control to a machine and back, on Linux (deploy/test/control-e2e.sh):

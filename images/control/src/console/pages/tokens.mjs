@@ -18,6 +18,10 @@ import { TOKEN_DEFAULTS, TOKEN_ENDED_SQL, TokenRequestError } from '../../tokens
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole, newFormId, spendFormId } from '../session.mjs';
 import { PAGE_SIZE, counted, empty, filters, listQuery, notice, pager, postButton, problem, time } from './ui.mjs';
+import { ROLES } from '../../role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
 
 const BASE = '/console/tokens';
 export const TOKEN_STATES = Object.freeze([
@@ -101,7 +105,7 @@ const whole = (text) => (text === null || text === '' ? undefined : /^[0-9]{1,6}
 /** The page that shows a new token, this once. */
 export function tokenShown(made) {
   return html`${notice(html`<p>The enrollment token for pool <strong>${made.pool}</strong> is made: ${made.uses} ${made.uses === 1 ? 'use' : 'uses'}, until ${time(made.expiresAt)}.</p>`)}
-<p><strong>Copy it now: it is shown this once.</strong> RPA Control keeps only its hash, so nobody can show it again. If you lose it, end it on the list and make a new one.</p>
+<p><strong>Copy it now: it is shown this once.</strong> ${PRODUCT} keeps only its hash, so nobody can show it again. If you lose it, end it on the list and make a new one.</p>
 <p><label for="token">Enrollment token</label><output id="token" class="secret">${made.token}</output></p>
 <p>Give it to the RPA runner's installer on the machines of pool ${made.pool} (its enrollment token). Do not put it in a ticket or a chat.</p>
 <p><a href="${BASE}">Back to enrollment tokens</a></p>`;
@@ -130,7 +134,7 @@ export function tokenPages({ route, pool, log, now }) {
       return ctx.page(400, 'The token was not made', html`${problem(html`<p>${err.message} Nothing was made.</p>`)}${tokenForm({ csrf: ctx.session.csrf, values: { pool: f.get('pool'), uses: f.get('uses'), hours: f.get('hours') } })}<p><a href="${BASE}">Back to enrollment tokens</a></p>`, { current: BASE });
     }
     if (made.error) {
-      return ctx.page(409, 'This form was sent already', problem(html`<p>This form made its token already (the page was reloaded, or the button pressed twice), so no other token was made. The token was shown once, then; RPA Control cannot show it again.</p><p>If you did not copy it, end it on the list and make a new one.</p><p><a href="${BASE}">Back to enrollment tokens</a></p>`), { current: BASE });
+      return ctx.page(409, 'This form was sent already', problem(html`<p>This form made its token already (the page was reloaded, or the button pressed twice), so no other token was made. The token was shown once, then; ${PRODUCT} cannot show it again.</p><p>If you did not copy it, end it on the list and make a new one.</p><p><a href="${BASE}">Back to enrollment tokens</a></p>`), { current: BASE });
     }
     return ctx.page(201, 'Enrollment token made', tokenShown(made), { current: BASE });
   });

@@ -25,8 +25,10 @@
 //   GET  /console/client-keys/<id>/revoke                       the confirm page (admin)
 //   POST /console/client-keys/<id>/revoke                       ends the key (admin)
 //
-// With the machine side off (RPA_CONTROL_MACHINES=off) the form has no Pools field and no Read-only key box, a key that
-// names pools or is read-only is refused (client-keys.mjs machines_off), and every value has no open connection.
+// RPA Queue (no machine side) has no Pools field and no Read-only key box in the form, refuses a key that names pools or
+// is read-only (client-keys.mjs machines_off), and shows no open connection for any value. RPA Control (no new queues)
+// has no Queues field, and refuses a key that names queues (client-keys.mjs queues_moved); the keys it made before
+// with queues stay listed and keep working.
 import { consoleActor, endClientKeyConnections } from '../../admin.mjs';
 import {
   boundClientKey, ClientKeyError, ClientKeyRequestError, createClientKey, findClientKey, MAX_KEY_SCOPE, pageClientKeys,
@@ -35,6 +37,7 @@ import {
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole, newFormId, spendFormId } from '../session.mjs';
 import { PAGE_SIZE, counted, empty, filters, listQuery, notice, pager, postButton, problem, time } from './ui.mjs';
+import { IMAGE_ROLE } from '../../role.mjs';
 
 const BASE = '/console/client-keys';
 
@@ -98,16 +101,19 @@ const expiryField = (value) => html`<div><label for="expires">Expires on</label>
 
 /**
  * The form that makes a key: values as sent (after a refusal), a new form id each time it is shown. machines: false
- * (RPA_CONTROL_MACHINES=off) leaves out the Pools field and the Read-only key box.
+ * (RPA Queue) leaves out the Pools field and the Read-only key box; queues: false (RPA Control) leaves out the Queues
+ * field.
  */
-export function keyForm({ csrf, values = {}, machines = true }) {
+export function keyForm({ csrf, values = {}, machines = true, queues = true, product = IMAGE_ROLE.product }) {
+  const reach = machines && queues ? 'pools and queues' : machines ? 'pools' : 'queues';
   return html`<h2 id="make">Make a client key</h2>
-<p>n8n's RPA Control credential holds it. It reaches only the ${machines ? 'pools and queues' : 'queues'} you name, and is shown once, right after it is made.</p>
+<p>n8n's ${product} credential holds it. It reaches only the ${reach} you name, and is shown once, right after it is made.</p>
 <form class="make" method="post" action="${BASE}" aria-labelledby="make">
 <input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="once" value="${newFormId()}">
 <div><label for="name">Name</label><input id="name" name="name" required maxlength="63" value="${values.name ?? 'n8n'}" aria-describedby="name-help"><span id="name-help" class="muted">For you: which n8n it is for</span></div>
 ${machines ? html`<div><label for="pools">Pools</label><input id="pools" name="pools" maxlength="4096" value="${values.pools ?? ''}" aria-describedby="pools-help"><span id="pools-help" class="muted">Comma-separated, for example finance, hr</span></div>
-` : ''}<div><label for="queues">Queues</label><input id="queues" name="queues" maxlength="4096" value="${values.queues ?? ''}" aria-describedby="queues-help"><span id="queues-help" class="muted">${machines ? 'Comma-separated; may be empty' : 'Comma-separated, for example invoices, orders'}</span></div>
+` : ''}${queues ? html`<div><label for="queues">Queues</label><input id="queues" name="queues" maxlength="4096" value="${values.queues ?? ''}" aria-describedby="queues-help"><span id="queues-help" class="muted">${machines ? 'Comma-separated; may be empty' : 'Comma-separated, for example invoices, orders'}</span></div>
+` : ''}
 <div><label for="audit">Audit key</label><input id="audit" name="audit" type="checkbox" value="on"${values.audit === 'on' ? html` checked` : ''} aria-describedby="audit-help"><span id="audit-help" class="muted">Posts the RPA node's audit events only (audit.clientKeyFile): no pools or queues</span></div>
 ${machines ? html`<div><label for="read-only">Read-only key</label><input id="read-only" name="readOnly" type="checkbox" value="on"${values.readOnly === 'on' ? html` checked` : ''} aria-describedby="read-only-help"><span id="read-only-help" class="muted">Reads the machines and capacity of its pools only (GET /v1/machines, GET /v1/pools): pools, no queues</span></div>
 ` : ''}
@@ -126,10 +132,10 @@ ${expiryField(values.expires)}
 }
 
 /**
- * The list page's body. machines: false with RPA_CONTROL_MACHINES=off (keyForm).
- * @param {{ keys: any[], total: number, query: any, session: { role: string, csrf: string }, connections: (valueId: string) => number, nowMs?: number, machines?: boolean }} data
+ * The list page's body. machines: false in RPA Queue, queues: false in RPA Control (keyForm).
+ * @param {{ keys: any[], total: number, query: any, session: { role: string, csrf: string }, connections: (valueId: string) => number, nowMs?: number, machines?: boolean, queues?: boolean }} data
  */
-export function keysBody({ keys, total, query, session, connections, nowMs = Date.now(), machines = true }) {
+export function keysBody({ keys, total, query, session, connections, nowMs = Date.now(), machines = true, queues = true, product = IMAGE_ROLE.product }) {
   const canChange = hasRole(session.role, CONSOLE_RIGHTS['client-keys.create']);
   const rows = keys.map((k) => {
     const s = keyState(k, nowMs);
@@ -142,13 +148,13 @@ ${canChange ? html`<td class="actions">${keyActions(k, session, nowMs)}</td>` : 
   });
   const filtered = query.prefix !== '' || query.state !== undefined;
   const table = keys.length === 0
-    ? empty(filtered, 'There are no client keys yet. n8n needs one to run desktop bots through RPA Control.', 'No client key matches this search.', total)
+    ? empty(filtered, `There are no client keys yet. n8n needs one to run desktop bots through ${product}.`, 'No client key matches this search.', total)
     : html`<div class="scroll"><table>
 <caption>Client keys, newest first${filtered ? ', matching the search' : ''}. A key itself is never shown here: only the ids of its values.</caption>
 <thead><tr><th scope="col">Name</th><th scope="col">ID</th><th scope="col">Pools</th><th scope="col">Queues</th><th scope="col">Made</th><th scope="col">Values</th><th scope="col">State</th>${canChange ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
 </table></div>`;
-  const make = canChange ? keyForm({ csrf: session.csrf, machines }) : html`<p class="muted">You can look; making client keys, adding and ending their values and ending them needs the admin role.</p>`;
+  const make = canChange ? keyForm({ csrf: session.csrf, machines, queues, product }) : html`<p class="muted">You can look; making client keys, adding and ending their values and ending them needs the admin role.</p>`;
   return html`${make}<h2>Keys</h2>${filters({ action: BASE, prefix: query.prefix, state: query.state, states: KEY_STATES, label: 'Name starts with' })}${table}${pager({ action: BASE, page: query.page, total, params: { q: query.prefix, state: query.state } })}`;
 }
 
@@ -156,40 +162,40 @@ ${canChange ? html`<td class="actions">${keyActions(k, session, nowMs)}</td>` : 
 const namesOf = (text) => (text === null || text.trim() === '' ? [] : text.split(',').map((s) => s.trim()).slice(0, MAX_KEY_SCOPE + 1));
 
 /** The page that shows a new key or value, this once. */
-export function keyShown(made, bound, { rotated = false } = {}) {
+export function keyShown(made, bound, { rotated = false, product = IMAGE_ROLE.product } = {}) {
   const what = rotated
     ? html`The client key <strong>${made.name}</strong> has a second value now (<code>${made.value.id}</code>${made.value.expiresAt ? html`, until ${time(made.value.expiresAt)}` : ''}). Both values work until one of them ends.`
     : made.audit ? html`The audit key <strong>${made.name}</strong> is made: it posts the RPA node's audit events and nothing else. Put it in the file the instance policy's audit.clientKeyFile names.`
     : made.readOnly ? html`The read-only key <strong>${made.name}</strong> is made, for pools ${list(made.pools)}${made.expiresAt ? html`, until ${time(made.expiresAt)}` : ''}: it reads their machines and capacity and nothing else.`
     : html`The client key <strong>${made.name}</strong> is made, for pools ${list(made.pools)} and queues ${list(made.queues)}${made.expiresAt ? html`, until ${time(made.expiresAt)}` : ''}.`;
   const next = rotated
-    ? html`<p>Put it into n8n's RPA Control credential in place of the old one. When the list shows no open connection for the old value (<code>${made.oldValue.id}</code>), end it there.</p>`
+    ? html`<p>Put it into n8n's ${product} credential in place of the old one. When the list shows no open connection for the old value (<code>${made.oldValue.id}</code>), end it there.</p>`
     : made.readOnly ? html`<p>Give it to the tool that reads these pools: it sends the part before the @ as a bearer token to the address after it (GET /v1/pools, GET /v1/machines).</p>`
-    : html`<p>Paste it into n8n's RPA Control credential (the key and the one address it belongs to).</p>`;
+    : html`<p>Paste it into n8n's ${product} credential (the key and the one address it belongs to).</p>`;
   return html`${notice(html`<p>${what}</p>`)}
-<p><strong>Copy it now: it is shown this once.</strong> RPA Control keeps only its hash, so nobody can show it again. If you lose it, end it and make a new one.</p>
+<p><strong>Copy it now: it is shown this once.</strong> ${product} keeps only its hash, so nobody can show it again. If you lose it, end it and make a new one.</p>
 <p><label for="key">${rotated ? 'The new value' : 'Client key'}</label><output id="key" class="secret">${bound}</output></p>
 ${next}<p>Do not put it in a ticket or a chat.</p>
 <p><a href="${BASE}">Back to client keys</a></p>`;
 }
 
 /** What ending a key does, exactly. connections: its open connections (all values). */
-export function keyConsequences(k, connections) {
+export function keyConsequences(k, connections, product = IMAGE_ROLE.product) {
   const now = connections === 0
-    ? html`It has no connection to RPA Control now, so none is closed.`
-    : html`It has ${connections} ${connections === 1 ? 'connection' : 'connections'} to RPA Control now (runs waiting for a machine and runs in progress): ${connections === 1 ? 'it is' : 'they are'} closed, and n8n gets an unknown outcome for a run in progress.`;
-  return html`<p>Ending <strong>${k.name}</strong> (<code>${k.id}</code>) turns it off at once and for good, with ${k.values.length === 2 ? 'both its values' : 'its value'}: every n8n credential that holds it stops reaching RPA Control. ${now}</p>
-<p>To go on, make a new key and put it in n8n's RPA Control credential.</p>`;
+    ? html`It has no connection to ${product} now, so none is closed.`
+    : html`It has ${connections} ${connections === 1 ? 'connection' : 'connections'} to ${product} now (runs waiting for a machine and runs in progress): ${connections === 1 ? 'it is' : 'they are'} closed, and n8n gets an unknown outcome for a run in progress.`;
+  return html`<p>Ending <strong>${k.name}</strong> (<code>${k.id}</code>) turns it off at once and for good, with ${k.values.length === 2 ? 'both its values' : 'its value'}: every n8n credential that holds it stops reaching ${product}. ${now}</p>
+<p>To go on, make a new key and put it in n8n's ${product} credential.</p>`;
 }
 
 /** What ending one value of a key does, exactly. */
-export function valueConsequences(k, valueId, connections) {
+export function valueConsequences(k, valueId, connections, product = IMAGE_ROLE.product) {
   const i = k.values.findIndex((v) => v.id === valueId);
   const other = k.values[1 - i];
   const now = connections === 0
     ? html`It has no open connection now, so none is closed.`
     : html`It has ${connections} open ${connections === 1 ? 'connection' : 'connections'} now (runs waiting for a machine and runs in progress): ${connections === 1 ? 'it is' : 'they are'} closed, and n8n gets an unknown outcome for a run in progress.`;
-  return html`<p>Ending ${valueName(k, i)} (<code>${valueId}</code>) of <strong>${k.name}</strong> turns that value off at once and for good: an n8n credential that still holds it stops reaching RPA Control. ${now}</p>
+  return html`<p>Ending ${valueName(k, i)} (<code>${valueId}</code>) of <strong>${k.name}</strong> turns that value off at once and for good: an n8n credential that still holds it stops reaching ${product}. ${now}</p>
 <p>The other value (<code>${other.id}</code>) keeps working, and the key keeps its pools and queues.</p>`;
 }
 
@@ -198,20 +204,23 @@ export function valueConsequences(k, valueId, connections) {
  * @param {{ route: Function, pool: any, config: any, log: any, workerLeg: any, now: () => number }} deps
  */
 export function keyPages({ route, pool, config, log, workerLeg, now }) {
-  const machines = config.machines !== 'off';
-  // With the machine side off there is no worker leg, and so no open connection.
+  const role = config.role ?? IMAGE_ROLE;
+  const machines = role.machines;
+  const product = role.product;
+  const queues = role.newQueues;
+  // In RPA Queue there is no worker leg, and so no open connection.
   const connections = (valueId) => (workerLeg === undefined ? 0 : workerLeg.valueConnections(valueId));
   const keyConnections = (k) => k.values.reduce((n, v) => n + connections(v.id), 0);
   const back = html`<p><a href="${BASE}">Back to client keys</a></p>`;
   const refused = (ctx, title, err) => ctx.page(err.status, title, problem(html`<p>${refusal(err)} Nothing was changed.</p>${back}`), { current: BASE });
-  const sentAlready = (ctx, what) => ctx.page(409, 'This form was sent already', problem(html`<p>This form made its ${what} already (the page was reloaded, or the button pressed twice), so nothing else was made. It was shown once, then; RPA Control cannot show it again.</p><p>If you did not copy it, end it on the list and make a new one.</p>${back}`), { current: BASE });
+  const sentAlready = (ctx, what) => ctx.page(409, 'This form was sent already', problem(html`<p>This form made its ${what} already (the page was reloaded, or the button pressed twice), so nothing else was made. It was shown once, then; ${product} cannot show it again.</p><p>If you did not copy it, end it on the list and make a new one.</p>${back}`), { current: BASE });
   const notFound = (ctx) => ctx.page(404, 'No such client key', problem(html`<p>${REFUSALS.not_found}</p>${back}`), { current: BASE });
 
   route('GET', BASE, { role: CONSOLE_RIGHTS.view }, async (req, res, ctx) => {
     const query = listQuery(ctx.query, { states: KEY_STATES.map(([v]) => v) });
     if (query.problem) return ctx.page(400, 'Client keys', problem(html`<p>${query.problem}</p><p><a href="${BASE}">Show all client keys</a></p>`), { current: BASE });
     const { total, keys } = await pageClientKeys(pool, { prefix: query.prefix, state: query.state, limit: PAGE_SIZE, offset: query.offset });
-    return ctx.page(200, counted('Client keys', total), keysBody({ keys, total, query, session: ctx.session, connections, nowMs: now(), machines }), { current: BASE });
+    return ctx.page(200, counted('Client keys', total), keysBody({ keys, total, query, session: ctx.session, connections, nowMs: now(), machines, queues, product }), { current: BASE });
   });
 
   route('POST', BASE, { role: CONSOLE_RIGHTS['client-keys.create'] }, async (req, res, ctx) => {
@@ -222,17 +231,18 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
       made = await createClientKey(pool, {
         name: f.get('name') ?? '', pools: namesOf(f.get('pools')), queues: namesOf(f.get('queues')), audit: f.get('audit') === 'on', readOnly: f.get('readOnly') === 'on',
         expiresAt: expiryOf(expires),
-        by: consoleActor(ctx.session), guard: (client) => spendFormId(client, ctx.secret, f.get('once')), now: now(), machines,
+        by: consoleActor(ctx.session), guard: (client) => spendFormId(client, ctx.secret, f.get('once')), now: now(), machines, newQueues: queues,
       });
     } catch (err) {
       if (err instanceof ClientKeyError && err.code === 'form_used') return sentAlready(ctx, 'key');
-      const machinesOff = err instanceof ClientKeyError && err.code === 'machines_off';
-      if (!(err instanceof ClientKeyRequestError) && !machinesOff) throw err;
+      // The role's refusals (machines_off, queues_moved) are shown with the form, as a wrong field is.
+      const roleRefused = err instanceof ClientKeyError && (err.code === 'machines_off' || err.code === 'queues_moved');
+      if (!(err instanceof ClientKeyRequestError) && !roleRefused) throw err;
       const message = err.field === 'expiresAt' ? 'The expiry must be a day after today.' : err.message;
-      return ctx.page(machinesOff ? err.status : 400, 'The key was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${keyForm({ csrf: ctx.session.csrf, values: { name: f.get('name'), pools: f.get('pools'), queues: f.get('queues'), audit: f.get('audit'), readOnly: f.get('readOnly'), expires }, machines })}${back}`, { current: BASE });
+      return ctx.page(roleRefused ? err.status : 400, 'The key was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${keyForm({ csrf: ctx.session.csrf, values: { name: f.get('name'), pools: f.get('pools'), queues: f.get('queues'), audit: f.get('audit'), readOnly: f.get('readOnly'), expires }, machines, queues, product })}${back}`, { current: BASE });
     }
     log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
-    return ctx.page(201, 'Client key made', keyShown(made, boundClientKey(made.secret, config.publicHosts[0])), { current: BASE });
+    return ctx.page(201, 'Client key made', keyShown(made, boundClientKey(made.secret, config.publicHosts[0]), { product }), { current: BASE });
   });
 
   route('GET', { prefix: `${BASE}/` }, { role: CONSOLE_RIGHTS['client-keys.revoke'] }, async (req, res, ctx) => {
@@ -242,7 +252,7 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
     if (k === undefined) return notFound(ctx);
     if (k.revokedAt !== null) return refused(ctx, `${k.name} is ended`, new ClientKeyError('key_revoked'));
     if (p.action === 'revoke') {
-      return ctx.page(200, `End ${k.name}?`, html`${keyConsequences(k, keyConnections(k))}
+      return ctx.page(200, `End ${k.name}?`, html`${keyConsequences(k, keyConnections(k), product)}
 <div class="buttons">${postButton({ action: `${BASE}/${k.id}/revoke`, label: `End ${k.name}`, csrf: ctx.session.csrf, danger: true })}<a href="${BASE}">Cancel</a></div>`, { current: BASE });
     }
     if (p.action === 'rotate') {
@@ -252,7 +262,7 @@ ${rotateForm({ csrf: ctx.session.csrf, k })}<p><a href="${BASE}">Cancel</a></p>`
     }
     if (!k.values.some((v) => v.id === p.valueId)) return notFound(ctx);
     if (k.values.length === 1) return lastValue(ctx, k);
-    return ctx.page(200, `End this value of ${k.name}?`, html`${valueConsequences(k, p.valueId, connections(p.valueId))}
+    return ctx.page(200, `End this value of ${k.name}?`, html`${valueConsequences(k, p.valueId, connections(p.valueId), product)}
 <div class="buttons">${postButton({ action: `${BASE}/${k.id}/values/${p.valueId}/revoke`, label: 'End this value', csrf: ctx.session.csrf, danger: true })}<a href="${BASE}">Cancel</a></div>`, { current: BASE });
   });
 
@@ -276,7 +286,7 @@ ${rotateForm({ csrf: ctx.session.csrf, k })}<p><a href="${BASE}">Cancel</a></p>`
           return ctx.page(400, 'No value was added', html`${problem(html`<p>The expiry must be a day after today. Nothing was made.</p>`)}${rotateForm({ csrf: ctx.session.csrf, k, values: { expires } })}${back}`, { current: BASE });
         }
         log.info('client key rotated', { clientKeyId: rotated.id, valueId: rotated.value.id });
-        return ctx.page(201, 'Second value made', keyShown(rotated, boundClientKey(rotated.secret, config.publicHosts[0]), { rotated: true }), { current: BASE });
+        return ctx.page(201, 'Second value made', keyShown(rotated, boundClientKey(rotated.secret, config.publicHosts[0]), { rotated: true, product }), { current: BASE });
       }
       if (p.action === 'revoke-value') {
         const done = await revokeClientKeyValue(pool, p.id, p.valueId, { by });

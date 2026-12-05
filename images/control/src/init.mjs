@@ -1,19 +1,18 @@
-// `entrypoint.sh init [--new-certificate] [--host <name>]...`: the first-run files of a single-host RPA Control, made by
-// a one-shot container (a compose init service) before `control` and `control-db` start. It talks to no database and
-// no network and reads no RPA_CONTROL_* setting. The layout is fixed, in three folders so that each container mounts
-// only what it needs (the Dockerfile makes them, owned by the image's user `node`, so that an empty named volume
-// mounted on one is writable by this non-root process):
-//   /var/lib/rpa-control/tls/       tls_cert.pem (the server certificate, then the CA certificate; 0444) and
-//                                   tls_key.pem (0400), for RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE.
-//                                   Read by RPA Control only (the folder is 0700).
-//   /var/lib/rpa-control/database/  database_password (32 random bytes in hex, one line; 0444 in a folder 0755, so that
-//                                   the PostgreSQL container's own user reads it too), for
-//                                   RPA_CONTROL_DATABASE_PASSWORD_FILE and the database's POSTGRES_PASSWORD_FILE. The
-//                                   folder holds nothing else.
-//   /var/lib/rpa-control/ca/        ca.pem (0444), the CA certificate: public, for the RPA Control credential in n8n.
+// `entrypoint.sh init [--new-certificate] [--host <name>]...`: the first-run files of a single-host service (RPA Queue
+// or RPA Control), made by a one-shot container (a compose init service) before the service and its database start. It
+// talks to no database and no network and reads no setting. The layout is fixed by the image's role (role.mjs: the
+// root is /var/lib/rpa-queue or /var/lib/rpa-control, written below as <root>), in three folders so that each
+// container mounts only what it needs (the Dockerfile makes them, owned by the image's user `node`, so that an empty
+// named volume mounted on one is writable by this non-root process):
+//   <root>/tls/       tls_cert.pem (the server certificate, then the CA certificate; 0444) and tls_key.pem (0400), for
+//                     the TLS_CERT_FILE and TLS_KEY_FILE settings. Read by the service only (the folder is 0700).
+//   <root>/database/  database_password (32 random bytes in hex, one line; 0444 in a folder 0755, so that the
+//                     PostgreSQL container's own user reads it too), for the DATABASE_PASSWORD_FILE setting and the
+//                     database's POSTGRES_PASSWORD_FILE. The folder holds nothing else.
+//   <root>/ca/        ca.pem (0444), the CA certificate: public, for the credential in n8n.
 // The certificates are certificates.mjs's: a private CA whose key is never written anywhere, and one server
-// certificate for the --host names (default rpa-control), each a DNS name by the rule of RPA_CONTROL_PUBLIC_HOSTS
-// (config.mjs publicHost), without a port, and no IP address.
+// certificate for the --host names (default the role's host name, rpa-queue or rpa-control), each a DNS name by the
+// rule of the PUBLIC_HOSTS setting (config.mjs publicHost), without a port, and no IP address.
 //
 // It never replaces a file on its own: the database was set up with that password, and n8n trusts that CA. A second
 // run with everything in place changes nothing (it copies ca.pem again from tls_cert.pem when only that one is
@@ -33,12 +32,13 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeCertificates } from './certificates.mjs';
 import { MAX_CERTIFICATE_FILE_BYTES, MAX_PUBLIC_HOSTS, MAX_SECRET_FILE_BYTES, publicHost, readSecretFile } from './config.mjs';
+import { IMAGE_ROLE, PRODUCT } from './role.mjs';
 
-/** Where the three folders are. Fixed: no setting moves them. */
-export const INIT_ROOT = '/var/lib/rpa-control';
+/** Where the three folders are: the role's (role.mjs). Fixed: no setting moves them. */
+export const INIT_ROOT = IMAGE_ROLE.dataRoot;
 export const INIT_USAGE = 'usage: entrypoint.sh init [--new-certificate] [--host <name>]...';
-/** The name the certificate holds when no --host is given: the service's name on the compose network. */
-export const DEFAULT_HOST = 'rpa-control';
+/** The name the certificate holds when no --host is given: the service's name on the compose network (the role's). */
+export const DEFAULT_HOST = IMAGE_ROLE.defaultHost;
 /** A certificate that ends within this many days is reported. */
 export const RENEW_DAYS = 30;
 /** The files' modes. */
@@ -64,7 +64,7 @@ class Refused extends Error {}
 
 const codeOf = (err) => (typeof err?.code === 'string' ? err.code : 'error');
 
-function parse(argv) {
+function parse(argv, role) {
   let renew = false;
   const hosts = [];
   for (let i = 0; i < argv.length; i++) {
@@ -83,7 +83,7 @@ function parse(argv) {
     } else throw new UsageError(`${JSON.stringify(a.slice(0, 40))} is not an argument of init`);
   }
   if (hosts.length > MAX_PUBLIC_HOSTS) throw new UsageError(`init takes at most ${MAX_PUBLIC_HOSTS} --host names`);
-  return { renew, given: hosts.length > 0, hosts: hosts.length > 0 ? hosts : [DEFAULT_HOST] };
+  return { renew, given: hosts.length > 0, hosts: hosts.length > 0 ? hosts : [role.defaultHost] };
 }
 
 /** Whether something is at path (statSync follows a link). */
@@ -93,11 +93,11 @@ function exists(path) {
     return true;
   } catch (err) {
     if (err?.code === 'ENOENT') return false;
-    throw new Refused(`${path} cannot be checked (${codeOf(err)}): give RPA Control's user (node) the folder ${dirname(path)}`);
+    throw new Refused(`${path} cannot be checked (${codeOf(err)}): give ${PRODUCT}'s user (node) the folder ${dirname(path)}`);
   }
 }
 
-/** A file's text, read by the rules RPA Control reads it by (a regular file, at most maxBytes); else a refusal. */
+/** A file's text, read by the rules the service reads it by (a regular file, at most maxBytes); else a refusal. */
 function read(path, maxBytes, fix) {
   try {
     return readSecretFile(path, maxBytes);
@@ -129,7 +129,7 @@ const day = (date) => date.toISOString().slice(0, 10);
 /** What init does with the database password: keep it, or make it. Refuses a file that is not one line of text. */
 function planPassword(f) {
   if (!exists(f.password)) return 'make';
-  const keepIt = 'the database was set up with the password in it, so make it a file RPA Control\'s user (node) can read rather than replace it';
+  const keepIt = `the database was set up with the password in it, so make it a file ${PRODUCT}'s user (node) can read rather than replace it`;
   const text = read(f.password, MAX_SECRET_FILE_BYTES, keepIt).trim();
   if (text === '' || /[\u0000-\u001f\u007f]/.test(text)) {
     throw new Refused(`${f.password} is not one line of text: put back the password the database was set up with (for a new database that holds nothing yet, remove the file and run init again)`);
@@ -152,7 +152,7 @@ function planCertificates(f, { renew, given, hosts }) {
   }
   if (!has.cert) throw new Refused(`${f.key} is there but ${f.cert} is not: ${remake}`);
   if (!has.key) throw new Refused(`${f.cert} is there but ${f.key} is not: ${remake}`);
-  const unreadable = `make it a file RPA Control's user (node) can read, or ${remake}`;
+  const unreadable = `make it a file ${PRODUCT}'s user (node) can read, or ${remake}`;
   const chain = certificatesIn(read(f.cert, MAX_CERTIFICATE_FILE_BYTES, unreadable));
   const keyText = read(f.key, MAX_SECRET_FILE_BYTES, unreadable);
   if (chain.length === 0) throw new Refused(`${f.cert} holds no PEM certificate: ${remake}`);
@@ -176,7 +176,7 @@ function planCertificates(f, { renew, given, hosts }) {
     const copyAgain = `remove it and run init again to copy it from ${f.cert}`;
     const [ca] = certificatesIn(read(f.ca, MAX_CERTIFICATE_FILE_BYTES, copyAgain));
     if (ca === undefined) throw new Refused(`${f.ca} holds no PEM certificate: ${copyAgain}`);
-    if (!issuedBy(leaf, ca)) throw new Refused(`${f.ca} did not issue the certificate in ${f.cert}, so n8n would refuse RPA Control: ${copyAgain}`);
+    if (!issuedBy(leaf, ca)) throw new Refused(`${f.ca} did not issue the certificate in ${f.cert}, so n8n would refuse ${PRODUCT}: ${copyAgain}`);
     return { action: 'keep', leaf, ca, copyCa: false, again };
   }
   if (issuer === undefined || !issuedBy(leaf, issuer)) {
@@ -226,7 +226,7 @@ function writeWhole(path, text, mode) {
     } catch {
       // There was no temporary file, or it is gone.
     }
-    throw new Refused(`cannot write ${path} (${codeOf(err)}): mount a volume at ${dirname(path)} that RPA Control's user (node) can write`);
+    throw new Refused(`cannot write ${path} (${codeOf(err)}): mount a volume at ${dirname(path)} that ${PRODUCT}'s user (node) can write`);
   }
   syncFolder(dirname(path));
 }
@@ -236,7 +236,7 @@ function endingLine(f, leaf, ca, again, now) {
   const ends = Math.min(leaf.validToDate.getTime(), ca.validToDate.getTime());
   const left = ends - now;
   if (left > RENEW_DAYS * DAY_MS) return undefined;
-  const todo = `make a new one with ${again}, then give n8n the new ${f.ca} and start RPA Control again`;
+  const todo = `make a new one with ${again}, then give n8n the new ${f.ca} and start ${PRODUCT} again`;
   if (left <= 0) return `The certificate in ${f.cert} ended on ${day(new Date(ends))}: ${todo}.`;
   const days = Math.ceil(left / DAY_MS);
   return `The certificate in ${f.cert} ends on ${day(new Date(ends))}, in ${days} ${days === 1 ? 'day' : 'days'}: ${todo}.`;
@@ -245,13 +245,15 @@ function endingLine(f, leaf, ca, again, now) {
 /**
  * Runs init. Returns the exit code: 0 done, 1 usage, 2 refused.
  * @param {string[]} argv the words after `init`
- * @param {{ root?: string, err?: (line: string) => void, now?: number }} [options] root: INIT_ROOT (tests pass a folder
- *   of their own); err: where the lines go (stderr); now: ms since 1970 (tests)
+ * @param {{ root?: string, err?: (line: string) => void, now?: number, role?: typeof IMAGE_ROLE }} [options] root:
+ *   INIT_ROOT, the role's (tests pass a folder of their own); err: where the lines go (stderr); now: ms since 1970
+ *   (tests); role: the image's (tests): its default host name, its product name in the lines and the certificates
  */
-export function runInit(argv, { root = INIT_ROOT, err = (line) => process.stderr.write(`${line}\n`), now = Date.now() } = {}) {
+export function runInit(argv, { root, err = (line) => process.stderr.write(`${line}\n`), now = Date.now(), role = IMAGE_ROLE } = {}) {
+  root ??= role.dataRoot;
   let options;
   try {
-    options = parse(argv);
+    options = parse(argv, role);
   } catch (e) {
     if (!(e instanceof UsageError)) throw e;
     err(e.message);
@@ -292,9 +294,9 @@ export function runInit(argv, { root = INIT_ROOT, err = (line) => process.stderr
     writeWhole(f.cert, made.serverCert + made.caCert, INIT_MODES.cert);
     err(`${verb('cert')} ${f.cert}: names ${options.hosts.join(', ')}, valid until ${validUntil}, then the CA certificate that issued it`);
     writeWhole(f.ca, made.caCert, INIT_MODES.ca);
-    err(`${verb('ca')} ${f.ca}: the CA certificate for the CA Certificate field of the RPA Control credential in n8n`);
+    err(`${verb('ca')} ${f.ca}: the CA certificate for the CA Certificate field of the ${PRODUCT} credential in n8n`);
     if (certificates.action === 'replace') {
-      err(`The RPA Control credential in n8n needs the new CA certificate: put the content of ${f.ca} in its CA Certificate field. RPA Control uses the new certificate once it starts again.`);
+      err(`The ${PRODUCT} credential in n8n needs the new CA certificate: put the content of ${f.ca} in its CA Certificate field. ${PRODUCT} uses the new certificate once it starts again.`);
     }
     return EXIT.ok;
   } catch (e) {

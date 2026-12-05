@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { loadMigrations, migrate, MigrationError } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { createControl, createPool, runMain, start } from '../src/server.mjs';
+import { createControl, createPool, runMain, sayQueuesDeprecated, start } from '../src/server.mjs';
+import { QUEUES_DEPRECATED, ROLES } from '../src/role.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { startPgStub } from './pg-stub.js';
 import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
@@ -100,21 +101,48 @@ test('start: with a database at the schema of this build, both listeners serve /
     assert.equal(started.leader, false, 'another replica holds the lease: this one follows, and /healthz is still true');
     assert.equal(started.requirePolicy, false, 'the switches in force: requirePolicy');
     assert.equal(started.approveNewMachines, true, 'the switches in force: approveNewMachines (RPA_CONTROL_APPROVE_NEW_MACHINES=1)');
-    assert.equal(started.machines, 'on', 'the mode that runs: the machine side, by default');
+    assert.equal(started.role, 'control', 'the role that runs: a checkout is RPA Control');
+    assert.equal(entries().some((e) => e.msg === QUEUES_DEPRECATED), false, 'no queue made before: nothing to say about queues');
   } finally {
     await control?.close(100);
     await stub.close();
   }
 });
 
-test('start: with RPA_CONTROL_MACHINES=off the start line says so, /healthz is served, and enrollment is a path that does not exist', { timeout: 10_000 }, async () => {
-  const stub = await startPgStub();
+test('start: a database of the other service is refused before the service starts, in one sentence naming both', { timeout: 10_000 }, async () => {
+  for (const [role, owner, env] of [
+    [ROLES.queue, 'control', { RPA_QUEUE_PUBLIC_HOSTS: 'rpa-queue.example.com', RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url' }],
+    [ROLES.control, 'queue', { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url' }],
+  ]) {
+    const stub = await startPgStub({ owner, leader: 'free' });
+    try {
+      const config = loadConfig(env, { readFile: () => stub.url(), role });
+      const theirs = owner === 'queue' ? 'RPA Queue' : 'RPA Control';
+      await assert.rejects(start(config, { log: memoryLog().log, listen: LOOPBACK }), (err) =>
+        err instanceof MigrationError && err.code === 'owner' &&
+        err.message === `the database belongs to ${theirs}, and this is ${role.product}: RPA Queue and RPA Control each need a database of their own`);
+      assert.equal(stub.queries.some((q) => /leader|INSERT|UPDATE/.test(q)), false, `${role.product} took no lease and wrote nothing`);
+    } finally {
+      await stub.close();
+    }
+  }
+});
+
+test('start: RPA Queue says its role in the start line, serves /healthz, and enrollment is a path that does not exist', { timeout: 10_000 }, async () => {
+  const stub = await startPgStub({ queuesMade: 2, owner: 'queue' });
   const { log, entries } = memoryLog();
   let control;
   try {
-    control = await start(testConfig({ RPA_CONTROL_MACHINES: 'off' }, stub.url()), { log, listen: LOOPBACK });
+    const config = loadConfig(
+      { RPA_QUEUE_PUBLIC_HOSTS: 'rpa-queue.example.com', RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url' },
+      { readFile: () => stub.url(), role: ROLES.queue },
+    );
+    control = await start(config, { log, listen: LOOPBACK });
     const started = entries().find((e) => e.msg === 'started');
-    assert.equal(started.machines, 'off', 'the mode that runs');
+    assert.equal(started.role, 'queue', 'the role that runs');
+    assert.equal('requirePolicy' in started, false, 'no switch of the machine side');
+    assert.equal('approveNewMachines' in started, false);
+    assert.equal(entries().some((e) => e.msg === QUEUES_DEPRECATED), false, 'RPA Queue makes queues: nothing deprecated');
     for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
     assert.equal(control.registry, undefined, 'no machine registry');
     const enroll = await get(control.address('service'), '/v1/enroll', { method: 'POST', body: '{}' });
@@ -123,6 +151,31 @@ test('start: with RPA_CONTROL_MACHINES=off the start line says so, /healthz is s
     await control?.close(100);
     await stub.close();
   }
+});
+
+test('start: RPA Control that holds work queues made before says once that they are deprecated', { timeout: 10_000 }, async () => {
+  const stub = await startPgStub({ queuesMade: 2 });
+  const { log, entries } = memoryLog();
+  let control;
+  try {
+    control = await start(testConfig({}, stub.url()), { log, listen: LOOPBACK });
+    const said = entries().filter((e) => e.msg === QUEUES_DEPRECATED);
+    assert.equal(said.length, 1, 'one line');
+    assert.equal(said[0].level, 'warn');
+    assert.equal(Number(said[0].queues), 2);
+    assert.match(QUEUES_DEPRECATED, /^Work queues inside RPA Control are deprecated: new queues are made in RPA Queue/);
+  } finally {
+    await control?.close(100);
+    await stub.close();
+  }
+});
+
+test('sayQueuesDeprecated: nothing without a queue, and a failed count is logged and changes nothing', async () => {
+  const { log, entries } = memoryLog();
+  await sayQueuesDeprecated({ query: async () => ({ rows: [{ n: 0 }] }) }, log);
+  assert.equal(entries().length, 0);
+  await sayQueuesDeprecated({ query: async () => { throw Object.assign(new Error('gone'), { code: '57P01' }); } }, log);
+  assert.deepEqual(entries().map((e) => e.msg), ['could not count the work queues']);
 });
 
 test('start: the lease connection, once broken, connects again within a renewal\'s second, so the renewal after it fits before the fence', { timeout: 20_000 }, async () => {

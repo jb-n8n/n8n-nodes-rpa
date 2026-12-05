@@ -960,11 +960,16 @@ answer; it answers `503` `not_leader` only when no replica leads or the leader's
 
 ## Without the machine side
 
-An RPA Control started with `RPA_CONTROL_MACHINES=off` holds work queues only. It has no machine leg, worker leg, data
-channel, enrollment, machine list or pool capacity: a request to any of their paths, plain or upgraded, is answered as
-a path that does not exist, `404` with the error `not_found`, before anything of the request is read. A machine takes
-it as any other 4xx (P: it waits and asks again), and a worker as well (S: it stops). The work queues, the review list
-and the audit intake are the same as with the machine side on.
+RPA Queue, the image that holds the work queues, speaks this protocol without the machine side. It has no machine
+leg, worker leg, data channel, enrollment, machine list or pool capacity: a request to any of their paths, plain or
+upgraded, is answered as a path that does not exist, `404` with the error `not_found`, before anything of the request
+is read. A machine takes it as any other 4xx (P: it waits and asks again), and a worker as well (S: it stops). The work
+queues, the review list and the audit intake are the same as in RPA Control.
+
+RPA Control serves the work queues made before, for this release only, and makes no new one: the routes of
+[Work queues](#work-queues) and the review list keep working for them, while its admin API refuses a new queue and a
+client key that reaches one with `409` and the error `queues_moved`. A client points its queue credential at RPA Queue
+for new queues.
 
 ## Resumable data channel
 

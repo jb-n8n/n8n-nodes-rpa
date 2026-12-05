@@ -14,6 +14,10 @@
 // one statement, the page's queue names crossed with the statuses, each count a lateral subquery capped at
 // COUNT_CAP + 1 rows (a queue with more shows "10,000+"), and the oldest ready item a lateral subquery of one row.
 //
+// In RPA Control (role.mjs: no new queues) these pages are there only while it holds a work queue (console.mjs
+// queuesShown; otherwise every path below answers as an unknown console path), and the list says in one line that
+// those queues are deprecated (QUEUES_DEPRECATED).
+//
 //   GET  /console/queues                       the list (viewer)
 //   GET  /console/queues/review?queue=<name>   a queue's items in review (viewer; the Resolve links for an admin)
 //   GET  /console/items/<id>/resolve           the page that says what each choice does (admin)
@@ -22,6 +26,7 @@ import { consoleActor } from '../../admin.mjs';
 import { QUEUE_ITEM_STATUSES } from '../../../protocol/limits.mjs';
 import { foldName, foldSql, prefixPattern } from '../../names.mjs';
 import { RESOLVE_TO, isItemId, reviewReason } from '../../queues.mjs';
+import { QUEUES_DEPRECATED } from '../../role.mjs';
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole } from '../session.mjs';
 import { PAGE_SIZE, counted, empty, listQuery, notice, pager, postButton, problem, queryString, time } from './ui.mjs';
@@ -226,15 +231,19 @@ export function resolveBody(item, { csrf, retentionDays }) {
 
 /**
  * Registers the Queues page, a queue's items in review and the resolve action.
- * @param {{ route: Function, pool: any, log: any, now: () => number, queues: { resolve: Function } }} deps queues: the
- *   service's work queues (queues.mjs createQueues), whose resolve also wakes the claims waiting on the queue
+ * @param {{ route: Function, pool: any, log: any, now: () => number, queues: { resolve: Function }, newQueues?: boolean }} deps
+ *   queues: the service's work queues (queues.mjs createQueues), whose resolve also wakes the claims waiting on the
+ *   queue; newQueues: false in RPA Control (role.mjs), whose list says its queues are deprecated
  */
-export function queuePages({ route, pool, log, now, queues }) {
+export function queuePages({ route: pageRoute, pool, log, now, queues, newQueues = true }) {
+  // Every page here is there only while the console shows the Queues page (console.mjs queuesShown).
+  const route = (method, path, access, handler) => pageRoute(method, path, access, (req, res, ctx) => (ctx.queuesShown === false ? ctx.notFound() : handler(req, res, ctx)));
+  const deprecated = newQueues ? '' : notice(html`<p>${QUEUES_DEPRECATED}</p>`);
   route('GET', BASE, { role: CONSOLE_RIGHTS.view }, async (req, res, ctx) => {
     const query = listQuery(ctx.query, { states: [] });
     if (query.problem) return ctx.page(400, 'Queues', problem(html`<p>${query.problem}</p><p><a href="${BASE}">Show all queues</a></p>`), { current: BASE });
     const { total, queues: list } = await pageQueues(pool, { prefix: query.prefix, limit: PAGE_SIZE, offset: query.offset });
-    return ctx.page(200, counted('Queues', total), queuesBody({ queues: list, total, query, nowMs: now() }), { current: BASE });
+    return ctx.page(200, counted('Queues', total), html`${deprecated}${queuesBody({ queues: list, total, query, nowMs: now() })}`, { current: BASE });
   });
 
   const noQueue = (ctx) => ctx.page(404, 'No such queue', problem(html`<p>There is no queue of this name.</p><p><a href="${BASE}">Back to queues</a></p>`), { current: BASE });

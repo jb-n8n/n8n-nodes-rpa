@@ -25,6 +25,7 @@ import { runMigrate } from '../src/migrate.mjs';
 import { createMetrics, METRIC_NAMES } from '../src/metrics.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { createLeader } from '../src/leader.mjs';
+import { ROLES } from '../src/role.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
@@ -51,7 +52,9 @@ const DB_URL = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_cont
 const SIEM = testCertificate('siem.example.com');
 
 /** The settings, with secret files from a map (no file is read). */
-function settings(env = {}, files = {}) {
+/** Settings read for role (RPA Control unless given): the public host and the database URL file with its prefix, then env. */
+function settings(env = {}, files = {}, role = ROLES.control) {
+  const P = role.settingsPrefix;
   const map = {
     '/run/secrets/db-url': DB_URL,
     '/run/secrets/audit-hmac': HMAC_KEY,
@@ -61,8 +64,9 @@ function settings(env = {}, files = {}) {
     ...files,
   };
   return loadConfig(
-    { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url', ...env },
+    { [`${P}PUBLIC_HOSTS`]: 'rpa.example.com', [`${P}DATABASE_URL_FILE`]: '/run/secrets/db-url', ...env },
     {
+      role,
       readFile: (path) => {
         if (Object.hasOwn(map, path)) return map[path];
         throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -886,9 +890,20 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       assert.equal((await call(admin, 'GET', '/v1/admin/tokens', { key: issueSecret('adminKey').secret })).status, 401);
       await until(async () => (await outbox(pool, "event->>'event' = 'machine.disconnect'")).length > 0, 5000, 'the disconnect');
       await control.audit.flushRefused();
-      // The work queues: a business failure, a system failure after a write (review), an admin's resolve, a peek.
-      assert.equal((await call(admin, 'POST', '/v1/admin/queues', { body: { name: 'invoices' } })).status, 201);
-      const queueKey = await call(admin, 'POST', '/v1/admin/client-keys', { body: { name: 'n8n-queues', queues: ['invoices'] } });
+      // The work queues: a business failure, a system failure after a write (review), an admin's resolve, a peek. The
+      // queue and its key are made in RPA Queue (RPA Control makes neither) on the same database; RPA Control serves them.
+      const queueSide = createControl({
+        config: settings({ RPA_QUEUE_ADMIN_KEY_FILE: '/run/secrets/admin-key', RPA_QUEUE_ADMIN_KEY_EXPIRES: FUTURE }, {}, ROLES.queue),
+        pool, log: memoryLog().log, deliverAudit: false,
+      });
+      await queueSide.listen(LOOPBACK);
+      let queueKey;
+      try {
+        assert.equal((await call(queueSide.address('admin'), 'POST', '/v1/admin/queues', { body: { name: 'invoices' } })).status, 201);
+        queueKey = await call(queueSide.address('admin'), 'POST', '/v1/admin/client-keys', { body: { name: 'n8n-queues', queues: ['invoices'] } });
+      } finally {
+        await queueSide.close(0);
+      }
       assert.equal(queueKey.status, 201);
       const qk = queueKey.json.clientKey.split('@')[0];
       assert.equal((await call(service, 'POST', '/v1/queues/invoices/items', { key: qk, body: { items: [{ payload: {} }, { payload: {} }] } })).status, 200);

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The work queues under load and under failure (images/control/test/load/queue-load.mjs measures; this starts and ends
 # the stack). The stack is the RPA Control load test's (deploy/test/control-load.sh): docker-compose.yml,
-# docker-compose.queue.yml and deploy/test/control-e2e.compose.yml, profile desktop, with only RPA Control, its database
-# and the round-robin balancer in front, plus queue-load.compose.yml here (the database is PostgreSQL 17). It starts
-# one replica; the failover phase adds the second. The secrets, the private CA and RPA Control's certificate are made
-# here as that test makes them.
+# docker-compose.queue.yml and deploy/test/control-e2e.compose.yml, profile desktop, with only its `control` service, its
+# database and the round-robin balancer in front, plus queue-load.compose.yml here, which makes that service the RPA
+# Queue image (the Dockerfile's target queue, RPA_QUEUE_* settings) and the database PostgreSQL 17. It starts one
+# replica; the failover phase adds the second. The secrets, the private CA and the service's certificate are made here
+# as that test makes them (the compose stack's RPA_CONTROL_* variables of the env file only fill in the file).
 #
 # Usage: images/control/test/load/queue-load.sh   (needs docker with compose v2, node 22 and openssl; no npm package)
 # Settings (environment): the sizes and phases of queue-load.mjs (RPA_QLOAD_*); RPA_QLOAD_PROJECT, the compose project
@@ -84,7 +85,7 @@ chmod 644 "$work/machine/ca.pem"
 started=1
 compose build control
 compose up -d --no-build --wait --wait-timeout 300 --scale control=1 control control-lb \
-  || { echo "queue-load: RPA Control, its database and the balancer did not come up healthy" >&2; exit 2; }
+  || { echo "queue-load: RPA Queue, its database and the balancer did not come up healthy" >&2; exit 2; }
 postgres="$(compose exec -T control-db postgres --version)"
 echo "$postgres"
 

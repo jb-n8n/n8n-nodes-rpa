@@ -1,8 +1,9 @@
 // The admin console on the admin listener: sign-in with single sign-on, the session, the role check and CSRF
 // protection, the home page, and the pages (pages/: Machines, Enrollment tokens, Client keys, Queues, Sessions; each file lists
 // its paths and roles). The console exists only when single sign-on is configured
-// (config.console, the RPA_CONTROL_OIDC_* settings and RPA_CONTROL_CONSOLE_URL); otherwise no /console path is
-// registered and every one answers 404. It is never on the service listener (http.mjs keeps /console off it).
+// (config.console, the OIDC_* settings and CONSOLE_URL); otherwise no /console path is registered and every one
+// answers 404. It is never on the service listener (http.mjs keeps /console off it). Its title and texts name the
+// product of the image (role.mjs: RPA Queue or RPA Control).
 //
 //   GET  /console              who is signed in, with which role, the pages, and a sign-out button (any role)
 //   GET  /console/login        starts a sign-in (?return=<a /console path>) and sends the browser to the provider
@@ -11,8 +12,12 @@
 //   GET  /console/signed-out   the page after sign-out (it does not sign in again by itself)
 //   GET  /console/console.css  the stylesheet
 //
-// With the machine side off (RPA_CONTROL_MACHINES=off) there is no Machines or Enrollment tokens page, no link to them
-// and no line about machines waiting for approval; their paths are answered as any other unknown console path.
+// RPA Queue has no machine side: there is no Machines or Enrollment tokens page, no link to them and no line about
+// machines waiting for approval; their paths are answered as any other unknown console path.
+//
+// RPA Control makes no new work queue: its Queues page and the links to it (the home page, the navigation) are there
+// only while it holds at least one queue (made before, on 0.3.0), read at each request (queuesShown); without one the
+// Queues paths are answered as any other unknown console path. The page then says the queues are deprecated.
 //
 // The pages register through route(method, path, { role }, handler) and get, in this order: a session (no session:
 // a GET goes to sign-in and comes back, anything else answers 401), for any method but GET, HEAD and OPTIONS the
@@ -47,6 +52,20 @@ import { SIGN_IN_COOKIE, SIGN_IN_MS, SignInRefused, VERIFIED_REASONS, createOidc
 import { waitingLine } from './pages/machines.mjs';
 import { consolePages } from './pages/pages.mjs';
 import { ABSOLUTE_MS, CONSOLE_RIGHTS, SESSION_COOKIE, cookieValue, createSession, deleteSession, hasRole, hostCookie, loadSession } from './session.mjs';
+import { IMAGE_ROLE } from '../role.mjs';
+
+/** The page of an unknown console path, in the frame of the service named product. */
+const notFoundPage = (product) => renderPage('Not found', html`<p>There is no such page. Go to the <a href="/console">console</a>.</p>`, { product });
+
+/**
+ * Whether the console shows the Queues page and its links: always in RPA Queue; in RPA Control (role.newQueues false)
+ * only while at least one work queue exists.
+ */
+export async function queuesShown(pool, role) {
+  if (role.newQueues) return true;
+  const { rows } = await pool.query('SELECT EXISTS (SELECT 1 FROM queues) AS any');
+  return rows[0]?.any === true;
+}
 
 export { escapeHtml, html, htmlText, renderPage } from './html.mjs';
 
@@ -141,13 +160,19 @@ const userOf = (s) => ({ subject: s.subject, name: s.name, role: s.role });
  *   audit: { emit: Function }, registry?: any, workerLeg?: any, queues?: any, now?: () => number }} options pool: where the console
  *   writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and
  *   connect); registry and workerLeg: the machine leg's registry and the worker leg, which the pages read live state
- *   from and whose connections an action ends (pages/pages.mjs; both undefined with config.machines 'off'); queues: the work queues (queues.mjs createQueues),
- *   whose resolve the Queues page calls (without them there is no Queues page)
+ *   from and whose connections an action ends (pages/pages.mjs; both undefined in RPA Queue); queues: the work queues
+ *   (queues.mjs createQueues), whose resolve the Queues page calls (without them there is no Queues page). config.role:
+ *   the image's when the config has none.
  */
 export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, queues, now = Date.now }) {
   const settings = config.console;
   if (settings === undefined) return undefined;
-  const machines = config.machines !== 'off';
+  // The service the console belongs to: every page takes its name and its sections from here, never from the image.
+  const role = config.role ?? IMAGE_ROLE;
+  const machines = role.machines;
+  const PRODUCT = role.product;
+  /** A page in the console's frame, named for this service. */
+  const page = (title, body, options = {}) => renderPage(title, body, { ...options, product: PRODUCT });
   const oidc = createOidc({ settings, now });
   const clearSession = hostCookie(SESSION_COOKIE, '', 0);
   const clearSignIn = hostCookie(SIGN_IN_COOKIE, '', 0);
@@ -227,10 +252,11 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
    * ctx.redirect(location).
    * @param {string} method
    * @param {string | { prefix: string }} path under /console
-   * @param {{ role: 'viewer' | 'operator' | 'admin' }} access the least role the page needs
+   * @param {{ role: 'viewer' | 'operator' | 'admin' }} access the least role the page needs (a person's role, not the
+   *   service's: kept apart from `role` above under the name `access`)
    */
-  function route(method, path, { role }, handler) {
-    if (!['viewer', 'operator', 'admin'].includes(role)) throw new TypeError(`a console route needs a role, not ${role}`);
+  function route(method, path, { role: access }, handler) {
+    if (!['viewer', 'operator', 'admin'].includes(access)) throw new TypeError(`a console route needs a role, not ${access}`);
     admin.route(method, path, async (req, res, ctx) => {
       const presented = cookieValue(req, SESSION_COOKIE);
       const found = await loadSession(pool, presented);
@@ -238,17 +264,19 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
       if (found === undefined || found.ended) {
         const cookies = presented === undefined ? [] : [clearSession];
         if (safeMethod) return redirect(res, `/console/login?return=${encodeURIComponent(localReturnPath(req.url))}`, cookies);
-        return send(res, 401, renderPage('Signed out', html`<p>Your session has ended. <a href="/console/login">Sign in again</a>.</p>`), { cookies });
+        return send(res, 401, page('Signed out', html`<p>Your session has ended. <a href="/console/login">Sign in again</a>.</p>`), { cookies });
       }
       const session = found;
       const shown = { ...userOf(session), csrf: csrfToken(session.secret) };
-      const framed = (title, body) => renderPage(title, body, { session: shown, machines });
+      // Whether this page's frame links the Queues page (RPA Control: only while a work queue exists).
+      const withQueues = queues !== undefined && await queuesShown(pool, role);
+      const framed = (title, body) => page(title, body, { session: shown, machines, queues: withQueues });
       let form;
       if (!safeMethod) {
         form = await readForm(req);
         if (typeof form === 'number') return send(res, form, framed('Not accepted', html`<p>The console takes a form of at most 64 KiB here.</p>`));
         if (!csrfAllowed(req, form, session.secret, settings.url)) {
-          refused(session, 'csrf', role, ctx, req.method);
+          refused(session, 'csrf', access, ctx, req.method);
           return send(res, 403, framed('Not allowed', html`<p class="problem">This request did not come from a console page, so nothing was changed. Go back to the <a href="/console">console</a> and try again.</p>`));
         }
       }
@@ -259,14 +287,18 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
         send(res, 403, framed('Not allowed', html`<p class="problem">This needs the ${needed} role; you are signed in as ${session.role}. Nothing was changed.</p><p><a href="/console">Back to the console</a></p>`));
         return false;
       };
-      if (!allowed(role)) return undefined;
+      if (!allowed(access)) return undefined;
       ctx.session = shown;
       /** A further role check for a route that serves actions of several roles (the route's own role is the least). */
       ctx.need = allowed;
       Object.defineProperty(ctx, 'secret', { value: session.secret, enumerable: false });
       ctx.form = form;
       /** A page in the console's frame; current: the section's path for the navigation. */
-      ctx.page = (status, title, body, { current } = {}) => send(res, status, renderPage(title, body, { session: shown, current, machines }));
+      /** Whether the Queues page is there (queuesShown). */
+      ctx.queuesShown = withQueues;
+      /** The answer to an unknown console path, for a page that is not there now. */
+      ctx.notFound = () => send(res, 404, notFoundPage(PRODUCT));
+      ctx.page = (status, title, body, { current } = {}) => send(res, status, page(title, body, { session: shown, current, machines, queues: withQueues }));
       ctx.redirect = (location, cookies) => redirect(res, location, cookies);
       return handler(req, res, ctx);
     });
@@ -281,17 +313,17 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
     } catch (err) {
       if (!(err instanceof SignInRefused)) throw err;
       log.warn('console sign-in cannot start: the identity provider did not answer as expected', { reason: err.reason, error: err.fields.error });
-      return send(res, 502, renderPage('Sign-in is not available', html`<p>RPA Control cannot reach the identity provider just now. Try again in a minute; if it goes on, tell whoever runs RPA Control.</p>`));
+      return send(res, 502, page('Sign-in is not available', html`<p>${PRODUCT} cannot reach the identity provider just now. Try again in a minute; if it goes on, tell whoever runs ${PRODUCT}.</p>`));
     }
     return redirect(res, begun.location, [hostCookie(SIGN_IN_COOKIE, begun.cookie, SIGN_IN_MS / 1000)]);
   });
 
   admin.route('GET', '/console/callback', async (req, res, ctx) => {
-    if (req.method !== 'GET') return send(res, 405, renderPage('Not accepted', html`<p>Open the console to sign in.</p>`));
+    if (req.method !== 'GET') return send(res, 405, page('Not accepted', html`<p>Open the console to sign in.</p>`));
     const wait = blockedFor(ctx.address);
     if (wait > 0) {
       refusedSignIn(new SignInRefused('rate_limited'), ctx.address);
-      return send(res, 429, renderPage('Too many attempts', html`<p>Too many sign-ins from your address did not complete. Wait a minute, then <a href="/console/login">sign in again</a>.</p>`), {
+      return send(res, 429, page('Too many attempts', html`<p>Too many sign-ins from your address did not complete. Wait a minute, then <a href="/console/login">sign in again</a>.</p>`), {
         cookies: [clearSignIn], extra: { 'Retry-After': String(wait) },
       });
     }
@@ -306,14 +338,14 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
       const cookies = [clearSignIn];
       if (VERIFIED_REASONS.includes(err.reason)) {
         const why = err.reason === 'claim_overage'
-          ? html`<p>The identity provider sent a reference instead of your groups (it does so for accounts in very many groups), so RPA Control cannot read your role. Whoever runs RPA Control can give you an app role instead.</p>`
-          : html`<p>Your account has no role for RPA Control (admin, operator or viewer). Ask whoever runs RPA Control to give you one.</p>`;
-        return send(res, 403, renderPage('No access', html`<p>You signed in as ${err.fields.user?.name}, but you have no access to RPA Control.</p>${why}`), { cookies });
+          ? html`<p>The identity provider sent a reference instead of your groups (it does so for accounts in very many groups), so ${PRODUCT} cannot read your role. Whoever runs ${PRODUCT} can give you an app role instead.</p>`
+          : html`<p>Your account has no role for ${PRODUCT} (admin, operator or viewer). Ask whoever runs ${PRODUCT} to give you one.</p>`;
+        return send(res, 403, page('No access', html`<p>You signed in as ${err.fields.user?.name}, but you have no access to ${PRODUCT}.</p>${why}`), { cookies });
       }
       if (err.reason === 'idp_unreachable') {
-        return send(res, 502, renderPage('Sign-in is not available', html`<p>RPA Control cannot reach the identity provider just now.</p>${again}`), { cookies });
+        return send(res, 502, page('Sign-in is not available', html`<p>${PRODUCT} cannot reach the identity provider just now.</p>${again}`), { cookies });
       }
-      return send(res, 400, renderPage('Sign-in did not complete', html`<p>The sign-in could not be completed: it took too long, was started in another browser, or the identity provider refused it.</p>${again}`), { cookies });
+      return send(res, 400, page('Sign-in did not complete', html`<p>The sign-in could not be completed: it took too long, was started in another browser, or the identity provider refused it.</p>${again}`), { cookies });
     }
     const { user, returnPath } = result;
     const secret = await inTransaction(pool, async (c) => {
@@ -334,7 +366,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
     return redirect(res, '/console/signed-out', [clearSession]);
   });
 
-  admin.route('GET', '/console/signed-out', (req, res) => send(res, 200, renderPage('Signed out', html`<p>You are signed out of the RPA Control console.</p><p><a href="/console/login">Sign in</a></p>`)));
+  admin.route('GET', '/console/signed-out', (req, res) => send(res, 200, page('Signed out', html`<p>You are signed out of the ${PRODUCT} console.</p><p><a href="/console/login">Sign in</a></p>`)));
 
   // ---- Pages
 
@@ -344,8 +376,8 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
 <ul>
 ${machines ? html`<li><a href="/console/machines">Machines</a>: which pool has machines free and runs waiting; approve, release and revoke machines, and see what they run.</li>
 <li><a href="/console/tokens">Enrollment tokens</a>: make a token for new machines of a pool, or end one.</li>
-` : ''}<li><a href="/console/client-keys">Client keys</a>: the keys n8n uses to reach RPA Control.</li>
-${queues === undefined ? '' : html`<li><a href="/console/queues">Queues</a>: the work queues, their items in each status, and the items in review.</li>
+` : ''}<li><a href="/console/client-keys">Client keys</a>: the keys n8n uses to reach ${PRODUCT}.</li>
+${!ctx.queuesShown ? '' : html`<li><a href="/console/queues">Queues</a>: the work queues, their items in each status, and the items in review.</li>
 `}<li><a href="/console/sessions">Sessions</a>: who is signed in to the console.</li>
 </ul>`);
   });
@@ -355,7 +387,7 @@ ${queues === undefined ? '' : html`<li><a href="/console/queues">Queues</a>: the
   admin.route('GET', '/console/console.css', (req, res) => send(res, 200, STYLESHEET, { type: 'text/css; charset=utf-8' }));
 
   // Any other GET under /console: a page of its own, with the console's headers (other methods get the listener's 405).
-  admin.route('GET', { prefix: '/console/' }, (req, res) => send(res, 404, renderPage('Not found', html`<p>There is no such page. Go to the <a href="/console">console</a>.</p>`)));
+  admin.route('GET', { prefix: '/console/' }, (req, res) => send(res, 404, notFoundPage(PRODUCT)));
 
   return {
     route,

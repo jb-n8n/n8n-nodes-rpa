@@ -28,6 +28,7 @@ import { CONTROL_LIMITS, AUDIT_LIMITS } from '../protocol/limits.mjs';
 import { matchesFormat, parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { redact } from './log.mjs';
+import { IMAGE_ROLE } from './role.mjs';
 
 /** The numbers of the intake that are RPA Control's own, not the protocol's. */
 export const AUDIT_INTAKE = Object.freeze({
@@ -171,9 +172,11 @@ export async function storeAuditEvents(db, keyId, events, { maxUndelivered = AUD
 /**
  * The route handler (req, res, ctx).
  * @param {{ writes: { connect: Function }, lookupClientKey: (key: string) => Promise<{ id: string, name: string, audit: boolean } | undefined>,
- *   log: any, maxUndelivered?: number }} options writes: the leader's checked writes (leader.fenced)
+ *   log: any, maxUndelivered?: number, role?: typeof IMAGE_ROLE }} options writes: the leader's checked writes
+ *   (leader.fenced); role: the service's (config.role), whose name the messages give (the image's unless given)
  */
-export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered = AUDIT_INTAKE.maxUndeliveredPerKey }) {
+export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered = AUDIT_INTAKE.maxUndeliveredPerKey, role = IMAGE_ROLE }) {
+  const product = role.product;
   return async (req, res, ctx) => {
     // The headers as sent: one given more than once is refused (Node's req.headers keeps the first of some).
     const headers = requestHeaders(req);
@@ -188,7 +191,7 @@ export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered 
       key = await lookupClientKey(presented);
     } catch (err) {
       log.error('could not look up a client key', { error: err });
-      return ctx.error(500, 'internal_error', 'RPA Control could not answer this request.');
+      return ctx.error(500, 'internal_error', `${product} could not answer this request.`);
     }
     if (!key) return ctx.error(401, 'unauthorized', UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
     if (!key.audit) return ctx.error(403, 'forbidden', 'This client key does not post audit events: make an audit key (control key create --audit).');
@@ -214,11 +217,11 @@ export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered 
       if (err?.code === '23514') return ctx.error(413, 'too_large', `An event is at most ${AUDIT_LIMITS.maxEventBytes} bytes as stored.`);
       if (typeof err?.code === 'string' && err.code.startsWith('22')) return ctx.error(400, 'invalid_message', 'An event holds a value that cannot be stored.');
       log.error('could not store audit events', { error: err, clientKeyId: key.id });
-      return ctx.error(500, 'internal_error', 'RPA Control could not answer this request.');
+      return ctx.error(500, 'internal_error', `${product} could not answer this request.`);
     }
     if (result.busy !== undefined) {
       log.warn('an audit key has too many events waiting for delivery: its post was refused', { clientKeyId: key.id, waiting: result.busy, max: maxUndelivered });
-      return ctx.error(429, 'rate_limited', `This audit key has ${result.busy} events waiting for delivery, the most RPA Control keeps for one key: it takes more once the receiver has taken them.`, { 'Retry-After': String(AUDIT_INTAKE.retryAfterSeconds) });
+      return ctx.error(429, 'rate_limited', `This audit key has ${result.busy} events waiting for delivery, the most ${product} keeps for one key: it takes more once the receiver has taken them.`, { 'Retry-After': String(AUDIT_INTAKE.retryAfterSeconds) });
     }
     return ctx.json(200, result);
   };

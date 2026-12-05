@@ -30,15 +30,19 @@ import { nameKey, parseEnrollRequest, signedText, verifySignature } from '../pro
 import { recordEvent } from './audit.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { spendTokenUse } from './tokens.mjs';
+import { ROLES } from './role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
 
 /** The messages of enrollment's refusals: fixed text, never a value the caller sent. */
 export const ENROLL_MESSAGES = Object.freeze({
   token_invalid: 'The enrollment token is unknown, expired or used up.',
-  proof_invalid: "The proof does not verify: sign the enrollment text with the machine's key, for the host name this RPA Control is configured with.",
+  proof_invalid: `The proof does not verify: sign the enrollment text with the machine's key, for the host name this ${PRODUCT} is configured with.`,
   name_taken: 'This machine name belongs to another machine, or to a revoked one an admin has not released. Choose another name, or ask an admin.',
   key_taken: 'This key is enrolled under another name: enroll that name again, or make a new key for this one.',
   machine_revoked: 'This key was revoked and is never accepted again: make a new key.',
-  too_large: 'The enrollment request is larger than RPA Control accepts.',
+  too_large: `The enrollment request is larger than ${PRODUCT} accepts.`,
 });
 
 /** The audience each configured public host name stands for: the port always written, 443 when none is given. */

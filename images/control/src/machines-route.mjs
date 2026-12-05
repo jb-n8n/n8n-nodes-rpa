@@ -18,6 +18,10 @@
 import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { listPools } from './admin.mjs';
 import { foldName } from './names.mjs';
+import { ROLES } from './role.mjs';
+
+// The machine side runs in RPA Control alone (role.mjs: RPA Queue has none), so its texts name RPA Control.
+const PRODUCT = ROLES.control.product;
 
 const UNAUTHORIZED = 'The client key is not valid.';
 
@@ -41,7 +45,7 @@ async function readerOf(req, ctx, lookupClientKey, log) {
     client = await lookupClientKey(key);
   } catch (err) {
     log.error('could not look up a client key', { error: err });
-    ctx.error(500, 'internal_error', 'RPA Control could not answer this request.');
+    ctx.error(500, 'internal_error', `${PRODUCT} could not answer this request.`);
     return undefined;
   }
   if (!client) {

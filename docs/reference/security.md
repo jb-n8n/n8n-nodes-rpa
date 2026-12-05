@@ -897,7 +897,8 @@ the gated keys and the export folder. n8n cannot switch it off.
   - **The RPA Desktop Runner credential** (the direct connection): the runner's token and certificate fingerprint, for
     one machine.
   - **The RPA Control credential's client key** (`rpa_ck_…`): every machine of the pools it names. `control key create`
-    gives it pools (`--pools`), work queues (`--queues`) or both, at least one, and an optional expiry (`--expires`). A
+    gives it pools (`--pools`), work queues (`--queues`, on RPA Queue only) or both, at least one, and an optional
+    expiry (`--expires`). A
     key reaches no pool and no queue it does not name; a key with queues only reaches no machine. `--audit` makes an
     audit key instead: it reaches no pool or queue and only posts the RPA node's audit events (`POST /v1/audit`), and
     RPA Control refuses a key for pools or queues there. `--read-only --pools …` makes a read-only key: it opens no
@@ -915,10 +916,18 @@ the gated keys and the export folder. n8n cannot switch it off.
     `pending` until an admin approves it. It has 1 to 500 uses (1 by default) and lasts 1 to 168 hours (24 by
     default); RPA Control keeps only its SHA-256, and `control token revoke <id>` ends it at once
     ([Enrollment](../../images/control/README.md#enrollment)).
-  - **An RPA Control for work queues only** (`RPA_CONTROL_MACHINES=off`) takes no enrollment and no machine or worker
-    connection, and makes no enrollment token, no key for pools and no read-only key, even for the admin key. Its
-    client keys reach their queues and nothing else
-    ([Machine side off](../../images/control/README.md#machine-side-off)).
+  - **RPA Queue**, the image that holds the work queues, takes no enrollment and no machine or worker connection, and
+    makes no enrollment token, no key for pools and no read-only key, even for the admin key. Its client keys reach
+    their queues and nothing else
+    ([Machine side off](../../images/control/README.md#machine-side-off)). Which of the two an image is, is fixed when
+    it is built (a file root owns, mode 0444): no setting, flag or database row turns RPA Queue into RPA Control.
+    RPA Queue reads only `RPA_QUEUE_` settings and RPA Control only `RPA_CONTROL_` ones, and each refuses to start with
+    the other's, so a setting meant for one never reaches the other. Give each its own admin key, database, secrets and
+    console application: each refuses a database the other migrated first, since on one database the client keys and
+    console sessions of one would be valid at the other.
+  - **RPA Control makes no new work queue** and no client key that reaches one, even for the admin key or a command in
+    its container: a key made on RPA Control reaches machines, and a key made on RPA Queue reaches queues
+    ([Two images](../../images/control/README.md#two-images)). It serves the queues made before for this release.
 - The installer adds the browser beside the runner only with `-WithBrowser`. With it, whoever holds the browser token
   acts as the bot user through the browser, which the runner's policy does not limit. Add it only when your bots need a
   browser on that machine. The [Windows guide](../install/windows.md#who-can-reach-the-ports) says more.
@@ -1137,14 +1146,15 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
   (`429 rate_limited`). Keep **Wait for a Free Machine** as short as your runs allow, give each team a client key of
   its own, and size n8n's workers for the runs that wait as well as those that run ([Capacity](capacity.md)).
 - **The break-glass admin key.** Whoever holds RPA Control's admin key can make enrollment tokens and client keys,
-  approve, release and revoke machines, make work queues, read every queue item's payload and result, resolve items in
-  review, and read the state of audit delivery. A machine enrolled with a token they
+  approve, release and revoke machines, read every queue item's payload and result, resolve items in review, and read
+  the state of audit delivery. RPA Queue's admin key makes work queues and client keys for them, reads their items'
+  payloads and results, and resolves their items in review. A machine enrolled with a token they
   made receives the runs of its pool. Its events name the key, not a person (`actor: "admin-key"`). It is off unless
   set, always expires, is taken only on the admin listener (the loopback by default), and every use is a `key.use`
   event that names the action, written before the action runs; every enrollment is a `machine.enroll` event with
   `alert: true` ([Audit events](audit-events.md#events)). Use the console with single sign-on, which names the person,
   and leave the key off; when you turn it on, give it a short expiry and alert on `key.use`. A key that reaches work
-  queues only can also be made without the admin key, by a person who can run commands inside the RPA Control
+  queues only can also be made without the admin key, by a person who can run commands inside the RPA Queue
   container (`entrypoint.sh queue-key`). That is not a new right: such a person can already read the database password
   file and write any row. The command makes queues and one key for them, nothing else, and writes a
   `client-key.create` event with `actor: "container-command"`, where a row written by hand would leave none

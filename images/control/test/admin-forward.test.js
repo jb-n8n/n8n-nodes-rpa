@@ -11,7 +11,8 @@
 // The caller's address is told apart from the replica's by a trusted proxy: the replica that passes requests on trusts
 // 127.0.0.1, so a caller's X-Forwarded-For is its address there; the leader trusts no proxy. The tests with a database
 // (skipped without RPA_CONTROL_TEST_DATABASE_URL; CI's control-db job runs them, direct and through PgBouncer) use the
-// real lease, leader row, key table and audit outbox.
+// real lease, leader row, key table and audit outbox. Forwarding is the same in both images; the tests whose request
+// makes a work queue run as RPA Queue (role.mjs), since RPA Control makes none, and the others as RPA Control.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -21,6 +22,7 @@ import {
   advertisedAdminAddress, envelopeAad, envelopeKeys, FORWARD, HOP_PATH, open, parseAdminAddress, seal, targetAllowed,
 } from '../src/admin-forward.mjs';
 import { loadConfig } from '../src/config.mjs';
+import { ROLES } from '../src/role.mjs';
 import { migrate } from '../src/db.mjs';
 import { createLeader } from '../src/leader.mjs';
 import { issueSecret } from '../src/secrets.mjs';
@@ -32,18 +34,19 @@ const ADMIN_KEY = issueSecret('adminKey').secret;
 const CALLER = '203.0.113.7';
 const ANY_TARGET = { acceptTarget: () => true };
 
-/** Settings with an admin key; env adds to them. */
-function adminConfig(env = {}) {
+/** Settings with an admin key, read for role (RPA Control unless given); env adds to them, with the role's prefix. */
+function adminConfig(env = {}, role = ROLES.control) {
+  const P = role.settingsPrefix;
   const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, '/run/secrets/admin-key': ADMIN_KEY };
   return loadConfig(
     {
-      RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
-      RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url',
-      RPA_CONTROL_ADMIN_KEY_FILE: '/run/secrets/admin-key',
-      RPA_CONTROL_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
+      [`${P}PUBLIC_HOSTS`]: 'rpa.example.com',
+      [`${P}DATABASE_URL_FILE`]: '/run/secrets/db-url',
+      [`${P}ADMIN_KEY_FILE`]: '/run/secrets/admin-key',
+      [`${P}ADMIN_KEY_EXPIRES`]: '2999-01-01T00:00:00Z',
       ...env,
     },
-    { readFile: (path) => files[path] },
+    { readFile: (path) => files[path], role },
   );
 }
 
@@ -87,11 +90,11 @@ function sharedDatabase() {
 }
 
 /** A replica on the shared database whose leadership the test switches (state.leading); it leads under epoch 1. */
-async function replica(db, name, { leading = false, env = {}, forward = ANY_TARGET } = {}) {
+async function replica(db, name, { leading = false, env = {}, forward = ANY_TARGET, role } = {}) {
   const state = { leading };
   const leader = { holder: `test-host/${name}`, epoch: 1, isLeader: () => state.leading, fenced: db.pool, subscribe: () => () => {}, start: async () => {}, release: async () => {}, close: () => {} };
   const mem = memoryLog();
-  const control = createControl({ config: adminConfig(env), pool: db.pool, log: mem.log, leader, deliverAudit: false, forward });
+  const control = createControl({ config: adminConfig(env, role), pool: db.pool, log: mem.log, leader, deliverAudit: false, forward });
   await control.listen(LOOPBACK);
   const admin = control.address('admin');
   const requests = () => mem.entries().filter((e) => e.msg === 'request' && e.path.startsWith('/v1/admin') && e.path !== HOP_PATH).length;
@@ -161,8 +164,8 @@ async function hop(r, bytes) {
 
 test('an admin request to the replica that does not lead is answered by the leader, body and all', async () => {
   const db = sharedDatabase();
-  const a = await replica(db, 'a', { leading: true });
-  const b = await replica(db, 'b');
+  const a = await replica(db, 'a', { leading: true, role: ROLES.queue });
+  const b = await replica(db, 'b', { role: ROLES.queue });
   try {
     leads(db, a);
     const list = await call(b.admin, 'GET', '/v1/admin/queues');
@@ -175,10 +178,10 @@ test('an admin request to the replica that does not lead is answered by the lead
     assert.equal(a.requests(), 2, 'the leader ran both');
     // /healthz and /metrics stay local.
     assert.equal((await call(b.admin, 'GET', '/healthz', { key: null })).status, 200);
-    assert.match((await call(b.admin, 'GET', '/metrics', { key: null })).text, /^rpa_control_leader 0$/m);
+    assert.match((await call(b.admin, 'GET', '/metrics', { key: null })).text, /^rpa_queue_leader 0$/m);
     assert.equal(a.requests(), 2);
     // The service listener does not pass anything on.
-    const svc = await call(b.control.address('service'), 'GET', '/v1/machines', { headers: { Authorization: 'Bearer rpa_ck_x' } });
+    const svc = await call(b.control.address('service'), 'POST', '/v1/queues/invoices/items', { body: { items: [] }, headers: { Authorization: 'Bearer rpa_ck_x' } });
     assert.deepEqual([svc.status, JSON.parse(svc.text).error], [503, 'not_leader']);
   } finally {
     await closeAll(a, b);
@@ -258,7 +261,7 @@ test('a wrong admin key is refused through the hop exactly as directly, and the 
 test('the leader refuses a tampered, replayed, other-term, stale, other-key or self-pointing envelope, runs nothing, and says why once a minute', async () => {
   const db = sharedDatabase();
   const clock = { t: Date.now() };
-  const a = await replica(db, 'a', { leading: true, forward: { ...ANY_TARGET, now: () => clock.t } });
+  const a = await replica(db, 'a', { leading: true, forward: { ...ANY_TARGET, now: () => clock.t }, role: ROLES.queue });
   try {
     const keys = envelopeKeys(db.key);
     const good = envelope(db.key, a, { at: clock.t });
@@ -549,13 +552,13 @@ async function withTwo(fn) {
   await withDatabase(async (pool, name) => {
     await migrate(pool, { log: () => {} });
     const made = [];
-    const one = async (label, { env = {}, now } = {}) => {
+    const one = async (label, { env = {}, now, role } = {}) => {
       const p = poolFor(name);
       const l = poolFor(name, 1);
       const mem = memoryLog();
       let address = null;
       const leader = createLeader({ pool: p, leasePool: l, log: mem.log, holder: `test-host/${label}`, adminAddress: () => address, ...(now ? { now } : {}) });
-      const control = createControl({ config: adminConfig(env), pool: p, log: mem.log, leader, deliverAudit: false, forward: ANY_TARGET });
+      const control = createControl({ config: adminConfig(env, role), pool: p, log: mem.log, leader, deliverAudit: false, forward: ANY_TARGET });
       await control.listen(LOOPBACK);
       address = control.address('admin').slice('http://'.length);
       const r = { label, leader, control, mem, admin: control.address('admin'), pools: [p, l] };
@@ -581,8 +584,8 @@ const keyCount = async (db) => Number((await db.query('SELECT count(*) AS n FROM
 
 test('database: the leader writes its admin address with the lease and makes the key once; the other replica passes requests on to it', { skip: dbSkip, timeout: 30_000 }, async () => {
   await withTwo(async ({ db, one }) => {
-    const a = await one('a');
-    const b = await one('b', { env: { RPA_CONTROL_TRUSTED_PROXIES: '127.0.0.1' } });
+    const a = await one('a', { role: ROLES.queue });
+    const b = await one('b', { env: { RPA_QUEUE_TRUSTED_PROXIES: '127.0.0.1' }, role: ROLES.queue });
     await a.leader.tick();
     await b.leader.tick();
     assert.equal(a.leader.isLeader(), true);
