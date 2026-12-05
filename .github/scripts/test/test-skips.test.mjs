@@ -53,6 +53,7 @@ const SKIPS = [
   ['deploy/scripts/test/desktop-testbed.test.mjs', "!PWSH && process.env.RPA_REQUIRE_PWSH !== '1' && '…'", { job: 'ci.yml packages', env: ['RPA_REQUIRE_PWSH', '1'] }],
   ['images/browser/test/container.test.js', 'skip', { job: 'ci.yml browser-image', env: ['RPA_DOCKER_TESTS', '1'] }],
   ['images/browser/test/entrypoint.test.js', 'skip', { job: 'ci.yml browser-image', env: ['RPA_DOCKER_TESTS', '1'] }],
+  ['images/control/test/machines-route.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/migrations.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/migrations.test.js', '!supported', { job: 'ci.yml control-db', why: 'the Postgres 16 and 17 images have the ICU locale provider (the run log shows the test ran)' }],
   ['images/control/test/migrations.test.js', "lowered !== 'ı'", { job: 'ci.yml control-db', why: 'those servers apply the Turkish ICU locale (the run log shows the test ran)' }],
