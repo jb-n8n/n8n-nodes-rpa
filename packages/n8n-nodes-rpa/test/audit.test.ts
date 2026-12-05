@@ -403,6 +403,30 @@ describe('audit: the instance policy', () => {
     expect((await read({ version: 1, services: { control: [] }, audit: { url: 'https://siem.example.com/', hmacKeyFile: KEY_FILE } })).state).toBe('valid');
   });
 
+  it('with services.queue, the audit address may be one of its addresses (RPA Queue), and only the lists that are set count', async () => {
+    const pin = 'cd'.repeat(32);
+    const audit = { url: 'https://rpa.example.com', clientKeyFile: CONTROL_KEY_FILE };
+    // services.queue alone: the address must be one it lists; its fingerprints are kept for the connection.
+    const inQueue = await read({ version: 1, services: { queue: [{ url: 'https://rpa.example.com', fingerprints: [pin] }] }, audit });
+    expect(inQueue.state === 'valid' && inQueue.policy.audit?.pins).toEqual([pin]);
+    expect(reasonOf(await read({ version: 1, services: { queue: [{ url: 'https://other.example.com' }] }, audit }))).toContain(
+      'audit.url is not one of the services.queue addresses: with audit.clientKeyFile the events go to that RPA Queue, and services.queue lists the ones this n8n instance may reach',
+    );
+    // Both set: one of either list.
+    const both = (control: string, queue: string) => read({ version: 1, services: { control: [{ url: control }], queue: [{ url: queue }] }, audit });
+    expect((await both('https://other.example.com', 'https://rpa.example.com')).state).toBe('valid');
+    expect((await both('https://rpa.example.com', 'https://other.example.com')).state).toBe('valid');
+    expect(reasonOf(await both('https://other.example.com', 'https://another.example.com'))).toContain(
+      'audit.url is not one of the services.control or services.queue addresses: with audit.clientKeyFile the events go to that RPA Control or RPA Queue, and those two lists name the ones this n8n instance may reach',
+    );
+    // services.control alone: as before services.queue existed.
+    expect(reasonOf(await read({ version: 1, services: { control: [{ url: 'https://other.example.com' }] }, audit }))).toContain(
+      'audit.url is not one of the services.control addresses: with audit.clientKeyFile the events go to that RPA Control, and services.control lists the ones this n8n instance may reach',
+    );
+    // Neither list: any address, as before.
+    expect((await read({ version: 1, services: { browser: [{ url: 'wss://browser.example.com' }] }, audit })).state).toBe('valid');
+  });
+
   it.each([
     ['both key files', { url: 'https://rpa.example.com', hmacKeyFile: KEY_FILE, clientKeyFile: '/run/secrets/audit-key' }, 'audit has both "hmacKeyFile" and "clientKeyFile"'],
     ['a path after the address', { url: 'https://rpa.example.com/v1/audit', clientKeyFile: '/run/secrets/audit-key' }, 'audit.url must be the address of RPA Control alone'],

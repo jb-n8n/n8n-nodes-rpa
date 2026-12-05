@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Workflow, type INodeParameters, type INodeTypes } from 'n8n-workflow';
 import { ERP_CSV_HEADER, ERP_PASSWORD, ERP_USER, FakeRunner, type FakePolicy } from '../../engine/test/fake-runner.js';
 import { EXPECTED, VARS } from '../../engine/test/fixtures/erp-steps.js';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { fakeEngine, scriptOk } from './fake-engine.js';
@@ -113,9 +114,11 @@ describe('the install guide\'s sample flow', () => {
     expect(apps.map((a) => a.exe)).toContain((steps.app as { exe: string }).exe);
   });
 
-  it('the sample workflow\'s RPA node has the node\'s current version', () => {
-    const version = new Playwright().description.version;
-    expect(runNode().typeVersion).toBe(Math.max(...[version].flat()));
+  it('the sample workflow\'s RPA node has the version the import and the templates write', () => {
+    // NODE_VERSION, one of the node's versions. Version 2.1 differs from 2 only on the work queue operations, which the
+    // sample does not use; the sample moves to it with the templates.
+    expect([new Playwright().description.version].flat()).toContain(NODE_VERSION);
+    expect(runNode().typeVersion).toBe(NODE_VERSION);
   });
 
   it('the policy change the guide has a person type is the sample file', () => {

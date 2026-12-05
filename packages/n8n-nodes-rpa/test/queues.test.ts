@@ -489,9 +489,21 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
   });
 
   it('Send to Review After (Deferrals): sent as maxDeferrals; the output says what RPA Control did, deferred or review', async () => {
-    const field = queueProperties.find((p) => p.name === 'maxDeferrals')!;
-    expect(field).toMatchObject({ displayName: 'Send to Review After (Deferrals)', type: 'number', default: 0, typeOptions: { minValue: 0, maxValue: MAX_DEFERRALS_FIELD, numberPrecision: 0 } });
-    expect(field.displayOptions).toEqual({ show: { operation: ['deferQueueItem'] } });
+    // One definition per version: before 2.1 its text names RPA Control, from 2.1 RPA Queue. Name, type, default and
+    // limits are the same in both, so a stored value means the same on every version.
+    const fields = queueProperties.filter((p) => p.name === 'maxDeferrals');
+    expect(fields).toHaveLength(2);
+    for (const field of fields) {
+      expect(field).toMatchObject({ displayName: 'Send to Review After (Deferrals)', type: 'number', default: 0, typeOptions: { minValue: 0, maxValue: MAX_DEFERRALS_FIELD, numberPrecision: 0 } });
+    }
+    expect(fields.map((f) => f.displayOptions)).toEqual([
+      { show: { operation: ['deferQueueItem'], '@version': [{ _cnd: { lt: 2.1 } }] } },
+      { show: { operation: ['deferQueueItem'], '@version': [{ _cnd: { gte: 2.1 } }] } },
+    ]);
+    expect(fields.map((f) => f.description)).toEqual([
+      'When the item was deferred this often already, RPA Control does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never. Needs RPA Control of this version or later.',
+      'When the item was deferred this often already, RPA Queue does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never.',
+    ]);
     const protocol = await loadControlProtocol();
     expect(MAX_DEFERRALS_FIELD).toBe(protocol.queue.limits.maxDeferrals);
     // Below the limit: deferred.

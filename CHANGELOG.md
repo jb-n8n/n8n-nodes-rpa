@@ -22,6 +22,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   key alone on stdout and writes a `client-key.create` audit event with the actor `container-command`. Whoever can run
   a command in the container can already read the database password, so this is no new right. Pools, read-only keys,
   audit keys, tokens and machines stay with the admin key and the console.
+- A new credential, **RPA Queue**, for the work queue service. On a new node the work queue operations, List Review
+  Items and the RPA Queue Trigger take it (node version 2.1, trigger version 1.1). A workflow saved on 0.3.0 keeps its
+  RPA Control credential on these nodes and works unchanged. The RPA Queue address is `https://` only, and its client
+  key goes only to the address stored with it.
+- Instance policy: `services.queue` lists the RPA Queue addresses this n8n may reach. Without it, an install that set
+  `services.control` keeps that list as the rule for RPA Queue addresses too, so an upgrade does not loosen it. With
+  `audit.clientKeyFile`, `audit.url` may be an address of either list.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
   Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
@@ -139,6 +146,12 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Fixed
 
+- RPA Queue Trigger: items handed out at the instant the trigger stops (a workflow switched off, n8n shutting down)
+  go back to the queue. They stayed in progress until their lock ran out and then waited for a person in review.
+- The RPA node: n8n's rule for which credentials a node uses agrees with what the node reads. n8n now counts RPA
+  Control as in use on List Machines, the work queue operations and List Review Items, as it did on Run Steps through
+  RPA Control, and RPA Step Signing on Sign Steps when a Steps From value from Run Steps is left on the node. Nothing a
+  saved workflow stores changes.
 - RPA Control: a claim on a work queue (`/v1/queues/<queue>/next`) whose replica stopped leading during the claim's
   first try was answered with an empty list. It is answered `503 not_leader`, as a claim that waited is, so the
   client asks the replica that leads at once.

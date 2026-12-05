@@ -44,7 +44,7 @@ export const REQUIRE_POLICY_FIELD = 'requireInstancePolicy';
 export const POLICY_VERSION = 1;
 /** The largest policy, in bytes: room for 1,024 trusted keys written as PEM. */
 export const MAX_POLICY_BYTES = 262_144;
-/** At most this many entries in services.browser and in services.control. */
+/** At most this many entries in services.browser, services.control and services.queue. */
 export const MAX_SERVICES = 64;
 /** At most this many certificate fingerprints per service. */
 export const MAX_SERVICE_FINGERPRINTS = 16;
@@ -67,7 +67,9 @@ export const MAX_AUDIT_KEY_BYTES = 4096;
  * - to a receiver (hmacKeyFile): its https:// address, and the file that holds the key of their X-RPA-Signature;
  * - through RPA Control (clientKeyFile): its https:// address alone, and the file that holds an audit key
  *   (rpa_ck_…@host[:port], made with control key create --audit), which goes to that address only. RPA Control stores the
- *   events and delivers them with its own. With services.control set, the address must be one of those it lists.
+ *   events and delivers them with its own. RPA Queue takes them the same way (one code base): a browser-only install has
+ *   no RPA Control. With services.control or services.queue set, the address must be one of those the lists that are
+ *   set name (with neither set, any address).
  * The key itself is not here: readInstancePolicy reads the file on every node run and keeps the key where no JSON or
  * message shows it (auditKeyOf).
  */
@@ -82,7 +84,7 @@ export interface AuditPolicy {
   hmacKeyFile?: string;
   /** The absolute path of the file that holds the audit key (via control). */
   clientKeyFile?: string;
-  /** Via control: the certificate fingerprints services.control lists for that address; one must be in its chain. */
+  /** Via control: the certificate fingerprints services.control (or services.queue) lists for that address; one must be in its chain. */
   pins?: readonly string[];
   /** What refuses unless its event was accepted within 5 s. Absent: nothing; an event that is not delivered is counted. */
   required?: AuditRequired;
@@ -106,8 +108,8 @@ export interface InstancePolicy {
    * Writes say (checkSigningRequired). Default false.
    */
   signingRequired: boolean;
-  /** services.browser and services.control; an absent list allows any address, an empty one none. */
-  services: { browser?: readonly AllowedService[]; control?: readonly AllowedService[] };
+  /** services.browser, services.control and services.queue; an absent list allows any address, an empty one none. */
+  services: { browser?: readonly AllowedService[]; control?: readonly AllowedService[]; queue?: readonly AllowedService[] };
   /** desktop.direct: false turns direct desktop runners (RPA Desktop Runner) off. Default true. */
   desktopDirect: boolean;
   /**
@@ -499,7 +501,7 @@ const refuse = (problem: string): never => {
 const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'acceptHmacUntil', 'maxApprovalDays', 'audit', 'ai'] as const;
 const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'clientKeyFile', 'required'] as const;
 const SIGNING_KEYS = ['trustedKeys', 'required'] as const;
-const SERVICES_KEYS = ['browser', 'control'] as const;
+const SERVICES_KEYS = ['browser', 'control', 'queue'] as const;
 const SERVICE_KEYS = ['url', 'fingerprints'] as const;
 const DESKTOP_KEYS = ['direct', 'evidence'] as const;
 const EVIDENCE_VALUES = ['on', 'off'] as const;
@@ -644,6 +646,13 @@ function auditFrom(v: Json): AuditPolicy {
   });
 }
 
+/** Why audit.url with audit.clientKeyFile is refused: it is in none of the lists that are set (services.control, services.queue). */
+function auditNotListed(allowed: InstancePolicy['services']): string {
+  if (!allowed.queue) return 'audit.url is not one of the services.control addresses: with audit.clientKeyFile the events go to that RPA Control, and services.control lists the ones this n8n instance may reach';
+  if (!allowed.control) return 'audit.url is not one of the services.queue addresses: with audit.clientKeyFile the events go to that RPA Queue, and services.queue lists the ones this n8n instance may reach';
+  return 'audit.url is not one of the services.control or services.queue addresses: with audit.clientKeyFile the events go to that RPA Control or RPA Queue, and those two lists name the ones this n8n instance may reach';
+}
+
 function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   const top = objectAt(root, '', TOP_KEYS);
   const version = top.get('version');
@@ -710,11 +719,14 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   }
   const auditKey = top.get('audit');
   let audit = auditKey === undefined ? undefined : auditFrom(auditKey);
-  if (audit?.via === 'control' && allowed.control) {
-    // The audit key goes to RPA Control as the RPA Control credential's client key does: to an address the policy allows.
+  if (audit?.via === 'control' && (allowed.control || allowed.queue)) {
+    // The audit key goes to RPA Control or RPA Queue as their credentials' client keys do: to an address the policy
+    // allows. Only the lists that are set count: with services.control alone it must be one of those, as before
+    // services.queue existed, so a policy written for RPA Control alone is not loosened.
     const host = new URL(audit.url).host;
-    const entry = allowed.control.find((e) => e.origin === `https://${host}` || e.origin === `wss://${host}`);
-    if (!entry) refuse('audit.url is not one of the services.control addresses: with audit.clientKeyFile the events go to that RPA Control, and services.control lists the ones this n8n instance may reach');
+    const listed = (list: readonly AllowedService[] | undefined) => list?.find((e) => e.origin === `https://${host}` || e.origin === `wss://${host}`);
+    const entry = listed(allowed.control) ?? listed(allowed.queue);
+    if (!entry) refuse(auditNotListed(allowed));
     audit = Object.freeze({ ...audit, pins: Object.freeze([...entry!.fingerprints]) });
   }
   const ai = top.get('ai');
@@ -727,6 +739,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   const lists: InstancePolicy['services'] = Object.freeze({
     ...(allowed.browser ? { browser: frozen(allowed.browser) } : {}),
     ...(allowed.control ? { control: frozen(allowed.control) } : {}),
+    ...(allowed.queue ? { queue: frozen(allowed.queue) } : {}),
   });
   return Object.freeze({
     version: POLICY_VERSION, trustedKeys: Object.freeze(trustedKeys), signingRequired, services: lists, desktopDirect,
@@ -845,7 +858,7 @@ const normalFingerprint = (value: string | undefined): string | undefined => {
  * The credential's address must be listed. When its entry pins fingerprints, the credential must pin at least one
  * certificate and every certificate it pins (all of them are trusted) must be among them.
  */
-function checkService(list: readonly AllowedService[] | undefined, kind: 'browser' | 'control', credential: string, url: string | undefined, pinned: readonly string[]): void {
+function checkService(list: readonly AllowedService[] | undefined, kind: 'browser' | 'control' | 'queue', credential: string, url: string | undefined, pinned: readonly string[]): void {
   if (!list) return;
   const origin = originOf(url);
   const entry = origin === undefined ? undefined : list.find((s) => s.origin === origin);
@@ -894,6 +907,33 @@ export function checkControlAddress(state: PolicyState, address: { url: string; 
   const s = usable(state);
   if (s.state !== 'valid') return;
   checkService(s.policy.services.control, 'control', 'RPA Control', address.url, address.caFingerprints ?? []);
+}
+
+/** What is said of an RPA Queue address when services.queue is absent and services.control is set and does not list it. */
+export const queueAddressNotListed = (origin: string | undefined) =>
+  `the RPA Queue credential's address${origin ? ` ${origin}` : ''} is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.`;
+
+/**
+ * Refuses an RPA Queue address the policy does not allow, before anything connects. It never fails open on an upgrade:
+ * on 0.3.0 the work queues lived at RPA Control, so services.control also pinned where queue keys and payloads went.
+ * - services.queue set: the address must be one it lists (with pins on the address, every CA certificate the RPA Queue
+ *   credential trusts must be pinned), as checkControlAddress checks RPA Control.
+ * - services.queue absent and services.control set: the address must be one services.control lists, with its pins.
+ * - neither set: any address.
+ */
+export function checkQueueAddress(state: PolicyState, address: { url: string; caFingerprints?: readonly string[] }): void {
+  const s = usable(state);
+  if (s.state !== 'valid') return;
+  const { queue, control } = s.policy.services;
+  const pinned = address.caFingerprints ?? [];
+  if (queue || !control) return checkService(queue, 'queue', 'RPA Queue', address.url, pinned);
+  // An RPA Queue address is https:// (http:// for localhost); services.control may list the same host as wss:// (ws://),
+  // as a 0.3.0 install may have written it for its RPA Control credential. Either form allows it, with that entry's pins.
+  const origin = originOf(address.url);
+  const twin = origin?.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+  const entry = origin === undefined ? undefined : control.find((e) => e.origin === origin) ?? control.find((e) => e.origin === twin);
+  if (!entry) throw new InstancePolicyError(queueAddressNotListed(origin));
+  checkService([{ origin: origin!, fingerprints: entry.fingerprints }], 'control', 'RPA Queue', address.url, pinned);
 }
 
 /** The two settings of Run Steps that let unapproved steps run, as the node shows them. */

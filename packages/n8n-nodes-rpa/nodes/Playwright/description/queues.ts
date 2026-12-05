@@ -1,8 +1,43 @@
 import type { INodeProperties, INodePropertyOptions } from 'n8n-workflow';
+import { definedTwice } from './runSteps.js';
 
-/** The work queue operations, in menu order (after List Machines): each talks only to RPA Control. */
+/** The work queue operations, in menu order (after List Machines): each talks only to the queue service. */
 export const QUEUE_OPERATIONS = ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem'] as const;
 export type QueueOperation = (typeof QUEUE_OPERATIONS)[number];
+/** The operations that read the RPA Queue credential from version 2.1 (config.ts QUEUE_CREDENTIAL_VERSION) on, RPA Control's before. */
+export const QUEUE_SERVICE_OPERATIONS: readonly string[] = [...QUEUE_OPERATIONS, 'listReviewItems'];
+/** Shown on version 2.1 and later, and before it (a node without a version is version 1). */
+const FROM_2_1 = { '@version': [{ _cnd: { gte: 2.1 } }] };
+const BEFORE_2_1 = { '@version': [{ _cnd: { lt: 2.1 } }] };
+
+/**
+ * Version 2.1 and later, on the operations above: the credential type they read, rpaQueueApi. Never shown, and never
+ * saved (it always holds its default, which n8n leaves out of a saved node); n8n fills it in when it loads the node.
+ * Its only reader is the RPA Control slot's `hide` (Playwright.node.ts): n8n joins the keys of `show` with AND and those
+ * of `hide` with OR, so "a queue operation on version 2.1" takes a field of its own. The RPA Control slot cannot be split
+ * instead: n8n reads a credential through the first entry of its type, and that entry must show wherever RPA Control is
+ * read (Run Steps and List Machines on every version, the queue operations before 2.1). Two definitions, the work queue
+ * operations and List Review Items, as runSteps.ts definedTwice says why.
+ */
+export const QUEUE_CREDENTIAL_PROPERTIES: INodeProperties[] = definedTwice(
+  {
+    displayName: 'Queue Credential',
+    name: 'queueCredential',
+    type: 'hidden',
+    default: 'rpaQueueApi',
+    displayOptions: { show: { operation: [...QUEUE_SERVICE_OPERATIONS], ...FROM_2_1 } },
+  },
+  [{ operation: [...QUEUE_OPERATIONS] }, { operation: ['listReviewItems'] }],
+);
+
+/** A field as version 2 and earlier show it, and as version 2.1 shows it with texts that name RPA Queue. */
+function byVersion(field: INodeProperties, from21: Partial<INodeProperties>): INodeProperties[] {
+  const show = field.displayOptions?.show ?? {};
+  return [
+    { ...field, displayOptions: { ...field.displayOptions, show: { ...show, ...BEFORE_2_1 } } },
+    { ...field, ...from21, displayOptions: { ...field.displayOptions, show: { ...show, ...FROM_2_1 } } },
+  ];
+}
 
 /**
  * What a workflow author must do so that every item is completed (the node, the trigger's notice and the docs say it
@@ -17,6 +52,9 @@ export const SUBMITTED_RULE = 'System failures are tried again only when the bot
 /** Never a secret in a payload: RPA Control stores it, hands it to every claimer and shows it to its admins. */
 export const PAYLOAD_HINT =
   'Never put a secret (a password, a token, a key) in a payload: RPA Control stores it as given, hands it to every claimer and shows it to its admins. Put the name of an n8n credential in it instead.';
+/** The same, from version 2.1 on: RPA Queue holds the queues. */
+export const PAYLOAD_HINT_QUEUE =
+  'Never put a secret (a password, a token, a key) in a payload: RPA Queue stores it as given, hands it to every claimer and shows it to its admins. Put the name of an n8n credential in it instead.';
 
 /** The lock time a claim asks for unless set: a bot run's wait for a machine (300 s by default) and its steps. */
 export const DEFAULT_LOCK_SECONDS = 900;
@@ -37,7 +75,8 @@ export const QUEUE_OPERATION_OPTIONS: INodePropertyOptions[] = [
   {
     name: 'Add Queue Items',
     value: 'addQueueItems',
-    action: 'Add items to an RPA Control work queue',
+    // One text for every version (n8n has one operation list per node type): version 2.1 adds to RPA Queue, earlier ones to RPA Control.
+    action: 'Add items to a work queue',
     description: 'Add one queue item per input item; an item whose reference the queue holds already is reported, not added again',
   },
   {
@@ -70,7 +109,8 @@ const only = (...operation: QueueOperation[]) => ({ show: { operation: [...opera
 const HELD = ['completeQueueItem', 'extendQueueItem', 'deferQueueItem'] as const;
 
 export const queueProperties: INodeProperties[] = [
-  {
+  ...QUEUE_CREDENTIAL_PROPERTIES,
+  ...byVersion({
     displayName: 'Queue',
     name: 'queue',
     type: 'string',
@@ -80,8 +120,10 @@ export const queueProperties: INodeProperties[] = [
     description:
       "The work queue's name in RPA Control: 1 to 63 letters, digits, dots, underscores or hyphens. The RPA Control credential's client key must name it.",
     displayOptions: only('addQueueItems', 'getNextQueueItem'),
-  },
-  {
+  }, {
+    description: "The work queue's name in RPA Queue: 1 to 63 letters, digits, dots, underscores or hyphens. The RPA Queue credential's client key must name it.",
+  }),
+  ...byVersion({
     displayName: 'Payload',
     name: 'payload',
     type: 'json',
@@ -92,7 +134,10 @@ export const queueProperties: INodeProperties[] = [
     hint: PAYLOAD_HINT,
     description: 'What the bot needs to work the item, as a JSON object of at most 256 KiB, for example the invoice number and the amount',
     displayOptions: only('addQueueItems'),
-  },
+  }, {
+    // eslint-disable-next-line @n8n/community-nodes/hint-max-length
+    hint: PAYLOAD_HINT_QUEUE,
+  }),
   {
     displayName: 'Reference',
     name: 'reference',
@@ -219,7 +264,7 @@ export const queueProperties: INodeProperties[] = [
     description: 'When the item may be claimed again: 30 seconds to 30 days ahead. Its attempt is given back.',
     displayOptions: only('deferQueueItem'),
   },
-  {
+  ...byVersion({
     displayName: 'Send to Review After (Deferrals)',
     name: 'maxDeferrals',
     type: 'number',
@@ -229,5 +274,8 @@ export const queueProperties: INodeProperties[] = [
     description:
       'When the item was deferred this often already, RPA Control does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never. Needs RPA Control of this version or later.',
     displayOptions: only('deferQueueItem'),
-  },
+  }, {
+    description:
+      'When the item was deferred this often already, RPA Queue does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never.',
+  }),
 ];

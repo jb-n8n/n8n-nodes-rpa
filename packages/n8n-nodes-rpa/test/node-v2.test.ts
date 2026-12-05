@@ -83,10 +83,10 @@ const without = (p: INodeParameters, key: string): INodeParameters => Object.fro
  */
 const hiddenSince = (p: INodeParameters, field: string): boolean => field === 'expectedFile' && p.operation === 'runSteps' && p.runsOn === 'desktop';
 
-describe('the node has versions 1 and 2', () => {
-  it('a new node gets version 2; the import\'s workflow file and the templates use it', () => {
+describe('the node has versions 1, 2 and 2.1', () => {
+  it('a new node gets version 2.1 (the work queues on RPA Queue: queue-credential.test.ts); the import\'s workflow file and the templates still use 2', () => {
     expect(d.version).toEqual(NODE_VERSIONS);
-    expect(NODE_VERSIONS).toEqual([1, 2]);
+    expect(NODE_VERSIONS).toEqual([1, 2, 2.1]);
     expect(NODE_VERSION).toBe(2);
     expect(d.defaultVersion).toBeUndefined();
     expect(base.version).toBe(1);

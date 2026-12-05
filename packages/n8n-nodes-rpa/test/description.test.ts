@@ -50,7 +50,7 @@ const SPEC_OPERATIONS = [
   { value: 'signSteps', action: 'Sign a repaired step list' },
   { value: 'importSteps', action: 'Import steps from a recording, code or a UiPath bot' },
   { value: 'listMachines', action: 'List the Windows machines of RPA Control' },
-  { value: 'addQueueItems', action: 'Add items to an RPA Control work queue' },
+  { value: 'addQueueItems', action: 'Add items to a work queue' },
   { value: 'getNextQueueItem', action: 'Claim the next items of a work queue' },
   { value: 'completeQueueItem', action: 'Complete a claimed queue item' },
   { value: 'extendQueueItem', action: 'Extend the lock of a claimed queue item' },
@@ -543,7 +543,7 @@ describe('credentials', () => {
   it('no credential is marked required (runtime checks per operation: Run Steps needs RPA Browser or RPA Desktop Runner by the steps\' surface)', () => {
     expect((d.credentials ?? []).map((c) => [c.name, c.required])).toEqual([
       ['playwrightBrowserApi', false], ['playwrightSiteLoginApi', false], ['playwrightScriptSigningApi', false], ['playwrightRedisApi', false],
-      ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaSecretVariablesApi', false], ['rpaStepVerifyApi', false], ['rpaStepVerifyApi', false], ['rpaDesktopRunnerApi', false],
+      ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaQueueApi', false], ['rpaSecretVariablesApi', false], ['rpaStepVerifyApi', false], ['rpaStepVerifyApi', false], ['rpaDesktopRunnerApi', false],
       ['rpaControlApi', false],
     ]);
   });
@@ -693,7 +693,7 @@ describe('quick operations', () => {
     ['extract', 'Extract a table or list from a page'], ['fillForm', 'Fill in and submit a form'], ['download', 'Download a file from a page'],
     ['runSteps', 'Run a list of browser or desktop steps'], ['signSteps', 'Sign a repaired step list'],
     ['importSteps', 'Import steps from a recording, code or a UiPath bot'], ['listMachines', 'List the Windows machines of RPA Control'],
-    ['addQueueItems', 'Add items to an RPA Control work queue'], ['getNextQueueItem', 'Claim the next items of a work queue'],
+    ['addQueueItems', 'Add items to a work queue'], ['getNextQueueItem', 'Claim the next items of a work queue'],
     ['completeQueueItem', 'Complete a claimed queue item'], ['extendQueueItem', 'Extend the lock of a claimed queue item'],
     ['deferQueueItem', 'Give a claimed queue item back until a later time'], ['listReviewItems', 'List the work queue items waiting for a person'],
   ];
