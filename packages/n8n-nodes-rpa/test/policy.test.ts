@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkQueueAddress, queueAddressNotListed, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
   policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, signingRequiredFor, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
@@ -518,6 +518,7 @@ describe('instance policy: the rules', () => {
       () => checkSigningRequired(invalid, { requireSignedSteps: true, allowUnsignedWrites: false }),
       () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid), () => desktopEvidenceOn(invalid),
       () => checkBrowserEndpoint(invalid, { mode: 'playwright', wsUrl: 'ws://browser:3000/' }), () => checkControlAddress(invalid, { url: 'https://c' }),
+      () => checkQueueAddress(invalid, { url: 'https://q' }),
     ]) {
       expect(check).toThrow(PolicyInvalidError);
       expect(check).toThrow(`policy_invalid: ${invalid.state === 'invalid' ? invalid.reason : ''}`);
@@ -611,6 +612,55 @@ describe('instance policy: the rules', () => {
     );
     expect(() => checkControlAddress(s, { url: 'https://control.example.com' })).toThrow('and it pins none');
     expect(() => checkControlAddress(s, { url: 'https://control.example.com', caFingerprints: [] })).toThrow('and it pins none');
+  });
+
+  it('services.queue is read as services.control is: a list of addresses with optional fingerprints', async () => {
+    const s = await valid({ services: { queue: [{ url: 'https://queue.example.com', fingerprints: [FP_BROWSER] }] } });
+    expect(policyOf(s).services).toEqual({ queue: [{ origin: 'https://queue.example.com', fingerprints: [FP_BROWSER] }] });
+    expect(Object.isFrozen(policyOf(s).services.queue)).toBe(true);
+    expect(reasonOf(await read(json({ version: 1, services: { queue: ['https://q'] } })))).toContain('services.queue[0] must be an object');
+    expect(reasonOf(await read(json({ version: 1, services: { queue: {} } })))).toContain('services.queue must be a list');
+  });
+
+  it('an RPA Queue address: services.queue decides when set; else services.control when set, never "any address"; else any address', async () => {
+    const at = (url: string, caFingerprints?: string[]) => ({ url, ...(caFingerprints ? { caFingerprints } : {}) });
+    // Neither list: any address.
+    for (const s of [unset, await valid({}), await valid({ services: { browser: [{ url: 'wss://browser.example.com' }] } })]) {
+      expect(() => checkQueueAddress(s, at('https://anywhere.example.com'))).not.toThrow();
+    }
+    // services.queue set: one of its addresses, with its pins; services.control does not widen it.
+    const queue = await valid({ services: { queue: [{ url: 'https://queue.example.com' }], control: [{ url: 'https://control.example.com' }] } });
+    expect(() => checkQueueAddress(queue, at('https://queue.example.com'))).not.toThrow();
+    expect(() => checkQueueAddress(queue, at('https://control.example.com'))).toThrow(
+      "instance policy: the RPA Queue credential's address https://control.example.com is not one of the services.queue addresses this n8n instance allows. Use an RPA Queue credential for an allowed address, or ask the n8n administrator.",
+    );
+    const pinned = await valid({ services: { queue: [{ url: 'https://queue.example.com', fingerprints: [FP_BROWSER] }] } });
+    expect(() => checkQueueAddress(pinned, at('https://queue.example.com', [FP_BROWSER]))).not.toThrow();
+    expect(() => checkQueueAddress(pinned, at('https://queue.example.com'))).toThrow(
+      'instance policy: the RPA Queue credential must pin one of the certificate fingerprints services.queue lists for https://queue.example.com, and it pins none.',
+    );
+    // services.queue absent and services.control set: one of services.control's addresses, with its pins.
+    const control = await valid({ services: { control: [{ url: 'https://rpa.example.com', fingerprints: [FP_BROWSER] }] } });
+    expect(() => checkQueueAddress(control, at('https://rpa.example.com', [FP_BROWSER]))).not.toThrow();
+    expect(() => checkQueueAddress(control, at('https://rpa.example.com'))).toThrow(
+      'instance policy: the RPA Queue credential must pin one of the certificate fingerprints services.control lists for https://rpa.example.com, and it pins none.',
+    );
+    const refusal = "instance policy: the RPA Queue credential's address https://queue.example.com is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.";
+    expect(() => checkQueueAddress(control, at('https://queue.example.com', [FP_BROWSER]))).toThrow(refusal);
+    expect(() => checkQueueAddress(control, at('https://queue.example.com', [FP_BROWSER]))).toThrow(InstancePolicyError);
+    expect(`instance policy: ${queueAddressNotListed('https://queue.example.com')}`).toBe(refusal);
+    // An empty services.queue allows none, as an empty services.control does.
+    const empty = await valid({ services: { queue: [] } });
+    expect(() => checkQueueAddress(empty, at('https://queue.example.com'))).toThrow('is not one of the services.queue addresses');
+    // A policy that is set but not valid allows nothing.
+    expect(() => checkQueueAddress(invalid, at('https://queue.example.com'))).toThrow(PolicyInvalidError);
+  });
+
+  it('services.queue never decides an RPA Control address', async () => {
+    const s = await valid({ services: { queue: [{ url: 'https://queue.example.com' }] } });
+    expect(() => checkControlAddress(s, { url: 'https://control.example.com' })).not.toThrow();
+    const both = await valid({ services: { queue: [{ url: 'https://control.example.com' }], control: [{ url: 'https://rpa.example.com' }] } });
+    expect(() => checkControlAddress(both, { url: 'https://control.example.com' })).toThrow('is not one of the services.control addresses');
   });
 
   it('with pinned fingerprints, every CA certificate of the RPA Control credential must be one of them', async () => {
