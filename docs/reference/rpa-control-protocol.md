@@ -575,8 +575,7 @@ case); a key that holds queues only gets an empty list. It is how the RPA node's
 
 RPA Queue has no machine list. It answers this path as a path that never existed (`404` `not_found`), before it reads
 anything of the request. RPA Control answers it without a key with `401` `unauthorized`, or `503` `not_leader` on a
-replica that does not lead. The RPA Queue credential's test asks it without a key to tell the two apart, and so does
-`npx n8n-nodes-rpa setup --queue`.
+replica that does not lead. The RPA Queue credential's test asks it without a key to tell the two apart.
 
 ```json
 { "machines": [ { "name": "win-01", "pool": "finance", "status": "active", "version": "0.3.0", "online": true,

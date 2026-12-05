@@ -302,8 +302,8 @@ The trigger stops with the same messages; n8n shows them on the workflow and tri
 ### The RPA Queue credential's test
 
 The test asks `/healthz`, then asks without the client key whether the address is RPA Control, then reads the review
-list with the key. `npx n8n-nodes-rpa setup --queue` asks the same question before it makes the credential. No message
-holds the client key.
+list with the key. n8n shows its message, and `npx n8n-nodes-rpa setup --queue` prints it as the reason in its last
+lines. No message holds the client key.
 
 | The message has | What it means | What to do |
 |---|---|---|

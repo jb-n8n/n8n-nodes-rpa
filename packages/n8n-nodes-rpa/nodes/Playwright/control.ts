@@ -14,8 +14,8 @@
 // RPA Queue (the work queues, rpaQueueApi) speaks the same protocol from the same code base. Its credential has the same
 // three fields and goes through the same code here: the address binding (rpaControlConfig), the TLS options and the send.
 // Only its name in the texts, its list in the instance policy (services.queue) and its credential test differ. That
-// test, and `setup --queue`, ask without the key, before the key goes anywhere, whether the address answers as RPA
-// Control (answersAsRpaControl).
+// test asks without the key, before the key goes anywhere, whether the address answers as RPA Control
+// (answersAsRpaControl).
 import { randomBytes, X509Certificate } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders } from 'node:http';
@@ -493,11 +493,8 @@ export const controlKeyOtherKind = (at: string) =>
 export const queueKeyOtherKind = (at: string) =>
   `RPA Queue at ${at} knows this client key, but it is an audit key or a read-only key, and this credential needs a key for queues. Make one with queue-key <queue> in the RPA Queue container.`;
 
-/**
- * What the RPA Queue credential test and `npx n8n-nodes-rpa setup --queue` say when the address answers as RPA Control
- * (answersAsRpaControl).
- */
-export const queueAddressIsControl = (at: string) =>
+/** What the RPA Queue credential test says when the address answers as RPA Control (answersAsRpaControl). */
+const queueAddressIsControl = (at: string) =>
   `The service at ${at} is RPA Control, not RPA Queue: give RPA Queue's address with a client key made in RPA Queue, or keep the RPA Control credential on workflows saved on 0.3.0.`;
 
 /** What is said of an answer that is not one of RPA Control's (or RPA Queue's): never its status or its text. */
@@ -609,7 +606,7 @@ const MAX_ROLE_ANSWER_BYTES = 4096;
  * protocol's codes, count as RPA Control. Anything else (404, a redirect, another service, an error, no answer in time)
  * is not taken as RPA Control, and the caller goes on as it did. The request sends no key and writes nothing.
  */
-export async function answersAsRpaControl(
+async function answersAsRpaControl(
   endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {},
   lookup: LookupFunction = pinnedLookup(options.resolve ?? ((host) => dnsLookup(host))),
 ): Promise<boolean> {

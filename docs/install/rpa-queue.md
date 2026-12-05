@@ -62,7 +62,7 @@ What each part does:
 
 The command makes the **RPA Queue** credential and tests it. Its last lines say
 `RPA Queue is connected (credential "RPA Queue" (id …)). The test said: …`. If the address is RPA Control's, the
-command stops before it makes the credential and says so. Pick that credential on the RPA Queue Trigger and the work
+test says so, and the last lines give it as the reason. Pick that credential on the RPA Queue Trigger and the work
 queue nodes of your workflows ([Many items and long work](../guides/long-work.md#work-queues)).
 
 In the queue-mode stack (`docker-compose.queue.yml`), give the same command that stack's `-p` and `-f` flags. n8n's
