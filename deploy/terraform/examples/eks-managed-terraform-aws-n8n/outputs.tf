@@ -14,7 +14,7 @@ output "browser_endpoint" {
 }
 
 output "browser_token_command" {
-  description = "Reads the gate token from the cluster and exports it as RPA_BROWSER_TOKEN for configure-n8n.mjs, without putting it in your shell history. Terraform never has it."
+  description = "Reads the gate token from the cluster and exports it as RPA_BROWSER_TOKEN for the setup command, without putting it in your shell history. Terraform never has it."
   value       = "export RPA_BROWSER_TOKEN=\"$(kubectl -n ${kubernetes_namespace_v1.rpa_browser.metadata[0].name} get secret ${kubernetes_secret_v1.gate_token.metadata[0].name} -o jsonpath='{.data.token}' | base64 -d)\""
 }
 
@@ -24,6 +24,6 @@ output "n8n_settings" {
 }
 
 output "configure_command" {
-  description = "Creates the RPA Browser credential and imports the templates (run from the repository root after exporting N8N_API_KEY and RPA_BROWSER_TOKEN; see browser_token_command)."
+  description = "The setup command: creates the RPA Browser credential and the import form (put the RPA node's version in place of <version>; export N8N_API_KEY and RPA_BROWSER_TOKEN first, see browser_token_command)."
   value       = module.browser.configure_command
 }
