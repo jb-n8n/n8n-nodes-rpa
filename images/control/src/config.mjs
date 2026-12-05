@@ -42,60 +42,79 @@ export class ConfigError extends Error {
 }
 
 /**
- * Every setting a role reads, with what it means: its full names (the role's prefix) and texts. Defaults are in
- * loadConfig. Only RPA Control has the settings of the machine side (REQUIRE_POLICY, APPROVE_NEW_MACHINES).
+ * The settings of RPA Control, with what each means; defaults are in loadConfig. RPA Queue reads the same settings with
+ * its own prefix (settingsOf), but those of the machine side (MACHINE_SETTINGS), and has some texts of its own.
+ */
+const CONTROL_SETTINGS = Object.freeze({
+  RPA_CONTROL_PUBLIC_HOSTS:
+    'required: the host names machines dial, comma-separated, lowercase, with :port only when it is not 443 (the audience their signed texts must name)',
+  RPA_CONTROL_DATABASE_URL_FILE: 'a file holding the postgres:// URL of the runtime role (password included); or RPA_CONTROL_DATABASE_URL',
+  RPA_CONTROL_DATABASE_URL: 'the postgres:// URL without a password; the password comes from RPA_CONTROL_DATABASE_PASSWORD_FILE',
+  RPA_CONTROL_DATABASE_PASSWORD_FILE: "a file holding the database password, for a URL that has none",
+  RPA_CONTROL_DATABASE_POOL_MAX: 'database connections of the work pool at most (1 to 100, default 10); a replica opens two more, for its lease and for /healthz',
+  RPA_CONTROL_ALLOW_NEWER_SCHEMA: '1 to start on a database migrated by the next release (a rollback by one release); default 0',
+  RPA_CONTROL_SERVICE_LISTEN: '[host:]port of the service listener (machines and workers); default 8080 on every address',
+  RPA_CONTROL_SERVICE_MAX_CONNECTIONS:
+    'connections the service listener holds at most, 64 to 65536 (default 8192); machines hold at most three quarters of them, and the last 64 (an eighth when that is less) are kept for short requests such as /healthz',
+  RPA_CONTROL_ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081',
+  RPA_CONTROL_TLS_CERT_FILE:
+    "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_CONTROL_TLS_KEY_FILE the service listener serves HTTPS and WSS itself (TLS 1.2 or later)",
+  RPA_CONTROL_TLS_KEY_FILE:
+    "a file holding that certificate's private key in PEM, unencrypted; set both or neither (without them the service listener serves plain HTTP, for a TLS proxy in front)",
+  RPA_CONTROL_TLS_POST_QUANTUM:
+    "prefer (the default) or require. prefer: Node's own key exchange groups, the hybrid post-quantum X25519MLKEM768 first when the client has it. require: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024) and refuses every other client; needs RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE",
+  RPA_CONTROL_TRUSTED_PROXIES:
+    'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
+  RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
+  RPA_CONTROL_APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
+  RPA_CONTROL_ADMIN_KEY_FILE:
+    'a file holding the break-glass admin key (rpa_ak_...) for the admin API, or two keys on two lines while the key is changed; without it the admin key is off',
+  RPA_CONTROL_ADMIN_KEY_EXPIRES: 'when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with RPA_CONTROL_ADMIN_KEY_FILE',
+  RPA_CONTROL_AUDIT_URL:
+    'the https:// address audit events are delivered to (JSON lines, signed with X-RPA-Signature); without it events are stored and not delivered',
+  RPA_CONTROL_AUDIT_URL_FILE: 'a file holding that address, for one with a secret in its path or query; or RPA_CONTROL_AUDIT_URL',
+  RPA_CONTROL_AUDIT_HMAC_KEY_FILE: 'a file holding the key of the X-RPA-Signature HMAC, at least 32 characters; required with an audit address',
+  RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: 'a file holding an Authorization header value sent with every delivery (such as Splunk <token>); optional',
+  RPA_CONTROL_AUDIT_CA_FILE: "a file holding PEM CA certificates the audit address's certificate may also chain to, besides the public ones",
+  RPA_CONTROL_AUDIT_RETENTION_DAYS: 'days a delivered audit event stays in the outbox before it is deleted, 1 to 3650 (default 30)',
+  RPA_CONTROL_OIDC_ISSUER:
+    "the identity provider's issuer, an https:// address written as its discovery document gives it (Entra ID: https://login.microsoftonline.com/<tenant id>/v2.0); with the client id, the client secret file and the console address it turns the admin console on; without it the console is off",
+  RPA_CONTROL_OIDC_CLIENT_ID: "the console's client (application) id at the identity provider; required with RPA_CONTROL_OIDC_ISSUER",
+  RPA_CONTROL_OIDC_CLIENT_SECRET_FILE: "a file holding that client's secret; required with RPA_CONTROL_OIDC_ISSUER",
+  RPA_CONTROL_CONSOLE_URL:
+    'the address admins open the console at, https://host[:port] without a path (your TLS proxy in front of the admin listener); its /console/callback is the redirect URI to register; required with RPA_CONTROL_OIDC_ISSUER',
+  RPA_CONTROL_OIDC_ROLES_CLAIM: "the ID token claim that holds the user's roles (default roles: app roles in Entra ID; groups for a groups claim)",
+  RPA_CONTROL_OIDC_ROLE_MAP:
+    'which claim values give which role, as role=value pairs, comma-separated, such as admin=<group id>,viewer=<group id> (a role may be named more than once); default: the values admin, operator and viewer themselves',
+  RPA_CONTROL_OIDC_CA_FILE: "a file holding PEM CA certificates the identity provider's certificate may also chain to, besides the public ones",
+});
+/** The settings of the machine side: RPA Control's alone. */
+const MACHINE_SETTINGS = new Set(['RPA_CONTROL_REQUIRE_POLICY', 'RPA_CONTROL_APPROVE_NEW_MACHINES']);
+/** RPA Queue's own texts, by the part of the name after the prefix: n8n is the only one that dials it. */
+const QUEUE_TEXTS = Object.freeze({
+  PUBLIC_HOSTS: 'required: the host names n8n dials, comma-separated, lowercase, with :port only when it is not 443 (a client key is bound to the first)',
+  SERVICE_LISTEN: '[host:]port of the service listener (n8n); default 8080 on every address',
+  SERVICE_MAX_CONNECTIONS:
+    'connections the service listener holds at most, 64 to 65536 (default 8192); the last 64 (an eighth when that is less) are kept for short requests such as /healthz',
+  TLS_CERT_FILE:
+    "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_QUEUE_TLS_KEY_FILE the service listener serves HTTPS itself (TLS 1.2 or later)",
+});
+
+/**
+ * Every setting a role reads, with what it means: RPA Control's names and texts, or for RPA Queue the same with its
+ * prefix, without the machine side's settings and with its own texts where they differ.
  * @param {typeof ROLES.queue} role
  */
 export function settingsOf(role) {
-  const P = role.settingsPrefix;
-  const machines = role.machines;
-  const texts = {
-    PUBLIC_HOSTS: machines
-      ? 'required: the host names machines dial, comma-separated, lowercase, with :port only when it is not 443 (the audience their signed texts must name)'
-      : 'required: the host names n8n dials, comma-separated, lowercase, with :port only when it is not 443 (a client key is bound to the first)',
-    DATABASE_URL_FILE: `a file holding the postgres:// URL of the runtime role (password included); or ${P}DATABASE_URL`,
-    DATABASE_URL: `the postgres:// URL without a password; the password comes from ${P}DATABASE_PASSWORD_FILE`,
-    DATABASE_PASSWORD_FILE: 'a file holding the database password, for a URL that has none',
-    DATABASE_POOL_MAX: 'database connections of the work pool at most (1 to 100, default 10); a replica opens two more, for its lease and for /healthz',
-    ALLOW_NEWER_SCHEMA: '1 to start on a database migrated by the next release (a rollback by one release); default 0',
-    SERVICE_LISTEN: `[host:]port of the service listener (${machines ? 'machines and workers' : 'n8n'}); default 8080 on every address`,
-    SERVICE_MAX_CONNECTIONS: machines
-      ? 'connections the service listener holds at most, 64 to 65536 (default 8192); machines hold at most three quarters of them, and the last 64 (an eighth when that is less) are kept for short requests such as /healthz'
-      : 'connections the service listener holds at most, 64 to 65536 (default 8192); the last 64 (an eighth when that is less) are kept for short requests such as /healthz',
-    ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081',
-    TLS_CERT_FILE: `a file holding the service listener's certificate chain in PEM, the server's own certificate first; with ${P}TLS_KEY_FILE the service listener serves HTTPS${machines ? ' and WSS' : ''} itself (TLS 1.2 or later)`,
-    TLS_KEY_FILE:
-      "a file holding that certificate's private key in PEM, unencrypted; set both or neither (without them the service listener serves plain HTTP, for a TLS proxy in front)",
-    TLS_POST_QUANTUM: `prefer (the default) or require. prefer: Node's own key exchange groups, the hybrid post-quantum X25519MLKEM768 first when the client has it. require: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024) and refuses every other client; needs ${P}TLS_CERT_FILE and ${P}TLS_KEY_FILE`,
-    TRUSTED_PROXIES:
-      'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
-    ...(machines
-      ? {
-          REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
-          APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
-        }
-      : {}),
-    ADMIN_KEY_FILE:
-      'a file holding the break-glass admin key (rpa_ak_...) for the admin API, or two keys on two lines while the key is changed; without it the admin key is off',
-    ADMIN_KEY_EXPIRES: `when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with ${P}ADMIN_KEY_FILE`,
-    AUDIT_URL:
-      'the https:// address audit events are delivered to (JSON lines, signed with X-RPA-Signature); without it events are stored and not delivered',
-    AUDIT_URL_FILE: `a file holding that address, for one with a secret in its path or query; or ${P}AUDIT_URL`,
-    AUDIT_HMAC_KEY_FILE: 'a file holding the key of the X-RPA-Signature HMAC, at least 32 characters; required with an audit address',
-    AUDIT_AUTHORIZATION_FILE: 'a file holding an Authorization header value sent with every delivery (such as Splunk <token>); optional',
-    AUDIT_CA_FILE: "a file holding PEM CA certificates the audit address's certificate may also chain to, besides the public ones",
-    AUDIT_RETENTION_DAYS: 'days a delivered audit event stays in the outbox before it is deleted, 1 to 3650 (default 30)',
-    OIDC_ISSUER:
-      "the identity provider's issuer, an https:// address written as its discovery document gives it (Entra ID: https://login.microsoftonline.com/<tenant id>/v2.0); with the client id, the client secret file and the console address it turns the admin console on; without it the console is off",
-    OIDC_CLIENT_ID: `the console's client (application) id at the identity provider; required with ${P}OIDC_ISSUER`,
-    OIDC_CLIENT_SECRET_FILE: `a file holding that client's secret; required with ${P}OIDC_ISSUER`,
-    CONSOLE_URL: `the address admins open the console at, https://host[:port] without a path (your TLS proxy in front of the admin listener); its /console/callback is the redirect URI to register; required with ${P}OIDC_ISSUER`,
-    OIDC_ROLES_CLAIM: "the ID token claim that holds the user's roles (default roles: app roles in Entra ID; groups for a groups claim)",
-    OIDC_ROLE_MAP:
-      'which claim values give which role, as role=value pairs, comma-separated, such as admin=<group id>,viewer=<group id> (a role may be named more than once); default: the values admin, operator and viewer themselves',
-    OIDC_CA_FILE: "a file holding PEM CA certificates the identity provider's certificate may also chain to, besides the public ones",
-  };
-  return Object.freeze(Object.fromEntries(Object.entries(texts).map(([suffix, text]) => [`${P}${suffix}`, text])));
+  const control = ROLES.control.settingsPrefix;
+  const entries = Object.entries(CONTROL_SETTINGS)
+    .filter(([name]) => role.machines || !MACHINE_SETTINGS.has(name))
+    .map(([name, text]) => {
+      const suffix = name.slice(control.length);
+      const own = role.machines ? text : (QUEUE_TEXTS[suffix] ?? text);
+      return [`${role.settingsPrefix}${suffix}`, own.replaceAll(control, role.settingsPrefix)];
+    });
+  return Object.freeze(Object.fromEntries(entries));
 }
 
 /** Every setting this image reads (its role's), with what it means. */
