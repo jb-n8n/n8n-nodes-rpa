@@ -109,8 +109,27 @@ test('start: with a database at the schema of this build, both listeners serve /
   }
 });
 
+test('start: a database of the other service is refused before the service starts, in one sentence naming both', { timeout: 10_000 }, async () => {
+  for (const [role, owner, env] of [
+    [ROLES.queue, 'control', { RPA_QUEUE_PUBLIC_HOSTS: 'rpa-queue.example.com', RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url' }],
+    [ROLES.control, 'queue', { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url' }],
+  ]) {
+    const stub = await startPgStub({ owner, leader: 'free' });
+    try {
+      const config = loadConfig(env, { readFile: () => stub.url(), role });
+      const theirs = owner === 'queue' ? 'RPA Queue' : 'RPA Control';
+      await assert.rejects(start(config, { log: memoryLog().log, listen: LOOPBACK }), (err) =>
+        err instanceof MigrationError && err.code === 'owner' &&
+        err.message === `the database belongs to ${theirs}, and this is ${role.product}: RPA Queue and RPA Control each need a database of their own`);
+      assert.equal(stub.queries.some((q) => /leader|INSERT|UPDATE/.test(q)), false, `${role.product} took no lease and wrote nothing`);
+    } finally {
+      await stub.close();
+    }
+  }
+});
+
 test('start: RPA Queue says its role in the start line, serves /healthz, and enrollment is a path that does not exist', { timeout: 10_000 }, async () => {
-  const stub = await startPgStub({ queuesMade: 2 });
+  const stub = await startPgStub({ queuesMade: 2, owner: 'queue' });
   const { log, entries } = memoryLog();
   let control;
   try {

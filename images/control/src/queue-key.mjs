@@ -135,7 +135,7 @@ export async function runQueueKey(argv, { env = process.env, readFile, out = (li
   const pool = createPool(config.database, { log: createLogger({ write: err }) });
   try {
     try {
-      await verifySchema(pool, { allowAhead: config.database.allowNewerSchema, log: err });
+      await verifySchema(pool, { allowAhead: config.database.allowNewerSchema, log: err, role: config.role });
     } catch (e) {
       if (!(e instanceof MigrationError)) throw e;
       err(`${e.message}. Nothing was made.`);

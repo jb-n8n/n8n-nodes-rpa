@@ -165,7 +165,7 @@ test('the docs name the actor and say who can run queue-key and what it cannot m
 
 test('queue-key makes the queue and a key for it alone: stdout is the key, it adds and claims there, is refused on another queue, reaches no pool and no machine route', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool, name) => {
-    await migrate(pool, { log: () => {} });
+    await migrate(pool, { log: () => {}, role: ROLES.queue });
     await pool.query("INSERT INTO queues (name) VALUES ('orders')");
     await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-01', 'finance', 'key-of-pc-01', 'active')");
     const r = await queueKey(['invoices'], { url: databaseUrl(name) });
@@ -222,7 +222,7 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
 
 test('RPA Queue: the key queue-key made works on its queue routes, and there is no machine route', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool, name) => {
-    await migrate(pool, { log: () => {} });
+    await migrate(pool, { log: () => {}, role: ROLES.queue });
     const r = await queueKey(['invoices,orders', '--name', 'billing'], { url: databaseUrl(name) });
     const key = keyOf(r);
     assert.deepEqual(r.err.slice(0, 2), ['made work queue invoices', 'made work queue orders']);
@@ -240,7 +240,7 @@ test('RPA Queue: the key queue-key made works on its queue routes, and there is 
 
 test('queues that exist are kept and reused, without regard to ASCII case; --expires and --name', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool, name) => {
-    await migrate(pool, { log: () => {} });
+    await migrate(pool, { log: () => {}, role: ROLES.queue });
     await pool.query("INSERT INTO queues (name) VALUES ('Invoices')");
     const url = databaseUrl(name);
     const first = await queueKey(['invoices, orders', '--name', 'billing', '--expires', '2999-01-01'], { url });
@@ -263,7 +263,7 @@ test('queues that exist are kept and reused, without regard to ASCII case; --exp
 
 test('a wrong name, too many names, a duplicate, an expiry in the past: exit 1 in the admin API\'s own sentence, nothing written', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool, name) => {
-    await migrate(pool, { log: () => {} });
+    await migrate(pool, { log: () => {}, role: ROLES.queue });
     const url = databaseUrl(name);
     const many = Array.from({ length: MAX_KEY_SCOPE + 1 }, (_, i) => `q${i}`).join(',');
     const listRule = `queues must be a list of at most ${MAX_KEY_SCOPE} names (1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit).`;
@@ -296,9 +296,21 @@ test('a database whose schema is not this build\'s is refused in one sentence, a
   });
 });
 
+test('a database of RPA Control is refused in one sentence naming both services, and nothing is made', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool, name) => {
+    await migrate(pool, { log: () => {}, role: ROLES.control });
+    const r = await queueKey(['invoices'], { url: databaseUrl(name) });
+    assert.equal(r.code, 2, r.stderr);
+    assert.deepEqual(r.out, []);
+    assert.deepEqual(r.err, ['the database belongs to RPA Control, and this is RPA Queue: RPA Queue and RPA Control each need a database of their own. Nothing was made.']);
+    assert.deepEqual((await pool.query('SELECT name FROM queues')).rows, [], 'no queue');
+    assert.deepEqual((await pool.query('SELECT name FROM client_keys')).rows, [], 'no key');
+  });
+});
+
 test('two commands at once for the same new queue: one queue, two keys that both reach it, one event says it made it; opposite orders do not deadlock', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool, name) => {
-    await migrate(pool, { log: () => {} });
+    await migrate(pool, { log: () => {}, role: ROLES.queue });
     const url = databaseUrl(name);
     const [a, b] = await Promise.all([queueKey(['shared'], { url }), queueKey(['shared'], { url })]);
     const keys = [keyOf(a), keyOf(b)];

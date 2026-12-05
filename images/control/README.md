@@ -39,6 +39,12 @@ prefix. RPA Queue has no `REQUIRE_POLICY` and no `APPROVE_NEW_MACHINES`, which b
 RPA Control refuses to start with `RPA_CONTROL_MACHINES` set, whatever its value: the switch of 0.3.0 is gone, RPA
 Control always runs its machine side, and work queues without machines are the RPA Queue image.
 
+A database belongs to one of the two: the first image to migrate an empty database records itself as its owner (a
+database 0.3.0 migrated is RPA Control's), in a `settings` row a trigger keeps from being changed or deleted
+(`0016_service_owner.sql`), and `migrate`, the service and `queue-key` of the other image refuse it before anything
+else with `the database belongs to RPA Control, and this is RPA Queue: RPA Queue and RPA Control each need a database
+of their own` (or the other way round).
+
 **What RPA Queue refuses:** every path and command of the machine side ([Machine side off](#machine-side-off)).
 
 **What RPA Control refuses:** a new work queue and a client key that reaches one. `control queue create` (and

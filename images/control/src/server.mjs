@@ -437,7 +437,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
   let leasePool;
   try {
     const schema = await within(
-      verifySchema(pool, { allowAhead: config.database.allowNewerSchema, log: (m) => log.warn(m) }),
+      verifySchema(pool, { allowAhead: config.database.allowNewerSchema, log: (m) => log.warn(m), role: config.role }),
       startTimeoutMs,
       'ETIMEDOUT',
       `the database did not answer the schema check within ${startTimeoutMs} ms`,

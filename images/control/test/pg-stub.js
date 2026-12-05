@@ -8,7 +8,8 @@
 // kill() ends every open connection with FATAL 57P01, as a failover or an administrator would. The lease is held by
 // another replica that keeps renewing it (leader: 'held', the default: the service follows and serves nothing but
 // /healthz and /metrics), or free (leader: 'free': the service takes it at start and leads). queuesMade: the work queues
-// RPA Control counts at start (server.mjs sayQueuesDeprecated), 0 unless given.
+// RPA Control counts at start (server.mjs sayQueuesDeprecated), 0 unless given. owner: the service the database belongs
+// to (db.mjs, the settings row service.owner), control unless given.
 import net from 'node:net';
 import { loadMigrations } from '../src/db.mjs';
 
@@ -44,11 +45,11 @@ const fatal = (code, text) => msg('E', Buffer.concat([cstr('SFATAL'), cstr(`C${c
 
 /**
  * Starts the stub on 127.0.0.1 and a free port.
- * @param {{ mode?: string, leader?: 'held' | 'free', queuesMade?: number }} [options]
+ * @param {{ mode?: string, leader?: 'held' | 'free', queuesMade?: number, owner?: string }} [options]
  * @returns {Promise<{ port: number, url(user?: string, password?: string): string, mode: string, queries: string[],
  *   kill(): void, close(): Promise<void>, connections: number }>}
  */
-export async function startPgStub({ mode = 'ok', leader = 'held', queuesMade = 0 } = {}) {
+export async function startPgStub({ mode = 'ok', leader = 'held', queuesMade = 0, owner = 'control' } = {}) {
   const files = await loadMigrations();
   const sockets = new Set();
   const stub = {
@@ -74,6 +75,7 @@ export async function startPgStub({ mode = 'ok', leader = 'held', queuesMade = 0
     if (s.includes('INSERT INTO audit_outbox')) return table(['source_seq'], [['0']]);
     if (s.includes('FROM forward_key')) return table(['key'], [[`\\x${'5a'.repeat(32)}`]]);
     if (s.includes('to_regclass')) return table(['t'], [['schema_migrations']]);
+    if (s.includes('AS owner FROM settings')) return table(['owner'], [[owner]]);
     if (s.startsWith('SELECT version, name, checksum')) return table(['version', 'name', 'checksum'], files.map((f) => [f.version, f.name, f.checksum]));
     if (s.includes('FROM machines')) return table(['status', 'n'], [['active', '3']]);
     if (s === 'SELECT count(*)::int AS n FROM queues') return table(['n'], [[String(queuesMade)]]);

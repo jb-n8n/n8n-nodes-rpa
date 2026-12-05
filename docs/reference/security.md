@@ -923,7 +923,8 @@ the gated keys and the export folder. n8n cannot switch it off.
     it is built (a file root owns, mode 0444): no setting, flag or database row turns RPA Queue into RPA Control.
     RPA Queue reads only `RPA_QUEUE_` settings and RPA Control only `RPA_CONTROL_` ones, and each refuses to start with
     the other's, so a setting meant for one never reaches the other. Give each its own admin key, database, secrets and
-    console application.
+    console application: each refuses a database the other migrated first, since on one database the client keys and
+    console sessions of one would be valid at the other.
   - **RPA Control makes no new work queue** and no client key that reaches one, even for the admin key or a command in
     its container: a key made on RPA Control reaches machines, and a key made on RPA Queue reaches queues
     ([Two images](../../images/control/README.md#two-images)). It serves the queues made before for this release.

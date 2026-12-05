@@ -12,9 +12,16 @@
 // transaction), takes no advisory lock and uses no LISTEN. Two processes starting at once are serialised by a row
 // lock on the single row of schema_migrations_lock, taken inside each migration's transaction: the second waits
 // for the first to commit, then sees the migration as applied and moves on.
+//
+// A database belongs to one service, RPA Queue or RPA Control (role.mjs): the row service.owner of settings names it.
+// The runner writes it once, under its lock: with the role of the image that migrates an empty database first (in the
+// transaction of 0001), or as control on a database that had migrations applied before this version (an install of
+// 0.3.0, the only service there was). 0016_service_owner.sql keeps the row from being changed or deleted. migrate and
+// verifySchema refuse a database of the other service (MigrationError `owner`) before they do anything else.
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { IMAGE_ROLE, ROLES } from './role.mjs';
 
 export const migrationsDir = fileURLToPath(new URL('../migrations/', import.meta.url));
 
@@ -30,7 +37,7 @@ const NAME_CLASH_SQLSTATE = 'RPA01';
 const KEY_CLASH_SQLSTATE = 'RPA02';
 
 export class MigrationError extends Error {
-  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'|'name_clash'|'key_clash'} code */
+  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'|'name_clash'|'key_clash'|'owner'} code */
   constructor(code, message) {
     super(message);
     this.name = 'MigrationError';
@@ -162,12 +169,50 @@ $$`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** The key of the settings row that names the service a database belongs to. */
+export const OWNER_KEY = 'service.owner';
+
+/** The refusal of a database that belongs to another service (owner: the name the row holds). */
+export function ownerMessage(owner, role) {
+  const theirs = Object.hasOwn(ROLES, owner) ? ROLES[owner].product : 'another service';
+  return `the database belongs to ${theirs}, and this is ${role.product}: ${ROLES.queue.product} and ${ROLES.control.product} each need a database of their own`;
+}
+
+/**
+ * The service the database belongs to, read in the caller's transaction: { name, recorded }, or undefined while there
+ * is no settings table (an empty database, or migrations of a test that has none). A database with migrations applied
+ * and no row was migrated before this version: RPA Control's (recorded false: the runner writes it).
+ */
+async function ownerOf(c, applied) {
+  if ((await c.query("SELECT to_regclass('settings') AS t")).rows[0].t === null) return undefined;
+  const { rows } = await c.query("SELECT value #>> '{}' AS owner FROM settings WHERE key = $1", [OWNER_KEY]);
+  if (rows.length > 0) return { name: rows[0].owner, recorded: true };
+  return applied > 0 ? { name: ROLES.control.name, recorded: false } : undefined;
+}
+
+function refuseOther(owner, role) {
+  if (owner !== undefined && owner.name !== role.name) throw new MigrationError('owner', ownerMessage(owner.name, role));
+}
+
+/** Writes the owner row when it is not there yet and the settings table is (after 0001 on an empty database). */
+async function recordOwner(c, owner, role) {
+  if (owner?.recorded) return;
+  if ((await c.query("SELECT to_regclass('settings') AS t")).rows[0].t === null) return;
+  await c.query("INSERT INTO settings (key, value, updated_by) VALUES ($1, to_jsonb($2::text), 'migration') ON CONFLICT (key) DO NOTHING", [
+    OWNER_KEY,
+    owner?.name ?? role.name,
+  ]);
+}
+
 /**
  * Applies pending migrations, one transaction each.
  * @param {{connect(): Promise<any>}} pool a pg Pool (or anything with connect())
  * @param {{dir?: string, schema?: string, lockTimeoutMs?: number, migrationLockTimeoutMs?: number,
- *   attempts?: number, retryPauseMs?: number, allowAhead?: boolean, log?: (message: string) => void}} [options]
+ *   attempts?: number, retryPauseMs?: number, allowAhead?: boolean, log?: (message: string) => void,
+ *   role?: typeof ROLES.queue}} [options]
  *   allowAhead: accept a database that is ahead of the files (see the top of this file); default false.
+ *   role: the service that migrates (the image's own unless given): the owner of an empty database, refused on a
+ *   database of the other service.
  *   schema: keep everything in this schema (for tests and shared databases); it is created when missing and
  *   selected with SET LOCAL in each transaction.
  *   lockTimeoutMs: how long to wait for the runner's own lock row (another runner finishing its migration).
@@ -186,6 +231,7 @@ export async function migrate(pool, options = {}) {
     retryPauseMs = 200,
     allowAhead = false,
     log = (m) => console.warn(m),
+    role = IMAGE_ROLE,
   } = options;
   if (schema !== undefined && !IDENT.test(schema)) throw new TypeError(`invalid schema name "${schema}"`);
   const files = await loadMigrations(dir);
@@ -201,16 +247,23 @@ export async function migrate(pool, options = {}) {
           await c.query(`SET LOCAL lock_timeout = '${Math.trunc(lockTimeoutMs)}ms'`);
           await c.query('SELECT id FROM schema_migrations_lock WHERE id FOR UPDATE');
           holdingLock = true;
+          const { rows } = await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
+          const owner = await ownerOf(c, rows.length);
+          refuseOther(owner, role);
           await c.query(READ_ONLY_BOOKKEEPING);
           await c.query(`SET LOCAL lock_timeout = '${Math.trunc(migrationLockTimeoutMs)}ms'`);
           await c.query('SET LOCAL statement_timeout = 0');
           await c.query('SET LOCAL idle_in_transaction_session_timeout = 0');
-          const { rows } = await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
           const ahead = check(files, rows, allowAhead);
           const next = files[rows.length];
-          if (!next) return { done: true, current: rows.length, ahead };
+          if (!next) {
+            await recordOwner(c, owner, role);
+            return { done: true, current: rows.length, ahead };
+          }
           name = next.name;
           await c.query(next.sql);
+          // Applied migrations without a settings table (a test's own files) record no owner.
+          if (owner !== undefined || rows.length === 0) await recordOwner(c, owner, role);
           await c.query('INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)', [next.version, next.name, next.checksum]);
           return { done: false, migration: { version: next.version, name: next.name } };
         });
@@ -244,23 +297,28 @@ export async function migrate(pool, options = {}) {
  * COMMITTED: no lock, no write, no DDL, so it works through a pooler and creates nothing. Compared with the files by
  * the same rules as migrate. Returns { current, ahead } when the database matches the files (or is ahead and
  * allowAhead is set); throws MigrationError `behind` when it has fewer versions than the files or no
- * schema_migrations table, and `ahead`, `gap`, `name` or `checksum` as migrate does.
+ * schema_migrations table, and `ahead`, `gap`, `name` or `checksum` as migrate does; `owner`, before any of those, when
+ * the database belongs to the other service.
  * @param {{connect(): Promise<any>}} pool
- * @param {{dir?: string, schema?: string, allowAhead?: boolean, log?: (message: string) => void}} [options]
+ * @param {{dir?: string, schema?: string, allowAhead?: boolean, log?: (message: string) => void,
+ *   role?: typeof ROLES.queue}} [options]
  * @returns {Promise<{current: number, ahead: number[]}>}
  */
 export async function verifySchema(pool, options = {}) {
-  const { dir = migrationsDir, schema, allowAhead = false, log = (m) => console.warn(m) } = options;
+  const { dir = migrationsDir, schema, allowAhead = false, log = (m) => console.warn(m), role = IMAGE_ROLE } = options;
   if (schema !== undefined && !IDENT.test(schema)) throw new TypeError(`invalid schema name "${schema}"`);
   const files = await loadMigrations(dir);
-  const rows = await inTransaction(pool, schema, async (c) => {
+  const read = await inTransaction(pool, schema, async (c) => {
     const t = await c.query("SELECT to_regclass('schema_migrations') AS t");
     if (t.rows[0].t === null) return null;
-    return (await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version')).rows;
+    const { rows } = await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
+    return { rows, owner: await ownerOf(c, rows.length) };
   });
   const behind = (have) =>
     new MigrationError('behind', `the database schema is behind this build (${have} of ${files.length} migrations applied): run the migration step with the owner role's connection string, once per release, before starting the service`);
-  if (rows === null) throw behind(0);
+  if (read === null) throw behind(0);
+  refuseOther(read.owner, role);
+  const { rows } = read;
   const ahead = check(files, rows, allowAhead);
   if (rows.length < files.length) throw behind(rows.length);
   if (ahead.length > 0) {

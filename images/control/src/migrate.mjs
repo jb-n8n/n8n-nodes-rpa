@@ -20,7 +20,7 @@ export async function runMigrate({ env = process.env, log = createLogger(), proc
     const config = loadConfig(env);
     for (const warning of config.warnings) log.error(warning);
     pool = createPool(config.database, { log });
-    const result = await migrate(pool, { allowAhead: config.database.allowNewerSchema, log: (m) => log.warn(m) });
+    const result = await migrate(pool, { allowAhead: config.database.allowNewerSchema, log: (m) => log.warn(m), role: config.role });
     log.info('migrated', { applied: result.applied.length, current: result.current });
     code = 0;
   } catch (err) {
