@@ -135,7 +135,7 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
 | **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
-| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. |
+| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. When Runs On is **A Windows desktop app**, only the options a desktop run reads show: Name, Expected Version, Variables, Allow Unsigned Writes, Timeout, Max Seconds and Max Items, and with AI Repair also Max Agent Actions, Max LLM Tokens, Show the Model Screenshots and AI Repair Reset Key ([Runs On](#runs-on)). |
 
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
 **Desktop Connection** is **Through RPA Control**), **RPA Site Login** (optional,
@@ -159,7 +159,12 @@ to check them against says `false` and succeeds. A count that does not match fai
 Run Steps and Import Steps have **Runs On**. It only chooses which credential slots and fields the node shows: on Run
 Steps, **A Windows desktop app** also hides **Start URL**, **Expected File (First Version)** and **Share Login Breaker
 Across Workers**, which a desktop run never reads, and **A browser** hides the desktop fields (**Desktop Connection**,
-**One Session for All Items**, **Show the Model Screenshots**). The steps
+**One Session for All Items**, **Show the Model Screenshots**). **A Windows desktop app** also hides the options a
+desktop run never reads (Viewport, Also Allow These Sites, Allow Private Network, One-Time Code Workflow, Code Timeout,
+Login Breaker Reset Key, Debug Trace) and those it refuses (ID Pattern, Stated Total Pattern, Required Fields, Text That
+Means No Results, Deliver Unconfirmed Rows). n8n leaves out the value of a field it hides, also when the node runs, so a
+desktop node saved with one of these options runs without it. With **Browser and desktop apps**, they all show, and
+desktop steps still refuse the ones they refused before. The steps
 themselves decide where they run: desktop steps run on the desktop runner and browser steps in a browser, whatever it
 says. Type it. An expression shows every slot.
 

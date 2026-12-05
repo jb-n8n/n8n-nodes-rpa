@@ -501,7 +501,8 @@ Repair**, no repair runs. With the instance policy's `signing.required`, no desk
   These are shown only: Sign Steps does not read them, and the signature does not cover them.
 - Not tried: a run that failed after a write step ran, a control that was found but did not respond, a file whose
   checks failed, unsigned steps. Once per execution, the cost sentence, the hold after a failed repair and **AI Repair
-  Reset Key** work as for browser steps. **Deliver Unconfirmed Rows** is refused for desktop steps.
+  Reset Key** work as for browser steps. **Deliver Unconfirmed Rows** is not offered when Runs On is **A Windows
+  desktop app**, and desktop steps refuse it on a node that offers it.
 
 **Known limits.**
 - AI-built and AI-repaired steps extract IDs only. Rows from those steps carry `id` and no other fields. When you need record content, write the extract step yourself (Extract Data or Run Steps fields). Repair then refuses to rewrite field extraction.
