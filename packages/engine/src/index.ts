@@ -88,22 +88,15 @@ export {
 } from './desktop/client.js';
 export * from './desktop/protocol.js';
 export { describeRowCond, rowTargetWords, SECRET_ROW_VALUE } from './desktop/rows.js';
-// RPA Control (rpa-control/1): only what a worker needs (the worker leg's request and answer, the codes, a worker's
-// limits, and the work queue requests and answers). The other parsers and the service's limits stay in the module for
-// the contract tests.
+// RPA Control (rpa-control/1): what a worker needs (the worker leg's request and answer, the codes, a worker's limits)
+// and the statuses of a work queue item; the node's work queues use RPA Control's own module (control/messages.mjs).
 export {
   CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_PATHS, CONTROL_WORKER_LIMITS, CONTROL_PROTOCOL, ControlProtocolError, controlConnectRequest,
-  controlReconnectAction, controlReconnectDelayMs, parseControlErrorAnswer, parseControlWorkerMessage,
-  CONTROL_FAILURE_KINDS, CONTROL_QUEUE_ITEM_STATUSES, CONTROL_QUEUE_LIMITS, CONTROL_QUEUE_NEXT, CONTROL_QUEUE_OUTCOMES, itemPath,
-  parseQueueAdd, parseQueueAddAnswer, parseQueueClaim, parseQueueClaimAnswer, parseQueueComplete, parseQueueDefer, parseQueueExtend,
-  parseQueueItemAnswer, queuePath,
+  controlReconnectAction, controlReconnectDelayMs, parseControlErrorAnswer, parseControlWorkerMessage, CONTROL_QUEUE_ITEM_STATUSES,
 } from './desktop/control-protocol.js';
 export type {
   ControlConnectOptions, ControlConnectTarget, ControlErrorAnswer, ControlErrorCode, ControlReconnectAction, ControlReconnectInput,
   ControlRunMetadata, ControlRunMode, ControlWorkerMessage,
-  ControlFailureKind, ControlQueueAdd, ControlQueueAddAnswer, ControlQueueAddItem, ControlQueueClaim, ControlQueueClaimAnswer,
-  ControlQueueComplete, ControlQueueDefer, ControlQueueExtend, ControlQueueItem, ControlQueueItemAnswer, ControlQueueItemStatus,
-  ControlQueueOutcome,
 } from './desktop/control-protocol.js';
 // Browser steps that go to approval without a replay (a step document that writes or types a secret).
 export { allowableFound, foundTogether, MAX_BLOCKED, needsApprovalAsWritten, notReplayedFlags, notReplayedProposal, partlyReplayedProposal } from './proposal/not-replayed.js';

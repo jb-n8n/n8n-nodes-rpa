@@ -17,8 +17,9 @@ import {
   CONTROL_TARGET_INVALID, CONTROL_URL_INVALID, CONTROL_URL_TRAILING_DOT, ControlConnectError, ControlTransport, type ControlClock, type ControlEndpoint,
 } from '../src/desktop/control-client.js';
 import {
-  CONTROL_BOT_NAME_REFUSED, CONTROL_ERRORS, CONTROL_LIMITS, controlErrorAnswer, controlReadyMessage, parseRunMetadata, type ControlRunMode,
+  CONTROL_BOT_NAME_REFUSED, CONTROL_ERRORS, CONTROL_LIMITS, parseRunMetadata, type ControlRunMode,
 } from '../src/desktop/control-protocol.js';
+import { controlErrorAnswer, controlReadyMessage } from './control-service.js';
 import { peerText } from '../src/desktop/peer-text.js';
 import { RunnerDisconnectedError, runnerError, RUNNER_ERROR_CODES } from '../src/desktop/protocol.js';
 import {

@@ -286,7 +286,7 @@ function withSecret(obj, name, value) {
  * query are taken as written, never percent-decoded: none of them holds a character that would need it. A parameter
  * this version does not know is ignored, with or without "=". Checked in this order: Authorization (unauthorized),
  * the query, the target, waitMs, X-RPA-Policy-Hash, X-RPA-Run. `resume` is parsed; a service that does not support
- * resuming (every version 1 service) then refuses the request with 400 invalid_message.
+ * resuming (RPA Control without its channel records) then refuses the request with 400 invalid_message.
  */
 export function parseConnectRequest(query, headers) {
   const clientKey = parseClientKey(headers);
@@ -794,7 +794,7 @@ export function encodeRunMetadata(run) {
 
 /**
  * The query of a worker's /v1/connect, without "?": exactly one of machine and pool, and waitMs if given. `resume`
- * is refused: version 1 services always refuse it, so no client builds it.
+ * is refused here: a worker builds a resume itself, for a resumable channel (as the engine's control-client.ts does).
  */
 export function connectQuery({ machine, pool, resume, waitMs }) {
   if (resume !== undefined) throw invalid('resume');

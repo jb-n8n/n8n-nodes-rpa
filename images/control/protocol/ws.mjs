@@ -1,7 +1,8 @@
 // A minimal RFC 6455 WebSocket for the fake machine and the tests: the handshake, the frame format, and a connection
-// that sends and receives messages. It is a zero-dependency test double, so the fakes run with plain `node --test`.
-// The engine has its own client in packages/engine/src/desktop/ws.ts (the engine is packaged alone): this file follows
-// that one's frame reader. Extensions are not used.
+// that sends and receives messages. RPA Control's machine leg, worker leg and data channels use it too, and it has no
+// dependencies, so the fakes run with plain `node --test`.
+// The engine has its own client in packages/engine/src/desktop/ws.ts (the engine keeps its own typed copy): this file
+// follows that one's frame reader. Extensions are not used.
 //
 // It keeps the protocol's frame rules (docs/reference/rpa-control-protocol.md), which any WebSocket code RPA Control
 // uses must keep too: a size limit is checked on a frame header's declared length, before anything is buffered; a

@@ -41,7 +41,7 @@ interface Closing {
   codeOn?: Ref;
   /** The RPA Step Signing credential the form signs with, named in the closing lines. */
   signingRef: Ref;
-  /** The form's Basic Auth login when this command did not make it (a form RPA 0.1.0 made keeps its own). */
+  /** The form's Basic Auth login when this command did not make it (one a person picked on the form is kept). */
   keptLogin?: Ref;
   showKey: boolean;
   runnerRef?: Ref;
@@ -52,7 +52,7 @@ interface Closing {
   browserRef?: Ref;
   /** A second Windows machine got a credential of its own in this run. */
   newMachine?: boolean;
-  /** The approver this run put on the allowlist (a form it made, or a 0.1.0 form it updated), else undefined. */
+  /** The approver this run put on the allowlist (a form it made), else undefined. */
   approver?: string;
   /** The agent entry, "RPA: Coding agent access", when this run made or kept it. */
   entry?: { id: string; name: string };
@@ -114,7 +114,7 @@ function allowlistOf(workflow: Record<string, any>): string | undefined {
 function closingLines(inputs: Inputs, closing: Closing) {
   const { options } = inputs;
   const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, controls, browserRef, newMachine, approver, codeOn, entry, control } = closing;
-  // How the form signs people in: as asked, or as a form RPA 0.1.0 made kept it.
+  // How the form signs people in, as the form has it.
   const basic = formAuthentication(workflow) === FORM_AUTH.basic;
   say(madeLine());
   say();
@@ -197,7 +197,7 @@ function closingLines(inputs: Inputs, closing: Closing) {
 export async function reportRun(ctx: RunContext, finds: Finds, decided: Decided, creds: Creds, botCreds: BotCreds, written: Written, published: Published, entry: Entry) {
   const { inputs, siteForm, code } = ctx;
   const { runners, controls } = finds;
-  const { made010, approver } = decided;
+  const { approver } = decided;
   const { formPassword, madeKey, formRef, signing, verifyRef, addPublicKey } = creds;
   const { runnerRef, newMachine, browserRef, control, siteRef } = botCreds;
   const { reused } = written;
@@ -209,7 +209,7 @@ export async function reportRun(ctx: RunContext, finds: Finds, decided: Decided,
   await waitForTakeUp(inputs.cli, say);
   closingLines(inputs, {
     workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, controls, browserRef,
-    newMachine, approver: !reused || made010 ? approver : undefined, codeOn, ...(entry ? { entry } : {}), ...(control ? { control } : {}),
+    newMachine, approver: !reused ? approver : undefined, codeOn, ...(entry ? { entry } : {}), ...(control ? { control } : {}),
   });
 }
 

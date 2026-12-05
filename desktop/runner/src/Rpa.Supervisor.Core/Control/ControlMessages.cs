@@ -13,9 +13,10 @@ namespace Rpa.Supervisor.Core.Control;
 //
 // Three copies of this contract exist on purpose: this one (the RPA Supervisor, C#), RPA Control's
 // (images/control/protocol/limits.mjs and messages.mjs, Node) and the engine's
-// (packages/engine/src/desktop/control-protocol.ts, published alone). Each checks itself against
-// images/control/protocol/fixtures: constants.json for the names and limits, the other files for the cases all three
-// must answer the same way. A change goes to the document, the fixtures and all three copies together.
+// (packages/engine/src/desktop/control-protocol.ts: the engine is private and is bundled into the node package, which
+// loads RPA Control's .mjs copy at run time, and the engine keeps its own typed copy of the worker leg). Each checks
+// itself against images/control/protocol/fixtures: constants.json for the names and limits, the other files for the
+// cases all three must answer the same way. A change goes to the document, the fixtures and all three copies together.
 //
 // The machine side implements every part of constants.json except the work queues and the audit log (constants.json
 // lists them under machineSide.without). A parser returns only the fields this version knows (others are ignored) or
