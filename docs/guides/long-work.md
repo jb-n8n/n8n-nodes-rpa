@@ -141,7 +141,8 @@ RPA Queue hands out an item only while fewer than the limit are in progress acro
 the queue. Set it to at most the smallest of these:
 
 - the machines of the pool, for desktop steps;
-- the browser sessions of the browser service, for browser steps;
+- the browser sessions of the browser service at its largest, for browser steps (with an autoscaler, its most
+  replicas times the sessions of each: [Scaling](scaling.md#the-browser-service));
 - the executions n8n runs at the same time for these workflows: n8n's concurrency limit (in queue mode, its workers
   times their concurrency), less what its other workflows use.
 
