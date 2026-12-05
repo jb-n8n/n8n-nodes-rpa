@@ -233,8 +233,8 @@ tests:
               summary: "Runs have waited for a free machine for 10 minutes"
               description: >-
                 For 10 minutes runs waited in RPA Control for a machine of their pool. A pool has too few machines for
-                its work, or its machines are offline or busy with long runs. First look at the machines in the
-                console's Machines page or with control machines. See
+                its work, or its machines are offline or busy with long runs. First find the pool that is short: the
+                Pools table on the console's Machines page, or control pools. See
                 https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolrunswaiting
       - eval_time: 20m
         alertname: RPAControlRunsWaiting
@@ -302,20 +302,20 @@ tests:
         alertname: RPAControlAuditAbandoned
         exp_alerts: []
 
-  # One open not answered at minute 10: the 15-minute increase is above 0 from 10 to 24, so the alert fires at 10
-  # and clears at 25.
+  # Opens not answered at minutes 10, 11, 12 and 13. Two (minute 11) do not fire it. With four (minute 13) the
+  # 15-minute increase is at least 3 and it fires. At minute 30 the window holds no rise and it is clear.
   - name: control data channel not opened
     interval: 1m
     input_series:
       - series: 'rpa_control_data_channel_open_timeouts_total{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
-        values: '0x9 1x30'
+        values: '0x9 1 2 3 4x30'
       - series: 'rpa_control_data_channel_open_timeouts_total{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
         values: '0x39'
     alert_rule_test:
-      - eval_time: 9m
+      - eval_time: 11m
         alertname: RPAControlDataChannelNotOpened
         exp_alerts: []
-      - eval_time: 11m
+      - eval_time: 13m
         alertname: RPAControlDataChannelNotOpened
         exp_alerts:
           - exp_labels:
@@ -323,12 +323,13 @@ tests:
               namespace: rpa
               job: rpa-browser-control-admin
             exp_annotations:
-              summary: "A machine did not open its data channel for a run"
+              summary: "Machines did not open their data channel for runs, three times or more in 15 minutes"
               description: >-
-                In the last 15 minutes a machine did not open the data channel for a run within 10 seconds, and the run
-                went back to wait for a machine. RPA Control logs it as machine did not open its data channel, with the
-                machine id. First find that log line, then check that machine's connection to RPA Control. See
+                In the last 15 minutes a machine did not open the data channel for a run within 10 seconds, three times
+                or more. Each of those runs went back to wait for a machine. One miss needs no action. Several mean a
+                machine or the way to it is broken. RPA Control logs each as machine did not open its data channel, with
+                the machine id. First find those log lines, then check that machine's connection to RPA Control. See
                 https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatachannelnotopened
-      - eval_time: 25m
+      - eval_time: 30m
         alertname: RPAControlDataChannelNotOpened
         exp_alerts: []

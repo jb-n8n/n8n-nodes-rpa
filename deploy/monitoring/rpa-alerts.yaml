@@ -91,8 +91,8 @@ groups:
           summary: "Runs have waited for a free machine for 10 minutes"
           description: >-
             For 10 minutes runs waited in RPA Control for a machine of their pool. A pool has too few machines for
-            its work, or its machines are offline or busy with long runs. First look at the machines in the
-            console's Machines page or with control machines. See
+            its work, or its machines are offline or busy with long runs. First find the pool that is short: the
+            Pools table on the console's Machines page, or control pools. See
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolrunswaiting
       - alert: RPAControlAuditLag
         expr: |
@@ -122,14 +122,15 @@ groups:
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolauditabandoned
       - alert: RPAControlDataChannelNotOpened
         expr: |
-          sum by (namespace, job) (increase(rpa_control_data_channel_open_timeouts_total[15m])) > 0
+          sum by (namespace, job) (increase(rpa_control_data_channel_open_timeouts_total[15m])) >= 3
         for: 0m
         labels:
           severity: ticket
         annotations:
-          summary: "A machine did not open its data channel for a run"
+          summary: "Machines did not open their data channel for runs, three times or more in 15 minutes"
           description: >-
-            In the last 15 minutes a machine did not open the data channel for a run within 10 seconds, and the run
-            went back to wait for a machine. RPA Control logs it as machine did not open its data channel, with the
-            machine id. First find that log line, then check that machine's connection to RPA Control. See
+            In the last 15 minutes a machine did not open the data channel for a run within 10 seconds, three times
+            or more. Each of those runs went back to wait for a machine. One miss needs no action. Several mean a
+            machine or the way to it is broken. RPA Control logs each as machine did not open its data channel, with
+            the machine id. First find those log lines, then check that machine's connection to RPA Control. See
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatachannelnotopened

@@ -503,7 +503,8 @@ vanished). `src/leader.mjs` has the details.
   with the `reason`: `fenced` (an error: no renewal in time), `taken` (a warning: the other replica took over) or
   `released` (a stop). The `started` line says whether the replica leads (`leader`) and its name (`replica`: host name
   and process instance, as the `leader` row and `control.failover` name it). `rpa_control_leader` is `1` on the leader
-  and `0` on the other: alert when its sum over the replicas is not 1 for longer than 15 s.
+  and `0` on the other: alert when its sum over the replicas is not 1 for a minute
+  ([Monitoring](../../docs/reference/monitoring.md#rpacontrolnotoneleader) has the rule).
 - **Admin commands** (`control token`, `control key`, `control audit` and the rest) work in either replica's container.
   When no replica leads just then, or the leader cannot be reached, they say so and how to find the leader (its log has
   `leading`, its `/metrics` says `rpa_control_leader 1`).

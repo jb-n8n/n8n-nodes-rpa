@@ -133,7 +133,7 @@ work queue items by queue and status, and the audit events waiting, abandoned an
 | [RPAControlRunsWaiting](#rpacontrolrunswaiting) | ticket | 10 minutes | Runs wait for a free machine |
 | [RPAControlAuditLag](#rpacontrolauditlag) | ticket | 5 minutes | The oldest audit event waiting for delivery is more than an hour old |
 | [RPAControlAuditAbandoned](#rpacontrolauditabandoned) | ticket | at once | The count of abandoned audit events went up in the last day |
-| [RPAControlDataChannelNotOpened](#rpacontroldatachannelnotopened) | ticket | at once | A machine did not open its data channel in the last 15 minutes |
+| [RPAControlDataChannelNotOpened](#rpacontroldatachannelnotopened) | ticket | at once | Machines did not open their data channel three times or more in 15 minutes |
 
 ### RPABrowserRunsWaiting
 
@@ -188,8 +188,9 @@ For 10 minutes runs waited in RPA Control for a free machine of their pool. Each
 Machine**. Waiting for that long means a pool has too few machines for its work, or its machines are offline or busy
 with long runs.
 
-First look at the pool's machines in the console's **Machines** page or with `control machines`. Add machines to the
-pool, or spread the runs over the day.
+First find the pool that is short: the **Pools** table on the console's **Machines** page, or `control pools`. It
+shows each pool's machines online and free and its runs waiting. Add machines to that pool, or spread the runs over
+the day.
 
 ### RPAControlAuditLag
 
@@ -211,11 +212,12 @@ SQL (their `abandoned_at` is set) and give them to whoever keeps the audit recor
 
 ### RPAControlDataChannelNotOpened
 
-In the last 15 minutes a machine did not open the data channel for a run within 10 seconds. The run went back to wait
-for a machine. RPA Control logs each one as `machine did not open its data channel`, with the machine's id. The alert
-clears 15 minutes after the last one.
+In the last 15 minutes a machine did not open the data channel for a run within 10 seconds, three times or more. Each
+of those runs went back to wait for a machine. One miss needs no action: the run is given to a machine again. Several
+mean a machine or the way to it is broken. RPA Control logs each one as `machine did not open its data channel`, with
+the machine's id.
 
-First find that log line, then check that machine: its runner service and its connection to RPA Control.
+First find those log lines, then check that machine: its runner service and its connection to RPA Control.
 
 ## What RPA: Operations covers instead
 
