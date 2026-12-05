@@ -169,8 +169,9 @@ management agent, or a scheduled task on the machine.
 - **Never start a copy of an enrolled machine's disk.** Every copy would claim to be that one machine
   ([Enroll at first boot](../install/windows-fleet.md#5-enroll-at-first-boot-never-image-an-enrolled-machine)).
 - **A draining machine shows as Online, busy** in the console. It is online and not free in `GET /v1/pools`.
-- **A stopped machine is offline.** RPA: Operations mails each `active` machine that is offline for over 5 minutes,
-  also one your tool stopped, and again when it is back
+- **A stopped machine is offline.** RPA: Operations mails each `active` machine that is offline for over 5 minutes.
+  Put the pool's name in **Pools that follow demand** in that workflow. Its machines are then not mailed when your
+  tool stops or starts them, and every other check stays
   ([RPA: Operations](../reference/templates.md#rpa-operations)).
 
 ## What to watch
