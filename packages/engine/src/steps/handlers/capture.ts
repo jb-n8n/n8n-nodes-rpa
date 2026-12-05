@@ -15,7 +15,6 @@ import { secretFillValues } from '../../secrets/secret-fills.js';
 import { outputUrl, shownUrl } from '../urls.js';
 import type { Handler, StepContext } from '../run.js';
 import { binaryName, MIME, withTimeout } from './files.js';
-import { registerHandlers } from './index.js';
 
 /** Output caps for read and capture steps. */
 export const MAX_TEXT_BYTES = 5 * 1024 * 1024;
@@ -298,4 +297,4 @@ const extractTable: Handler = async (ctx, step, state, timeout) => {
   return candidate;
 };
 
-registerHandlers('browser', { screenshot, pdf, read, extractTable });
+export const captureHandlers = { screenshot, pdf, read, extractTable };

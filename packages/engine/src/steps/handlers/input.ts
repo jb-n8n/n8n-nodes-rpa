@@ -4,9 +4,9 @@ import type { Step } from '../../types.js';
 import { toPlaywrightKey } from '../browser-keys.js';
 import { resolveUnique } from '../locator.js';
 import { evaluateWhileOpen } from '../page-evaluate.js';
-import { settle, type Handler } from '../run.js';
+import type { Handler } from '../run.js';
+import { settle } from '../settle.js';
 import { passwordControl, refusePassword } from './basic.js';
-import { registerHandlers } from './index.js';
 
 type S<K extends string> = Extract<Step, Record<K, unknown>>;
 
@@ -67,4 +67,4 @@ const hover: Handler = async (ctx, step, _state, timeout) => {
   return candidate;
 };
 
-registerHandlers('browser', { press, hover });
+export const inputHandlers = { press, hover };

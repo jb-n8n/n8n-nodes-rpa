@@ -76,8 +76,8 @@ vi.mock('../src/steps/locator.js', async (importOriginal) => {
     },
   };
 });
-vi.mock('../src/steps/run.js', async (importOriginal) => {
-  const mod = await importOriginal<typeof import('../src/steps/run.js')>();
+vi.mock('../src/steps/settle.js', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../src/steps/settle.js')>();
   return {
     ...mod,
     settle: async (page: Parameters<typeof mod.settle>[0]) => {
