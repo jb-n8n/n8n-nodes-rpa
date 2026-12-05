@@ -206,14 +206,17 @@ export function resolveChoices(item) {
   ];
 }
 
-/** The resolve page: the item, why it is in review, and a button for each choice. */
+/**
+ * The resolve page: the item, why it is in review, and a button for each choice. Run it again is styled as dangerous
+ * unless the item was deferred too often: nothing ran on its last try, so running it again is the safe choice.
+ */
 export function resolveBody(item, { csrf, retentionDays }) {
   const why = item.reason === 'submitted'
     ? html`The run reported a system failure after a write may have gone out: the target system may hold the change already. Check the target system first, then choose.`
     : item.reason === 'deferred'
       ? html`Its workflow deferred it ${item.deferrals} ${item.deferrals === 1 ? 'time' : 'times'} because no machine or browser session was free, and then gave up. Nothing ran on its last try, so there is nothing to check in the target system first. Run it again once a machine or browser session is free.`
       : html`Its lock ran out before the run reported anything. The run's result is unknown: it may have done all, part or none of its work. Check the target system first, then choose.`;
-  const choices = resolveChoices(item).map(([to, label, text]) => html`<li>${postButton({ action: `/console/items/${item.id}/resolve`, label, csrf, fields: { to }, danger: to === 'new', describedBy: `choice-${to}` })} <span id="choice-${to}">${text}</span></li>`);
+  const choices = resolveChoices(item).map(([to, label, text]) => html`<li>${postButton({ action: `/console/items/${item.id}/resolve`, label, csrf, fields: { to }, danger: to === 'new' && item.reason !== 'deferred', describedBy: `choice-${to}` })} <span id="choice-${to}">${text}</span></li>`);
   return html`<dl><dt>Queue</dt><dd>${item.queue}</dd><dt>Reference</dt><dd>${item.reference ?? html`<span class="muted">none</span>`}</dd><dt>Attempt</dt><dd>${item.attempt}</dd><dt>Deferrals</dt><dd>${item.deferrals}</dd><dt>Why</dt><dd>${REVIEW_REASONS[item.reason]}</dd><dt>In review since</dt><dd>${time(item.since)}</dd></dl>
 <p>${why}</p>
 <ul class="choices">${choices}</ul>

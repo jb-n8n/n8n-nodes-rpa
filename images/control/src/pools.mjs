@@ -21,6 +21,11 @@
 //   over once;
 // - a reservation that ended without a skip (offer, from the worker leg): that one machine, as for a heartbeat.
 // A machine stops being free with no event (it goes offline): nothing needs doing then.
+//
+// What each pool has now (capacity, for the admin API's and the console's pool list): read from the registry's entries
+// and the line in one synchronous pass, with the test above, so a pool never shows more free machines than online ones,
+// nor a waiter that has gone. A waiter for one machine counts under that machine's pool (its target carries the pool's
+// folded name). A waiter whose machine is opening its data channel has left the line and is not counted.
 import { foldName } from './names.mjs';
 
 /**
@@ -28,7 +33,10 @@ import { foldName } from './names.mjs';
  *   open: called for a waiter and the machine it gets (the machine is already reserved by the caller's open)
  */
 export function createPools({ registry, open }) {
-  /** Waiters: { machineId? , pool? (folded), gone(): boolean }. The line by target: machine id or folded pool -> waiters in order. */
+  /**
+   * Waiters: { machineId?, poolKey? (a machine's folded pool), pool? (folded), since? (when the wait began, the
+   * monotonic clock), gone(): boolean }. The line by target: machine id or folded pool -> waiters in order.
+   */
   const forMachine = new Map();
   const forPool = new Map();
   /** The waiters in the line. */
@@ -42,14 +50,17 @@ export function createPools({ registry, open }) {
   const work = [];
   let working = false;
 
-  const free = (entry) => {
-    looks++;
-    return registry.get(entry.machineId) === entry
-      && registry.isOnline(entry)
+  /** Whether the machine is free, given whether it is online (taken once by the caller). */
+  const isFree = (entry, online) =>
+    registry.get(entry.machineId) === entry
+      && online
       && entry.heartbeat.busy === false
       && entry.heartbeat.channel === undefined
       && entry.channel === undefined
       && !entry.skip;
+  const free = (entry) => {
+    looks++;
+    return isFree(entry, registry.isOnline(entry));
   };
 
   const queues = (waiter) => (waiter.machineId !== undefined ? [forMachine, waiter.machineId] : [forPool, waiter.pool]);
@@ -150,8 +161,13 @@ export function createPools({ registry, open }) {
   });
 
   return {
-    /** A target as the line keeps it: { machineId } for a machine, { pool: folded name } for a pool. */
-    target: (t) => (t.machineId !== undefined ? { machineId: t.machineId } : { pool: foldName(t.pool) }),
+    /**
+     * A target as the line keeps it: { machineId, poolKey? } for a machine (poolKey: its pool, folded, when given), and
+     * { pool: folded name } for a pool.
+     */
+    target: (t) => (t.machineId !== undefined
+      ? { machineId: t.machineId, ...(t.pool !== undefined ? { poolKey: foldName(t.pool) } : {}) }
+      : { pool: foldName(t.pool) }),
     /** Whether a machine of the target is free now (for waitMs=0). */
     hasFree: (target) => best(target) !== undefined,
     /** At the back of the line. */
@@ -169,6 +185,37 @@ export function createPools({ registry, open }) {
     /** Machines looked at since the start. */
     get looks() {
       return looks;
+    },
+    /**
+     * Each pool that has a live machine or a waiter, now, in one synchronous pass: [{ poolKey, name (as a live machine
+     * of it enrolled; undefined without one), online, free, runsWaiting, runsWaitingForMachine, longestWaitMs (null
+     * when none waits) }]. at: the monotonic clock now. Counts no look.
+     */
+    capacity(at) {
+      const rows = new Map();
+      const row = (key) => {
+        let r = rows.get(key);
+        if (r === undefined) rows.set(key, (r = { poolKey: key, name: undefined, online: 0, free: 0, runsWaiting: 0, runsWaitingForMachine: 0, since: undefined }));
+        return r;
+      };
+      for (const entry of registry.entries()) {
+        const r = row(entry.poolKey);
+        r.name ??= entry.pool;
+        // Online is taken once and the free test uses it: never more free than online.
+        const online = registry.isOnline(entry);
+        if (online) r.online++;
+        if (isFree(entry, online)) r.free++;
+      }
+      for (const w of line) {
+        if (w.gone()) continue;
+        const key = w.machineId !== undefined ? w.poolKey ?? registry.get(w.machineId)?.poolKey : w.pool;
+        if (key === undefined) continue;
+        const r = row(key);
+        r.runsWaiting++;
+        if (w.machineId !== undefined) r.runsWaitingForMachine++;
+        if (typeof w.since === 'number' && (r.since === undefined || w.since < r.since)) r.since = w.since;
+      }
+      return [...rows.values()].map(({ since, ...r }) => ({ ...r, longestWaitMs: since === undefined ? null : Math.max(0, Math.round(at - since)) }));
     },
     close() {
       unsubscribe();

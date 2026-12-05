@@ -213,7 +213,9 @@ cryptography](../../docs/reference/security.md#post-quantum-cryptography)).
 
 `GET /metrics` on the admin listener, Prometheus text, gauges and three counters. Counts and fixed names: never a machine name, a
 pool, a key's name, a token, a hash or a payload. Database numbers are read at most once per 5 seconds; when the
-database cannot be read they are left out and `rpa_control_database_up` is `0`.
+database cannot be read they are left out and `rpa_control_database_up` is `0`. The numbers of each pool (machines
+online and free, runs waiting, the longest wait) are on the admin API and the console instead
+([Admin API](#admin-api)), for the people and keys that may list machines.
 
 | Metric | Meaning |
 |---|---|
@@ -327,7 +329,7 @@ ones, 200 in all at least, each with `ended`, never a token or hash, and `endedN
 out; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them, and
 `approveNewMachines`, whether a new machine waits for approval; POST
-`machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
+`machines/<name>/approve`, `release` or `revoke`), `pools` (GET, below), `client-keys` (GET: each key with its values and each value's open
 connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
 `queues` (GET, POST `{name}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
@@ -342,6 +344,17 @@ the machine, then drop its machine leg (revoke sends `revoked` first; release cl
 machine's next connection is refused. Making a token or client key, ending a token, revoking a client key and approving,
 releasing or revoking a machine each write an audit event in the same transaction; requests refused for want of a valid
 admin key are counted and written as one `key.use` event per minute.
+
+`GET /v1/admin/pools` (`control pools`) answers which pool is short of machines: `{"pools": [{"pool", "active",
+"online", "free", "runsWaiting", "runsWaitingForMachine", "longestWaitMs"}]}`, one entry for each pool that has a
+machine pending or active or a run waiting, by name without regard to case. `active` counts the pool's machines with
+status `active`; the rest is what the replica that leads holds now: machines online, machines free (online, not busy
+and not reserved for a run), runs waiting for one of the pool's machines (`runsWaitingForMachine`: how many of them
+asked for one machine by name), and how long the longest of them has waited in milliseconds (`null` when none waits).
+A run whose machine is opening its data channel, and a resume, are not counted. The list has one entry per pool of the
+machines table at most, so it is never longer than the machine list. It is for the same readers as the machine list
+(the admin key, and every console role on the Machines page), and the replica that does not lead passes it on as every
+admin request. A pool's name is never in `/metrics` ([Metrics](#metrics)).
 
 To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
 token itself): every token that can still be used, then the newest ended ones, 200 lines in all at least, and a last
@@ -406,6 +419,7 @@ docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool 
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --audit
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
+docker compose exec control /opt/rpa-control/entrypoint.sh control pools
 docker compose exec control /opt/rpa-control/entrypoint.sh control key rotate <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control queue create invoices

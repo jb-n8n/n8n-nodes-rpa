@@ -197,7 +197,7 @@ test('when no replica leads (a takeover, or no database) or the leader cannot be
   assert.equal(NOT_LEADER_TEXT, 'No replica of RPA Control leads just now (during a takeover, or while RPA Control cannot reach its database), or this one cannot reach the one that leads: try again shortly, and if it stays, the log of RPA Control says which (the replica that leads has the line "leading", and the command works there).');
   assert.equal(NOT_LEADER_TEXT.split('. ').length, 1, 'one sentence');
   const answer = () => ({ status: 503, body: { error: 'not_leader', message: 'This replica of RPA Control does not lead; try again shortly.' } });
-  for (const argv of [['token', '--pool', 'finance'], ['token', 'list'], ['key', 'list'], ['machines'], ['revoke', 'PC-01'], ['audit']]) {
+  for (const argv of [['token', '--pool', 'finance'], ['token', 'list'], ['key', 'list'], ['machines'], ['pools'], ['revoke', 'PC-01'], ['audit']]) {
     const r = await cli(argv, { answer });
     assert.equal(r.code, 2, argv.join(' '));
     assert.equal(r.out, '');
@@ -232,6 +232,24 @@ test('machines ends with whether a new machine waits for approval, as RPA Contro
   assert.equal(off.out, 'No machine has enrolled yet.\nNew machines are active at once, with no approval (RPA_CONTROL_APPROVE_NEW_MACHINES is 0 or not set).\n');
   const json = await cli(['machines', '--json'], { answer: () => ({ status: 200, body: { machines: [], approveNewMachines: true } }) });
   assert.deepEqual(JSON.parse(json.out), { machines: [], approveNewMachines: true });
+});
+
+test('pools: the admin API\'s pool list, one line per pool under a header, the runs waiting for one machine and the longest wait in seconds', async () => {
+  const pools = [
+    { pool: 'finance', active: 4, online: 3, free: 0, runsWaiting: 5, runsWaitingForMachine: 2, longestWaitMs: 125_400 },
+    { pool: 'hr', active: 2, online: 2, free: 2, runsWaiting: 0, runsWaitingForMachine: 0, longestWaitMs: null },
+  ];
+  const r = await cli(['pools'], { answer: () => ({ status: 200, body: { pools } }) });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent.map((x) => [x.method, x.url]), [['GET', 'http://127.0.0.1:8081/v1/admin/pools']]);
+  assert.equal(r.out, 'POOL  ACTIVE  ONLINE  FREE  WAITING  LONGEST WAIT\nfinance  4  3  0  5 (2 for one machine)  125 s\nhr  2  2  2  0  none\n');
+  const json = await cli(['pools', '--json'], { answer: () => ({ status: 200, body: { pools } }) });
+  assert.deepEqual(JSON.parse(json.out), { pools });
+  assert.equal((await cli(['pools'], { answer: () => ({ status: 200, body: { pools: [] } }) })).out, 'No pool yet: a pool exists once a machine has enrolled in it.\n');
+  const extra = await cli(['pools', 'finance']);
+  assert.equal(extra.code, 1, 'pools takes no argument');
+  assert.deepEqual(extra.sent, []);
+  assert.match(USAGE, /^ {2}pools {2,}each pool: active machines, online and free now, runs$/m);
 });
 
 test('control help, --help and -h print the usage on stdout and exit 0; no command, or one that is not one, is usage and exit 1', async () => {
