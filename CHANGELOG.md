@@ -216,6 +216,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Docs: rotating the signing key is described once, as numbered steps with the `keys` commands, under "Rotate the
   signing key" in the security reference. `setup --replace-signing-key` is for an HMAC key made by 0.2 or a lost key,
   and the setup command's messages about a new signing key are now correct for key pairs as well as HMAC keys.
+- **RPA: Operations** mails the items in review in RPA Queue: its **List review items** reads RPA Queue. A second
+  node, **List review items (RPA Control)**, keeps mailing the items of the queues RPA Control made on 0.3.0. `setup`
+  updates an unchanged copy from 0.3.0 and moves its RPA Control credential to the second node, and `setup --alerts`
+  puts the project's RPA Queue credential on the first when there is exactly one. A copy you changed is updated only
+  when you say yes. Without its credential a list is off and sends nothing.
+- The UiPath import writes work queue nodes that read the RPA Queue credential (node version 2.1), with the credential
+  left to pick.
 
 ### Fixed
 
