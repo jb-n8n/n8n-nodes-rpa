@@ -37,6 +37,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   ready now plus items in progress), each by `feeds`, for a browser autoscaler or a tool that powers machines on. The
   audit event `queue.feeds.limit` is written for the first limit and for every change.
 - `npx n8n-nodes-rpa control queue create` takes `--feeds` and `--limit`, for RPA Queue's admin listener.
+- `npx n8n-nodes-rpa control feeds list` and `control feeds set <browser|pool:name> --limit <n>` show and change RPA
+  Queue's limits on runs at once from your own terminal, through the admin listener. On Amazon ECS, where a task has
+  no exec, this is how a limit is changed after the first queue.
+- Alert rules for RPA Queue (group `rpa-queue` in `deploy/monitoring/rpa-alerts.yaml`) and a row on the dashboard:
+  leader, database, audit, items ready with none in progress, and work waiting at the limit on runs at once.
+- Docs: the monitoring page lists RPA Queue's metrics and alerts. The scaling guide says where queue backlog waits, how
+  the browser limit and the autoscaler's ceiling fit together, and what a tool that powers a Windows pool reads.
 - A new credential, **RPA Queue**, for the work queue service. On a new node the work queue operations, List Review
   Items and the RPA Queue Trigger take it (node version 2.1, trigger version 1.1). A workflow saved on 0.3.0 keeps its
   RPA Control credential on these nodes and works unchanged. The RPA Queue address is `https://` only, and its client
@@ -122,6 +129,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Changed
 
+- The work queue patterns (`queue-work-items`, `queue-work-items-browser`) set **Items at Once** to 100, its most, so
+  the limit on runs at once you give the queue decides how many items run. Lower Items at Once only to keep one
+  workflow below the limit. A workflow built from a pattern earlier keeps the value it has, and the RPA Queue Trigger
+  itself is unchanged.
 - Work queues live in RPA Queue, and RPA Control connects the Windows machines. RPA Control keeps serving the queues
   it has for this release, the last that does: add, claim, complete, extend, defer, review and the client keys made
   for them work as before, and its console says so on the Queues page. It makes no new queue and no new client key

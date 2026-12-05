@@ -1,6 +1,7 @@
-// deploy/monitoring: the alert rules and the dashboard name only metrics the two services expose, with the labels they
+// deploy/monitoring: the alert rules and the dashboard name only metrics the three services expose, with the labels they
 // write, and the monitoring page documents each metric and each alert. The metric names come from the services' own
-// sources (the gate's exposition text, RPA Control's HELP table), so a metric renamed there fails here.
+// sources (the gate's exposition text; RPA Control's HELP table; for RPA Queue the same table with its prefix from
+// role.mjs, less the machine side, and its FEEDS_HELP table), so a metric renamed there fails here.
 // promtool check rules and promtool test rules (the deploy job of ci.yml) check the rules as Prometheus reads them.
 // Run with: node --test "deploy/scripts/test/*.test.mjs"
 import { test } from 'node:test';
@@ -11,17 +12,38 @@ const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url)
 
 const gate = read('images/browser/gate/gate.mjs');
 const control = read('images/control/src/metrics.mjs');
+const role = read('images/control/src/role.mjs');
 
-/** name -> 'gauge' | 'counter', for both services. */
+/** name -> 'gauge' | 'counter', for the three services. */
 const METRICS = new Map();
 for (const m of gate.matchAll(/'# TYPE (rpa_browser_[a-z0-9_]+) (gauge|counter)'/g)) METRICS.set(m[1], m[2]);
 const help = /const HELP = \{([\s\S]*?)\n\};/.exec(control)?.[1] ?? '';
 const counters = (/const COUNTERS = new Set\(\[([^\]]*)\]\)/.exec(control)?.[1] ?? '').match(/rpa_control_[a-z0-9_]+/g) ?? [];
-for (const m of help.matchAll(/^\s+(rpa_control_[a-z0-9_]+):/gm)) METRICS.set(m[1], counters.includes(m[1]) ? 'counter' : 'gauge');
+const written = [...help.matchAll(/^\s+(rpa_control_[a-z0-9_]+):/gm)].map((m) => m[1]);
+for (const name of written) METRICS.set(name, counters.includes(name) ? 'counter' : 'gauge');
+// RPA Queue: its prefix (role.mjs), named as metricName names it (a part that starts with the prefix's own word does
+// not repeat it), without the machine side's series (MACHINE_SOURCES and what is read only with db.machines), with its
+// series per thing its queues feed (FEEDS_HELP).
+const QUEUE_PREFIX = /\bqueue: Object\.freeze\(\{[^}]*?metricsPrefix: '(rpa_[a-z]+_)'/.exec(role)?.[1] ?? '';
+const queueName = (part) => {
+  const word = QUEUE_PREFIX.replace(/^rpa_|_$/g, '');
+  return `${QUEUE_PREFIX}${part.startsWith(`${word}_`) ? part.slice(word.length + 1) : part}`;
+};
+const machineKeys = (/const MACHINE_SOURCES = new Set\(\[([^\]]*)\]\)/.exec(control)?.[1] ?? '').match(/[A-Za-z]+/g) ?? [];
+const sources = /const SOURCES = \{([\s\S]*?)\n\};/.exec(control)?.[1] ?? '';
+const MACHINE_SIDE = new Set([
+  ...[...sources.matchAll(/^\s+([A-Za-z]+): '(rpa_control_[a-z0-9_]+)'/gm)].filter((m) => machineKeys.includes(m[1])).map((m) => m[2]),
+  ...((/if \(db\.machines\) \{([\s\S]*?)\n {8}\}/.exec(control)?.[1] ?? '').match(/rpa_control_[a-z0-9_]+/g) ?? []),
+]);
+for (const name of written.filter((n) => !MACHINE_SIDE.has(n))) METRICS.set(queueName(name.slice('rpa_control_'.length)), METRICS.get(name));
+const feedsHelp = /const FEEDS_HELP = \{([\s\S]*?)\n\};/.exec(control)?.[1] ?? '';
+for (const m of feedsHelp.matchAll(/^\s+([a-z0-9_]+):/gm)) METRICS.set(queueName(m[1]), 'gauge');
+/** The metric prefix of each alert group's service. */
+const GROUP_PREFIX = { 'rpa-browser': 'rpa_browser_', 'rpa-control': 'rpa_control_', 'rpa-queue': QUEUE_PREFIX };
 const REASONS = (/const REFUSAL_REASONS = Object\.freeze\(\[([^\]]*)\]\)/.exec(gate)?.[1] ?? '').match(/[a-z_]+/g) ?? [];
 /** The labels the services write, and the two the scrape writes (the chart's monitors, or a scrape config's job). */
 const LABELS = new Set(['namespace', 'job', ...[...gate.matchAll(/\{([a-z_]+)="/g), ...control.matchAll(/[{,]([a-z_]+)="/g)].map((m) => m[1])]);
-const WORDS = new Set(['sum', 'min', 'max', 'count', 'by', 'rate', 'increase', 'delta', 'absent', 'or']);
+const WORDS = new Set(['sum', 'min', 'max', 'count', 'by', 'rate', 'increase', 'delta', 'absent', 'or', 'and']);
 
 test('the sources still expose the metrics this test reads', () => {
   assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_browser_')).length >= 5, 'the gate exposes fewer metrics than expected');
@@ -29,8 +51,15 @@ test('the sources still expose the metrics this test reads', () => {
   assert.equal(METRICS.get('rpa_browser_refused_total'), 'counter');
   assert.equal(METRICS.get('rpa_control_data_channel_open_timeouts_total'), 'counter');
   assert.equal(METRICS.get('rpa_control_audit_outbox_abandoned'), 'gauge');
+  assert.equal(QUEUE_PREFIX, 'rpa_queue_');
+  assert.ok(MACHINE_SIDE.size >= 5 && MACHINE_SIDE.has('rpa_control_machines'), `the machine side: ${[...MACHINE_SIDE].join(', ')}`);
+  assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_queue_')).length >= 12, 'RPA Queue exposes fewer metrics than expected');
+  assert.equal(METRICS.get('rpa_queue_items'), 'gauge');
+  assert.equal(METRICS.get('rpa_queue_audit_delivered_total'), 'counter');
+  assert.equal(METRICS.get('rpa_queue_feeds_demand'), 'gauge');
+  for (const absent of ['rpa_queue_queue_items', 'rpa_queue_machines', 'rpa_queue_machines_connected', 'rpa_queue_runs_waiting']) assert.ok(!METRICS.has(absent), absent);
   assert.ok(REASONS.includes('capacity') && REASONS.includes('unauthorized'), `refusal reasons: ${REASONS.join(', ')}`);
-  for (const label of ['reason', 'status', 'queue']) assert.ok(LABELS.has(label), label);
+  for (const label of ['reason', 'status', 'queue', 'feeds']) assert.ok(LABELS.has(label), label);
 });
 
 /** The names an expression uses: strings, range durations and Grafana variables left out. */
@@ -94,9 +123,9 @@ const page = read('docs/reference/monitoring.md');
 /** GitHub's heading anchors of the monitoring page. */
 const anchors = page.split('\n').filter((l) => /^#{1,6} /.test(l)).map((l) => l.replace(/^#+ /, '').trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-'));
 
-test('the rule file has the two groups, each alert with an expression, a wait, a severity and what to do', () => {
-  assert.deepEqual(groups.map((g) => g.name), ['rpa-browser', 'rpa-control']);
-  assert.ok(rules.length >= 9, `only ${rules.length} alerts parsed`);
+test('the rule file has the three groups, each alert with an expression, a wait, a severity and what to do', () => {
+  assert.deepEqual(groups.map((g) => g.name), ['rpa-browser', 'rpa-control', 'rpa-queue']);
+  assert.ok(rules.length >= 15, `only ${rules.length} alerts parsed`);
   assert.equal(new Set(rules.map((r) => r.alert)).size, rules.length, 'two alerts with one name');
   for (const r of rules) {
     assert.ok(r.expr, `${r.alert}: no expr`);
@@ -112,7 +141,7 @@ test('the rule file has the two groups, each alert with an expression, a wait, a
 test("each alert expression names only metrics its group's service exposes, keeps namespace and job, and reads counters as counters", () => {
   for (const r of rules) {
     checkExpr(r.expr, r.alert);
-    const prefix = r.group === 'rpa-browser' ? 'rpa_browser_' : 'rpa_control_';
+    const prefix = GROUP_PREFIX[r.group];
     for (const id of identifiers(r.expr).filter((i) => METRICS.has(i))) assert.ok(id.startsWith(prefix), `${r.alert} in ${r.group} reads ${id}`);
   }
 });
@@ -153,10 +182,11 @@ test('the dashboard is valid JSON with a data source and a namespace variable, b
   assert.equal(ns?.type, 'query');
   assert.equal(ns?.datasource?.uid, '${datasource}');
   for (const id of (ns.query.match(/rpa_[a-z0-9_]+/g) ?? [])) assert.ok(METRICS.has(id), `the namespace variable reads ${id}`);
+  for (const id of ['rpa_browser_sessions_capacity', 'rpa_control_leader', 'rpa_queue_leader']) assert.ok(ns.query.includes(id), `the namespace variable does not read ${id}`);
   assert.deepEqual(vars.map((v) => v.name).sort(), ['datasource', 'namespace']);
 
   const panels = dashboard.panels ?? [];
-  assert.deepEqual(panels.filter((p) => p.type === 'row').map((p) => p.title), ['Browser service', 'RPA Control']);
+  assert.deepEqual(panels.filter((p) => p.type === 'row').map((p) => p.title), ['Browser service', 'RPA Control', 'RPA Queue']);
   let exprs = 0;
   for (const p of panels.filter((x) => x.type !== 'row')) {
     assert.equal(p.type, 'timeseries', `${p.title}: a panel type that is not built into Grafana or not used here`);
@@ -174,10 +204,10 @@ test('the dashboard is valid JSON with a data source and a namespace variable, b
       exprs++;
     }
   }
-  assert.ok(exprs >= 15, `only ${exprs} queries`);
+  assert.ok(exprs >= 25, `only ${exprs} queries`);
 });
 
-test('the monitoring page names every metric of both services, every alert and both files', () => {
+test('the monitoring page names every metric of the three services, every alert and both files', () => {
   for (const name of METRICS.keys()) assert.ok(page.includes(`\`${name}`), `docs/reference/monitoring.md does not name ${name}`);
   for (const r of rules) assert.ok(page.includes(`### ${r.alert}\n`), `docs/reference/monitoring.md has no section ### ${r.alert}`);
   for (const file of ['deploy/monitoring/rpa-alerts.yaml', 'deploy/monitoring/rpa-dashboard.json']) assert.ok(page.includes(file), file);
