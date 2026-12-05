@@ -1,0 +1,38 @@
+# Optional: RPA Queue follows the machines of the Windows pools its queues feed (docs/install/rpa-queue.md, section 8).
+# Compose reads this file only when you name it, so without it the stack is exactly as docker-compose.yml says. Turn it
+# on with two lines in .env (.env.example), the read-only client key in rpa-queue-secrets/control_key, and the control
+# profile running:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.pool-follow.yml
+#   RPA_QUEUE_CONTROL_URL=https://<RPA_CONTROL_HOST>[:<RPA_CONTROL_PORT>]
+# The queue-mode stack names it with its other files instead: -f docker-compose.queue.yml -f docker-compose.pool-follow.yml,
+# with RPA_QUEUE_CONTROL_URL on that stack's port (RPA_QUEUE_CONTROL_PORT).
+#
+# It adds one network, rpa-queue-control: internal (no route out), with RPA Queue and RPA Control on it and nothing
+# else. On it RPA Queue reaches RPA Control's service listener at RPA_CONTROL_HOST, the name in RPA Control's
+# certificate and in its keys. A Docker network has no direction, so RPA Control could open a connection to RPA
+# Queue's service listener too: RPA Queue answers there only over TLS and with a client key of its own, and RPA Control
+# holds none. Neither admin listener is on the network (each stays on its container's loopback), and neither database,
+# n8n, the browser, the sample site nor Mailpit is on it. RPA Queue still has no route out.
+# The key is a file in rpa-queue-secrets, the folder RPA Queue already mounts read-only: no new mount, and no secret in
+# the environment.
+
+services:
+  rpa-queue:
+    environment:
+      RPA_QUEUE_CONTROL_URL: ${RPA_QUEUE_CONTROL_URL:?set RPA_QUEUE_CONTROL_URL in .env to RPA Control's address, https://RPA_CONTROL_HOST with :RPA_CONTROL_PORT when it is not 443}
+      RPA_QUEUE_CONTROL_KEY_FILE: /run/secrets/rpa-queue/control_key
+      # Only for RPA Control's certificate from a private CA: that CA's certificate, copied into rpa-queue-secrets, named
+      # by its path in the container (/run/secrets/rpa-queue/control_ca.pem). Empty: the public CAs.
+      RPA_QUEUE_CONTROL_CA_FILE: ${RPA_QUEUE_CONTROL_CA_FILE:-}
+    networks:
+      rpa-queue-control: {}
+
+  control:
+    networks:
+      rpa-queue-control:
+        # On this network RPA_CONTROL_HOST is RPA Control itself, as on `control` for n8n.
+        aliases: ["${RPA_CONTROL_HOST:-control}"]
+
+networks:
+  rpa-queue-control: # RPA Queue and RPA Control only: RPA Queue reads the pools' machines; internal, so no route out
+    internal: true
