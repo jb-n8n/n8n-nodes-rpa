@@ -3,8 +3,8 @@
   "nodes": [
     {
       "parameters": {
-        "content": "### RPA: Operations (grey: leave as is)\n**Every day** deletes old rows: `playwright_runs` rows older than `retentionDays`, and `playwright_steps` rows that are `rejected`, or `superseded` below the highest approved version of their name, last changed before then. It never deletes an `active` row or the highest approved version of a name. **Retention done** keeps the counts in the workflow's static data.\n**Every 5 minutes** reads **List machines**, **List review items** and `playwright_steps`, and mails what began and what ended: a machine offline for over 5 minutes, on an older version, or waiting for its enrollment to be approved; a pool whose machines hold different runner policies; a bot below its highest approved version. A work queue item that goes to review, where a person decides it, is mailed once, with how to decide it.\n**When a bot workflow fails** mails the workflow, the execution and the RPA error code, never the error message. Successful executions are not saved.",
-        "height": 360,
+        "content": "### RPA: Operations (grey: leave as is)\n**Every day** deletes old rows: `playwright_runs` rows older than `retentionDays`, and `playwright_steps` rows that are `rejected`, or `superseded` below the highest approved version of their name, last changed before then. It never deletes an `active` row or the highest approved version of a name. **Retention done** keeps the counts in the workflow's static data.\n**Every 5 minutes** reads **List machines**, **List review items** and `playwright_steps`, and mails what began and what ended: a machine offline for over 5 minutes, on an older version, or waiting for its enrollment to be approved; a pool whose machines hold different runner policies; a bot below its highest approved version. A machine of a pool in **Pools that follow demand** is not mailed when it goes offline or comes back. A work queue item that goes to review, where a person decides it, is mailed once, with how to decide it.\n**When a bot workflow fails** mails the workflow, the execution and the RPA error code, never the error message. Successful executions are not saved.",
+        "height": 400,
         "width": 480,
         "color": 7
       },
@@ -14,13 +14,13 @@
       "typeVersion": 1,
       "position": [
         -80,
-        -620
+        -660
       ]
     },
     {
       "parameters": {
         "content": "### Set once (green)\n1. Run `npx n8n-nodes-rpa setup --alerts <address>`: it sets the address on **Send alert**, the SMTP account of **RPA: Approve by email** and your project's **RPA Control** on **List machines** and **List review items**, and publishes this workflow.\n2. Or by hand: **Send alert** → To Email and your SMTP account, **List machines** and **List review items** → your RPA Control credential (its client key must name the queues to watch), then publish.\n3. In each bot workflow: Settings → Error Workflow → **RPA: Operations**.\n4. To alert somewhere else, replace **Send alert** with a Slack, Microsoft Teams, PagerDuty or HTTP Request node that sends `subject` and `text`.",
-        "height": 360,
+        "height": 400,
         "width": 460,
         "color": 4
       },
@@ -30,13 +30,13 @@
       "typeVersion": 1,
       "position": [
         420,
-        -620
+        -660
       ]
     },
     {
       "parameters": {
-        "content": "### Change if you need\n`retentionDays` in **Retention days**: how many days of run rows, and of rejected or superseded step rows, to keep (90). A whole number from 1 to 3650; anything else stops the pass before it deletes anything.",
-        "height": 360,
+        "content": "### Change if you need\n`retentionDays` in **Retention days**: how many days of run rows, and of rejected or superseded step rows, to keep (90). A whole number from 1 to 3650; anything else stops the pass before it deletes anything.\n`poolsThatFollowDemand` in **Pools that follow demand**: the pools whose machines are powered off on purpose, such as by a tool that follows demand, as pool names separated by commas (empty). Their machines are not mailed when they go offline or come back. Every other check stays.",
+        "height": 400,
         "width": 420,
         "color": 2
       },
@@ -46,7 +46,7 @@
       "typeVersion": 1,
       "position": [
         900,
-        -620
+        -660
       ]
     },
     {
@@ -379,6 +379,29 @@
     },
     {
       "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "7e3c0d7a-0000-4c5e-9b1f-0000000000a2",
+              "name": "poolsThatFollowDemand",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7e3c0023-0d7a-4c5e-9b1f-000000000023",
+      "name": "Pools that follow demand",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        60
+      ]
+    },
+    {
+      "parameters": {
         "resource": "table",
         "operation": "create",
         "tableName": "playwright_steps",
@@ -431,7 +454,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        220,
+        440,
         60
       ]
     },
@@ -448,7 +471,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        440,
+        660,
         60
       ],
       "onError": "continueRegularOutput",
@@ -467,7 +490,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        660,
+        880,
         60
       ],
       "onError": "continueRegularOutput",
@@ -504,7 +527,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [
-        880,
+        1100,
         60
       ],
       "alwaysOutputData": true,
@@ -512,14 +535,14 @@
     },
     {
       "parameters": {
-        "jsCode": "// What began and what ended since the last check. A state begins when it holds now and did not at the last check, and\n// ends when it held then and does not now; each is mailed once when it begins and once when it ends, but a work queue\n// item in review: mailed once when it goes to review, with the reason it has then, and closed without a mail once a\n// person decided it. One item for Send alert when anything began or ended, none otherwise. The open states are kept in\n// the workflow's static data, which n8n keeps between production runs (not between runs by hand in the editor). The\n// text holds machine, pool and bot names, versions, counts and a queue item's queue, id, reference, attempt, deferrals and reason:\n// never an error message, a key, a policy, a step, a typed value or an item's payload, result or error text.\n// NODE_VERSION is this package's version: a machine that reports an older one is named.\nconst NODE_VERSION = '0.3.0';\nconst OFFLINE_MINUTES = 5;\nconst NO_CONTROL_CREDENTIAL = 'This operation reads RPA Control: attach an RPA Control credential.';\nconst MAX_LINES = 50;\nconst now = Date.now();\n\n/** A name as a line shows it: no control characters, at most 80 characters. */\nconst shown = (value) => {\n  const text = Array.from(String(value ?? ''), (c) => (c.charCodeAt(0) < 32 || (c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160) || c === String.fromCharCode(8232) || c === String.fromCharCode(8233) ? ' ' : c)).join('').trim();\n  return text.length > 80 ? `${text.slice(0, 79)}…` : text;\n};\n/** major.minor.patch with an optional pre-release label, as RPA Control reports a version; null for anything else. */\nconst semver = (value) => {\n  const m = /^(\\d{1,9})\\.(\\d{1,9})\\.(\\d{1,9})(?:-([0-9A-Za-z.-]{1,40}))?$/.exec(String(value ?? ''));\n  return m ? { parts: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] } : null;\n};\n/** a is older than b: by major, minor and patch, then a pre-release before its release. */\nconst older = (a, b) => {\n  for (let i = 0; i < 3; i++) if (a.parts[i] !== b.parts[i]) return a.parts[i] < b.parts[i];\n  if (a.pre === undefined) return false;\n  return b.pre === undefined || a.pre < b.pre;\n};\nconst listOf = (names) => (names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', '));\n\nconst listed = $('List machines').all().map((item) => item.json);\nconst failed = listed.find((j) => j.error !== undefined);\nconst noCredential = failed !== undefined && String(failed.message ?? failed.error) === NO_CONTROL_CREDENTIAL;\nconst machinesRead = failed === undefined;\nconst holds = {};\n\nif (machinesRead) {\n  const machines = listed.filter((m) => typeof m.name === 'string' && m.name !== '');\n  const ours = semver(NODE_VERSION);\n  const pools = new Map();\n  for (const m of machines) {\n    const who = `${shown(m.name)} (pool ${shown(m.pool)})`;\n    if (m.status === 'pending') holds[`pending:${m.name}`] = `Machine ${who} waits for its enrollment to be approved in RPA Control.`;\n    if (m.status !== 'active') continue;\n    const seen = Date.parse(String(m.lastSeen ?? ''));\n    if (m.online !== true && !(seen > now - OFFLINE_MINUTES * 60000)) {\n      holds[`offline:${m.name}`] = `Machine ${who} is offline, last seen ${Number.isFinite(seen) ? new Date(seen).toISOString() : 'never'}.`;\n    }\n    const version = semver(m.version);\n    if (version && older(version, ours)) holds[`version:${m.name}`] = `Machine ${who} runs version ${shown(m.version)}, older than this package's ${NODE_VERSION}.`;\n    if (typeof m.policyHash === 'string' && m.policyHash !== '') {\n      const hashes = pools.get(m.pool) ?? new Map();\n      hashes.set(m.policyHash, [...(hashes.get(m.policyHash) ?? []), shown(m.name)]);\n      pools.set(m.pool, hashes);\n    }\n  }\n  for (const [pool, hashes] of pools) {\n    if (hashes.size < 2) continue;\n    const groups = [...hashes.values()].sort((a, b) => b.length - a.length);\n    holds[`policy:${pool}`] = `Pool ${shown(pool)}: its machines hold ${hashes.size} different runner policies. Not the one most of them hold: ${listOf(groups.slice(1).flat().sort())}.`;\n  }\n} else if (!noCredential) {\n  holds.control = 'List machines could not read RPA Control, so the machine checks were skipped. Run RPA: Operations by hand in n8n to see why.';\n}\n\n// Work queue items in review, of the queues the RPA Control credential's key names: a person must decide each. List\n// review items gives the oldest 100 at most, each with `total`, how many are in review in all.\nconst reviewed = $('List review items').all().map((item) => item.json);\nconst reviewFailed = reviewed.find((j) => j.error !== undefined);\nconst reviewNoCredential = reviewFailed !== undefined && String(reviewFailed.message ?? reviewFailed.error) === NO_CONTROL_CREDENTIAL;\nconst reviewRead = reviewFailed === undefined;\nconst inReview = reviewed.filter((j) => typeof j.id === 'string' && j.id !== '');\nconst inReviewTotal = Math.max(inReview.length, ...inReview.map((j) => (Number.isSafeInteger(j.total) ? j.total : 0)));\nif (reviewRead) {\n  for (const r of inReview) {\n    // A reason this text does not know (a newer RPA Control) is named as it is, never read as another.\n    const deferrals = Number.isSafeInteger(r.deferrals) ? r.deferrals : undefined;\n    const why = r.reason === 'submitted'\n      ? 'its bot reported a system failure after a write may have gone out, so \"new\" may make that write twice'\n      : r.reason === 'deferred'\n        ? `its workflow deferred it ${deferrals === undefined ? 'as often as it allows' : `${deferrals} ${deferrals === 1 ? 'time' : 'times'}`} because no machine or browser session was free, and then gave up: nothing ran on its last try, so there is nothing to check before \"new\" runs it again`\n        : r.reason === 'lock_expired'\n          ? 'its lock ran out before its bot reported a result'\n          : `RPA Control gave the reason ${shown(String(r.reason))}`;\n    const reference = typeof r.reference === 'string' && r.reference !== '' ? ` (reference ${shown(r.reference)})` : '';\n    holds[`review:${r.id}`] = `Item ${shown(r.id)}${reference} of queue ${shown(r.queue)} went to review${r.reason === 'deferred' ? '' : ` on attempt ${Number(r.attempt)}`}: ${why}. Decide it on the console's Queues page, or with: control item resolve ${shown(r.id)} --to new|done|failed`;\n  }\n} else if (!reviewNoCredential) {\n  holds.review = 'List review items could not read RPA Control, so the review checks were skipped. Run RPA: Operations by hand in n8n to see why.';\n}\n\n// A bot below its highest approved version: its newest active row (the one a run uses) has a lower version than the\n// highest active or superseded row of its name, as when someone set an older version active in playwright_steps.\nconst bots = new Map();\nfor (const r of $input.all().map((item) => item.json)) {\n  const version = Number(r.version);\n  if (r.id === undefined || typeof r.name !== 'string' || !Number.isFinite(version)) continue;\n  const bot = bots.get(r.name) ?? { active: -Infinity, approved: -Infinity };\n  if (r.status === 'active') bot.active = Math.max(bot.active, version);\n  if (r.status === 'active' || r.status === 'superseded') bot.approved = Math.max(bot.approved, version);\n  bots.set(r.name, bot);\n}\nfor (const [name, bot] of bots) {\n  if (bot.active > -Infinity && bot.active < bot.approved) holds[`rollback:${name}`] = `Bot ${shown(name)} runs version ${bot.active}, below its highest approved version ${bot.approved}.`;\n}\n\nconst data = $getWorkflowStaticData('global');\nconst open = data.open !== null && typeof data.open === 'object' ? data.open : {};\nconst machineState = (key) => /^(pending|offline|version|policy):/.test(key);\nconst reviewState = (key) => key.startsWith('review:');\n// RPA Control not read: the machine states stay as they were (a machine is not back because the list was not read).\n// No RPA Control credential: the machine checks are off, and their states are closed without a mail. An item in review\n// that is not listed once the list was read has been decided: the list is the oldest 100 by when each last changed, and\n// an item that goes to review is newer than all of them, so a listed item stays listed until it is decided. The one\n// exception: a claimer that reports late moves its item's time, so the item can leave the list, and it is mailed once\n// more, with its new reason, when it comes back.\nconst kept = (key) => (machineState(key) && !machinesRead && !noCredential) || (reviewState(key) && !reviewRead && !reviewNoCredential);\nconst began = Object.keys(holds).filter((key) => !Object.hasOwn(open, key));\nconst gone = Object.keys(open).filter((key) => !Object.hasOwn(holds, key) && !kept(key));\nconst ended = gone.filter((key) => !(noCredential && machineState(key)) && !reviewState(key));\nconst next = {};\nfor (const key of Object.keys(open)) if (!gone.includes(key)) next[key] = open[key];\n// An item in review keeps only a mark: its line is mailed once, and never again when it ends.\nfor (const key of began) next[key] = reviewState(key) ? 'review' : holds[key];\ndata.open = next;\nif (began.length === 0 && ended.length === 0) return [];\n\nconst section = (title, lines) => (lines.length === 0 ? [] : [\n  `${title} (${lines.length}):`, ...lines.slice(0, MAX_LINES).map((line) => `- ${line}`), ...(lines.length > MAX_LINES ? [`- and ${lines.length - MAX_LINES} more`] : []), '',\n]);\nconst cut = reviewRead && inReviewTotal > inReview.length && began.some(reviewState)\n  ? [`In review now: ${inReviewTotal} items. List review items reads the oldest ${inReview.length}: the others are mailed as those are decided.`]\n  : [];\nconst text = [\n  ...section('Began', began.map((key) => holds[key])),\n  ...section('Ended', ended.map((key) => open[key])),\n  ...cut,\n  `Open now: ${Object.keys(next).length}.`,\n].join('\\n');\nreturn [{ json: { subject: `RPA Operations: ${began.length} began, ${ended.length} ended`, text, began: began.length, ended: ended.length, open: Object.keys(next).length } }];\n"
+        "jsCode": "// What began and what ended since the last check. A state begins when it holds now and did not at the last check, and\n// ends when it held then and does not now; each is mailed once when it begins and once when it ends, but a work queue\n// item in review: mailed once when it goes to review, with the reason it has then, and closed without a mail once a\n// person decided it. One item for Send alert when anything began or ended, none otherwise. The open states are kept in\n// the workflow's static data, which n8n keeps between production runs (not between runs by hand in the editor). The\n// text holds machine, pool and bot names, versions, counts and a queue item's queue, id, reference, attempt, deferrals and reason:\n// never an error message, a key, a policy, a step, a typed value or an item's payload, result or error text.\n// NODE_VERSION is this package's version: a machine that reports an older one is named.\nconst NODE_VERSION = '0.3.0';\nconst OFFLINE_MINUTES = 5;\nconst NO_CONTROL_CREDENTIAL = 'This operation reads RPA Control: attach an RPA Control credential.';\nconst MAX_LINES = 50;\nconst now = Date.now();\n// The pools whose machines are powered off on purpose, such as by a tool that follows demand: poolsThatFollowDemand in\n// Pools that follow demand, pool names separated by commas. A machine of one of them that is offline is not a state:\n// nothing is mailed when it goes offline or comes back. Names compare as RPA Control compares them, without ASCII case;\n// spaces around a name and empty entries do not count, and a value that is not text counts as empty.\nconst fold = (name) => name.replace(/[A-Z]/g, (c) => c.toLowerCase());\nconst demandSetting = $('Pools that follow demand').first()?.json?.poolsThatFollowDemand;\nconst demandPools = new Set((typeof demandSetting === 'string' ? demandSetting : '').split(',').map((p) => fold(p.trim())).filter((p) => p !== ''));\nconst followsDemand = (pool) => typeof pool === 'string' && demandPools.has(fold(pool));\n\n/** A name as a line shows it: no control characters, at most 80 characters. */\nconst shown = (value) => {\n  const text = Array.from(String(value ?? ''), (c) => (c.charCodeAt(0) < 32 || (c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160) || c === String.fromCharCode(8232) || c === String.fromCharCode(8233) ? ' ' : c)).join('').trim();\n  return text.length > 80 ? `${text.slice(0, 79)}…` : text;\n};\n/** major.minor.patch with an optional pre-release label, as RPA Control reports a version; null for anything else. */\nconst semver = (value) => {\n  const m = /^(\\d{1,9})\\.(\\d{1,9})\\.(\\d{1,9})(?:-([0-9A-Za-z.-]{1,40}))?$/.exec(String(value ?? ''));\n  return m ? { parts: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] } : null;\n};\n/** a is older than b: by major, minor and patch, then a pre-release before its release. */\nconst older = (a, b) => {\n  for (let i = 0; i < 3; i++) if (a.parts[i] !== b.parts[i]) return a.parts[i] < b.parts[i];\n  if (a.pre === undefined) return false;\n  return b.pre === undefined || a.pre < b.pre;\n};\nconst listOf = (names) => (names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', '));\n\nconst listed = $('List machines').all().map((item) => item.json);\nconst failed = listed.find((j) => j.error !== undefined);\nconst noCredential = failed !== undefined && String(failed.message ?? failed.error) === NO_CONTROL_CREDENTIAL;\nconst machinesRead = failed === undefined;\nconst holds = {};\n// The offline states of the machines of those pools: never begun, and closed without a mail when one is open.\nconst quiet = new Set();\n\nif (machinesRead) {\n  const machines = listed.filter((m) => typeof m.name === 'string' && m.name !== '');\n  const ours = semver(NODE_VERSION);\n  const pools = new Map();\n  for (const m of machines) {\n    const who = `${shown(m.name)} (pool ${shown(m.pool)})`;\n    if (m.status === 'pending') holds[`pending:${m.name}`] = `Machine ${who} waits for its enrollment to be approved in RPA Control.`;\n    if (m.status !== 'active') continue;\n    const seen = Date.parse(String(m.lastSeen ?? ''));\n    if (followsDemand(m.pool)) quiet.add(`offline:${m.name}`);\n    else if (m.online !== true && !(seen > now - OFFLINE_MINUTES * 60000)) {\n      holds[`offline:${m.name}`] = `Machine ${who} is offline, last seen ${Number.isFinite(seen) ? new Date(seen).toISOString() : 'never'}.`;\n    }\n    const version = semver(m.version);\n    if (version && older(version, ours)) holds[`version:${m.name}`] = `Machine ${who} runs version ${shown(m.version)}, older than this package's ${NODE_VERSION}.`;\n    if (typeof m.policyHash === 'string' && m.policyHash !== '') {\n      const hashes = pools.get(m.pool) ?? new Map();\n      hashes.set(m.policyHash, [...(hashes.get(m.policyHash) ?? []), shown(m.name)]);\n      pools.set(m.pool, hashes);\n    }\n  }\n  for (const [pool, hashes] of pools) {\n    if (hashes.size < 2) continue;\n    const groups = [...hashes.values()].sort((a, b) => b.length - a.length);\n    holds[`policy:${pool}`] = `Pool ${shown(pool)}: its machines hold ${hashes.size} different runner policies. Not the one most of them hold: ${listOf(groups.slice(1).flat().sort())}.`;\n  }\n} else if (!noCredential) {\n  holds.control = 'List machines could not read RPA Control, so the machine checks were skipped. Run RPA: Operations by hand in n8n to see why.';\n}\n\n// Work queue items in review, of the queues the RPA Control credential's key names: a person must decide each. List\n// review items gives the oldest 100 at most, each with `total`, how many are in review in all.\nconst reviewed = $('List review items').all().map((item) => item.json);\nconst reviewFailed = reviewed.find((j) => j.error !== undefined);\nconst reviewNoCredential = reviewFailed !== undefined && String(reviewFailed.message ?? reviewFailed.error) === NO_CONTROL_CREDENTIAL;\nconst reviewRead = reviewFailed === undefined;\nconst inReview = reviewed.filter((j) => typeof j.id === 'string' && j.id !== '');\nconst inReviewTotal = Math.max(inReview.length, ...inReview.map((j) => (Number.isSafeInteger(j.total) ? j.total : 0)));\nif (reviewRead) {\n  for (const r of inReview) {\n    // A reason this text does not know (a newer RPA Control) is named as it is, never read as another.\n    const deferrals = Number.isSafeInteger(r.deferrals) ? r.deferrals : undefined;\n    const why = r.reason === 'submitted'\n      ? 'its bot reported a system failure after a write may have gone out, so \"new\" may make that write twice'\n      : r.reason === 'deferred'\n        ? `its workflow deferred it ${deferrals === undefined ? 'as often as it allows' : `${deferrals} ${deferrals === 1 ? 'time' : 'times'}`} because no machine or browser session was free, and then gave up: nothing ran on its last try, so there is nothing to check before \"new\" runs it again`\n        : r.reason === 'lock_expired'\n          ? 'its lock ran out before its bot reported a result'\n          : `RPA Control gave the reason ${shown(String(r.reason))}`;\n    const reference = typeof r.reference === 'string' && r.reference !== '' ? ` (reference ${shown(r.reference)})` : '';\n    holds[`review:${r.id}`] = `Item ${shown(r.id)}${reference} of queue ${shown(r.queue)} went to review${r.reason === 'deferred' ? '' : ` on attempt ${Number(r.attempt)}`}: ${why}. Decide it on the console's Queues page, or with: control item resolve ${shown(r.id)} --to new|done|failed`;\n  }\n} else if (!reviewNoCredential) {\n  holds.review = 'List review items could not read RPA Control, so the review checks were skipped. Run RPA: Operations by hand in n8n to see why.';\n}\n\n// A bot below its highest approved version: its newest active row (the one a run uses) has a lower version than the\n// highest active or superseded row of its name, as when someone set an older version active in playwright_steps.\nconst bots = new Map();\nfor (const r of $input.all().map((item) => item.json)) {\n  const version = Number(r.version);\n  if (r.id === undefined || typeof r.name !== 'string' || !Number.isFinite(version)) continue;\n  const bot = bots.get(r.name) ?? { active: -Infinity, approved: -Infinity };\n  if (r.status === 'active') bot.active = Math.max(bot.active, version);\n  if (r.status === 'active' || r.status === 'superseded') bot.approved = Math.max(bot.approved, version);\n  bots.set(r.name, bot);\n}\nfor (const [name, bot] of bots) {\n  if (bot.active > -Infinity && bot.active < bot.approved) holds[`rollback:${name}`] = `Bot ${shown(name)} runs version ${bot.active}, below its highest approved version ${bot.approved}.`;\n}\n\nconst data = $getWorkflowStaticData('global');\nconst open = data.open !== null && typeof data.open === 'object' ? data.open : {};\nconst machineState = (key) => /^(pending|offline|version|policy):/.test(key);\nconst reviewState = (key) => key.startsWith('review:');\n// RPA Control not read: the machine states stay as they were (a machine is not back because the list was not read).\n// No RPA Control credential: the machine checks are off, and their states are closed without a mail. An item in review\n// that is not listed once the list was read has been decided: the list is the oldest 100 by when each last changed, and\n// an item that goes to review is newer than all of them, so a listed item stays listed until it is decided. The one\n// exception: a claimer that reports late moves its item's time, so the item can leave the list, and it is mailed once\n// more, with its new reason, when it comes back.\n// A machine of a pool in Pools that follow demand: an offline state still open from before its pool was listed is\n// closed without a mail. Taking a pool off the list makes its offline machines states again at the next check, each\n// mailed as it begins: that is right, as nothing else watches them then.\nconst kept = (key) => (machineState(key) && !machinesRead && !noCredential) || (reviewState(key) && !reviewRead && !reviewNoCredential);\nconst began = Object.keys(holds).filter((key) => !Object.hasOwn(open, key));\nconst gone = Object.keys(open).filter((key) => !Object.hasOwn(holds, key) && !kept(key));\nconst ended = gone.filter((key) => !(noCredential && machineState(key)) && !reviewState(key) && !quiet.has(key));\nconst next = {};\nfor (const key of Object.keys(open)) if (!gone.includes(key)) next[key] = open[key];\n// An item in review keeps only a mark: its line is mailed once, and never again when it ends.\nfor (const key of began) next[key] = reviewState(key) ? 'review' : holds[key];\ndata.open = next;\nif (began.length === 0 && ended.length === 0) return [];\n\nconst section = (title, lines) => (lines.length === 0 ? [] : [\n  `${title} (${lines.length}):`, ...lines.slice(0, MAX_LINES).map((line) => `- ${line}`), ...(lines.length > MAX_LINES ? [`- and ${lines.length - MAX_LINES} more`] : []), '',\n]);\nconst cut = reviewRead && inReviewTotal > inReview.length && began.some(reviewState)\n  ? [`In review now: ${inReviewTotal} items. List review items reads the oldest ${inReview.length}: the others are mailed as those are decided.`]\n  : [];\nconst text = [\n  ...section('Began', began.map((key) => holds[key])),\n  ...section('Ended', ended.map((key) => open[key])),\n  ...cut,\n  `Open now: ${Object.keys(next).length}.`,\n].join('\\n');\nreturn [{ json: { subject: `RPA Operations: ${began.length} began, ${ended.length} ended`, text, began: began.length, ended: ended.length, open: Object.keys(next).length } }];\n"
       },
       "id": "7e3c0018-0d7a-4c5e-9b1f-000000000018",
       "name": "What changed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1100,
+        1320,
         60
       ]
     },
@@ -539,7 +562,7 @@
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
       "position": [
-        1320,
+        1540,
         180
       ]
     },
@@ -563,7 +586,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1100,
+        1320,
         300
       ]
     }
@@ -669,6 +692,17 @@
       ]
     },
     "Every 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Pools that follow demand",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pools that follow demand": {
       "main": [
         [
           {

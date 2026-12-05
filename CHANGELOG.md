@@ -13,6 +13,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   starts once the run has a session.
 - The pattern `queue-work-items-browser`: it works a queue with browser steps and a Site Login, as `queue-work-items`
   does with desktop steps.
+- RPA: Operations has a new setting, **Pools that follow demand**: the pools whose machines are powered off on
+  purpose. Their machines are not mailed when they go offline or come back, and every other check stays. It is empty by
+  default.
 - Docs: an install of RPA Control for work queues alone, with no Windows machine, and with its database on the
   PostgreSQL server n8n already uses. RPA Control is described as the control service: it holds the work queues and
   connects the Windows machines.
