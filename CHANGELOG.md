@@ -72,6 +72,15 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - `check layout` counts a Run Steps node with **An Approved Bot** as a caller of **RPA: Approved steps**, as it counts
   an Execute Workflow node, and `check layout --fix` and `setup --profile enterprise` put its workflow on the list of
   callers.
+- The scheduled bot example and the one-time sign-in code workflow run an approved bot the same way. The example has
+  17 nodes where it had 19: **Get active steps** is gone, and so is **Settings**, which held only the bot's name. The
+  name is typed once, in **Bot Name** on **Run steps**, and the run log and the alerts read it there. The sign-in
+  code workflow loses **Get app steps** and the `appSteps` setting.
+- The setup command moves a copy you installed to the new shape when it updates it. It keeps the workflow you picked
+  and the bot's name you set, and says in its output what it could not keep, for example a name that was set with an
+  expression, which Bot Name does not take.
+- `check layout` names one fix for a workflow that reads the steps table itself: delete its Data Table node and set
+  **Steps From** on its Run Steps node to **An Approved Bot**.
 - The browser service scales on sessions in use plus runs waiting, over capacity. Before, it scaled on sessions in use
   alone, which never reads above full, so a burst of runs added replicas slowly. The Helm chart's KEDA query and the
   ECS module's target tracking both use the new figure, with no new setting. Runs waiting are the gate's capacity
