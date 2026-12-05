@@ -148,6 +148,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 - RPA Queue Trigger: items handed out at the instant the trigger stops (a workflow switched off, n8n shutting down)
   go back to the queue. They stayed in progress until their lock ran out and then waited for a person in review.
+- The RPA node: n8n's rule for which credentials a node uses agrees with what the node reads. n8n now counts RPA
+  Control as in use on List Machines, the work queue operations and List Review Items, as it did on Run Steps through
+  RPA Control, and RPA Step Signing on Sign Steps when a Steps From value from Run Steps is left on the node. Nothing a
+  saved workflow stores changes.
 - RPA Control: a claim on a work queue (`/v1/queues/<queue>/next`) whose replica stopped leading during the claim's
   first try was answered with an empty list. It is answered `503 not_leader`, as a claim that waited is, so the
   client asks the replica that leads at once.
