@@ -26,7 +26,10 @@ spec:
         {{- if eq $c.tls.mode "pod" }}
         {{- include "rpa-browser.n8nPeer" . | nindent 8 }}
         {{- end }}
-        {{- include "rpa-browser.controlServiceFrom" . | fromJsonArray | toYaml | nindent 8 }}
+        {{- /* Empty only with control.machines.enabled false: n8n's pods above are then the only peer. */}}
+        {{- with include "rpa-browser.controlServiceFrom" . | fromJsonArray }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       ports:
         - port: 8080
           protocol: TCP
