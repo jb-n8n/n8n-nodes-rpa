@@ -248,7 +248,7 @@ test('complete: done; a repeat with the same outcome answers the item as it is, 
     const [c] = await claimItems();
     const done = await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done', result: { booked: 'B-9' } });
     assert.equal(done.status, 200);
-    assert.deepEqual(parseQueueItemAnswer(done.text), { id: c.id, status: 'done', attempt: 1 });
+    assert.deepEqual(parseQueueItemAnswer(done.text), { id: c.id, status: 'done', attempt: 1, deferrals: 0 });
     const repeat = await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done', result: { other: true } });
     assert.equal(repeat.status, 200);
     assert.deepEqual(repeat.json, done.json);
@@ -289,9 +289,9 @@ test('complete: a system failure with nothing submitted is tried again up to the
       statuses.push(r.json);
     }
     assert.deepEqual(statuses, [
-      { id, status: 'new', attempt: 1 },
-      { id, status: 'new', attempt: 2 },
-      { id, status: 'failed', attempt: 3, failureKind: 'system' },
+      { id, status: 'new', attempt: 1, deferrals: 0 },
+      { id, status: 'new', attempt: 2, deferrals: 0 },
+      { id, status: 'failed', attempt: 3, deferrals: 0, failureKind: 'system' },
     ]);
     assert.deepEqual(await claimItems(), []);
     const [failed] = await events('queue.item.failed');
@@ -305,9 +305,9 @@ test('complete: a business failure is final; a system failure after a write goes
     await addItems([{ payload: {} }, { payload: {} }]);
     const [a, b] = await claimItems();
     assert.deepEqual((await post(`/v1/items/${a.id}/complete`, { lockToken: a.lockToken, outcome: 'business', error: 'Blocked.' })).json,
-      { id: a.id, status: 'failed', attempt: 1, failureKind: 'business' });
+      { id: a.id, status: 'failed', attempt: 1, deferrals: 0, failureKind: 'business' });
     assert.deepEqual((await post(`/v1/items/${b.id}/complete`, { lockToken: b.lockToken, outcome: 'system', submitted: true })).json,
-      { id: b.id, status: 'review', attempt: 1, failureKind: 'system' });
+      { id: b.id, status: 'review', attempt: 1, deferrals: 0, failureKind: 'system' });
     assert.deepEqual(await claimItems(), []);
     const [review] = await events('queue.item.review');
     assert.deepEqual([review.reason, review.alert, review.item.id], ['submitted', true, b.id]);
@@ -331,7 +331,7 @@ test('a lock that runs out goes to review, never new; extend and defer are lock_
     assert.equal((await post(`/v1/items/${c.id}/extend`, { lockToken: c.lockToken, lockSeconds: 60 })).json.error, 'lock_lost');
     assert.equal((await post(`/v1/items/${c.id}/defer`, { lockToken: c.lockToken, until: ahead(600) })).json.error, 'lock_lost');
     const late = await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done' });
-    assert.deepEqual(late.json, { id: c.id, status: 'done', attempt: 1 });
+    assert.deepEqual(late.json, { id: c.id, status: 'done', attempt: 1, deferrals: 0 });
     // The late complete ended the review: recorded as a resolve by the claimer's key.
     const [resolved] = await events('queue.item.resolve');
     assert.deepEqual(
@@ -351,11 +351,11 @@ test('a late complete out of review: failed and new each end the review; a syste
     await pool.query("UPDATE items SET locked_until = now() - interval '1 second'");
     assert.equal((await control.queues.sweep()).review, 3);
     assert.deepEqual((await post(`/v1/items/${a.id}/complete`, { lockToken: a.lockToken, outcome: 'business', error: 'Blocked.' })).json,
-      { id: a.id, status: 'failed', attempt: 1, failureKind: 'business' });
+      { id: a.id, status: 'failed', attempt: 1, deferrals: 0, failureKind: 'business' });
     assert.deepEqual((await post(`/v1/items/${b.id}/complete`, { lockToken: b.lockToken, outcome: 'system', submitted: false })).json,
-      { id: b.id, status: 'new', attempt: 1 });
+      { id: b.id, status: 'new', attempt: 1, deferrals: 0 });
     assert.deepEqual((await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'system', submitted: true })).json,
-      { id: c.id, status: 'review', attempt: 1, failureKind: 'system' });
+      { id: c.id, status: 'review', attempt: 1, deferrals: 0, failureKind: 'system' });
     assert.equal((await item(c.id)).status, 'review');
     // Why c is in review now: its claimer's word, the newer one.
     assert.equal(reviewReason(await item(c.id)), 'submitted');
@@ -388,13 +388,123 @@ test('extend sets the lock from now again, at most the queue\'s; defer gives the
     }
     const later = ahead(600);
     const deferred = await post(`/v1/items/${b.id}/defer`, { lockToken: b.lockToken, until: later });
-    assert.deepEqual(deferred.json, { id: b.id, status: 'deferred', attempt: 0, deferUntil: later });
+    assert.deepEqual(deferred.json, { id: b.id, status: 'deferred', attempt: 0, deferrals: 1, deferUntil: later });
     assert.equal((await post(`/v1/items/${b.id}/complete`, { lockToken: b.lockToken, outcome: 'done' })).json.error, 'lock_lost');
     await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [b.id]);
     assert.equal((await control.queues.sweep()).ready, 1);
     assert.equal((await item(b.id)).status, 'new');
     const [again] = await claimItems();
-    assert.deepEqual([again.id, again.attempt], [b.id, 1]);
+    assert.deepEqual([again.id, again.attempt, again.deferrals], [b.id, 1, 1]);
+  });
+});
+
+test('deferrals: each defer counts one; a claim, a complete, an extend and the sweeper keep the count, a resolve to new sets it back to 0; every view of the item shows it', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, post, pool, control, item, adminCall, call, service, key }) => {
+    const { added: [{ id }] } = await addItems([{ reference: 'D-1', payload: {} }]);
+    const [first] = await claimItems();
+    assert.deepEqual([first.attempt, first.deferrals], [1, 0], 'a new item was never deferred');
+    // Three defers in a row, each claim the same attempt and one more deferral.
+    let held = first;
+    for (let n = 1; n <= 3; n++) {
+      const deferred = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600) });
+      assert.equal(deferred.status, 200, deferred.text);
+      assert.deepEqual([deferred.json.status, deferred.json.attempt, deferred.json.deferrals], ['deferred', 0, n]);
+      assert.equal((await item(id)).deferrals, n);
+      await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [id]);
+      assert.equal((await control.queues.sweep()).ready, 1);
+      assert.equal((await item(id)).deferrals, n, 'the sweeper keeps it');
+      [held] = await claimItems();
+      assert.deepEqual([held.id, held.attempt, held.deferrals], [id, 1, n]);
+    }
+    // A peek shows it too.
+    await post(`/v1/items/${id}/complete`, { lockToken: held.lockToken, outcome: 'system', submitted: false, error: 'x' });
+    const peeked = await post('/v1/queues/invoices/next', { max: 1, waitMs: 0, lockSeconds: 60, watcher: 'editor', limit: 1, peek: true });
+    assert.deepEqual(peeked.json.items.map((i) => [i.id, i.attempt, i.deferrals]), [[id, 2, 3]]);
+    // A system failure tried again, an extend and a review keep it.
+    const [second] = await claimItems();
+    assert.deepEqual([second.attempt, second.deferrals], [2, 3]);
+    const extended = await post(`/v1/items/${id}/extend`, { lockToken: second.lockToken, lockSeconds: 600 });
+    assert.equal(extended.json.deferrals, 3);
+    const review = await post(`/v1/items/${id}/complete`, { lockToken: second.lockToken, outcome: 'system', submitted: true, error: 'No free machine.' });
+    assert.deepEqual([review.json.status, review.json.deferrals], ['review', 3]);
+    // The admin API's list and item, and the review list of the client key.
+    const list = await adminCall('GET', '/v1/admin/queues/invoices/items?status=review');
+    assert.deepEqual(list.json.items.map((i) => [i.id, i.attempts, i.deferrals]), [[id, 2, 3]]);
+    assert.equal((await adminCall('GET', `/v1/admin/items/${id}`)).json.deferrals, 3);
+    const inReview = await call(service, 'GET', '/v1/review', { auth: key });
+    assert.deepEqual(inReview.json.items.map((i) => [i.id, i.attempt, i.deferrals]), [[id, 2, 3]]);
+    // A person's run it again (resolve to new) sets it back to 0: the item gets its whole number of deferrals again.
+    const resolved = await adminCall('POST', `/v1/admin/items/${id}/resolve`, { to: 'new' });
+    assert.deepEqual([resolved.json.status, resolved.json.deferrals], ['new', 0]);
+    const [third] = await claimItems();
+    assert.deepEqual([third.attempt, third.deferrals], [3, 0]);
+    const once = await post(`/v1/items/${id}/defer`, { lockToken: third.lockToken, until: ahead(600) });
+    assert.deepEqual([once.json.status, once.json.deferrals], ['deferred', 1]);
+    await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [id]);
+    await control.queues.sweep();
+    const [fourth] = await claimItems();
+    const done = await post(`/v1/items/${id}/complete`, { lockToken: fourth.lockToken, outcome: 'done' });
+    assert.deepEqual(done.json, { id, status: 'done', attempt: 3, deferrals: 1 }, 'a complete keeps it');
+    assert.equal((await item(id)).deferrals, 1);
+  });
+});
+
+test('maxDeferrals: below it a defer defers; once the item was deferred that often, it goes to review (reason deferred), its attempt given back, with an alert; done and failed keep the count', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, post, pool, control, item, adminCall, call, service, key, events }) => {
+    const { added: [{ id }, { id: other }] } = await addItems([{ reference: 'M-1', payload: {} }, { reference: 'M-2', payload: {} }]);
+    let [held] = await claimItems({ max: 1 });
+    // Two defers that allow two: both defer.
+    for (let n = 1; n <= 2; n++) {
+      const r = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 2 });
+      assert.deepEqual(r.json, { id, status: 'deferred', attempt: 0, deferrals: n, deferUntil: r.json.deferUntil }, r.text);
+      await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [id]);
+      await control.queues.sweep();
+      [held] = await claimItems({ max: 1 });
+      assert.deepEqual([held.id, held.attempt, held.deferrals], [id, 1, n]);
+    }
+    assert.deepEqual(await events('queue.item.review'), [], 'no review while it may still be deferred');
+    // The third: deferred twice already, so not deferred but in review, its attempt given back and its count as it was.
+    const gaveUp = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 2 });
+    assert.deepEqual(gaveUp.json, { id, status: 'review', attempt: 0, deferrals: 2 }, gaveUp.text);
+    const row = await item(id);
+    assert.deepEqual([row.status, row.outcome, row.attempts, row.deferrals, row.failure_kind, row.defer_until, row.locked_until], ['review', 'deferred', 0, 2, null, null, null]);
+    assert.equal(reviewReason(row), 'deferred');
+    const [event] = await events('queue.item.review');
+    assert.deepEqual(
+      [event.reason, event.alert, event.item, event.status, event.attempt, event.deferrals, event.actor.startsWith('client-key:'), event.failureKind],
+      ['deferred', true, { id, reference: 'M-1' }, 'review', 1, 2, true, undefined],
+    );
+    // Not claimed again (the next claim takes the other item, held from here on); its complete, extend and defer with
+    // the token are lock_lost.
+    const [o] = await claimItems({ max: 1 });
+    assert.equal(o.id, other);
+    for (const [action, body] of [['complete', { outcome: 'done' }], ['complete', { outcome: 'system', submitted: true }], ['extend', { lockSeconds: 60 }], ['defer', { until: ahead(600) }]]) {
+      assert.equal((await post(`/v1/items/${id}/${action}`, { lockToken: held.lockToken, ...body })).json.error, 'lock_lost', action);
+    }
+    // Every view says deferred: the review list of the client key, the admin API's item.
+    const inReview = await call(service, 'GET', '/v1/review', { auth: key });
+    assert.deepEqual(inReview.json.items.map((i) => [i.id, i.attempt, i.deferrals, i.reason]), [[id, 0, 2, 'deferred']]);
+    assert.deepEqual([(await adminCall('GET', `/v1/admin/items/${id}`)).json.outcome, (await adminCall('GET', `/v1/admin/items/${id}`)).json.deferrals], ['deferred', 2]);
+    // Run it again: back to 0, so a limit of two allows two defers again before the next review.
+    assert.deepEqual((await adminCall('POST', `/v1/admin/items/${id}/resolve`, { to: 'new' })).json.deferrals, 0);
+    [held] = await claimItems({ max: 1 });
+    assert.deepEqual([held.id, held.attempt, held.deferrals], [id, 1, 0]);
+    const again = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 2 });
+    assert.deepEqual([again.json.status, again.json.deferrals], ['deferred', 1]);
+    // A limit of 1 on an item deferred once: to review at once. Resolved done or failed, the count stays as a record.
+    await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [id]);
+    await control.queues.sweep();
+    [held] = await claimItems({ max: 1 });
+    assert.equal((await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 1 })).json.status, 'review');
+    assert.deepEqual((await adminCall('POST', `/v1/admin/items/${id}/resolve`, { to: 'failed' })).json.deferrals, 1);
+    // Without maxDeferrals nothing changes: the other item, deferred however often, is deferred.
+    await pool.query('UPDATE items SET deferrals = 10000 WHERE id = $1', [other]);
+    assert.deepEqual((await post(`/v1/items/${other}/defer`, { lockToken: o.lockToken, until: ahead(600) })).json.deferrals, 10001);
+    // A maxDeferrals out of its range is refused before anything changes.
+    for (const bad of [0, 10_001, 1.5, '2']) {
+      const r = await post(`/v1/items/${other}/defer`, { lockToken: o.lockToken, until: ahead(600), maxDeferrals: bad });
+      assert.deepEqual([r.status, r.json.error], [400, 'invalid_message'], String(bad));
+    }
   });
 });
 

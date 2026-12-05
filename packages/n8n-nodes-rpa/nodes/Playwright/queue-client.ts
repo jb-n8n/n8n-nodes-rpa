@@ -286,10 +286,14 @@ export async function extendQueueItem(c: QueueClient, id: string, lockToken: str
   return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Extend Queue Item Lock', path, body, unknown));
 }
 
-/** Gives an item back, not to be claimed before `until`. Sent once: a defer sent again after it was applied is lock_lost. */
-export async function deferQueueItem(c: QueueClient, id: string, lockToken: string, until: string): Promise<QueueItemState> {
+/**
+ * Gives an item back, not to be claimed before `until`; with maxDeferrals, RPA Control puts it in review instead once it
+ * was deferred that often (the answer's status says which). Sent once: a defer sent again after it was applied is
+ * lock_lost.
+ */
+export async function deferQueueItem(c: QueueClient, id: string, lockToken: string, until: string, maxDeferrals?: number): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'defer'));
-  const body = checked(c.protocol.queue.parseDefer, { lockToken, until });
+  const body = checked(c.protocol.queue.parseDefer, { lockToken, until, ...(maxDeferrals !== undefined ? { maxDeferrals } : {}) });
   const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id, op: 'Defer Queue Item' } }));
   if (!sent.ok) throw lostAnswer(sent.error, `Queue item ${id} may have been deferred or not; if not, it goes to review when its lock runs out.`);
   return parsed(c, c.protocol.queue.parseItemAnswer, sent.value);
@@ -304,10 +308,14 @@ export function watcherOf(workflowId: string | undefined, nodeId: string | undef
   return `${clean(workflowId, 'unsaved')}:${clean(nodeId, 'node')}`.slice(0, 128);
 }
 
-/** A claimed or peeked item as an n8n item's json: the queue it came from, then the protocol's fields. */
+/**
+ * A claimed or peeked item as an n8n item's json: the queue it came from, then the protocol's fields. deferrals (how
+ * often the item was deferred) only when RPA Control sends it: one older than the count does not.
+ */
 export function queueItemJson(queue: string, item: QueueItem, peeked = false): IDataObject {
   return {
     id: item.id, queue, reference: item.reference ?? null, attempt: item.attempt,
+    ...(item.deferrals !== undefined ? { deferrals: item.deferrals } : {}),
     ...(item.lockToken !== undefined ? { lockToken: item.lockToken, lockedUntil: item.lockedUntil, lockSeconds: item.lockSeconds } : {}),
     ...(peeked ? { peeked: true } : {}),
     payload: item.payload as IDataObject,

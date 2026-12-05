@@ -16,6 +16,12 @@ export const QUICK_OPERATIONS: string[] = [
 export const BROWSER_OPERATIONS: string[] = [...QUICK_OPERATIONS, 'runSteps', 'importSteps'];
 /** Every operation ("all operations": Max Items). */
 export const ALL_OPERATIONS: string[] = [...BROWSER_OPERATIONS, 'signSteps'];
+/**
+ * Options → Wait for a Free Browser Session when it is not set, and the most it may be, in seconds. Run Steps and the
+ * quick operations only: Import Steps, where a person waits at a form, keeps the engine's 60 s (SESSION_WAIT_MS).
+ */
+export const WAIT_FOR_SESSION_DEFAULT_S = 300;
+export const WAIT_FOR_SESSION_MAX_S = 600;
 
 /** Options only quick operations have. */
 export const QUICK_OPTIONS: INodeProperties[] = [
@@ -155,6 +161,17 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     // Import Steps' notice (IMPORT_NOTICE) says that an import takes about twice this per step list.
     description: 'One deadline for the whole run, AI repair and proof included',
     displayOptions: only(BROWSER_OPERATIONS),
+  },
+  {
+    displayName: 'Wait for a Free Browser Session (Seconds)',
+    name: 'waitForSession',
+    type: 'number',
+    default: WAIT_FOR_SESSION_DEFAULT_S,
+    typeOptions: { minValue: 0, maxValue: WAIT_FOR_SESSION_MAX_S, numberPrecision: 0 },
+    description:
+      'How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session.',
+    // Browser runs only: desktop steps wait for a machine instead (Wait for a Free Machine).
+    displayOptions: { show: { '/operation': [...QUICK_OPERATIONS, 'runSteps'] }, hide: { '/runsOn': ['desktop'] } },
   },
   {
     displayName: 'Viewport',

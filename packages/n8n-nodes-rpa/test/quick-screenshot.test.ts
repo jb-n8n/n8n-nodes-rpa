@@ -6,6 +6,7 @@ import { locatorGroupValues, locatorProperty, ROLES } from '../nodes/Playwright/
 import {
   compileQuickOp, executeQuickOp, locatorValue, outputProperty, quickFieldNames, readQuickParams, toLocator, type LocatorParam, type QuickOp, type QuickParams,
 } from '../nodes/Playwright/operations/quick.js';
+import { NO_FREE_SESSION_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { quickEnvelope } from '../nodes/Playwright/output.js';
 import { fakeEngine } from './fake-engine.js';
 import { harness } from './harness.js';
@@ -152,7 +153,7 @@ describe('executeQuickOp: screenshot (fake engine)', () => {
     const input = engine.calls[0];
     expect(input).toMatchObject({
       script: compileQuickOp('screenshot', base).script, trust: { required: false }, startStatus: 'report', vars: {},
-      viewport: { width: 1280, height: 800 }, budgetMs: 180_000, defaultStepTimeoutMs: 30_000, saveTrace: 'never', endpoint: { mode: 'local' },
+      viewport: { width: 1280, height: 800 }, budgetMs: 180_000, defaultStepTimeoutMs: 30_000, saveTrace: 'never', endpoint: { mode: 'local', sessionWaitMs: 300_000 },
     });
     expect(input.policy).toMatchObject({
       startUrl: PAGE_URL, navHosts: ['example.com'], subresourceHosts: '*', login: [], allowedSubmits: [], writeMode: 'block', allowPrivateNetwork: false,
@@ -161,6 +162,14 @@ describe('executeQuickOp: screenshot (fake engine)', () => {
     expect(input.secrets).toBeUndefined();
     expect(input.repair).toBeUndefined();
     expect(input.output).toBeUndefined();
+  });
+  it('passes Options → Wait for a Free Browser Session to the engine; no free session within it is busy (no_free_session), with nothing written', async () => {
+    const message = 'No browser session of the browser service at ws://browser:3000/ was free within the wait of 30 s (no_free_session).';
+    const engine = fakeEngine(() => failResult('busy', message, { cause: 'no_free_session' }));
+    const [[item]] = await executeQuickOp(harness({ params: quickParams('screenshot', {}, { waitForSession: 30 }), credentials: BROWSER, continueOnFail: true }), engine, 'screenshot');
+    expect(engine.calls[0].endpoint.sessionWaitMs).toBe(30_000);
+    expect(item.json.error).toBe(`busy: ${message}`);
+    expect(item.json.details).toMatchObject({ code: 'busy', cause: 'no_free_session', nothingWritten: true, submitted: false, guidance: NO_FREE_SESSION_GUIDANCE });
   });
   it('puts the PNG under binary "screenshot" with the envelope as json', async () => {
     const engine = fakeEngine(() => okResult({ outputs: [shot(1)] }));

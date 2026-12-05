@@ -23,6 +23,13 @@ export const NO_LOCK_TOKEN =
   "This item has no lock token, so it cannot be completed, extended or deferred: a test run of the RPA Queue Trigger only shows the next item and claims nothing. Publish the workflow to claim items, or map Lock Token from the item's lockToken.";
 export const NO_ITEM_ID = "Item ID is empty: map it from the claimed item's id (the RPA Queue Trigger's or Get Next Queue Item's).";
 export const NO_QUEUE = 'Queue is empty: give the name of the work queue in RPA Control.';
+/**
+ * A Defer with Send to Review After answered by an RPA Control older than the field: it ignores a field it does not
+ * know, so it deferred the item and will defer it however often. Such an RPA Control is also older than the deferral
+ * count, which its answer lacks: that is how the node knows.
+ */
+export const MAX_DEFERRALS_IGNORED = (id: string) =>
+  `RPA Control deferred queue item ${id} but does not know Send to Review After (Deferrals): it is older than this node, so it will defer the item however often it is refused and never send it to review. Update RPA Control to the version of this node's package to use this field, or set the field to 0.`;
 /** What to do when the outcome of a request is not known. */
 export const OUTCOME_UNKNOWN_QUEUE_GUIDANCE =
   "Do not run this item's work again from this execution: check the item in RPA Control. An item whose outcome was not recorded goes to review when its lock runs out, and a person decides it.";
@@ -198,8 +205,25 @@ async function oneItem(ctx: NodeContext, c: QueueClient, operation: QueueOperati
   let state: IDataObject;
   if (operation === 'completeQueueItem') state = await complete(ctx, c, i, id, lockToken);
   else if (operation === 'extendQueueItem') state = { ...(await extendQueueItem(c, id, lockToken, wholeNumber(ctx, 'lockSeconds', i, DEFAULT_LOCK_SECONDS))) };
-  else state = { ...(await deferQueueItem(c, id, lockToken, rpaTime(ctx.getNodeParameter('deferUntil', i, ''), 'Defer Until'))) };
+  else state = await defer(ctx, c, i, id, lockToken);
   return [{ json: state, pairedItem: [{ item: i }] }];
+}
+
+/**
+ * Defer Queue Item: the item back until Defer Until, or, with Send to Review After (Deferrals) above 0, in review once it
+ * was deferred that often (the output's status says which: deferred or review).
+ */
+async function defer(ctx: NodeContext, c: QueueClient, i: number, id: string, lockToken: string): Promise<IDataObject> {
+  const until = rpaTime(ctx.getNodeParameter('deferUntil', i, ''), 'Defer Until');
+  const raw = ctx.getNodeParameter('maxDeferrals', i, 0);
+  const limit = raw === '' || raw === null || raw === undefined ? 0 : Math.trunc(asNumber(raw, Number.NaN));
+  const { maxDeferrals: most } = c.protocol.queue.limits;
+  if (!Number.isInteger(limit) || limit < 0 || limit > most) {
+    throw new ConfigError(`Send to Review After (Deferrals) must be a whole number from 0 (never) to ${most.toLocaleString('en-US')}.`);
+  }
+  const state = await deferQueueItem(c, id, lockToken, until, limit > 0 ? limit : undefined);
+  if (limit > 0 && state.deferrals === undefined) throw new ConfigError(MAX_DEFERRALS_IGNORED(id));
+  return { ...state };
 }
 
 /**

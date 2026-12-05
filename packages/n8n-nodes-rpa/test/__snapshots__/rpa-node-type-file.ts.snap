@@ -400,7 +400,7 @@ export interface PlaywrightV2Params {
  */
     machine?: string;
 /**
- * How long the run waits when every machine it may use is busy, at most 3,600 seconds. If none is free by then, nothing runs and the item fails with no_free_machine. The steps still get Options → Max Seconds after the wait, within 10 minutes in all.
+ * How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less.
  * @displayOptions.show { operation: ["runSteps"], desktopConnection: ["control"] }
  * @displayOptions.hide { runsOn: ["browser"] }
  * @default 300
@@ -690,6 +690,13 @@ export interface PlaywrightV2Params {
  */
     deferUntil?: string | Expression<string>;
 /**
+ * When the item was deferred this often already, RPA Control does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never. Needs RPA Control of this version or later.
+ * @hint The output's status says what happened: deferred, or review
+ * @displayOptions.show { operation: ["deferQueueItem"] }
+ * @default 0
+ */
+    maxDeferrals?: number | Expression<number>;
+/**
  * Whether the login breaker, the run lock and the record of a failed AI repair are kept in Redis, so that every n8n worker shares them. Turn it on when n8n runs in queue mode and the node has a Site Login or AI Repair, then attach an RPA Redis credential.
  * @displayOptions.show { operation: ["runSteps", "importSteps"] }
  * @displayOptions.hide { runsOn: ["desktop"] }
@@ -845,6 +852,12 @@ export interface PlaywrightV2Params {
      * @default 180
      */
     maxSeconds?: number | Expression<number>;
+    /** How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session.
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps"] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
+     * @default 300
+     */
+    waitForSession?: number | Expression<number>;
     /** Browser window size in pixels
      * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
      * @default {"size":{"width":1280,"height":800}}

@@ -2,6 +2,7 @@ import { NodeOperationError, type INodeExecutionData } from 'n8n-workflow';
 import type { BrowserEndpoint, OutputSpec, SaveTrace } from 'n8n-rpa-engine';
 import { ConfigError, CREDENTIALS, HIDDEN_BY_RUNS_ON, MAX_SECONDS, RUNS_ON_NAMES, RUNS_ON_OPERATIONS, runsOnDefault, type RunsOn } from '../config.js';
 import type { NodeContext } from '../context.js';
+import { WAIT_FOR_SESSION_DEFAULT_S, WAIT_FOR_SESSION_MAX_S } from '../description/options.js';
 import type { Engine } from '../engine.js';
 import { configErrorItem } from '../output.js';
 import { allowedBrowser, secretCredential } from '../policy-gate.js';
@@ -174,6 +175,16 @@ export function readCommonOptions(ctx: NodeContext, i: number): CommonOptions {
     allowPrivateNetwork: literalBoolean(ctx, i, 'options.allowPrivateNetwork', 'Allow Private Network', false),
     saveTrace: trace === 'always' || trace === 'never' ? trace : 'onFailure',
   };
+}
+
+/**
+ * Options → Wait for a Free Browser Session, in ms: whole seconds clamped to 0 to 600 (as Max Seconds is clamped), 300
+ * when it is not set or not a number. Run Steps and the quick operations pass it to the engine (sessionWaitMs).
+ */
+export function readSessionWaitMs(ctx: NodeContext, i: number): number {
+  const options = ctx.getNodeParameter('options', i, {});
+  const seconds = Math.floor(asNumber(field(options, 'waitForSession'), WAIT_FOR_SESSION_DEFAULT_S));
+  return clamp(seconds, 0, WAIT_FOR_SESSION_MAX_S) * 1000;
 }
 
 const maxItemsMessage = (n: number, max: number): string => `This node received ${n} items, more than Options → Max Items (${max}). Nothing ran.`;

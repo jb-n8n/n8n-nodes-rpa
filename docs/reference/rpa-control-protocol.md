@@ -762,6 +762,7 @@ The answer is `200` with `items`, a list of at most 50 (checked before any item)
 | `reference` | The item's reference, when it has one. |
 | `payload` | The item's payload: the JSON value that was added, not its text byte for byte. An object's names can come back in another order, a number in another spelling of the same value (`1.0` as `1`, `1e2` as `100`), and a name written twice keeps its last value. Checked before `attempt`. |
 | `attempt` | Which attempt this is, a whole number from 1 to 2,147,483,647: 1 on its first claim (for a peek: the attempt its next claim would be). |
+| `deferrals` | How often the item was deferred, a whole number from 0 to 2,147,483,647. Optional for a client: an RPA Control older than the count does not send it. Checked after `attempt` and before `lockToken`. |
 | `lockToken` | 1 to 128 of `A-Z a-z 0-9 _ -`. The claimer sends it back to complete, extend or defer the item. |
 | `lockedUntil` | A time. |
 | `lockSeconds` | The lock's length RPA Control granted (30 to 3,600). Clients act on this duration, never on their own clock. |
@@ -801,7 +802,18 @@ Control's clock, at most the queue's own lock setting.
 
 `POST /v1/items/<id>/defer`: `lockToken`, and `until`, a time 30 seconds to 30 days ahead of RPA Control's clock
 (else `400` `invalid_message` at `until`). The item is not claimed before then, and the attempt is given back: its
-next claim has the same `attempt` number.
+next claim has the same `attempt` number. Each defer raises the item's `deferrals` by one. A claim, a complete, an
+extend and the sweeper keep that count; a resolve to `new` sets it back to 0, so an item a person runs again gets its
+whole number of deferrals again (`done` and `failed` keep it).
+
+`maxDeferrals`, optional: a whole number from 1 to 10,000 (`queueLimits.maxDeferrals`; else `400` `invalid_message` at
+`maxDeferrals`, checked after `until`). When the item's `deferrals` has reached it already, RPA Control does not defer
+the item: it puts it in `review` with the reason `deferred` (nothing ran on its last try), gives the attempt back as a
+defer does, keeps the count as it is, and records the audit event `queue.item.review` with `reason: "deferred"` and
+`alert: true`, all in one transaction. The answer is the item with `status` `review`. A complete, extend or defer with
+the item's lock token is then `lock_lost`. Without `maxDeferrals` a defer always defers. RPA Control has no limit or
+setting of its own: the caller names the number. An RPA Control older than this field ignores it, as it ignores any
+field it does not know, and defers; its answer has no `deferrals` either, which is how a client can tell.
 
 Each answers `200` with the item as it now is:
 
@@ -810,6 +822,7 @@ Each answers `200` with the item as it now is:
 | `id` | The item's id. |
 | `status` | Its status (below). |
 | `attempt` | The attempts it has had, 0 to 2,147,483,647. |
+| `deferrals` | How often it was deferred, 0 to 2,147,483,647. Optional for a client, as in a claim. |
 | `failureKind` | Optional: `business` or `system`, once it failed, or went to `review` by a failure. |
 | `lockedUntil`, `lockSeconds` | While `in_progress` (after an extend): when the lock runs out, and its granted length. |
 | `deferUntil` | While `deferred`: when it can be claimed again. |
@@ -829,10 +842,11 @@ a lock), `done`, `failed` and `review` (a person decides). A failed item has a `
 | `in_progress` | Completed `system`, nothing submitted | `new` while the queue's attempts (3 by default) are not used up; else `failed` (`system`) |
 | `in_progress` | Completed `system`, `submitted: true` | `review` (`system`) |
 | `in_progress` | Extended | `in_progress`, with a later `lockedUntil` |
-| `in_progress` | Deferred | `deferred`, the attempt given back |
+| `in_progress` | Deferred | `deferred`, the attempt given back, one more deferral |
+| `in_progress` | Deferred with `maxDeferrals`, its `deferrals` at that number already | `review`, the attempt given back, the count as it was (reason `deferred`) |
 | `in_progress` | Its lock runs out with no result | `review`, whatever the attempts, with an audit event saying the lock ran out |
 | `review`, after its lock ran out, not completed since | Completed with the item's lock token | as from `in_progress` |
-| `review` | An admin resolves it (the console's Queues page, or the admin API) | `new`, `done` or `failed` (a repeat of the claimer's complete, if one was applied, still answers `200` with the item as it is) |
+| `review` | An admin resolves it (the console's Queues page, or the admin API) | `new` (its `deferrals` back to 0), `done` or `failed` (a repeat of the claimer's complete, if one was applied, still answers `200` with the item as it is) |
 
 **Review on lock expiry.** An item whose lock runs out never goes back to `new` by itself: nobody reported a result,
 so a write may have gone out, and a second run could make it again, or run beside a slow claimer still at work. The
@@ -851,8 +865,8 @@ that leads answers it; another answers `503` `not_leader`, and the node asks aga
 Items reads RPA Control.
 
 ```json
-{ "items": [ { "queue": "invoices", "id": "42", "reference": "INV-1001", "attempt": 2, "reason": "lock_expired",
-               "since": "2026-12-03T09:30:00.000Z" } ],
+{ "items": [ { "queue": "invoices", "id": "42", "reference": "INV-1001", "attempt": 2, "deferrals": 0,
+               "reason": "lock_expired", "since": "2026-12-03T09:30:00.000Z" } ],
   "total": 1 }
 ```
 
@@ -861,7 +875,8 @@ Items reads RPA Control.
 | `items` | The items in review, the oldest first (by `since`, then id), at most **100**. |
 | `queue`, `id`, `reference` | The item's queue as stored, its id, and its reference when it has one. |
 | `attempt` | The attempt the item was on. |
-| `reason` | `submitted`: its claimer completed it as a system failure after a write may have gone out. `lock_expired`: its lock ran out with no result. An item that went to review as `lock_expired` reads `submitted` once its claimer reports a system failure after a write. |
+| `deferrals` | How often the item was deferred. |
+| `reason` | `submitted`: its claimer completed it as a system failure after a write may have gone out. `deferred`: its claimer's defer found it deferred `maxDeferrals` times already, so nothing ran on its last try. `lock_expired`: its lock ran out with no result. An item that went to review as `lock_expired` reads `submitted` once its claimer reports a system failure after a write. |
 | `since` | When the item last changed: when it went to review, or when its claimer reported on it since. |
 | `total` | How many items of those queues are in review, listed or not. |
 
@@ -1246,6 +1261,7 @@ this section's tables with `constants.json`.
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
 | Queue add: items; size; reference; priority | 100; 16 MiB; 256 characters; 0 to 100 | `queueLimits` |
 | Queue defer: how far ahead (an add's time: at most the same) | 30 s to 30 days | `queueLimits` |
+| Queue defer: the deferrals a defer may name before review | 1 to 10,000 | `queueLimits` |
 | Review list: items in one answer | 100 | `queueLimits` |
 | Audit intake: event; events, body of one request | 65,536 bytes; 100, 1 MiB | `auditLimits` |
 

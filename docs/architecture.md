@@ -155,6 +155,9 @@ graph TD
 
 - Run Steps checks the steps' signature before it opens a page, and the engine lets the browser reach only the sites
   the **RPA Site Login** lists.
+- When every session of the gate is in use, a run waits up to **Options → Wait for a Free Browser Session** (300 s by
+  default, at most 600), and its **Max Seconds** start once it has a session. Still none free, the item fails `busy`
+  (`no_free_session`) and nothing ran.
 - A sign-in that needs a one-time code gets it from **RPA: One-time sign-in code** (from an email, an authenticator
   app on Windows, or a person).
 - Passwords, codes and secret variables are masked in every output, log and trace.
