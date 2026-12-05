@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The work queues under load and under failure, for the capacity page (docs/reference/capacity.md). Started by
-// images/control/test/load/queue-load.sh, which brings up RPA Control (the image built from this tree), PostgreSQL 17
+// images/control/test/load/queue-load.sh, which brings up RPA Queue (the image built from this tree), PostgreSQL 17
 // and the end-to-end test's balancer, and runs this on the host. Everything goes through the real service: its HTTP
 // API over TLS with client keys made by the admin command line (`entrypoint.sh control key create`, as an operator
 // makes them), never through its code. The database is read with psql in its container, to count what the clients
@@ -263,12 +263,12 @@ const metricValue = (text, line) => {
   return m ? Number(m[1]) : null;
 };
 
-/** Which of the replicas lead now, by their rpa_control_leader. */
+/** Which of the replicas lead now, by their rpa_queue_leader. */
 async function leading(replicas) {
   const out = [];
   for (const i of replicas) {
     try {
-      if (metricValue((await metrics(i)).text, 'rpa_control_leader') === 1) out.push(i);
+      if (metricValue((await metrics(i)).text, 'rpa_queue_leader') === 1) out.push(i);
     } catch {
       // a replica that is down leads nothing
     }
@@ -288,7 +288,7 @@ async function leader(replicas, ms = 60_000) {
 
 /** The admin command line in a replica's container, as an operator runs it; the JSON answer. */
 async function admin(i, ...args) {
-  return JSON.parse(await docker('exec', replica(i), '/opt/rpa-control/entrypoint.sh', 'control', ...args, '--json'));
+  return JSON.parse(await docker('exec', replica(i), '/opt/rpa-queue/entrypoint.sh', 'control', ...args, '--json'));
 }
 
 // ---- the queue API, as a client sends it
