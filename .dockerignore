@@ -14,5 +14,7 @@ docs/reference/*
 !docs/reference/steps.md
 *.tsbuildinfo
 demo
-# RPA Queue admin key folder (docker-compose.yml): never in a build context.
+# The folders of files the compose stack mounts into RPA Queue and RPA Control (docker-compose.yml): never in a build
+# context.
 rpa-queue-secrets
+control-secrets

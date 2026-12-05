@@ -562,6 +562,8 @@ describe('RPA Queue in the compose stacks', () => {
     expect(read('rpa-queue-secrets/.gitignore').split('\n')).toEqual(expect.arrayContaining(['*', '!.gitignore']));
     expect(read('.gitignore').split('\n')).toEqual(expect.arrayContaining(['/rpa-queue-secrets/*', '!/rpa-queue-secrets/.gitignore']));
     expect(read('.dockerignore').split('\n')).toContain('rpa-queue-secrets');
+    // RPA Control's folder of mounted files is kept out of every build context as well.
+    expect(read('.dockerignore').split('\n')).toContain('control-secrets');
     // Off in .env.example, as two commented lines to uncomment, the file the page makes.
     const example = read('.env.example');
     expect(example).toMatch(/^# RPA_QUEUE_ADMIN_KEY_FILE=\/run\/secrets\/rpa-queue\/admin_key$/m);
