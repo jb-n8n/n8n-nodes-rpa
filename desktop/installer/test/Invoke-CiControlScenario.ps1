@@ -85,22 +85,20 @@ if ($LASTEXITCODE) { throw "icacls could not make $Work a folder only administra
 try {
   # ---- 1 and 2. PostgreSQL, RPA Control, the test CA and the TLS front
   Start-CiControl $control $Work $Out $Workspace
-  $admin = $control.Admin
 
   # ---- 3. A token and a client key through the admin API
-  $headers = $control.Headers
-  $made = Invoke-RestMethod -Method Post -Uri "$admin/v1/admin/tokens" -Headers $headers -ContentType 'application/json' -Body (@{ pool = $Pool; uses = 1; hours = 1 } | ConvertTo-Json)
+  $made = Invoke-CiAdmin $control '/v1/admin/tokens' -Method Post -Body @{ pool = $Pool; uses = 1; hours = 1 }
   $token = $made.token
   Write-Host "::add-mask::$token"
   Assert ($token -like 'rpa_et_*') "an enrollment token for pool $Pool"
-  $made = Invoke-RestMethod -Method Post -Uri "$admin/v1/admin/tokens" -Headers $headers -ContentType 'application/json' -Body (@{ pool = $Pool; uses = 1; hours = 1 } | ConvertTo-Json)
+  $made = Invoke-CiAdmin $control '/v1/admin/tokens' -Method Post -Body @{ pool = $Pool; uses = 1; hours = 1 }
   $installToken = $made.token
   Write-Host "::add-mask::$installToken"
   Assert ($installToken -like 'rpa_et_*' -and $installToken -ne $token) "a second enrollment token for pool $Pool, for the install"
   Write-SecretFile "$Work\enrollment-token" $installToken
   Add-Planted 'the enrollment token rpa enroll reads on its input' $token
   Add-Planted 'the enrollment token in -EnrollmentTokenFile' $installToken
-  $made = Invoke-RestMethod -Method Post -Uri "$admin/v1/admin/client-keys" -Headers $headers -ContentType 'application/json' -Body (@{ name = 'ci-scenario'; pools = @($Pool); queues = @() } | ConvertTo-Json)
+  $made = Invoke-CiAdmin $control '/v1/admin/client-keys' -Method Post -Body @{ name = 'ci-scenario'; pools = @($Pool); queues = @() }
   $bound = $made.clientKey
   $clientKey = $bound.Split('@')[0]
   Write-Host "::add-mask::$bound"; Write-Host "::add-mask::$clientKey"
@@ -375,7 +373,7 @@ $line | & dotnet $Scenario --describe-input
 
   # ---- 7. Taking the machine out of work: RpaSupervisor.exe drain, then drain --cancel
   $supervisorExe = Join-Path $Install 'runner\RpaSupervisor.exe'
-  function Get-Busy { [bool](@((Invoke-RestMethod -Uri "$($control.Admin)/v1/admin/machines" -Headers $control.Headers).machines | Where-Object { $_.name -eq $OutboundName }) | Select-Object -First 1).busy }
+  function Get-Busy { [bool](@((Invoke-CiAdmin $control '/v1/admin/machines').machines | Where-Object { $_.name -eq $OutboundName }) | Select-Object -First 1).busy }
   $global:LASTEXITCODE = 0
   $said = @(& $supervisorExe drain --timeout 300 2>&1 | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
