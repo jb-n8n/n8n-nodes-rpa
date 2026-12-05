@@ -18,8 +18,8 @@ locals {
     command   = ["migrate"]
     environment = concat(
       [
-        { name = "RPA_CONTROL_PUBLIC_HOSTS", value = join(",", var.public_hosts) },
-        { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = var.allow_newer_schema ? "1" : "0" },
+        { name = "${local.settings}PUBLIC_HOSTS", value = join(",", var.public_hosts) },
+        { name = "${local.settings}ALLOW_NEWER_SCHEMA", value = var.allow_newer_schema ? "1" : "0" },
       ],
       local.database_environment.owner,
     )

@@ -25,12 +25,12 @@ output "rds" {
   value = var.rds == null ? null : {
     address                 = aws_db_instance.this[0].address
     port                    = aws_db_instance.this[0].port
-    database                = "rpa_control"
-    master_user             = "rpa_control_admin"
+    database                = local.database_name
+    master_user             = "${local.database_name}_admin"
     master_secret_arn       = try(aws_db_instance.this[0].master_user_secret[0].secret_arn, null)
-    owner_role              = "rpa_control_owner"
+    owner_role              = "${local.database_name}_owner"
     owner_password_secret   = aws_secretsmanager_secret.role["owner"].arn
-    runtime_role            = "rpa_control_app"
+    runtime_role            = "${local.database_name}_app"
     runtime_password_secret = aws_secretsmanager_secret.role["app"].arn
   }
 }
@@ -51,4 +51,24 @@ output "notes" {
     length(var.admin_security_group_ids) > 0 ? "The admin listener (8081) is reachable from admin_security_group_ids on the task's address (aws ecs describe-tasks); it is plain HTTP inside the VPC." : "The admin listener stays on the task's loopback: set admin_security_group_ids to reach it from an admin host.",
     var.admin_key_secret_arn == null ? "The admin key is off (no admin_key_secret_arn)." : "",
   ])
+}
+
+output "service_name" {
+  description = "The ECS service's name, for monitoring and for scaling targets (service/<cluster name>/<service name>)."
+  value       = aws_ecs_service.this.name
+}
+
+output "log_group_name" {
+  description = "The CloudWatch log group of the service's tasks and of the migration task."
+  value       = aws_cloudwatch_log_group.this.name
+}
+
+output "for_rpa_queue" {
+  description = "For the rpa_control input of an aws-ecs-queue module beside this one, which then refuses this RPA Control's name, database secrets, certificate secrets and admin key secret: RPA Queue needs its own. Names and ARNs only, no secret."
+  value = {
+    name                 = var.name
+    database_secret_arns = compact([var.database_url_secret_arn, var.migrate_database_url_secret_arn])
+    tls_secret_arns      = compact([var.tls_certificate_secret_arn, var.tls_key_secret_arn])
+    admin_key_secret_arn = var.admin_key_secret_arn
+  }
 }

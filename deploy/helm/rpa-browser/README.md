@@ -99,9 +99,9 @@ Every allowed CIDR that contains one of these ranges gets it as an `except`. A C
 
 ## RPA Control
 
-The same chart also installs RPA Control, the control service: it holds the work queues of browser and desktop bots,
-and connects the Windows machines. Turn it on with `control.enabled` (off by default, so a release without it upgrades
-in place). It adds:
+The same chart also installs RPA Control, the control service that connects the Windows machines. Turn it on with
+`control.enabled` (off by default, so a release without it upgrades in place). The work queues are in RPA Queue (below).
+It adds:
 
 - a Deployment of the `rpa-control` image with one replica, or two of which one leads (`control.replicas: 2`, behind
   `networkPolicy.enabled`; more are refused, as one replica serves at a time): with two, a rolling update one pod at a
@@ -125,11 +125,30 @@ Every secret comes from an existing Secret, mounted as a file; the chart never t
 guide, with the secrets, the values, the TLS choices, audit delivery, the admin commands and upgrades:
 [RPA Control on Kubernetes and Amazon ECS](../../../docs/install/rpa-control-kubernetes.md).
 
+## RPA Queue
+
+The same chart also installs RPA Queue, the service that holds the work queues of browser and desktop bots. Turn it on
+with `queue.enabled`. It is off by default, so a release without it upgrades in place. Its values have the names of
+RPA Control's, without the keys only the machines need. It adds:
+
+- a Deployment of the `rpa-queue` image with one replica, or two of which one leads (`queue.replicas: 2`, behind
+  `networkPolicy.enabled`)
+- the Service `<release>-queue`, inside the cluster only, on 443 with TLS in the pod. n8n's pods reach RPA Queue at
+  `https://<release>-queue.<namespace>.svc.cluster.local` unless `queue.publicHosts` names another host.
+- the Service `<release>-queue-admin` for the admin listener
+- one NetworkPolicy per listener: the service listener admits n8n's pods (and the n8n pods of
+  `queue.networkPolicy.service.from`) and nothing else. Egress is DNS, its database and the audit collector.
+- a migration Job, a PodDisruptionBudget and an optional ServiceMonitor
+
+RPA Queue needs a database, a certificate and an admin key of its own. With `control.enabled` the chart refuses
+RPA Control's. Every secret comes from an existing Secret, mounted as a file. The operator guide:
+[RPA Queue on Kubernetes](../../../docs/install/rpa-queue-kubernetes.md).
+
 ## Checks
 
 `tests/render.sh` needs helm, kubeconform and node, plus the network on the first run to fetch schemas. It runs from any directory and checks:
-- `helm lint --strict` with eight value sets, three of them with RPA Control on (one with `control.tls.postQuantum:
-  require`) and one with a scrape interval of `1m30s` for the KEDA query's rate window
+- `helm lint --strict` with ten value sets: four with RPA Control on (one with `control.tls.postQuantum: require`), two
+  with RPA Queue on (one beside RPA Control) and one with a scrape interval of `1m30s` for the KEDA query's rate window
 - kubeconform with the Kubernetes and CRD schemas
 - the renders that must fail, each with its message
 - `tests/assert.mjs`: the policy facts (metadata ranges, ingress, drain, scalers and the KEDA demand query, token, ports)

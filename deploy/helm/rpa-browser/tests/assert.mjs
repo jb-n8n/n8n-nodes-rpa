@@ -109,6 +109,37 @@ SETS.push({ ...KEDA, name: 'keda-window', values: ['keda', 'keda-window'], inter
 const CONTROL_POD = SETS.find((s) => s.name === 'control-pod');
 SETS.push({ ...CONTROL_POD, name: 'control-pq', values: ['control-pod', 'control-pq'], control: { ...CONTROL_POD.control, postQuantum: 'require' } });
 
+// RPA Queue (queue.enabled): alone beside the browser service (values/queue.yaml), and beside RPA Control in the same
+// release (values/control-queue.yaml on top of values/control-pod.yaml), each with a database, certificate and admin key
+// of its own.
+SETS.push({
+  ...CONTROL_POD, name: 'queue', values: ['queue'], control: undefined,
+  queue: {
+    replicas: 2, image: 'ghcr.io/example/rpa-queue:1.63.0', publicHosts: 'rpa-queue.rpa.svc.cluster.local',
+    databaseSecret: { name: 'rpa-queue-db-app', key: 'url' }, databaseCa: { name: 'rpa-queue-db-ca', key: 'ca.crt' },
+    migrateSecret: { name: 'rpa-queue-db-owner', key: 'url' },
+    tlsSecret: 'rpa-queue-tls', adminKey: { name: 'rpa-queue-admin-key', key: 'admin-key', expires: '2027-01-31T00:00:00Z' },
+    serviceFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'n8n' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'n8n', 'app.kubernetes.io/component': 'main' } } }],
+    adminFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
+    databaseTo: [{ ipBlock: { cidr: '10.20.1.0/24' } }],
+    serviceMonitor: true,
+    audit: {
+      url: 'https://audit-receiver.siem.svc.cluster.local/rpa-audit', port: 443, secret: { name: 'rpa-queue-audit', key: 'hmac-key' },
+      to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'siem' } }, podSelector: { matchLabels: { app: 'audit-receiver' } } }],
+    },
+  },
+});
+SETS.push({
+  ...CONTROL_POD, name: 'control-queue', values: ['control-pod', 'control-queue'],
+  queue: {
+    replicas: 1, image: 'ghcr.io/example/rpa-queue:0.3.1', publicHosts: 'rpa-queue.rpa.svc.cluster.local',
+    databaseSecret: { name: 'rpa-queue-db-app', key: 'url' }, databaseCa: null,
+    migrateSecret: { name: 'rpa-queue-db-owner', key: 'url' },
+    tlsSecret: 'rpa-queue-tls', adminKey: { name: 'rpa-queue-admin-key', key: 'admin-key', expires: '2027-01-31T00:00:00Z' },
+    serviceFrom: [], adminFrom: [], databaseTo: [{ ipBlock: { cidr: '10.20.1.0/24' } }], serviceMonitor: false, audit: null,
+  },
+});
+
 if (process.argv[2] === '--sets') {
   // name, release, namespace, and the value files in order (tests/values/<file>.yaml), comma-separated.
   for (const s of SETS) console.log(`${s.name} ${s.release} ${s.namespace} ${(s.values ?? [s.name]).join(',')}`);
@@ -176,9 +207,10 @@ for (const set of SETS) {
       if (o.metadata.namespace !== undefined) assert.equal(o.metadata.namespace, set.namespace, `${o.kind} namespace`);
       assert.ok(o.metadata.name.startsWith(set.release), `${o.kind} ${o.metadata.name} starts with ${set.release}`);
       assert.equal(o.metadata.labels?.['app.kubernetes.io/instance'], set.release, `${o.kind} instance label`);
-      assert.ok(['rpa-browser', ...(set.control ? ['rpa-control'] : [])].includes(appName(o)), `${o.kind} ${o.metadata.name} name label ${appName(o)}`);
+      assert.ok(['rpa-browser', ...(set.control ? ['rpa-control'] : []), ...(set.queue ? ['rpa-queue'] : [])].includes(appName(o)), `${o.kind} ${o.metadata.name} name label ${appName(o)}`);
     }
     if (!set.control) assert.equal(all.filter((o) => appName(o) === 'rpa-control').length, 0, 'control.enabled false (the default) renders no RPA Control object');
+    if (!set.queue) assert.equal(all.filter((o) => appName(o) === 'rpa-queue').length, 0, 'queue.enabled false (the default) renders no RPA Queue object');
     // browser_endpoint = ws://<release>.<namespace>.svc.cluster.local:3000/
     assert.equal(one(items, 'Service').metadata.name, set.release);
     assert.equal(one(items, 'Deployment').metadata.name, set.release);
@@ -532,6 +564,7 @@ for (const set of SETS) {
   });
 
   if (set.control) controlChecks(set, all, t);
+  if (set.queue) queueChecks(set, all, t);
 }
 
 // --- RPA Control (control.enabled) ---------------------------------------------------------------------------------------
@@ -852,5 +885,191 @@ function controlChecks(set, all, t) {
     assert.deepEqual(fileSource(spec, ctr, e.RPA_CONTROL_DATABASE_URL_FILE.value), { kind: 'Secret', name: c.migrateSecret.name, key: c.migrateSecret.key, mode: 0o440 });
     assert.equal(e.RPA_CONTROL_PUBLIC_HOSTS.value, c.publicHosts, 'the migration step reads the same settings');
     for (const name of Object.keys(e)) assert.ok(!SECRET_NAME.test(name), `${name} looks like a secret`);
+  });
+}
+
+// --- RPA Queue (queue.enabled) -------------------------------------------------------------------------------------------
+// The same templates as RPA Control's (templates/_components.tpl), so these check what differs: RPA_QUEUE_* settings
+// only, no machine setting, TLS in the pod always, a ClusterIP Service on 443, n8n's pods the only peers of the service
+// listener, and no selector shared with the browser or RPA Control.
+function queueChecks(set, all, t) {
+  const q = set.queue;
+  const queue = all.filter((o) => appName(o) === 'rpa-queue');
+  const named = (kind, name) => {
+    const found = queue.filter((o) => o.kind === kind && o.metadata.name === name);
+    assert.equal(found.length, 1, `expected one ${kind} ${name}, found ${found.length}`);
+    return found[0];
+  };
+  const base = `${set.release}-queue`;
+  const deployment = () => named('Deployment', base);
+  const pod = () => deployment().spec.template.spec;
+  const container = () => {
+    assert.equal(pod().containers.length, 1, 'the pod runs one container');
+    return pod().containers[0];
+  };
+  const env = (ctr) => Object.fromEntries((ctr.env ?? []).map((e) => [e.name, e]));
+  const job = () => queue.find((o) => o.kind === 'Job');
+  const fileSource = (spec, ctr, path) => {
+    const mount = ctr.volumeMounts.find((m) => path.startsWith(`${m.mountPath}/`));
+    assert.ok(mount, `${path} is in a mounted volume`);
+    assert.equal(mount.readOnly, true, `${mount.mountPath} is mounted read-only`);
+    const volume = spec.volumes.find((v) => v.name === mount.name);
+    const source = volume.secret ?? volume.configMap;
+    const item = source.items.find((i) => i.path === path.slice(mount.mountPath.length + 1));
+    assert.ok(item, `${path} is one item of its volume`);
+    return { kind: volume.secret ? 'Secret' : 'ConfigMap', name: source.secretName ?? source.name, key: item.key, mode: source.defaultMode };
+  };
+
+  t(`queue: ${q.replicas} replica(s) of the rpa-queue image, its settings RPA_QUEUE_* only and no machine setting`, () => {
+    const d = deployment();
+    assert.equal(d.spec.replicas, q.replicas);
+    assert.deepEqual(d.spec.strategy, q.replicas === 1 ? { type: 'Recreate' } : { type: 'RollingUpdate', rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } });
+    const ctr = container();
+    assert.equal(ctr.name, 'rpa-queue');
+    assert.equal(ctr.image, q.image);
+    assert.deepEqual(ctr.args, ['serve']);
+    const e = env(ctr);
+    for (const [name, v] of Object.entries(e)) {
+      assert.ok(name.startsWith('RPA_QUEUE_'), `${name}: RPA Queue reads only RPA_QUEUE_* settings`);
+      assert.equal(typeof v.value, 'string');
+      assert.equal(v.valueFrom, undefined, `${name} is a value, never read from a Secret`);
+      assert.ok(!SECRET_NAME.test(name), `${name} looks like a secret: secrets are *_FILE settings`);
+    }
+    for (const name of ['RPA_QUEUE_APPROVE_NEW_MACHINES', 'RPA_QUEUE_REQUIRE_POLICY', 'RPA_QUEUE_TRUSTED_PROXIES']) assert.equal(e[name], undefined, `${name}: not RPA Queue's`);
+    assert.equal(e.RPA_QUEUE_PUBLIC_HOSTS.value, q.publicHosts, 'the address n8n dials, by default the Service in the cluster');
+    assert.equal(e.RPA_QUEUE_SERVICE_LISTEN.value, String(SERVICE_PORT));
+    assert.equal(e.RPA_QUEUE_ADMIN_LISTEN.value, String(ADMIN_PORT));
+    assert.ok(!JSON.stringify(queue).includes('RPA_CONTROL_'), 'no RPA Queue object names an RPA Control setting');
+    assert.ok(!JSON.stringify(queue).includes('/opt/rpa-control'), "no RPA Queue object names RPA Control's folder");
+    assert.equal(pod().automountServiceAccountToken, false);
+    assert.equal(pod().enableServiceLinks, false);
+    assert.equal(pod().securityContext.runAsUser, NODE_UID);
+    assert.equal(ctr.securityContext.readOnlyRootFilesystem, true);
+    for (const kind of ['HorizontalPodAutoscaler', 'ScaledObject', 'Ingress', 'CiliumNetworkPolicy']) assert.ok(!queue.some((o) => o.kind === kind), `no ${kind} for RPA Queue`);
+  });
+
+  t('queue: every secret is a file from an existing Secret, its own and never RPA Control\'s', () => {
+    const ctr = container();
+    const e = env(ctr);
+    assert.equal(ctr.envFrom, undefined, 'no envFrom');
+    assert.ok(!JSON.stringify(queue).includes('secretKeyRef'), 'no RPA Queue object reads a Secret into the environment');
+    assert.equal(ofKind(queue, 'Secret').length, 0, 'the chart creates no Secret');
+    assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_DATABASE_URL_FILE.value), { kind: 'Secret', ...q.databaseSecret, mode: 0o440 });
+    assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_TLS_CERT_FILE.value), { kind: 'Secret', name: q.tlsSecret, key: 'tls.crt', mode: 0o440 });
+    assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_TLS_KEY_FILE.value), { kind: 'Secret', name: q.tlsSecret, key: 'tls.key', mode: 0o440 });
+    if (q.adminKey) {
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_ADMIN_KEY_FILE.value), { kind: 'Secret', name: q.adminKey.name, key: q.adminKey.key, mode: 0o440 });
+      assert.equal(e.RPA_QUEUE_ADMIN_KEY_EXPIRES.value, q.adminKey.expires);
+    }
+    if (q.audit) {
+      assert.equal(e.RPA_QUEUE_AUDIT_URL.value, q.audit.url);
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_AUDIT_HMAC_KEY_FILE.value), { kind: 'Secret', ...q.audit.secret, mode: 0o440 });
+    } else {
+      assert.equal(e.RPA_QUEUE_AUDIT_URL, undefined);
+    }
+    if (q.databaseCa) {
+      assert.deepEqual(fileSource(pod(), ctr, '/etc/rpa-queue/database-ca/ca.crt'), { kind: 'ConfigMap', ...q.databaseCa, mode: 0o444 });
+    }
+    if (q.migrateSecret) assert.ok(!JSON.stringify(deployment()).includes(q.migrateSecret.name), 'the service never mounts the owner role');
+    if (set.control) {
+      const theirs = JSON.stringify(all.filter((o) => appName(o) === 'rpa-control'));
+      const mine = JSON.stringify(queue);
+      for (const name of [set.control.databaseSecret.name, set.control.migrateSecret?.name, set.control.tlsSecret, set.control.adminKey?.name].filter(Boolean)) {
+        assert.ok(theirs.includes(`"${name}"`) && !mine.includes(`"${name}"`), `${name} is RPA Control's, never RPA Queue's`);
+      }
+    }
+  });
+
+  t('queue: probes on /healthz over HTTPS, the image\'s own health check path', () => {
+    const ctr = container();
+    assert.deepEqual(ctr.readinessProbe, { httpGet: { path: '/healthz', port: 'service', scheme: 'HTTPS' }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 2 });
+    assert.deepEqual(ctr.livenessProbe, { httpGet: { path: '/healthz', port: 'service', scheme: 'HTTPS' }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 6 });
+  });
+
+  t('queue: a ClusterIP Service on 443 for n8n and the admin Service inside the cluster, nothing on a load balancer', () => {
+    const svc = named('Service', base);
+    assert.equal(svc.spec.type, 'ClusterIP');
+    assert.deepEqual(svc.spec.ports, [{ name: 'service', port: 443, targetPort: 'service', protocol: 'TCP' }]);
+    assert.deepEqual(svc.spec.selector, deployment().spec.selector.matchLabels);
+    assert.equal(svc.spec.sessionAffinity, undefined);
+    assert.equal(svc.spec.loadBalancerSourceRanges, undefined);
+    const admin = named('Service', `${base}-admin`);
+    assert.equal(admin.spec.type, 'ClusterIP');
+    assert.deepEqual(admin.spec.ports, [{ name: 'admin', port: ADMIN_PORT, targetPort: 'admin', protocol: 'TCP' }]);
+    assert.equal(q.publicHosts, `${base}.${set.namespace}.svc.cluster.local`, 'with queue.publicHosts empty, the address n8n dials is this Service');
+  });
+
+  t('queue: the browser and RPA Control objects never select RPA Queue pods, and RPA Queue objects select only its own', () => {
+    const queuePod = deployment().spec.template.metadata.labels;
+    const jobPod = job()?.spec.template.metadata.labels;
+    const others = all.filter((o) => appName(o) !== 'rpa-queue');
+    const otherPods = others.filter((o) => ['Deployment', 'Job'].includes(o.kind)).map((o) => o.spec.template.metadata.labels);
+    assert.ok(otherPods.length >= 1);
+    const selectorOf = (o) => o.spec?.selector?.matchLabels ?? (o.kind === 'Service' ? o.spec.selector : undefined) ?? o.spec?.podSelector?.matchLabels ?? o.spec?.endpointSelector?.matchLabels;
+    for (const o of others) {
+      const sel = selectorOf(o);
+      if (sel && typeof sel === 'object' && Object.keys(sel).length) {
+        for (const labels of [queuePod, jobPod].filter(Boolean)) assert.ok(!matches(sel, labels), `${o.kind} ${o.metadata.name} does not select RPA Queue`);
+      }
+    }
+    for (const o of queue) {
+      const sel = selectorOf(o);
+      if (sel && typeof sel === 'object' && Object.keys(sel).length) {
+        for (const labels of otherPods) assert.ok(!matches(sel, labels), `${o.kind} ${o.metadata.name} selects no browser or RPA Control pod`);
+      }
+    }
+  });
+
+  t('queue: the service listener admits n8n\'s pods only; egress is DNS, the database and the collector', () => {
+    const policies = ofKind(queue, 'NetworkPolicy');
+    assert.deepEqual(policies.map((p) => p.metadata.name).sort(), [base, `${base}-admin`, `${base}-replicas`]);
+    const podLabels = deployment().spec.template.metadata.labels;
+    for (const np of policies) assert.ok(matches(np.spec.podSelector.matchLabels, podLabels), `${np.metadata.name} selects the RPA Queue pod`);
+    const service = named('NetworkPolicy', base);
+    assert.deepEqual(service.spec.policyTypes, ['Ingress', 'Egress']);
+    const n8n = { podSelector: { matchLabels: set.n8nPods }, ...(set.n8nNamespaces ? { namespaceSelector: { matchLabels: set.n8nNamespaces } } : {}) };
+    assert.deepEqual(service.spec.ingress, [{ from: [n8n, ...q.serviceFrom], ports: [{ port: SERVICE_PORT, protocol: 'TCP' }] }]);
+    for (const peer of service.spec.ingress[0].from) {
+      assert.equal(peer.ipBlock, undefined, 'no address range: n8n\'s pods by their labels only');
+      assert.ok(Object.keys(peer.podSelector?.matchLabels ?? {}).length > 0, 'every peer names its pods');
+    }
+    const dns = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } };
+    assert.deepEqual(service.spec.egress, [
+      { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
+      { to: q.databaseTo, ports: [{ port: 5432, protocol: 'TCP' }] },
+      ...(q.audit ? [{ to: q.audit.to, ports: [{ port: q.audit.port, protocol: 'TCP' }] }] : []),
+    ], 'egress: DNS, the database and with queue.audit.url the collector, nothing else (no browser, no RPA Control)');
+    const admin = named('NetworkPolicy', `${base}-admin`);
+    assert.deepEqual(admin.spec.ingress ?? [], q.adminFrom.length ? [{ from: q.adminFrom, ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }] : []);
+    const selector = deployment().spec.selector.matchLabels;
+    assert.deepEqual(named('NetworkPolicy', `${base}-replicas`).spec.ingress, [{ from: [{ podSelector: { matchLabels: selector } }], ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }]);
+    // The browser's and RPA Control's service listeners admit no RPA Queue pod.
+    for (const np of all.filter((o) => o.kind === 'NetworkPolicy' && appName(o) !== 'rpa-queue')) {
+      for (const rule of np.spec.ingress ?? []) {
+        for (const peer of rule.from ?? []) {
+          if (peer.podSelector && Object.keys(peer.podSelector.matchLabels ?? {}).length) assert.ok(!matches(peer.podSelector.matchLabels, podLabels), `${np.metadata.name} admits no RPA Queue pod by its labels`);
+        }
+      }
+    }
+  });
+
+  t('queue: a disruption budget, the ServiceMonitor on the admin listener, and the migration Job with the owner role', () => {
+    const pdb = named('PodDisruptionBudget', base);
+    assert.equal(pdb.spec.maxUnavailable, 1);
+    assert.deepEqual(pdb.spec.selector.matchLabels, deployment().spec.selector.matchLabels);
+    const monitors = ofKind(queue, 'ServiceMonitor');
+    assert.equal(monitors.length, q.serviceMonitor ? 1 : 0);
+    if (q.serviceMonitor) assert.ok(matches(monitors[0].spec.selector.matchLabels, named('Service', `${base}-admin`).metadata.labels), 'the ServiceMonitor selects the admin Service');
+    const migrate = job();
+    assert.equal(migrate.metadata.name, `${base}-migrate`);
+    assert.equal(migrate.metadata.annotations['helm.sh/hook'], 'pre-install,pre-upgrade');
+    const spec = migrate.spec.template.spec;
+    const [ctr] = spec.containers;
+    assert.equal(ctr.image, q.image);
+    assert.deepEqual(ctr.args, ['migrate']);
+    const e = env(ctr);
+    assert.deepEqual(fileSource(spec, ctr, e.RPA_QUEUE_DATABASE_URL_FILE.value), { kind: 'Secret', ...q.migrateSecret, mode: 0o440 });
+    assert.equal(e.RPA_QUEUE_PUBLIC_HOSTS.value, q.publicHosts);
+    assert.ok(!JSON.stringify(migrate).includes(`"${q.databaseSecret.name}"`), 'the migration Job never mounts the runtime role');
   });
 }

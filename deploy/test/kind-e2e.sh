@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end check of the rpa-browser chart on a throwaway kind cluster: the session limit and the drain on pod deletion,
-# then the chart's control: section (RPA Control) added to the same release, with audit delivery.
+# then the chart's control: section (RPA Control) added to the same release, with audit delivery, then its queue:
+# section (RPA Queue) beside RPA Control, each on a database of its own, behind the NetworkPolicies.
 #
 #   deploy/test/kind-e2e.sh            (from anywhere; needs docker, kind, kubectl, helm, node, openssl and bash 5,
 #                                       plus `pnpm install` for the engine's playwright-core)
@@ -32,6 +33,14 @@
 # 10. helm upgrade with control.tls.postQuantum require: RPA Control ready again (the probes are now the image's own
 #    health check), the fake machine connects again and is online, and in the cluster a client offering the hybrid
 #    X25519MLKEM768 is accepted while one offering X25519 alone is refused in the handshake.
+# 11. RPA Queue: builds images/control with --target queue and loads it; a second Postgres (RPA Queue's own database)
+#    and a certificate for its Service from the test CA; helm upgrade with queue.enabled (two replicas) and
+#    networkPolicy.enabled for the whole release. Its migration Job ends, both pods are ready and exactly one leads,
+#    RPA Control is ready again and the fake machine online. `queue-key` prints a key bound to RPA Queue's address. A pod
+#    with n8n's labels (deploy/test/queue-client.mjs) adds an item, claims it and completes it over TLS with the test CA,
+#    and RPA Queue answers /v1/connect and /v1/machines with 404. When the cluster's CNI enforces NetworkPolicy (a pod
+#    without n8n's labels cannot reach the browser service), that pod cannot reach RPA Queue either, nor can the RPA
+#    Control pod.
 #
 # Env: KIND_NODE_IMAGE (default: the node image of kind v0.33.0, pinned by digest), RPA_BROWSER_IMAGE (skip the build).
 set -euo pipefail
@@ -45,9 +54,12 @@ PREBUILT="${RPA_BROWSER_IMAGE:-}"
 IMAGE="${PREBUILT:-rpa-browser:kind-e2e-$$}"
 DRAIN_SECONDS=60
 CONTROL_IMAGE="rpa-control:kind-e2e-$$"
+QUEUE_IMAGE="rpa-queue:kind-e2e-$$"
 # RPA Control's one address inside the cluster (the Service <release>-control on 443), and the audit receiver's.
 CONTROL_HOST="$RELEASE-control.$NAMESPACE.svc"
 RECEIVER_HOST="audit-receiver.$NAMESPACE.svc"
+# RPA Queue's address: the chart's default, the Service <release>-queue by its name in the cluster.
+QUEUE_HOST="$RELEASE-queue.$NAMESPACE.svc.cluster.local"
 MACHINE="kind-e2e-machine"
 # RPA Control's database: the image the compose stack's control-db runs, pinned by digest.
 POSTGRES_IMAGE="postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
@@ -80,6 +92,7 @@ h() { helm --kubeconfig "$KCFG" -n "$NAMESPACE" "$@"; }
 CREATED_CLUSTER=0
 BUILT_IMAGE=0
 BUILT_CONTROL=0
+BUILT_QUEUE=0
 PIDS=()
 OK=0
 
@@ -91,10 +104,10 @@ cleanup() {
     k get pods -o wide >&2
     k describe pods 2>&1 | tail -n 60 >&2
     k logs -l "app.kubernetes.io/instance=$RELEASE" --all-containers --tail=50 >&2
-    for pod in control-db audit-receiver e2e-machine; do
+    for pod in control-db audit-receiver e2e-machine queue-db e2e-n8n e2e-other; do
       k get pod "$pod" >/dev/null 2>&1 && { echo "---- $pod" >&2; k logs "pod/$pod" --tail=40 >&2; }
     done
-    for f in client.err pf-gate.log pf-metrics.log helm-control.log helm-pq.log; do
+    for f in client.err pf-gate.log pf-metrics.log helm-control.log helm-pq.log helm-queue.log; do
       [ -s "$WORK/$f" ] && { echo "---- $f" >&2; tail -n 30 "$WORK/$f" >&2; }
     done
   fi
@@ -106,6 +119,7 @@ cleanup() {
   fi
   [ "$BUILT_IMAGE" = 1 ] && docker rmi -f "$IMAGE" >/dev/null 2>&1
   [ "$BUILT_CONTROL" = 1 ] && docker rmi -f "$CONTROL_IMAGE" >/dev/null 2>&1
+  [ "$BUILT_QUEUE" = 1 ] && docker rmi -f "$QUEUE_IMAGE" >/dev/null 2>&1
   rm -rf "$WORK"
   exit "$status"
 }
@@ -657,6 +671,225 @@ grep -qx 'X25519MLKEM768 accepted TLSv1.3' "$WORK/pq-clients.txt" \
 grep -Eq '^X25519 refused .*alert' "$WORK/pq-clients.txt" \
   || fail "a client offering X25519 alone was not refused in the handshake: $(cat "$WORK/pq-clients.txt")"
 say "PASS under require a client offering X25519MLKEM768 is accepted (TLS 1.3) and one offering X25519 alone is refused in the handshake"
+
+# ---- 11. RPA Queue beside RPA Control, each on its own database, behind the NetworkPolicies
+T="$EPOCHREALTIME"
+QUEUE_START="$T"
+say "building $QUEUE_IMAGE from images/control (--target queue)"
+BUILT_QUEUE=1
+docker build --provenance=false --sbom=false --target queue -t "$QUEUE_IMAGE" "$ROOT/images/control" >"$WORK/build-queue.log" 2>&1 \
+  || { tail -n 40 "$WORK/build-queue.log" >&2; fail "docker build of images/control --target queue failed"; }
+kind load docker-image "$QUEUE_IMAGE" --name "$CLUSTER" >"$WORK/load-queue.log" 2>&1 || { cat "$WORK/load-queue.log" >&2; fail "kind load of $QUEUE_IMAGE failed"; }
+say "RPA Queue image built and loaded in $(since "$T") s"
+
+leaf queue "$QUEUE_HOST"
+(
+  umask 077
+  openssl rand -hex 32 | tr -d '\n' >"$WORK/queue-db-password"
+  printf 'postgres://rpa_queue:%s@queue-db:5432/rpa_queue' "$(cat "$WORK/queue-db-password")" >"$WORK/queue-db-url"
+)
+[ -s "$WORK/queue-db-url" ] || fail "no queue-db-url was made"
+[ -z "${GITHUB_ACTIONS:-}" ] || printf '::add-mask::%s\n' "$(cat "$WORK/queue-db-password")"
+k create secret generic queue-db --from-file=password="$WORK/queue-db-password" >/dev/null
+k create secret generic rpa-queue-database --from-file=url="$WORK/queue-db-url" >/dev/null
+k create secret tls rpa-queue-tls --cert="$CA/queue.pem" --key="$CA/queue.key" >/dev/null
+k create configmap e2e-queue-code --from-file=queue-client.mjs="$ROOT/deploy/test/queue-client.mjs" >/dev/null
+# RPA Queue's own database: a second Postgres, as RPA Control's.
+cat >"$WORK/queue-db.yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: queue-db
+  labels: { app: queue-db }
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: postgres
+      image: $POSTGRES_IMAGE
+      env:
+        - { name: POSTGRES_USER, value: rpa_queue }
+        - { name: POSTGRES_DB, value: rpa_queue }
+        - { name: POSTGRES_PASSWORD_FILE, value: /run/secrets/db/password }
+      ports: [{ containerPort: 5432 }]
+      readinessProbe:
+        exec: { command: [pg_isready, -U, rpa_queue, -d, rpa_queue, -h, 127.0.0.1] }
+        periodSeconds: 2
+      volumeMounts:
+        - { name: password, mountPath: /run/secrets/db, readOnly: true }
+        - { name: data, mountPath: /var/lib/postgresql/data }
+  volumes:
+    - { name: password, secret: { secretName: queue-db } }
+    - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: queue-db }
+spec:
+  selector: { app: queue-db }
+  ports: [{ port: 5432, targetPort: 5432 }]
+EOF
+k apply -f "$WORK/queue-db.yaml" >/dev/null
+k wait --for=condition=Ready pod/queue-db --timeout=180s >/dev/null || fail "RPA Queue's Postgres did not become ready"
+# The fake machine gets a label, so RPA Control's NetworkPolicy can name it as the machines' peer.
+k label pod e2e-machine app=e2e-machine >/dev/null
+say "RPA Queue's database, certificate and secrets are in the cluster ($(since "$T") s)"
+
+# The NetworkPolicies on for the whole release: n8n is the pods labelled app=e2e-n8n; RPA Control admits the fake machine
+# and reaches its database and the receiver; RPA Queue reaches its own database.
+cat >"$WORK/queue-values.yaml" <<EOF
+networkPolicy:
+  enabled: true
+n8n:
+  podSelector:
+    app: e2e-n8n
+control:
+  networkPolicy:
+    service:
+      from:
+        - podSelector: { matchLabels: { app: e2e-machine } }
+    database:
+      to:
+        - podSelector: { matchLabels: { app: control-db } }
+    audit:
+      to:
+        - podSelector: { matchLabels: { app: audit-receiver } }
+queue:
+  enabled: true
+  replicas: 2
+  image:
+    repository: "${QUEUE_IMAGE%:*}"
+    tag: "${QUEUE_IMAGE##*:}"
+    pullPolicy: Never
+  tls:
+    existingSecret: rpa-queue-tls
+  database:
+    urlSecret:
+      name: rpa-queue-database
+    migrate:
+      urlSecret:
+        name: rpa-queue-database
+  networkPolicy:
+    database:
+      to:
+        - podSelector: { matchLabels: { app: queue-db } }
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+EOF
+WELCOMES="$(k logs pod/e2e-machine 2>/dev/null | grep -c '^\[kind-e2e-machine\] welcome: ' || true)"
+T="$EPOCHREALTIME"
+h upgrade "$RELEASE" "$ROOT/deploy/helm/rpa-browser" -f "$WORK/values.yaml" -f "$WORK/control-values.yaml" -f "$WORK/queue-values.yaml" \
+  --set control.tls.postQuantum=require --wait --timeout 5m >"$WORK/helm-queue.log" 2>&1 \
+  || fail "helm upgrade with queue.enabled failed"
+# Helm runs the migration Job before the upgrade and waits for it: a Job that fails fails the upgrade. The hook's delete
+# policy removes it only once it has succeeded.
+[ -z "$(k get job "$RELEASE-queue-migrate" -o name --ignore-not-found)" ] || fail "RPA Queue's migration Job is still there after the upgrade"
+k rollout status "deploy/$RELEASE-queue" --timeout=180s >/dev/null || fail "RPA Queue did not become ready"
+say "PASS helm upgrade added RPA Queue: its migration Job ended and both pods are ready ($(since "$T") s)"
+# Exactly one of the two leads: rpa_queue_leader on each pod's admin listener, read in the pod on its loopback.
+leaders() {
+  local n=0 pod value
+  for pod in $(k get pods -l "app.kubernetes.io/name=rpa-queue,app.kubernetes.io/component=queue" -o name); do
+    # shellcheck disable=SC2016 # JavaScript, not shell
+    value="$(k exec "$pod" -- node -e '
+      fetch("http://127.0.0.1:8081/metrics").then((r) => r.text()).then((t) => {
+        const line = t.split("\n").find((l) => l.startsWith("rpa_queue_leader "));
+        process.stdout.write(line ? line.split(" ")[1] : "missing");
+      }).catch(() => process.stdout.write("error"));' 2>/dev/null)" || return 1
+    [ "$value" = 1 ] && n=$((n + 1))
+  done
+  [ "$n" = 1 ]
+}
+within 60 leaders || fail "not exactly one RPA Queue pod leads (rpa_queue_leader)"
+say "PASS exactly one of the two RPA Queue pods leads"
+# RPA Control beside it, on its own database: ready again, and the fake machine connects again and is online.
+k rollout status "deploy/$RELEASE-control" --timeout=180s >/dev/null || fail "RPA Control did not become ready beside RPA Queue"
+within 120 reconnected || fail "the fake machine did not connect again behind RPA Control's NetworkPolicy"
+within 60 online || fail "control machines does not list $MACHINE online beside RPA Queue"
+say "PASS RPA Control runs beside RPA Queue on its own database, and the fake machine is online again"
+
+# queue-key in the RPA Queue pod: a queue and a client key bound to RPA Queue's address, into a 0600 file, never printed.
+(umask 077 && k exec "deploy/$RELEASE-queue" -- /opt/rpa-queue/entrypoint.sh queue-key e2e >"$WORK/queue-key" 2>"$WORK/queue-key.err") \
+  || fail "queue-key failed: $(cat "$WORK/queue-key.err")"
+[ -z "${GITHUB_ACTIONS:-}" ] || printf '::add-mask::%s\n' "$(tr -d '\n' <"$WORK/queue-key")"
+grep -Eqx "rpa_ck_[A-Za-z0-9_-]+@$QUEUE_HOST" "$WORK/queue-key" || fail "queue-key printed no key bound to $QUEUE_HOST"
+k create secret generic e2e-queue-key --from-file=key="$WORK/queue-key" >/dev/null
+say "PASS queue-key printed a client key bound to https://$QUEUE_HOST"
+
+# The client pods, by the RPA Control image's Node: e2e-n8n with n8n's labels, e2e-other without them.
+client_pod() { # client_pod <name> <labels> <mode> <more env entries>
+  cat <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $1
+  labels: $2
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: client
+      image: $CONTROL_IMAGE
+      imagePullPolicy: Never
+      command: [node, /e2e/queue-client.mjs]
+      env:
+        - { name: RPA_E2E_MODE, value: "$3" }
+$4
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      volumeMounts:
+        - { name: code, mountPath: /e2e, readOnly: true }
+        - { name: key, mountPath: /run/key, readOnly: true }
+        - { name: ca, mountPath: /run/ca, readOnly: true }
+  volumes:
+    - { name: code, configMap: { name: e2e-queue-code } }
+    - { name: key, secret: { secretName: e2e-queue-key } }
+    - { name: ca, configMap: { name: e2e-ca } }
+EOF
+}
+finished() { # finished <pod>: true once the pod has ended, either way
+  case "$(k get pod "$1" -o jsonpath='{.status.phase}' 2>/dev/null)" in Succeeded | Failed) return 0 ;; *) return 1 ;; esac
+}
+T="$EPOCHREALTIME"
+client_pod e2e-n8n '{ app: e2e-n8n }' queue "$(printf '%s\n' \
+  "        - { name: RPA_E2E_QUEUE_URL, value: \"https://$QUEUE_HOST\" }" \
+  "        - { name: RPA_E2E_QUEUE, value: e2e }" \
+  "        - { name: RPA_E2E_KEY_FILE, value: /run/key/key }" \
+  "        - { name: RPA_E2E_CA_FILE, value: /run/ca/ca.crt }")" | k apply -f - >/dev/null
+within 150 finished e2e-n8n || fail "the n8n pod's queue client did not finish within 150 s"
+k logs pod/e2e-n8n >"$WORK/e2e-n8n.log" 2>&1
+[ "$(k get pod e2e-n8n -o jsonpath='{.status.phase}')" = Succeeded ] || fail "the n8n pod's queue client failed: $(grep -v '^ok ' "$WORK/e2e-n8n.log" | head -n 3)"
+for step in add claim complete 'absent /v1/connect' 'absent /v1/machines'; do
+  grep -q "^ok $step" "$WORK/e2e-n8n.log" || fail "the n8n pod's queue client did not report ok $step"
+done
+say "PASS a pod with n8n's labels added, claimed and completed an item over TLS with the test CA ($(since "$T") s)"
+say "PASS RPA Queue answers /v1/connect and /v1/machines as paths that do not exist (404 not_found)"
+
+# Who else reaches RPA Queue. Whether kind's CNI enforces NetworkPolicy depends on its version: a pod without n8n's
+# labels that cannot reach the browser service (whose policy admits n8n's pods only) shows that it does, and that pod
+# and the RPA Control pod must then not reach RPA Queue either.
+client_pod e2e-other '{ app: e2e-other }' reach \
+  "        - { name: RPA_E2E_TARGETS, value: \"$RELEASE.$NAMESPACE.svc.cluster.local:3000,$QUEUE_HOST:443\" }" | k apply -f - >/dev/null
+within 90 finished e2e-other || fail "the probe pod did not finish within 90 s"
+k logs pod/e2e-other >"$WORK/e2e-other.log" 2>&1
+if grep -q "^blocked $RELEASE\.$NAMESPACE\.svc\.cluster\.local:3000 " "$WORK/e2e-other.log"; then
+  grep -q "^blocked $QUEUE_HOST:443 " "$WORK/e2e-other.log" || fail "a pod without n8n's labels reached RPA Queue: $(cat "$WORK/e2e-other.log")"
+  # shellcheck disable=SC2016 # JavaScript, not shell
+  k exec "deploy/$RELEASE-control" -- node -e '
+    const socket = require("node:net").connect({ host: process.argv[1], port: 443 });
+    const done = (line) => { console.log(line); socket.destroy(); };
+    socket.setTimeout(5000, () => done("blocked timeout"));
+    socket.once("connect", () => done("reached"));
+    socket.once("error", (err) => done(`blocked ${err.code}`));' "$QUEUE_HOST" >"$WORK/control-to-queue.txt" 2>&1 || true
+  grep -q '^blocked' "$WORK/control-to-queue.txt" || fail "the RPA Control pod reached RPA Queue: $(cat "$WORK/control-to-queue.txt")"
+  say "PASS the CNI enforces NetworkPolicy: neither a pod without n8n's labels nor the RPA Control pod reaches RPA Queue"
+else
+  say "NOTE the CNI does not enforce NetworkPolicy (a pod without n8n's labels reached the browser service), so who else reaches RPA Queue is not checked"
+fi
+say "RPA Queue checks took $(since "$QUEUE_START") s"
 
 OK=1
 say "all checks passed"

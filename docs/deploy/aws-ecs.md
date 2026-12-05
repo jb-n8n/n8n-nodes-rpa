@@ -13,6 +13,8 @@ What's in the repository:
 | [`deploy/terraform/modules/aws-ecs-browser`](../../deploy/terraform/modules/aws-ecs-browser) | The Terraform module. Its README has every input, the security group table and the provider facts. |
 | [`deploy/terraform/examples/ecs-attach`](../../deploy/terraform/examples/ecs-attach) | An example root module that calls it. |
 
+For work queues next to the browser service, RPA Queue runs on ECS with a module of its own: [RPA Queue on Amazon ECS](../install/rpa-queue-ecs.md).
+
 ## 1. Before you start
 
 - **n8n 2.45 or later ([Compatibility](../reference/compatibility.md)), in queue mode**, on ECS in a VPC with private subnets. Set `EXECUTIONS_MODE=queue` on the main task and every worker.

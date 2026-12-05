@@ -1,0 +1,4 @@
+{{- include "rpa-browser.validate" . }}
+{{- if and .Values.queue.enabled .Values.networkPolicy.enabled }}
+{{- include "rpa-browser.componentNetworkPolicies" (dict "root" . "key" "queue") }}
+{{- end }}

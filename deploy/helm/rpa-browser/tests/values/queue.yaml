@@ -1,0 +1,77 @@
+# RPA Queue beside the browser service, without RPA Control, as two replicas (one leads): TLS in the pod with the
+# certificate from an existing kubernetes.io/tls Secret, the address n8n dials left to its default (the Service's name in
+# the cluster), n8n's main instance admitted beside its workers (it runs the RPA Queue Trigger), the admin key on, the
+# migration Job with the owner role's URL, the database's CA from a ConfigMap, a ServiceMonitor scraping the admin
+# listener (Prometheus admitted by the admin policy) and audit delivery to a collector in the cluster.
+image:
+  repository: ghcr.io/example/rpa-browser
+  tag: "1.63.0"
+token:
+  existingSecret: rpa-browser-token
+autoscaling:
+  mode: none
+n8n:
+  podSelector:
+    app.kubernetes.io/name: n8n
+    app.kubernetes.io/component: worker
+  namespaceSelector:
+    kubernetes.io/metadata.name: n8n
+egress:
+  allowedCIDRs:
+    - 203.0.113.0/24
+queue:
+  enabled: true
+  replicas: 2
+  image:
+    repository: ghcr.io/example/rpa-queue
+  tls:
+    existingSecret: rpa-queue-tls
+  database:
+    urlSecret:
+      name: rpa-queue-db-app
+    caConfigMap:
+      name: rpa-queue-db-ca
+    migrate:
+      urlSecret:
+        name: rpa-queue-db-owner
+  adminKey:
+    existingSecret: rpa-queue-admin-key
+    expires: "2027-01-31T00:00:00Z"
+  audit:
+    url: https://audit-receiver.siem.svc.cluster.local/rpa-audit
+    hmacKeySecret:
+      name: rpa-queue-audit
+  networkPolicy:
+    service:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: n8n
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: n8n
+              app.kubernetes.io/component: main
+    admin:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+    database:
+      to:
+        - ipBlock:
+            cidr: 10.20.1.0/24
+    audit:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: siem
+          podSelector:
+            matchLabels:
+              app: audit-receiver
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
