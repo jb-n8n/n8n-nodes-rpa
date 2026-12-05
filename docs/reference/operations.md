@@ -369,8 +369,8 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
   Breaker Reset Key and Debug Trace, which a desktop import never uses ([Runs On](#runs-on)). It has no **Wait for a Free Browser
   Session**: someone waits at the import form, so an import waits up to 60 seconds for a browser session, before its
   **Max Seconds**. **Approved Steps Workflow**: **RPA: Approved
-  steps**, which the workflow file's **Get active steps** calls for the approved steps ([Templates](templates.md#rpa-approved-steps)); the setup
-  command sets it, and left empty it is picked on that node. **Try Only** and **Sign-Ins Per Hour**: for coding agents
+  steps**, which the workflow file's **Run steps** call for the approved steps ([Templates](templates.md#rpa-approved-steps)); the setup
+  command sets it, and left empty it is picked on each of those nodes. **Try Only** and **Sign-Ins Per Hour**: for coding agents
   ([AGENTS.md](../../AGENTS.md)). **Version**: the version the steps get (1 for a new bot). **Approved Before Hand-Over**: on
   when the workflow approves the steps before it hands the workflow file over, as the import form does; the file's notes
   then do not ask to import and approve the steps. **Import Form Name** and **Import Form Address**: the form the file's
@@ -437,8 +437,11 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   (the app's file name, or the start site's host): never a value. The report lists
   every step that was not translated, dropped, converted or removed as a secret. Steps that cannot be proved (no ID
   Pattern, no file check) come out here with `adopted: false` and the reason, never on Repaired Steps. Binary
-  `workflow` (`<name>.workflow.json`) is an n8n workflow that runs the steps: **Get active steps** (a call of **RPA: Approved steps**) → **Run steps**, a
-  manual trigger and a switched-off **On a schedule**. For a UiPath project it also holds the rest of the bot (If,
+  `workflow` (`<name>.workflow.json`) is an n8n workflow that runs the steps: **Run steps** with **Steps From** set to
+  **An Approved Bot**, the step list's name typed in **Bot Name**, so the node gets the approved version from **RPA:
+  Approved steps** itself ([Steps from an approved bot](#steps-from-an-approved-bot)), a manual trigger and a switched-off **On a schedule**. A step list
+  whose name holds `{{`, which Bot Name does not take, gets a **Get active steps** node before its **Run steps** instead,
+  as earlier versions wrote for every step list. For a UiPath project it also holds the rest of the bot (If,
   For Each, Excel, HTTP, email and delays as n8n nodes, with notes on what was not translated). Its browser **Run
   steps** keep the import's **Max Seconds**, **Also Allow These Sites** and **One-Time Code Workflow**. They have
   **Allow Private Network** on only when the import had it on, typed as a plain value, and their note says so.
