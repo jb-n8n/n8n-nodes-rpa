@@ -461,3 +461,32 @@ test('an outage: one failed request per round, every lane backs off in its turn,
     oneLaneEach(state.posts);
   });
 });
+
+test('the running delivery sends RPA Control\'s new event within seconds while a key\'s refused event waits out its longest backoff', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withLanes(async ({ pool, one, state, audit, store, own, settle }) => {
+    /** Resolves once check() holds, looking every 50 ms; fails after ms. */
+    const until = async (check, ms, what) => {
+      const end = Date.now() + ms;
+      while (!check()) {
+        if (Date.now() > end) assert.fail(what);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    await settle();
+    state.answer = (events) => (events.some((e) => e.note === 'big') ? { status: 413 } : undefined);
+    await store(one, nodeEvent(0, { note: 'big' }));
+    // As after many refusals: the next one is followed by the longest backoff.
+    await pool.query('UPDATE audit_outbox SET attempts = 20 WHERE source = $1', [intakeSource(one.id)]);
+    audit.start();
+    try {
+      await until(() => state.posts.some((p) => p[0].note === 'big'), 10_000, 'the key\'s event was not tried');
+      await own(9);
+      await until(() => state.delivered.some((e) => e.token?.pool === 'p9'), 5 * AUDIT_DELIVERY.pollMs, 'RPA Control\'s own event waited for another lane\'s backoff');
+      const { rows: [row] } = await pool.query('SELECT next_attempt_at, delivered_at FROM audit_outbox WHERE source = $1', [intakeSource(one.id)]);
+      assert.equal(row.delivered_at, null);
+      assert.ok(new Date(row.next_attempt_at).getTime() - state.now >= AUDIT_DELIVERY.maxBackoffMs / 2, 'the key\'s event is still waiting out its backoff');
+    } finally {
+      await audit.close();
+    }
+  });
+});

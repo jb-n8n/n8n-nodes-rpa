@@ -435,7 +435,8 @@ export async function controlCommand(argv: string[]): Promise<Outcome> {
   const { values, positionals } = read;
   const [sub, ...args] = positionals;
   const command = sub === 'key' || sub === 'queue' || sub === 'item' || (sub === 'token' && (args[0] === 'list' || args[0] === 'revoke')) ? `${COMMAND} ${sub} ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
-  if (values.help) return usageAnswer(COMMAND, CONTROL_USAGE);
+  // `help` alone asks for the usage as well, as it does in the image's own command line.
+  if (values.help || (sub === 'help' && args.length === 0)) return usageAnswer(COMMAND, CONTROL_USAGE);
   if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key rotate, key revoke, queue create, item resolve or audit.', CONTROL_USAGE);
   const origin = adminOrigin(values['admin-url'] ?? DEFAULT_ADMIN_URL);
   if (!origin) return usageError(command, '--admin-url must be https://…, or http:// to this computer (localhost, 127.0.0.1), without a user name or password: the admin key is sent to it.', CONTROL_USAGE);
