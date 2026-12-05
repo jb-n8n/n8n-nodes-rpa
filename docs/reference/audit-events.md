@@ -28,11 +28,11 @@ Every event has these fields, then the fields of its kind ([Events](#events)):
 | `v` | The format's version: `1`. |
 | `id` | A random UUID, the event's own. A repeat delivery carries the same `id`: drop the second one. |
 | `time` | When it happened, RFC 3339 in UTC with milliseconds, from RPA Control's clock. |
-| `source` | `rpa-control`. |
+| `source` | `rpa-control` from RPA Control, `rpa-queue` from RPA Queue. Both images write the same events and the same fields; RPA Queue writes none of the machine side's. Each counts `seq` on its own, so drop repeats per `source`. |
 | `instance` | A random UUID that RPA Control makes each time its process starts. |
 | `seq` | The event's number within its `instance`: 0, 1, 2, … without a gap, in the order the changes were committed. |
 | `event` | The kind, from the table below. |
-| `actor` | Who did it: `admin-key`, `token:<token id>`, `client-key:<client key id>`, `machine:<machine id>`, `replica:<replica>` (an RPA Control replica: its host name and process instance), `user:<subject>` (a user of the console, by the `sub` claim of the identity provider), `container-command` (`entrypoint.sh queue-key`, run inside the RPA Control container), or `unknown` (a refused request). |
+| `actor` | Who did it: `admin-key`, `token:<token id>`, `client-key:<client key id>`, `machine:<machine id>`, `replica:<replica>` (an RPA Control replica: its host name and process instance), `user:<subject>` (a user of the console, by the `sub` claim of the identity provider), `container-command` (`entrypoint.sh queue-key`, run inside the RPA Queue container), or `unknown` (a refused request). |
 
 Names of machines, pools, queues and client keys, ids, a work queue item's reference, the run metadata a worker declares
 and network addresses are in events. No event holds a work queue item's payload, result or error text.
@@ -55,7 +55,7 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `machine.duplicate` | A second connection for a machine that is connected and answering was refused: two computers hold the same machine key (a cloned disk). An alert. | `machine`, `alert: true` |
 | `token.create` | An admin made an enrollment token. | `token` (`id`, `pool`, `uses`, `expiresAt`) |
 | `token.revoke` | An admin ended an enrollment token. | `token` (`id`, `pool`) |
-| `client-key.create` | An admin made a client key for n8n, or `queue-key` made a key for work queues inside the RPA Control container (actor `container-command`). | `clientKey` (`id`, `name`, `pools`, `queues`, `audit: true` for an audit key, `readOnly: true` for a read-only key, `expiresAt`), `value` (`id`: its first value); from `queue-key` also `queuesMade` (the queues it made; the others existed) |
+| `client-key.create` | An admin made a client key for n8n, or `queue-key` made a key for work queues inside the RPA Queue container (actor `container-command`). | `clientKey` (`id`, `name`, `pools`, `queues`, `audit: true` for an audit key, `readOnly: true` for a read-only key, `expiresAt`), `value` (`id`: its first value); from `queue-key` also `queuesMade` (the queues it made; the others existed) |
 | `client-key.rotate` | An admin made the second value of a client key: both values are accepted until one is revoked or expires. | `clientKey` (`id`, `name`), `value` (`id`, `expiresAt`: the new value), `oldValue` (`id`: the value it is to replace) |
 | `client-key.revoke-value` | An admin ended one value of a client key: it is refused from then on, and the connections it opened were ended. The key goes on with its other value. | `clientKey` (`id`, `name`), `value` (`id`) |
 | `client-key.revoke` | An admin revoked a client key, with all its values. | `clientKey` (`id`, `name`) |
@@ -75,9 +75,11 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 `client-key.rotate`, `client-key.revoke-value` and `client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,
 which calls it) or through the console: with the admin key, `actor` is `admin-key`; through the console, `actor` is
 `user:<subject>` and the event also has `user` (`subject`, `name`, `role`) and `via: "console"`. A key made with
-`entrypoint.sh queue-key` inside the RPA Control container has `actor: "container-command"`, with no `user`, and
+`entrypoint.sh queue-key` inside the RPA Queue container has `actor: "container-command"`, with no `user`, and
 `queuesMade` ([`queue-key`](../../images/control/README.md#a-key-for-work-queues-without-the-admin-key-queue-key)). The
-admin API's own `queue create` writes only its `key.use`.
+admin API's own `queue create` writes only its `key.use`. RPA Control makes no new queue and no key that reaches one:
+it refuses them (`409` `queues_moved`) and writes no `client-key.create` for them; with the admin key, the `key.use`
+of the refused request is written first, as for every use of the key.
 
 **Which admin key.** While the admin key is changed, its file holds two keys, one per line
 ([Changing the admin key](../../images/control/README.md#changing-the-admin-key)). `fingerprint` in `key.use` says
